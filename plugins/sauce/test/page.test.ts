@@ -1,7 +1,12 @@
 // The page layer against a scripted browser: what it sends for text, uploads, and the log tail.
 import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { BrowserCommandError, type BrowserRunner } from "../src/server/browser.ts";
+import { pngEncode, pngGrayThumbnail, pngPixels } from "../src/server/png.ts";
 import { SauceError, createSaucePage } from "../src/server/live.ts";
 
 const SESSION = "https://app.saucelabs.com/live/mobile/dataCenters/US/devices/x";
@@ -38,17 +43,103 @@ function scripted(
   };
 }
 
-const onSession = (url = SESSION): [RegExp, () => unknown] => [
-  /location\.href/,
-  () => ({
-    url,
-    host: "app.saucelabs.com",
-    path: new URL(url).pathname,
-    ended: false,
-    device: "Samsung Galaxy S23 - Android 16",
-    capacity: false,
-  }),
-];
+const PORTRAIT = { left: 726, top: 89, width: 404, height: 878 };
+const LANDSCAPE = { left: 361, top: 180, width: 878, height: 404 };
+
+/** Run the actual session probes against a local DOM fixture, including combined reads. */
+function onSession(
+  options: {
+    url?: string;
+    ended?: boolean;
+    rect?: () => typeof PORTRAIT;
+    cover?: string;
+    focused?: boolean;
+    logOpen?: () => boolean;
+  } = {},
+): [RegExp, (script: string) => unknown] {
+  const box = {};
+  const overlay = { innerText: options.cover };
+  const canvas = {
+    getBoundingClientRect: () => options.rect?.() ?? PORTRAIT,
+    contains: () => false,
+    parentElement: { contains: (node: unknown) => node === overlay },
+  };
+  const document = {
+    activeElement: options.focused ? box : null,
+    querySelector: (selector: string) => (selector.startsWith("canvas") ? canvas : box),
+    querySelectorAll(selector: string) {
+      if (selector === "[tabindex]") return [{ innerText: "Samsung Galaxy S23 - Android 16" }];
+      if (selector.startsWith("h1") && options.ended)
+        return [{ innerText: "Test session has ended" }];
+      if (selector === "select" && options.logOpen?.()) return [{ options: [{ text: "VERBOSE" }] }];
+      if (selector.includes("LogLine__")) return [{ innerText: "13:04:25 E Unity : boom" }];
+      return [];
+    },
+    elementFromPoint: () => (options.cover ? overlay : canvas),
+  };
+  return [
+    /location\.host|getBoundingClientRect|LogLine__/,
+    (script) => runInNewContext(script, { document, location: new URL(options.url ?? SESSION) }),
+  ];
+}
+
+test("each touch reads the current frame and overlay in one call before the batch", async () => {
+  let rect = PORTRAIT;
+  const { page, sent } = scripted([onSession({ rect: () => rect })]);
+  await page.tap({ x: 0.5, y: 0.5 }, 0);
+  rect = LANDSCAPE;
+  await page.drag({ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.2 }, 0, 300, 0);
+  expect(sent.map(([command]) => command)).toEqual(["eval", "batch", "eval", "batch"]);
+  expect(sent[1]?.[2]).toBe("mouse move 928 528");
+  expect(sent[3]?.[2]).toBe("mouse move 800 382");
+});
+
+test("an ended session or another page cannot send input or return a stale log", async () => {
+  for (const options of [
+    { ended: true },
+    { url: HOME },
+    { url: "https://example.org/live/mobile/x" },
+  ]) {
+    const { page, commands } = scripted([
+      onSession({ ...options, focused: true, logOpen: () => true }),
+    ]);
+    expect(await codeOf(page.tap({ x: 0.5, y: 0.5 }, 0))).toBe("no_session");
+    expect(await codeOf(page.pressKey("enter"))).toBe("no_session");
+    expect(await codeOf(page.logTail())).toBe("no_session");
+    expect(commands()).toEqual([]);
+  }
+});
+
+test("a missing browser reply does not declare the session gone", async () => {
+  const { page, commands } = scripted([[/./, () => undefined]]);
+  expect(await codeOf(page.tap({ x: 0.5, y: 0.5 }, 0))).toBe("page_changed");
+  expect(commands()).toEqual([]);
+});
+
+test("fast looks compare the same upright image that is saved to the thread", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sauce-glance-"));
+  try {
+    const path = join(dir, "canvas.png");
+    const { page } = scripted([onSession()]);
+    for (const channels of [1, 2, 3, 4]) {
+      const data = Uint8Array.from({ length: 55 * 120 * channels }, (_, i) => (i * 37) % 251);
+      const png = await pngEncode({ width: 55, height: 120, channels, data });
+      for (const turn of [0, 90, 180, 270]) {
+        await writeFile(path, png);
+        const shot = await page.glanceScreen(path, turn);
+        const saved = await readFile(path);
+        const sideways = turn === 90 || turn === 270;
+        expect((await pngPixels(saved))?.width).toBe(sideways ? 120 : 55);
+        expect(shot.thumbnail).toHaveLength(48 * 22);
+        expect(shot.thumbnail).toEqual(
+          await pngGrayThumbnail(saved, sideways ? 48 : 22, sideways ? 22 : 48),
+        );
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 async function codeOf(work: Promise<unknown>) {
   try {
@@ -97,26 +188,28 @@ test("no text or key is sent while the keyboard box cannot take focus", async ()
 });
 
 test("a key is pressed only once the keyboard box has focus", async () => {
-  const { page, commands } = scripted([onSession(), [/activeElement ===/, () => true]]);
+  const { page, commands, sent } = scripted([
+    onSession({ focused: true }),
+    [/activeElement ===/, () => true],
+  ]);
   await page.pressKey("backspace");
   expect(commands()).toEqual(["press Backspace"]);
+  expect(sent).toHaveLength(2);
 });
 
 test("the log tail opens the Device Log panel only when it is not showing", async () => {
   let open = false;
-  const { page, commands } = scripted(
-    [
-      onSession(),
-      [/LogLine__/, () => (open ? ["13:04:25 E Unity : boom"] : null)],
-      [/\[role=tab\]/, () => true],
-    ],
+  const { page, commands, sent } = scripted(
+    [onSession({ logOpen: () => open }), [/\[role=tab\]/, () => true]],
     (args) => {
       if (args[0] === "find" && args.includes("Device Log")) open = true;
     },
   );
   expect(await page.logTail()).toEqual(["13:04:25 E Unity : boom"]);
   expect(commands()).toEqual(["find role"]);
+  const before = sent.length;
   expect(await page.logTail()).toEqual(["13:04:25 E Unity : boom"]);
+  expect(sent.length - before).toBe(1);
   expect(commands()).toEqual(["find role"]);
 });
 
@@ -163,25 +256,14 @@ test("an upload Sauce refuses is reported in Sauce's words, and the tab goes bac
 });
 
 test("a download Sauce never delivers is a timeout the caller can retry", async () => {
-  const { page } = scripted(
-    [
-      onSession(),
-      [/getBoundingClientRect/, () => ({ left: 0, top: 0, width: 404, height: 878 })],
-      [/Take Screenshot/, () => true],
-    ],
-    (args) => {
-      if (args[0] === "download") throw new BrowserCommandError("download", "Operation timed out.");
-    },
-  );
+  const { page } = scripted([onSession(), [/Take Screenshot/, () => true]], (args) => {
+    if (args[0] === "download") throw new BrowserCommandError("download", "Operation timed out.");
+  });
   expect(await codeOf(page.captureScreen("/tmp/bb-sauce-page-test/none.png"))).toBe("timeout");
 });
 
 test("a touch or text refused while Sauce covers the device sends nothing", async () => {
-  const { page, commands } = scripted([
-    onSession(),
-    [/elementFromPoint/, () => "Installing your app..."],
-    [/getBoundingClientRect/, () => ({ left: 726, top: 89, width: 404, height: 878 })],
-  ]);
+  const { page, commands } = scripted([onSession({ cover: "Installing your app..." })]);
   const tapped = page.tap({ x: 0.5, y: 0.5 }, 0);
   await expect(tapped).rejects.toMatchObject({ code: "not_ready" });
   await expect(tapped).rejects.toThrow("Installing your app...");
@@ -235,17 +317,11 @@ test("an upload waits out a progress notice and returns the build once Sauce lis
   expect(notices).toBe(3);
 });
 
-const PORTRAIT = { left: 726, top: 89, width: 404, height: 878 };
-const LANDSCAPE = { left: 361, top: 180, width: 878, height: 404 };
-
 test("orienting clicks Rotate Device only when the canvas is the other shape, and waits for it to turn", async () => {
   let canvas = PORTRAIT;
-  const { page, commands } = scripted(
-    [onSession(), [/getBoundingClientRect/, () => canvas]],
-    (args) => {
-      if (args[0] === "find" && args.includes("Rotate Device")) canvas = LANDSCAPE;
-    },
-  );
+  const { page, commands } = scripted([onSession({ rect: () => canvas })], (args) => {
+    if (args[0] === "find" && args.includes("Rotate Device")) canvas = LANDSCAPE;
+  });
   expect(await page.orient("portrait")).toEqual({ turned: false });
   expect(commands()).toEqual([]);
   expect(await page.orient("landscape")).toEqual({ turned: true });
@@ -254,7 +330,7 @@ test("orienting clicks Rotate Device only when the canvas is the other shape, an
 });
 
 test("a device that never turns is a timeout after one click, not a second toggle", async () => {
-  const { page, commands } = scripted([onSession(), [/getBoundingClientRect/, () => PORTRAIT]]);
+  const { page, commands } = scripted([onSession()]);
   const turning = page.orient("landscape");
   await expect(turning).rejects.toMatchObject({ code: "timeout" });
   await expect(turning).rejects.toThrow("did not turn landscape");

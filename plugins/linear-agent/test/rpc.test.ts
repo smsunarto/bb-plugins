@@ -5,7 +5,7 @@
  * read fails, and never spends the rate gate's reserve. A session that links
  * a thread marks the thread's reads stale.
  */
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { STATE_TTL_MS } from "../src/server/rpc.ts";
 import { SECRETS } from "./fixtures.ts";
 import {
@@ -63,6 +63,29 @@ describe("linked-issue card reads", () => {
       error: null,
     });
     expect(linear.ops).toHaveLength(0);
+  });
+
+  test("card reads leave the session's message and pending response in SQLite", async () => {
+    const started = await start({ services: false });
+    link(started, "sess-1", "thr_1", Date.now());
+    const { store, bb } = started.loaded;
+    store.patchSession("sess-1", { turnMessage: "x".repeat(16_384) }, Date.now());
+    const prepared = vi.spyOn(bb.storage.database(), "prepare");
+    expect(await rpc(started, "linkedIssue", { threadId: "thr_1" })).toMatchObject({
+      identifier: "ENG-42",
+      title: "Fix login redirect",
+    });
+    expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
+      state: { name: "Backlog" },
+    });
+    const columns = prepared.mock.results.flatMap((result) =>
+      result.type === "return" && result.value.reader
+        ? result.value.columns().map((c) => c.column)
+        : [],
+    );
+    expect(columns).toContain("issue_identifier");
+    expect(columns).not.toContain("turn_message");
+    expect(columns).not.toContain("final_body");
   });
 
   test("a linked thread reads its issue from bb and its state from Linear, cached, stale on failure", async () => {

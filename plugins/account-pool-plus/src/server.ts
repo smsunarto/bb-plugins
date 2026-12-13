@@ -301,7 +301,7 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
         experimental_description: "Account Pooler+ retry availability for routed failed turns.",
       },
     );
-    registerUsageSource(bb, hub, now);
+    registerUsageSource(bb, { hub, accounts, quotas, now });
     bb.rpc.register(
       accountPoolRpcContract,
       createRpcHandlers(operations, login, codexLogin, config),

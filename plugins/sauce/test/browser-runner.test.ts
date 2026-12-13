@@ -92,6 +92,25 @@ test("a scope systemd-run cannot create falls back to a direct spawn, and stays 
   ]);
 });
 
+test("a scoped batch reply wins over scope-like stderr without replaying input", async () => {
+  const { calls, exec } = fakeExec([
+    {
+      stdout: JSON.stringify([{ success: true, result: { lifecycle: { launched: true } } }]),
+      stderr: "Failed to connect to bus",
+    },
+  ]);
+  const runner = createAgentBrowserRunner(paths, {
+    env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/bus" },
+    platform: "linux",
+    exists: () => true,
+    resolve,
+    exec,
+  });
+  await runner.run(["batch", "--bail", "mouse up"]);
+  expect(runner.launches?.()).toBe(1);
+  expect(calls).toHaveLength(1);
+});
+
 test("an aborted call spawns nothing, and a plugin dispose cancels calls in flight", async () => {
   const { calls, exec } = fakeExec([]);
   const lifetime = new AbortController();

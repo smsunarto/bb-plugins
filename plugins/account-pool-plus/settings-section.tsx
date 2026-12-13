@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   closestCenter,
   DndContext,
@@ -16,7 +16,7 @@ import {
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { CSS, useEvent, useLazyMemo } from "@dnd-kit/utilities";
 import {
   experimental_copyToClipboard,
   useBbNavigate,
@@ -583,9 +583,38 @@ const restrictAccountDragToVerticalAxis: Modifier = ({ transform }) => ({
   x: 0,
 });
 const accountDragModifiers: Modifier[] = [restrictAccountDragToVerticalAxis];
+// useSensor keys its activators by options identity. Fresh options wake every draggable.
+const pointerOptions = { activationConstraint: { distance: 4 } };
+const keyboardOptions = { coordinateGetter: sortableKeyboardCoordinates };
 
-function AccountRow({
+// SortableContext invalidates every useSortable consumer when its items array changes.
+function SortableAccounts({
+  accounts,
+  children,
+}: {
+  accounts: AccountSummary[];
+  children: ReactNode;
+}) {
+  const ids = useLazyMemo<string[]>(
+    (previous) => {
+      if (previous?.length === accounts.length && accounts.every(({ id }, i) => previous[i] === id))
+        return previous;
+      return accounts.map(({ id }) => id);
+    },
+    [accounts],
+  );
+  return (
+    <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+      {children}
+    </SortableContext>
+  );
+}
+
+const AccountRow = memo(function AccountRow({
   account,
+  label,
+  dot,
+  lastUsed,
   threshold,
   pending,
   refreshing,
@@ -594,14 +623,16 @@ function AccountRow({
   reorderDisabled,
 }: {
   account: AccountSummary;
+  label: string;
+  dot: string;
+  lastUsed: string | null;
   threshold: number;
   pending: boolean;
   refreshing: boolean;
-  onAction: (action: (typeof ACCOUNT_ACTIONS)[number]) => void;
-  onOpen: () => void;
+  onAction: (account: AccountSummary, action: (typeof ACCOUNT_ACTIONS)[number]) => void;
+  onOpen: (id: string) => void;
   reorderDisabled: boolean;
 }) {
-  const status = statusPresentation(account);
   const slots = quotaSlots(account);
   const email = secondaryEmail(account);
   const summaryId = useId();
@@ -648,7 +679,7 @@ function AccountRow({
           className="grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:ring-2 focus-visible:ring-ring @min-[32rem]/account-row:grid-cols-[minmax(0,1fr)_auto] @min-[32rem]/account-row:gap-y-0"
           aria-label={`Open ${account.label} details`}
           aria-describedby={summaryId}
-          onClick={onOpen}
+          onClick={() => onOpen(account.id)}
         >
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -667,12 +698,10 @@ function AccountRow({
               className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground"
             >
               <span className="inline-flex shrink-0 items-center gap-1.5">
-                <span className={cn("size-1.5 rounded-full", status.dot)} />
-                {status.label}
+                <span className={cn("size-1.5 rounded-full", dot)} />
+                {label}
               </span>
-              {account.lastUsedAt === null ? null : (
-                <span>used {relative(account.lastUsedAt)}</span>
-              )}
+              {lastUsed === null ? null : <span>used {lastUsed}</span>}
               {refreshing ? <span>refreshing usage…</span> : null}
               <span className="sr-only">
                 {slots.map((slot) => `${slot.label} ${percent(slot.utilization)}`).join(", ")}
@@ -702,20 +731,20 @@ function AccountRow({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
-            <DropdownMenuItem disabled={pending} onSelect={() => onAction("toggle")}>
+            <DropdownMenuItem disabled={pending} onSelect={() => onAction(account, "toggle")}>
               <Icon name={account.enabled ? "Circle" : "CircleCheck"} />
               {account.enabled ? "Disable" : "Enable"}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={pending} onSelect={() => onAction("priority")}>
+            <DropdownMenuItem disabled={pending} onSelect={() => onAction(account, "priority")}>
               <Icon name="ListView" />
               Set priority…
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={pending} onSelect={() => onAction("refresh")}>
+            <DropdownMenuItem disabled={pending} onSelect={() => onAction(account, "refresh")}>
               <Icon name="RotateCcw" />
               Refresh usage
             </DropdownMenuItem>
             {account.kind === "oauth" ? (
-              <DropdownMenuItem disabled={pending} onSelect={() => onAction("relogin")}>
+              <DropdownMenuItem disabled={pending} onSelect={() => onAction(account, "relogin")}>
                 <Icon name="UserRound" />
                 Sign in again…
               </DropdownMenuItem>
@@ -724,7 +753,7 @@ function AccountRow({
             <DropdownMenuItem
               variant="destructive"
               disabled={pending}
-              onSelect={() => onAction("remove")}
+              onSelect={() => onAction(account, "remove")}
             >
               <Icon name="Trash2" />
               Remove
@@ -736,7 +765,7 @@ function AccountRow({
       </div>
     </div>
   );
-}
+});
 
 function AddAccountMenu({
   provider,
@@ -1144,10 +1173,8 @@ export function AccountPoolSettings() {
     ids: string[];
   } | null>(null);
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
+    useSensor(PointerSensor, pointerOptions),
+    useSensor(KeyboardSensor, keyboardOptions),
   );
   const [loginStep, setLoginStep] = useState<OAuthLoginStart | null>(null);
   const [codexStep, setCodexStep] = useState<CodexDeviceLoginStart | null>(null);
@@ -1184,7 +1211,18 @@ export function AccountPoolSettings() {
   }, []);
   const readStatus = useCallback(() => rpc.call("status.get", null), [rpc]);
   const applyStatus = useCallback((next: PoolStatus) => {
-    setStatus(next);
+    // The RPC returns fresh JSON objects. Share identical rows only when a reply lands,
+    // keeping the comparison off the keystroke and drag paths.
+    setStatus((previous) => {
+      if (previous === null) return next;
+      const accounts = next.accounts.map((account, index) => {
+        const prior = previous.accounts[index];
+        return prior?.id === account.id && JSON.stringify(prior) === JSON.stringify(account)
+          ? prior
+          : account;
+      });
+      return { ...next, accounts };
+    });
     setStatusIsCached(false);
     setStatusLoadError(null);
   }, []);
@@ -1456,6 +1494,12 @@ export function AccountPoolSettings() {
       if (action === "refresh") await rpc.call("account.refreshUsage", { accountId: account.id });
     });
   }
+  const onRowAction: typeof accountAction = useEvent(accountAction);
+  const openAccount = useCallback(
+    (accountId: string) => setDialog({ kind: "account", accountId }),
+    [],
+  );
+
   async function reorderAccounts(provider: PoolProvider, event: DragEndEvent): Promise<void> {
     if (pending.has(`order-${provider}`) || event.over === null) return;
     const ids = accounts
@@ -1642,32 +1686,28 @@ export function AccountPoolSettings() {
                   modifiers={accountDragModifiers}
                   onDragEnd={(event) => void reorderAccounts(provider.id, event)}
                 >
-                  <SortableContext
-                    items={providerAccounts.map((account) => account.id)}
-                    strategy={verticalListSortingStrategy}
-                  >
+                  <SortableAccounts accounts={providerAccounts}>
                     <div className="flex flex-col [&>div+div]:border-t [&>div+div]:border-border">
                       {providerAccounts.map((account) => (
                         <AccountRow
                           key={account.id}
                           account={account}
+                          {...statusPresentation(account)}
+                          lastUsed={
+                            account.lastUsedAt === null ? null : relative(account.lastUsedAt)
+                          }
                           threshold={threshold}
                           pending={accountPending(account.id)}
                           refreshing={statusIsCached || pending.has(`refresh-${account.id}`)}
                           reorderDisabled={
                             providerAccounts.length < 2 || pending.has(`order-${provider.id}`)
                           }
-                          onAction={(action) => void accountAction(account, action)}
-                          onOpen={() =>
-                            setDialog({
-                              kind: "account",
-                              accountId: account.id,
-                            })
-                          }
+                          onAction={onRowAction}
+                          onOpen={openAccount}
                         />
                       ))}
                     </div>
-                  </SortableContext>
+                  </SortableAccounts>
                 </DndContext>
               )}
             </SettingsSection>

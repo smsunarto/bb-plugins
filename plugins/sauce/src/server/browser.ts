@@ -191,17 +191,20 @@ export function createAgentBrowserRunner(
       const run = (useScope: boolean) => {
         const [command, ...rest] = browserCommand(binary, args, useScope);
         const file = useScope && systemdRun !== null ? systemdRun : command;
-        return execOnce(file, rest, timeoutMs, signal).then((result) => ({ file, result }));
+        return execOnce(file, rest, timeoutMs, signal).then((result) => ({
+          file,
+          result,
+          parsed: parseReply(result.stdout),
+        }));
       };
-      let { file, result } = await run(scope);
-      const unparsed = parseReply(result.stdout) === null;
-      if (scope && unparsed && SCOPE_UNAVAILABLE.test(result.stderr) && !signal?.aborted) {
+      let { file, result, parsed } = await run(scope);
+      if (scope && parsed === null && SCOPE_UNAVAILABLE.test(result.stderr) && !signal?.aborted) {
         // systemd-run failed before it started agent-browser, so running it directly is safe.
         scope = false;
-        ({ file, result } = await run(false));
+        ({ file, result, parsed } = await run(false));
       }
       if (signal?.aborted) throw abortError(signal);
-      const data = replyData(args, file, result);
+      const data = replyData(args, file, result, parsed);
       if (launchedBrowser(data)) launches += 1;
       return data;
     },
@@ -213,12 +216,12 @@ function replyData(
   args: readonly string[],
   file: string,
   result: ExecResult,
+  parsed: BrowserReply | null,
 ): Record<string, unknown> {
   const { error, stdout, stderr } = result;
   if (error && error.code === "ENOENT") {
     throw new BrowserUnavailableError(`${file} is not installed on the bb server machine`);
   }
-  const parsed = parseReply(stdout);
   if (parsed?.success === true) return (parsed.data ?? {}) as Record<string, unknown>;
   const detail = `${parsed?.error ?? (stderr || stdout || error?.message || "no output")}`;
   throw new BrowserCommandError(args[0] ?? "", detail.trim().slice(0, 600));

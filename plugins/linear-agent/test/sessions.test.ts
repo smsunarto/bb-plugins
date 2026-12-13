@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { final } from "../src/server/activities.ts";
 import { questionNotice } from "../src/server/conversation.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
@@ -343,6 +343,49 @@ describe("session start", () => {
 });
 
 describe("activity streaming", () => {
+  test("a late progress notification skips drained events but keeps environment changes and later replies", async () => {
+    const { deliver, world, loaded, linear } = await start();
+    world.events.set("thr_1", turnEvents(1, [], "First."));
+    await deliver(createdEvent(Date.now()));
+    const current = () => loaded.store.session("session-1");
+    const drained = await waitFor(
+      current,
+      (row) => row?.cursorSeq === 3 && row.finalKey === null && row.pumpGen === row.pumpDoneGen,
+    );
+    const notify = (sequence: number, environmentId = "env_thr_1") =>
+      loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
+        thread: makeThreadResponse({ id: "thr_1", status: "active", environmentId }),
+        sequence,
+      });
+
+    const reads = world.eventReads.length;
+    await notify(3);
+    expect(current()?.pumpGen).toBe(drained!.pumpGen);
+    await notify(3, "moved");
+    expect(current()?.environmentId).toBe("moved");
+    await waitFor(current, (row) => row !== null && row.pumpGen === row.pumpDoneGen);
+
+    // A fresh sequence still wakes the scheduler. Its six lanes should
+    // reuse their reads after the first turn, with fresh parameters.
+    const prepared = vi.spyOn(loaded.bb.storage.database(), "prepare");
+    world.events.set("thr_1", turnEvents(4, [], "Second."));
+    await notify(6, "moved");
+    await waitFor(
+      current,
+      (row) => row?.cursorSeq === 6 && row.finalKey === null && row.pumpGen === row.pumpDoneGen,
+    );
+    expect(world.eventReads.length).toBeGreaterThan(reads);
+    expect(
+      linear
+        .of("session-1")
+        .filter((a) => a.content.type === "response")
+        .map((a) => a.content.body),
+    ).toEqual(["First.", "Second."]);
+    expect(
+      prepared.mock.calls.filter(([sql]) => /FROM agent_sessions WHERE \w+_due_at [<>]/.test(sql)),
+    ).toHaveLength(0);
+  });
+
   test("a real thread's steps stream as activities and its reply posts once, last", async () => {
     const world = threadWorld();
     const { deliver, linear, loaded } = await start({ world });

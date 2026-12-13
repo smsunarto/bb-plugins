@@ -1,11 +1,12 @@
 import { type BbPluginApi } from "@get-bb/plugin-sdk";
-import { accountPlan, type AccountSummary } from "./contracts.js";
+import { accountPlan, type Account } from "./contracts.js";
+import type { AccountStore, QuotaStore } from "./store.js";
 import type { AccountPoolHub } from "./hub.js";
 import {
   usageSourceRpcContract,
   usageListMethod,
   usageFetchMethod,
-  type UsageResource,
+  type UsageMeasurement,
 } from "./usage-contract.js";
 
 export function usageWindowLabel(minutes: number | null, fallback: string): string {
@@ -16,39 +17,52 @@ export function usageWindowLabel(minutes: number | null, fallback: string): stri
   return minutes % 1_440 === 0 ? `${minutes / 1_440} day limit` : `${minutes / 60} hour limit`;
 }
 
-function accountKey(account: AccountSummary): string | null {
+function accountKey(account: Account): string | null {
   if (account.provider === "codex") {
     return account.codexAccountId ? `openai:chatgpt:${account.codexAccountId}` : null;
   }
   return account.accountUuid ? `anthropic:account:${account.accountUuid}` : null;
 }
 
-function usageProviderId(provider: AccountSummary["provider"]): string {
+function usageProviderId(provider: Account["provider"]): string {
   return provider === "claude" ? "claude-code" : "codex";
 }
 
-function defaultProviderLabel(provider: AccountSummary["provider"]): string {
+function defaultProviderLabel(provider: Account["provider"]): string {
   return provider === "claude" ? "Claude Code" : "Codex";
-}
-
-async function subscriptionAccounts(hub: AccountPoolHub): Promise<AccountSummary[]> {
-  const { accounts } = await hub.status();
-  return accounts.filter((account) => account.kind === "oauth");
 }
 
 export function registerUsageSource(
   bb: BbPluginApi,
-  hub: AccountPoolHub,
-  now: () => number = () => Date.now(),
+  {
+    hub,
+    accounts,
+    quotas,
+    now,
+  }: {
+    hub: Pick<AccountPoolHub, "refreshUsage" | "usageCheckFailure">;
+    accounts: Pick<AccountStore, "get" | "list">;
+    quotas: Pick<QuotaStore, "get">;
+    now: () => number;
+  },
 ) {
+  async function subscription(id: string): Promise<Account> {
+    const account = await accounts.get(id);
+    if (account?.kind !== "oauth") throw new Error("Usage resource no longer exists.");
+    return account;
+  }
+
   bb.rpc.register(
     usageSourceRpcContract,
     {
       async [usageListMethod]() {
-        const accounts = await subscriptionAccounts(hub);
+        // Inventory needs the same priority order as status, without computing routes or quotas.
+        const subscriptions = (await accounts.list())
+          .filter((account) => account.kind === "oauth")
+          .sort((left, right) => left.priority - right.priority);
         return {
           label: "Account Pooler+",
-          resources: accounts.map((account) => ({
+          resources: subscriptions.map((account) => ({
             id: account.id,
             accountKey: accountKey(account),
             providerId: usageProviderId(account.provider),
@@ -57,112 +71,98 @@ export function registerUsageSource(
           })),
         };
       },
-      async [usageFetchMethod]({ resourceId, refresh }) {
-        if (!(await subscriptionAccounts(hub)).some((account) => account.id === resourceId))
-          throw new Error("Usage resource no longer exists.");
+      // oxlint-disable-next-line complexity/complexity -- projects provider-specific windows and collection errors into the usage contract
+      async [usageFetchMethod]({ resourceId, refresh }): Promise<UsageMeasurement> {
+        await subscription(resourceId);
         await hub.refreshUsage(resourceId, refresh);
-        const accounts = (await subscriptionAccounts(hub)).filter(
-          (account) => account.id === resourceId,
-        );
-        if (accounts.length === 0) throw new Error("Usage resource no longer exists.");
-        // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
-        const resources: UsageResource[] = accounts.map((account) => {
-          const windows: Extract<UsageResource["usage"], { status: "ok" }>["windows"] = [];
-          const add = (
-            id: string,
-            label: string,
-            utilization: number | null,
-            reset: number | null,
-            model: string | null,
-          ) => {
-            if (utilization === null) return;
-            windows.push({
-              kind:
-                label === "Five-hour limit"
-                  ? "five-hour"
-                  : label === "Daily limit"
-                    ? "daily"
-                    : label.startsWith("Weekly")
-                      ? "weekly"
-                      : "custom",
-              id,
-              label,
-              usedPercent: Math.round(utilization * 100),
-              resetsAt: reset === null ? null : new Date(reset).toISOString(),
-              model,
-              cost: null,
-            });
-          };
-          for (const window of account.limitWindows) {
+        // A refresh can update plan metadata or race with removal. Recheck before reading quota.
+        const account = await subscription(resourceId);
+        const quota = quotas.get(resourceId);
+        const windows: Extract<UsageMeasurement["usage"], { status: "ok" }>["windows"] = [];
+        const add = (
+          id: string,
+          label: string,
+          utilization: number | null,
+          reset: number | null,
+          model: string | null,
+        ) => {
+          if (utilization === null) return;
+          windows.push({
+            kind:
+              label === "Five-hour limit"
+                ? "five-hour"
+                : label === "Daily limit"
+                  ? "daily"
+                  : label.startsWith("Weekly")
+                    ? "weekly"
+                    : "custom",
+            id,
+            label,
+            usedPercent: Math.round(utilization * 100),
+            resetsAt: reset === null ? null : new Date(reset).toISOString(),
+            model,
+            cost: null,
+          });
+        };
+        for (const window of quota.limitWindows) {
+          add(
+            window.slot,
+            usageWindowLabel(window.windowMinutes, window.slot),
+            window.utilization,
+            window.resetAt,
+            null,
+          );
+        }
+        for (const [family, window] of Object.entries(quota.familyWeekly)) {
+          if (window !== null)
             add(
-              window.slot,
-              usageWindowLabel(window.windowMinutes, window.slot),
+              `weekly:${family}`,
+              `Weekly · ${family}`,
               window.utilization,
               window.resetAt,
-              null,
+              family,
             );
-          }
-          for (const [family, window] of Object.entries(account.familyWeekly)) {
-            if (window !== null)
-              add(
-                `weekly:${family}`,
-                `Weekly · ${family}`,
-                window.utilization,
-                window.resetAt,
-                family,
-              );
-          }
-          const plan = accountPlan(account);
-          const accountFields = {
-            plan: plan ? { id: plan.id, multiplier: null } : null,
-            accountEmail: account.email,
-            planLabel: plan?.label ?? null,
-          };
-          const currentTime = now();
-          const hasCurrentWindow =
-            account.limitWindows.some(
-              (window) =>
-                window.utilization !== null &&
-                (window.resetAt === null || window.resetAt > currentTime),
-            ) ||
-            Object.values(account.familyWeekly).some(
-              (window) =>
-                window !== null &&
-                window.utilization !== null &&
-                (window.resetAt === null || window.resetAt > currentTime),
-            );
-          const checkFailure = hub.usageCheckFailure(account.id);
-          const surfaceCheckFailure = refresh || account.observedAt === null || !hasCurrentWindow;
-          const error =
-            (account.error === null
-              ? null
-              : "Usage could not be collected for this account. Try refreshing usage.") ??
-            (surfaceCheckFailure
-              ? checkFailure === "rate-limited"
-                ? `${account.provider === "claude" ? "Anthropic" : "OpenAI"} is rate-limiting usage checks for this account.`
-                : checkFailure === "failed"
-                  ? "Couldn’t check usage for this account."
-                  : null
-              : null) ??
-            (account.observedAt === null ? "Usage has not been observed for this account." : null);
-          return {
-            id: account.id,
-            accountKey: accountKey(account),
-            providerId: usageProviderId(account.provider),
-            label: account.label,
-            scope: { kind: "shared" },
-            observedAt: account.observedAt,
-            usage:
-              error === null
-                ? { status: "ok", ...accountFields, windows }
-                : { status: "error", ...accountFields, message: error },
-          };
-        });
-        const resource = resources[0]!;
+        }
+        const plan = accountPlan(account);
+        const accountFields = {
+          plan: plan ? { id: plan.id, multiplier: null } : null,
+          accountEmail: account.email,
+          planLabel: plan?.label ?? null,
+        };
+        const currentTime = now();
+        const hasCurrentWindow =
+          quota.limitWindows.some(
+            (window) =>
+              window.utilization !== null &&
+              (window.resetAt === null || window.resetAt > currentTime),
+          ) ||
+          Object.values(quota.familyWeekly).some(
+            (window) =>
+              window !== null &&
+              window.utilization !== null &&
+              (window.resetAt === null || window.resetAt > currentTime),
+          );
+        const checkFailure = hub.usageCheckFailure(account.id);
+        const surfaceCheckFailure = refresh || quota.observedAt === null || !hasCurrentWindow;
+        const error =
+          (quota.error === null
+            ? null
+            : "Usage could not be collected for this account. Try refreshing usage.") ??
+          (surfaceCheckFailure
+            ? checkFailure === "rate-limited"
+              ? `${account.provider === "claude" ? "Anthropic" : "OpenAI"} is rate-limiting usage checks for this account.`
+              : checkFailure === "failed"
+                ? "Couldn’t check usage for this account."
+                : null
+            : null) ??
+          (quota.observedAt === null ? "Usage has not been observed for this account." : null);
         return {
-          accountKey: resource.accountKey,
-          observedAt: resource.observedAt,
-          usage: resource.usage,
+          accountKey: accountKey(account),
+          observedAt: quota.observedAt,
+          usage:
+            error === null
+              ? { status: "ok", ...accountFields, windows }
+              : { status: "error", ...accountFields, message: error },
         };
       },
     },

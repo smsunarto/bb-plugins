@@ -39,7 +39,7 @@ import {
 import { addSessionUrls, createActivity, postActivity, setPlan } from "./agent-api.ts";
 import { type PendingInteraction, questionNotice } from "./conversation.ts";
 import { type OpeningGate, openingGate } from "./opening.ts";
-import type { SessionRow } from "./session-store.ts";
+import type { MirrorStatus, SessionRow } from "./session-store.ts";
 import { withoutUrlCredentials } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
@@ -134,7 +134,7 @@ function planMirror(now: () => number) {
    * tried once more at the next slot (an unanswered update may not have
    * landed), then dropped. Nothing goes while a stop holds the session silent.
    */
-  const stream = (session: SessionRow) =>
+  const stream = (session: MirrorStatus) =>
     Effect.gen(function* () {
       const plan = pendingPlan.get(session.sessionId);
       if (plan === undefined) return null;
@@ -329,7 +329,7 @@ export function threadMirror(deps: MirrorDeps) {
 
   /** After a drain: a failure bb reported that no turn answered becomes the session's final. */
   const finishDrain = (sessionId: string) => {
-    const session = store.session(sessionId);
+    const session = store.mirrorStatus(sessionId);
     if (session === null || session.failedText === null) return;
     // After a stop, the stop's response answers it.
     const answered = session.turnState === "failed" || session.stopAt !== null;
@@ -367,18 +367,18 @@ export function threadMirror(deps: MirrorDeps) {
           catch: readFailed("reading thread events"),
         })) as unknown as EventRow[];
         failures.delete(initial.sessionId);
-        const read = readPage(events, from, deps.secrets());
-        // History during catch-up too: the newest plan is the thread's current one.
-        if (read.plan !== null) plans.note(initial.sessionId, read.plan);
         if (events.length > 0) {
+          const read = readPage(events, from, deps.secrets());
+          // History during catch-up too: the newest plan is the thread's current one.
+          if (read.plan !== null) plans.note(initial.sessionId, read.plan);
           store.pumpPage(initial.sessionId, { ...read, clearFailed: false }, now());
-        }
-        if (read.final !== null) {
-          pendingStep.delete(initial.sessionId);
-          return "final" as const;
-        }
-        if (read.step !== null && !catchingUp.has(initial.sessionId)) {
-          pendingStep.set(initial.sessionId, read.step);
+          if (read.final !== null) {
+            pendingStep.delete(initial.sessionId);
+            return "final" as const;
+          }
+          if (read.step !== null && !catchingUp.has(initial.sessionId)) {
+            pendingStep.set(initial.sessionId, read.step);
+          }
         }
         if (events.length < PAGE) {
           store.finishPump(initial.sessionId, gen);
@@ -392,7 +392,7 @@ export function threadMirror(deps: MirrorDeps) {
     });
 
   /** Streams the newest step if the throttle allows; returns when to try again, or null. */
-  const streamStep = (session: SessionRow) =>
+  const streamStep = (session: MirrorStatus) =>
     Effect.gen(function* () {
       const step = pendingStep.get(session.sessionId);
       if (
@@ -468,7 +468,7 @@ export function threadMirror(deps: MirrorDeps) {
         return "idle" as const;
       }
       if ((yield* pump(session, session.threadId)) === "final") return "final" as const;
-      const after = store.session(session.sessionId);
+      const after = store.mirrorStatus(session.sessionId);
       // The drain answered a failure bb reported (`finishDrain`): post it now.
       if (after?.finalKey) return "final" as const;
       // Events arrived while reading: read them before a reply goes out.
@@ -482,7 +482,7 @@ export function threadMirror(deps: MirrorDeps) {
    * waits on Linear, and no stop silenced it. Whether a question waits on a
    * person is asked of bb when it is due (`heartbeat`).
    */
-  const heartbeatAt = (session: SessionRow) => {
+  const heartbeatAt = (session: MirrorStatus) => {
     if (
       session.state !== "running" ||
       session.threadId === null ||
@@ -503,7 +503,7 @@ export function threadMirror(deps: MirrorDeps) {
    * acknowledgements and finals); a failure is tried again a minute later,
    * well before the stale horizon.
    */
-  const heartbeat = (session: SessionRow) =>
+  const heartbeat = (session: MirrorStatus) =>
     Effect.gen(function* () {
       const at = heartbeatAt(session);
       const { threadId } = session;
@@ -544,7 +544,7 @@ export function threadMirror(deps: MirrorDeps) {
   const step = (initial: SessionRow) =>
     Effect.gen(function* () {
       yield* advance(initial.sessionId);
-      const session = store.session(initial.sessionId);
+      const session = store.mirrorStatus(initial.sessionId);
       if (session === null) return;
       if (
         session.state === "running" &&
@@ -557,9 +557,9 @@ export function threadMirror(deps: MirrorDeps) {
         forget(session.sessionId);
         return store.finishMirror(session.sessionId, null, now());
       }
-      const stepAt = yield* streamStep(store.session(initial.sessionId) ?? session);
-      const planAt = yield* plans.stream(store.session(initial.sessionId) ?? session);
-      const beatAt = yield* heartbeat(store.session(initial.sessionId) ?? session);
+      const stepAt = yield* streamStep(session);
+      const planAt = yield* plans.stream(store.mirrorStatus(initial.sessionId) ?? session);
+      const beatAt = yield* heartbeat(store.mirrorStatus(initial.sessionId) ?? session);
       const wants = [stepAt, planAt, beatAt].filter((at): at is number => at !== null);
       store.finishMirror(initial.sessionId, wants.length > 0 ? Math.min(...wants) : null, now());
     }).pipe(
@@ -674,18 +674,28 @@ export function threadMirror(deps: MirrorDeps) {
         ...plans.held(),
         ...statusRead,
       ]).size,
-    /** The thread has new events (or ended a turn, or failed): pump its session. */
+    /** Returns whether the scheduler needs to wake for this thread. */
     onThreadChange(
-      session: SessionRow,
-      change: { environmentId?: string | null; failed?: string | null },
+      threadId: string,
+      change:
+        | { kind: "events"; sequence: number; environmentId: string | null }
+        | { kind: "idle" }
+        | { kind: "failed"; error: string | null },
     ) {
-      if (change.environmentId && change.environmentId !== session.environmentId) {
-        store.patchSession(session.sessionId, { environmentId: change.environmentId }, now());
-      }
-      if (change.failed !== undefined) {
-        store.patchSession(session.sessionId, { failedText: change.failed ?? "" }, now());
+      const session = store.runningMirror(threadId);
+      if (session === undefined) return false;
+      if (change.kind === "events") {
+        if (change.environmentId && change.environmentId !== session.environmentId) {
+          store.patchSession(session.sessionId, { environmentId: change.environmentId }, now());
+        } else if (change.sequence <= session.cursorSeq) {
+          // A debounced event can land after idle already drained the page.
+          return false;
+        }
+      } else if (change.kind === "failed") {
+        store.patchSession(session.sessionId, { failedText: change.error ?? "" }, now());
       }
       store.notePump(session.sessionId, now());
+      return true;
     },
     /** The thread was archived or deleted: drain what it said, then the session ends. */
     onGone(session: SessionRow) {

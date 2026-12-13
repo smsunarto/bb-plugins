@@ -43,14 +43,9 @@ export async function pngGrayThumbnail(
 
   const stride = size.width * channels;
   if (raw.length < size.height * (stride + 1)) return null;
-  const sums = new Float64Array(width * height);
-  const counts = new Uint32Array(width * height);
-  const column = new Uint32Array(size.width);
-  for (let x = 0; x < size.width; x += 1)
-    column[x] = Math.min(width - 1, Math.floor((x * width) / size.width));
   let previous = new Uint8Array(stride);
   let row = new Uint8Array(stride);
-  for (let y = 0; y < size.height; y += 1) {
+  return grayThumbnail(size, channels, width, height, (y) => {
     const offset = y * (stride + 1);
     unfilter(
       raw[offset] ?? 0,
@@ -59,6 +54,33 @@ export async function pngGrayThumbnail(
       row,
       channels,
     );
+    [previous, row] = [row, previous];
+    return previous;
+  });
+}
+
+/** Fast looks already have upright pixels. Avoid inflating and unfiltering the saved PNG again. */
+export function pixelsGrayThumbnail(pixels: Pixels, width: number, height: number) {
+  const stride = pixels.width * pixels.channels;
+  return grayThumbnail(pixels, pixels.channels, width, height, (y) =>
+    pixels.data.subarray(y * stride, (y + 1) * stride),
+  );
+}
+
+function grayThumbnail(
+  size: { width: number; height: number },
+  channels: number,
+  width: number,
+  height: number,
+  readRow: (y: number) => Uint8Array,
+) {
+  const sums = new Float64Array(width * height);
+  const counts = new Uint32Array(width * height);
+  const column = new Uint32Array(size.width);
+  for (let x = 0; x < size.width; x += 1)
+    column[x] = Math.min(width - 1, Math.floor((x * width) / size.width));
+  for (let y = 0; y < size.height; y += 1) {
+    const row = readRow(y);
     const base = Math.min(height - 1, Math.floor((y * height) / size.height)) * width;
     for (let x = 0, p = 0; x < size.width; x += 1, p += channels) {
       const gray =
@@ -67,7 +89,6 @@ export async function pngGrayThumbnail(
       sums[cell]! += gray;
       counts[cell]! += 1;
     }
-    [previous, row] = [row, previous];
   }
   const out = new Uint8Array(width * height);
   for (let i = 0; i < out.length; i += 1) out[i] = Math.round((sums[i] ?? 0) / (counts[i] || 1));

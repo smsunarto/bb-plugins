@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import {
   definePluginApp,
   experimental_copyToClipboard,
+  experimental_useThread as useThread,
   useComposer,
   useRealtimeConnectionState,
   useSdk,
@@ -50,15 +51,14 @@ function movesCloudSession(event: ThreadChange): boolean {
  * Changes missed while realtime was down are reconciled on reconnect, and a
  * submit from this composer re-reads it in case its turn claimed the target.
  */
-function useCloudSession(threadId: string | null) {
+function useCloudSession(threadId: string) {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const composer = useComposer();
   const session = useRpcQuery(
     "cloudSession",
-    { threadId: threadId ?? "" },
+    { threadId },
     {
-      enabled: threadId !== null,
       staleTime: (query) => {
         const data = query.state.data;
         return data !== undefined && cloudSessionSettled(data) ? Infinity : 0;
@@ -66,13 +66,12 @@ function useCloudSession(threadId: string | null) {
     },
   );
   const queryClient = useQueryClient();
-  const settled = session.data !== undefined && cloudSessionSettled(session.data);
-  const live = threadId !== null && !settled;
+  const live = session.data === undefined || !cloudSessionSettled(session.data);
   const { refetch } = session;
   // Panes showing the same thread share one fetch per change. A read already
   // in flight may predate the change, so it gets one follow-up after it.
   const refresh = useCallback(() => {
-    const key = queryKey("cloudSession", { threadId: threadId ?? "" });
+    const key = queryKey("cloudSession", { threadId });
     const inFlight = queryClient.getQueryState(key)?.fetchStatus === "fetching";
     const read = refetch({ cancelRefetch: false });
     if (inFlight) void read.then(() => refetch({ cancelRefetch: false }));
@@ -248,9 +247,7 @@ function CloudToggle() {
   );
 }
 
-function CloudBanner() {
-  const { scope } = useComposer();
-  const threadId = scope.kind === "thread" ? scope.threadId : null;
+function CloudBanner({ threadId }: { threadId: string }) {
   const data = useCloudSession(threadId);
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -259,7 +256,7 @@ function CloudBanner() {
     return () => clearTimeout(timer);
   }, [copied]);
 
-  if (threadId === null || data === undefined) return null;
+  if (data === undefined) return null;
   if (data.state === "hidden" || data.state === "unclaimed") return null;
   const active = data.state === "active" ? data : null;
 
@@ -337,9 +334,15 @@ function CloudToggleBanner() {
 }
 
 function CloudSessionBanner() {
+  const { scope } = useComposer();
+  const threadId = scope.kind === "thread" ? scope.threadId : "";
+  // A handoff can change the picker without changing the thread's provider.
+  // Use bb's thread snapshot when available, otherwise let the RPC decide.
+  const { thread } = useThread(threadId);
+  if (!threadId || (thread !== null && thread.providerId !== DEVIN_PROVIDER_ID)) return null;
   return (
     <QueryClientProvider client={queryClient}>
-      <CloudBanner />
+      <CloudBanner threadId={threadId} />
     </QueryClientProvider>
   );
 }

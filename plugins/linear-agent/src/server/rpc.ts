@@ -21,7 +21,7 @@ import { contract, type IssueStateRead, type LinkedIssue, linkedTag } from "../s
 import type { IssueApi } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
 import type { StartInput, StartResult } from "./outbound.ts";
-import type { SessionRow } from "./session-store.ts";
+import type { IssueLink } from "./session-store.ts";
 import type { Store } from "./store.ts";
 import { describeFailure } from "./tools.ts";
 
@@ -52,20 +52,14 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
   const inFlight = new Map<string, Promise<IssueStateRead>>();
   /** Bumped when an issue changes, so a read that started before is not cached. */
   const generation = new Map<string, number>();
-  const keyOf = (session: SessionRow) =>
+  const keyOf = (session: IssueLink) =>
     `${session.organizationId}:${session.issueId ?? session.issueIdentifier}`;
 
-  /** The thread's session, when it has an issue the card can show. */
-  const linkedSession = (threadId: string): SessionRow | null => {
-    const session = store.sessionByThread(threadId);
-    return session !== null && session.issueIdentifier !== null ? session : null;
-  };
-
   const linkedIssue = (threadId: string): LinkedIssue => {
-    const session = linkedSession(threadId);
+    const session = store.issueLink(threadId);
     if (session === null) return null;
     const install = store.installation(session.organizationId);
-    const identifier = session.issueIdentifier!;
+    const identifier = session.issueIdentifier;
     const url = install === null ? null : issueUrl(install.organizationUrlKey, identifier);
     if (url === null) return null;
     // Redacted again on the way out, so a title stored before titles were redacted is covered.
@@ -74,17 +68,13 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
     return { identifier, title, url };
   };
 
-  const readState = async (session: SessionRow, key: string): Promise<IssueStateRead> => {
+  const readState = async (session: IssueLink, key: string): Promise<IssueStateRead> => {
     const started = generation.get(key) ?? 0;
     const result = await deps.runtime.run(
       Effect.result(
-        deps.issues.issueState(
-          session.organizationId,
-          session.issueId ?? session.issueIdentifier!,
-          {
-            stream: true,
-          },
-        ),
+        deps.issues.issueState(session.organizationId, session.issueId ?? session.issueIdentifier, {
+          stream: true,
+        }),
       ),
     );
     if (result._tag === "Success") {
@@ -102,7 +92,7 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
   };
 
   const issueState = async (threadId: string): Promise<IssueStateRead> => {
-    const session = linkedSession(threadId);
+    const session = store.issueLink(threadId);
     if (session === null) return { state: null, stale: false, error: null };
     const key = keyOf(session);
     const cached = states.get(key);
@@ -151,14 +141,11 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
     },
     /** bb changed the issue: its read is stale, and so is every card on it. */
     issueChanged: (organizationId: string, issueId: string) => {
-      const sessions = store.sessionsOnIssue(organizationId, issueId);
-      const keys = new Set([`${organizationId}:${issueId}`, ...sessions.map(keyOf)]);
-      for (const key of keys) {
-        states.delete(key);
-        inFlight.delete(key);
-        generation.set(key, (generation.get(key) ?? 0) + 1);
-      }
-      const tags = sessions.map((session) => linkedTag(session.threadId!));
+      const key = `${organizationId}:${issueId}`;
+      states.delete(key);
+      inFlight.delete(key);
+      generation.set(key, (generation.get(key) ?? 0) + 1);
+      const tags = store.threadsOnIssue(organizationId, issueId).map(linkedTag);
       if (tags.length > 0) bb.rpc.experimental_invalidate(tags);
     },
   };

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import type { CloudSessionView } from "../shared/devin.ts";
 
@@ -81,6 +82,47 @@ async function renderBanner(initial: CloudSessionView) {
     },
   };
 }
+
+test("the banner skips other providers and follows the thread even during a picker handoff", async () => {
+  const app = await loadPluginApp(() => import("./app.tsx"));
+  const banner = app.composerCustomizations.find((c) => c.id === "cloud-session")?.banners?.[0];
+  if (!banner) throw new Error("Missing Cloud banner");
+  const scope = (threadId: string) => ({
+    kind: "thread" as const,
+    threadId,
+    projectId: "prj_cloud",
+    environmentId: null,
+  });
+  const ready = (id: string, providerId: string) => ({
+    status: "ready" as const,
+    thread: { ...makeThreadResponse({ id, providerId }), workEnvironmentIds: [] },
+  });
+  let subscriptions = 0;
+  const slot = renderSlot(
+    banner,
+    {},
+    {
+      pluginId: "devin",
+      composer: { scope: scope("thr_other"), selection: { providerId: "codex" } },
+      threads: { thr_other: ready("thr_other", "codex"), thr_cloud: ready("thr_cloud", "devin") },
+      rpc: { cloudSession: () => ACTIVE },
+      sdk: {
+        subscribe(args) {
+          if (args.event === "thread:changed") subscriptions++;
+          return () => {};
+        },
+      },
+    },
+  );
+  expect(slot.inspection.rpcCalls).toHaveLength(0);
+  expect(subscriptions).toBe(0);
+  await act(() => slot.behavior.setComposerScope(scope("thr_cloud")));
+  expect(await slot.findByText("Active")).toBeTruthy();
+  expect(subscriptions).toBe(1);
+  await act(() => slot.behavior.setComposerScope(scope("thr_other")));
+  expect(slot.container.textContent).toBe("");
+  expect(slot.inspection.rpcCalls).toHaveLength(1);
+});
 
 test("a starting banner turns active when the thread's identity event arrives, with no timer", async () => {
   const banner = await renderBanner({ state: "starting" });

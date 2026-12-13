@@ -21,6 +21,7 @@
  * move, each turn's response or error) is recorded here before and after it
  * is sent. Streamed thoughts and steps are best effort and never stored.
  */
+import type { Statement } from "better-sqlite3";
 import type { RouteRule } from "./routing.ts";
 import type { Database } from "./store.ts";
 
@@ -220,6 +221,34 @@ const COLUMNS: Record<keyof SessionRow, string> = {
 const SELECT = `SELECT ${Object.entries(COLUMNS)
   .map(([name, column]) => `${column} AS ${name}`)
   .join(", ")} FROM agent_sessions`;
+
+/** The mirror rechecks these fields around each asynchronous post. Keep the
+ * turn message and pending final (up to 50,000 characters each) out of those reads. */
+const MIRROR_FIELDS = [
+  "sessionId",
+  "organizationId",
+  "threadId",
+  "state",
+  "threadGone",
+  "stopAt",
+  "finalKey",
+  "pumpGen",
+  "pumpDoneGen",
+  "turnState",
+  "turnId",
+  "cursorSeq",
+  "failedText",
+  "lastActivityAt",
+  "ackAt",
+  "createdAt",
+] as const;
+export type MirrorStatus = Pick<SessionRow, (typeof MIRROR_FIELDS)[number]>;
+const MIRROR_SELECT = `SELECT ${MIRROR_FIELDS.map((key) => `${COLUMNS[key]} AS ${key}`).join(", ")}
+  FROM agent_sessions WHERE session_id = ?`;
+
+export type IssueLink = Pick<SessionRow, "organizationId" | "issueId" | "issueTitle"> & {
+  issueIdentifier: string;
+};
 
 const toSession = (row: RawSessionRow): SessionRow => {
   const out = { ...row } as unknown as SessionRow;
@@ -551,6 +580,65 @@ function claimRows(db: () => Database) {
   };
 }
 
+/** Narrow reads for the scheduler, the mirror and the linked-issue card. */
+function sessionLookups(read: (sql: string) => Statement) {
+  return {
+    mirrorStatus(sessionId: string): MirrorStatus | null {
+      const row = read(MIRROR_SELECT).get(sessionId) as
+        | Pick<RawSessionRow, keyof MirrorStatus>
+        | undefined;
+      return row === undefined ? null : { ...row, threadGone: row.threadGone === 1 };
+    },
+
+    runningMirror(threadId: string) {
+      return read(`SELECT session_id AS sessionId, environment_id AS environmentId, cursor_seq AS cursorSeq
+        FROM agent_sessions WHERE thread_id = ? AND state = 'running'`).get(threadId) as
+        | Pick<SessionRow, "sessionId" | "environmentId" | "cursorSeq">
+        | undefined;
+    },
+
+    /** The card needs the issue only, even while a large reply is pending. */
+    issueLink(threadId: string): IssueLink | null {
+      return (
+        (read(`SELECT organization_id AS organizationId, issue_id AS issueId,
+          issue_identifier AS issueIdentifier, issue_title AS issueTitle
+        FROM agent_sessions WHERE thread_id = ? AND issue_identifier IS NOT NULL`).get(threadId) as
+          | IssueLink
+          | undefined) ?? null
+      );
+    },
+
+    threadsOnIssue(organizationId: string, issueId: string): string[] {
+      return (
+        read(`SELECT thread_id AS id FROM agent_sessions
+        WHERE organization_id = ? AND issue_id = ? AND thread_id IS NOT NULL`).all(
+          organizationId,
+          issueId,
+        ) as Array<{ id: string }>
+      ).map((row) => row.id);
+    },
+
+    /** Check for a stuck step without loading its turn message or pending final. */
+    hasDeadline(sessionId: string, lane: Lane, deadline: number): boolean {
+      return (
+        read(`SELECT 1 FROM agent_sessions WHERE session_id = ? AND ${LANE_COLUMN[lane]} = ?`).get(
+          sessionId,
+          deadline,
+        ) !== undefined
+      );
+    },
+
+    /** The earliest `lane` deadline still in the future, or null. Past ones are in flight or about to be. */
+    nextDueAt(lane: Lane, now: number): number | null {
+      const column = LANE_COLUMN[lane];
+      const row = read(`SELECT MIN(${column}) AS at FROM agent_sessions WHERE ${column} > ?`).get(
+        now,
+      ) as { at: number | null };
+      return row.at;
+    },
+  };
+}
+
 /** Session rows and each lane's deadline. */
 function sessionRows(db: () => Database) {
   const patch = (
@@ -574,12 +662,19 @@ function sessionRows(db: () => Database) {
     return result.changes === 1;
   };
 
+  // Only the fixed SELECTs below (including six lane variants). Reuse their
+  // compiled SQL, never their results, and only on the same bb storage handle.
+  const reads = new Map<string, Statement>();
+  const read = (sql: string) => {
+    const conn = db();
+    const cached = reads.get(sql);
+    if (cached?.database === conn) return cached;
+    const statement = conn.prepare(sql);
+    reads.set(sql, statement);
+    return statement;
+  };
   const rows = (sql: string, ...params: Array<string | number | null>): SessionRow[] =>
-    (
-      db()
-        .prepare(sql)
-        .all(...params) as RawSessionRow[]
-    ).map(toSession);
+    (read(sql).all(...params) as RawSessionRow[]).map(toSession);
 
   return {
     /**
@@ -620,14 +715,7 @@ function sessionRows(db: () => Database) {
       return rows(`${SELECT} WHERE thread_id = ?`, threadId)[0] ?? null;
     },
 
-    /** The sessions on one issue that have a thread: the readers of its linked-issue card. */
-    sessionsOnIssue(organizationId: string, issueId: string): SessionRow[] {
-      return rows(
-        `${SELECT} WHERE organization_id = ? AND issue_id = ? AND thread_id IS NOT NULL`,
-        organizationId,
-        issueId,
-      );
-    },
+    ...sessionLookups(read),
 
     /** Applies `changes`; with `whenState`, only while the row is in that state. Returns whether it changed. */
     patchSession: patch,
@@ -636,15 +724,6 @@ function sessionRows(db: () => Database) {
     dueSessions(lane: Lane, now: number, limit: number): SessionRow[] {
       const column = LANE_COLUMN[lane];
       return rows(`${SELECT} WHERE ${column} <= ? ORDER BY ${column} LIMIT ?`, now, limit);
-    },
-
-    /** The earliest `lane` deadline still in the future, or null. Past ones are in flight or about to be. */
-    nextDueAt(lane: Lane, now: number): number | null {
-      const column = LANE_COLUMN[lane];
-      const row = db()
-        .prepare(`SELECT MIN(${column}) AS at FROM agent_sessions WHERE ${column} > ?`)
-        .get(now) as { at: number | null };
-      return row.at;
     },
 
     /** Every running session's thread: the threads whose bb events matter. */

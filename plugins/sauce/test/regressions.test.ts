@@ -66,7 +66,12 @@ function fakeSauce() {
       capacity: model.capacity,
     };
   };
+  const canvasState = () =>
+    model.url === SESSION
+      ? { ended: model.ended, device: model.device, value: model.canvas }
+      : null;
   const evaluate = (script: string): unknown => {
+    if (script.includes("getBoundingClientRect")) return canvasState();
     if (script.includes("location.host")) return state();
     if (script.includes("service=googleTree")) {
       // Google asks for the password again: the tab stays on accounts.google.com.
@@ -83,7 +88,6 @@ function fakeSauce() {
     }
     if (script.includes('innerText.trim() === "Start Test"'))
       return script.includes(".some(") ? true : model.startDisabled ? "disabled" : "enabled";
-    if (script.includes("getBoundingClientRect")) return model.canvas;
     if (script.includes("activeElement")) return model.shellFocused;
     if (script.includes("End Session|End|Yes|Confirm")) return 0;
     if (script.includes("n.parentElement")) return null; // the shell panel's output

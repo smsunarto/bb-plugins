@@ -159,22 +159,21 @@ export function registerSessions(
   };
 
   const changed = (threadId: string, change: Parameters<typeof mirror.onThreadChange>[1]) => {
-    const session = store.sessionByThread(threadId);
-    if (session === null || session.state !== "running") return;
-    mirror.onThreadChange(session, change);
-    wake();
+    if (mirror.onThreadChange(threadId, change)) wake();
   };
-  bb.events.on("experimental_thread.events", ({ thread }) => {
-    if (runningThreads.has(thread.id)) changed(thread.id, { environmentId: thread.environmentId });
+  bb.events.on("experimental_thread.events", ({ thread, sequence }) => {
+    if (runningThreads.has(thread.id)) {
+      changed(thread.id, { kind: "events", sequence, environmentId: thread.environmentId });
+    }
   });
   bb.events.on("thread.idle", ({ thread }) => {
     if (!runningThreads.has(thread.id)) return;
-    changed(thread.id, {});
+    changed(thread.id, { kind: "idle" });
     // A PR is often opened at the end of a turn.
     prSoon(5_000);
   });
   bb.events.on("thread.failed", ({ thread, error }) => {
-    if (runningThreads.has(thread.id)) changed(thread.id, { failed: error });
+    if (runningThreads.has(thread.id)) changed(thread.id, { kind: "failed", error });
   });
   const gone = ({ thread }: { thread: { id: string } }) => {
     if (!runningThreads.delete(thread.id)) return;
@@ -204,8 +203,7 @@ export function registerSessions(
       // Only a step that ran to its end; an interrupted one (bb stopping) left the row as it was on purpose.
       Effect.tap(() =>
         Effect.sync(() => {
-          const after = store.session(row.sessionId);
-          if (after !== null && after[column] !== null && after[column] === dispatched) {
+          if (dispatched !== null && store.hasDeadline(row.sessionId, lane, dispatched)) {
             store.patchSession(row.sessionId, { [column]: now() + STUCK_MS }, now());
           }
         }),

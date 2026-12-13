@@ -75,6 +75,31 @@ const turnStart = (threadId: string) =>
 const CLOUD = ["acp", "--cloud"];
 const LOCAL = ["acp"];
 
+test("streaming text passes without decoding until a Cloud turn end needs settling", (t) => {
+  const { settler, out, advance } = harness();
+  settler.beforeInbound(start("thr_l", LOCAL));
+  const parse = t.mock.method(JSON, "parse");
+  settler.write(text("thr_l", "hello"));
+  settler.write(end("thr_l"));
+  assert.equal(parse.mock.callCount(), 0);
+
+  settler.beforeInbound(start("thr_c", CLOUD));
+  parse.mock.resetCalls();
+  settler.write(text("thr_c", "stream"));
+  assert.equal(parse.mock.callCount(), 0);
+  const boundary = end("thr_c").replace("turn.boundary", "turn\\u002eboundary");
+  settler.write(boundary);
+  settler.write(text("thr_c", "late"));
+  advance(100);
+  assert.deepEqual(out, [
+    text("thr_l", "hello"),
+    end("thr_l"),
+    text("thr_c", "stream"),
+    text("thr_c", "late"),
+    boundary,
+  ]);
+});
+
 test("a Cloud turn's end waits for the late final message, which lands first", () => {
   const { settler, out, advance } = harness();
   settler.beforeInbound(start("thr_c", CLOUD));

@@ -114,6 +114,15 @@ export function createTurnSettler(options: TurnSettlerOptions): TurnSettler {
 
   return {
     write(line) {
+      // Before a Cloud end is held, only a turn boundary can change delivery.
+      // Fall back to parsing for JSON escapes that could spell the kind.
+      if (
+        cloudThreads.size === 0 ||
+        (held.size === 0 && !line.includes("turn.boundary") && !line.includes("\\u"))
+      ) {
+        write(line);
+        return;
+      }
       const delta = classifyDeltaLine(line);
       if (delta === null) {
         write(line);

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import * as contracts from "./src/contracts.js";
 import type {
   AccountPoolConfig,
   AccountSummary,
@@ -259,6 +260,66 @@ describe("Account Pool settings", () => {
     expect(slot.getAllByText("Loading…")).toHaveLength(2);
     live.resolve(status());
     expect(await slot.findByText("person@example.com")).toBeTruthy();
+  });
+
+  it("skips unchanged account plans while editing and refreshes only the updated row", async () => {
+    const plans = vi.spyOn(contracts, "accountPlan");
+    let utilization = 0.21;
+    const slot = render([], {
+      "status.get": () =>
+        status([
+          account({ limitWindows: [claudeWindow("primary", utilization)] }),
+          account({
+            id: "22222222-2222-4222-8222-222222222222",
+            label: "Backup",
+            email: null,
+          }),
+        ]),
+    });
+    expect(await slot.findAllByText("21%")).toHaveLength(2);
+    fireEvent.click(slot.getByText("Advanced"));
+    const input = await slot.findByLabelText("Anthropic upstream base URL");
+    plans.mockClear();
+    fireEvent.change(input, { target: { value: "https://example.org" } });
+    expect(slot.getByDisplayValue("https://example.org")).toBe(input);
+    expect(plans).not.toHaveBeenCalled();
+
+    utilization = 0.44;
+    await slot.emitRealtime("accounts-changed", {});
+    expect(await slot.findByText("44%")).toBeTruthy();
+    expect(slot.getByText("21%")).toBeTruthy();
+    expect(plans).toHaveBeenCalledTimes(1);
+    expect(slot.getByDisplayValue("https://example.org")).toBe(input);
+  });
+
+  it("updates relative labels on the minute tick even without a new status", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const slot = render(
+        [
+          account({
+            lastUsedAt: now,
+            status: "exhausted",
+            limitWindows: [
+              claudeWindow("primary", 1, { status: "rejected", resetAt: now + 120_000 }),
+            ],
+          }),
+        ],
+        {},
+        undefined,
+        "reconnecting",
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(slot.getByText("used just now")).toBeTruthy();
+      expect(slot.getByText("Exhausted · resets in 2m")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(slot.getByText("used 1 min ago")).toBeTruthy();
+      expect(slot.getByText("Exhausted · resets in 1m")).toBeTruthy();
+      expect(slot.rpcCalls.filter(({ method }) => method === "status.get")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("marks a row as refreshing while its usage refresh is in flight", async () => {

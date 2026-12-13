@@ -1,7 +1,14 @@
 import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { BrowserCommandError, BrowserUnavailableError, type BrowserRunner } from "./browser.ts";
-import { pngEncode, pngGrayThumbnail, pngPixels, pngSize, turnPixels } from "./png.ts";
+import {
+  pixelsGrayThumbnail,
+  pngEncode,
+  pngGrayThumbnail,
+  pngPixels,
+  pngSize,
+  turnPixels,
+} from "./png.ts";
 
 /**
  * Sauce Labs Live, driven through its web app. The account is on a Live Testing
@@ -198,21 +205,39 @@ function correlation(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return varA === 0 || varB === 0 ? 0 : cross / Math.sqrt(varA * varB);
 }
 
-const STATE_SCRIPT = `(() => {
-  const text = document.body ? document.body.innerText : "";
+const SESSION_HOST = "app.saucelabs.com";
+const SESSION_PATH = "/live/mobile/";
+const SESSION_DETAILS = `
   const ended = [...document.querySelectorAll("h1,h2,h3,h4")].some((h) => /test session has ended/i.test(h.innerText));
   const header = [...document.querySelectorAll("[tabindex]")].map((e) => e.innerText && e.innerText.trim()).find((t) => t && / - (Android|iOS|iPadOS) /.test(t) && t.length < 80);
+`;
+
+const STATE_SCRIPT = `(() => {
+  ${SESSION_DETAILS}
   return {
     url: location.href,
     host: location.host,
     path: location.pathname,
     ended,
     device: header || null,
-    capacity: /reached your testing capacity/i.test(text),
+    capacity: /reached your testing capacity/i.test(document.body ? document.body.innerText : ""),
   };
 })()`;
 
 const CANVAS = "canvas.testobject-device__canvas";
+
+/** Read the hit target and geometry from the same layout, before sending any input. */
+const CANVAS_SCRIPT = `(checkCover => {
+  const canvas = document.querySelector(${JSON.stringify(CANVAS)});
+  if (!canvas) return null;
+  const { left, top, width, height } = canvas.getBoundingClientRect();
+  if (!checkCover) return { left, top, width, height, cover: null };
+  const topElement = document.elementFromPoint(left + width / 2, top + height / 2);
+  const covered = topElement && topElement !== canvas && !canvas.contains(topElement)
+    && canvas.parentElement?.contains(topElement);
+  const cover = covered ? (topElement.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80) || "an overlay" : null;
+  return { left, top, width, height, cover };
+})`;
 
 /** Sauce's App Management page, and its file input for uploading a build to app storage. */
 const APP_MANAGEMENT = "https://app.saucelabs.com/app-management";
@@ -324,9 +349,9 @@ function saucePageBasics(browser: BrowserRunner, deps: SaucePageDeps) {
     const kind: PageState["kind"] =
       raw.host === "accounts.saucelabs.com"
         ? "signed_out"
-        : raw.host !== "app.saucelabs.com"
+        : raw.host !== SESSION_HOST
           ? "other"
-          : raw.path.startsWith("/live/mobile/")
+          : raw.path.startsWith(SESSION_PATH)
             ? raw.ended
               ? "session_ended"
               : "session"
@@ -957,47 +982,66 @@ function sauceSessionControl(
     return true;
   }
 
+  function noSession(ended: boolean): never {
+    const restarted = launchesAtStart !== null && (browser.launches?.() ?? 0) > launchesAtStart;
+    throw new SauceError(
+      "no_session",
+      ended
+        ? "The live session has ended (Sauce ends idle sessions after a few minutes)."
+        : restarted
+          ? "The shared Sauce browser restarted, which closed the session page."
+          : "No live session is open.",
+      restarted
+        ? "Sauce may keep the slot busy for several minutes. Run `bb sauce status`; on capacity_reached, wait and retry `bb sauce start`."
+        : "Start one with `bb sauce start`.",
+    );
+  }
+
   async function requireSession(): Promise<PageState> {
     const current = await state();
-    if (current.kind !== "session") {
-      const restarted = launchesAtStart !== null && (browser.launches?.() ?? 0) > launchesAtStart;
-      throw new SauceError(
-        "no_session",
-        current.kind === "session_ended"
-          ? "The live session has ended (Sauce ends idle sessions after a few minutes)."
-          : restarted
-            ? "The shared Sauce browser restarted, which closed the session page."
-            : "No live session is open.",
-        restarted
-          ? "Sauce may keep the slot busy for several minutes. Run `bb sauce status`; on capacity_reached, wait and retry `bb sauce start`."
-          : "Start one with `bb sauce start`.",
-      );
-    }
+    if (current.kind !== "session") noSession(current.kind === "session_ended");
     return current;
   }
 
-  /** The device canvas; it mounts a moment after the session page shows, so wait for it. */
-  async function canvasRect(): Promise<Rect> {
-    const rect = await poll(
+  /**
+   * Each eval starts a process. Check the session and run a read-only probe together,
+   * without reading the entire page for the catalog's capacity banner on every poll.
+   */
+  async function readSession<T>(probe: string) {
+    const result = await evaluate<
+      { ended: true } | { ended: false; device: string | null; value: T } | null | undefined
+    >(`(() => {
+      if (location.host !== ${JSON.stringify(SESSION_HOST)} || !location.pathname.startsWith(${JSON.stringify(SESSION_PATH)})) return null;
+      ${SESSION_DETAILS}
+      if (ended) return { ended: true };
+      return { ended: false, device: header || null, value: ${probe} };
+    })()`);
+    // Only a confirmed departure should release the caller's lease.
+    if (result === undefined)
+      throw new SauceError("page_changed", "The Sauce browser returned no session reading.");
+    if (result === null || result.ended) noSession(result?.ended ?? false);
+    return result;
+  }
+
+  /** The canvas mounts a moment after the session header. */
+  async function canvasFrame(checkCover = false) {
+    const frame = await poll(
       10_000,
       async () => {
-        const found = await evaluate<Rect | null>(`(() => {
-          const c = document.querySelector(${JSON.stringify(CANVAS)});
-          if (!c) return null;
-          const r = c.getBoundingClientRect();
-          return { left: r.left, top: r.top, width: r.width, height: r.height };
-        })()`);
-        return found && found.width >= 10 ? found : null;
+        const { device, value: rect } = await readSession<(Rect & { cover: string | null }) | null>(
+          `${CANVAS_SCRIPT}(${checkCover})`,
+        );
+        return rect && rect.width >= 10 ? { device, rect } : null;
       },
       500,
     );
-    if (!rect)
+    if (!frame)
       throw new SauceError(
         "page_changed",
         "The device screen did not appear on the session page within 10 s.",
         "Run `bb sauce status`; if it says session_mine, run `bb sauce look` again.",
       );
-    return rect;
+    return frame;
   }
 
   /**
@@ -1020,17 +1064,7 @@ function sauceSessionControl(
    * app...", for a minute or more on iOS). The overlay takes every pointer event, so
    * a touch sent then would report success and reach nothing. Measured 2026-11-15.
    */
-  async function requireUncovered(what: string) {
-    const cover = await evaluate<unknown>(`(() => {
-      const canvas = document.querySelector(${JSON.stringify(CANVAS)});
-      if (!canvas) return null;
-      const r = canvas.getBoundingClientRect();
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (!top || top === canvas || canvas.contains(top)) return null;
-      const frame = canvas.parentElement;
-      if (!frame || !frame.contains(top)) return null;
-      return (top.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80) || "an overlay";
-    })()`);
+  function requireUncovered(what: string, cover: string | null) {
     if (typeof cover === "string")
       throw new SauceError(
         "not_ready",
@@ -1039,12 +1073,10 @@ function sauceSessionControl(
       );
   }
 
-  /** The session and its canvas in one read; the canvas mounts a moment after the page. */
   async function pointerFrame(rotation: number) {
-    const session = await requireSession();
-    const rect = await canvasRect();
-    await requireUncovered("The touch");
-    return { rect, pointer: pointerRotation(rotation, session.device, rect) };
+    const { device, rect } = await canvasFrame(true);
+    requireUncovered("The touch", rect.cover);
+    return { rect, pointer: pointerRotation(rotation, device, rect) };
   }
 
   /** `rotation` is the screenshot's (picture) rotation; touches go through pointerRotation. */
@@ -1095,12 +1127,11 @@ function sauceSessionControl(
    * twice, it clicks once. `turned` tells whether a click was needed.
    */
   async function orient(target: Orientation): Promise<{ turned: boolean }> {
-    await requireSession();
-    if (orientationOf(await canvasRect()) === target) return { turned: false };
+    if (orientationOf((await canvasFrame()).rect) === target) return { turned: false };
     await clickMenu("Rotate Device");
     const turned = await poll(
       ORIENT_TIMEOUT_MS,
-      async () => orientationOf(await canvasRect()) === target,
+      async () => orientationOf((await canvasFrame()).rect) === target,
       400,
     );
     if (!turned)
@@ -1117,7 +1148,8 @@ function sauceSessionControl(
     abortStart,
     endSession,
     requireSession,
-    canvasRect,
+    canvasFrame,
+    readSession,
     requireUncovered,
     tap,
     drag,
@@ -1134,7 +1166,7 @@ function sauceSessionIo(
   control: ReturnType<typeof sauceSessionControl>,
 ) {
   const { evaluate, poll, tryAction } = basics;
-  const { requireSession, canvasRect, requireUncovered, clickMenu } = control;
+  const { requireSession, canvasFrame, readSession, requireUncovered, clickMenu } = control;
 
   /** Clicks a marked element through agent-browser's download, which saves what the click downloads. */
   async function downloadMarked(markScript: string, path: string, what: string) {
@@ -1170,7 +1202,7 @@ function sauceSessionIo(
   async function canvasThumbnail(path: string, width: number, height: number) {
     try {
       await browser.run(["screenshot", CANVAS, path]);
-      return await pngGrayThumbnail(new Uint8Array(await readFile(path)), width, height);
+      return await pngGrayThumbnail(await readFile(path), width, height);
     } catch {
       return null;
     }
@@ -1188,8 +1220,7 @@ function sauceSessionIo(
     /** Upright grayscale thumbnail of the capture, for comparing one look with the next. */
     thumbnail: Uint8Array | null;
   }> {
-    await requireSession();
-    const rect = await canvasRect();
+    const { rect } = await canvasFrame();
     const canvas =
       rect.width >= rect.height
         ? { width: 48, height: Math.max(8, Math.round((48 * rect.height) / rect.width)) }
@@ -1206,7 +1237,7 @@ function sauceSessionIo(
       "Take Screenshot",
     );
     const after = await canvasThumbnail(`${path}.after.png`, canvas.width, canvas.height);
-    const bytes = new Uint8Array(await readFile(path));
+    const bytes = await readFile(path);
     const size = pngSize(bytes);
     if (!size)
       throw new SauceError("page_changed", "Sauce's Take Screenshot did not produce a PNG.");
@@ -1231,7 +1262,7 @@ function sauceSessionIo(
   async function sampleScreen(path: string): Promise<Uint8Array | null> {
     try {
       await browser.run(["screenshot", CANVAS, path]);
-      const bytes = new Uint8Array(await readFile(path));
+      const bytes = await readFile(path);
       const size = pngSize(bytes);
       if (!size || size.width < 10 || size.height < 10) return null;
       const scale = SAMPLE_EDGE / Math.max(size.width, size.height);
@@ -1268,7 +1299,7 @@ function sauceSessionIo(
         "Run `bb sauce look --full`.",
       );
     }
-    const pixels = await pngPixels(new Uint8Array(await readFile(path)));
+    const pixels = await pngPixels(await readFile(path));
     if (!pixels || pixels.width < 10 || pixels.height < 10)
       throw new SauceError(
         "page_changed",
@@ -1279,8 +1310,8 @@ function sauceSessionIo(
     const bytes = await pngEncode(upright);
     await writeFile(path, bytes);
     const scale = SAMPLE_EDGE / Math.max(upright.width, upright.height);
-    const thumbnail = await pngGrayThumbnail(
-      bytes,
+    const thumbnail = pixelsGrayThumbnail(
+      upright,
       Math.max(8, Math.round(upright.width * scale)),
       Math.max(8, Math.round(upright.height * scale)),
     );
@@ -1296,8 +1327,11 @@ function sauceSessionIo(
    * box has focus. Measured 2026-11-15.
    */
   async function focusDevice(what: string) {
-    await requireSession();
-    await requireUncovered(what);
+    const { value } = await readSession<{ cover: string | null; focused: boolean }>(
+      `({ cover: ${CANVAS_SCRIPT}(true)?.cover ?? null, focused: ${PASTE_FOCUSED} })`,
+    );
+    requireUncovered(what, value.cover);
+    if (value.focused) return;
     const focused = await poll(
       5_000,
       async () =>
@@ -1363,12 +1397,13 @@ function sauceSessionIo(
    * against a 50,000-line download for the whole log.
    */
   async function logTail(): Promise<string[]> {
-    await requireSession();
-    const read = () =>
-      evaluate<string[] | null>(`(() => {
+    const read = async () => {
+      const { value } = await readSession<string[] | null>(`(() => {
         const open = [...document.querySelectorAll("select")].some((s) => [...s.options].some((o) => o.text === "VERBOSE"));
         return open ? [...document.querySelectorAll('pre[class*="LogLine__"]')].map((line) => line.innerText) : null;
       })()`);
+      return value;
+    };
     let lines = await read();
     if (lines === null) {
       await openDeveloperTab("Device Log");

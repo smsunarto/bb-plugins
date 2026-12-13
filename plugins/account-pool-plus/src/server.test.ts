@@ -8083,6 +8083,56 @@ it("drains a streamed response before disposing the owned transport", async () =
   }
 });
 
+it("lists subscriptions by priority without reading quotas and reads only the requested usage", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "bb-usage-inventory-"));
+  const host = createFakePluginHost({ pluginId: "account-pool-plus", dataDir, sdk: sdkStubs() });
+  const fetch = vi.fn(async () => {
+    throw new Error("Disabled accounts must not contact providers");
+  });
+  const reads = vi.spyOn(QuotaStore.prototype, "get");
+  try {
+    await createAccountPoolPlugin({ fetch })(host.bb);
+    const first = accountSchema.parse({
+      id: "11111111-1111-4111-8111-111111111111",
+      provider: "claude",
+      kind: "oauth",
+      label: "First",
+      email: null,
+      enabled: false,
+      priority: 1,
+      createdAt: 0,
+      subscriptionType: null,
+      rateLimitTier: null,
+    });
+    const second = {
+      ...first,
+      id: "22222222-2222-4222-8222-222222222222",
+      provider: "codex",
+      label: "Second",
+      priority: 2,
+    };
+    await host.bb.storage.kv.set("accounts:v1", [second, first]);
+    const inventory = usageResourceListSchema.parse(
+      await host.harness.behavior.callRpc(usageListMethod, {}),
+    );
+    expect(inventory.resources.map(({ label }) => label)).toEqual(["First", "Second"]);
+    expect(reads).not.toHaveBeenCalled();
+    const result = usageMeasurementSchema.parse(
+      await host.harness.behavior.callRpc(usageFetchMethod, {
+        resourceId: second.id,
+        refresh: false,
+      }),
+    );
+    expect(result).toMatchObject({ observedAt: null, usage: { status: "error" } });
+    expect(reads.mock.calls).toEqual([[second.id]]);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    reads.mockRestore();
+    await host.harness.lifecycle.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 it("publishes pooled subscription usage without a display plugin and does not invent unobserved utilization", async () => {
   const upstream = await startUpstream((_request, response) => {
     response.end();
