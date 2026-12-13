@@ -22,7 +22,15 @@ const projectSchema = z.object({
   linkedBbProjectId: z.string().nullable(),
 });
 export type TasksProject = z.infer<typeof projectSchema> & {
-  native?: import("./native-bindings.ts").Scope;
+  // Keep the wire client usable by the ES2022 wrapper without importing Captain storage.
+  native?: {
+    captainId: string;
+    repo: {
+      bbProjectId: string;
+      linearOrganizationId?: string | null;
+      linearTeamId?: string | null;
+    };
+  };
 };
 
 const presetSchema = z.object({
