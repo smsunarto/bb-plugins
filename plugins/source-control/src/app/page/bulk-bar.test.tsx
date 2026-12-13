@@ -553,7 +553,7 @@ test("Copy links says so when bb could not write the clipboard", async () => {
 });
 
 // Round 2, finding 2: a refresh that changes the selection cancels the question it was asked about.
-test("a refresh that drops a selected row cancels Close, and nothing is written", async () => {
+test("Close survives a reorder but cancels without writing when a selected row leaves", async () => {
   let rows = [row("scott/one", 1), row("scott/two", 2)];
   const all = rows;
   const calls: unknown[] = [];
@@ -569,6 +569,13 @@ test("a refresh that drops a selected row cancels Close, and nothing is written"
   for (const r of rows) fireEvent.click(checkbox(slot, r.key));
   await choose(slot, "sc-bulk-close");
   await slot.findByRole("button", { name: "Close 2" });
+  // A change in list order alone leaves the same two pull requests selected.
+  rows = [{ ...all[0]!, sort: 3 }, all[1]!];
+  await slot.experimental_invalidateRpc([accountTag("smsunarto")]);
+  await waitFor(() =>
+    expect(slot.getAllByTestId("sc-nav-row")[0]!.getAttribute("data-key")).toBe(all[1]!.key),
+  );
+  expect(slot.getByRole("button", { name: "Close 2" })).toBeTruthy();
   // The second leaves the inbox while its pull request stays open.
   rows = [rows[0]!];
   await slot.experimental_invalidateRpc([accountTag("smsunarto")]);

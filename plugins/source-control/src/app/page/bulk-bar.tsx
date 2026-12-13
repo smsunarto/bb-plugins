@@ -46,7 +46,6 @@ import {
   type ReviewTarget,
 } from "../bulk.ts";
 import { Confirm } from "../branch-actions.tsx";
-import { copyText } from "../clipboard.ts";
 import { cx, plural } from "../format.ts";
 import { COARSE_TARGET_CLASS, Pending, TEXT_LINK } from "../ui.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -417,7 +416,11 @@ export function SelectLink({
       aria-pressed={selection.selecting}
       disabled={selection.locked}
       onClick={() => (selection.selecting ? selection.clear() : selection.start(open))}
-      className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+      className={cx(
+        TEXT_LINK,
+        "whitespace-nowrap max-md:min-w-11 max-md:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11",
+        COARSE_TARGET_CLASS,
+      )}
     >
       {selection.selecting ? "Done" : "Select"}
     </Button>
@@ -580,8 +583,8 @@ const RUNNING: Record<BulkKind, string> = {
   close: "Closing",
 };
 
-const sameKeys = (a: readonly ChangeKey[], b: readonly ChangeKey[]) =>
-  a.length === b.length && a.every((key) => b.includes(key));
+const sameKeys = (asked: readonly ChangeKey[], selected: ReadonlySet<ChangeKey>) =>
+  asked.length === selected.size && asked.every((key) => selected.has(key));
 
 /**
  * What the selection can do, and the runs that do it. Each write is pinned to
@@ -637,7 +640,7 @@ function useBulkActions(selection: BulkSelection, scope: string) {
   );
   // A refresh that adds or drops a selected Change cancels the question: its answer was about
   // another list. Adjusted while rendering, so the stale question never paints.
-  if (ask && askedKeys && !sameKeys(askedKeys, keys)) {
+  if (ask && askedKeys && !sameKeys(askedKeys, selection.selected)) {
     setAskState(null);
     setAskedKeys(null);
     setNote("The selection changed, so nothing was written. Choose the action again.");

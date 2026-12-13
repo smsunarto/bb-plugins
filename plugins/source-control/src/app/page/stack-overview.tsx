@@ -175,6 +175,46 @@ function BranchCategorySizes({
   );
 }
 
+function BranchReviewDetails({
+  branch,
+  reviewed,
+}: {
+  branch: StackBranchSummary;
+  reviewed: boolean;
+}) {
+  const progress = branchProgressMeta(branch, reviewed);
+  const attention = [
+    branch.openFindings > 0 ? plural(branch.openFindings, "finding") : null,
+    branch.unsentDrafts > 0 ? plural(branch.unsentDrafts, "draft") : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="flex w-full min-w-0 items-start justify-between gap-2 ps-7 text-xs leading-4">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="shrink-0 whitespace-nowrap text-(--tertiary-foreground) tabular-nums">
+          {plural(branch.commits, "commit")}
+        </span>
+        <BranchCategorySizes files={branch.files} categories={branch.categories} />
+        {attention ? (
+          <Badge
+            variant="count"
+            className="max-w-full whitespace-nowrap text-warning"
+            title={attention}
+          >
+            {attention}
+          </Badge>
+        ) : null}
+      </div>
+      {progress.text ? (
+        <span className={cx("shrink-0 text-[11px] whitespace-nowrap tabular-nums", progress.tone)}>
+          {progress.text}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 const OverviewBranchRow = memo(function OverviewBranchRow({
   branch,
   stepNumber,
@@ -194,13 +234,6 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
   onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
 }) {
   const reviewed = isBranchReviewed(branch);
-  const progress = branchProgressMeta(branch, reviewed);
-  const attention = [
-    branch.openFindings > 0 ? plural(branch.openFindings, "finding") : null,
-    branch.unsentDrafts > 0 ? plural(branch.unsentDrafts, "draft") : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const badgeTone = reviewed
     ? "bg-success/15 font-semibold text-success-foreground"
     : branch.current
@@ -257,26 +290,7 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
           <StateBadge state={branch.state} className="h-5 shrink-0 whitespace-nowrap" />
         </div>
 
-        <div className="flex w-full min-w-0 items-center justify-between gap-2 ps-7 text-xs leading-4">
-          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-            <span className="shrink-0 whitespace-nowrap text-(--tertiary-foreground) tabular-nums">
-              {plural(branch.commits, "commit")}
-            </span>
-            <BranchCategorySizes files={branch.files} categories={branch.categories} />
-            {attention ? (
-              <Badge variant="count" className="shrink-0 whitespace-nowrap text-warning">
-                {attention}
-              </Badge>
-            ) : null}
-          </div>
-          {progress.text ? (
-            <span
-              className={cx("shrink-0 text-[11px] whitespace-nowrap tabular-nums", progress.tone)}
-            >
-              {progress.text}
-            </span>
-          ) : null}
-        </div>
+        <BranchReviewDetails branch={branch} reviewed={reviewed} />
       </button>
       {/* Over the step badge's place: 12px in, centred on its 20px line 10px down. */}
       {selecting ? (
