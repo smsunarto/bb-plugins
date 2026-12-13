@@ -42,6 +42,12 @@ interface LifecycleDbRow {
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    railVisibility: {
+      type: "string",
+      label: "Rail visibility",
+      description: "Per-item visibility overrides. Use Threads → Customize rail to edit.",
+      default: "",
+    },
     localMachineId: {
       type: "string",
       label: "Local machine",

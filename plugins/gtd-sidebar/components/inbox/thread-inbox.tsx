@@ -54,6 +54,7 @@ import {
   forgetSidebarActions,
   publishSettleableThreads,
   publishSidebarActions,
+  usePublishNextCount,
 } from "../../lib/sidebar-actions-bridge";
 import {
   ARCHIVE_ACTION_KEY,
@@ -260,6 +261,7 @@ function InboxList({
     [shelves.captains, needsYou],
   );
   const shelvedTotal = shelvedCount(shelves);
+  usePublishNextCount(shelves.nextAction.length);
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed, toggleGroup } = useCollapsedGroups();
   const { orderedProjectIds, onProjectDrop, moveProject } = useProjectReorder(projectOrder);

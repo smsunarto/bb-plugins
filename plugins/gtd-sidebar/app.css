@@ -1008,3 +1008,71 @@
     transition: none;
   }
 }
+
+/* Rail and header share the host's control size, including coarse pointers. */
+.gtd-tile {
+  display: flex;
+  flex: none;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: var(--bb-sidebar-control-size);
+  height: var(--bb-sidebar-control-size);
+  border-radius: var(--radius-lg);
+  color: var(--sidebar-foreground);
+  cursor: pointer;
+  transition: color 150ms;
+  -webkit-tap-highlight-color: transparent;
+}
+.gtd-tile[aria-current="page"] {
+  background: var(--surface-selected);
+  color: var(--sidebar-accent-foreground);
+}
+@media (hover: hover) {
+  .gtd-tile:hover {
+    background: var(--state-hover);
+    color: var(--sidebar-accent-foreground);
+  }
+}
+.gtd-round {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--sidebar-border);
+}
+.gtd-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.gtd-rail-scroll {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.gtd-rail-scroll::-webkit-scrollbar {
+  display: none;
+}
+.gtd-rail-scroll:hover + .gtd-scrollbar[data-overflow="true"] > .gtd-scrollbar-thumb {
+  opacity: 1;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .gtd-tile {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.gtd-rail-menu {
+  scrollbar-width: none;
+}
+.gtd-rail-menu::-webkit-scrollbar {
+  display: none;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .gtd-rail-menu button,
+  .gtd-rail-menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
