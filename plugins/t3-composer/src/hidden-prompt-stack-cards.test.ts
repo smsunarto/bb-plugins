@@ -224,5 +224,28 @@ describe("t3-composer hides bb's passive prompt-stack activity", () => {
       expect(text, change).not.toBe(bundle);
       expect(needed.test(text), change).toBe(false);
     }
+
+    // bb 0.52 names the card through a per-kind lookup instead of the ternary.
+    const ternary = "return t&&n?`Background activity`:t?`Background agents`:`Background commands`";
+    const lookup =
+      "agent:{icon:`Bot`,label:`Background agent`,runningPrefix:`Running background agent:`,groupLabel:`Background agents`,noun:`background agent`},command:{icon:`Terminal`,label:`Background command`,runningPrefix:`Running background command:`,groupLabel:`Background commands`,noun:`background command`},script:{icon:`Code`,label:`Background script`,runningPrefix:`Running background script:`,groupLabel:`Background scripts`,noun:`background script`}};function YX(e){return Is(e.taskType)?`agent`:Ds(e.taskType)?`script`:`command`}function QX(e){let t=ZX(e);return t===null?`Background activity`:JX[t].groupLabel}";
+    expect(bundle).toContain(ternary);
+    const bundle052 = bundle.replace(ternary, lookup);
+    expect(needed.test(bundle052)).toBe(true);
+    const changed052 = {
+      "a label transformed after the lookup": bundle052.replace(
+        "JX[t].groupLabel}",
+        "JX[t].groupLabel.toLowerCase()}",
+      ),
+      "a renamed Background scripts label": bundle052.replace(
+        "groupLabel:`Background scripts`",
+        "groupLabel:`Scripts`",
+      ),
+      "a renamed mixed label": bundle052.replace("`Background activity`:", "`Activity`:"),
+    };
+    for (const [change, text] of Object.entries(changed052)) {
+      expect(text, change).not.toBe(bundle052);
+      expect(needed.test(text), change).toBe(false);
+    }
   });
 });

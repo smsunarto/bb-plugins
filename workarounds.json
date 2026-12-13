@@ -16,7 +16,7 @@
     {
       "id": "source-control/keyed-prediction-drop",
       "defect": "bb's keyed RPC prediction (cache.updateKey) loses an earlier accepted write to a key when a later write to the same key is predicted while the server's pushed invalidation read is in flight: the first check is unticked, the first new review comment disappears and the first dismissed finding comes back until a reload, though the server stored both.",
-      "verifiedOn": "0.52.0",
+      "verifiedOn": "0.49.0",
       "manual": "In plugins/source-control/src/app/review-data.ts, delete PendingWrites and its checks, drafts and dismissals, and predict setSelected, saveDraft, deleteDraft and dismissItem with cache.updateKey on reviewForChange again.",
       "probe": {
         "needed": null,
@@ -57,7 +57,7 @@
         "fixed": null
       },
       "afterRemoval": ["cd plugins/source-control && bun run typecheck && bun run test"],
-      "verify": "On a phone (bun scripts/phone-shot.ts start iphone-17-pro), open a thread's Source Control tab, which wraps code at phone width, and expand a file: a right swipe on its code still closes the panel. At a 700px touch viewport, open a local change's Files tab on a long file whose only wide line is far down, scroll to it, and swipe left: the code scrolls and the right panel stays shut."
+      "verify": "On a phone (bun scripts/phone-shot.ts start iphone-17-pro), open a local change's Files view and expand a file whose line is wider than the screen, including a single unbroken token: at phone width bb 0.52 wraps it, so no code scrolls sideways there; in a thread's Source Control tab, which also wraps, a right swipe on a file's code still closes the panel. At a 700px touch viewport, open a local change's Files view on a long file whose only wide line is far down, scroll to it, then swipe left on the code and back right: the code scrolls and the scroll reverses, and bb's sidebar and right panel both keep their state. Without data-no-sidebar-swipe the same left swipe opens bb's right panel and the code does not scroll."
     },
     {
       "id": "t3-composer/thread-permission-reset",
@@ -122,7 +122,7 @@
         "scripts/fixtures/bb-0.51-prompt-stack/bundle-excerpts.txt"
       ],
       "probe": {
-        "needed": "^(?=[\\s\\S]*?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\(0,\\w+\\.jsx\\)\\(\\`div\\`,\\{className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\w+\\}\\))(?=[\\s\\S]*?(\\w+)=\\(0,\\w+\\.jsxs\\)\\(\\`div\\`,\\{ref:\\w+,className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\[\\w+,\\w+\\]\\}\\)[\\s\\S]{0,600}?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\[\\1,)(?=[\\s\\S]*?\\(\\`section\\`,\\{ref:\\w+,\"aria-label\":\\w+,className:)(?=[\\s\\S]*?ariaLabel:\\`Child threads\\`)(?=[\\s\\S]*?(?:\\`Background activity\\`:\\w+\\?\\`Background agents\\`:\\`Background commands\\`|groupLabel:\\`Background agents\\`[^}]{0,80}\\}[^}]{0,200}?groupLabel:\\`Background commands\\`[^}]{0,80}\\}[^}]{0,200}?groupLabel:\\`Background scripts\\`[\\s\\S]{0,400}?===null\\?\\`Background activity\\`:\\w+\\[\\w+\\]\\.groupLabel))(?=[\\s\\S]*?\"data-child-question-row\":)(?=[\\s\\S]*?\"aria-label\":\\`Needs input\\`)(?=[\\s\\S]*?\"aria-label\":\\`Back to active child threads\\`)(?=[\\s\\S]*?\"data-presentation\":\\`inline\\`)(?=[\\s\\S]*?name:\\`CircleQuestion\\`[^}]{0,120}\"aria-label\":\\`Needs input\\`)",
+        "needed": "^(?=[\\s\\S]*?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\(0,\\w+\\.jsx\\)\\(\\`div\\`,\\{className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\w+\\}\\))(?=[\\s\\S]*?(\\w+)=\\(0,\\w+\\.jsxs\\)\\(\\`div\\`,\\{ref:\\w+,className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\[\\w+,\\w+\\]\\}\\)[\\s\\S]{0,600}?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\[\\1,)(?=[\\s\\S]*?\\(\\`section\\`,\\{ref:\\w+,\"aria-label\":\\w+,className:)(?=[\\s\\S]*?ariaLabel:\\`Child threads\\`)(?=[\\s\\S]*?(?:\\`Background activity\\`:\\w+\\?\\`Background agents\\`:\\`Background commands\\`|groupLabel:\\`Background agents\\`[^}]{0,80}\\}[^}]{0,200}?groupLabel:\\`Background commands\\`[^}]{0,80}\\}[^}]{0,200}?groupLabel:\\`Background scripts\\`[\\s\\S]{0,400}?return (\\w+)===null\\?\\`Background activity\\`:\\w+\\[\\2\\]\\.groupLabel\\}))(?=[\\s\\S]*?\"data-child-question-row\":)(?=[\\s\\S]*?\"aria-label\":\\`Needs input\\`)(?=[\\s\\S]*?\"aria-label\":\\`Back to active child threads\\`)(?=[\\s\\S]*?\"data-presentation\":\\`inline\\`)(?=[\\s\\S]*?name:\\`CircleQuestion\\`[^}]{0,120}\"aria-label\":\\`Needs input\\`)",
         "fixed": null
       },
       "afterRemoval": [
