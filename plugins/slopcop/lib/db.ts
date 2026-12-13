@@ -144,11 +144,6 @@ export const MIGRATIONS: string[] = [
      settled_at INTEGER,
      PRIMARY KEY (rule_id, repo, pr_number)
    )`,
-  // Thread events include every BB thread. Keep misses, watcher reconciliation
-  // and the Activity page independent of the size of the completed history.
-  `CREATE INDEX IF NOT EXISTS idx_runs_thread ON runs(thread_id) WHERE thread_id IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_runs_reviewing ON runs(started_at) WHERE status = 'reviewing'`,
-  `CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC)`,
 ];
 
 function hasColumn(db: Database, table: string, column: string): boolean {
@@ -289,6 +284,13 @@ const COUNTS_AS_RUN = `status NOT IN ('skipped', 'failed')`;
 export type ThreadRun = Run & { threadId: string };
 
 export function createStore(db: Database) {
+  // Some installations already used migration 20 for lens_models. These
+  // optional indexes can be installed on either schema without claiming it.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_runs_thread ON runs(thread_id) WHERE thread_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_runs_reviewing ON runs(started_at) WHERE status = 'reviewing';
+    CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
+  `);
   return {
     listRules(): Rule[] {
       return (db.prepare(`SELECT * FROM rules ORDER BY name`).all() as Row[]).map(rowToRule);

@@ -1,6 +1,6 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
-import { createStore } from "../lib/db";
+import { createStore, MIGRATIONS } from "../lib/db";
 import { AWAITING_CHILDREN_MARKER } from "../lib/dispatch";
 import type { GhClient, GhComment } from "../lib/gh";
 import { buildHeader, buildMarker } from "../lib/marker";
@@ -118,6 +118,33 @@ function makePullRequest(overrides: Partial<PullRequest> = {}): PullRequest {
     ...overrides,
   };
 }
+
+it("indexes existing runs on installs that already migrated lens models at slot 20", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
+  try {
+    const db = bb.storage.database();
+    bb.storage.migrate(db, [
+      ...MIGRATIONS.slice(0, 20),
+      "ALTER TABLE rules ADD COLUMN lens_models TEXT",
+    ]);
+    db.exec(`INSERT INTO rules (id, name, repo, triggers, conditions, created_at, updated_at, lens_models)
+      VALUES ('a', 'A', 'test/test', '[]', '[]', 0, 0, '[]')`);
+    await plugin(bb);
+    expect(db.prepare("SELECT lens_models FROM rules WHERE id = 'a'").get()).toEqual({
+      lens_models: "[]",
+    });
+    const indexes = db.prepare("SELECT name FROM pragma_index_list('runs')").all();
+    expect(indexes).toEqual(
+      expect.arrayContaining([
+        { name: "idx_runs_thread" },
+        { name: "idx_runs_reviewing" },
+        { name: "idx_runs_started" },
+      ]),
+    );
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
 
 it("loads the fork with no rules and saves a disabled rule without dispatching it", async () => {
   let { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
