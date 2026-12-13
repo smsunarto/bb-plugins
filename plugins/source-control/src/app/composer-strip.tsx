@@ -11,7 +11,8 @@ import {
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { toast } from "sonner";
 import type { ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
@@ -30,6 +31,8 @@ import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 // workaround:source-control/strip-action-margin begin
 import "./composer-strip.css";
 // workaround:source-control/strip-action-margin end
@@ -134,30 +137,37 @@ const STACKED =
 /** Under a finger on a phone, the lead reads at the composer's size. */
 const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
 /**
- * A strip button: bb's own strip actions' height and radius (its pull request
- * segment's Merge and Mark ready), so the two line up side by side; 36px
- * visually with a 44px hit box under a finger on a phone.
+ * A strip button at the height of bb's own strip actions (its pull request
+ * segment's Merge and Mark ready) on every pointer: one xs line, 2px block
+ * padding and a 1px edge on each side, as bb draws them, so both follow bb's
+ * touch type scale together, whether the theme draws the edge as a border or
+ * as an inset ring. Under a finger the 44px hit box is an invisible ::after,
+ * so it moves nothing.
  */
 const STRIP_BUTTON =
-  "relative h-5.5 shrink-0 rounded max-md:pointer-coarse:h-9 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1";
+  "relative h-[calc(1lh+0.375rem)] shrink-0 rounded max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-2.5";
 /**
  * The strip's actions: right-aligned, with the end inset bb gives its own
  * strip actions. `sc-strip-actions` lets one sit beside bb's pull request
  * action instead of splitting the row's free space with it (composer-strip.css).
+ * What a press came to is a toast, never text in this cluster, so the gap
+ * beside bb's action never changes.
  */
 const STRIP_ACTIONS = cx(
-  "ml-auto items-center gap-2 pr-2",
+  // Under a finger the row grows to 44px so bb's card, which clips, keeps the hit boxes whole.
+  "ml-auto flex shrink-0 items-center pr-2 max-md:pointer-coarse:min-h-9",
   // workaround:source-control/strip-action-margin begin
   "sc-strip-actions",
   // workaround:source-control/strip-action-margin end
 );
 /**
- * The button never shrinks. With a message beside it, a grid whose message
- * column may shrink to nothing: in a narrow strip the message truncates
- * (its full text in its title) before the button leaves the row.
+ * The summary is one button: hover or keyboard focus shows its whole text as
+ * a tooltip, and a tap, click or Enter opens it in full (a sheet on a phone),
+ * so a truncated branch reads without hover. No fill on press; under a finger
+ * an invisible ::after makes the hit box as tall as the row.
  */
-const stripActions = (message: boolean) =>
-  cx(STRIP_ACTIONS, message ? "grid grid-cols-[minmax(0,auto)_max-content]" : "flex shrink-0");
+const SUMMARY_BUTTON =
+  "relative cursor-pointer rounded-sm border-0 bg-transparent text-start font-[inherit] text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-2.5";
 
 export function StripSummary({
   threadId,
@@ -171,60 +181,94 @@ export function StripSummary({
   );
   if (!summary) return null;
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
-  const chips = attentionChips(summary);
+  const chips = attentionChips(summary).map((chip) => chip.label);
   const state = changeState(summary);
   const leadIcon = LEAD_ICONS[state.tone];
-  const [first, ...rest] = stripParts(summary, countUncommitted, merge);
+  const parts = stripParts(summary, countUncommitted, merge);
+  const [first, ...rest] = parts;
   const hasBranch = rest.some((part) => part.branch);
   const hasSiblings = segments.length > 1;
+  const whole = parts.map((part) => part.text).join(" · ");
   return (
     <SourceControlTooltips>
-      <span
-        data-bb-plugin="source-control"
-        data-testid="sc-strip"
-        className={cx(
-          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
-          hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-          STACKED,
-        )}
-        title={chips.map((chip) => chip.label).join(" · ") || undefined}
-      >
-        {first && (
-          <span
-            className={cx(
-              "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
-              first.tone,
-              LEAD_TOUCH,
-            )}
-          >
-            <Icon
-              name={leadIcon.name}
-              className={cx("size-3.5 shrink-0", leadIcon.tone)}
-              aria-hidden
-            />
-            <span className="min-w-0 truncate" title={first.text}>
-              {first.text}
-            </span>
-          </span>
-        )}
-        {rest.length > 0 && (
-          <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
-            {rest.map((part) => (
-              <span
-                key={part.text}
-                // Beside a branch, a count keeps its width and the branch truncates.
+      <Popover>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-bb-plugin="source-control"
+                data-testid="sc-strip"
+                aria-label={whole}
                 className={cx(
-                  part.tone,
-                  part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
+                  "flex min-h-6 min-w-0 items-center gap-1.5 px-2 py-1 text-xs leading-4 whitespace-nowrap",
+                  SUMMARY_BUTTON,
+                  hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+                  STACKED,
                 )}
-                title={part.text}
               >
-                {part.text}
-              </span>
-            ))}
-          </span>
-        )}
-      </span>
+                {first && (
+                  <span
+                    className={cx(
+                      "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
+                      first.tone,
+                      LEAD_TOUCH,
+                    )}
+                  >
+                    <Icon
+                      name={leadIcon.name}
+                      className={cx("size-3.5 shrink-0", leadIcon.tone)}
+                      aria-hidden
+                    />
+                    <span className="min-w-0 truncate">{first.text}</span>
+                  </span>
+                )}
+                {rest.length > 0 && (
+                  <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
+                    {rest.map((part) => (
+                      <span
+                        key={part.text}
+                        // Beside a branch, a count keeps its width and the branch truncates.
+                        className={cx(
+                          part.tone,
+                          part.branch
+                            ? "min-w-0 truncate"
+                            : hasBranch
+                              ? "shrink-0"
+                              : "min-w-0 truncate",
+                        )}
+                      >
+                        {part.text}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent>{[whole, ...chips].join(" · ")}</TooltipContent>
+        </Tooltip>
+        <PopoverContent
+          mobileTitle="Source Control"
+          align="start"
+          data-testid="sc-strip-details"
+          className="flex w-auto max-w-[min(32rem,calc(100vw-2rem))] flex-col gap-1 text-xs"
+        >
+          {parts.map((part) => (
+            <span
+              key={part.text}
+              className={cx(
+                part.branch ? "font-mono break-all text-foreground select-text" : part.tone,
+              )}
+            >
+              {part.text}
+            </span>
+          ))}
+          {chips.length > 0 ? (
+            <span className="text-muted-foreground">{chips.join(" · ")}</span>
+          ) : null}
+        </PopoverContent>
+      </Popover>
     </SourceControlTooltips>
   );
 }
@@ -241,7 +285,7 @@ export function StripAction({
   if (kind === "ship")
     return (
       <SourceControlTooltips>
-        <StripShip key={threadId} threadId={threadId} />
+        <StripShip key={threadId} threadId={threadId} branch={summary.branch?.name ?? null} />
       </SourceControlTooltips>
     );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
@@ -255,60 +299,32 @@ export function StripAction({
   return null;
 }
 
-/** A message beside a strip button: what it came to, in warning tone when it did not work. */
-function StripMessage({ text, failed = true }: { text: string | null; failed?: boolean }) {
-  return text ? (
-    <output
-      className={cx(
-        "max-w-60 truncate text-xs leading-4",
-        // Stacked, a narrow column beside the button; still one line, full text in the title.
-        "@max-[34rem]/promptbox-shell:max-w-32",
-        failed ? "text-warning" : "text-muted-foreground",
-      )}
-      title={text}
-    >
-      {text}
-    </output>
-  ) : null;
-}
-
-/** The `shipThread` call behind the strip's Ship it, and what it came to. */
-function useStripShip(threadId: string) {
+/**
+ * The `shipThread` call behind the strip's Ship it. What it came to is a
+ * toast naming the branch, so it reads in full on a phone and still makes
+ * sense after the reader has moved to another thread.
+ */
+function useStripShip(threadId: string, branch: string | null) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
-  const [sent, setSent] = useState<{ threadId: string; text: string; failed: boolean } | null>(
-    null,
-  );
   const inFlight = useRef(false);
-  const activeThread = useRef(threadId);
-  useLayoutEffect(() => {
-    activeThread.current = threadId;
-  });
   const send = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    const targetThread = threadId;
-    setSent(null);
+    const id = `sc-strip-ship:${threadId}`;
+    const failed = branch ? `Couldn't ship ${branch}` : "Couldn't ship it";
     try {
-      const result = await ship.mutate({ threadId: targetThread });
-      if (activeThread.current !== targetThread) return;
-      setSent(
-        result.ok
-          ? { threadId: targetThread, text: "Asked the agent to ship it.", failed: false }
-          : { threadId: targetThread, text: result.message, failed: true },
-      );
+      const result = await ship.mutate({ threadId });
+      if (result.ok)
+        toast.success("Asked the agent to ship it.", { id, description: branch ?? undefined });
+      else toast.error(failed, { id, description: result.message });
     } catch (error) {
-      if (activeThread.current !== targetThread) return;
-      const text = error instanceof Error ? error.message : "The request failed.";
-      setSent({ threadId: targetThread, text, failed: true });
+      const description = error instanceof Error ? error.message : "The request failed.";
+      toast.error(failed, { id, description });
     } finally {
       inFlight.current = false;
     }
   };
-  return {
-    send,
-    pending: ship.isPending,
-    sent: sent?.threadId === threadId ? sent : null,
-  };
+  return { send, pending: ship.isPending };
 }
 
 /**
@@ -316,11 +332,10 @@ function useStripShip(threadId: string) {
  * work with the repository's workflow and settle the thread once merged if
  * nothing is left, as the thread card's Ship it does.
  */
-function StripShip({ threadId }: { threadId: string }) {
-  const ship = useStripShip(threadId);
+function StripShip({ threadId, branch }: { threadId: string; branch: string | null }) {
+  const ship = useStripShip(threadId, branch);
   return (
-    <span data-bb-plugin="source-control" className={stripActions(!!ship.sent)}>
-      <StripMessage text={ship.sent?.text ?? null} failed={ship.sent?.failed} />
+    <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button
         type="button"
         size="xs"
@@ -340,10 +355,18 @@ function StripShip({ threadId }: { threadId: string }) {
 
 function StripMarkReady({ threadId, summary }: { threadId: string; summary: ChangeSummary }) {
   const draft = usePullRequestActions(threadId, summary.pullRequest ?? null);
+  const number = summary.pullRequest?.number ?? null;
+  // A refusal is a toast, as Ship it's is; the hook clears it before each press.
+  useEffect(() => {
+    if (!draft.message) return;
+    toast.error(number === null ? "Couldn't mark it ready" : `Couldn't mark #${number} ready`, {
+      id: `sc-strip-ready:${threadId}`,
+      description: draft.message,
+    });
+  }, [draft.message, number, threadId]);
   if (!draft.toggle) return null;
   return (
-    <span data-bb-plugin="source-control" className={stripActions(!!draft.message)}>
-      <StripMessage text={draft.message} />
+    <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button
         type="button"
         size="xs"

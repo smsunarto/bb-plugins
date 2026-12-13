@@ -149,7 +149,8 @@
       "verifiedOn": "0.52.0",
       "files": [
         "plugins/source-control/src/app/composer-strip.css",
-        "plugins/source-control/src/app/styles.d.ts"
+        "plugins/source-control/src/app/styles.d.ts",
+        "plugins/source-control/src/app/composer-strip-layout.test.tsx"
       ],
       "probe": {
         "needed": null,

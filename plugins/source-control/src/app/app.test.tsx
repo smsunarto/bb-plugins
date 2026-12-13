@@ -1578,7 +1578,15 @@ test("Ship it on a pushed branch with no pull request asks the thread's agent to
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
   act(() => (button as HTMLButtonElement).click());
   await waitFor(() => expect(strip.shipCalls).toEqual([{ threadId: "thread-a" }]));
-  expect(await strip.action.findByText("Asked the agent to ship it.")).toBeTruthy();
+  // What it came to is bb's toast, naming the branch, not text beside the button.
+  await waitFor(() =>
+    expect(toasts.at(-1)).toMatchObject({
+      kind: "success",
+      message: "Asked the agent to ship it.",
+      options: { id: "sc-strip-ship:thread-a", description: "scott/forge-host" },
+    }),
+  );
+  expect(strip.action.queryByText("Asked the agent to ship it.")).toBeNull();
 });
 
 /** A press the browser may not turn into a focus change, so a phone keeps the composer's keyboard up. */
