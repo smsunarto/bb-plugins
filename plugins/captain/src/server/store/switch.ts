@@ -1,0 +1,76 @@
+import type { Database } from "./migrations.ts";
+
+export const OWNER_TABLES = [
+  "captain_repos",
+  "crew_roles",
+  "asks",
+  "notes",
+  "last_seen",
+  "crew_rules",
+  "fallbacks",
+  "served_instructions",
+  "routines",
+  "task_owners",
+  "issue_threads",
+  "crew_reports",
+  "pending_adoptions",
+] as const;
+
+type Move = { source: string; successor: string; settings: string; message: string | null };
+
+export function switchTables(db: Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS model_moves (
+ source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT)`);
+  const find = db.prepare<[string, string], Move>(
+    "SELECT * FROM model_moves WHERE source=? OR successor=?",
+  );
+  return {
+    modelMove(id: string) {
+      return find.get(id, id) ?? null;
+    },
+    startMove(source: string, successor: string, settings: string) {
+      db.prepare("INSERT INTO model_moves(source,successor,settings) VALUES(?,?,?)").run(
+        source,
+        successor,
+        settings,
+      );
+    },
+    bindMove(source: string, successor: string, message: string, drive: string) {
+      db.transaction(() => {
+        db.exec("PRAGMA defer_foreign_keys = ON");
+        if (
+          db
+            .prepare("UPDATE captains SET thread_id=? WHERE thread_id=? AND archived_at IS NULL")
+            .run(successor, source).changes !== 1
+        )
+          throw new Error("Captain changed during switch");
+        for (const table of OWNER_TABLES)
+          db.prepare(`UPDATE ${table} SET captain_id=? WHERE captain_id=?`).run(successor, source);
+        for (const table of ["captain_icons", "served_instructions"])
+          db.prepare(`UPDATE ${table} SET thread_id=? WHERE thread_id=?`).run(successor, source);
+        // Running crew get the new Drive path through the normal instruction diff.
+        db.prepare(
+          "UPDATE served_instructions SET spec=json_set(spec, '$.drive', ?) WHERE captain_id=? AND json_valid(spec)",
+        ).run(drive, successor);
+        // Timeline sequence numbers are local to the predecessor. Use the task fallback.
+        for (const table of ["asks", "notes"])
+          db.prepare(`UPDATE ${table} SET message_seq=-1 WHERE captain_id=?`).run(successor);
+        for (const prefix of ["health", "default-routine"]) {
+          const before = `${prefix}:${source}:`;
+          db.prepare(
+            "UPDATE notices SET key=? || substr(key,length(?)+1) WHERE instr(key,?)=1",
+          ).run(`${prefix}:${successor}:`, before, before);
+        }
+        if (
+          db
+            .prepare("UPDATE model_moves SET message=? WHERE source=? AND successor=?")
+            .run(message, source, successor).changes !== 1
+        )
+          throw new Error("Missing model move");
+      })();
+    },
+    finishMove(source: string) {
+      db.prepare("DELETE FROM model_moves WHERE source=?").run(source);
+    },
+  };
+}

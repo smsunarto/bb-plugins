@@ -1,5 +1,7 @@
 # Captain
 
+Run `switch-model` from your terminal when the Captain is idle and its queue is empty. Crew can keep working. Preview with `--dry-run`. The successor starts from the copied Drive and `bb captain status --all`. The previous conversation stays in the archived thread. If interrupted, repeat the same command to finish the pending move before changing settings.
+
 A Captain is a long-lived bb thread that runs other threads for you. You hand it work in plain words; it briefs crew threads, checks what they report, and tells you only what needs you.
 
 A thread can be a Captain, with its own rules, Drive and repos, and it runs crew on Tasks: dispatch, verdicts, tells, asks and status (build steps 2 to 4 of the Captain spec). A background check wakes a Captain once per crew thread that stays stalled for 15 minutes and retries undelivered answers.
@@ -8,6 +10,7 @@ Each role starts crew on a model ladder set in Captain settings (Crew models): o
 
 ```sh
 bb captain new --name Plugins --repo bb-plugins [--repo rampage] [--prompt-file purpose.md]
+bb captain switch-model --captain Plugins --provider codex --model gpt-6.3-astra --reasoning medium [--dry-run]
 bb captain repo add rampage [--tasks RAMP]
 bb captain repo remove RAMP
 bb captain drive read CREW.md

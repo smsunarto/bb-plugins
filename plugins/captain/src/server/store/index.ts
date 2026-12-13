@@ -1,3 +1,4 @@
+import { switchTables } from "./switch.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { asksTables, noticesTables } from "./asks.ts";
 import { captainsTables, taskOwnersTables } from "./captains.ts";
@@ -55,6 +56,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
 
   return {
     ...captainsTables(db),
+    ...switchTables(db),
     ...taskOwnersTables(db),
     ...crewTables(db),
     ...asksTables(db),
