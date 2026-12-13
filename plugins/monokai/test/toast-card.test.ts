@@ -36,3 +36,34 @@ test("Sonner wrappers stay bare around bb’s toast card", async () => {
     await browser.close();
   }
 });
+
+test("single-row toast centers its icon and title beside the dismiss control", async () => {
+  const css = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<html class="dark"><style>:root { --spacing: .25rem } button {box-sizing:border-box} ${css}</style>
+      <ol data-sonner-toaster><li class="bb-app-toast" data-sonner-toast>
+        <div data-content><div data-title><div id="card">
+          <div style="display:flex">
+            <div id="icon" style="height:16px;width:16px"></div>
+            <div><div><div><div data-testid="app-toast-title">Sent 1 annotation to this thread.</div></div></div></div>
+            <button aria-label="Dismiss notification">×</button>
+          </div>
+        </div></div></div>
+      </li></ol></html>`);
+    const gaps = await page.locator("#card").evaluate((card) => {
+      const bounds = card.getBoundingClientRect();
+      return Array.from(
+        card.querySelectorAll("#icon, [data-testid=app-toast-title], button"),
+        (el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.top - bounds.top - (bounds.bottom - rect.bottom);
+        },
+      );
+    });
+    expect(gaps).toEqual([0, 0, 0]);
+  } finally {
+    await browser.close();
+  }
+});
