@@ -50,7 +50,7 @@ function actionRow({ pickers, draft }: { pickers: string; draft: boolean }) {
         <div class="right" data-promptbox-standard-actions>
           <span class="contents" data-t3-composer-save-action></span>
           ${draft ? voice : ""}
-          <div class="submit" data-promptbox-submit-group><button class="circle"></button></div>
+          <div class="submit" data-promptbox-submit-group><button class="circle" data-promptbox-submit-action></button></div>
         </div>
       </div>
     </form>`;
@@ -151,6 +151,49 @@ describe("the permission mode's place in the action row", () => {
       }
     });
   }
+
+  for (const device of ["desktop", "phone"] as const) {
+    for (const width of [320, 390]) {
+      it(`keeps both action groups aligned during a picker swap at ${width}px on ${device}`, async () => {
+        const page = await openPage(device, width);
+        const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: true }));
+        const loaded = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: true }));
+        expect(loaded).toEqual(fallback);
+        expect(loaded.overlap).toBe(0);
+        const centers = await page.locator("button").evaluateAll((buttons) =>
+          buttons.map((button) => {
+            const rect = button.getBoundingClientRect();
+            return Math.round(rect.y + rect.height / 2);
+          }),
+        );
+        expect(new Set(centers).size).toBe(1);
+      });
+    }
+  }
+
+  it("truncates long effort names before losing the model label on wide rows", async () => {
+    const page = await openPage("desktop", 1920);
+    const pickers = `
+      <button data-t3-model-picker-trigger>
+        <span style="display:flex;min-width:0;gap:4px">
+          <span aria-hidden="true" style="flex:none;width:16px"></span>
+          <span data-t3-model-picker-label style="overflow:hidden;width:94px">Gemini 4 Neon</span>
+        </span>
+      </button>
+      <button data-t3-traits-trigger>
+        <span data-t3-traits-label style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Extremely high reasoning effort</span>
+      </button>`;
+    await layOut(page, actionRow({ pickers, draft: true }));
+    const modelWidth = await page
+      .locator("[data-t3-model-picker-label]")
+      .evaluate((el) => el.clientWidth);
+    expect(modelWidth).toBeGreaterThanOrEqual(56);
+    expect(
+      await page
+        .locator("[data-t3-traits-label]")
+        .evaluate((el) => el.scrollWidth > el.clientWidth),
+    ).toBe(true);
+  });
 
   it("follows the + button directly when the model slot holds nothing", async () => {
     const page = await openPage("desktop", 1440);
