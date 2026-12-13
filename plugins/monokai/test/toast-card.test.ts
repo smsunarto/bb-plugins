@@ -63,6 +63,25 @@ test("single-row toast centers its icon and title beside the dismiss control", a
       );
     });
     expect(gaps).toEqual([0, 0, 0]);
+
+    // A narrow desktop window still needs the compact hit area.
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(true);
+    const dismiss = page.getByRole("button", { name: "Dismiss notification" });
+    expect(await dismiss.boundingBox()).toMatchObject({ width: 20, height: 20 });
+    const misses = await dismiss.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      const left = rect.x + rect.width / 2 - 22;
+      const top = rect.y + rect.height / 2 - 22;
+      let count = 0;
+      for (let y = 0.5; y < 44; y++) {
+        for (let x = 0.5; x < 44; x++) {
+          if (!button.contains(document.elementFromPoint(left + x, top + y))) count++;
+        }
+      }
+      return count;
+    });
+    expect(misses).toBe(0);
   } finally {
     await browser.close();
   }

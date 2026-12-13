@@ -3461,7 +3461,7 @@ diffs-container {
   /* Show more and the next action can be only 2px apart. Extend the
    * first hit area upwards and the action downwards, keeping both clear
    * of the other without changing the visible layout. */
-  @media (pointer: coarse) {
+  @media (width < 48rem), (pointer: coarse) {
     & > div > div > div > div > button,
     & button[aria-label="Dismiss notification"] {
       position: relative;
