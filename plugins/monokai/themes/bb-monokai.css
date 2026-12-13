@@ -739,11 +739,26 @@
   box-shadow: inset calc(-1 * var(--hairline-ring-width)) 0 var(--sidebar-border);
 }
 
+.dark div[data-testid="app-nav-rail"] button,
+.dark [data-sidebar-navigation-placement="rail"] + [data-testid="nav-rail-sidebar-body"] + div button {
+  border-radius: var(--radius-lg);
+}
+
+/* Bundled Navigation scrolls its destinations in the first child. */
+.dark [data-sidebar-navigation-placement="rail"] div[data-testid="app-nav-rail"] > div:first-child {
+  overflow-x: hidden;
+}
+
 @media (pointer: coarse) {
   .dark [data-sidebar-navigation-placement="rail"],
   .dark [data-sidebar-navigation-placement="rail"] + [data-testid="nav-rail-sidebar-body"] + div {
     --bb-sidebar-control-size: 44px;
     --bb-sidebar-rail-padding: 2px;
+  }
+
+  /* The 44px tile leaves only 2px before the seam for the count cutout. */
+  .dark div[data-testid="app-nav-rail"] [data-nav-rail-badge="count"] {
+    right: 0;
   }
 }
 
