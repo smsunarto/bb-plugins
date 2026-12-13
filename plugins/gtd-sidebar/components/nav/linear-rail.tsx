@@ -258,31 +258,6 @@ function Rail() {
           </div>
           <OverlayScrollbar scrollRef={ref} />
         </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button className="gtd-tile gtd-round" type="button" title="Help" aria-label="Help">
-              ?
-            </button>
-          </DropdownMenuTrigger>
-          <RailMenuContent side="right" align="end" mobileTitle="Help" className="gtd-rail-menu">
-            <DropdownMenuItem
-              onSelect={() =>
-                window.open(
-                  "https://github.com/get-bb/bb/blob/main/packages/templates/src/templates/bb-guide-overview.md",
-                  "_blank",
-                  "noopener",
-                )
-              }
-            >
-              bb guide
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => window.open("https://getbb.app/changelog", "_blank", "noopener")}
-            >
-              Changelog
-            </DropdownMenuItem>
-          </RailMenuContent>
-        </DropdownMenu>
       </nav>
     </TooltipProvider>
   );
