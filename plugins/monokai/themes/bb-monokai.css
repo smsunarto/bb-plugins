@@ -3366,13 +3366,19 @@ diffs-container {
   font-family: var(--font-sans);
 }
 
+/* Keep the dismiss control on the same line as the title. A taller
+ * control adds space below a single-line message in bb's top-aligned row. */
+.dark [data-sonner-toast].bb-app-toast {
+  --monokai-toast-line: calc(var(--spacing) * 5);
+}
+
 .dark [data-sonner-toast].bb-app-toast [data-testid="app-toast-title"] {
   display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 14px;
-  line-height: 20px;
+  line-height: var(--monokai-toast-line);
   font-weight: 500;
 }
 
@@ -3442,8 +3448,8 @@ diffs-container {
 
   & button[aria-label="Dismiss notification"] {
     position: static;
-    width: 28px;
-    height: 28px;
+    width: var(--monokai-toast-line);
+    height: var(--monokai-toast-line);
     margin: 0;
     transform: none;
     border: 0;
@@ -3455,7 +3461,7 @@ diffs-container {
   /* Show more and the next action can be only 2px apart. Extend the
    * first hit area upwards and the action downwards, keeping both clear
    * of the other without changing the visible layout. */
-  @media (pointer: coarse) {
+  @media (width < 48rem), (pointer: coarse) {
     & > div > div > div > div > button,
     & button[aria-label="Dismiss notification"] {
       position: relative;
