@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, it, spyOn } from "bun:test";
 import type { ExperimentalSidebarNavigationItem } from "@get-bb/plugin-sdk/app";
 import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 
@@ -548,7 +548,30 @@ describe("CapyNavigation", () => {
       return region;
     }
 
-    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    // Other suites run with fake timers. Give these scroll assertions their
+    // own frame clock so a stopped jsdom animation interval cannot strand them.
+    const frames = new Map<number, FrameRequestCallback>();
+    beforeEach(() => {
+      let id = 0;
+      const request = spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+        frames.set(++id, callback);
+        return id;
+      });
+      const cancel = spyOn(globalThis, "cancelAnimationFrame").mockImplementation((handle) => {
+        frames.delete(handle);
+      });
+      return () => {
+        request.mockRestore();
+        cancel.mockRestore();
+        frames.clear();
+      };
+    });
+    async function frame() {
+      await Promise.resolve(); // Deliver the drawer's MutationObserver records first.
+      const pending = [...frames.values()];
+      frames.clear();
+      for (const callback of pending) callback(performance.now());
+    }
 
     afterEach(() => {
       document.querySelector('[data-sidebar="inset"]')?.remove();
@@ -665,8 +688,23 @@ describe("Linear rail", () => {
     const button = slot.getByRole("button", { name: "New thread · Ctrl N" });
     // Vimium finds the icon-only control by its stable ID even with shortcut text.
     assert.ok(button.matches('button[data-sidebar-navigation-item="__bb__/new-thread"]'));
+    let opened = false;
+    window.addEventListener(
+      "t3-composer:new-thread",
+      (event) => {
+        opened = true;
+        event.preventDefault();
+      },
+      { once: true },
+    );
+    fireEvent.click(button);
+    assert.equal(opened, true);
+    assert.deepEqual(slot.inspection.sidebarNavigationCalls, []);
+    // An unloaded composer leaves the normal navigation intact.
+    fireEvent.click(button);
     fireEvent.click(button, { ctrlKey: true });
     assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
+      { method: "activate", itemId: "__bb__/new-thread", target: "current" },
       { method: "activate", itemId: "__bb__/new-thread", target: "tab" },
     ]);
   });
@@ -704,15 +742,15 @@ describe("Linear rail", () => {
   it("moves conditional destinations between More and the rail as badges change", async () => {
     const { onRail } = await import("../components/nav/rail-header.tsx");
     const panel = item(
-      "scott-tasks/tasks",
-      "Tasks",
-      { kind: "open-plugin-panel", pluginId: "scott-tasks", panelId: "tasks" },
+      "source-control/source-control",
+      "Source Control",
+      { kind: "open-plugin-panel", pluginId: "source-control", panelId: "source-control" },
       "extensions",
     );
     const setting = panel.id + "=When badged";
     assert.equal(onRail(panel, ""), true);
     assert.equal(onRail(panel, setting), false);
-    assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 task" } }, setting), true);
+    assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 change" } }, setting), true);
     assert.equal(onRail(panel, panel.id + "=More"), false);
   });
   it("offers New Captain in More only after discovery confirms the cached availability", async () => {

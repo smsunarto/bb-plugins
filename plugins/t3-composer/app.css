@@ -1519,3 +1519,24 @@
   visibility: hidden !important;
   pointer-events: none !important;
 }
+
+/* Scroll the draft inside the editor, leaving room for context and send controls. */
+[data-persistent-drawer-content] [data-t3-new-thread] [data-promptbox-editor-scroll] {
+  --composer-editor-available-height: max(
+    48px,
+    calc(
+      92dvh - var(--bb-drawer-keyboard-inset, 0px) - env(safe-area-inset-top, 0px) -
+        env(safe-area-inset-bottom, 0px) - var(--t3-sheet-controls, 17rem) - 4rem
+    )
+  );
+}
+
+/* Leave the touch target beside the project picker for Monokai's clear action. */
+@media (width < 48rem) {
+  [data-t3-new-thread]
+    [data-app-composer][data-t3-composer-host]
+    > [data-new-thread-footer]
+    button[data-state][data-promptbox-project-control] {
+    max-width: calc(100% - 2.75rem);
+  }
+}

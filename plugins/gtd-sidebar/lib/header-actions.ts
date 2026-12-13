@@ -1,3 +1,4 @@
+import { requestNewThread } from "./new-thread";
 // New thread and Settle for the open thread's header on a phone. bb folds
 // every header action into the header's "…" thread menu at compact width, so
 // on a phone they are rows of that menu, placed after bb's own "Open
@@ -25,7 +26,15 @@ export const newThreadHeaderAction: PluginThreadActionRegistration<boolean> = {
       ? {
           label: "New thread",
           icon: "Edit",
-          run: () => navigate.toCompose({ projectId: thread.projectId, focusPrompt: true }),
+          run: () =>
+            requestNewThread(
+              thread.projectId,
+              () => navigate.toCompose({ projectId: thread.projectId, focusPrompt: true }),
+              // The action row disappears with the menu.
+              document.querySelector<HTMLElement>(
+                'button[aria-label="Thread actions"][aria-haspopup="menu"]',
+              ),
+            ),
         }
       : null,
 };

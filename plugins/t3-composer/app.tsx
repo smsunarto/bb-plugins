@@ -1,3 +1,5 @@
+import { useImperativeHandle, useContext } from "react";
+import { PopupComposer, NewThreadOverlay, openNewThread } from "./src/new-thread/overlay";
 import {
   definePluginApp,
   experimental_useComposerRenderer as useComposerRenderer,
@@ -8,7 +10,7 @@ import { useCaptainProjectGuard } from "./src/captain-projects/useCaptainProject
 // workaround:t3-composer/prompt-stack-banner-chrome begin
 import { mountPromptStackBannerStyle } from "./src/prompt-stack-banner-style";
 // workaround:t3-composer/prompt-stack-banner-chrome end
-import { ComposerHandleProvider } from "./src/composer-handle";
+import { ComposerHandleProvider, useComposerHandle } from "./src/composer-handle";
 import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import "./src/composer.css";
@@ -17,8 +19,10 @@ import "./app.css";
 import "./src/hidden-prompt-stack-cards.css";
 // workaround:t3-composer/hide-prompt-stack-activity end
 
-/** Applies setting keywords typed in the draft; renders nothing. */
-function SettingKeywords() {
+/** Applies setting keywords and remembers the popup's selections. */
+function ComposerSettings() {
+  const composer = useComposerHandle();
+  useImperativeHandle(useContext(PopupComposer), () => composer, [composer]);
   useSettingKeywords();
   return null;
 }
@@ -35,7 +39,7 @@ function T3Composer() {
   const { onCollapse: _onCollapse, compact: _compact, ...expanded } = input;
   return (
     <ComposerHandleProvider>
-      <SettingKeywords />
+      <ComposerSettings />
       <CaptainProjectGuard />
       <PromptBoxInternal {...expanded} />
     </ComposerHandleProvider>
@@ -43,6 +47,13 @@ function T3Composer() {
 }
 
 export default definePluginApp((app) => {
+  app.commands.register({
+    id: "new-thread",
+    title: "New thread",
+    defaultShortcut: { mod: true, key: "n" },
+    run: ({ projectId }) => openNewThread(projectId),
+  });
+  app.slots.experimental_appOverlay({ id: "new-thread", component: NewThreadOverlay });
   // BB's branch picker, styled like the machine selector beside it.
   app.contentScripts.register({
     id: "branch-picker-style",

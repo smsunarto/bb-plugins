@@ -1,0 +1,157 @@
+import { useId, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  experimental_NewThreadComposer as Composer,
+  experimental_useRpcMutation as useRpcMutation,
+  useBbNavigate,
+  type NewThreadRequest,
+  type ComposerSelection,
+} from "@get-bb/plugin-sdk/app";
+import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
+import { Icon } from "@bb-plugins/ui/icon";
+import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
+import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
+import { useMediaQuery, usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
+import { newThreadContract } from "./contract";
+
+// The context rows, attachments and toolbar all change height independently.
+// Measure the natural content inside the scroll region, never the capped drawer.
+export function measureSheet(body: HTMLDivElement) {
+  const observer = new ResizeObserver(([entry]) => {
+    const editor = body.querySelector<HTMLElement>("[data-promptbox-editor-scroll]");
+    if (!entry || !editor) return;
+    const chrome = Math.ceil(entry.contentRect.height - editor.offsetHeight);
+    body.style.setProperty("--t3-sheet-controls", chrome + "px");
+  });
+  observer.observe(body);
+  return () => observer.disconnect();
+}
+
+export default function Popup({
+  draftKey,
+  seed,
+  close,
+}: {
+  draftKey: string;
+  seed: ComposerSelection;
+  close: (restore: boolean) => void;
+}) {
+  const titleId = useId();
+  const navigate = useBbNavigate();
+  const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const sheet = useMediaQuery("(max-width: 767px), (pointer: coarse)");
+  const reduced = usePrefersReducedMotion();
+  const scope = usePortalScopeProps();
+  async function submit(request: NewThreadRequest) {
+    setError(null);
+    setSending(true);
+    try {
+      const result = await start.mutate(request);
+      close(false);
+      navigate.toThread(result.threadId);
+    } catch (cause) {
+      setSending(false);
+      setError(cause instanceof Error ? cause.message : "Could not start the thread.");
+      throw cause;
+    }
+  }
+  function dismiss(open: boolean) {
+    if (!open && !sending) close(true);
+  }
+  const content = (
+    <>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+
+      <Composer
+        draftKey={draftKey}
+        defaultProjectId={seed.projectId}
+        defaultEnvironment={seed.environment}
+        defaultProviderId={seed.providerId}
+        defaultModel={seed.model}
+        defaultReasoningLevel={seed.reasoningLevel}
+        defaultPermissionMode={seed.permissionMode}
+        defaultServiceTier={seed.serviceTier}
+        layout="document"
+        focusRequest={1}
+        onSubmit={submit}
+      />
+    </>
+  );
+  const icon = <Icon name="X" className="size-4" />;
+  const control =
+    "flex items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  if (sheet)
+    return (
+      <PersistentResponsiveDrawerShell
+        open
+        onOpenChange={dismiss}
+        motionDurationMs={reduced ? 0 : 150}
+        labelledBy={titleId}
+      >
+        <div
+          data-t3-new-thread=""
+
+          className="min-h-0 overflow-y-auto px-3 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          <div ref={measureSheet} className="grid grid-cols-[minmax(0,1fr)] gap-1">
+            <div className="flex min-w-0 items-center justify-between pl-1">
+              <h2 id={titleId} className="truncate text-sm font-medium">
+                New thread
+              </h2>
+              <button
+                type="button"
+                disabled={sending}
+                aria-label="Close"
+                onClick={() => dismiss(false)}
+                className={control + " size-11"}
+              >
+                {icon}
+              </button>
+            </div>
+            {content}
+          </div>
+        </div>
+      </PersistentResponsiveDrawerShell>
+    );
+  // A modal Radix root blocks bb's portaled pickers. Only dismiss on the scrim.
+  return (
+    <Dialog open modal={false} onOpenChange={dismiss}>
+      {createPortal(
+        <div
+          {...scope}
+          data-t3-scrim=""
+          aria-hidden
+          className="fixed inset-0 z-50 bg-background/60"
+        />,
+        document.body,
+      )}
+      <DialogContent
+        hideCloseButton
+        aria-describedby={undefined}
+        data-t3-new-thread=""
+
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => event.preventDefault()}
+        onInteractOutside={(event) => {
+          if (!(event.target instanceof Element && event.target.hasAttribute("data-t3-scrim")))
+            event.preventDefault();
+        }}
+        className="max-h-[92dvh] max-w-3xl gap-2 overflow-y-auto p-3 shadow-xl transition-opacity duration-150 motion-reduce:animate-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <div className="flex min-w-0 items-center justify-between pl-1">
+          <DialogTitle className="truncate text-sm font-medium">New thread</DialogTitle>
+          <DialogClose disabled={sending} aria-label="Close" className={control + " size-7"}>
+            {icon}
+          </DialogClose>
+        </div>
+        {content}
+      </DialogContent>
+    </Dialog>
+  );
+}
