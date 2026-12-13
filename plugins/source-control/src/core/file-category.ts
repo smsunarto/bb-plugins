@@ -24,14 +24,6 @@ export const FILE_CATEGORY_GROUP_TITLE: Record<FileCategory, string> = {
   generated: "Generated files and lockfiles",
 };
 
-export const FILE_CATEGORY_ORDER: Record<FileCategory, number> = {
-  code: 0,
-  test: 1,
-  docs: 2,
-  testdata: 3,
-  generated: 4,
-};
-
 export type ClassifiableFile = {
   path: string;
   kind?: string;
@@ -158,6 +150,24 @@ export function classifyFile(fileOrPath: string | ClassifiableFile): FileCategor
   if (matchesTestPath(fileOrPath.path)) return "test";
   if (matchesDocsPath(fileOrPath.path)) return "docs";
   return "code";
+}
+
+/** Nonempty categories in reading order, preserving input order within each. */
+export function groupByCategory<F extends ClassifiableFile>(files: readonly F[]) {
+  const buckets = new Map<FileCategory, F[]>();
+  for (const file of files) {
+    const category = classifyFile(file);
+    let list = buckets.get(category);
+    if (!list) {
+      list = [];
+      buckets.set(category, list);
+    }
+    list.push(file);
+  }
+  return FILE_CATEGORIES.flatMap((category) => {
+    const list = buckets.get(category);
+    return list ? [{ category, files: list }] : [];
+  });
 }
 
 /**

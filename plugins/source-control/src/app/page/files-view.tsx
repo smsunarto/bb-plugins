@@ -31,12 +31,7 @@ import { toast } from "sonner";
 import { guardCodeSwipe, recheckCodeSwipe } from "../code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { describeProblem, type FilePatch } from "../../core/change.ts";
-import {
-  classifyFile,
-  collapsedReason,
-  FILE_CATEGORIES,
-  type FileCategory,
-} from "../../core/file-category.ts";
+import { collapsedReason, groupByCategory } from "../../core/file-category.ts";
 import { readingOrder, viewedAtHead, viewedBlob } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import { startsCollapsed, type ChangeFile, type ReviewRevision } from "../../core/review.ts";
@@ -1494,25 +1489,6 @@ function FilesTreeSidebar({
       )}
     </aside>
   );
-}
-
-type CategorySection = { category: FileCategory; files: ChangeFile[] };
-
-function groupByCategory(files: readonly ChangeFile[]): CategorySection[] {
-  const buckets = new Map<FileCategory, ChangeFile[]>();
-  for (const file of files) {
-    const category = classifyFile(file);
-    let list = buckets.get(category);
-    if (!list) {
-      list = [];
-      buckets.set(category, list);
-    }
-    list.push(file);
-  }
-  return FILE_CATEGORIES.flatMap((category) => {
-    const list = buckets.get(category);
-    return list && list.length > 0 ? [{ category, files: list }] : [];
-  });
 }
 
 function FilesCardList({

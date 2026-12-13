@@ -170,6 +170,25 @@ test("useMergedChanges preserves filtered-out live rows while evicting removed r
   expect(result.current.order.find((r) => r.key === b.key)).not.toBe(initialB);
 });
 
+test("FileTree keeps equal folder names under different parents separate when flattening", () => {
+  const files = ["b/src/z.ts", "a/src/c.ts", "b/src/a.ts", "a/src/d.ts"].map(makeFile);
+  const onSelect = vi.fn();
+  const view = render(<FileTree files={files} current={null} onSelect={onSelect} />);
+  const items = () => view.getAllByRole("treeitem");
+  expect(items().map((item) => item.getAttribute("data-tree-key"))).toEqual([
+    "folder:a/src",
+    "file:a/src/c.ts",
+    "file:a/src/d.ts",
+    "folder:b/src",
+    "file:b/src/a.ts",
+    "file:b/src/z.ts",
+  ]);
+  fireEvent.click(items()[0]!);
+  expect(items()).toHaveLength(4);
+  fireEvent.click(items()[2]!);
+  expect(onSelect).toHaveBeenCalledWith("b/src/a.ts");
+});
+
 test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation", () => {
   const files = [makeFile("src/alpha.ts"), makeFile("src/beta.ts"), makeFile("README.md")];
   function Harness() {

@@ -15,9 +15,10 @@ const MAX_BYTES = 200_000;
 const MAX_AGE_MS = 14 * 24 * 60 * 60_000;
 
 type StoredEntry = { row: unknown; savedAt: number };
-type CachedEntry =
+type CachedEntry = { serialized?: string } & (
   | { row: ThreadChange; savedAt: number; validated: true }
-  | { row: unknown; savedAt: number; validated: false };
+  | { row: unknown; savedAt: number; validated: false }
+);
 
 let cache: Map<string, CachedEntry> | null = null;
 /** Last raw string observed in localStorage for `KEY`; detects external writes or clears. */
@@ -104,29 +105,23 @@ export function writeSnapshot(threadId: string, row: ThreadChange, now = Date.no
     .filter(([, entry]) => now - entry.savedAt <= MAX_AGE_MS)
     .toSorted(([, a], [, b]) => b.savedAt - a.savedAt)
     .slice(0, MAX_ENTRIES);
-  // Drop the oldest until it fits.
-  while (entries.length > 0) {
-    const serialized: Record<string, StoredEntry> = {};
-    for (const [id, entry] of entries) serialized[id] = { row: entry.row, savedAt: entry.savedAt };
-    const text = JSON.stringify(serialized);
-    if (text.length <= MAX_BYTES) {
-      cache = new Map(entries);
-      try {
-        localStorage.setItem(KEY, text);
-        lastRaw = text;
-      } catch {
-        // Storage full or unavailable: the snapshot is only a head start.
-        lastRaw = readRaw();
-      }
-      return;
-    }
-    entries.pop();
+  // Entries are replaced on write or validation. Reuse their encoded properties
+  // and stop at the first overflow instead of re-encoding the whole cache per eviction.
+  const properties: string[] = [];
+  let length = 2; // enclosing braces
+  for (const [id, entry] of entries) {
+    entry.serialized ??= `${JSON.stringify(id)}:${JSON.stringify({ row: entry.row, savedAt: entry.savedAt })}`;
+    length += entry.serialized.length + (properties.length ? 1 : 0);
+    if (length > MAX_BYTES) break;
+    properties.push(entry.serialized);
   }
-  cache = new Map();
+  const text = `{${properties.join(",")}}`;
+  cache = new Map(entries.slice(0, properties.length));
   try {
-    localStorage.setItem(KEY, "{}");
-    lastRaw = "{}";
+    localStorage.setItem(KEY, text);
+    lastRaw = text;
   } catch {
+    // Storage full or unavailable: the snapshot is only a head start.
     lastRaw = readRaw();
   }
 }

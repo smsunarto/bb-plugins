@@ -302,6 +302,8 @@ test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure re
   const progress = await slot.findByTestId("sc-viewed-progress");
   expect(progress.textContent).toContain("0 of 2 reviewable · 0/5 total");
 
+  expect(progress.title).toBe("Code: 0/2 · Tests: 0/1 · Test data: 0/1 · Generated: 0/1");
+
   // Category filter pill narrows to Tests only; clicking again returns to All.
   const bar = slot.getByTestId("sc-category-bar");
   const testPill = within(bar)
@@ -336,6 +338,8 @@ test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure re
       { path: "pkg/cardinal/moved.go", blob: blob("2") },
     ],
   });
+  expect(progress.title).toBe("Code: 2/2 · Tests: 0/1 · Test data: 0/1 · Generated: 0/1");
+  expect(progress.textContent).toContain("1 of 2 reviewable · 2/5 total");
   expect(card("pkg/cardinal/world.go").getAttribute("data-open")).toBe("false");
 });
 

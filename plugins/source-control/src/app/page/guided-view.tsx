@@ -26,8 +26,7 @@ import {
 } from "react";
 import { describeProblem, type Problem } from "../../core/change.ts";
 import {
-  classifyFile,
-  FILE_CATEGORIES,
+  groupByCategory,
   FILE_CATEGORY_LABEL,
   isReviewableFile,
 } from "../../core/file-category.ts";
@@ -1119,19 +1118,10 @@ class KeepReading extends Component<{
  * "5 of 14 viewed" and its bar, for the tab row (board A); "5/14 viewed" and
  * a shorter bar in the phone header (board E). Reads what the tabs already read.
  */
-function viewedBreakdownTitle(files: readonly ChangeFile[], viewed: ReadonlySet<string>): string {
-  const parts: string[] = [];
-  for (const cat of FILE_CATEGORIES) {
-    let total = 0;
-    let done = 0;
-    for (const file of files) {
-      if (classifyFile(file) !== cat) continue;
-      total += 1;
-      if (viewed.has(file.path)) done += 1;
-    }
-    if (total > 0) parts.push(`${FILE_CATEGORY_LABEL[cat]}: ${done}/${total}`);
-  }
-  return parts.join(" · ");
+function countViewed(files: readonly ChangeFile[], viewed: ReadonlySet<string>): number {
+  let count = 0;
+  for (const file of files) if (viewed.has(file.path)) count++;
+  return count;
 }
 
 export const ViewedProgress = memo(function ViewedProgress({
@@ -1155,21 +1145,29 @@ export const ViewedProgress = memo(function ViewedProgress({
     () => (files && marks ? viewedAtHead(files, marks) : new Set<string>()),
     [files, marks],
   );
-  if (!files || files.length === 0 || !view) return null;
-  const totalCount = files.length;
-  const viewedTotal = viewedSet.size;
-  let reviewableTotal = 0;
-  let viewedReviewable = 0;
-  for (const file of files) {
-    if (!isReviewableFile(file)) continue;
-    reviewableTotal += 1;
-    if (viewedSet.has(file.path)) viewedReviewable += 1;
-  }
+  // A viewed tick changes the marks, not the file classifications for this revision.
+  const reviewable = useMemo(() => files?.filter(isReviewableFile) ?? NO_FILES, [files]);
+  const reviewableTotal = reviewable.length;
+  const totalCount = files?.length ?? 0;
   const hasFolded = reviewableTotal > 0 && reviewableTotal < totalCount;
+  const groups = useMemo(
+    () => (files && hasFolded ? groupByCategory(files) : []),
+    [files, hasFolded],
+  );
+  if (!totalCount || !view) return null;
+  const viewedTotal = viewedSet.size;
+  const viewedReviewable = hasFolded ? countViewed(reviewable, viewedSet) : viewedTotal;
   const numerator = hasFolded ? viewedReviewable : viewedTotal;
   const denominator = hasFolded ? reviewableTotal : totalCount;
   const share = Math.round((numerator / denominator) * 100);
-  const title = hasFolded ? viewedBreakdownTitle(files, viewedSet) : undefined;
+  const title = hasFolded
+    ? groups
+        .map(
+          ({ category, files: group }) =>
+            `${FILE_CATEGORY_LABEL[category]}: ${countViewed(group, viewedSet)}/${group.length}`,
+        )
+        .join(" · ")
+    : undefined;
   return (
     <span
       className="flex shrink-0 items-center gap-2"

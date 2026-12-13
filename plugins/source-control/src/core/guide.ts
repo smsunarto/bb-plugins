@@ -8,10 +8,8 @@ import { z } from "zod";
 import { changeKeySchema } from "./ids.ts";
 import { problemSchema } from "./change.ts";
 import {
-  classifyFile,
-  FILE_CATEGORIES,
   FILE_CATEGORY_GROUP_TITLE,
-  FILE_CATEGORY_ORDER,
+  groupByCategory,
   isPureRename,
   type ClassifiableFile,
 } from "./file-category.ts";
@@ -116,13 +114,18 @@ const markKey = (path: string, blob: string) => `${path}\u0000${blob}`;
  * Code first, then tests, docs, test data, and generated files last; pure
  * renames follow edited files within their category, then alphabetical by path.
  */
+function orderedGroups<F extends ClassifiableFile>(files: readonly F[]) {
+  const groups = groupByCategory(files);
+  for (const group of groups) {
+    group.files.sort(
+      (a, b) => Number(isPureRename(a)) - Number(isPureRename(b)) || a.path.localeCompare(b.path),
+    );
+  }
+  return groups;
+}
+
 export function readingOrder<F extends ClassifiableFile>(files: readonly F[]): F[] {
-  return files.toSorted(
-    (a, b) =>
-      FILE_CATEGORY_ORDER[classifyFile(a)] - FILE_CATEGORY_ORDER[classifyFile(b)] ||
-      Number(isPureRename(a)) - Number(isPureRename(b)) ||
-      a.path.localeCompare(b.path),
-  );
+  return orderedGroups(files).flatMap((group) => group.files);
 }
 
 export type ResolvedFile = ChangeFile & { note: string | null };
@@ -157,20 +160,13 @@ const asResolved = (file: ChangeFile, note: string | null = null): ResolvedFile 
 
 /** Derived reading order grouped by file category: Code, Tests, Docs, Test data, Generated. */
 function derivedGroups(files: readonly ChangeFile[]): ResolvedGroup[] {
-  const ordered = readingOrder(files);
-  return FILE_CATEGORIES.flatMap((category): ResolvedGroup[] => {
-    const groupFiles = ordered.filter((file) => classifyFile(file) === category);
-    if (groupFiles.length === 0) return [];
-    return [
-      {
-        id: category,
-        title: FILE_CATEGORY_GROUP_TITLE[category],
-        intro: null,
-        derived: true,
-        files: groupFiles.map((file) => asResolved(file)),
-      },
-    ];
-  });
+  return orderedGroups(files).map(({ category, files: groupFiles }) => ({
+    id: category,
+    title: FILE_CATEGORY_GROUP_TITLE[category],
+    intro: null,
+    derived: true,
+    files: groupFiles.map((file) => asResolved(file)),
+  }));
 }
 
 /** Whether the guide's file is this head's file unchanged. */
@@ -254,5 +250,5 @@ export function viewedAtHead(
 
 /** The derived order's file paths, the order every client paints first. */
 export function derivedPaths(files: readonly ChangeFile[]): string[] {
-  return derivedGroups(files).flatMap((group) => group.files.map((file) => file.path));
+  return readingOrder(files).map((file) => file.path);
 }

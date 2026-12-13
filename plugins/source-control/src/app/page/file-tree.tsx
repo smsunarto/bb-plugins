@@ -23,20 +23,20 @@ type Node = Folder | Leaf;
 
 export function buildTree(files: readonly ChangeFile[]): Node[] {
   const root: Folder = { kind: "folder", path: "", name: "", children: [] };
+  const folders = new Map<string, Folder>();
   for (const file of files) {
     const parts = file.path.split("/");
     let folder = root;
-    parts.slice(0, -1).forEach((part, index) => {
-      const path = parts.slice(0, index + 1).join("/");
-      let next = folder.children.find(
-        (child): child is Folder => child.kind === "folder" && child.path === path,
-      );
+    for (const part of parts.slice(0, -1)) {
+      const path = folder === root ? part : `${folder.path}/${part}`;
+      let next = folders.get(path);
       if (!next) {
         next = { kind: "folder", path, name: part, children: [] };
+        folders.set(path, next);
         folder.children.push(next);
       }
       folder = next;
-    });
+    }
     folder.children.push({ kind: "file", path: file.path, name: parts.at(-1)!, file });
   }
   // `a/b/c/` with one child folder each reads as one row.

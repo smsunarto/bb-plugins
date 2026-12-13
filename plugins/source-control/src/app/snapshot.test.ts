@@ -78,3 +78,41 @@ test("drops corrupt entries cleanly without throwing", () => {
   localStorage.setItem(KEY, JSON.stringify({ thr_bad: { row: { state: "bogus" }, savedAt: now } }));
   expect(readSnapshot("thr_bad", now)).toBeUndefined();
 });
+
+test("a large tab update serializes its row once and retains only the newest fitting snapshots", () => {
+  const now = 1_700_000_000_000;
+  for (let i = 0; i < 12; i++) writeSnapshot(`thr_${i}`, row("x".repeat(10_000)), now + i);
+
+  let reads = 0;
+  const large: ThreadChange = {
+    state: "none",
+    get reason() {
+      reads++;
+      return "y".repeat(125_000);
+    },
+  };
+  const id = 'thr_"new"';
+  writeSnapshot(id, large, now + 20);
+  expect(reads).toBe(1);
+  const text = localStorage.getItem(KEY)!;
+  expect(text.length).toBeLessThanOrEqual(200_000);
+  expect(Object.keys(JSON.parse(text))).toEqual([
+    id,
+    "thr_11",
+    "thr_10",
+    "thr_9",
+    "thr_8",
+    "thr_7",
+    "thr_6",
+    "thr_5",
+  ]);
+  expect(readSnapshot("thr_4", now + 21)).toBeUndefined();
+
+  writeSnapshot("thr_more", row("next"), now + 22);
+  expect(reads).toBe(1);
+  window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+  expect(readSnapshot(id, now + 23)).toEqual(row("y".repeat(125_000)));
+  writeSnapshot("thr_huge", row("z".repeat(200_000)), now + 24);
+  expect(localStorage.getItem(KEY)).toBe("{}");
+  expect(readSnapshot(id, now + 25)).toBeUndefined();
+});

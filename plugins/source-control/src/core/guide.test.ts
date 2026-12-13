@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { CHANGED_GROUP, resolveGuide, UNGUIDED_GROUP, viewedAtHead, type Guide } from "./guide.ts";
+import {
+  CHANGED_GROUP,
+  readingOrder,
+  resolveGuide,
+  UNGUIDED_GROUP,
+  viewedAtHead,
+  type Guide,
+} from "./guide.ts";
 import { changeKeySchema } from "./ids.ts";
 import type { ChangeFile } from "./review.ts";
 
@@ -214,4 +221,35 @@ describe("viewedAtHead", () => {
         .size,
     ).toBe(0);
   });
+});
+
+test("the Files and derived guide orders classify once per file and preserve overrides and renames", () => {
+  let reads = 0;
+  const generated = Array.from({ length: 120 }, (_, i) => ({
+    ...file(`src/${String(119 - i).padStart(3, "0")}.ts`, "a"),
+    get generated() {
+      reads++;
+      return true;
+    },
+  }));
+  const files = [
+    ...generated,
+    { ...file("a.ts", "b", "renamed"), additions: 0 },
+    { ...file("dist/z.ts", "c"), generated: false },
+    file("world.test.ts", "d"),
+  ];
+  const expected = [
+    "dist/z.ts",
+    "a.ts",
+    "world.test.ts",
+    ...generated.toReversed().map((f) => f.path),
+  ];
+  expect(readingOrder(files).map((f) => f.path)).toEqual(expected);
+  expect(reads).toBeLessThanOrEqual(generated.length);
+  reads = 0;
+  const guide = resolveGuide(null, files, NEW);
+  expect(guide.groups.flatMap((group) => group.files.map((f) => f.path))).toEqual(expected);
+  // A resolved file also copies its generated flag into the result.
+  expect(reads).toBeLessThanOrEqual(2 * generated.length);
+  expect(files[0]).toBe(generated[0]);
 });
