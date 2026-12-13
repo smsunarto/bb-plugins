@@ -1,3 +1,4 @@
+import { switchModelCommand } from "./commands/switch-model.ts";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { archiveCommand } from "./commands/archive.ts";
 import { askBindCommand, askCommand, askResolveCommand, askShowCommand } from "./commands/ask.ts";
@@ -33,6 +34,7 @@ export function captainCli(deps: CommandDeps) {
     summary: "Run a Captain thread that directs crew threads across repos",
     commands: {
       new: newCommand(deps),
+      "switch-model": switchModelCommand(deps),
       archive: archiveCommand(deps),
       "repo add": repoAddCommand(deps),
       "repo remove": repoRemoveCommand(deps),

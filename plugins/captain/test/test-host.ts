@@ -1165,8 +1165,10 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
           (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
       ) as never;
     },
-    update: async ({ threadId, ...patch }: ThreadArg & Partial<Thread>) =>
-      patchThread(state, threadId, patch) as never,
+    update: async ({ threadId, ...patch }: ThreadArg & Partial<Thread>) => {
+      failIf(state, "threads.update");
+      return patchThread(state, threadId, patch) as never;
+    },
     getPluginMetadata: async ({ threadId, pluginId }: PluginMetaArg) => {
       requireThread(state, threadId);
       return structuredClone(state.metadata.get(metaKey(threadId, pluginId)) ?? {}) as never;

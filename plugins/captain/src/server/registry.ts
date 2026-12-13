@@ -42,6 +42,14 @@ export function createRegistry(store: Store) {
       }
       return null;
     },
+    switched(source: string, successor: string): void {
+      const row = store.captain(successor);
+      if (!row) throw new Error("Missing successor");
+      captains.delete(source);
+      pending.delete(source);
+      driveBaselines.delete(source);
+      captains.set(successor, withoutArchived(row));
+    },
     put(captain: Captain): void {
       store.putCaptain(captain);
       captains.set(captain.threadId, captain);
