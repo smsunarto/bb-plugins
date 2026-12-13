@@ -135,20 +135,12 @@
 }
 
 /* Budget from the row width, independent of the catalog and permission
-   labels. Reserve + (28), compact permission (44), mic and Send (60),
+   labels. Keep any spare space after the pickers so the provider,
+   model name and effort stay together. Reserve + (28), compact permission (44), mic and Send (60),
    three 4px gaps in the left group and 8px between groups. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
   flex: 0 1 clamp(96px, 100cqi - 152px, 13rem);
   flex-wrap: nowrap;
-}
-
-/* Keep the effort pill beside permission. The model or BB's single picker
-   takes the rest of the slot, including when the selected name is short. */
-[data-t3-composer][data-promptbox]
-  [data-t3-composer-controls]
-  button:not([data-t3-traits-trigger]) {
-  flex-grow: 1;
-  max-width: 100%;
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-controls]:empty {
@@ -743,6 +735,7 @@
   button[data-t3-model-picker-trigger] {
   min-width: calc(3.5rem + 36px);
   flex-shrink: 100000;
+  text-align: start;
 }
 
 @container t3-composer (max-width: 520px) {

@@ -1,7 +1,7 @@
 /**
  * Lays the composer's action row out in Chromium with this plugin's app.css and checks
- * where the permission mode lands as the row's contents change: right after the model
- * pills, with no room reserved past them, and still while a draft is typed (BBP-247). The row mirrors
+ * where the permission mode lands as the row's contents change: after a stable
+ * slot of content-sized pills, and still while a draft is typed (BBP-247). The row mirrors
  * PromptBoxActionRow's markup; `.row`, `.left`, `.right` and `.submit` stand in for its
  * Tailwind classes at the same one-class specificity, so app.css wins where it would in bb.
  */
@@ -133,7 +133,7 @@ describe("the permission mode's place in the action row", () => {
       }
     });
 
-    it(`follows the pills with no reserved room on a ${width}px ${device}`, async () => {
+    it(`keeps short pickers content-sized within the reserved slot on a ${width}px ${device}`, async () => {
       const page = await openPage(device, width);
       for (const pickers of [hostPicker(150), modelAndEffort(78)]) {
         for (const draft of [false, true]) {
@@ -147,12 +147,18 @@ describe("the permission mode's place in the action row", () => {
             return {
               beforePills: Math.round(controls.left - plus.right),
               afterPills: Math.round(box("[data-t3-permission]").left - controls.right),
-              slotPastPills: Math.round(
-                controls.right - pills.at(-1)!.getBoundingClientRect().right,
-              ),
+              extraWidth: pills.map((pill) => {
+                const style = getComputedStyle(pill);
+                return (
+                  pill.getBoundingClientRect().width -
+                  parseFloat(style.paddingInlineStart) -
+                  parseFloat(style.paddingInlineEnd) -
+                  pill.firstElementChild!.getBoundingClientRect().width
+                );
+              }),
             };
           });
-          expect(spacing.slotPastPills).toBe(0);
+          for (const extra of spacing.extraWidth) expect(extra).toBeLessThanOrEqual(1);
           expect(spacing.afterPills).toBe(spacing.beforePills);
           expect(overlap).toBe(0);
         }
