@@ -4541,15 +4541,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.ok(screen.getByRole("dialog", { name: "New Captain" }));
     });
 
-    it("clicking New Captain in sidebar navigation shares one plugins.list read, opens the dialog, and starts a Captain", async () => {
-      const sent: unknown[] = [];
-      localStorage.setItem("gtd-sidebar:captain-row", "1");
-      const listPlugins = mock(async () => ({ plugins: CAPTAIN_RUNNING }));
-      const host: HostState = {
-        ...hostState([thread("t1"), thread("t2", { projectId: "two" })]),
-        listPlugins,
-      };
-      const slot = renderSlot(
+    function mountCaptainNavigation(host: HostState, withInbox: boolean, sent: unknown[] = []) {
+      return renderSlot(
         {
           component: ({ host: currentHost }: { host: HostState }) =>
             createElement(
@@ -4560,13 +4553,14 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
                 placement: "list",
                 experimental_Original: () => null,
               }),
-              createElement(ThreadInbox, {
-                activeProjectId: null,
-                activeThreadId: null,
-                isCompactViewport: false,
-                onNavigate: () => {},
-                experimental_scrollElement: document.createElement("div"),
-              }),
+              withInbox &&
+                createElement(ThreadInbox, {
+                  activeProjectId: null,
+                  activeThreadId: null,
+                  isCompactViewport: false,
+                  onNavigate: () => {},
+                  experimental_scrollElement: document.createElement("div"),
+                }),
             ),
         },
         { host },
@@ -4598,9 +4592,63 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           } as never,
         },
       );
-      const nav = slot.getByRole("navigation");
-      assert.ok(nav.querySelector("[data-gtd-nav-scroll] > .invisible"));
+    }
+
+    it("reserves a discovered Captain only for the active inbox while a fresh SDK confirms it", async () => {
+      const first = mountCaptainNavigation(
+        { ...hostState([thread("t1")]), plugins: CAPTAIN_RUNNING },
+        true,
+      );
+      await first.findByRole("button", { name: "New Captain" });
+      first.lifecycle.unmount();
+
+      function deferDiscovery() {
+        let confirm!: () => void;
+        const promise = new Promise<{ plugins: typeof CAPTAIN_RUNNING }>((resolve) => {
+          confirm = () => resolve({ plugins: CAPTAIN_RUNNING });
+        });
+        return { promise, confirm };
+      }
+      const pending = deferDiscovery();
+      const slot = mountCaptainNavigation(
+        { ...hostState([thread("t1")]), listPlugins: () => pending.promise },
+        true,
+      );
+      const rows = slot.getByRole("navigation").querySelector("[data-gtd-nav-scroll]")!;
+      assert.equal(rows.childElementCount, 2);
+      assert.equal(rows.lastElementChild?.getAttribute("aria-hidden"), "true");
       assert.equal(slot.queryByRole("button", { name: "New Captain" }), null);
+      assert.deepEqual(captainCalls(slot), []);
+      pending.confirm();
+      await slot.findByRole("button", { name: "New Captain" });
+      assert.equal(rows.childElementCount, 2);
+      await waitFor(() => assert.ok(captainCalls(slot).some((call) => call.method === "captains")));
+      slot.lifecycle.unmount();
+
+      // The bundled thread list mounts Capy navigation without ThreadInbox.
+      const other = deferDiscovery();
+      const alternate = mountCaptainNavigation(
+        { ...hostState([]), listPlugins: () => other.promise },
+        false,
+      );
+      const otherRows = alternate.getByRole("navigation").querySelector("[data-gtd-nav-scroll]")!;
+      assert.equal(otherRows.childElementCount, 1);
+      await act(async () => {
+        other.confirm();
+        await other.promise;
+      });
+      assert.equal(otherRows.childElementCount, 1);
+      assert.deepEqual(captainCalls(alternate), []);
+    });
+
+    it("clicking New Captain in sidebar navigation shares one plugins.list read, opens the dialog, and starts a Captain", async () => {
+      const sent: unknown[] = [];
+      const listPlugins = mock(async () => ({ plugins: CAPTAIN_RUNNING }));
+      const host: HostState = {
+        ...hostState([thread("t1"), thread("t2", { projectId: "two" })]),
+        listPlugins,
+      };
+      const slot = mountCaptainNavigation(host, true, sent);
       const navButton = await slot.findByRole("button", { name: "New Captain" });
       assert.equal(listPlugins.mock.calls.length, 1);
       fireEvent.click(navButton);

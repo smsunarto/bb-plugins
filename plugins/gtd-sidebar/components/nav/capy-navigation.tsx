@@ -62,8 +62,10 @@ export const NEW_CAPTAIN_NAV_ITEM_ID = "gtd-sidebar/new-captain";
 export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigationProps) {
   const navigation = useSidebarNavigation();
   const { items, activeItemId, isShortcutModifierHeld, actions } = navigation;
-  const { available, reserveRow } = useCaptainAvailability();
+  const { available, reserveRow: captainExpected } = useCaptainAvailability();
   const hasActions = useHasSidebarActions();
+  // Only the active GTD inbox publishes actions, in a layout effect before paint.
+  const reserveRow = hasActions && captainExpected;
   const showNewCaptain = available && hasActions;
   const isCoarsePointer = usePointerCoarse();
   const isPhone = isCompactViewport && isCoarsePointer;
