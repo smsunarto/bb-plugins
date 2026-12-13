@@ -1,7 +1,13 @@
 import { renameSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect } from "vitest";
-import { captainHost, newCaptain, captainSession, deferred } from "../../test/test-host.ts";
+import {
+  captainHost,
+  newCaptain,
+  captainSession,
+  deferred,
+  queuedRow,
+} from "../../test/test-host.ts";
 
 const args = [
   "switch-model",
@@ -13,6 +19,56 @@ const args = [
   "medium",
   "--captain",
 ];
+test("auto notifications do not wake the old Captain during reparenting", async () => {
+  const host = await captainHost();
+  const id = await newCaptain(host);
+  const child = "thr_auto";
+  host.addThread({ id: child, parentThreadId: id, status: "idle", parentNotifications: "auto" });
+  const wakes: string[] = [];
+  host.harness.sdk.stub(
+    "threads.update",
+    async (
+      patch: Pick<
+        Parameters<typeof host.bb.sdk.threads.update>[0],
+        "threadId" | "parentNotifications" | "parentThreadId"
+      >,
+    ) => {
+      const previous = host.threads.get(patch.threadId)?.parentThreadId;
+      host.updateThread(patch.threadId, patch);
+      const current = host.threads.get(patch.threadId)!;
+      // BB uses the updated child's setting for removal notices.
+      if (
+        previous &&
+        previous !== current.parentThreadId &&
+        current.parentNotifications === "auto"
+      ) {
+        wakes.push(previous);
+        host.queued.set(previous, [queuedRow("qm_removed", "Child removed", { kind: "time" })]);
+      }
+      return current as never;
+    },
+  );
+  const result = await host.runCli([...args, id]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(wakes).toEqual([]);
+  expect(host.threads.get(child)).toMatchObject({
+    parentThreadId: host.server.registry.byName("Plugins")!.threadId,
+    parentNotifications: "auto",
+  });
+});
+
+test("a queued user message refuses the switch before spawning or changing ownership", async () => {
+  const host = await captainHost();
+  const id = await newCaptain(host);
+  const row = queuedRow("qm_user", "Wait for my review", { kind: "turn" });
+  host.queued.set(id, [row]);
+  expect((await host.runCli([...args, id])).stderr).toContain("no queued messages");
+  expect(host.threads.size).toBe(1);
+  expect(host.queued.get(id)).toEqual([row]);
+  expect(host.server.store.modelMove(id)).toBeNull();
+  expect(host.server.registry.byName("Plugins")?.threadId).toBe(id);
+});
+
 test("dry run, transactional rollback and retry across a failed archive", async () => {
   const host = await captainHost();
   const id = await newCaptain(host);

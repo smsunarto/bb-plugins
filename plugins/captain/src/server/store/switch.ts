@@ -89,6 +89,20 @@ export function switchTables(db: Database) {
           db.prepare("INSERT INTO model_move_steps VALUES(?,?)").run(source, "resume:" + id);
       })();
     },
+    mutedChildren(source: string) {
+      return db
+        .prepare<[string], { id: string }>(
+          "SELECT substr(step,6) AS id FROM model_move_steps WHERE source=? AND step GLOB 'auto:*'",
+        )
+        .all(source)
+        .map((row) => row.id);
+    },
+    clearMutedChild(source: string, child: string) {
+      db.prepare("DELETE FROM model_move_steps WHERE source=? AND step=?").run(
+        source,
+        "auto:" + child,
+      );
+    },
     heldMessage(source: string) {
       return db
         .prepare<[string], { id: string }>(

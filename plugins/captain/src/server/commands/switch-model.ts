@@ -188,12 +188,13 @@ async function moveFolder(bb: CommandDeps["bb"], projectId: string, from: string
 }
 
 async function moveCrew(
-  { bb }: CommandDeps,
+  { bb, store }: CommandDeps,
   crew: Awaited<ReturnType<typeof listChildren>>,
   source: string,
   threadId: string,
 ) {
   const threads = bb.sdk.threads;
+  const journal = store.modelMove(source)!.source;
   const metadata = new Map(
     (
       await rawCrewMetadata(
@@ -216,11 +217,20 @@ async function moveCrew(
         set: { crew: { ...binding, captainId: threadId } },
       });
     if (child.parentThreadId === threadId) continue;
+    // BB decides whether to notify the previous parent from the updated row.
+    // Remember auto before reparenting so a lost acknowledgement is repairable.
+    if (child.parentNotifications === "auto") store.markMoveStep(journal, "auto:" + childId);
     await threads.update({
       threadId: childId,
       parentThreadId: threadId,
-      parentNotifications: child.parentNotifications,
+      parentNotifications: child.parentNotifications === "auto" ? "off" : child.parentNotifications,
     });
+  }
+  // A retry lists only children still on the source. Restore from the journal
+  // even when every parent change already succeeded.
+  for (const childId of store.mutedChildren(journal)) {
+    await threads.update({ threadId: childId, parentNotifications: "auto" });
+    store.clearMutedChild(journal, childId);
   }
 }
 
