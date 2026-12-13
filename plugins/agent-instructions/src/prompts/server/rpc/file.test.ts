@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import * as fs from "node:fs";
+import { join } from "node:path";
+import { expect, spyOn, test } from "bun:test";
 import { FILES, plugin } from "../../test/fixture.ts";
 import { host } from "../../test/host.ts";
 
@@ -12,4 +14,36 @@ test("reads one agent file of an installed plugin", async () => {
   await expect(call("file", { pluginId: "gone", path: "instructions/open.md" })).rejects.toThrow(
     "No installed plugin gone",
   );
+});
+
+test("listing reads each prompt once and opening or saving reads only the selected content", async () => {
+  const installed = plugin(FILES);
+  const { call } = await host([installed]);
+  const reads = spyOn(fs, "readFileSync");
+  const paths = () =>
+    reads.mock.calls
+      .map(([path]) => String(path))
+      .filter((path) => path.startsWith(installed.rootDir))
+      .sort();
+  try {
+    await call("plugins");
+    expect(paths()).toEqual(
+      [
+        "instructions/open.md",
+        "instructions/tools/notes_find.instructions.md",
+        "instructions/tools/notes_find.md",
+        "skills/notes/SKILL.md",
+      ].map((path) => join(installed.rootDir, path)),
+    );
+    const ref = { pluginId: "notes", path: "instructions/open.md" };
+    const previous = FILES["instructions/open.md"];
+    reads.mockClear();
+    expect(await call("file", ref)).toMatchObject({ content: previous });
+    expect(paths()).toEqual([join(installed.rootDir, ref.path)]);
+    reads.mockClear();
+    await call("save", { ...ref, previous, content: previous + "More." });
+    expect(paths()).toEqual([join(installed.rootDir, ref.path)]);
+  } finally {
+    reads.mockRestore();
+  }
 });

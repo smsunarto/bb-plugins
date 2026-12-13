@@ -38,7 +38,7 @@ test("guarded apply runs the same target it validated even if settings change", 
   let configured = "/first";
   const ctx = createFakeContext({
     target: async () => ({ state: "connected", ...serverTarget, repoPath: configured }),
-    inspect: async (target) => {
+    resolve: async (target) => {
       configured = "/second";
       return cleanRepo(target, { repoPath: "/first" });
     },

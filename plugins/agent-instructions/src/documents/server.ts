@@ -5,7 +5,6 @@ import { hostContract } from "../host-contract.ts";
 import {
   documentBoundary,
   MAX_TEXT_BYTES,
-  textExtensions,
   type DocumentSource,
   type DocumentFile,
 } from "./model.ts";
@@ -119,13 +118,16 @@ export function documentHandlers(bb: BbPluginApi) {
       // A project's root instruction files are always listed, so a missing one can be created.
       const rootFiles =
         source.scope === "project" ? ["AGENTS.md", "CLAUDE.md", ".bb/AGENTS.md"] : [];
-      const files = new Set<string>(rootFiles);
+      const query = source.query?.toLowerCase();
+      const matches = (path: string) => !query || path.toLowerCase().includes(query);
+      const matchingRoots = rootFiles.filter(matches);
+      const files = new Set<string>(matchingRoots);
       const missingFiles = new Set<string>();
       const warnings: string[] = [];
       let truncated = false;
       // Each root is independent: a missing/unreadable root cannot hide the others.
       await Promise.all([
-        ...rootFiles.map(async (path) => {
+        ...matchingRoots.map(async (path) => {
           try {
             if (!(await inspect(source, path)).exists) missingFiles.add(path);
           } catch {
@@ -148,8 +150,7 @@ export function documentHandlers(bb: BbPluginApi) {
             truncated ||= listing.truncated;
             for (const entry of listing.paths) {
               const path = `${root}/${entry.path}`;
-              if (textExtensions.test(path) && documentBoundary(source.scope, path) !== null)
-                files.add(path);
+              if (matches(path) && documentBoundary(source.scope, path) !== null) files.add(path);
             }
           } catch (error) {
             if (!missing(error))
@@ -157,9 +158,7 @@ export function documentHandlers(bb: BbPluginApi) {
           }
         }),
       ]);
-      const listed = [...files]
-        .filter((p) => !source.query || p.toLowerCase().includes(source.query.toLowerCase()))
-        .sort();
+      const listed = [...files].sort();
       return {
         files: listed,
         missing: listed.filter((p) => missingFiles.has(p)),

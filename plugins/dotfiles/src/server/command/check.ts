@@ -35,7 +35,7 @@ export function check(ctx: GitContext) {
           exitCode: 2,
         });
       }
-      const result = await runTask(ctx, { hostId: snapshot.host.id, task });
+      const result = await runTask(ctx, { hostId: snapshot.hostId, task });
       return { exitCode: result.exitCode, stdout: result.output, stderr: actedOn(snapshot) };
     },
   });

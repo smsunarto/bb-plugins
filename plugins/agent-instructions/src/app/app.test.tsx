@@ -264,6 +264,28 @@ test("a refetch that fails after a refusal keeps the rules read-only until one s
   slot.unmount();
 });
 
+test("editing a second rule keeps the first edit and deleting a third saves both", async () => {
+  const { slot, server } = await page([
+    browser,
+    { ...browser, id: "rule_b", name: "Second" },
+    { ...browser, id: "rule_c", name: "Third" },
+  ]);
+  try {
+    const inputs = slot.getAllByRole("textbox", { name: "Rule name" });
+    fireEvent.change(inputs[0]!, { target: { value: "First edit" } });
+    fireEvent.change(inputs[1]!, { target: { value: "Second edit" } });
+    fireEvent.click(slot.getByRole("button", { name: "Delete Third" }));
+    fireEvent.click(await slot.findByRole("button", { name: "Delete" }));
+    expect(names(slot)).toEqual(["First edit", "Second edit"]);
+    await waitFor(
+      () => expect(server.rules.map((rule) => rule.name)).toEqual(["First edit", "Second edit"]),
+      { timeout: 3000 },
+    );
+  } finally {
+    slot.unmount();
+  }
+});
+
 test("the block notice stays after an autosave", async () => {
   const { slot, saves } = await page([browser], {
     blocked: "Partial source/ folder found alongside unmigrated legacy data.",

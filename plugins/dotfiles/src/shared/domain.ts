@@ -274,6 +274,12 @@ export function needsRender(path: string): boolean {
   );
 }
 
+export const skillRoot = ".dotfiles/.agents/skills";
+
+export function skillPath(name: string): string {
+  return `${skillRoot}/${name}/SKILL.md`;
+}
+
 export function isValidSkillName(name: string): boolean {
   return /^[a-z0-9][a-z0-9-]*$/.test(name);
 }

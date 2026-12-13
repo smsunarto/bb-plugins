@@ -184,6 +184,29 @@ test("the sidebar lists docs and skills with their state, and the filter narrows
   tab.unmount();
 });
 
+test("collapsed skills mount files on first expansion or a path match and keep them on clear", async () => {
+  const tab = await sidebar("global");
+  try {
+    const filter = await tab.findByRole("searchbox", { name: "Filter the catalog" });
+    const dev = tab.container.querySelector<HTMLDetailsElement>('[data-skill="dev"]')!;
+    const mcp = tab.container.querySelector<HTMLDetailsElement>('[data-skill="mcp"]')!;
+    expect(tab.container.querySelectorAll("details button")).toHaveLength(0);
+    fireEvent.click(mcp.querySelector("summary")!);
+    await within(mcp).findByRole("button", { name: "SKILL.md" });
+    expect(dev.querySelectorAll("button")).toHaveLength(0);
+    fireEvent.change(filter, { target: { value: "RUN.sh" } });
+    expect(dev.open).toBe(true);
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(dev.open).toBe(true);
+    fireEvent.click(within(dev).getByRole("button", { name: "scripts/run.sh" }));
+    expect(tab.navigateCalls.at(-1)).toMatchObject({
+      options: { subPath: "global/skills/dev/scripts/run.sh" },
+    });
+  } finally {
+    tab.unmount();
+  }
+});
+
 test("an encoded doc id from bb's router opens that doc", async () => {
   const slot = await page("global/docs/doc%5Fshared");
   await slot.findByRole("heading", { name: "Shared" });

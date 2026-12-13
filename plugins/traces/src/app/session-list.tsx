@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { TraceSession } from "../shared/model.ts";
 import { useRpcQuery } from "./rpc.ts";
@@ -9,7 +9,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemContent, ItemTitle } from "@bb-plugins/ui/item";
 const EMPTY_SESSIONS: TraceSession[] = [];
 
-export function SessionList({
+export const SessionList = memo(function SessionList({
   hostId,
   provider,
   query,
@@ -128,24 +128,7 @@ export function SessionList({
                   if (stacked) onOpen();
                 }}
               >
-                <ItemContent>
-                  <ItemTitle>{session.title}</ItemTitle>
-                  <span className="tr-row-meta">
-                    <span>{providerLabel(session.provider)}</span>
-                    <span>{session.cwd?.split("/").findLast(Boolean) ?? "No workspace"}</span>
-                  </span>
-                  <span className="tr-row-meta">
-                    <time>{shortDate(session.updatedAt)}</time>
-                    <span className="tr-event-count">
-                      {session.eventCount.toLocaleString()} events
-                    </span>
-                  </span>
-                  {session.errorCount > 0 && (
-                    <Badge variant="danger" className="tr-error-count">
-                      {session.errorCount} {session.errorCount === 1 ? "error" : "errors"}
-                    </Badge>
-                  )}
-                </ItemContent>
+                <SessionContent session={session} />
               </button>
             </Item>
           ))}
@@ -163,7 +146,7 @@ export function SessionList({
       />
     </div>
   );
-}
+});
 
 function EmptySessions({
   query,
@@ -197,3 +180,24 @@ function EmptySessions({
     );
   return <Empty heading="No sessions yet">Add a session folder in Sources, then refresh.</Empty>;
 }
+
+const SessionContent = memo(function SessionContent({ session }: { session: TraceSession }) {
+  return (
+    <ItemContent>
+      <ItemTitle>{session.title}</ItemTitle>
+      <span className="tr-row-meta">
+        <span>{providerLabel(session.provider)}</span>
+        <span>{session.cwd?.split("/").findLast(Boolean) ?? "No workspace"}</span>
+      </span>
+      <span className="tr-row-meta">
+        <time>{shortDate(session.updatedAt)}</time>
+        <span className="tr-event-count">{session.eventCount.toLocaleString()} events</span>
+      </span>
+      {session.errorCount > 0 && (
+        <Badge variant="danger" className="tr-error-count">
+          {session.errorCount} {session.errorCount === 1 ? "error" : "errors"}
+        </Badge>
+      )}
+    </ItemContent>
+  );
+});

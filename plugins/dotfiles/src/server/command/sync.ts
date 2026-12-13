@@ -13,7 +13,7 @@ export function sync(ctx: GitContext) {
     },
     async run({ options }, cli) {
       const snapshot = await commandCheckout(ctx, cli);
-      const hostId = snapshot.host.id;
+      const hostId = snapshot.hostId;
       const result = options.publish
         ? await publishRpc(ctx, { hostId })
         : await runTask(ctx, { hostId, task: "sync:pull" });

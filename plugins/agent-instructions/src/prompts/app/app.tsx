@@ -2,7 +2,14 @@ import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type {
   AgentFile,
   FileContent,
@@ -77,11 +84,14 @@ type DraftUpdate = (draft: Draft | undefined) => Draft | undefined;
  * marks them, so they live outside both components, for the app session.
  */
 let drafts: ReadonlyMap<string, Draft> = new Map();
+// Sidebar subscribers only need to know which files have edits.
+let dirtyKeys: ReadonlySet<string> = new Set();
 const draftListeners = new Set<() => void>();
 
 /** Start an isolated preview without unsaved edits from a previous fixture. */
 export function clearDraftsForTest(): void {
   drafts = new Map();
+  dirtyKeys = new Set();
   for (const listener of draftListeners) listener();
 }
 
@@ -101,6 +111,7 @@ function updateDraft(key: string, update: DraftUpdate) {
   const next = new Map(drafts);
   if (draft === undefined) next.delete(key);
   else next.set(key, draft);
+  if (next.size !== drafts.size) dirtyKeys = new Set(next.keys());
   drafts = next;
   for (const listener of draftListeners) listener();
 }
@@ -191,7 +202,7 @@ function PluginGroup(props: {
   const [collapsedAt, setCollapsedAt] = useState<string | null>(null);
   const [compactExpanded, setCompactExpanded] = useState(false);
   const open = compactHome ? compactExpanded : selected && collapsedAt !== selectionKey;
-  const { snippets, prompts, skillGroups, references } = groupFiles(plugin);
+  const groups = useMemo(() => (open ? groupFiles(plugin) : null), [open, plugin]);
   const isSelected = (entry: Selection) =>
     selection !== null &&
     selection.pluginId === entry.pluginId &&
@@ -248,12 +259,12 @@ function PluginGroup(props: {
           </ItemActions>
         </button>
       </Item>
-      {open && (
+      {groups && (
         <div className="pe-files">
           {plugin.tools.length > 0 && <h3 className="pe-label">Tools</h3>}
           {plugin.tools.map((tool) => {
             const entry = toolSelection(plugin.id, tool);
-            const snippet = snippets.get(tool.name);
+            const snippet = groups.snippets.get(tool.name);
             return (
               <div key={tool.name}>
                 <Item asChild size="row" className="relative">
@@ -294,10 +305,10 @@ function PluginGroup(props: {
               </div>
             );
           })}
-          {prompts.length > 0 && <h3 className="pe-label">Prompts</h3>}
-          {prompts.map((file) => fileRow(file, file.path.replace(/^instructions\//, "")))}
-          {skillGroups.length > 0 && <h3 className="pe-label">Skills</h3>}
-          {skillGroups.map(({ skill, directory, references }) => (
+          {groups.prompts.length > 0 && <h3 className="pe-label">Prompts</h3>}
+          {groups.prompts.map((file) => fileRow(file, file.path.replace(/^instructions\//, "")))}
+          {groups.skillGroups.length > 0 && <h3 className="pe-label">Skills</h3>}
+          {groups.skillGroups.map(({ skill, directory, references }) => (
             <SkillGroup
               key={skill.path}
               path={skill.path}
@@ -318,8 +329,8 @@ function PluginGroup(props: {
               </div>
             </SkillGroup>
           ))}
-          {references.length > 0 && <h3 className="pe-label">Reference files</h3>}
-          {references.map((file) => fileRow(file, file.path.replace(/^skills\//, "")))}
+          {groups.references.length > 0 && <h3 className="pe-label">Reference files</h3>}
+          {groups.references.map((file) => fileRow(file, file.path.replace(/^skills\//, "")))}
         </div>
       )}
     </section>
@@ -607,7 +618,7 @@ function FileEditor(props: {
 /** The Plugins list in the page's left sidebar: every plugin's tools, prompts, and skills. */
 function PluginsTabBody({ subPath, compactHome }: { subPath: string; compactHome?: boolean }) {
   const plugins = useRpcQuery("plugins", null);
-  const dirty = useDrafts();
+  const dirty = useSyncExternalStore(subscribeDrafts, () => dirtyKeys);
   const select = useSelect();
   if (plugins.isPending)
     return (
@@ -632,7 +643,7 @@ function PluginsTabBody({ subPath, compactHome }: { subPath: string; compactHome
       <PluginList
         plugins={plugins.data.plugins}
         selection={parsePromptSelection(subPath)}
-        dirty={new Set(dirty.keys())}
+        dirty={dirty}
         onSelect={select}
         compactHome={compactHome}
       />

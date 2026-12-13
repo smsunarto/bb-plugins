@@ -79,7 +79,7 @@ test("check with an unknown target throws", async () => {
 test("check runs on the invoking thread's machine and names it", async () => {
   const ctx = createFakeContext({
     threadHostId: async (threadId) => (threadId === "thread-on-mac" ? "host_mac" : undefined),
-    inspect: async (target) =>
+    resolve: async (target) =>
       cleanRepo(target, {
         repoPath: target.hostId === "host_mac" ? "/Users/example/git/dotfiles" : "/dotfiles",
       }),

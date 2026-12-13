@@ -154,3 +154,27 @@ test("keyboard navigation moves focus and expands or collapses folders", async (
     slot.unmount();
   }
 });
+
+test("unchanged file rows navigate using the latest checkout after filtering", async () => {
+  const { slot, row, calls } = await tree();
+  try {
+    const opened: string[] = [];
+    slot.lifecycle.rerender(
+      <DocumentTree
+        paths={paths.slice(0, 2)}
+        selectedPath={paths[1]!}
+        filtering
+        onOpen={(path) => opened.push(path)}
+      />,
+    );
+    fireEvent.click(row("AGENTS.md")!);
+    expect(calls).toEqual([]);
+    expect(opened).toEqual(["AGENTS.md"]);
+    expect(row("AGENTS.md")?.getAttribute("aria-selected")).toBe("true");
+    const folder = ".agents/skills/review/";
+    fireEvent.click(row(folder)!);
+    expect(row(paths[1]!)).toBeNull();
+  } finally {
+    slot.unmount();
+  }
+});

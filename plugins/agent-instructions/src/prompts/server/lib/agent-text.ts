@@ -66,7 +66,7 @@ function staysInside(root: string, path: string): boolean {
   return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
 }
 
-function markdownFiles(root: string, dir: string): string[] {
+function markdownFiles(root: string, dir: string, requested?: string): string[] {
   const base = join(root, dir);
   if (!existsSync(base) || !staysInside(root, base)) return [];
   return readdirSync(base, { recursive: true, withFileTypes: true })
@@ -76,45 +76,47 @@ function markdownFiles(root: string, dir: string): string[] {
         (dir === SKILLS_DIR ? textFilePattern.test(entry.name) : entry.name.endsWith(".md")),
     )
     .map((entry) => join(entry.parentPath, entry.name))
-    .filter((path) => staysInside(root, path))
     .map((path) => relative(root, path).split(sep).join("/"))
-    .filter((path) => !path.split("/").includes("node_modules"))
+    .filter((path) => requested === undefined || path === requested)
+    .filter(
+      (path) => !path.split("/").includes("node_modules") && staysInside(root, join(root, path)),
+    )
     .sort();
-}
-
-function agentFiles(root: string): AgentFile[] {
-  return [...markdownFiles(root, INSTRUCTIONS_DIR), ...markdownFiles(root, SKILLS_DIR)].flatMap(
-    (path) => {
-      const kind = classify(path);
-      if (kind === null) return [];
-      return [{ path, ...kind, chars: readFileSync(join(root, path), "utf8").trim().length }];
-    },
-  );
 }
 
 /** A plugin's agent text, or null when it gives agents nothing to read. */
 export function describePlugin(plugin: InstalledPlugin): Plugin | null {
-  const files = agentFiles(plugin.rootDir);
+  const root = plugin.rootDir;
   const live = new Map(
     plugin.capabilities
       .filter((capability) => capability.kind === "agent-tool")
       .map((capability) => [capability.id, capability.detail?.trim() ?? null]),
   );
+  const files: AgentFile[] = [];
+  const descriptions = new Map<string, { path: string; drift: boolean }>();
+  for (const path of [
+    ...markdownFiles(root, INSTRUCTIONS_DIR),
+    ...markdownFiles(root, SKILLS_DIR),
+  ]) {
+    const kind = classify(path);
+    if (!kind) continue;
+    const text = readFileSync(join(root, path), "utf8").trim();
+    files.push({ path, ...kind, chars: text.length });
+    if (kind.kind === "tool-description" && kind.tool) {
+      const seen = live.get(kind.tool);
+      descriptions.set(kind.tool, { path, drift: seen != null && seen !== text });
+    }
+  }
   // A disabled or failed plugin registers no tools, so its tool files
   // still list here, without live text to compare against.
-  const names = new Set([
-    ...live.keys(),
-    ...files.flatMap((f) => (f.kind === "tool-description" && f.tool ? [f.tool] : [])),
-  ]);
+  const names = new Set([...live.keys(), ...descriptions.keys()]);
   const tools = [...names].map((name) => {
-    const file = files.find((f) => f.kind === "tool-description" && f.tool === name);
-    const text = file ? readFileSync(join(plugin.rootDir, file.path), "utf8").trim() : null;
-    const seen = live.get(name) ?? null;
+    const description = descriptions.get(name);
     return {
       name,
-      live: seen,
-      file: file?.path ?? null,
-      drift: text !== null && seen !== null && text !== seen,
+      live: live.get(name) ?? null,
+      file: description?.path ?? null,
+      drift: description?.drift ?? false,
     };
   });
   if (tools.length === 0 && files.length === 0) return null;
@@ -132,10 +134,12 @@ export function describePlugin(plugin: InstalledPlugin): Plugin | null {
  * Resolve a requested path against the plugin's own listing, so a
  * request can only name a file this module would list.
  */
-function agentFile(plugin: InstalledPlugin, path: string): AgentFile {
-  const file = agentFiles(plugin.rootDir).find((f) => f.path === path);
-  if (!file) throw new Error(`${plugin.id} has no agent file ${path}`);
-  return file;
+function agentFile(plugin: InstalledPlugin, path: string) {
+  const kind = classify(path);
+  const dir = path.startsWith(`${SKILLS_DIR}/`) ? SKILLS_DIR : INSTRUCTIONS_DIR;
+  if (!kind || !markdownFiles(plugin.rootDir, dir, path).includes(path))
+    throw new Error(`${plugin.id} has no agent file ${path}`);
+  return { path, ...kind };
 }
 
 function contentOf(kind: FileKind, content: string): FileContent {

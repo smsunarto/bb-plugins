@@ -209,6 +209,21 @@ test("lists reference files and exposes incomplete results", async () => {
     ]),
   });
 });
+test("project searches inspect only matching root files alongside the four skill directories", async () => {
+  const f = await setup();
+  await f.put(".agents/skills/example/SKILL.md", "skill");
+  const calls = f.harness.inspection.experimental_hostRpcCalls;
+  expect(await f.call("documentFiles", { ...f.source, query: "skill.md" })).toMatchObject({
+    files: [".agents/skills/example/SKILL.md"],
+    missing: [],
+  });
+  expect(calls).toHaveLength(4);
+  expect(await f.call("documentFiles", { ...f.source, query: "claude" })).toMatchObject({
+    files: ["CLAUDE.md"],
+    missing: ["CLAUDE.md"],
+  });
+  expect(calls).toHaveLength(9);
+});
 test("marks root instruction files that do not exist yet", async () => {
   const f = await setup();
   await f.put("CLAUDE.md", "claude");

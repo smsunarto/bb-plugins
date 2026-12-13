@@ -11,7 +11,7 @@ import {
   MAX_RECORD_BYTES,
   probes,
   readLines,
-  readVerifiedSpan,
+  verifySpans,
   type SourceLine,
 } from "./ingest.ts";
 
@@ -69,11 +69,8 @@ async function needsRebuild(
   )
     return true;
   if (!verify) return false;
-  for (const span of db.iterateSpans(previous.id, previous.generation)) {
-    const result = await readVerifiedSpan(previous.path, span, 0, 0, signal);
-    if (result.state !== "available") return true;
-  }
-  return false;
+  const spans = db.iterateSpans(previous.id, previous.generation);
+  return !(await verifySpans(previous.path, previous.offset, spans, signal));
 }
 
 function prepareSource({

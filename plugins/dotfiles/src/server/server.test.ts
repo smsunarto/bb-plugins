@@ -28,6 +28,10 @@ async function load(missing: readonly string[] = []) {
           connectMachineId: null,
         }),
       },
+      files: {
+        read: async () => ({ contentEncoding: "utf8", content: "working", sha256: "before" }),
+        write: async () => ({ outcome: "written", sha256: "after" }),
+      },
       threads: {
         get: async ({ threadId }: { threadId: string }) => ({
           id: threadId,
@@ -36,8 +40,10 @@ async function load(missing: readonly string[] = []) {
       },
     },
     experimental_callHostRpc: async ({ method, hostId }) => {
+      if (method === "readHead") return { content: "head" };
       if (method === "run") return { exitCode: 0, output: `ran on ${hostId}\n` };
       if (missing.includes(hostId)) return { repo: "missing", repoPath: checkouts[hostId] };
+      if (method === "resolve") return { repo: "found", repoPath: checkouts[hostId], skills: [] };
       return {
         repo: "found",
         repoPath: checkouts[hostId],
@@ -74,7 +80,7 @@ test("an agent's command acts on its thread's machine and says so", async () => 
   assert.deepEqual(
     harness.experimental_hostRpcCalls.map(({ method, hostId, input }) => [method, hostId, input]),
     [
-      ["inspect", "host_mac", { repoPath: "~/git/dotfiles" }],
+      ["resolve", "host_mac", { repoPath: "~/git/dotfiles" }],
       ["run", "host_mac", { repoPath: "~/git/dotfiles", command: "mise run render" }],
     ],
   );
@@ -88,4 +94,48 @@ test("a command outside a thread acts on the panel's machine", async () => {
     stdout: "ran on host_server\n",
     stderr: "host: linux-builder · repo: /home/codex/git/dotfiles\n",
   });
+});
+
+test("file RPCs and cat skip repository inspection, and only the editor reads HEAD", async () => {
+  const harness = await load();
+  const file = { hostId: "host_mac", path: "mise.toml" };
+  assert.deepEqual(await harness.behavior.callRpc("readFile", file), {
+    content: "working",
+    sha256: "before",
+    headContent: "head",
+  });
+  assert.deepEqual(
+    await harness.behavior.callRpc("saveFile", {
+      ...file,
+      content: "draft",
+      expectedSha256: "before",
+    }),
+    { outcome: "written", sha256: "after", renderHint: false },
+  );
+  assert.deepEqual(await harness.behavior.runCli(["cat", file.path], { threadId: "thread-1" }), {
+    exitCode: 0,
+    stdout: "working",
+    stderr: "host: Local Mac · repo: /Users/example/git/dotfiles\n",
+  });
+  const resolution = ["resolve", "host_mac", { repoPath: "~/git/dotfiles", filePath: file.path }];
+  assert.deepEqual(
+    harness.experimental_hostRpcCalls.map(({ method, hostId, input }) => [method, hostId, input]),
+    [
+      resolution,
+      ["readHead", "host_mac", { repoPath: checkouts.host_mac, path: file.path }],
+      resolution,
+      resolution,
+    ],
+  );
+  assert.deepEqual(harness.inspection.sdk.callsTo("files.write"), [
+    [
+      {
+        hostId: "host_mac",
+        rootPath: checkouts.host_mac,
+        path: "/Users/example/git/dotfiles/mise.toml",
+        content: "draft",
+        expectedSha256: "before",
+      },
+    ],
+  ]);
 });

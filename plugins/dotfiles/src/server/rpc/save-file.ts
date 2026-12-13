@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { isAllowedPath, needsRender } from "../../shared/domain.ts";
-import { requireConnected, requireRepo, type GitContext } from "../git.ts";
+import { needsRender } from "../../shared/domain.ts";
+import { requireAllowedFile, requireConnected, requireRepo, type GitContext } from "../git.ts";
 
 export const saveFileContract = {
   input: z
@@ -30,12 +30,8 @@ export async function saveFile(
   { hostId, path, content, expectedSha256 }: z.output<typeof saveFileContract.input>,
 ): Promise<z.input<typeof saveFileContract.output>> {
   const { git } = ctx;
-  const repo = requireRepo(await git.inspect(requireConnected(await git.target(hostId))));
-  // Allowlist guard, duplicated with read-file.ts on purpose: rpc/
-  // holds only units, so shared micro-logic stays inline.
-  if (!isAllowedPath(path, repo.skills)) {
-    throw new Error(`not a tweakable file: ${path}`);
-  }
+  const repo = requireRepo(await git.resolve(requireConnected(await git.target(hostId)), path));
+  requireAllowedFile(repo, path);
   const result = await git.writeFile(repo, path, content, expectedSha256);
   if (result.outcome === "conflict") return result;
   return {

@@ -1,6 +1,7 @@
 import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -174,7 +175,7 @@ function ScopeEditor({
   );
 }
 
-export function RuleCard({
+export const RuleCard = memo(function RuleCard({
   rule,
   targets,
   initiallyOpen,
@@ -191,10 +192,11 @@ export function RuleCard({
   /** The rule the sidebar opened: scrolled into view and outlined. */
   selected?: boolean;
   onChange: (rule: Rule) => void;
-  onDelete: () => void;
+  onDelete: (id: string) => void;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   const label = rule.name.trim() || "Untitled rule";
+  const scope = scopeSummary(rule.when, targets);
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (selected) card.current?.scrollIntoView?.({ block: "nearest" });
@@ -233,11 +235,11 @@ export function RuleCard({
               size="sm"
               variant="ghost"
               className="h-7 max-w-[14rem] gap-1 px-2 text-xs text-muted-foreground sm:max-w-[50%]"
-              aria-label={`Scope: ${scopeSummary(rule.when, targets)}`}
+              aria-label={`Scope: ${scope}`}
             >
               <Icon name="Filter" className="size-3.5 shrink-0" aria-hidden />
-              <span className="truncate" title={scopeSummary(rule.when, targets)}>
-                {scopeSummary(rule.when, targets)}
+              <span className="truncate" title={scope}>
+                {scope}
               </span>
               <Icon
                 name="ChevronDown"
@@ -273,7 +275,7 @@ export function RuleCard({
                 variant="destructive"
                 onClick={() => {
                   setConfirmDelete(false);
-                  onDelete();
+                  onDelete(rule.id);
                 }}
               >
                 Delete
@@ -301,7 +303,7 @@ export function RuleCard({
       />
     </Collapsible>
   );
-}
+});
 
 const rulesDraft = createRulesDraft({
   delayMs: AUTOSAVE_DELAY_MS,
@@ -380,6 +382,15 @@ function useAddRule(draft: Rule[], setDraft: (rules: Rule[]) => void) {
   };
 }
 
+// Stable card handlers always edit the latest draft, including changes in other cards.
+function changeRule(next: Rule) {
+  rulesDraft.edit(rulesDraft.snapshot().draft.map((rule) => (rule.id === next.id ? next : rule)));
+}
+
+function deleteRule(id: string) {
+  rulesDraft.edit(rulesDraft.snapshot().draft.filter((rule) => rule.id !== id));
+}
+
 function RulesEditor({
   server,
   receivedAt,
@@ -435,10 +446,8 @@ function RulesEditor({
           initiallyOpen={rule.id === justAdded}
           selected={rule.id === selected}
           readOnly={readOnly}
-          onChange={(next) =>
-            setDraft(draft.map((candidate) => (candidate.id === next.id ? next : candidate)))
-          }
-          onDelete={() => setDraft(draft.filter((candidate) => candidate.id !== rule.id))}
+          onChange={changeRule}
+          onDelete={deleteRule}
         />
       ))}
       {compact && selectedRule !== undefined && draft.length > 1 && (

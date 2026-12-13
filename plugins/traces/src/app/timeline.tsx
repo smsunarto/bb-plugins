@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { TraceEvent, TraceSession } from "../shared/model.ts";
 import type { EventQuery } from "../shared/schema.ts";
@@ -60,7 +60,7 @@ function pairStatus(results: Map<string, TraceEvent>, event: TraceEvent) {
   return (callId ? results.get(callId)?.tool?.status : null) ?? null;
 }
 
-export function Timeline({
+export const Timeline = memo(function Timeline({
   hostId,
   session,
   kind,
@@ -116,7 +116,7 @@ export function Timeline({
     }
   }, [revision, refetch]);
   const pageItems = result.data?.items ?? EMPTY_EVENTS;
-  const { items, results } = collapseResults(pageItems);
+  const { items, results } = useMemo(() => collapseResults(pageItems), [pageItems]);
   const selectedIndex = items.findIndex((event) => event.id === selected?.id);
   // A collapsed result is still on this page, so the inspector may hold an event
   // that has no row. Anchoring on the page rather than the rows keeps that
@@ -206,55 +206,7 @@ export function Timeline({
                     if (stacked) onInspect();
                   }}
                 >
-                  <ItemMedia aria-hidden="true">
-                    <span
-                      className={`tr-event-symbol${
-                        event.tool?.status === "error" ||
-                        status === "error" ||
-                        event.kind === "diagnostic"
-                          ? " tr-error-symbol"
-                          : ""
-                      }`}
-                    >
-                      {symbols[event.kind] ?? "·"}
-                    </span>
-                  </ItemMedia>
-                  <ItemContent>
-                    <div className="tr-event-heading">
-                      <ItemTitle className="min-w-0">{event.title}</ItemTitle>
-                      {status && (
-                        <Badge
-                          variant={status === "error" ? "danger" : "outline"}
-                          className="tr-event-status"
-                        >
-                          {status}
-                        </Badge>
-                      )}
-                      <time title={eventTime(event.timestamp)}>
-                        {elapsedTime(event.timestamp, session.startedAt)}
-                      </time>
-                    </div>
-                    <ItemDescription>
-                      {event.preview || event.kind.replaceAll("_", " ")}
-                    </ItemDescription>
-                    {event.evidence.length > 0 && (
-                      <span className="tr-event-tags">
-                        {distinctEvidence(event.evidence)
-                          .slice(0, 3)
-                          .map((evidence) => (
-                            <Badge
-                              key={evidenceLabel(evidence)}
-                              variant={actionTone(evidence.action, "secondary")}
-                              className="tr-tag"
-                              title={evidenceLabel(evidence)}
-                            >
-                              {evidenceTag(evidence)}
-                            </Badge>
-                          ))}
-                      </span>
-                    )}
-                  </ItemContent>
-                  <small className="tr-event-line">L{event.provenance.line}</small>
+                  <EventContent event={event} status={status} startedAt={session.startedAt} />
                 </button>
               </Item>
             );
@@ -273,4 +225,59 @@ export function Timeline({
       />
     </div>
   );
-}
+});
+
+const EventContent = memo(function EventContent({
+  event,
+  status,
+  startedAt,
+}: {
+  event: TraceEvent;
+  status: ReturnType<typeof pairStatus>;
+  startedAt: TraceSession["startedAt"];
+}) {
+  return (
+    <>
+      <ItemMedia aria-hidden="true">
+        <span
+          className={`tr-event-symbol${
+            event.tool?.status === "error" || status === "error" || event.kind === "diagnostic"
+              ? " tr-error-symbol"
+              : ""
+          }`}
+        >
+          {symbols[event.kind] ?? "·"}
+        </span>
+      </ItemMedia>
+      <ItemContent>
+        <div className="tr-event-heading">
+          <ItemTitle className="min-w-0">{event.title}</ItemTitle>
+          {status && (
+            <Badge variant={status === "error" ? "danger" : "outline"} className="tr-event-status">
+              {status}
+            </Badge>
+          )}
+          <time title={eventTime(event.timestamp)}>{elapsedTime(event.timestamp, startedAt)}</time>
+        </div>
+        <ItemDescription>{event.preview || event.kind.replaceAll("_", " ")}</ItemDescription>
+        {event.evidence.length > 0 && (
+          <span className="tr-event-tags">
+            {distinctEvidence(event.evidence)
+              .slice(0, 3)
+              .map((evidence) => (
+                <Badge
+                  key={evidenceLabel(evidence)}
+                  variant={actionTone(evidence.action, "secondary")}
+                  className="tr-tag"
+                  title={evidenceLabel(evidence)}
+                >
+                  {evidenceTag(evidence)}
+                </Badge>
+              ))}
+          </span>
+        )}
+      </ItemContent>
+      <small className="tr-event-line">L{event.provenance.line}</small>
+    </>
+  );
+});

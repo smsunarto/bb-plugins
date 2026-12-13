@@ -1,3 +1,5 @@
+import { createElement, useState } from "react";
+import type { ReadyOverview } from "./host-picker.tsx";
 import { afterEach, test } from "bun:test";
 import assert from "node:assert/strict";
 import { installDom } from "@bb-plugins/testing";
@@ -317,5 +319,62 @@ test("quick task summaries match the server's task definitions", async () => {
   for (const task of quickTasks) {
     const expected = task === "publish" ? publishTask.summary : taskDefinitions[task].summary;
     assert.equal(quickTaskInfo[task].summary, expected, task);
+  }
+});
+
+test("file navigation updates the two selections and leaves other row labels alone", async () => {
+  const captured = await loadPluginApp(() => import("./app.tsx"));
+  const Sidebar = sidebar(captured).component;
+  const backend = server("host_mac");
+  const files = ["one", "two", "three"].map((title) => ({
+    title,
+    path: title + ".toml",
+    exists: true,
+    dirty: false,
+  }));
+  const rpc = {
+    ...backend,
+    overview: async (input: unknown) => ({
+      ...(await backend.overview(input)),
+      groups: [{ id: "shell", title: "Shell", files }],
+    }),
+  };
+  function Browse() {
+    const [subPath, select] = useState("one.toml");
+    return createElement(
+      "div",
+      { onClick: () => select("two.toml") },
+      createElement(Sidebar, { subPath }),
+    );
+  }
+  window.localStorage.clear();
+  const slot = renderSlot({ component: Browse }, {}, { rpc });
+  try {
+    const first = await slot.findByRole("button", { name: "one" });
+    const second = slot.getByRole("button", { name: "two" });
+    assert.equal(first.getAttribute("aria-current"), "true");
+    // Count label reads on the actual cache objects after the SDK's JSON round trip.
+    const items = queryClient.getQueryData<ReadyOverview>(["overview", { hostId: "host_mac" }])
+      ?.groups[0]?.files;
+    assert.ok(items);
+    const labels: string[] = [];
+    for (const item of items) {
+      const { title } = item;
+      Object.defineProperty(item, "title", {
+        get() {
+          labels.push(title);
+          return title;
+        },
+      });
+    }
+    fireEvent.click(second);
+    assert.equal(first.getAttribute("aria-current"), null);
+    assert.equal(second.getAttribute("aria-current"), "true");
+    assert.deepEqual(slot.inspection.navigateCalls, [
+      { method: "toPluginPanel", path: "dotfiles", options: { subPath: "two.toml" } },
+    ]);
+    assert.deepEqual(labels, ["one", "two"]);
+  } finally {
+    slot.unmount();
   }
 });

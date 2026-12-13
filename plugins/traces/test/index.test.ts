@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import {
+import { syncBuiltinESMExports } from "node:module";
+import fs, {
   appendFile,
   mkdtemp,
   mkdir,
@@ -481,4 +482,27 @@ test("concurrent configureSources calls serialize atomic writes without temp-fil
     entries.some((name) => name.endsWith(".tmp")),
     false,
   );
+});
+
+test("a full audit reads one file in bulk and keeps its visible generation", async (context) => {
+  const contents = fixtureJsonl("codex").repeat(15) + "x".repeat(140_000) + "\n";
+  const { index, path } = await setup("codex", contents);
+  const { events, revision } = index.status();
+  assert.ok(events > 100);
+
+  const open = context.mock.method(fs, "open");
+  syncBuiltinESMExports();
+  try {
+    await index.scan({ verify: true });
+    const status = index.status();
+    assert.equal(status.lastError, null);
+    assert.equal(status.events, events);
+    assert.equal(status.revision, revision);
+    // Allow a separate head/tail probe, but never reopen the file for every record.
+    const opens = open.mock.calls.filter((call) => call.arguments[0] === path).length;
+    assert.ok(opens > 0 && opens <= 2, `Full audit opened one source ${opens} times`);
+  } finally {
+    open.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

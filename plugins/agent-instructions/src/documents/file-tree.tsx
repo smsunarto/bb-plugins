@@ -98,7 +98,9 @@ function withAncestorsOpen(set: ReadonlySet<string>, path: string): ReadonlySet<
 }
 
 const TreeRow = memo(function TreeRow({
-  node,
+  path,
+  name,
+  folder,
   depth,
   open,
   selected,
@@ -106,16 +108,17 @@ const TreeRow = memo(function TreeRow({
   focusable,
   onActivate,
 }: {
-  node: TreeNode;
+  path: string;
+  name: string;
+  folder: boolean;
   depth: number;
   open: boolean;
   selected: boolean;
   /** A listed file that does not exist yet; opening it starts a new file. */
   absent: boolean;
   focusable: boolean;
-  onActivate: (node: TreeNode) => void;
+  onActivate: (path: string, folder: boolean) => void;
 }) {
-  const folder = node.kind === "folder";
   return (
     <button
       type="button"
@@ -123,11 +126,11 @@ const TreeRow = memo(function TreeRow({
       aria-level={depth + 1}
       aria-expanded={folder ? open : undefined}
       aria-selected={selected}
-      data-item-path={node.path}
-      title={node.path}
+      data-item-path={path}
+      title={path}
       tabIndex={focusable ? 0 : -1}
       style={{ paddingInlineStart: 8 + depth * 12 }}
-      onClick={() => onActivate(node)}
+      onClick={() => onActivate(path, folder)}
       className={cn(
         "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent pe-2 text-start text-[12px] leading-4 text-foreground outline-none [contain-intrinsic-size:auto_28px] [content-visibility:auto] hover:bg-state-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset aria-selected:bg-accent aria-selected:text-accent-foreground max-md:pointer-coarse:h-11",
         (folder || absent) && "text-muted-foreground",
@@ -151,8 +154,8 @@ const TreeRow = memo(function TreeRow({
         aria-hidden
         className="size-3.5 shrink-0"
       />
-      <span className="min-w-0 flex-1 truncate" title={node.name}>
-        {node.name}
+      <span className="min-w-0 flex-1 truncate" title={name}>
+        {name}
       </span>
       {absent && <span className="shrink-0 text-[11px] text-muted-foreground">Not created</span>}
     </button>
@@ -311,19 +314,22 @@ export function DocumentTree({
     [focused, rows, selection],
   );
 
-  const onOpenRef = useRef(onOpen);
+  // Keep a row's inputs stable across selection and search changes. Its click
+  // still uses the current route, folder state and checkout's navigation callback.
+  const actions = useRef({ selectedPath, toggleFolder, onOpen });
   useLayoutEffect(() => {
-    onOpenRef.current = onOpen;
-  });
+    actions.current = { selectedPath, toggleFolder, onOpen };
+  }, [selectedPath, toggleFolder, onOpen]);
 
   const activate = useCallback(
-    (node: TreeNode) => {
-      setBrowse({ route: selectedPath, path: node.path });
-      setFocused(node.path);
-      if (node.kind === "folder") toggleFolder(node.path);
-      else onOpenRef.current(node.path);
+    (path: string, folder: boolean) => {
+      const current = actions.current;
+      setBrowse({ route: current.selectedPath, path });
+      setFocused(path);
+      if (folder) current.toggleFolder(path);
+      else current.onOpen(path);
     },
-    [selectedPath, setBrowse, toggleFolder],
+    [setBrowse],
   );
 
   const list = useRef<HTMLDivElement>(null);
@@ -358,7 +364,9 @@ export function DocumentTree({
       {rows.map(({ node, depth }) => (
         <TreeRow
           key={node.path}
-          node={node}
+          path={node.path}
+          name={node.name}
+          folder={node.kind === "folder"}
           depth={depth}
           open={node.kind === "folder" && !closed.has(node.path)}
           selected={node.path === selection}

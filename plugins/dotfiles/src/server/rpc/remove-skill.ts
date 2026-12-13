@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isValidSkillName } from "../../shared/domain.ts";
+import { isValidSkillName, skillPath } from "../../shared/domain.ts";
 import { requireConnected, requireRepo, type GitContext } from "../git.ts";
 
 export const removeSkillContract = {
@@ -22,7 +22,9 @@ export async function removeSkill(
 ): Promise<z.input<typeof removeSkillContract.output>> {
   if (!isValidSkillName(name)) throw new Error(`invalid skill name: ${name}`);
   const { git } = ctx;
-  const repo = requireRepo(await git.inspect(requireConnected(await git.target(hostId))));
+  const repo = requireRepo(
+    await git.resolve(requireConnected(await git.target(hostId)), skillPath(name)),
+  );
   if (!repo.skills.some((skill) => skill.title === name)) return { outcome: "not-found" as const };
   ctx.bb.log.info(`removing skill ${name} on ${repo.hostName} via npx skills`);
   const result = await git.removeSkill(repo, name);

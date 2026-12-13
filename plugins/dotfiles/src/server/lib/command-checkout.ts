@@ -1,8 +1,12 @@
 import { PluginCliError, type PluginCliContext } from "@get-bb/plugin-sdk";
-import type { GitContext } from "../git.ts";
+import type { GitContext, ResolvedRepo } from "../git.ts";
 import { overview, type OverviewResult } from "../rpc/overview.ts";
 
 export type ReadyOverview = Extract<OverviewResult, { state: "ready" }>;
+
+async function commandHostId(ctx: GitContext, cli: PluginCliContext) {
+  return cli.threadId === undefined ? undefined : ctx.git.threadHostId(cli.threadId);
+}
 
 /**
  * The checkout a `bb dotfiles` command acts on: the invoking agent's
@@ -12,8 +16,21 @@ export type ReadyOverview = Extract<OverviewResult, { state: "ready" }>;
 export async function commandCheckout(
   ctx: GitContext,
   cli: PluginCliContext,
+  filePath?: string,
+): Promise<ResolvedRepo> {
+  const target = await ctx.git.target(await commandHostId(ctx, cli));
+  if (target.state === "offline") throw new PluginCliError(`${target.hostName} is not connected`);
+  const repo = await ctx.git.resolve(target, filePath);
+  if (repo.repo === "missing")
+    throw new PluginCliError(`dotfiles repo not found at ${repo.repoPath} on ${repo.hostName}`);
+  return repo;
+}
+
+export async function commandOverview(
+  ctx: GitContext,
+  cli: PluginCliContext,
 ): Promise<ReadyOverview> {
-  const hostId = cli.threadId === undefined ? undefined : await ctx.git.threadHostId(cli.threadId);
+  const hostId = await commandHostId(ctx, cli);
   const snapshot = await overview(ctx, { hostId });
   switch (snapshot.state) {
     case "offline":
@@ -28,6 +45,7 @@ export async function commandCheckout(
 }
 
 /** The stderr line naming the machine and checkout a command acted on. */
-export function actedOn(snapshot: ReadyOverview): string {
-  return `host: ${snapshot.host.name} · repo: ${snapshot.repoPath}\n`;
+export function actedOn(snapshot: ReadyOverview | ResolvedRepo): string {
+  const name = "host" in snapshot ? snapshot.host.name : snapshot.hostName;
+  return `host: ${name} · repo: ${snapshot.repoPath}\n`;
 }

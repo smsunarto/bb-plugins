@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import {
   groupDefinitions,
+  skillRoot,
+  skillPath,
   type GitEntry,
   type TaskResult,
   type TweakableDefinition,
@@ -253,32 +255,45 @@ async function gitStatus(
   };
 }
 
-function discoverSkills(repoPath: string): TweakableDefinition[] {
-  const skillsDirectory = join(repoPath, ".dotfiles/.agents/skills");
+function discoverSkills(repoPath: string, filePath?: string): TweakableDefinition[] {
+  const skillsDirectory = join(repoPath, skillRoot);
   if (!existsSync(skillsDirectory)) return [];
-  return readdirSync(skillsDirectory, { withFileTypes: true })
-    .filter(
-      (entry) => entry.isDirectory() && existsSync(join(skillsDirectory, entry.name, "SKILL.md")),
-    )
-    .map((entry) => ({
-      path: `.dotfiles/.agents/skills/${entry.name}/SKILL.md`,
-      title: entry.name,
-    }))
-    .sort((left, right) => left.title.localeCompare(right.title));
+  // Compare the actual directory spelling, even on case-insensitive hosts.
+  const skills: TweakableDefinition[] = [];
+  for (const entry of readdirSync(skillsDirectory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const path = skillPath(entry.name);
+    if (filePath !== undefined && path !== filePath) continue;
+    if (existsSync(join(repoPath, path))) skills.push({ path, title: entry.name });
+  }
+  return skills.sort((left, right) => left.title.localeCompare(right.title));
+}
+
+function resolveRoot(repoPath: string) {
+  const expanded = expandHome(repoPath);
+  if (!existsSync(expanded)) return { repo: "missing" as const, repoPath: expanded };
+  // bb's file API refuses a symlinked root, and ~/git/dotfiles is one on some machines.
+  return { repo: "found" as const, repoPath: realpathSync(expanded) };
 }
 
 export default experimental_defineHostEntry({
   contract: dotfilesHostContract,
   handlers: {
+    async resolve({ repoPath, filePath }) {
+      const root = resolveRoot(repoPath);
+      if (root.repo === "missing") return root;
+      const skills = filePath?.startsWith(`${skillRoot}/`)
+        ? discoverSkills(root.repoPath, filePath)
+        : [];
+      return { ...root, skills };
+    },
+
     async inspect({ repoPath }, { signal }) {
-      const expanded = expandHome(repoPath);
-      if (!existsSync(expanded)) return { repo: "missing" as const, repoPath: expanded };
-      // bb's file API refuses a symlinked root, and ~/git/dotfiles is one on
-      // some machines, so editor reads and writes use the real directory.
-      const root = realpathSync(expanded);
+      const resolved = resolveRoot(repoPath);
+      if (resolved.repo === "missing") return resolved;
+      const root = resolved.repoPath;
       return {
-        repo: "found" as const,
-        repoPath: root,
+        ...resolved,
         ...(await gitStatus(root, signal)),
         skills: discoverSkills(root),
         missingPaths: fixedPaths.filter((path) => !existsSync(join(root, path))),

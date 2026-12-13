@@ -170,11 +170,15 @@ const CatalogSkillGroup = memo(function CatalogSkillGroup(props: {
     // Reveal a newly selected file or a filter hit without undoing a manual collapse on refetch.
     if ((selectedHere || reveal) && disclosure.current) disclosure.current.open = true;
   }, [selectedHere, reveal]);
+  // Mount file controls on first expansion. A routed file or a path match
+  // needs its rows in the same commit that reveals the disclosure.
+  const [showFiles, setShowFiles] = useState(selectedHere || reveal);
+  if (!showFiles && (selectedHere || reveal)) setShowFiles(true);
   const pending = props.pending === "" ? [] : props.pending.split("\u0000");
   const existingPending = new Set(
     props.existingPending === "" ? [] : props.existingPending.split("\u0000"),
   );
-  const known = new Set(skill.files.map((file) => file.path));
+  const known = new Set(showFiles ? skill.files.map((file) => file.path) : []);
   const extra = pending.filter((path) => !known.has(path));
   if (selectedPath !== null && !known.has(selectedPath) && !extra.includes(selectedPath))
     extra.push(selectedPath);
@@ -202,7 +206,14 @@ const CatalogSkillGroup = memo(function CatalogSkillGroup(props: {
     </Item>
   );
   return (
-    <details ref={disclosure} className="pe-skill" data-skill={skill.name}>
+    <details
+      ref={disclosure}
+      className="pe-skill"
+      data-skill={skill.name}
+      onToggle={(event) => {
+        if (!showFiles && event.currentTarget.open) setShowFiles(true);
+      }}
+    >
       <Hint
         label={
           owner === undefined
@@ -235,10 +246,12 @@ const CatalogSkillGroup = memo(function CatalogSkillGroup(props: {
           </span>
         </summary>
       </Hint>
-      <div className="ps-3">
-        {skill.files.map((file) => row(file.path, false))}
-        {extra.map((path) => row(path, !existingPending.has(path)))}
-      </div>
+      {showFiles && (
+        <div className="ps-3">
+          {skill.files.map((file) => row(file.path, false))}
+          {extra.map((path) => row(path, !existingPending.has(path)))}
+        </div>
+      )}
     </details>
   );
 });

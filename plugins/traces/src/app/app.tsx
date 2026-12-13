@@ -366,6 +366,7 @@ export function TraceWorkbench({
   const [raw, setRaw] = useState(false);
 
   const [currentOnly, setCurrentOnly] = useState(Boolean(nativeId));
+  const showAllSessions = useCallback(() => setCurrentOnly(false), []);
   const sessionsRef = useRef<HTMLElement>(null);
   const timelineRef = useRef<HTMLElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
@@ -527,7 +528,7 @@ export function TraceWorkbench({
             selected={session}
             onSelect={selectSession}
             onClear={clearSession}
-            onShowAll={currentOnly ? () => setCurrentOnly(false) : undefined}
+            onShowAll={currentOnly ? showAllSessions : undefined}
             listRef={sessionsRef}
             onOpen={pane.open}
             stacked={stacked}

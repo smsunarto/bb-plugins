@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 
 export const PANEL_PATH = "dotfiles";
@@ -35,11 +35,15 @@ export interface DotfilesNavigation extends DotfilesRoute {
 export function useDotfilesRoute(subPath: string): DotfilesNavigation {
   const navigate = useBbNavigate();
   const route = useMemo(() => parseSubPath(subPath), [subPath]);
-  return {
-    path: route.path,
-    open(path) {
+  const open = useCallback(
+    (path: RepoPath) => {
       navigate.toPluginPanel(PANEL_PATH, { subPath: encodeSubPath(path) });
     },
+    [navigate],
+  );
+  return {
+    path: route.path,
+    open,
     clear() {
       navigate.toPluginPanel(PANEL_PATH, { subPath: "", replace: true });
     },

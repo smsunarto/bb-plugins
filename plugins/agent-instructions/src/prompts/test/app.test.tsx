@@ -1,7 +1,7 @@
 import { installDom } from "@bb-plugins/testing";
 import { beforeEach, expect, test } from "bun:test";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
-import type { ComponentType } from "react";
+import { Profiler, type ComponentType } from "react";
 import { queryClient } from "../app/query.ts";
 import type { Plugin } from "../shared/schema.ts";
 
@@ -141,13 +141,29 @@ test("the page opens what the URL names", async () => {
 test("an unsaved edit on the page is marked in the tab", async () => {
   const path = "notes/file/instructions/tools/notes_find.md";
   const file = await page(path);
-  const tab = await pluginsTab(path);
+  const { component: Sidebar } = await pluginsTabRegistration();
+  let commits = 0;
+  const tab = renderSlot(
+    {
+      component: (props: PluginNavPanelProps) => (
+        <Profiler id="plugins" onRender={() => commits++}>
+          <Sidebar {...props} />
+        </Profiler>
+      ),
+    },
+    { subPath: `prompts/${path}` },
+    { rpc: rpc as never },
+  );
   const row = await tab.findByRole("button", { name: /notes_find/ });
   expect(within(row).queryByText("Unsaved")).toBeNull();
 
   const editor = await file.findByLabelText("instructions/tools/notes_find.md").then(sourceTextbox);
   fireEvent.change(editor, { target: { value: "Find a note by title." } });
   expect(await within(row).findByText("Unsaved")).toBeTruthy();
+  commits = 0;
+  fireEvent.change(editor, { target: { value: "Find by title or date." } });
+  expect(editor).toHaveProperty("value", "Find by title or date.");
+  expect(commits).toBe(0);
 
   fireEvent.click(file.getByRole("button", { name: "Revert" }));
   expect(within(row).queryByText("Unsaved")).toBeNull();

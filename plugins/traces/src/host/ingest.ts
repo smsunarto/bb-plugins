@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { StoredSpan } from "./db.ts";
 
 export const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const CHUNK_BYTES = 64 * 1024;
@@ -154,9 +155,62 @@ const changedSpan = (): VerifiedSpan => ({
   message: "Source bytes changed after indexing. Refresh the index.",
 });
 
+/** Audit the indexed prefix in order, sharing one bounded read buffer across records. */
+export async function verifySpans(
+  path: string,
+  end: number,
+  spans: Iterable<StoredSpan>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = await file.stat();
+    if (before.size < end) return false;
+    const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+    let position = 0;
+    let cursor = 0;
+    let available = 0;
+    for (const span of spans) {
+      if (span.offset !== position || span.length > end - position) return false;
+      const digest = createHash("sha256");
+      const stop = position + span.length;
+      while (position < stop) {
+        if (cursor === available) {
+          signal.throwIfAborted();
+          const read = await file.read(
+            buffer,
+            0,
+            Math.min(buffer.length, end - position),
+            position,
+          );
+          if (!read.bytesRead) return false;
+          available = read.bytesRead;
+          cursor = 0;
+        }
+        const length = Math.min(available - cursor, stop - position);
+        digest.update(buffer.subarray(cursor, cursor + length));
+        cursor += length;
+        position += length;
+      }
+      if (digest.digest("hex") !== span.hash) return false;
+    }
+    signal.throwIfAborted();
+    const after = await file.stat();
+    const current = await lstat(path);
+    return (
+      position === end &&
+      current.isFile() &&
+      fileStamp(before) === fileStamp(after) &&
+      fileStamp(before) === fileStamp(current)
+    );
+  } finally {
+    await file.close();
+  }
+}
+
 async function readSpanPage(
   file: FileHandle,
-  span: { offset: number; length: number; hash: string },
+  span: StoredSpan,
   offset: number,
   limit: number,
   verify: boolean,
@@ -191,7 +245,7 @@ async function readSpanPage(
 /** Cached hashes are valid only for an unchanged file identity and a short paging window. */
 export async function readVerifiedSpan(
   path: string,
-  span: { offset: number; length: number; hash: string },
+  span: StoredSpan,
   offset: number,
   limit: number,
   signal?: AbortSignal,

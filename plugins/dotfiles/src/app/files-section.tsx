@@ -1,5 +1,5 @@
 import { instructionLink } from "./instruction-link.ts";
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { ReactElement } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
@@ -198,9 +198,11 @@ function FileList({
               <FileRow
                 key={item.path}
                 item={item}
-                instructionHref={instructionLink(item.path, ready.host.id, ready.repoPath)}
-                nav={nav}
-                onRemove={(row) => onRemove({ ...row, host: ready.host })}
+                host={ready.host}
+                repoPath={ready.repoPath}
+                selected={nav.path === item.path}
+                onOpen={nav.open}
+                onRemove={onRemove}
               />
             ))}
           </div>
@@ -209,18 +211,22 @@ function FileList({
   );
 }
 
-function FileRow({
+const FileRow = memo(function FileRow({
   item,
-  instructionHref,
-  nav,
+  host,
+  repoPath,
+  selected,
+  onOpen,
   onRemove,
 }: {
   readonly item: OverviewFile;
-  readonly instructionHref: string | null;
-  readonly nav: DotfilesNavigation;
-  readonly onRemove: (row: SkillRow) => void;
+  readonly host: ReadyOverview["host"];
+  readonly repoPath: string;
+  readonly selected: boolean;
+  readonly onOpen: DotfilesNavigation["open"];
+  readonly onRemove: (row: PendingRemoval) => void;
 }): ReactElement {
-  const selected = nav.path === item.path;
+  const instructionHref = instructionLink(item.path, host.id, repoPath);
   const removeSkillName = item.removeSkillName;
   return (
     // The link or button is the row's Item, so the whole row height is the tap target.
@@ -246,7 +252,7 @@ function FileRow({
             type="button"
             disabled={!item.exists}
             aria-current={selected ? "true" : undefined}
-            onClick={() => nav.open(item.path)}
+            onClick={() => onOpen(item.path)}
             title={item.note}
           >
             <FileRowLabel item={item} />
@@ -261,7 +267,7 @@ function FileRow({
               variant="ghost"
               size="icon-xs"
               aria-label={`Remove skill ${item.title}`}
-              onClick={() => onRemove({ name: removeSkillName, path: item.path })}
+              onClick={() => onRemove({ host, name: removeSkillName, path: item.path })}
               className="shrink-0 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 max-md:pointer-coarse:size-11 max-md:pointer-coarse:opacity-100"
             >
               <Icon name="X" className="size-3.5" />
@@ -272,7 +278,7 @@ function FileRow({
       )}
     </div>
   );
-}
+});
 
 /** `external`: the row leaves for Agent Instructions instead of opening here. */
 function FileRowLabel({

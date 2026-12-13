@@ -42,6 +42,18 @@ const editingSetup = [
   dropCursor(),
   indentOnInput(),
   bracketMatching(),
+  // CodeMirror keeps mounted style modules for the life of the document.
+  syntaxHighlighting(
+    HighlightStyle.define([
+      { tag: tags.keyword, color: "var(--ansi-13, var(--foreground))" },
+      {
+        tag: [tags.string, tags.number, tags.bool],
+        color: "var(--ansi-11, var(--foreground))",
+      },
+      { tag: [tags.propertyName, tags.variableName], color: "var(--foreground)" },
+      { tag: tags.comment, color: "var(--muted-foreground)" },
+    ]),
+  ),
 ];
 const editorTheme = EditorView.theme({
   "&": { height: "100%", backgroundColor: "var(--background)", color: "var(--foreground)" },
@@ -77,6 +89,8 @@ export function WorkingFileEditor({
 }: WorkingFileEditorProps): ReactElement {
   const container = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  // Keep the text already emitted to React so its echo doesn't serialize the document again.
+  const editorText = useRef(value);
   const callbacks = useRef({ value, onChange, onSave });
   useLayoutEffect(() => {
     callbacks.current = { value, onChange, onSave };
@@ -84,6 +98,7 @@ export function WorkingFileEditor({
 
   useEffect(() => {
     if (!container.current) return;
+    editorText.current = callbacks.current.value;
     const editor = new EditorView({
       parent: container.current,
       state: EditorState.create({
@@ -93,17 +108,6 @@ export function WorkingFileEditor({
           ...(lineWrap ? [EditorView.lineWrapping] : []),
           EditorState.lineSeparator.of(callbacks.current.value.includes("\r\n") ? "\r\n" : "\n"),
           editorTheme,
-          syntaxHighlighting(
-            HighlightStyle.define([
-              { tag: tags.keyword, color: "var(--ansi-13, var(--foreground))" },
-              {
-                tag: [tags.string, tags.number, tags.bool],
-                color: "var(--ansi-11, var(--foreground))",
-              },
-              { tag: [tags.propertyName, tags.variableName], color: "var(--foreground)" },
-              { tag: tags.comment, color: "var(--muted-foreground)" },
-            ]),
-          ),
           EditorView.contentAttributes.of({ "aria-label": `Edit ${path}` }),
           keymap.of([
             {
@@ -124,7 +128,8 @@ export function WorkingFileEditor({
               update.docChanged &&
               !update.transactions.some((tr) => tr.annotation(externalChange))
             ) {
-              callbacks.current.onChange(update.state.sliceDoc());
+              editorText.current = update.state.sliceDoc();
+              callbacks.current.onChange(editorText.current);
             }
           }),
         ],
@@ -147,7 +152,8 @@ export function WorkingFileEditor({
 
   useEffect(() => {
     const editor = view.current;
-    if (editor && editor.state.sliceDoc() !== value) {
+    if (editor && editorText.current !== value) {
+      editorText.current = value;
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: value },
         annotations: externalChange.of(true),

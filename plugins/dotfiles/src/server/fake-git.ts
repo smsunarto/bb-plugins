@@ -61,6 +61,7 @@ export function createFakeGit(overrides: Partial<DotfilesGit> = {}): FakeDotfile
     selectHost: async () => {},
     threadHostId: async () => undefined,
     inspect: async (resolved) => cleanRepo(resolved),
+    resolve: async (resolved) => cleanRepo(resolved),
     readFile: async () => ({ content: "working", sha256: "sha-working" }),
     readHeadFile: async () => "head",
     writeFile: async () => ({ outcome: "written", sha256: "sha-next" }),

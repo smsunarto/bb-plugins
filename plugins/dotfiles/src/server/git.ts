@@ -1,7 +1,11 @@
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
-import type { TaskResult } from "../shared/domain.ts";
-import { dotfilesHostContract, type RepoInspection } from "../shared/host-contract.ts";
+import { isAllowedPath, type TaskResult } from "../shared/domain.ts";
+import {
+  dotfilesHostContract,
+  type RepoInspection,
+  type RepoResolution,
+} from "../shared/host-contract.ts";
 
 /** The host kills a task at 300 s. The extra 10 s carries its output back. */
 const taskTimeoutMs = 310_000;
@@ -25,6 +29,9 @@ export type Checkout = ConnectedTarget & RepoInspection;
 /** A checkout that holds a repository. */
 export type Repo = Extract<Checkout, { repo: "found" }>;
 
+type Resolution = ConnectedTarget & RepoResolution;
+export type ResolvedRepo = Extract<Resolution, { repo: "found" }>;
+
 export interface DotfilesHosts {
   /** The stored pick, else the bb server's own machine. */
   readonly selectedHostId: string | null;
@@ -40,16 +47,17 @@ export interface DotfilesGit {
   /** The machine an agent's thread runs on, when the thread has an environment. */
   threadHostId(threadId: string): Promise<string | undefined>;
   inspect(target: ConnectedTarget): Promise<Checkout>;
-  readFile(repo: Repo, path: string): Promise<{ content: string; sha256: string }>;
-  readHeadFile(repo: Repo, path: string): Promise<string | null>;
+  resolve(target: ConnectedTarget, filePath?: string): Promise<Resolution>;
+  readFile(repo: ResolvedRepo, path: string): Promise<{ content: string; sha256: string }>;
+  readHeadFile(repo: ResolvedRepo, path: string): Promise<string | null>;
   writeFile(
-    repo: Repo,
+    repo: ResolvedRepo,
     path: string,
     content: string,
     expectedSha256: string | undefined,
   ): Promise<{ outcome: "written"; sha256: string } | { outcome: "conflict" }>;
   run(target: ConnectedTarget, command: string): Promise<TaskResult>;
-  removeSkill(repo: Repo, name: string): Promise<TaskResult>;
+  removeSkill(repo: ResolvedRepo, name: string): Promise<TaskResult>;
 }
 
 /** The `ctx` every rpc and command handler declares: the host plus `git`. */
@@ -64,11 +72,15 @@ export function requireConnected(target: Target): ConnectedTarget {
 }
 
 /** `checkout` when it holds a repository; throws naming the path and machine otherwise. */
-export function requireRepo(checkout: Checkout): Repo {
+export function requireRepo(checkout: Resolution): ResolvedRepo {
   if (checkout.repo === "missing") {
     throw new Error(`dotfiles repo not found at ${checkout.repoPath} on ${checkout.hostName}`);
   }
   return checkout;
+}
+
+export function requireAllowedFile(repo: ResolvedRepo, path: string): void {
+  if (!isAllowedPath(path, repo.skills)) throw new Error(`not a tweakable file: ${path}`);
 }
 
 export function createDotfilesGit(
@@ -153,6 +165,15 @@ export function createDotfilesGit(
         { hostId: target.hostId },
       );
       return { ...target, ...inspection };
+    },
+
+    async resolve(target, filePath) {
+      const resolution = await host.call(
+        "resolve",
+        { repoPath: target.repoPath, ...(filePath === undefined ? {} : { filePath }) },
+        { hostId: target.hostId },
+      );
+      return { ...target, ...resolution };
     },
 
     async readFile(repo, path) {

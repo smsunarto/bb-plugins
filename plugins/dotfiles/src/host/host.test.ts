@@ -357,3 +357,21 @@ test("a directory git cannot read reports an unknown branch, not a clean one", a
     else process.env.GIT_CEILING_DIRECTORIES = ceiling;
   }
 });
+
+test("file resolution follows the checkout symlink and returns only a matching skill", async () => {
+  const link = join(scratch, "resolved-link");
+  await symlink(repo, link);
+  const root = { repo: "found", repoPath: await realpath(repo) } as const;
+  const path = ".dotfiles/.agents/skills/example/SKILL.md";
+  const resolve = (filePath: string) =>
+    host.experimental_call("resolve", { repoPath: link, filePath });
+  expect(await resolve("mise.toml")).toEqual({ ...root, skills: [] });
+  expect(await resolve(path)).toEqual({ ...root, skills: [{ path, title: "example" }] });
+  expect(await resolve(path.replace("example", "Example"))).toEqual({ ...root, skills: [] });
+  expect(await resolve(path.replace("example", "../example"))).toEqual({ ...root, skills: [] });
+  const absent = join(scratch, "absent");
+  expect(await host.experimental_call("resolve", { repoPath: absent })).toEqual({
+    repo: "missing",
+    repoPath: absent,
+  });
+});

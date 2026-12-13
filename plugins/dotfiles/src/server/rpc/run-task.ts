@@ -19,7 +19,7 @@ export async function runTask(
 ): Promise<z.input<typeof runTaskContract.output>> {
   const { git } = ctx;
   const target = requireConnected(await git.target(hostId));
-  const executionTarget = expectedRepoPath ? await git.inspect(target) : target;
+  const executionTarget = expectedRepoPath ? await git.resolve(target) : target;
   if (expectedRepoPath && executionTarget.repoPath !== expectedRepoPath) {
     throw new Error(
       "Dotfiles is configured for another checkout. Select the edited source before applying.",

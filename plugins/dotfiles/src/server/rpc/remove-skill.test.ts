@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { createFakeContext } from "../fake-context.ts";
 import { cleanRepo } from "../fake-git.ts";
-import type { Repo } from "../git.ts";
+import type { ResolvedRepo } from "../git.ts";
 import { removeSkill } from "./remove-skill.ts";
 
 test("makes stale skill removal an expected outcome", async () => {
@@ -13,11 +13,11 @@ test("makes stale skill removal an expected outcome", async () => {
 
   const removed: string[] = [];
   const existing = createFakeContext({
-    inspect: async (target) =>
+    resolve: async (target) =>
       cleanRepo(target, {
         skills: [{ path: ".dotfiles/.agents/skills/example/SKILL.md", title: "example" }],
       }),
-    removeSkill: async (repo: Repo, name: string) => {
+    removeSkill: async (repo: ResolvedRepo, name: string) => {
       removed.push(`${repo.hostId} ${name}`);
       return { exitCode: 0, output: "removed" };
     },

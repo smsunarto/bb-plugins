@@ -9,7 +9,7 @@ export function render(ctx: GitContext) {
     summary: "Render agent configs and settings overlays via mise on this thread's machine",
     async run(_input, cli) {
       const snapshot = await commandCheckout(ctx, cli);
-      const result = await runTask(ctx, { hostId: snapshot.host.id, task: "render" });
+      const result = await runTask(ctx, { hostId: snapshot.hostId, task: "render" });
       return { exitCode: result.exitCode, stdout: result.output, stderr: actedOn(snapshot) };
     },
   });

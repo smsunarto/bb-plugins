@@ -1,13 +1,13 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 
 import type { GitContext } from "../git.ts";
-import { actedOn, commandCheckout } from "../lib/command-checkout.ts";
+import { actedOn, commandOverview } from "../lib/command-checkout.ts";
 
 export function status(ctx: GitContext) {
   return cliCommand({
     summary: "Git status of the dotfiles repo on this thread's machine",
     async run(_input, cli) {
-      const snapshot = await commandCheckout(ctx, cli);
+      const snapshot = await commandOverview(ctx, cli);
       if (snapshot.branch === null) {
         return {
           exitCode: 1,

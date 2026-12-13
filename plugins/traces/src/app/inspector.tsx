@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { memo, createElement, useState } from "react";
 import type { RefObject } from "react";
 import type { TraceEvent } from "../shared/model.ts";
 import { useRpcQuery } from "./rpc.ts";
@@ -154,7 +154,7 @@ function InspectorTitle({
   );
 }
 
-export function Inspector({
+export const Inspector = memo(function Inspector({
   hostId,
   selected,
   raw,
@@ -277,4 +277,4 @@ export function Inspector({
       </div>
     </section>
   );
-}
+});

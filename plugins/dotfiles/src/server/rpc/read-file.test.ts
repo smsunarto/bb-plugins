@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { createFakeContext } from "../fake-context.ts";
-import type { Repo } from "../git.ts";
+import type { ResolvedRepo } from "../git.ts";
 import { readFile } from "./read-file.ts";
 
 test("reads only registered files", async () => {
@@ -20,7 +20,7 @@ test("reads only registered files", async () => {
 
 test("reads the working file and its HEAD from the requested machine", async () => {
   const reads: string[] = [];
-  const record = (kind: string) => async (repo: Repo, path: string) => {
+  const record = (kind: string) => async (repo: ResolvedRepo, path: string) => {
     reads.push(`${kind} ${repo.hostId}:${repo.repoPath}/${path}`);
     return kind;
   };

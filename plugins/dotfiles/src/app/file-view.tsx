@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
@@ -98,10 +98,10 @@ function ReadyFileView({
   const diffSection = useRef<HTMLElement>(null);
   const diffLayout = useSplitWhenWide(diffSection);
   const isCompactViewport = useIsCompactViewport();
-  const deferredContent = useDeferredValue(editor.content);
+  // Source is hidden in Diff mode. Typing in Source needs no deferred preview render.
   const diff = useMemo(
-    () => (view === "diff" ? buildDiff(path, editor.headContent, deferredContent) : null),
-    [deferredContent, editor.headContent, path, view],
+    () => (view === "diff" ? buildDiff(path, editor.headContent, editor.content) : null),
+    [editor.content, editor.headContent, path, view],
   );
 
   return (
@@ -243,7 +243,7 @@ function ReadyFileView({
                     ? "No committed version to compare against."
                     : "No changes from the last commit."}
                 </p>
-                <SourceCode content={deferredContent} path={path} overflow="wrap" />
+                <SourceCode content={editor.content} path={path} overflow="wrap" />
               </>
             ))}
         </section>

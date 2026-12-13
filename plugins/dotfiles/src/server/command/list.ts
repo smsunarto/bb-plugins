@@ -1,13 +1,13 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 
 import type { GitContext } from "../git.ts";
-import { actedOn, commandCheckout } from "../lib/command-checkout.ts";
+import { actedOn, commandOverview } from "../lib/command-checkout.ts";
 
 export function list(ctx: GitContext) {
   return cliCommand({
     summary: "List tweakable files with dirty markers on this thread's machine",
     async run(_input, cli) {
-      const snapshot = await commandCheckout(ctx, cli);
+      const snapshot = await commandOverview(ctx, cli);
       const lines: string[] = [];
       for (const group of snapshot.groups) {
         lines.push(`# ${group.title}`);
