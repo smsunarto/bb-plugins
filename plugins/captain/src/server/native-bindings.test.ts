@@ -1,3 +1,6 @@
+import { bindings } from "./native-bindings.ts";
+import { nativeTasks } from "./native-tasks.ts";
+import { selectTasksClient } from "./tasks-v2.ts";
 import { expect, test } from "vitest";
 import { captainHost, captainSession, newCaptain, writeDrive } from "../../test/test-host.ts";
 import { bound, uuid, V2Fake, refusal } from "../../test/tasks-v2-fake.ts";
@@ -181,4 +184,25 @@ test("explicit native new can remove its last unbound project and remain in inve
   });
   expect((await as(["repo", "remove", "proj_plugins"])).exitCode).toBe(0);
   expect(host.server.store.allCaptains()).toMatchObject([{ threadId: captainId, repos: [] }]);
+});
+
+test("UUID lookup refreshes a key and duplicate attachments pause before detach", async () => {
+  const v2 = new V2Fake();
+  const { host, captainId } = await captainSession({ tasksMode: "v2", v2 });
+  const client = selectTasksClient(host.bb, "v2");
+  const { store, registry } = host.server;
+  const tasks = nativeTasks(
+    client,
+    bindings(client, store, registry, () => {}),
+    store,
+  ).forCaptain!(captainId);
+  v2.tasks[0]!.key = "NOW-3";
+  expect(await tasks.getTask(uuid(3))).toMatchObject({ key: "NOW-3" });
+  expect(store.captain(captainId)?.repos[0]?.linearTeamKey).toBe("NOW");
+  v2.teams[0]!.key = "NOW";
+  v2.links.push({ ...v2.links[0]!, id: uuid(800) });
+  await expect(tasks.detachThread({ taskId: uuid(3), threadId: "thr_a" })).rejects.toThrow(
+    /ambiguous thread attachment/u,
+  );
+  expect(v2.calls).not.toContain("v2TaskThreadsDetach");
 });

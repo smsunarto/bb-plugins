@@ -192,7 +192,9 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
       async detachThread({ taskId, threadId }) {
         const { detail, id } = await target(taskId);
         const links = await rows("listTaskThreads", detail);
-        for (const link of links.filter((l) => l.threadId === threadId))
+        const [link, duplicate] = links.filter((l) => l.threadId === threadId);
+        if (duplicate) pause("ambiguous thread attachment");
+        if (link)
           unwrap(
             await client.taskThreadsDetach({
               ...id,
