@@ -1060,6 +1060,13 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       return thread as never;
     },
     queuedMessages: {
+      delete: async ({ threadId, queuedMessageId }: ThreadArg & { queuedMessageId: string }) => {
+        state.queued.set(
+          threadId,
+          (state.queued.get(threadId) ?? []).filter((row) => row.id !== queuedMessageId),
+        );
+        return { ok: true } as never;
+      },
       list: async ({ threadId }: ThreadArg) => (state.queued.get(threadId) ?? []) as never,
       send: async ({ threadId, queuedMessageId }: ThreadArg & { queuedMessageId: string }) => {
         if (state.internal.options.queueSendDown === true) {
@@ -1089,6 +1096,7 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       return requireThread(state, threadId) as never;
     },
     send: async (args: Parameters<BbPluginApi["sdk"]["threads"]["send"]>[0]) => {
+      const held = state.internal.serverRef.current?.store.holdsDispatch(args.threadId);
       await state.threadHolds.send;
       if (state.sendFails.has(args.threadId)) throw new Error(`thread ${args.threadId} is busy`);
       if (args.senderThreadId !== undefined && state.refusedSenders.has(args.senderThreadId)) {
@@ -1103,6 +1111,15 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         );
       }
       const text = args.input[0]?.type === "text" ? args.input[0].text : "";
+      if (held) {
+        const row = enqueue(args.threadId, text, { kind: "plugin", pluginId: "captain" });
+        Object.assign(row, {
+          content: args.input,
+          sendAt: args.sendAt ?? null,
+          senderThreadId: args.senderThreadId ?? null,
+        });
+        return { ok: true, delivery: "queued", queuedMessage: row } as never;
+      }
       if (args.sendAt !== undefined)
         return {
           ok: true,

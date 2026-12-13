@@ -17,6 +17,8 @@ export const OWNER_TABLES = [
   "pending_adoptions",
 ] as const;
 
+type Forward = { from: string; id: string; before: string[]; copy?: string };
+
 type Move = { source: string; successor: string; settings: string; message: string | null };
 
 export function switchTables(db: Database) {
@@ -29,6 +31,16 @@ export function switchTables(db: Database) {
     source TEXT NOT NULL REFERENCES model_moves(source) ON DELETE CASCADE,
     step TEXT NOT NULL, PRIMARY KEY(source,step))`);
   const modelMove = (id: string) => find.get(id, id) ?? null;
+  // Delivery survives a restart without keeping the successor's commands locked.
+  db.exec(`CREATE TABLE IF NOT EXISTS model_deliveries (
+    source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT NOT NULL)`);
+  const delivery = db.prepare<[string, string], Move & { message: string }>(
+    "SELECT * FROM model_deliveries WHERE source=? OR successor=?",
+  );
+  const pendingDelivery = (id: string) => delivery.get(id, id) ?? null;
+  const held = db.prepare<[string, string, string]>(
+    "SELECT 1 FROM model_moves WHERE source=? OR successor=? UNION ALL SELECT 1 FROM model_deliveries WHERE successor=? LIMIT 1",
+  );
   const moving = new Set<string>();
   const activity = new Map<string, number>();
   const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
@@ -37,6 +49,16 @@ export function switchTables(db: Database) {
   }
   return {
     modelMove,
+    pendingDelivery,
+    holdsDispatch(id: string) {
+      return Boolean(held.get(id, id, id));
+    },
+    replaceDelivery(source: string, message: string) {
+      db.prepare("UPDATE model_deliveries SET message=? WHERE source=?").run(message, source);
+    },
+    delivered(source: string) {
+      db.prepare("DELETE FROM model_deliveries WHERE source=?").run(source);
+    },
     isMoving,
     requireAvailable,
     // Take a shared lease synchronously before any operation that can write or wake.
@@ -88,6 +110,40 @@ export function switchTables(db: Database) {
         for (const id of enabled)
           db.prepare("INSERT INTO model_move_steps VALUES(?,?)").run(source, "resume:" + id);
       })();
+    },
+    forwarding(source: string): Forward | null {
+      const row = db
+        .prepare<[string], { step: string }>(
+          "SELECT step FROM model_move_steps WHERE source=? AND step GLOB 'forward:*'",
+        )
+        .get(source);
+      return row ? JSON.parse(row.step.slice("forward:".length)) : null;
+    },
+    recordForward(source: string, entry: Forward | null) {
+      db.transaction(() => {
+        db.prepare("DELETE FROM model_move_steps WHERE source=? AND step GLOB 'forward:*'").run(
+          source,
+        );
+        if (entry)
+          db.prepare("INSERT INTO model_move_steps VALUES(?,?)").run(
+            source,
+            "forward:" + JSON.stringify(entry),
+          );
+      })();
+    },
+    mutedChildren(source: string) {
+      return db
+        .prepare<[string], { id: string }>(
+          "SELECT substr(step,6) AS id FROM model_move_steps WHERE source=? AND step GLOB 'auto:*'",
+        )
+        .all(source)
+        .map((row) => row.id);
+    },
+    clearMutedChild(source: string, child: string) {
+      db.prepare("DELETE FROM model_move_steps WHERE source=? AND step=?").run(
+        source,
+        "auto:" + child,
+      );
     },
     heldMessage(source: string) {
       return db
@@ -155,8 +211,19 @@ export function switchTables(db: Database) {
           throw new Error("Missing model move");
       })();
     },
-    finishMove(source: string) {
+    finishMove(source: string, outcome: "commit" | "abort") {
       db.transaction(() => {
+        // Older versions released before reparenting. Never resend on upgrade.
+        if (outcome === "commit" && !this.moveStep(source, "sent")) {
+          if (
+            db
+              .prepare(
+                "INSERT INTO model_deliveries SELECT source,successor,settings,message FROM model_moves WHERE source=?",
+              )
+              .run(source).changes !== 1
+          )
+            throw new Error("Missing model move");
+        }
         db.prepare("DELETE FROM model_move_steps WHERE source=?").run(source);
         db.prepare("DELETE FROM model_moves WHERE source=?").run(source);
       })();
