@@ -2274,6 +2274,26 @@ describe("long-press drawers in the composer", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["hover", "hold"])("shows the full compact model name on %s", async (gesture) => {
+    stubMatchMedia(gesture === "hold" ? PHONE_MEDIA : (query) => query === "(max-width: 767px)");
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      const trigger = await slot.findByRole("button", { name: "Opus 5.5" });
+      expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+      if (gesture === "hover") {
+        fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+        expect((await screen.findByRole("tooltip")).textContent).toBe("Opus 5.5");
+      } else {
+        vi.useFakeTimers();
+        touchHold(trigger);
+        expect(drawerHeader(openDrawer()!)?.textContent).toContain("Opus 5.5");
+      }
+      expect(Object.keys(sessionStorage).filter((key) => key.startsWith("t3-picker:"))).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   // A touch screen does not autofocus the editor, so nothing races the sheet for focus.
   it("stars a model from the star's drawer without picking it", async () => {
     stubMatchMedia(PHONE_MEDIA);

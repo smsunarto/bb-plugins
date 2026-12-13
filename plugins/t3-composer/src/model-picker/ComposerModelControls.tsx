@@ -14,7 +14,15 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { findCatalogModel, useModelCatalog, type CatalogModel, type ModelCatalog } from "./catalog";
+import {
+  listedModelName,
+  findCatalogModel,
+  useModelCatalog,
+  type CatalogProvider,
+  type ProviderCatalog,
+  type CatalogModel,
+  type ModelCatalog,
+} from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
 import {
@@ -124,7 +132,8 @@ function ModelControls(props: { hasFallback: boolean }) {
   const selection = composer.selection;
   const providerId = props.hasFallback && editable ? selection?.providerId : undefined;
   const provider = catalog.describe(providerId);
-  const models = providerId ? catalog.catalogFor(providerId).models : [];
+  const entry = providerId ? catalog.catalogFor(providerId) : undefined;
+  const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
@@ -203,6 +212,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   if (!providerId || !selection || !model || !ownPickers) {
     return (
       <>
+        {pickerReservation(selection, provider, entry, error)}
         <HostControl />
         {errorNote}
       </>
@@ -239,5 +249,40 @@ function ModelControls(props: { hasFallback: boolean }) {
         {errorNote}
       </div>
     </TooltipProvider>
+  );
+}
+
+// Reserve the expected labels without guessing the visible selection. BB's
+// picker remains authoritative until the catalog supplies the actual names.
+function pickerReservation(
+  selection: ComposerSelection | null,
+  provider: CatalogProvider | undefined,
+  entry: ProviderCatalog | undefined,
+  error: string | null,
+) {
+  if (entry?.status !== "loading" || error || !selection?.model || !selection.providerId)
+    return null;
+  const { model, providerId, reasoningLevel } = selection;
+  const label =
+    listedModelName(providerId, model) ??
+    model.replace(
+      /^claude-(\w+)-(\d+)-(\d+)$/,
+      (_, family, major, minor) =>
+        family[0].toUpperCase() + family.slice(1) + " " + major + "." + minor,
+    );
+  const word =
+    provider?.reasoningLevels?.find((item) => item.id === reasoningLevel)?.label ??
+    reasoningLevel?.replace(/^./, (letter) => letter.toUpperCase());
+  return (
+    <>
+      <span data-t3-reserve="model" aria-hidden="true">
+        {label}
+      </span>
+      {word && (
+        <span data-t3-reserve="effort" aria-hidden="true">
+          {word}
+        </span>
+      )}
+    </>
   );
 }

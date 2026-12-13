@@ -134,21 +134,39 @@
   gap: 4px;
 }
 
-/* Budget from the row width, independent of the catalog and permission
-   labels. Reserve + (28), compact permission (44), mic and Send (60),
-   three 4px gaps in the left group and 8px between groups. */
+/* Size the pills to their content, leaving room for +, permission, mic, Send and gaps. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-  flex: 0 1 clamp(96px, 100cqi - 152px, 13rem);
+  flex: 0 1 auto;
+  max-width: clamp(96px, 100cqi - 152px, 13rem);
   flex-wrap: nowrap;
 }
 
-/* Keep the effort pill beside permission. The model or BB's single picker
-   takes the rest of the slot, including when the selected name is short. */
-[data-t3-composer][data-promptbox]
-  [data-t3-composer-controls]
-  button:not([data-t3-traits-trigger]) {
-  flex-grow: 1;
-  max-width: 100%;
+/* While loading, size the slot from the labels beneath the interactive host picker. */
+[data-t3-composer-controls]:has(> [data-t3-reserve]) {
+  position: relative;
+}
+
+[data-t3-composer-controls]:has(> [data-t3-reserve]) > button {
+  position: absolute;
+  inset-inline-start: 0;
+}
+
+[data-t3-composer-controls] > [data-t3-reserve] {
+  visibility: hidden;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+[data-t3-composer-controls] > [data-t3-reserve="model"]::before {
+  content: "";
+  display: inline-block;
+  width: 20px;
+}
+
+@container t3-composer (max-width: 330px) {
+  [data-t3-composer-controls] > [data-t3-reserve="model"]::before {
+    display: none;
+  }
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-controls]:empty {
@@ -185,7 +203,8 @@
 }
 
 /* Pills: model, effort and mode pickers. Each, like BB's fallback picker, is a button. */
-[data-t3-composer][data-promptbox] [data-t3-composer-controls] button {
+[data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+[data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve] {
   height: 28px;
   min-height: 28px;
   min-width: 0;
@@ -365,7 +384,8 @@
     margin-left: auto;
   }
 
-  [data-t3-composer][data-promptbox] [data-t3-composer-controls] button {
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve] {
     padding: 0 4px;
     font-size: 13px;
   }
@@ -738,17 +758,18 @@
 
 /* Leave 3.5rem of model name beside the provider icon, its gap and
    the pill padding, even when the provider supplies a long effort name. */
-[data-t3-composer][data-promptbox]
-  [data-t3-composer-controls]
-  button[data-t3-model-picker-trigger] {
+[data-t3-composer][data-promptbox] [data-t3-composer-controls] button[data-t3-model-picker-trigger],
+[data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve="model"] {
   min-width: calc(3.5rem + 36px);
   flex-shrink: 100000;
+  text-align: start;
 }
 
 @container t3-composer (max-width: 520px) {
   [data-t3-composer][data-promptbox]
     [data-t3-composer-controls]
-    button[data-t3-model-picker-trigger] {
+    button[data-t3-model-picker-trigger],
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve="model"] {
     min-width: calc(3.5rem + 28px);
   }
 
@@ -838,13 +859,15 @@
 
   /* Tighter pills keep the add button, model and effort on one row on 360px phones. */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve],
   [data-t3-composer][data-promptbox] [data-t3-permission] button {
     padding: 0 4px;
   }
 
   [data-t3-composer][data-promptbox]
     [data-t3-composer-controls]
-    button[data-t3-model-picker-trigger] {
+    button[data-t3-model-picker-trigger],
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve="model"] {
     min-width: calc(3.5rem + 8px);
   }
 }
@@ -1021,6 +1044,7 @@
   }
 
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve],
   [data-t3-composer][data-promptbox] [data-t3-permission] button,
   [data-t3-composer][data-promptbox] [data-plugin-composer-action] {
     height: 36px;
@@ -1050,6 +1074,7 @@
   [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
   [data-t3-composer][data-promptbox] [data-promptbox-submit-action],
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve],
   [data-t3-composer][data-promptbox] [data-t3-permission] button,
   [data-t3-composer][data-promptbox] [data-plugin-composer-action] button {
     height: 48px;
@@ -1133,6 +1158,7 @@
      takes what is left and truncates once the row is full. Only past the model's floor
      does the effort word truncate (see the shrink factors above the coarse rules). */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve],
   [data-t3-composer][data-promptbox] [data-t3-permission] button {
     min-width: 44px;
     max-width: 128px;
@@ -1146,7 +1172,8 @@
 
   [data-t3-composer][data-promptbox]
     [data-t3-composer-controls]
-    button[data-t3-model-picker-trigger] {
+    button[data-t3-model-picker-trigger],
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve="model"] {
     min-width: 64px;
     max-width: 200px;
   }
@@ -1157,7 +1184,13 @@
 
   /* Touch has four 44px targets outside the picker and no column gaps. */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-    flex-basis: clamp(96px, 100cqi - 176px, 12rem);
+    max-width: clamp(96px, 100cqi - 176px, 12rem);
+  }
+
+  [data-t3-composer][data-promptbox]
+    [data-t3-composer-controls]
+    button:not([data-t3-model-picker-trigger], [data-t3-traits-trigger]) {
+    max-width: 100%;
   }
 
   /* The pills' padding separates them, and + from the model, as the circles' 2px inset
@@ -1205,6 +1238,7 @@
      The container is the action row's width, 392px on a 440px phone, which keeps 8px. */
   @container t3-composer (max-width: 384px) {
     [data-t3-composer][data-promptbox] [data-t3-composer-controls] button,
+    [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve],
     [data-t3-composer][data-promptbox] [data-t3-permission] button {
       padding-right: 4px;
       padding-left: 4px;
@@ -1249,7 +1283,8 @@
   @container t3-composer (max-width: 330px) {
     [data-t3-composer][data-promptbox]
       [data-t3-composer-controls]
-      button[data-t3-model-picker-trigger] {
+      button[data-t3-model-picker-trigger],
+    [data-t3-composer][data-promptbox] [data-t3-composer-controls] > span[data-t3-reserve="model"] {
       min-width: 48px;
     }
   }
