@@ -31,7 +31,7 @@ import { errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
-import { Refusal } from "./output.ts";
+import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
@@ -187,7 +187,7 @@ export function registerRpc(
         }
         const ask = ownedAsk(captainId, key.slice("ask:".length));
         if (ask === null) {
-          throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
+          refuseWith(`no ${key} on ${captainId}`, "reload the banner");
         }
         const { ask: dismissed, warning } = await dismissAsk(deps, ask.id);
         // The Dismiss holds; the background check retries the wake.

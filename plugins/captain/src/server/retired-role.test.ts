@@ -1,4 +1,3 @@
-import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test } from "vitest";
 import { captainSession, pendingInteraction } from "../../test/test-host.ts";
 
@@ -16,52 +15,42 @@ async function retiredHost() {
     ],
   });
   const db = () => session.host.bb.storage.database();
-  return { ...session, db };
+  /** Dispatch Implement, then rewrite its records as a Plan thread's, with the given preset. */
+  const planThread = async (key: string, presetName: string) => {
+    const { host, captainId, dispatch } = session;
+    const thread = await dispatch(key);
+    const task = host.tasks.tasks.find((entry) => entry.key === key)!;
+    host.attach(task.id, thread, presetName);
+    host.metadata.set(`${thread} captain`, {
+      crew: { captainId, taskId: task.id, taskKey: key, role: "plan", rung: 1, baseBranch: null },
+    });
+    const spec = JSON.stringify({ kind: "crew", captain: captainId, drive: null, role: "plan" });
+    db().prepare("UPDATE crew_roles SET role = 'plan' WHERE thread_id = ?").run(thread);
+    db()
+      .prepare(
+        `INSERT INTO served_instructions (thread_id, captain_id, spec, text, fingerprint, served_at)
+         VALUES (?, ?, ?, '# Role: Plan', 'old', 1) ON CONFLICT (thread_id) DO UPDATE SET spec = excluded.spec`,
+      )
+      .run(thread, captainId, spec);
+    host.updateThread(thread, { status: "idle" });
+    return thread;
+  };
+  const expectTwoCleanPasses = async () => {
+    const { pass } = session.host.server.check;
+    expect([(await pass()).skipped, (await pass()).skipped]).toEqual([[], []]);
+  };
+  return { ...session, db, planThread, expectTwoCleanPasses };
 }
 
-/** Dispatch Implement, then rewrite its records as a Plan thread's, with the given preset. */
-async function planThread(
-  ctx: Awaited<ReturnType<typeof retiredHost>>,
-  key: string,
-  presetName: string,
-): Promise<string> {
-  const { host, captainId, dispatch, db } = ctx;
-  const thread = await dispatch(key);
-  const task = host.tasks.tasks.find((entry) => entry.key === key);
-  if (task === undefined) throw new Error(`no task ${key}`);
-  host.attach(task.id, thread, presetName);
-  host.metadata.set(`${thread} captain`, {
-    crew: {
-      captainId,
-      taskId: task.id,
-      taskKey: key,
-      role: "plan",
-      rung: 1,
-      baseBranch: null,
-    },
-  });
-  const spec = JSON.stringify({ kind: "crew", captain: captainId, drive: null, role: "plan" });
-  db().prepare("UPDATE crew_roles SET role = 'plan' WHERE thread_id = ?").run(thread);
-  db()
-    .prepare(
-      `INSERT INTO served_instructions (thread_id, captain_id, spec, text, fingerprint, served_at)
-       VALUES (?, ?, ?, '# Role: Plan', 'old', 1) ON CONFLICT (thread_id) DO UPDATE SET spec = excluded.spec`,
-    )
-    .run(thread, captainId, spec);
-  host.updateThread(thread, { status: "idle" });
-  return thread;
-}
-
-function line(stdout: string, thread: string): string {
-  return stdout.split("\n").find((entry) => entry.includes(thread)) ?? "";
-}
+const line = (stdout: string, thread: string) =>
+  stdout.split("\n").find((entry) => entry.includes(thread)) ?? "";
 
 describe("a retired Plan role in stored data", () => {
   test("status, check, banner, backfill and ladders treat stored Plan records as no role", async () => {
-    const ctx = await retiredHost();
-    const { host, captainId, as, rpc, db } = ctx;
-    const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
-    const rung = await planThread(ctx, "BBPLUGINS-3", "Captain Plan · 2");
+    const { host, captainId, as, asJson, rpc, db, planThread, expectTwoCleanPasses } =
+      await retiredHost();
+    const planned = await planThread("BBPLUGINS-2", "Plan");
+    const rung = await planThread("BBPLUGINS-3", "Captain Plan · 2");
     host.addThread({ id: "thr_failed", status: "error", parentThreadId: captainId });
     db()
       .prepare(
@@ -94,16 +83,13 @@ describe("a retired Plan role in stored data", () => {
 
     const before = host.sent.length;
     host.setNow(host.now() + 60 * 60_000);
-    expect([
-      (await host.server.check.pass()).skipped,
-      (await host.server.check.pass()).skipped,
-    ]).toEqual([[], []]);
+    await expectTwoCleanPasses();
     // No stall wake, no instruction-change message, no fallback restart; and no row backfilled.
     expect(host.sent.slice(before)).toEqual([]);
     expect(host.server.store.crewRole(planned)).toBeNull();
     expect(host.server.store.hasCrewRow(rung)).toBe(false);
 
-    const crew = (await rpc("crew", { captainId })) as { items: Record<string, unknown>[] };
+    const crew = await rpc<{ items: Record<string, unknown>[] }>("crew", { captainId });
     expect(crew.items).toContainEqual(
       expect.objectContaining({
         kind: "blocked",
@@ -120,34 +106,25 @@ describe("a retired Plan role in stored data", () => {
         (call) => call.method === "crewSnapshot" && JSON.stringify(call.input).includes(planned),
       ).length;
     const snapBefore = snapshots();
-    expect([
-      (await host.server.check.pass()).skipped,
-      (await host.server.check.pass()).skipped,
-    ]).toEqual([[], []]);
+    await expectTwoCleanPasses();
     expect(snapshots()).toBe(snapBefore);
     expect(host.server.store.hasCrewRow(planned)).toBe(true);
 
     // A saved Plan ladder is ignored by the ladders read and leaves the others editable.
-    host.server.store.setLadderJson(
-      "plan",
-      JSON.stringify([{ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "xhigh" }]),
-      1,
-    );
-    const read = (await rpc("ladders", {})) as { roles: { role: string; label: string }[] };
+    const rungSpec = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "xhigh" };
+    host.server.store.setLadderJson("plan", JSON.stringify([rungSpec]), 1);
+    const read = await rpc<{ roles: { role: string }[] }>("ladders");
     expect(read.roles.map((role) => role.role)).toEqual(["implement", "review"]);
     await expect(
-      rpc("setLadder", {
-        role: "implement",
-        rungs: [{ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" }],
-      }),
+      rpc("setLadder", { role: "implement", rungs: [{ ...rungSpec, reasoningLevel: "high" }] }),
     ).resolves.toMatchObject({ role: "implement", custom: true });
     await expect(rpc("setLadder", { role: "plan", rungs: null })).rejects.toThrow();
 
     // dispatch --role Plan is refused and points to Implement.
     const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
-    const refused = await as(["dispatch", "BBPLUGINS-1", "--role", "Plan", "--json"]);
-    expect(refused.exitCode).toBe(1);
-    expect(JSON.parse(refused.stdout).blockers).toEqual([
+    const refused = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Plan"]);
+    expect(refused.result.exitCode).toBe(1);
+    expect(refused.json.blockers).toEqual([
       {
         reason: "the Plan role is gone; Implement plans before it builds",
         fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
@@ -157,26 +134,19 @@ describe("a retired Plan role in stored data", () => {
   });
 
   test.each([
-    { label: "plan crew row", deleteRow: false },
-    { label: "plan attachment without row", deleteRow: true },
-  ])("$label: gets no role contract while dispatch is pending", async ({ deleteRow }) => {
-    const ctx = await retiredHost();
-    const { host, captainId, as, db } = ctx;
-    const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
+    ["plan crew row", false],
+    ["plan attachment without row", true],
+  ] as const)("%s: gets no role contract while dispatch is pending", async (_label, deleteRow) => {
+    const { host, captainId, as, db, planThread, resolveConfig } = await retiredHost();
+    const planned = await planThread("BBPLUGINS-2", "Plan");
     if (deleteRow) db().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(planned);
     const sessions: (string | null | undefined)[] = [];
     host.spawn.onSpawn = async () => {
-      const resolved = await host.harness.behavior.resolveAgentConfiguration(
-        makePluginAgentConfigurationContext({
-          thread: { id: planned, parentThreadId: captainId },
-        }),
+      sessions.push(
+        (await resolveConfig({ thread: { id: planned, parentThreadId: captainId } })).instructions,
       );
-      sessions.push(resolved.instructions);
     };
-
-    const dispatched = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
-
-    expect(dispatched.exitCode).toBe(0);
+    expect((await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"])).exitCode).toBe(0);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).not.toContain("# Role:");
   });

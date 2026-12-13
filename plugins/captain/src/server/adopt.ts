@@ -17,7 +17,7 @@ import {
 } from "./crew.ts";
 import { errorMessage, withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
-import { Refusal, type Blocker, type Item } from "./output.ts";
+import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
@@ -75,9 +75,7 @@ export async function readAdoptee(deps: CommandDeps, threadId: string): Promise<
   try {
     return await deps.bb.sdk.threads.get({ threadId });
   } catch (error) {
-    throw new Refusal([
-      { reason: `no thread ${threadId}: ${errorMessage(error)}`, fix: "bb thread list" },
-    ]);
+    refuseWith(`no thread ${threadId}: ${errorMessage(error)}`, "bb thread list");
   }
 }
 
@@ -714,9 +712,7 @@ export async function adoptFromMenu(
 ): Promise<Extract<AdoptResult, { ok: true }>> {
   const captain = deps.registry.get(input.captainId);
   if (captain === null) {
-    throw new Refusal([
-      { reason: `${input.captainId} is not a live Captain`, fix: "pick another Captain" },
-    ]);
+    refuseWith(`${input.captainId} is not a live Captain`, "pick another Captain");
   }
   return await deps.taskGuard(`adopt:${input.threadId}`, async () => {
     const thread = await readAdoptee(deps, input.threadId);
@@ -776,20 +772,16 @@ export async function adoptFromMenu(
       }),
     );
     if (item.state === "exists") {
-      throw new Refusal([
-        {
-          reason: `${key} already has a live ${role} thread, ${String(item.data?.["thread"])}`,
-          fix: "pick another task or role",
-        },
-      ]);
+      refuseWith(
+        `${key} already has a live ${role} thread, ${String(item.data?.["thread"])}`,
+        "pick another task or role",
+      );
     }
     if (item.state !== "adopted") {
-      throw new Refusal([
-        {
-          reason: item.detail ?? `${thread.id} was not adopted`,
-          fix: "press Adopt again; it continues where this one stopped",
-        },
-      ]);
+      refuseWith(
+        item.detail ?? `${thread.id} was not adopted`,
+        "press Adopt again; it continues where this one stopped",
+      );
     }
     const told = await tellCaptains(deps, {
       captain,
@@ -827,12 +819,10 @@ async function detachFrom(
       await deps.tasks.detachThread({ taskId, threadId });
     } catch (error) {
       if (!(error instanceof TasksError)) throw error;
-      throw new Refusal([
-        {
-          reason: `${threadId} could not leave ${key}: ${error.message}`,
-          fix: "press Move again; it detaches what is still attached",
-        },
-      ]);
+      refuseWith(
+        `${threadId} could not leave ${key}: ${error.message}`,
+        "press Move again; it detaches what is still attached",
+      );
     }
   }
 }
@@ -851,12 +841,10 @@ function moveSource(
   if (moveFrom === undefined) return null;
   const parent = deps.registry.get(thread.parentThreadId ?? null);
   if (moveFrom === captain.threadId || parent?.threadId !== moveFrom) {
-    throw new Refusal([
-      {
-        reason: `${thread.id} is no longer crew of the Captain the dialog showed`,
-        fix: "close the dialog and open Adopt into Captain again",
-      },
-    ]);
+    refuseWith(
+      `${thread.id} is no longer crew of the Captain the dialog showed`,
+      "close the dialog and open Adopt into Captain again",
+    );
   }
   return parent;
 }
@@ -927,17 +915,15 @@ async function markedTask(
   threadId: string,
 ): Promise<Marked> {
   if (!captain.repos.some((repo) => repo.tasksProjectKey === projectKey)) {
-    throw new Refusal([
-      {
-        reason: `${projectKey} is not one of the ${captain.name} Captain's repos`,
-        fix: "pick one of its repos",
-      },
-    ]);
+    refuseWith(
+      `${projectKey} is not one of the ${captain.name} Captain's repos`,
+      "pick one of its repos",
+    );
   }
   return await tasksOrRefuse(async () => {
     const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
     if (project === undefined) {
-      throw new Refusal([{ reason: `Tasks has no ${projectKey} project`, fix: "bb tasks list" }]);
+      refuseWith(`Tasks has no ${projectKey} project`, "bb tasks list");
     }
     const { tasks: marked } = await deps.tasks.listOpenTasks({
       projectId: project.id,

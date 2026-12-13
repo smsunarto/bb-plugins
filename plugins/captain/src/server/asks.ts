@@ -22,7 +22,7 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
 import { moveProgress, stepsAnswer, stepsReport, type StepMove } from "./steps.ts";
 import { startProgress, stepsComplete, type Step, type StepProgress } from "../contract/steps.ts";
-import { Refusal, type Blocker, type Item } from "./output.ts";
+import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
@@ -780,7 +780,7 @@ export function answerWake(
 export function askOrRefuse(store: Pick<CommandDeps["store"], "ask">, address: string): Ask {
   const id = address.trim().toLowerCase();
   const ask = store.ask(id);
-  if (ask === null) throw new Refusal([{ reason: `no ask ${id}`, fix: "bb captain status" }]);
+  if (ask === null) refuseWith(`no ask ${id}`, "bb captain status");
   return ask;
 }
 
@@ -792,28 +792,22 @@ export function askOrRefuse(store: Pick<CommandDeps["store"], "ask">, address: s
 function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (fromThread === null) return "user";
   if (fromThread !== ask.captainId) {
-    throw new Refusal([
-      {
-        reason: `${ask.id} is the user's to answer; ${fromThread} is not its Captain`,
-        fix: `report the answer you need to its Captain (${ask.captainId})`,
-      },
-    ]);
+    refuseWith(
+      `${ask.id} is the user's to answer; ${fromThread} is not its Captain`,
+      `report the answer you need to its Captain (${ask.captainId})`,
+    );
   }
   if (ask.kind === "ship" && ask.answer === null) {
-    throw new Refusal([
-      {
-        reason: `${ask.id} is a ship ask; only the user answers Ship or Hold`,
-        fix: "leave it in the user's banner",
-      },
-    ]);
+    refuseWith(
+      `${ask.id} is a ship ask; only the user answers Ship or Hold`,
+      "leave it in the user's banner",
+    );
   }
   if (ask.kind === "plan" && ask.answer === null) {
-    throw new Refusal([
-      {
-        reason: `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
-        fix: "leave it in the user's banner",
-      },
-    ]);
+    refuseWith(
+      `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
+      "leave it in the user's banner",
+    );
   }
   return "captain";
 }
@@ -1030,10 +1024,10 @@ function stepsGate(ask: Ask, finish: boolean): Blocker[] {
 function openStepsAsk(deps: Pick<CommandDeps, "store">, address: string): Ask & { steps: Step[] } {
   const ask = askOrRefuse(deps.store, address);
   if (ask.steps === null) {
-    throw new Refusal([{ reason: `${ask.id} has no steps`, fix: "answer it with its options" }]);
+    refuseWith(`${ask.id} has no steps`, "answer it with its options");
   }
   if (ask.answer !== null) {
-    throw new Refusal([{ reason: `${ask.id} is already answered`, fix: "nothing to do" }]);
+    refuseWith(`${ask.id} is already answered`, "nothing to do");
   }
   return { ...ask, steps: ask.steps };
 }
@@ -1054,11 +1048,11 @@ export function moveSteps(
   const saved = deps.store.updateStepProgress(ask.id, (current) => {
     const steps = current.steps ?? ask.steps;
     const next = moveProgress(steps, current.stepProgress ?? startProgress(steps), move);
-    if (typeof next === "string") throw new Refusal([{ reason: next, fix: "reload the banner" }]);
+    if (typeof next === "string") refuseWith(next, "reload the banner");
     return next;
   });
   if (saved === null || saved.progress === null) {
-    throw new Refusal([{ reason: `${ask.id} is already answered`, fix: "nothing to do" }]);
+    refuseWith(`${ask.id} is already answered`, "nothing to do");
   }
   deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
   return saved.progress;
@@ -1074,7 +1068,7 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
   const progress = ask.stepProgress ?? startProgress(ask.steps);
   const open = ask.steps.findIndex((_, index) => progress.outcomes[index] == null);
   if (open !== -1) {
-    throw new Refusal([{ reason: `step ${open + 1} is not done yet`, fix: "finish it first" }]);
+    refuseWith(`step ${open + 1} is not done yet`, "finish it first");
   }
   return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, {
     finish: true,

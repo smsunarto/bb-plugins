@@ -1,7 +1,7 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { normalizeIconName, type CaptainIcon } from "../../contract/icon.ts";
 import { dataUrlBytes, setCaptainIcon } from "../icon.ts";
-import { Refusal, render, type Item } from "../output.ts";
+import { render, type Item, refuseWith } from "../output.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 const VALUE = {
@@ -34,9 +34,7 @@ export function iconCommand(deps: CommandDeps) {
       return runCaptainCommand(deps, "captain icon", ctx, input.options, async ({ captain }) => {
         const value = input.positionals.icon?.trim() ?? "";
         if (value !== "" && input.options.clear === true) {
-          throw new Refusal([
-            { reason: "an icon and --clear were both given", fix: "pass one of them" },
-          ]);
+          refuseWith("an icon and --clear were both given", "pass one of them");
         }
         if (input.options.clear === true) {
           const icon = setCaptainIcon(deps, captain.threadId, null);
@@ -56,21 +54,14 @@ export function iconCommand(deps: CommandDeps) {
 
 function iconName(value: string): string {
   if (PATH_LIKE.test(value)) {
-    throw new Refusal([
-      {
-        reason: `${JSON.stringify(value)} looks like a file; the CLI sets icon names only`,
-        fix: "upload the picture in Captain settings (Captain icons), or pass a bb icon name such as Star",
-      },
-    ]);
+    refuseWith(
+      `${JSON.stringify(value)} looks like a file; the CLI sets icon names only`,
+      "upload the picture in Captain settings (Captain icons), or pass a bb icon name such as Star",
+    );
   }
   const name = normalizeIconName(value);
   if (name !== null) return name;
-  throw new Refusal([
-    {
-      reason: `${JSON.stringify(value)} is not an icon name`,
-      fix: "pass a bb icon name such as Star",
-    },
-  ]);
+  refuseWith(`${JSON.stringify(value)} is not an icon name`, "pass a bb icon name such as Star");
 }
 
 function iconItem(threadId: string, state: string, icon: CaptainIcon): Item {

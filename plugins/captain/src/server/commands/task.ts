@@ -3,7 +3,7 @@ import { crewTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
 import { firstLine, resolveTask, tasksOrRefuse } from "../crew.ts";
 import { ownedTasks } from "../overview.ts";
-import { Refusal, render } from "../output.ts";
+import { Refusal, render, refuseWith } from "../output.ts";
 import {
   OPEN_STATUSES,
   TasksError,
@@ -89,15 +89,12 @@ function parseStatuses(option: string | undefined): string[] {
   ];
   const unknown = asked.filter((status) => !(OPEN_STATUSES as readonly string[]).includes(status));
   if (asked.length > 0 && unknown.length === 0) return asked;
-  throw new Refusal([
-    {
-      reason:
-        asked.length === 0
-          ? "--status names no status"
-          : `${unknown.map((status) => JSON.stringify(status)).join(", ")} is not an open status`,
-      fix: `pass any of ${OPEN_STATUSES.join(",")}, comma-separated`,
-    },
-  ]);
+  refuseWith(
+    asked.length === 0
+      ? "--status names no status"
+      : `${unknown.map((status) => JSON.stringify(status)).join(", ")} is not an open status`,
+    `pass any of ${OPEN_STATUSES.join(",")}, comma-separated`,
+  );
 }
 
 export function taskListCommand(deps: CommandDeps) {

@@ -12,7 +12,7 @@ import {
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
-import { guard, Refusal, render } from "../output.ts";
+import { guard, Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
 import { destination } from "../../contract/steps.ts";
@@ -89,12 +89,10 @@ export function askCommand(deps: CommandDeps) {
         if (kind === "ship") {
           // A ship ask must name the head its review judged, which only verdict records.
           const key = input.options.task?.trim().toUpperCase() || "<task>";
-          throw new Refusal([
-            {
-              reason: "a ship ask opens only with the review verdict that names its head",
-              fix: `once Review has passed: bb captain verdict ${key} review passed --head <sha> --ship`,
-            },
-          ]);
+          refuseWith(
+            "a ship ask opens only with the review verdict that names its head",
+            `once Review has passed: bb captain verdict ${key} review passed --head <sha> --ship`,
+          );
         }
         refusePlanFlags(kind, input.options);
         const flags = actionFlags(input.options);
@@ -159,17 +157,13 @@ function refusePlanFlags(
   },
 ): void {
   if (kind === "plan" && (options.detail !== undefined || options["detail-file"] !== undefined)) {
-    throw new Refusal([
-      {
-        reason: "a plan ask's detail is its plan",
-        fix: "pass the plan as Markdown with --plan-file <path>, and drop --detail and --detail-file",
-      },
-    ]);
+    refuseWith(
+      "a plan ask's detail is its plan",
+      "pass the plan as Markdown with --plan-file <path>, and drop --detail and --detail-file",
+    );
   }
   if (kind !== "plan" && options["plan-file"] !== undefined) {
-    throw new Refusal([
-      { reason: "--plan-file opens a plan ask", fix: "add --kind plan, or pass --detail-file" },
-    ]);
+    refuseWith("--plan-file opens a plan ask", "add --kind plan, or pass --detail-file");
   }
 }
 
@@ -215,7 +209,7 @@ export function askBindCommand(deps: CommandDeps) {
       return guard("captain ask bind", json, async () => {
         const step = Number(input.options.step);
         if (!Number.isInteger(step) || step < 1) {
-          throw new Refusal([{ reason: "--step is not a step number", fix: "pass --step 2" }]);
+          refuseWith("--step is not a step number", "pass --step 2");
         }
         const bound = await bindSecretStep(deps, {
           address: input.positionals.id,

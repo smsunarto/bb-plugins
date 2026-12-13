@@ -1,7 +1,7 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
 import { listCrewMetadata, tasksOrRefuse } from "../crew.ts";
-import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { guard, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
   deliverReport,
@@ -83,9 +83,7 @@ async function postComment(
     return id;
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
-    throw new Refusal([
-      { reason: `not posted to ${task.key}: ${error.message}`, fix: "rerun the same command" },
-    ]);
+    refuseWith(`not posted to ${task.key}: ${error.message}`, "rerun the same command");
   }
 }
 
@@ -140,7 +138,7 @@ export function reportCommand(deps: CommandDeps) {
           "--body-stdin",
         );
         if (body.trim() === "") {
-          throw new Refusal([{ reason: "the report is blank", fix: "pass the report's text" }]);
+          refuseWith("the report is blank", "pass the report's text");
         }
         const commentId = await postComment(deps, task, threadId, body);
         const firstLine = reportFirstLine(body);
@@ -211,9 +209,7 @@ export function milestoneCommand(deps: CommandDeps) {
         const { threadId, task } = await boundCrew(deps, ctx, input.positionals.task, MILESTONE);
         const body = input.options.body;
         if (body.trim() === "") {
-          throw new Refusal([
-            { reason: "the milestone is blank", fix: "pass --body with one line" },
-          ]);
+          refuseWith("the milestone is blank", "pass --body with one line");
         }
         const commentId = await postComment(deps, task, threadId, body);
         // A milestone changes no read: crew and task reads count notifying reports only.

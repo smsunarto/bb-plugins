@@ -14,7 +14,7 @@ import {
   type StepOutcome,
   type StepProgress,
 } from "../contract/steps.ts";
-import { Refusal, type Blocker } from "./output.ts";
+import { Refusal, type Blocker, refuseWith } from "./output.ts";
 
 const FILE_FIX = "fix the steps file; see bb captain ask --help for its shape";
 
@@ -27,29 +27,23 @@ export function parseSteps(text: string): Step[] {
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    throw new Refusal([
-      { reason: `the steps file is not JSON: ${(error as Error).message}`, fix: FILE_FIX },
-    ]);
+    refuseWith(`the steps file is not JSON: ${(error as Error).message}`, FILE_FIX);
   }
   const list =
     raw !== null && typeof raw === "object" && !Array.isArray(raw) && "steps" in raw
       ? raw.steps
       : raw;
   if (!Array.isArray(list)) {
-    throw new Refusal([
-      { reason: "the steps file holds no list of steps", fix: 'write {"steps": [ … ]}' },
-    ]);
+    refuseWith("the steps file holds no list of steps", 'write {"steps": [ … ]}');
   }
   if (list.length === 0) {
-    throw new Refusal([{ reason: "the steps file has no steps", fix: "give one step or more" }]);
+    refuseWith("the steps file has no steps", "give one step or more");
   }
   if (list.length > STEPS_MAX) {
-    throw new Refusal([
-      {
-        reason: `the steps file has ${list.length} steps; a steps ask takes at most ${STEPS_MAX}`,
-        fix: "merge small steps, or split the task into two asks",
-      },
-    ]);
+    refuseWith(
+      `the steps file has ${list.length} steps; a steps ask takes at most ${STEPS_MAX}`,
+      "merge small steps, or split the task into two asks",
+    );
   }
   const parsed = stepsSchema.safeParse(list);
   if (parsed.success) return parsed.data;

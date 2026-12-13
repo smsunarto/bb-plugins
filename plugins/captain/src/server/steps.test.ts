@@ -239,12 +239,13 @@ const VALUE = "cvx-deploy-SENTINEL-9f3a71";
 
 async function stepsHost() {
   const session = await captainSession({ tasks: [{ key: "BBPLUGINS-1", title: "Set up Convex" }] });
-  const { host, captainId, as, rpc } = session;
+  const { host, captainId, as, rpc, dispatch } = session;
   const dir = join(host.storageRoot, "steps");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "convex.json");
   writeFileSync(path, JSON.stringify(CONVEX));
   const asks = async () => (await rpc<{ items: QueueItem[] }>("asks", { captainId })).items;
+  const crew = () => crewOf(host, captainId);
   const open = (...extra: string[]) =>
     as([
       "ask",
@@ -260,7 +261,31 @@ async function stepsHost() {
       ...extra,
       "--json",
     ]);
-  return { ...session, asks, open, path };
+  const openAsk = (title: string, task: string, detail = "Again.", file = path) =>
+    as([
+      "ask",
+      title,
+      "--kind",
+      "access",
+      "--task",
+      task,
+      "--detail",
+      detail,
+      "--steps-file",
+      file,
+      "--json",
+    ]);
+  const bind = (askId: string, step: number, ...extra: string[]) =>
+    as(["ask", "bind", askId, "--step", String(step), ...extra]);
+  const move = (input: Record<string, unknown>, askId = "a1") =>
+    host.callRpc("moveSteps", { askId, ...input });
+  /** A crew thread on `task`, idle with a pending form; bb gives every thread the /repo checkout. */
+  const crewOn = async (task: string) => {
+    const crewId = await dispatch(task);
+    host.updateThread(crewId, { status: "idle", hasPendingInteraction: true });
+    return crewId;
+  };
+  return { ...session, asks, crew, open, openAsk, bind, move, crewOn, path };
 }
 
 describe("bb captain ask --steps-file", () => {
@@ -299,7 +324,7 @@ describe("bb captain ask --steps-file", () => {
   ])("refuses %j with steps", async (extra, reason) => {
     const { as, path } = await stepsHost();
     const kind = extra[0] === "--kind" ? [] : ["--kind", "access"];
-    const argv = [
+    const result = await as([
       "ask",
       "Set up the Convex team",
       ...kind,
@@ -311,8 +336,7 @@ describe("bb captain ask --steps-file", () => {
       path,
       ...extra,
       "--json",
-    ];
-    const result = await as(argv);
+    ]);
     expect(result.exitCode).not.toBe(0);
     expect(result.stdout + result.stderr).toContain(reason);
   });
@@ -376,10 +400,9 @@ const claims = (crew: Crew) =>
 
 describe("walking a steps ask", () => {
   test("moves are saved, Finish answers with one line, and the value never reaches Captain", async () => {
-    const { host, captainId, open, asks, as } = await stepsHost();
+    const { host, captainId, open, asks, as, bind, move, crew } = await stepsHost();
     await open();
     const askId = "a1";
-    const move = (input: Record<string, unknown>) => host.callRpc("moveSteps", { askId, ...input });
     await expect(move({ at: 1 })).rejects.toThrow("step 1 is not done yet");
     await move({ at: 0, mark: { index: 0, outcome: { kind: "opened" } } });
     await move({ at: 1 });
@@ -403,19 +426,21 @@ describe("walking a steps ask", () => {
     const request = secretRequest(captainId, "pint_key");
     host.interactions.set(captainId, [request]);
     const seen = host.rpcInvalidations().length;
-    const bound = await as(["ask", "bind", "a1", "--step", "4"]);
+    const bound = await bind("a1", 4);
     expect(bound.exitCode, bound.stdout + bound.stderr).toBe(0);
     // The banner reads the new binding and its request's status at once.
     expect(host.rpcInvalidations().slice(seen).flat()).toEqual(
       expect.arrayContaining([asksTag(captainId), crewTag(captainId)]),
     );
     expect(bound.stdout).toContain(`step 4 → pint_key in ${captainId}`);
-    expect(statuses(await crewOf(host, captainId))).toEqual(["pending"]);
+    expect(statuses(await crew())).toEqual(["pending"]);
     // bb's form, or the banner's box, submits it; the crew read records sent.
     host.interactions.set(captainId, [submitted(request)]);
-    expect(statuses(await crewOf(host, captainId))).toEqual(["sent"]);
-    const finished = await host.callRpc("finishSteps", { askId });
-    expect(finished).toEqual({ state: "answered", warnings: [] });
+    expect(statuses(await crew())).toEqual(["sent"]);
+    expect(await host.callRpc("finishSteps", { askId })).toEqual({
+      state: "answered",
+      warnings: [],
+    });
 
     const line = "Finished 4 steps: 1 done · 2 done · 3 chose EU · 4 CONVEX_DEPLOY_KEY sent";
     expect(
@@ -424,8 +449,9 @@ describe("walking a steps ask", () => {
       `[captain] a1 answered "${line}" · BBPLUGINS-1 Set up the Convex team, project and deploy key`,
     ]);
     expect(host.tasks.comments.at(-1)?.body).toBe(`Answered: ${line} (a1)`);
-    const shown = await as(["ask", "show", "a1"]);
-    expect(shown.stdout).toContain("4. Paste the deploy key (secret): CONVEX_DEPLOY_KEY sent");
+    expect((await as(["ask", "show", "a1"])).stdout).toContain(
+      "4. Paste the deploy key (secret): CONVEX_DEPLOY_KEY sent",
+    );
     await expect(move({ at: 0 })).rejects.toThrow("a1 is already answered");
 
     const db = host.bb.storage.database();
@@ -443,15 +469,15 @@ describe("walking a steps ask", () => {
   });
 
   test("a cancelled request clears the step for a new one, and only that one is bound", async () => {
-    const { host, captainId, open, asks, as } = await stepsHost();
+    const { host, captainId, open, asks, bind, crew } = await stepsHost();
     await open();
     const request = secretRequest(captainId, "pint_gone");
     host.interactions.set(captainId, [request]);
-    await as(["ask", "bind", "a1", "--step", "4"]);
+    await bind("a1", 4);
     host.interactions.set(captainId, [
       { ...request, status: "interrupted", statusReason: "request-aborted" },
     ]);
-    expect(statuses(await crewOf(host, captainId))).toEqual(["cancelled"]);
+    expect(statuses(await crew())).toEqual(["cancelled"]);
     const [item] = await asks();
     expect(item?.kind === "ask" && item.stepProgress?.bindings?.[3]).toEqual({
       threadId: captainId,
@@ -461,33 +487,30 @@ describe("walking a steps ask", () => {
       cancelled: true,
     });
     // A cancelled binding is read no more, and a new request binds in its place.
-    expect((await crewOf(host, captainId)).secretSteps).toBeUndefined();
+    expect((await crew()).secretSteps).toBeUndefined();
     host.interactions.set(captainId, [secretRequest(captainId, "pint_new")]);
-    const again = await as(["ask", "bind", "a1", "--step", "4"]);
-    expect(again.stdout).toContain("step 4 → pint_new");
+    expect((await bind("a1", 4)).stdout).toContain("step 4 → pint_new");
   });
 
   test("a request bb no longer knows reads as cancelled", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind, crew } = await stepsHost();
     await open();
     host.interactions.set(captainId, [secretRequest(captainId, "pint_lost")]);
-    await as(["ask", "bind", "a1", "--step", "4"]);
+    await bind("a1", 4);
     host.interactions.set(captainId, []);
-    expect(statuses(await crewOf(host, captainId))).toEqual(["cancelled"]);
+    expect(statuses(await crew())).toEqual(["cancelled"]);
   });
 
   test("the secret request a steps ask fills counts once in Needs you, folded into the ask", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind, crew } = await stepsHost();
     await open();
     host.updateThread(captainId, { status: "idle" });
     host.interactions.set(captainId, [secretRequest(captainId, "pint_key")]);
     // Unbound, the request is its own row: nothing guesses which step it fills.
-    expect(claims(await crewOf(host, captainId))).toEqual([
-      { key: "blocked:pint_key", claim: null },
-    ]);
+    expect(claims(await crew())).toEqual([{ key: "blocked:pint_key", claim: null }]);
     expect(await host.callRpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 2 });
-    await as(["ask", "bind", "a1", "--step", "4"]);
-    expect(claims(await crewOf(host, captainId))).toEqual([
+    await bind("a1", 4);
+    expect(claims(await crew())).toEqual([
       { key: "blocked:pint_key", claim: { askId: "a1", step: 3 } },
     ]);
     // …and the count shows the ask alone.
@@ -511,39 +534,12 @@ describe("walking a steps ask", () => {
 });
 
 describe("binding a secret step to its request", () => {
-  /** A crew thread on `task`, idle with a pending form; bb gives every thread the /repo checkout. */
-  async function crewOn(
-    host: CaptainHost,
-    as: (argv: string[]) => ReturnType<CaptainHost["runCli"]>,
-    task: string,
-  ) {
-    const result = await as(["dispatch", task, "--role", "Implement", "--json"]);
-    const parsed = JSON.parse(result.stdout) as { results: { thread?: string }[] };
-    const crewId = String(parsed.results[0]?.thread);
-    host.updateThread(crewId, { status: "idle", hasPendingInteraction: true });
-    return crewId;
-  }
-
   async function twoTasks() {
     const setup = await stepsHost();
     setup.host.addTask("BBPLUGINS-2", { title: "Set up Convex for B" });
-    const askOn = (task: string, text: string) =>
-      setup.as([
-        "ask",
-        text,
-        "--kind",
-        "access",
-        "--task",
-        task,
-        "--detail",
-        "Needs a deploy key.",
-        "--steps-file",
-        setup.path,
-        "--json",
-      ]);
-    await askOn("BBPLUGINS-1", "Set up Convex for A");
-    await askOn("BBPLUGINS-2", "Set up Convex for B");
-    return { ...setup, askOn };
+    await setup.openAsk("Set up Convex for A", "BBPLUGINS-1", "Needs a deploy key.");
+    await setup.openAsk("Set up Convex for B", "BBPLUGINS-2", "Needs a deploy key.");
+    return setup;
   }
 
   const refusal = (result: { stdout: string; stderr: string; exitCode: number }) => {
@@ -552,63 +548,63 @@ describe("binding a secret step to its request", () => {
   };
 
   test("the Captain binds its crew's request with --thread; nobody else binds another thread's", async () => {
-    const { host, captainId, as } = await twoTasks();
-    const crewA = await crewOn(host, as, "BBPLUGINS-1");
-    const crewB = await crewOn(host, as, "BBPLUGINS-2");
+    const { host, bind, crew, crewOn } = await twoTasks();
+    const crewA = await crewOn("BBPLUGINS-1");
+    const crewB = await crewOn("BBPLUGINS-2");
     host.interactions.set(crewA, [secretRequest(crewA, "pint_a")]);
     const asB = (argv: string[]) => host.runCli(argv, { threadId: crewB });
     expect(refusal(await asB(["ask", "bind", "a1", "--step", "4", "--thread", crewA]))).toContain(
       "only a1's Captain binds a request in another thread",
     );
-    expect((await as(["ask", "bind", "a1", "--step", "4", "--thread", crewA])).exitCode).toBe(0);
-    expect((await crewOf(host, captainId)).secretSteps).toEqual([
+    expect((await bind("a1", 4, "--thread", crewA)).exitCode).toBe(0);
+    expect((await crew()).secretSteps).toEqual([
       { askId: "a1", step: 3, threadId: crewA, interaction: "pint_a", status: "pending" },
     ]);
   });
 
   test("a request goes only to its own task's step: A never fills B's request", async () => {
-    const { host, captainId, as } = await twoTasks();
+    const { host, crew, crewOn } = await twoTasks();
     // Only B's crew opened a request, for the same variable and file.
-    const crewB = await crewOn(host, as, "BBPLUGINS-2");
+    const crewB = await crewOn("BBPLUGINS-2");
     host.interactions.set(crewB, [secretRequest(crewB, "pint_b")]);
     const asB = (argv: string[]) => host.runCli(argv, { threadId: crewB });
     expect(refusal(await asB(["ask", "bind", "a1", "--step", "4"]))).toContain(
       `${crewB} is neither a1's Captain nor crew on BBPLUGINS-1`,
     );
     expect((await asB(["ask", "bind", "a2", "--step", "4"])).exitCode).toBe(0);
-    const crew = await crewOf(host, captainId);
-    expect(claims(crew)).toEqual([{ key: "blocked:pint_b", claim: { askId: "a2", step: 3 } }]);
-    expect(crew.secretSteps).toEqual([
+    const data = await crew();
+    expect(claims(data)).toEqual([{ key: "blocked:pint_b", claim: { askId: "a2", step: 3 } }]);
+    expect(data.secretSteps).toEqual([
       { askId: "a2", step: 3, threadId: crewB, interaction: "pint_b", status: "pending" },
     ]);
   });
 
   test("a request whose file is not the step's file, resolved in that checkout, does not bind", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind } = await stepsHost();
     await open();
     host.interactions.set(captainId, [
       secretRequest(captainId, "pint_sub", ["CONVEX_DEPLOY_KEY"], "/repo/app/.env.local"),
       secretRequest(captainId, "pint_rel", ["CONVEX_DEPLOY_KEY"], ".env.local"),
       secretRequest(captainId, "pint_nopath", ["CONVEX_DEPLOY_KEY"], null),
     ]);
-    const out = refusal(await as(["ask", "bind", "a1", "--step", "4"]));
+    const out = refusal(await bind("a1", 4));
     expect(out).toContain("has no pending secret request that fits");
     expect(out).toContain(
       "pint_sub: it writes /repo/app/.env.local; the step writes /repo/.env.local",
     );
-    expect(
-      refusal(await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_rel"])),
-    ).toContain("pint_rel does not fit");
+    expect(refusal(await bind("a1", 4, "--interaction", "pint_rel"))).toContain(
+      "pint_rel does not fit",
+    );
   });
 
   test("a request for two variables binds no step, so one form never answers two steps", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind } = await stepsHost();
     await open();
     host.updateThread(captainId, { status: "idle" });
     host.interactions.set(captainId, [
       secretRequest(captainId, "pint_two", ["CONVEX_DEPLOY_KEY", "CONVEX_URL"]),
     ]);
-    expect(refusal(await as(["ask", "bind", "a1", "--step", "4"]))).toContain(
+    expect(refusal(await bind("a1", 4))).toContain(
       "pint_two: it asks for CONVEX_DEPLOY_KEY, CONVEX_URL; the step takes CONVEX_DEPLOY_KEY alone",
     );
     // Unbound, its row stays in the queue for its own form.
@@ -616,61 +612,33 @@ describe("binding a secret step to its request", () => {
   });
 
   test("one request fills one step: a second step cannot bind it", async () => {
-    const { host, captainId, open, as, path } = await stepsHost();
+    const { host, captainId, open, openAsk, bind } = await stepsHost();
     await open();
-    await as([
-      "ask",
-      "Set up Convex again",
-      "--kind",
-      "access",
-      "--task",
-      "BBPLUGINS-1",
-      "--detail",
-      "Again.",
-      "--steps-file",
-      path,
-      "--json",
-    ]);
+    await openAsk("Set up Convex again", "BBPLUGINS-1");
     host.interactions.set(captainId, [secretRequest(captainId, "pint_both")]);
-    expect((await as(["ask", "bind", "a1", "--step", "4"])).exitCode).toBe(0);
-    expect(
-      refusal(await as(["ask", "bind", "a2", "--step", "4", "--interaction", "pint_both"])),
-    ).toContain("pint_both does not fit: it already fills step 4 of a1");
+    expect((await bind("a1", 4)).exitCode).toBe(0);
+    expect(refusal(await bind("a2", 4, "--interaction", "pint_both"))).toContain(
+      "pint_both does not fit: it already fills step 4 of a1",
+    );
     // The pick skips a request another step holds and takes the free one.
     host.interactions.set(captainId, [
       secretRequest(captainId, "pint_both"),
       secretRequest(captainId, "pint_free"),
     ]);
-    expect((await as(["ask", "bind", "a2", "--step", "4"])).stdout).toContain("step 4 → pint_free");
+    expect((await bind("a2", 4)).stdout).toContain("step 4 → pint_free");
     // Two free requests that both fit need an explicit pick.
-    await as([
-      "ask",
-      "Set up Convex a third time",
-      "--kind",
-      "access",
-      "--task",
-      "BBPLUGINS-1",
-      "--detail",
-      "Third.",
-      "--steps-file",
-      path,
-      "--json",
-    ]);
+    await openAsk("Set up Convex a third time", "BBPLUGINS-1", "Third.");
     host.interactions.set(captainId, [
       secretRequest(captainId, "pint_x"),
       secretRequest(captainId, "pint_y"),
     ]);
-    expect(refusal(await as(["ask", "bind", "a3", "--step", "4"]))).toContain(
-      "pass --interaction <id> to pick one",
-    );
+    expect(refusal(await bind("a3", 4))).toContain("pass --interaction <id> to pick one");
   });
 
   test("bind refuses a step that is not a secret step, a request neither pending nor submitted, and a stranger thread", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind } = await stepsHost();
     await open();
-    expect(refusal(await as(["ask", "bind", "a1", "--step", "2"]))).toContain(
-      "step 2 of a1 is not a secret step",
-    );
+    expect(refusal(await bind("a1", 2))).toContain("step 2 of a1 is not a secret step");
     host.interactions.set(captainId, [
       {
         ...secretRequest(captainId, "pint_gone"),
@@ -678,17 +646,17 @@ describe("binding a secret step to its request", () => {
         statusReason: "request-aborted",
       },
     ]);
-    expect(
-      refusal(await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_gone"])),
-    ).toContain("pint_gone is interrupted, neither pending nor submitted");
+    expect(refusal(await bind("a1", 4, "--interaction", "pint_gone"))).toContain(
+      "pint_gone is interrupted, neither pending nor submitted",
+    );
     host.interactions.set("thr_stranger", [secretRequest("thr_stranger", "pint_s")]);
-    expect(
-      refusal(await as(["ask", "bind", "a1", "--step", "4", "--thread", "thr_stranger"])),
-    ).toContain("thr_stranger is neither a1's Captain nor crew on BBPLUGINS-1");
+    expect(refusal(await bind("a1", 4, "--thread", "thr_stranger"))).toContain(
+      "thr_stranger is neither a1's Captain nor crew on BBPLUGINS-1",
+    );
   });
 
   test("a request the user already submitted in bb's own form binds by id and reads sent", async () => {
-    const { host, captainId, open, as, asks } = await stepsHost();
+    const { host, captainId, open, openAsk, asks, bind } = await stepsHost();
     await open();
     host.interactions.set(captainId, [submitted(secretRequest(captainId, "pint_done"))]);
     // bb lists pending requests only; the submitted one shows in its lifecycle events,
@@ -710,10 +678,10 @@ describe("binding a secret step to its request", () => {
       },
     ]);
     // bb secret request prints no id, so a plain bind names the submitted one to pass.
-    const plain = refusal(await as(["ask", "bind", "a1", "--step", "4"]));
+    const plain = refusal(await bind("a1", 4));
     expect(plain).toContain("the user already submitted pint_done");
     expect(plain).toContain("bind it with --interaction pint_done");
-    const bound = await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_done"]);
+    const bound = await bind("a1", 4, "--interaction", "pint_done");
     expect(bound.exitCode, bound.stdout + bound.stderr).toBe(0);
     expect(bound.stdout).toContain("step 4 → pint_done");
     expect(bound.stdout).toContain("goes to Local Mac · /repo/.env.local");
@@ -721,19 +689,7 @@ describe("binding a secret step to its request", () => {
     const [item] = await asks();
     expect(item?.kind === "ask" && item.stepProgress?.outcomes[3]).toEqual({ kind: "sent" });
     // Submitted alone is not enough: the variable and file must still be this step's.
-    await as([
-      "ask",
-      "Set up Convex again",
-      "--kind",
-      "access",
-      "--task",
-      "BBPLUGINS-1",
-      "--detail",
-      "Again.",
-      "--steps-file",
-      join(host.storageRoot, "steps", "convex.json"),
-      "--json",
-    ]);
+    await openAsk("Set up Convex again", "BBPLUGINS-1");
     host.interactions.set(captainId, [
       submitted(secretRequest(captainId, "pint_done")),
       submitted(secretRequest(captainId, "pint_other", ["CONVEX_URL"])),
@@ -741,36 +697,28 @@ describe("binding a secret step to its request", () => {
         secretRequest(captainId, "pint_elsewhere", ["CONVEX_DEPLOY_KEY"], "/repo/app/.env"),
       ),
     ]);
-    const bind = (id: string) => as(["ask", "bind", "a2", "--step", "4", "--interaction", id]);
-    expect(refusal(await bind("pint_done"))).toContain("it already fills step 4 of a1");
-    expect(refusal(await bind("pint_other"))).toContain("pint_other does not fit");
-    expect(refusal(await bind("pint_elsewhere"))).toContain("pint_elsewhere does not fit");
-    // The auto-pick still takes pending requests only.
-    expect(refusal(await as(["ask", "bind", "a2", "--step", "4"]))).toContain(
-      "has no pending secret request that fits",
+    expect(refusal(await bind("a2", 4, "--interaction", "pint_done"))).toContain(
+      "it already fills step 4 of a1",
     );
+    expect(refusal(await bind("a2", 4, "--interaction", "pint_other"))).toContain(
+      "pint_other does not fit",
+    );
+    expect(refusal(await bind("a2", 4, "--interaction", "pint_elsewhere"))).toContain(
+      "pint_elsewhere does not fit",
+    );
+    // The auto-pick still takes pending requests only.
+    expect(refusal(await bind("a2", 4))).toContain("has no pending secret request that fits");
   });
 
   test("two binds of one submitted request at once: only one lands", async () => {
-    const { host, captainId, open, as, path } = await stepsHost();
+    const { host, captainId, open, openAsk, bind } = await stepsHost();
     await open();
-    await as([
-      "ask",
-      "Set up Convex again",
-      "--kind",
-      "access",
-      "--task",
-      "BBPLUGINS-1",
-      "--detail",
-      "Again.",
-      "--steps-file",
-      path,
-      "--json",
-    ]);
+    await openAsk("Set up Convex again", "BBPLUGINS-1");
     host.interactions.set(captainId, [submitted(secretRequest(captainId, "pint_once"))]);
-    const bind = (ask: string) =>
-      as(["ask", "bind", ask, "--step", "4", "--interaction", "pint_once"]);
-    const results = await Promise.all([bind("a1"), bind("a2")]);
+    const results = await Promise.all([
+      bind("a1", 4, "--interaction", "pint_once"),
+      bind("a2", 4, "--interaction", "pint_once"),
+    ]);
     expect(results.map((each) => each.exitCode === 0).toSorted()).toEqual([false, true]);
     const lost = results.find((each) => each.exitCode !== 0);
     expect((lost?.stdout ?? "") + (lost?.stderr ?? "")).toContain(
@@ -779,67 +727,65 @@ describe("binding a secret step to its request", () => {
   });
 
   test("a sent step releases its request: a later one for the same variable is not folded", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind, crew } = await stepsHost();
     await open();
     host.updateThread(captainId, { status: "idle" });
     const first = secretRequest(captainId, "pint_first");
     host.interactions.set(captainId, [first]);
-    await as(["ask", "bind", "a1", "--step", "4"]);
+    await bind("a1", 4);
     host.interactions.set(captainId, [submitted(first)]);
-    expect(statuses(await crewOf(host, captainId))).toEqual(["sent"]);
+    expect(statuses(await crew())).toEqual(["sent"]);
     host.interactions.set(captainId, [secretRequest(captainId, "pint_later")]);
-    const crew = await crewOf(host, captainId);
-    expect(claims(crew)).toEqual([{ key: "blocked:pint_later", claim: null }]);
-    expect(crew.secretSteps).toBeUndefined();
+    const data = await crew();
+    expect(claims(data)).toEqual([{ key: "blocked:pint_later", claim: null }]);
+    expect(data.secretSteps).toBeUndefined();
   });
 
   test("a slow status read says checking and holds no other row back", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind, crew } = await stepsHost();
     await open();
     host.updateThread(captainId, { status: "idle" });
     host.interactions.set(captainId, [secretRequest(captainId, "pint_slow")]);
-    await as(["ask", "bind", "a1", "--step", "4"]);
+    await bind("a1", 4);
     // The request leaves the list, so the read goes by id, and bb never answers it.
     host.interactions.set(captainId, [secretRequest(captainId, "pint_other", ["OTHER_KEY"])]);
     host.interactionGetHold.gate = new Promise(() => {});
     const started = Date.now();
-    const crew = await crewOf(host, captainId);
+    const data = await crew();
     expect(Date.now() - started).toBeLessThan(SECRET_STEP_READ_MS + 1_500);
-    expect(statuses(crew)).toEqual(["checking"]);
-    expect(claims(crew)).toEqual([{ key: "blocked:pint_other", claim: null }]);
+    expect(statuses(data)).toEqual(["checking"]);
+    expect(claims(data)).toEqual([{ key: "blocked:pint_other", claim: null }]);
     host.interactionGetHold.gate = null;
   });
 
   test("a crew thread whose interaction list hangs holds no other row back", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, crew, crewOn } = await stepsHost();
     await open();
     host.updateThread(captainId, { status: "idle" });
     host.interactions.set(captainId, [secretRequest(captainId, "pint_ready", ["OTHER_KEY"])]);
-    const crewId = await crewOn(host, as, "BBPLUGINS-1");
+    const crewId = await crewOn("BBPLUGINS-1");
     host.interactionListHolds.set(crewId, new Promise(() => {}));
     const started = Date.now();
-    const crew = await crewOf(host, captainId);
+    const data = await crew();
     expect(Date.now() - started).toBeLessThan(INTERACTIONS_READ_MS + 1_500);
     // The ready row goes out on time; the hung thread reads as unreadable beside it.
-    expect(claims(crew)).toContainEqual({ key: "blocked:pint_ready", claim: null });
-    expect(JSON.stringify(crew.items)).toContain("unreadable");
+    expect(claims(data)).toContainEqual({ key: "blocked:pint_ready", claim: null });
+    expect(JSON.stringify(data.items)).toContain("unreadable");
     host.interactionListHolds.clear();
   }, 15_000);
 
   test("a status read that lands late never undoes a move another device made meanwhile", async () => {
-    const { host, captainId, open, as, asks } = await stepsHost();
+    const { host, captainId, open, bind, move, crew, asks } = await stepsHost();
     await open();
-    const move = (input: Record<string, unknown>) =>
-      host.callRpc("moveSteps", { askId: "a1", ...input });
     const request = secretRequest(captainId, "pint_race");
     host.interactions.set(captainId, [request]);
-    await as(["ask", "bind", "a1", "--step", "4"]);
+    await bind("a1", 4);
     await move({ at: 0, mark: { index: 2, outcome: { kind: "chose", option: "US" } } });
     // Device A's crew read waits on bb while device B changes its choice.
     let release = () => {};
     host.interactionGetHold.gate = new Promise((resolve) => (release = resolve));
     host.interactions.set(captainId, [submitted(request)]);
-    const reading = crewOf(host, captainId);
+    const reading = crew();
     await vi.waitFor(() => expect(host.interactionGetHold.waiting).toBe(1));
     await move({ at: 0, mark: { index: 2, outcome: { kind: "chose", option: "EU" } } });
     host.interactionGetHold.gate = null;
@@ -902,23 +848,23 @@ describe("answering a steps ask", () => {
     );
   });
   test("a finished answer that was not delivered is retried by ask id", async () => {
-    const { host, captainId, open, as } = await stepsHost();
+    const { host, captainId, open, bind, move, crew } = await stepsHost();
     await open();
-    const askId = "a1";
-    const move = (input: Record<string, unknown>) => host.callRpc("moveSteps", { askId, ...input });
     await move({ at: 1, mark: { index: 0, outcome: { kind: "opened" } } });
     await move({ at: 2, mark: { index: 1, outcome: { kind: "done" } } });
     await move({ at: 3, mark: { index: 2, outcome: { kind: "chose", option: "EU" } } });
     const request = secretRequest(captainId, "pint_key");
     host.interactions.set(captainId, [request]);
-    await as(["ask", "bind", "a1", "--step", "4"]);
+    await bind("a1", 4);
     host.interactions.set(captainId, [submitted(request)]);
-    await crewOf(host, captainId);
+    await crew();
     host.sendFails.add(captainId);
-    expect(await host.callRpc("finishSteps", { askId })).toMatchObject({ state: "undelivered" });
+    expect(await host.callRpc("finishSteps", { askId: "a1" })).toMatchObject({
+      state: "undelivered",
+    });
     host.sendFails.delete(captainId);
     // The banner's Retry sends the recorded answer by id; the steps gate lets it through.
-    expect(await host.callRpc("resolveAsk", { askId })).toEqual({
+    expect(await host.callRpc("resolveAsk", { askId: "a1" })).toEqual({
       state: "answered",
       warnings: [],
     });
@@ -930,55 +876,33 @@ describe("answering a steps ask", () => {
 
 describe("where a steps file comes from", () => {
   test("drive:<path> reads it from the Captain's Drive", async () => {
-    const { host, captainId, as } = await stepsHost();
+    const { host, captainId, openAsk } = await stepsHost();
     const crewDir = join(host.storageRoot, captainId, "crew");
     mkdirSync(crewDir, { recursive: true });
     writeFileSync(join(crewDir, "BBPLUGINS-1-steps.json"), JSON.stringify(CONVEX));
-    const argv = (ref: string) => [
-      "ask",
+    const opened = await openAsk(
       "Set up Convex",
-      "--kind",
-      "access",
-      "--task",
       "BBPLUGINS-1",
-      "--detail",
       "d",
-      "--steps-file",
-      ref,
-      "--json",
-    ];
-    const opened = await as(argv("drive:crew/BBPLUGINS-1-steps.json"));
+      "drive:crew/BBPLUGINS-1-steps.json",
+    );
     expect(opened.exitCode, opened.stdout + opened.stderr).toBe(0);
-    const escaped = await as(argv("drive:../../etc/passwd"));
+    const escaped = await openAsk("Set up Convex", "BBPLUGINS-1", "d", "drive:../../etc/passwd");
     expect(escaped.exitCode).not.toBe(0);
     expect(escaped.stdout + escaped.stderr).toContain("cannot leave the Drive");
-    const missing = await as(argv("drive:crew/none.json"));
+    const missing = await openAsk("Set up Convex", "BBPLUGINS-1", "d", "drive:crew/none.json");
     expect(missing.stdout + missing.stderr).toContain("crew/none.json is not in the Drive");
   });
 
   test("a dotenv path with a space is one quoted word in the secret command", async () => {
-    const { host, as } = await stepsHost();
+    const { host, openAsk } = await stepsHost();
     const spaced = join(host.storageRoot, "spaced.json");
     const steps = structuredClone(CONVEX);
     (steps.steps[3] as { action: { env: string } }).action.env = "My Project/.env";
     writeFileSync(spaced, JSON.stringify(steps));
-    const result = await as([
-      "ask",
-      "Set up Convex",
-      "--kind",
-      "access",
-      "--task",
-      "BBPLUGINS-1",
-      "--detail",
-      "d",
-      "--steps-file",
-      spaced,
-      "--json",
-    ]);
+    const result = await openAsk("Set up Convex", "BBPLUGINS-1", "d", spaced);
     expect(result.stderr).toContain("--write-env 'My Project/.env' --purpose");
     expect(shellWord("it's here/.env")).toBe(`'it'\\''s here/.env'`);
     expect(shellWord(".env.local")).toBe(".env.local");
   });
 });
-
-export type { CaptainHost };

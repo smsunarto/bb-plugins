@@ -1,199 +1,150 @@
 import { describe, expect, test } from "vitest";
-import { captainSession, parseCliJson } from "../../test/test-host.ts";
+import { captainSession } from "../../test/test-host.ts";
 
-type StatusJson = {
-  ok: boolean;
-  cursor: string;
-  counts: Record<string, number>;
-  rows: {
-    id: string;
-    state: string;
-    thread: string | null;
-    role: string | null;
-    task: string | null;
-    head: string | null;
-    note: string;
-  }[];
-};
-
-type OverviewTasksJson = {
-  tasks: {
-    key: string;
-    title: string;
-    status: string;
-    ready: boolean;
-    crew: { threadId: string; role: string | null; state: string } | null;
-  }[];
-  total: number;
-};
+type StatusJson = { counts: Record<string, number>; rows: Record<string, unknown>[] };
+type OverviewJson = { tasks: Record<string, unknown>[] };
 
 const HEAD_SHA = "a".repeat(40);
+const BRIEF =
+  "You are a crew thread for the Plugins Captain.\n\nRefactor behind a tracker backend.";
 
 describe("crew flow end to end", () => {
   test.each(["tasks-comment", "captain-report"] as const)(
     "create -> dispatch Implement -> Final report -> dispatch Review -> passed verdict -> ready (%s)",
     async (reportVia) => {
-      const { host, captainId, run, as, rpc } = await captainSession({
-        captainArgs: ["--name", "Plugins", "--repo", "bb-plugins"],
-      });
+      const { host, captainId, asJson, rpc } = await captainSession();
+      const status = async (...extra: string[]) =>
+        (await asJson<StatusJson>(["status", ...extra])).json;
+      const expectOverview = async (match: Record<string, unknown>) =>
+        expect((await rpc<OverviewJson>("tasks", { captainId })).tasks).toEqual([
+          expect.objectContaining(match),
+        ]);
 
-      const sendReport = async (taskKey: string, threadId: string, body: string) => {
-        if (reportVia === "tasks-comment") {
-          host.report(taskKey, threadId, body);
-          return;
+      const finish = async (taskKey: string, threadId: string, at: number, body: string) => {
+        host.setNow(at);
+        if (reportVia === "tasks-comment") host.report(taskKey, threadId, body);
+        else {
+          host.sent.length = 0;
+          const { result, json } = await asJson(["report", taskKey, "--body", body], threadId);
+          expect(result.exitCode, result.stderr).toBe(0);
+          expect(json.results[0]).toMatchObject({
+            id: taskKey,
+            ok: true,
+            state: "reported",
+            delivery: { state: "delivered" },
+          });
+          expect(host.sent.filter((m) => m.threadId === captainId)).toEqual([
+            expect.objectContaining({
+              text: expect.stringMatching(
+                new RegExp(`^\\[tasks\\] ${taskKey} ${body.split("\n")[0]} · ${threadId}`, "u"),
+              ),
+              senderThreadId: threadId,
+            }),
+          ]);
         }
-        host.sent.length = 0;
-        const res = await run(["report", taskKey, "--body", body, "--json"], threadId);
-        expect(res.exitCode, res.stderr).toBe(0);
-        expect(parseCliJson(res.stdout).results[0]).toMatchObject({
+        host.updateThread(threadId, { status: "idle", updatedAt: at });
+      };
+
+      const dispatchRole = async (taskKey: string, role: string, at: number) => {
+        host.setNow(at);
+        const { result, json } = await asJson(["dispatch", taskKey, "--role", role]);
+        expect(result.exitCode).toBe(0);
+        const row = json.results[0];
+        const threadId = String(row?.["thread"] ?? "");
+        expect(threadId).toMatch(/^thr_/u);
+        expect(row).toMatchObject({
           id: taskKey,
           ok: true,
-          state: "reported",
-          delivery: { state: "delivered" },
+          role,
+          state: "started",
+          thread: threadId,
         });
-        expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([
+        const working = await status("--all");
+        expect(working.rows).toContainEqual(
           expect.objectContaining({
-            text: expect.stringMatching(
-              new RegExp(`^\\[tasks\\] ${taskKey} ${body.split("\n")[0]} · ${threadId}`, "u"),
-            ),
-            senderThreadId: threadId,
+            id: taskKey,
+            state: "working",
+            thread: threadId,
+            role,
+            task: taskKey,
           }),
-        ]);
+        );
+        return { threadId, row, working };
       };
 
       // 1. Create a task owned by this Captain.
-      const created = await as([
+      const created = await asJson([
         "create",
         "--project",
         "BBPLUGINS",
         "--title",
         "Add tracker seam",
         "--description",
-        "You are a crew thread for the Plugins Captain.\n\nRefactor behind a tracker backend.",
+        BRIEF,
         "--status",
         "todo",
-        "--json",
       ]);
-      expect(created.exitCode).toBe(0);
-      const createdBody = parseCliJson(created.stdout);
-      expect(createdBody.ok).toBe(true);
-      const taskKey = String(createdBody.results[0]?.["id"] ?? "");
+      expect(created.result.exitCode).toBe(0);
+      expect(created.json.ok).toBe(true);
+      const taskKey = String(created.json.results[0]?.["id"] ?? "");
       expect(taskKey).toMatch(/^BBPLUGINS-\d+$/u);
-      expect(createdBody.results[0]).toMatchObject({
+      expect(created.json.results[0]).toMatchObject({
         id: taskKey,
         ok: true,
         state: "created",
         status: "todo",
       });
-
-      expect((await rpc<OverviewTasksJson>("tasks", { captainId })).tasks).toEqual([
-        expect.objectContaining({
-          key: taskKey,
-          title: "Add tracker seam",
-          status: "todo",
-          ready: false,
-          crew: null,
-        }),
-      ]);
-
-      // 2. Dispatch Implement crew on the new task.
-      host.setNow(10_000);
-      const implDispatch = await as(["dispatch", taskKey, "--role", "Implement", "--json"]);
-      expect(implDispatch.exitCode).toBe(0);
-      const implBody = parseCliJson(implDispatch.stdout);
-      const implThreadId = String(implBody.results[0]?.["thread"] ?? "");
-      expect(implThreadId).toMatch(/^thr_/u);
-      expect(implBody.results[0]).toMatchObject({
-        id: taskKey,
-        ok: true,
-        role: "Implement",
-        state: "started",
-        thread: implThreadId,
+      await expectOverview({
+        key: taskKey,
+        title: "Add tracker seam",
+        status: "todo",
+        ready: false,
+        crew: null,
       });
 
-      const whileWorkingBody = parseCliJson<StatusJson>(
-        (await as(["status", "--all", "--json"])).stdout,
-      );
-      expect(whileWorkingBody.counts).toMatchObject({ working: 1, stalled: 0, ready: 0 });
-      expect(whileWorkingBody.rows).toContainEqual(
-        expect.objectContaining({
-          id: taskKey,
-          state: "working",
-          thread: implThreadId,
-          role: "Implement",
-          task: taskKey,
-        }),
-      );
-      expect((await rpc<OverviewTasksJson>("tasks", { captainId })).tasks).toEqual([
-        expect.objectContaining({
-          key: taskKey,
-          status: "in_progress",
-          ready: false,
-          crew: expect.objectContaining({ threadId: implThreadId, role: "Implement" }),
-        }),
-      ]);
+      // 2. Dispatch Implement crew on the new task.
+      const { threadId: implThreadId, working } = await dispatchRole(taskKey, "Implement", 10_000);
+      expect(working.counts).toMatchObject({ working: 1, stalled: 0, ready: 0 });
+      await expectOverview({
+        key: taskKey,
+        status: "in_progress",
+        ready: false,
+        crew: expect.objectContaining({ threadId: implThreadId, role: "Implement" }),
+      });
 
       // 3. Record Implement's Final: report and confirm status shows it on the crew row.
-      host.setNow(20_000);
-      await sendReport(
+      await finish(
         taskKey,
         implThreadId,
+        20_000,
         `Final: implemented tracker seam\n\nHead: ${HEAD_SHA}`,
       );
-      host.updateThread(implThreadId, { status: "idle", updatedAt: 20_000 });
-
       host.setNow(25_000);
-      const afterImplBody = parseCliJson<StatusJson>(
-        (await as(["status", "--all", "--json"])).stdout,
-      );
-      expect(afterImplBody.counts).toMatchObject({ idle: 1, stalled: 0, ready: 0 });
-      const implRow = afterImplBody.rows.find((row) => row.thread === implThreadId);
+      const afterImpl = await status("--all");
+      expect(afterImpl.counts).toMatchObject({ idle: 1, stalled: 0, ready: 0 });
+      const implRow = afterImpl.rows.find((row) => row["thread"] === implThreadId);
       expect(implRow).toMatchObject({
         id: taskKey,
         state: "idle",
         role: "Implement",
         task: taskKey,
       });
-      expect(implRow?.note).toMatch(/reported .+ ago/u);
-      expect(implRow?.note).toContain("in_progress");
+      expect(String(implRow?.["note"])).toMatch(/reported .+ ago/u);
+      expect(String(implRow?.["note"])).toContain("in_progress");
 
       // 4. Dispatch Review crew on the same task.
-      host.setNow(30_000);
-      const reviewDispatch = await as(["dispatch", taskKey, "--role", "Review", "--json"]);
-      expect(reviewDispatch.exitCode).toBe(0);
-      const reviewBody = parseCliJson(reviewDispatch.stdout);
-      const reviewThreadId = String(reviewBody.results[0]?.["thread"] ?? "");
-      expect(reviewThreadId).toMatch(/^thr_/u);
+      const { threadId: reviewThreadId, row: reviewRow } = await dispatchRole(
+        taskKey,
+        "Review",
+        30_000,
+      );
       expect(reviewThreadId).not.toBe(implThreadId);
-      expect(reviewBody.results[0]).toMatchObject({
-        id: taskKey,
-        ok: true,
-        role: "Review",
-        state: "started",
-        thread: reviewThreadId,
-      });
-      expect(typeof reviewBody.results[0]?.["baseBranch"]).toBe("string");
-
-      const duringReviewBody = parseCliJson<StatusJson>(
-        (await as(["status", "--all", "--json"])).stdout,
-      );
-      expect(duringReviewBody.rows).toContainEqual(
-        expect.objectContaining({
-          id: taskKey,
-          state: "working",
-          thread: reviewThreadId,
-          role: "Review",
-          task: taskKey,
-        }),
-      );
+      expect(typeof reviewRow?.["baseBranch"]).toBe("string");
 
       // 5. Record Review's Final: report and pass the review verdict; task becomes ready.
-      host.setNow(40_000);
-      await sendReport(taskKey, reviewThreadId, `Final: review passed at ${HEAD_SHA}`);
-      host.updateThread(reviewThreadId, { status: "idle", updatedAt: 40_000 });
-
+      await finish(taskKey, reviewThreadId, 40_000, `Final: review passed at ${HEAD_SHA}`);
       host.setNow(45_000);
-      const verdict = await as([
+      const verdict = await asJson([
         "verdict",
         taskKey,
         "review",
@@ -202,10 +153,9 @@ describe("crew flow end to end", () => {
         HEAD_SHA,
         "--reason",
         "All checks passed",
-        "--json",
       ]);
-      expect(verdict.exitCode).toBe(0);
-      expect(parseCliJson(verdict.stdout).results[0]).toMatchObject({
+      expect(verdict.result.exitCode).toBe(0);
+      expect(verdict.json.results[0]).toMatchObject({
         id: taskKey,
         ok: true,
         state: "recorded",
@@ -214,31 +164,31 @@ describe("crew flow end to end", () => {
         head: HEAD_SHA,
       });
 
-      const readyStatusBody = parseCliJson<StatusJson>((await as(["status", "--json"])).stdout);
-      expect(readyStatusBody.counts).toMatchObject({ ready: 1, stalled: 0 });
-      const readyRow = readyStatusBody.rows.find(
-        (row) => row.state === "ready" && row.task === taskKey,
+      const readyStatus = await status();
+      expect(readyStatus.counts).toMatchObject({ ready: 1, stalled: 0 });
+      const readyRow = readyStatus.rows.find(
+        (r) => r["state"] === "ready" && r["task"] === taskKey,
       );
       expect(readyRow).toMatchObject({ id: taskKey, state: "ready", thread: null, head: HEAD_SHA });
-      expect(readyRow?.note).toContain(`review passed @${HEAD_SHA}`);
-      expect(readyRow?.note).toContain("in_review");
+      expect(String(readyRow?.["note"])).toContain(`review passed @${HEAD_SHA}`);
+      expect(String(readyRow?.["note"])).toContain("in_review");
 
       if (reportVia === "captain-report") {
-        const shown = await as(["task", "show", taskKey, "--json"]);
-        expect(shown.exitCode).toBe(0);
-        const reports = (JSON.parse(shown.stdout) as { reports: Record<string, unknown>[] })
-          .reports;
-        expect(
-          reports.map((report) => [report["threadId"], report["firstLine"], report["notify"]]),
-        ).toEqual([
-          [implThreadId, "Final: implemented tracker seam", true],
-          [reviewThreadId, `Final: review passed at ${HEAD_SHA}`, true],
+        const shown = await asJson<{ reports: Record<string, unknown>[] }>([
+          "task",
+          "show",
+          taskKey,
         ]);
+        expect(shown.result.exitCode).toBe(0);
+        expect(shown.json.reports.map((r) => [r["threadId"], r["firstLine"], r["notify"]])).toEqual(
+          [
+            [implThreadId, "Final: implemented tracker seam", true],
+            [reviewThreadId, `Final: review passed at ${HEAD_SHA}`, true],
+          ],
+        );
       }
 
-      expect((await rpc<OverviewTasksJson>("tasks", { captainId })).tasks).toEqual([
-        expect.objectContaining({ key: taskKey, status: "in_review", ready: true }),
-      ]);
+      await expectOverview({ key: taskKey, status: "in_review", ready: true });
     },
   );
 });

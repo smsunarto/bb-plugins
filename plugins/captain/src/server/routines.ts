@@ -25,7 +25,7 @@ import {
   type RefreshWork,
   type SeedResult,
 } from "./default-routines.ts";
-import { Refusal } from "./output.ts";
+import { Refusal, refuseWith } from "./output.ts";
 import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
 
 /**
@@ -170,21 +170,14 @@ export function createRoutines(deps: RoutinesDeps) {
 
   function requireActiveGeneration(): void {
     if (disposed) {
-      throw new Refusal([
-        {
-          reason: "Captain was reloaded before the operation finished",
-          fix: "the next run tries again",
-        },
-      ]);
+      refuseWith("Captain was reloaded before the operation finished", "the next run tries again");
     }
   }
 
   function ownerOf(routine: Routine): RoutineOwner {
     const row = store.captain(routine.captainId);
     if (row === null) {
-      throw new Refusal([
-        { reason: `routine ${routine.id} has no Captain`, fix: "bb captain routine list" },
-      ]);
+      refuseWith(`routine ${routine.id} has no Captain`, "bb captain routine list");
     }
     return ownerFromRow(row);
   }
@@ -198,20 +191,16 @@ export function createRoutines(deps: RoutinesDeps) {
   function requireTarget(routine: Routine): AutomationTarget {
     const found = targetOf(routine);
     if (found !== null) return found;
-    throw new Refusal([
-      {
-        reason: `routine ${routine.id} has no schedule`,
-        fix: `bb captain routine update ${routine.id} --cron <cron> to schedule it again`,
-      },
-    ]);
+    refuseWith(
+      `routine ${routine.id} has no schedule`,
+      `bb captain routine update ${routine.id} --cron <cron> to schedule it again`,
+    );
   }
 
   function currentRoutine(routineId: string): Routine {
     const found = store.routine(routineId);
     if (found !== null) return found;
-    throw new Refusal([
-      { reason: `routine ${routineId} was removed`, fix: "bb captain routine list" },
-    ]);
+    refuseWith(`routine ${routineId} was removed`, "bb captain routine list");
   }
 
   const isSpent = (schedule: Schedule): boolean => "at" in schedule && schedule.at <= now();
@@ -297,9 +286,7 @@ export function createRoutines(deps: RoutinesDeps) {
       );
     }
     if (newSchedule && isSpent(parsed.data.schedule)) {
-      throw new Refusal([
-        { reason: "a one-shot's time has passed", fix: "pass a later --at or --in" },
-      ]);
+      refuseWith("a one-shot's time has passed", "pass a later --at or --in");
     }
     return parsed.data;
   }
@@ -378,9 +365,7 @@ export function createRoutines(deps: RoutinesDeps) {
         thread.deletedAt != null ||
         thread.archivedAt !== null
       ) {
-        throw new Refusal([
-          { reason: `${captain.name} Captain is no longer live`, fix: "no routine was added" },
-        ]);
+        refuseWith(`${captain.name} Captain is no longer live`, "no routine was added");
       }
       // The insert reserves the name; the routine lock is taken before any
       // await, so reconcile never sees the automation before its id is saved.
@@ -603,9 +588,7 @@ export function createRoutines(deps: RoutinesDeps) {
       void removeCaptain(routine.captainId).catch((error: unknown) =>
         bb.log.warn(`routines of ${routine.captainId} not removed: ${errorMessage(error)}`),
       );
-      throw new Refusal([
-        { reason: `${routine.captainId} was deleted`, fix: "its routines are removed" },
-      ]);
+      refuseWith(`${routine.captainId} was deleted`, "its routines are removed");
     }
     if (captainRow.archivedAt !== null || thread.archivedAt !== null) {
       recordRun(delivery, "failed", "Captain archived");
@@ -613,12 +596,10 @@ export function createRoutines(deps: RoutinesDeps) {
       await pauseOne(routine);
       requireActiveGeneration();
       void pauseCaptain(routine.captainId, routine.id);
-      throw new Refusal([
-        {
-          reason: `${captainRow.name} Captain is archived`,
-          fix: "its routines are paused; unarchive it and resume them",
-        },
-      ]);
+      refuseWith(
+        `${captainRow.name} Captain is archived`,
+        "its routines are paused; unarchive it and resume them",
+      );
     }
   }
 
@@ -651,25 +632,16 @@ export function createRoutines(deps: RoutinesDeps) {
     try {
       settled = await boundedThread(() => outcome, "sending the wake");
     } catch (error) {
-      throw new Refusal([
-        {
-          reason: `no answer yet: ${errorMessage(error)}`,
-          fix: "Captain records the run when bb answers; runs until then are skipped",
-        },
-      ]);
+      refuseWith(
+        `no answer yet: ${errorMessage(error)}`,
+        "Captain records the run when bb answers; runs until then are skipped",
+      );
     }
     if (settled.status === "failed") {
-      throw new Refusal([
-        { reason: `not sent to the Captain: ${settled.reason}`, fix: "the next run tries again" },
-      ]);
+      refuseWith(`not sent to the Captain: ${settled.reason}`, "the next run tries again");
     }
     if (settled.run === null) {
-      throw new Refusal([
-        {
-          reason: `routine ${routine.id} was retired during delivery`,
-          fix: "bb captain routine list",
-        },
-      ]);
+      refuseWith(`routine ${routine.id} was retired during delivery`, "bb captain routine list");
     }
     return { state: settled.status, run: settled.run };
   }
@@ -682,20 +654,16 @@ export function createRoutines(deps: RoutinesDeps) {
       requireActiveGeneration();
       const routine = store.routine(routineId);
       if (routine === null) {
-        throw new Refusal([
-          {
-            reason: `no routine ${routineId}`,
-            fix: "nothing to run; Captain deletes the automation on its next start",
-          },
-        ]);
+        refuseWith(
+          `no routine ${routineId}`,
+          "nothing to run; Captain deletes the automation on its next start",
+        );
       }
       if (call.automationId !== routine.automationId) {
-        throw new Refusal([
-          {
-            reason: `automation ${call.automationId || "(none)"} no longer schedules ${routine.id}`,
-            fix: "nothing to run; Captain deletes the stale automation on its next start",
-          },
-        ]);
+        refuseWith(
+          `automation ${call.automationId || "(none)"} no longer schedules ${routine.id}`,
+          "nothing to run; Captain deletes the stale automation on its next start",
+        );
       }
       const trigger: RoutineRunTrigger =
         call.runId !== null && store.takeTestRun(call.runId, now() - TEST_RUN_TTL_MS)

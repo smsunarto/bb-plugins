@@ -1,7 +1,7 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/routines.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
-import { guard, Refusal, render, type Item } from "../output.ts";
+import { guard, render, type Item, refuseWith } from "../output.ts";
 import type { RoutineOwner } from "../routines.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
@@ -66,24 +66,18 @@ function scheduleFrom(
 ): Schedule | null {
   const given = [options.cron, options.in, options.at].filter((value) => value !== undefined);
   if (given.length > 1) {
-    throw new Refusal([
-      { reason: "--cron, --in and --at each set the schedule", fix: "pass one of them" },
-    ]);
+    refuseWith("--cron, --in and --at each set the schedule", "pass one of them");
   }
   if (options.in !== undefined) {
     const ms = parseDuration(options.in);
     if (ms === null)
-      throw new Refusal([
-        { reason: `cannot read --in ${options.in}`, fix: "pass a duration such as 90m, 2h or 1d" },
-      ]);
+      refuseWith(`cannot read --in ${options.in}`, "pass a duration such as 90m, 2h or 1d");
     return { at: deps.now() + ms };
   }
   if (options.at !== undefined) {
     const at = Date.parse(options.at);
     if (Number.isNaN(at))
-      throw new Refusal([
-        { reason: `cannot read --at ${options.at}`, fix: "pass an ISO 8601 time with its offset" },
-      ]);
+      refuseWith(`cannot read --at ${options.at}`, "pass an ISO 8601 time with its offset");
     return { at };
   }
   if (options.cron !== undefined) {
@@ -94,7 +88,7 @@ function scheduleFrom(
     };
   }
   if (options.timezone !== undefined) {
-    throw new Refusal([{ reason: "--timezone sets a cron's zone", fix: "pass --cron with it" }]);
+    refuseWith("--timezone sets a cron's zone", "pass --cron with it");
   }
   return null;
 }
@@ -129,12 +123,10 @@ async function named(
   const captain = await owner(deps, ctx, captainOption);
   const routine = deps.store.findRoutine(captain.threadId, address);
   if (routine !== null) return routine;
-  throw new Refusal([
-    {
-      reason: `${captain.name} Captain has no routine ${JSON.stringify(address)}`,
-      fix: "bb captain routine list",
-    },
-  ]);
+  refuseWith(
+    `${captain.name} Captain has no routine ${JSON.stringify(address)}`,
+    "bb captain routine list",
+  );
 }
 
 /** A time in the routine's zone, as the Captain repeats it to the user. */
@@ -235,9 +227,7 @@ export function routineAddCommand(deps: CommandDeps) {
         async ({ captain }) => {
           const schedule = scheduleFrom(deps, input.options, null);
           if (schedule === null) {
-            throw new Refusal([
-              { reason: "a routine needs a schedule", fix: "pass --cron, --in or --at" },
-            ]);
+            refuseWith("a routine needs a schedule", "pass --cron, --in or --at");
           }
           const instruction = await readCallerFile(deps.bb, ctx, input.options["prompt-file"]);
           const view = await deps.routines.create(
@@ -283,12 +273,10 @@ export function routineUpdateCommand(deps: CommandDeps) {
         const instruction =
           promptFile === undefined ? undefined : await readCallerFile(deps.bb, ctx, promptFile);
         if (input.options.name === undefined && schedule === null && instruction === undefined) {
-          throw new Refusal([
-            {
-              reason: "nothing to change",
-              fix: "pass --name, --cron, --in, --at, --timezone or --prompt-file",
-            },
-          ]);
+          refuseWith(
+            "nothing to change",
+            "pass --name, --cron, --in, --at, --timezone or --prompt-file",
+          );
         }
         const view = await deps.routines.update(routine, {
           ...(input.options.name === undefined ? {} : { name: input.options.name }),
@@ -453,12 +441,10 @@ export function routineFireCommand(deps: CommandDeps) {
             named !== routine.captainId &&
             named.toLowerCase() !== owner?.name.toLowerCase()
           ) {
-            throw new Refusal([
-              {
-                reason: `${routine.id} belongs to ${owner?.name ?? routine.captainId} Captain, not ${JSON.stringify(named)}`,
-                fix: "drop --captain or pass the routine's Captain",
-              },
-            ]);
+            refuseWith(
+              `${routine.id} belongs to ${owner?.name ?? routine.captainId} Captain, not ${JSON.stringify(named)}`,
+              "drop --captain or pass the routine's Captain",
+            );
           }
         }
         const result = await deps.routines.fire(input.positionals.routine, {

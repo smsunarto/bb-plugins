@@ -9,15 +9,17 @@ import {
   trimAnswer,
 } from "./ask-answer.ts";
 
-describe("answerLine", () => {
-  test("an option or a short line shows whole", () => {
-    expect(answerLine("Red")).toEqual({ text: "Red", full: true });
-    expect(answerLine("  indented")).toEqual({ text: "indented", full: true });
-  });
+const PREVIEW_CASES: [string, string, boolean][] = [
+  ["Red", "Red", true],
+  ["  indented", "indented", true],
+  ["Redis\n", "Redis", true],
+  ["\r\n  Redis \u0085", "Redis", true],
+  ["\n\n  Go with the workspace.\nBecause…", "Go with the workspace…", false],
+];
 
-  test("a short answer with a trailing newline arrives whole, trimmed", () => {
-    expect(answerLine("Redis\n")).toEqual({ text: "Redis", full: true });
-    expect(answerLine("\r\n  Redis \u0085")).toEqual({ text: "Redis", full: true });
+describe("answerLine", () => {
+  test.each(PREVIEW_CASES)("formats %j -> %j (full: %s)", (input, text, full) => {
+    expect(answerLine(input)).toEqual({ text, full });
   });
 
   test("an emoji at the 120th character ends the preview whole, never half a pair", () => {
@@ -37,13 +39,6 @@ describe("answerLine", () => {
     ["NEXT LINE", "\u0085"],
   ])("a %s breaks the line, so the preview stops at it", (_name, separator) => {
     expect(answerLine(`first${separator}second`)).toEqual({ text: "first…", full: false });
-  });
-
-  test("the preview starts at the first words and drops its own closing punctuation", () => {
-    expect(answerLine("\n\n  Go with the workspace.\nBecause…")).toEqual({
-      text: "Go with the workspace…",
-      full: false,
-    });
   });
 });
 

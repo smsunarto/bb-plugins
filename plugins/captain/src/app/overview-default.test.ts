@@ -11,43 +11,23 @@ import {
   type Watch,
 } from "./overview-default.ts";
 
-const info: ExperimentalPanelTab = {
-  key: "info",
-  title: "Info",
-  status: null,
-  closable: false,
-  detail: { kind: "info" },
-};
-const newTab: ExperimentalPanelTab = {
-  key: "new-1",
-  title: "New tab",
-  status: null,
-  closable: true,
-  detail: { kind: "new-tab" },
-};
-const readme: ExperimentalPanelTab = {
-  key: "file:README.md",
-  title: "README.md",
-  status: null,
-  closable: true,
-  detail: { kind: "file", path: "README.md" } as never,
-};
-const plugin = (pluginId: string, id: string): ExperimentalPanelTab => ({
-  key: `${pluginId}:${id}`,
-  title: id,
-  status: null,
-  closable: false,
-  detail: {
+const tab = (key: string, detail: ExperimentalPanelTab["detail"], closable = false) =>
+  ({ key, title: key, status: null, closable, detail }) as ExperimentalPanelTab;
+const info = tab("info", { kind: "info" });
+const newTab = tab("new-1", { kind: "new-tab" }, true);
+const readme = tab("file:README.md", { kind: "file", path: "README.md" } as never, true);
+const plugin = (pluginId: string, id: string) =>
+  tab(`${pluginId}:${id}`, {
     kind: "plugin",
     pluginId,
     tab: { id, context: { kind: "thread" }, availability: "fixed" },
     params: null,
-  },
-});
+  });
+
 const overview = plugin("captain", "overview");
 const changes = plugin("source-control", "changes");
 const STRIP = [info, overview, changes, newTab, readme];
-
+const [I, N, O, C, R] = [info.key, newTab.key, overview.key, changes.key, readme.key];
 const panel = (open: boolean, selectedKey: string | null, tabs = STRIP): ExperimentalPanelTabs => ({
   open,
   selectedKey,
@@ -61,22 +41,32 @@ const seen = (selectedKey: string | null, extra: Partial<Watch> = {}): Watch => 
   ...extra,
 });
 
-const selectOverview = { kind: "select", overviewKey: "captain:overview" };
-const none = { kind: "none" };
+const S = { kind: "select", overviewKey: "captain:overview" };
+const REF = { kind: "select", overviewKey: null };
+const Z = { kind: "none" };
+
+type Frame =
+  | string
+  | { tabs: ExperimentalPanelTabs; isCaptain?: boolean | null; at?: number; press?: symbol };
+
+const wait = (k: string, open = true, p?: symbol): Frame => ({
+  tabs: panel(open, k),
+  isCaptain: null,
+  press: p,
+});
+const at = (k: string, ms: number, p?: symbol): Frame => ({
+  tabs: panel(true, k),
+  at: ms,
+  press: p,
+});
+const press = (k: string, p: symbol, open = true): Frame => ({ tabs: panel(open, k), press: p });
 
 /** A run of observations on thread t1, one millisecond apart unless `at` says otherwise. */
-function steps(
-  start: Watch | null,
-  frames: {
-    tabs: ExperimentalPanelTabs;
-    isCaptain?: boolean | null;
-    at?: number;
-    press?: symbol;
-  }[],
-) {
+function steps(start: Watch | null, frames: Frame[]) {
   let watch = start;
   let clock = 0;
-  return frames.map((frame) => {
+  return frames.map((raw) => {
+    const frame = typeof raw === "string" ? { tabs: panel(true, raw) } : raw;
     clock = frame.at ?? clock + 1;
     const step = observe(
       "captain",
@@ -93,37 +83,91 @@ function steps(
 }
 const actions = (run: ReturnType<typeof steps>) => run.map((step) => step.action);
 
+type RunCase = [string, string, Frame[], { kind: string; overviewKey?: string | null }[], boolean?];
+
+const CLASSIFY_CASES: [string, Watch | null, ExperimentalPanelTabs, string][] = [
+  ["onto Info -> generic", seen(C), panel(true, I), "generic"],
+  ["onto New tab -> generic", seen(C), panel(true, N), "generic"],
+  ["same tab -> restored", seen(C), panel(true, C), "restored"],
+  ["lastOpenKey -> restored", seen(null, { lastOpenKey: C }), panel(true, C), "restored"],
+  ["onto file -> explicit", seen(I), panel(true, R), "explicit"],
+  ["onto plugin -> explicit", seen(O), panel(true, C), "explicit"],
+  ["first observation -> none", null, panel(true, I), "none"],
+  ["stays open -> none", seen(I, { open: true }), panel(true, I), "none"],
+  ["stays closed -> none", seen(I), panel(false, I), "none"],
+];
+
+const P1 = Symbol();
+const P2 = Symbol();
+
+const TOGGLE_CASES: RunCase[] = [
+  [
+    "immediate + click keeps New tab during settle",
+    I,
+    [I, O, at(N, 250, P1), at(N, 350, P1), press(N, P1, false), press(N, P1)],
+    [S, Z, Z, Z, Z, S],
+  ],
+  [
+    "+ click on New tab survives Captain lookup",
+    I,
+    [wait(N), wait(N, true, P2), press(N, P2)],
+    [Z, Z, Z],
+  ],
+  ["onto Info: selected at once", I, [I], [S]],
+  ["reopening on last tab: selected on New tab", C, [C, N], [Z, S]],
+  ["reopening on Overview: kept through New tab", O, [O, N], [Z, S]],
+  ["bb's move after Overview is caught too", I, [I, O, N], [S, Z, S]],
+  ["Overview missing from strip: opened by ref", I, [{ tabs: panel(true, I, [info]) }], [REF]],
+  [
+    "other plugin's overview is not Captain's",
+    I,
+    [{ tabs: panel(true, I, [info, plugin("someone-else", "overview")]) }],
+    [REF],
+  ],
+];
+
+const EXPLICIT_CASES: RunCase[] = [
+  ["file link onto its file", I, [R], [Z]],
+  ["same file link when last tab", R, [R, at(R, SETTLE_MS + 10)], [Z, Z], true],
+  ["New tab after open settled", C, [C, at(N, SETTLE_MS + 10)], [Z, Z]],
+  ["tab picked while panel open", I, [I, O, C, N], [S, Z, Z, Z]],
+];
+
+const BEFORE_CAPTAIN_DROPPED: [string, string, Frame[], boolean?][] = [
+  ["user picks another tab meanwhile", C, [wait(I), wait(R), R]],
+  ["user picks Info meanwhile (bb's own tab)", C, [wait(N), wait(I), I]],
+  ["user goes back to initial Info tab", C, [wait(I), wait(N), wait(I), I]],
+  ["panel closes meanwhile", C, [wait(I), wait(I, false), { tabs: panel(false, I) }]],
+  ["thread is not a Captain's", C, [wait(I), { tabs: panel(true, I), isCaptain: false }], true],
+  ["explicit open waits for nothing", I, [wait(R)], true],
+];
+
+const BEFORE_CAPTAIN_APPLIED: RunCase[] = [
+  ["waits then selects Overview", C, [wait(C), wait(N), at(N, 5_000)], [Z, Z, S]],
+  ["waiting toggle onto Info applies late", C, [wait(I), at(I, 60_000)], [Z, S]],
+];
+
+function runScenario(
+  _: string,
+  from: string,
+  frames: Frame[],
+  expected: object[],
+  pendingNull?: boolean,
+) {
+  const run = steps(seen(from), frames);
+  expect(actions(run)).toEqual(expected);
+  if (pendingNull) expect(run.at(-1)?.watch.pending).toBeNull();
+}
+
 describe("classifyOpen", () => {
-  test("an open onto bb's Info or New tab is generic", () => {
-    expect(classifyOpen(seen("source-control:changes"), panel(true, "info"))).toBe("generic");
-    expect(classifyOpen(seen("source-control:changes"), panel(true, "new-1"))).toBe("generic");
-  });
-
-  test("an open on the tab selected before is a restore, decided by what bb does next", () => {
-    expect(
-      classifyOpen(seen("source-control:changes"), panel(true, "source-control:changes")),
-    ).toBe("restored");
-    const blank = seen(null, { lastOpenKey: "source-control:changes" });
-    expect(classifyOpen(blank, panel(true, "source-control:changes"))).toBe("restored");
-  });
-
-  test("an open onto another tab is explicit", () => {
-    expect(classifyOpen(seen("info"), panel(true, readme.key))).toBe("explicit");
-    expect(classifyOpen(seen("captain:overview"), panel(true, "source-control:changes"))).toBe(
-      "explicit",
-    );
-  });
-
-  test("the first observation is a baseline, and a panel that stays open or closed is no open", () => {
-    expect(classifyOpen(null, panel(true, "info"))).toBe("none");
-    expect(classifyOpen(seen("info", { open: true }), panel(true, "info"))).toBe("none");
-    expect(classifyOpen(seen("info"), panel(false, "info"))).toBe("none");
+  test.each(CLASSIFY_CASES)("%s", (_, prev, next, expected) => {
+    expect(classifyOpen(prev, next)).toBe(expected);
   });
 });
 
-describe("the registered New Tab click listener", () => {
-  const app = loadPluginApp(() => import("./app.tsx"));
+const app = await loadPluginApp(() => import("./app.tsx"));
 
+describe("the registered New Tab click listener", () => {
   test("uses a single delegated capture click listener with 0 MutationObserver scans, scopes to the matching panel, and disposes", async () => {
     const root = document.createElement("div");
     root.innerHTML = `
@@ -133,11 +177,12 @@ describe("the registered New Tab click listener", () => {
       <section id="thread-detail-secondary-panel-pane-b"></section>
     `;
     document.body.append(root);
+    const $ = (sel: string) => root.querySelector(sel)!;
     const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
     const docQueryAll = vi.spyOn(document, "querySelectorAll");
     const docAdd = vi.spyOn(document, "addEventListener");
     const docRemove = vi.spyOn(document, "removeEventListener");
-    const scripts = await mountPluginContentScripts(await app, { pluginId: "captain" });
+    const scripts = await mountPluginContentScripts(app, { pluginId: "captain" });
     try {
       expect(observeSpy).not.toHaveBeenCalled();
       expect(docQueryAll).not.toHaveBeenCalled();
@@ -145,50 +190,35 @@ describe("the registered New Tab click listener", () => {
       expect(clickAdd).toBeDefined();
       expect(clickAdd?.[2]).toEqual({ capture: true, passive: true });
 
-      const anchorA = root.querySelector("#anchor-a")!;
-      const anchorB = root.querySelector("#anchor-b")!;
-      const panelA = root.querySelector("#thread-detail-secondary-panel-pane-a")!;
-      const panelB = root.querySelector("#thread-detail-secondary-panel-pane-b")!;
+      const [anchorA, anchorB, panelA] = [
+        $("#anchor-a"),
+        $("#anchor-b"),
+        $("#thread-detail-secondary-panel-pane-a"),
+      ];
       expect(overviewPanel(anchorA)).toBe(panelA);
-      expect(overviewPanel(anchorB)).toBe(panelB);
+      expect(overviewPanel(anchorB)).toBe($("#thread-detail-secondary-panel-pane-b"));
 
-      const button = document.createElement("button");
-      button.setAttribute("data-panel-new-tab", "");
-      const icon = document.createElement("span");
-      button.append(icon);
-      panelA.append(button);
+      panelA.innerHTML = "<button data-panel-new-tab><span></span></button>";
+      const button = panelA.querySelector("button")!;
+      const icon = button.querySelector("span")!;
+      const [opening] = steps(seen(I), [wait(I)]);
+      const actionWith = (p: symbol | null) =>
+        observe("captain", opening!.watch, "t1", panel(true, N), true, 80, p).action;
 
       // Untrusted synthetic click is ignored.
       button.click();
-      const opening = steps(seen(info.key), [{ tabs: panel(true, info.key), isCaptain: null }]);
-      const resolved = observe(
-        "captain",
-        opening[0]!.watch,
-        "t1",
-        panel(true, newTab.key),
-        true,
-        80,
-        newTabPressFor(anchorA),
-      );
-      expect(resolved.action).toEqual(selectOverview);
+      expect(actionWith(newTabPressFor(anchorA))).toEqual(S);
       expect(newTabPressFor(anchorB)).toBeNull();
 
       // Trusted click on a nested element inside the + button is matched via target.closest(PLUS).
-      const listener = clickAdd?.[1] as ((event: Event) => void) | undefined;
-      listener?.({ isTrusted: true, target: icon } as unknown as Event);
+      (clickAdd?.[1] as ((event: Event) => void) | undefined)?.({
+        isTrusted: true,
+        target: icon,
+      } as unknown as Event);
       const pressA = newTabPressFor(anchorA);
       expect(pressA).not.toBeNull();
       expect(newTabPressFor(anchorB)).toBeNull();
-      const cancelled = observe(
-        "captain",
-        opening[0]!.watch,
-        "t1",
-        panel(true, newTab.key),
-        true,
-        80,
-        pressA,
-      );
-      expect(cancelled.action).toEqual(none);
+      expect(actionWith(pressA)).toEqual(Z);
 
       await scripts.lifecycle.dispose();
       expect(docRemove).toHaveBeenCalledWith("click", clickAdd?.[1], true);
@@ -196,191 +226,38 @@ describe("the registered New Tab click listener", () => {
       expect(observeSpy).not.toHaveBeenCalled();
     } finally {
       await scripts.lifecycle.dispose();
-      observeSpy.mockRestore();
-      docQueryAll.mockRestore();
-      docAdd.mockRestore();
-      docRemove.mockRestore();
+      vi.restoreAllMocks();
       root.remove();
     }
   });
 });
 
 describe("a toggle on a Captain thread lands on Overview", () => {
-  test("an immediate + click keeps New tab selected during the settle window", () => {
-    const press = Symbol();
-    const run = steps(seen(info.key), [
-      { tabs: panel(true, info.key) },
-      { tabs: panel(true, overview.key) },
-      { tabs: panel(true, newTab.key), press, at: 250 },
-      { tabs: panel(true, newTab.key), press, at: 350 },
-      { tabs: panel(false, newTab.key), press },
-      { tabs: panel(true, newTab.key), press },
-    ]);
-    expect(actions(run)).toEqual([selectOverview, none, none, none, none, selectOverview]);
-  });
-
-  test("a + click on New tab survives the Captain lookup", () => {
-    const press = Symbol();
-    const run = steps(seen(info.key), [
-      { tabs: panel(true, newTab.key), isCaptain: null },
-      { tabs: panel(true, newTab.key), press, isCaptain: null },
-      { tabs: panel(true, newTab.key), press },
-    ]);
-    expect(actions(run)).toEqual([none, none, none]);
-  });
-
-  test("onto Info: selected at once", () => {
-    expect(actions(steps(seen("info"), [{ tabs: panel(true, "info") }]))).toEqual([selectOverview]);
-  });
-
-  test("reopening on the last tab: selected when bb moves to New tab", () => {
-    const run = steps(seen("source-control:changes"), [
-      { tabs: panel(true, "source-control:changes") },
-      { tabs: panel(true, "new-1") },
-    ]);
-    expect(actions(run)).toEqual([none, selectOverview]);
-  });
-
-  test("reopening on Overview: kept there through bb's move to New tab", () => {
-    const run = steps(seen("captain:overview"), [
-      { tabs: panel(true, "captain:overview") },
-      { tabs: panel(true, "new-1") },
-    ]);
-    expect(actions(run)).toEqual([none, selectOverview]);
-  });
-
-  test("bb's move after Overview was selected is caught too", () => {
-    const run = steps(seen("info"), [
-      { tabs: panel(true, "info") },
-      { tabs: panel(true, "captain:overview") },
-      { tabs: panel(true, "new-1") },
-    ]);
-    expect(actions(run)).toEqual([selectOverview, none, selectOverview]);
-  });
-
-  test("Overview not in the strip yet is opened by reference", () => {
-    const run = steps(seen("info"), [{ tabs: panel(true, "info", [info]) }]);
-    expect(actions(run)).toEqual([{ kind: "select", overviewKey: null }]);
-  });
-
-  test("another plugin's tab named overview is not Captain's", () => {
-    const other = plugin("someone-else", "overview");
-    const run = steps(seen("info"), [{ tabs: panel(true, "info", [info, other]) }]);
-    expect(actions(run)).toEqual([{ kind: "select", overviewKey: null }]);
-  });
+  test.each(TOGGLE_CASES)("%s", runScenario);
 });
 
 describe("an explicit destination keeps its tab", () => {
-  test("a file link opening the panel onto its file", () => {
-    expect(actions(steps(seen("info"), [{ tabs: panel(true, readme.key) }]))).toEqual([none]);
-  });
-
-  test("the same file link again, when the file was the last tab", () => {
-    const run = steps(seen(readme.key), [
-      { tabs: panel(true, readme.key) },
-      { tabs: panel(true, readme.key), at: SETTLE_MS + 10 },
-    ]);
-    expect(actions(run)).toEqual([none, none]);
-    expect(run[1]?.watch.pending).toBeNull();
-  });
-
-  test("a New tab the user opens after the open settled", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, changes.key) },
-      { tabs: panel(true, "new-1"), at: SETTLE_MS + 10 },
-    ]);
-    expect(actions(run)).toEqual([none, none]);
-  });
-
-  test("a tab the user picks while the panel is open", () => {
-    const run = steps(seen("info"), [
-      { tabs: panel(true, "info") },
-      { tabs: panel(true, "captain:overview") },
-      { tabs: panel(true, changes.key) },
-      { tabs: panel(true, "new-1") },
-    ]);
-    expect(actions(run)).toEqual([selectOverview, none, none, none]);
-  });
+  test.each(EXPLICIT_CASES)("%s", runScenario);
 });
 
 test("a thread bb has not named a Captain's never moves", () => {
-  const run = steps(seen("info"), [{ tabs: panel(true, "info"), isCaptain: false }]);
-  expect(actions(run)).toEqual([none]);
+  const run = steps(seen(I), [{ tabs: panel(true, I), isCaptain: false }]);
+  expect(actions(run)).toEqual([Z]);
   expect(run[0]?.watch.pending).toBeNull();
 });
 
 describe("an open before bb says whether this is a Captain thread", () => {
-  test("waits, then selects Overview once the thread turns out a Captain's", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, changes.key), isCaptain: null },
-      { tabs: panel(true, "new-1"), isCaptain: null },
-      { tabs: panel(true, "new-1"), isCaptain: true, at: 5_000 },
-    ]);
-    expect(actions(run)).toEqual([none, none, selectOverview]);
-  });
-
-  test("a waiting toggle onto Info applies however late the answer comes", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(true, "info"), isCaptain: true, at: 60_000 },
-    ]);
-    expect(actions(run)).toEqual([none, selectOverview]);
-  });
-
-  test("is dropped when the user picks another tab meanwhile", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(true, readme.key), isCaptain: null },
-      { tabs: panel(true, readme.key), isCaptain: true },
-    ]);
-    expect(actions(run)).toEqual([none, none, none]);
-  });
-
-  test("is dropped when the user picks Info meanwhile, though Info is bb's own tab", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, "new-1"), isCaptain: null },
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(true, "info"), isCaptain: true },
-    ]);
-    expect(actions(run)).toEqual([none, none, none]);
-  });
-
-  test("is dropped when the user goes back to the Info tab the open first showed", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(true, "new-1"), isCaptain: null },
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(true, "info"), isCaptain: true },
-    ]);
-    expect(actions(run)).toEqual([none, none, none, none]);
-  });
-
-  test("is dropped when the panel closes meanwhile", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(false, "info"), isCaptain: null },
-      { tabs: panel(false, "info"), isCaptain: true },
-    ]);
-    expect(actions(run)).toEqual([none, none, none]);
-  });
-
-  test("is dropped when the thread is not a Captain's", () => {
-    const run = steps(seen(changes.key), [
-      { tabs: panel(true, "info"), isCaptain: null },
-      { tabs: panel(true, "info"), isCaptain: false },
-    ]);
-    expect(run[1]?.watch.pending).toBeNull();
-  });
-
-  test("an explicit open waits for nothing", () => {
-    const run = steps(seen("info"), [{ tabs: panel(true, readme.key), isCaptain: null }]);
-    expect(run[0]?.watch.pending).toBeNull();
+  test.each(BEFORE_CAPTAIN_APPLIED)("%s", runScenario);
+  test.each(BEFORE_CAPTAIN_DROPPED)("is dropped: %s", (_, from, frames, pendingNull) => {
+    const run = steps(seen(from), frames);
+    expect(actions(run)).toEqual(frames.map(() => Z));
+    if (pendingNull) expect(run.at(-1)?.watch.pending).toBeNull();
   });
 });
 
 test("a switch to another thread starts over from a baseline", () => {
-  const [first] = steps(seen(changes.key), [{ tabs: panel(true, "info"), isCaptain: null }]);
-  const other = observe("captain", first?.watch ?? null, "t2", panel(true, "info"), true, 2);
-  expect(other.action).toEqual(none);
+  const [first] = steps(seen(C), [wait(I)]);
+  const other = observe("captain", first?.watch ?? null, "t2", panel(true, I), true, 2);
+  expect(other.action).toEqual(Z);
   expect(other.watch).toMatchObject({ threadId: "t2", pending: null });
 });

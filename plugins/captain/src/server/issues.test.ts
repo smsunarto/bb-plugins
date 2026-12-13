@@ -2,253 +2,228 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createIssues, DETACHED } from "./issues.ts";
 import { openStore } from "./store.ts";
-import { captainSession, deferred, parseCliJson, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, deferred } from "../../test/test-host.ts";
 
 const HEAD = "c".repeat(40);
+const iso = (at: number) => new Date(at).toISOString();
+const expectOne = (list: unknown[], fields: Record<string, unknown>) =>
+  expect(list).toEqual([expect.objectContaining(fields)]);
+
+type StatusJson = {
+  cursor: string;
+  rows: {
+    state: string;
+    thread: string | null;
+    task?: string | null;
+    head?: string | null;
+    note: string;
+  }[];
+};
 
 async function issuesHost() {
-  const session = await captainSession({
+  const s = await captainSession({
     tasks: [{ key: "BBPLUGINS-1", title: "Bind me", status: "todo" }],
   });
-  session.host.setNow(1_000);
-  const task = session.host.tasks.tasks.find((t) => t.key === "BBPLUGINS-1")!;
+  s.host.setNow(1_000);
+  const task = s.host.tasks.tasks[0]!;
   return {
-    ...session,
+    ...s,
     task,
-    dispatchOne: (role = "Implement") => session.dispatch("BBPLUGINS-1", role),
+    dispatchOne: (role = "Implement", extra?: string[]) => s.dispatch("BBPLUGINS-1", role, extra),
+    status: async (...extra: string[]) => (await s.asJson<StatusJson>(["status", ...extra])).json,
+    verdictOk: async (field: string, value: string, head?: string) => {
+      const res = await s.as([
+        "verdict",
+        "BBPLUGINS-1",
+        field,
+        value,
+        ...(head ? ["--head", head] : []),
+      ]);
+      expect(res.exitCode, res.stdout).toBe(0);
+    },
+    expectAttached: (threadId: string, presetName: string) =>
+      expect(s.host.tasks.taskThreads).toContainEqual(
+        expect.objectContaining({ taskId: task.id, threadId, presetName }),
+      ),
+    expectBinding: (threadId: string, fields: Record<string, unknown>) =>
+      expectOne(s.host.server.store.issueThreadsOf([threadId]), fields),
+    expectStatusRow: async (match: Record<string, unknown>, ...extra: string[]) =>
+      expect((await s.asJson<StatusJson>(["status", ...extra])).json.rows).toContainEqual(
+        expect.objectContaining(match),
+      ),
+    attachChild: (id: string, presetName: string, createdAt?: number, taskId = task.id) => {
+      s.host.addThread({
+        id,
+        parentThreadId: s.captainId,
+        status: "idle",
+        ...(createdAt !== undefined && { createdAt }),
+      });
+      s.host.attach(taskId, id, presetName);
+    },
   };
 }
 
-type StatusJson = {
-  rows: { id: string; state: string; thread: string | null; head?: string | null; note: string }[];
-};
-type Listing = { tasks: { key: string; ready: boolean }[] };
-
-const readyOf = async (host: CaptainHost, captainId: string) =>
-  Object.fromEntries(
-    ((await host.callRpc("tasks", { captainId })) as Listing).tasks.map((task) => [
-      task.key,
-      task.ready,
-    ]),
-  );
-
 describe("writes keep Tasks in step and fill Captain's tables", () => {
   test("dispatch attaches the thread in Tasks and binds it in issue_threads with role and rung", async () => {
-    const { host, captainId, dispatchOne, task } = await issuesHost();
+    const { host, captainId, dispatchOne, expectAttached, expectBinding, task } =
+      await issuesHost();
     host.setNow(2_000);
     const threadId = await dispatchOne();
-
-    expect(host.tasks.taskThreads).toContainEqual(
-      expect.objectContaining({ taskId: task.id, threadId, presetName: "Captain Implement · 1" }),
-    );
-    expect(host.server.store.issueThreadsOf([threadId])).toEqual([
-      expect.objectContaining({
-        threadId,
-        taskId: task.id,
-        taskKey: "BBPLUGINS-1",
-        captainId,
-        role: "implement",
-        rung: 1,
-        presetName: "Captain Implement · 1",
-        source: "dispatch",
-        attachedAt: 2_000,
-      }),
-    ]);
-  });
-
-  test("dispatch --thread attaches an existing thread in Tasks and binds it", async () => {
-    const { host, captainId, as, task } = await issuesHost();
-    host.addThread({ id: "thr_side", status: "idle" });
-    const result = await as([
-      "dispatch",
-      "BBPLUGINS-1",
-      "--role",
-      "Review",
-      "--thread",
-      "thr_side",
-      "--json",
-    ]);
-    expect(result.exitCode, result.stdout).toBe(0);
-
-    expect(host.tasks.taskThreads).toContainEqual(
-      expect.objectContaining({ taskId: task.id, threadId: "thr_side", presetName: "Review" }),
-    );
-    expect(host.server.store.issueThreadsOf(["thr_side"])).toEqual([
-      expect.objectContaining({
-        taskId: task.id,
-        captainId,
-        role: "review",
-        rung: null,
-        presetName: "Review",
-        source: "dispatch",
-      }),
-    ]);
-  });
-
-  test("verdict records the tuple in issue_verdicts, moves the task to in_review, and stays authoritative over Tasks fields", async () => {
-    const { host, captainId, as, dispatchOne, task } = await issuesHost();
-    await dispatchOne();
-    host.setNow(3_000);
-    const review = await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD]);
-    expect(review.exitCode, review.stdout).toBe(0);
-    host.setNow(4_000);
-    const triage = await as(["verdict", "BBPLUGINS-1", "triage", "reproduced"]);
-    expect(triage.exitCode, triage.stdout).toBe(0);
-
-    expect(task.status).toBe("in_review");
-    const written = (at: number) => new Date(at).toISOString();
-    expect(host.server.store.verdictsOf([task.id]).get(task.id)).toEqual([
-      {
-        taskId: task.id,
-        taskKey: "BBPLUGINS-1",
-        field: "review",
-        value: "passed",
-        head: HEAD,
-        writtenAt: written(3_000),
-      },
-      {
-        taskId: task.id,
-        taskKey: "BBPLUGINS-1",
-        field: "triage",
-        value: "reproduced",
-        head: null,
-        writtenAt: written(4_000),
-      },
-    ]);
-
-    const status = parseCliJson<StatusJson>((await as(["status", "--json"])).stdout);
-    expect(status.rows).toContainEqual(expect.objectContaining({ state: "ready", head: HEAD }));
-    expect(await readyOf(host, captainId)).toEqual({ "BBPLUGINS-1": true });
-
-    // A rerun with the same value and head keeps the first written time; a new head takes a new one.
-    host.setNow(5_000);
-    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD]);
-    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]?.writtenAt).toBe(
-      written(3_000),
-    );
-    const next = "e".repeat(40);
-    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", next]);
-    expect(host.server.store.verdictsOf([task.id]).get(task.id)?.[0]).toMatchObject({
-      head: next,
-      writtenAt: written(5_000),
+    expectAttached(threadId, "Captain Implement · 1");
+    expectBinding(threadId, {
+      threadId,
+      taskId: task.id,
+      taskKey: "BBPLUGINS-1",
+      captainId,
+      role: "implement",
+      rung: 1,
+      presetName: "Captain Implement · 1",
+      source: "dispatch",
+      attachedAt: 2_000,
     });
   });
 
+  test("dispatch --thread attaches an existing thread in Tasks and binds it", async () => {
+    const { host, captainId, dispatchOne, expectAttached, expectBinding, task } =
+      await issuesHost();
+    host.addThread({ id: "thr_side", status: "idle" });
+    expect(await dispatchOne("Review", ["--thread", "thr_side"])).toBe("thr_side");
+    expectAttached("thr_side", "Review");
+    expectBinding("thr_side", {
+      taskId: task.id,
+      captainId,
+      role: "review",
+      rung: null,
+      presetName: "Review",
+      source: "dispatch",
+    });
+  });
+
+  test("verdict records the tuple in issue_verdicts, moves the task to in_review, and stays authoritative over Tasks fields", async () => {
+    const { host, captainId, rpc, dispatchOne, expectStatusRow, verdictOk, task } =
+      await issuesHost();
+    await dispatchOne();
+    host.setNow(3_000);
+    await verdictOk("review", "passed", HEAD);
+    host.setNow(4_000);
+    await verdictOk("triage", "reproduced");
+
+    const verdicts = () => host.server.store.verdictsOf([task.id]).get(task.id);
+    const row = (field: string, value: string, head: string | null, at: number) => ({
+      taskId: task.id,
+      taskKey: "BBPLUGINS-1",
+      field,
+      value,
+      head,
+      writtenAt: iso(at),
+    });
+    expect(task.status).toBe("in_review");
+    expect(verdicts()).toEqual([
+      row("review", "passed", HEAD, 3_000),
+      row("triage", "reproduced", null, 4_000),
+    ]);
+    await expectStatusRow({ state: "ready", head: HEAD });
+    const listed = await rpc<{ tasks: { key: string; ready: boolean }[] }>("tasks", { captainId });
+    expect(listed.tasks.map((t) => [t.key, t.ready])).toEqual([["BBPLUGINS-1", true]]);
+
+    // A rerun with the same value and head keeps the first written time; a new head takes a new one.
+    host.setNow(5_000);
+    await verdictOk("review", "passed", HEAD);
+    expect(verdicts()?.[0]?.writtenAt).toBe(iso(3_000));
+    const next = "e".repeat(40);
+    await verdictOk("review", "passed", next);
+    expect(verdicts()?.[0]).toMatchObject({ head: next, writtenAt: iso(5_000) });
+  });
+
   test("a --notify-parent report lands in crew_reports, follows its delivery state, and gets its first line on task show", async () => {
-    const { host, as, dispatchOne, task } = await issuesHost();
+    const { host, as, dispatchOne, status, expectStatusRow, task } = await issuesHost();
     const threadId = await dispatchOne();
     host.updateThread(threadId, { status: "idle" });
     host.setNow(6_000);
     const comment = host.report("BBPLUGINS-1", threadId, "\nBlocked: need a token\n\nDetail.");
 
-    const status = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
-    expect(status.rows.find((row) => row.thread === threadId)?.note).toMatch(/^reported /u);
-    expect(host.server.store.latestReports([threadId])).toEqual([
-      expect.objectContaining({
-        threadId,
-        taskId: task.id,
-        commentId: comment.id,
-        firstLine: null,
-        notify: true,
-        createdAt: 6_000,
-        delivery: { state: "delivered" },
-      }),
-    ]);
+    expect((await status("--all")).rows.find((row) => row.thread === threadId)?.note).toMatch(
+      /^reported /u,
+    );
+    expectOne(host.server.store.latestReports([threadId]), {
+      threadId,
+      taskId: task.id,
+      commentId: comment.id,
+      firstLine: null,
+      notify: true,
+      createdAt: 6_000,
+      delivery: { state: "delivered" },
+    });
 
     comment.delivery = { state: "undeliverable", reason: "parent archived" };
     await host.server.check.pass();
     expect((await as(["task", "show", "BBPLUGINS-1", "--json"])).exitCode).toBe(0);
-    expect(host.server.store.latestReports([threadId])).toEqual([
-      expect.objectContaining({
-        firstLine: "Blocked: need a token",
-        delivery: { state: "undeliverable", reason: "parent archived" },
-      }),
-    ]);
-    const after = parseCliJson<StatusJson>((await as(["status", "--json"])).stdout);
-    expect(after.rows).toContainEqual(
-      expect.objectContaining({
-        state: "undeliverable",
-        thread: threadId,
-        note: expect.stringContaining("report undeliverable: parent archived"),
-      }),
-    );
+    expectOne(host.server.store.latestReports([threadId]), {
+      firstLine: "Blocked: need a token",
+      delivery: { state: "undeliverable", reason: "parent archived" },
+    });
+    await expectStatusRow({
+      state: "undeliverable",
+      thread: threadId,
+      note: expect.stringContaining("report undeliverable: parent archived"),
+    });
   });
 
   test("a thread Tasks detaches stays bound but off the task", async () => {
-    const { host, as, dispatchOne } = await issuesHost();
+    const { host, dispatchOne, status, expectBinding } = await issuesHost();
     const threadId = await dispatchOne();
     host.tasks.taskThreads = host.tasks.taskThreads.filter((row) => row.threadId !== threadId);
-
-    const status = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
-    expect(status.rows.find((row) => row.thread === threadId)?.note).toContain("on no task");
-    expect(host.server.store.issueThreadsOf([threadId])).toEqual([
-      expect.objectContaining({ liveStatus: DETACHED, role: "implement" }),
-    ]);
+    expect((await status("--all")).rows.find((row) => row.thread === threadId)?.note).toContain(
+      "on no task",
+    );
+    expectBinding(threadId, { liveStatus: DETACHED, role: "implement" });
   });
 });
 
 describe("issue table invariants: concurrency, adoption, unchanged reads, and changed-since", () => {
   test("a read captured before a re-bind does not revert it, and the re-bind resets live status and rung", async () => {
-    const { host, captainId, as, task } = await issuesHost();
-    host.addThread({ id: "thr_side", status: "idle", parentThreadId: captainId });
-    host.attach(task.id, "thr_side", "Captain Implement · 2");
+    const { host, dispatchOne, expectBinding, attachChild } = await issuesHost();
+    attachChild("thr_side", "Captain Implement · 2");
     host.tasks.taskThreads[0]!.liveStatus = "completed";
     await host.server.issues.read(["thr_side"]);
-    expect(host.server.store.issueThreadsOf(["thr_side"])[0]).toMatchObject({ rung: 2 });
+    expectBinding("thr_side", { rung: 2 });
 
     const held = deferred();
     host.crewSnapshotHold.afterCapture = held.promise;
-    const snapshots = () =>
-      host.tasks.calls.filter((call) => call.method === "crewSnapshot").length;
+    const snapshots = () => host.tasks.calls.filter((c) => c.method === "crewSnapshot").length;
     const before = snapshots();
     const pending = host.server.issues.read(["thr_side"]);
     await vi.waitFor(() => expect(snapshots()).toBe(before + 1));
     host.crewSnapshotHold.afterCapture = null;
-    const adopt = await as([
-      "dispatch",
-      "BBPLUGINS-1",
-      "--role",
-      "Review",
-      "--thread",
-      "thr_side",
-      "--json",
-    ]);
+    expect(await dispatchOne("Review", ["--thread", "thr_side"])).toBe("thr_side");
     held.resolve();
     await pending;
-    expect(adopt.exitCode, adopt.stdout).toBe(0);
-    expect(host.server.store.issueThreadsOf(["thr_side"])).toEqual([
-      expect.objectContaining({
-        presetName: "Review",
-        role: "review",
-        rung: null,
-        liveStatus: null,
-      }),
-    ]);
+    expectBinding("thr_side", {
+      presetName: "Review",
+      role: "review",
+      rung: null,
+      liveStatus: null,
+    });
   });
 
   test("a child the check adopts as crew gets its Captain on the binding", async () => {
-    const { host, captainId, task } = await issuesHost();
+    const { host, captainId, expectBinding, attachChild, task } = await issuesHost();
     task.status = "in_progress";
-    host.addThread({ id: "thr_lost", parentThreadId: captainId, status: "idle", createdAt: 500 });
-    host.attach(task.id, "thr_lost", "Review");
+    attachChild("thr_lost", "Review", 500);
     await host.server.check.pass();
     await host.server.issues.read(["thr_lost"]);
-    expect(host.server.store.issueThreadsOf(["thr_lost"])).toEqual([
-      expect.objectContaining({ captainId, role: "review" }),
-    ]);
+    expectBinding("thr_lost", { captainId, role: "review" });
   });
 
   test("the second read of an unchanged crew writes nothing and prepares a constant number of statements", async () => {
-    const { host, captainId } = await issuesHost();
-    const ids: string[] = [];
-    for (let index = 2; index <= 13; index += 1) {
-      const task = host.addTask(`BBPLUGINS-${index}`, { status: "todo" });
-      const id = `thr_c${index}`;
-      host.addThread({ id, parentThreadId: captainId, status: "idle" });
-      host.attach(task.id, id, "Captain Implement · 1");
+    const { host, attachChild } = await issuesHost();
+    const ids = Array.from({ length: 12 }, (_, i) => {
+      const task = host.addTask(`BBPLUGINS-${i + 2}`, { status: "todo" });
+      const id = `thr_c${i + 2}`;
+      attachChild(id, "Captain Implement · 1", undefined, task.id);
       host.report(task.key, id, "Final: done");
-      ids.push(id);
-    }
+      return id;
+    });
     await host.server.issues.read(ids);
     const db = host.bb.storage.database();
     const prepare = vi.spyOn(db, "prepare");
@@ -266,71 +241,58 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
     const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
     onTestFinished(() => harness.lifecycle.dispose());
     const store = openStore(bb);
-    store.bindIssueThread({
+    const ref = { taskId: "task_1", taskKey: "BBP-1" };
+    const shared = {
       threadId: "thr_crew",
-      taskId: "task_1",
-      taskKey: "BBP-1",
+      presetName: "Captain Implement · 1",
+      liveStatus: "idle",
+    };
+    store.bindIssueThread({
+      ...shared,
+      ...ref,
       captainId: "thr_captain",
       role: "implement",
       rung: 1,
-      presetName: "Captain Implement · 1",
-      liveStatus: "idle",
       source: "dispatch",
       attachedAt: 10,
       updatedAt: 10,
     });
     store.putVerdict(
-      {
-        taskId: "task_1",
-        taskKey: "BBP-1",
-        field: "review",
-        value: "passed",
-        head: HEAD,
-        writtenAt: new Date(30_000).toISOString(),
-      },
+      { ...ref, field: "review", value: "passed", head: HEAD, writtenAt: iso(30_000) },
       30_000,
     );
     const row = {
-      threadId: "thr_crew",
-      presetName: "Captain Implement · 1",
-      liveStatus: "idle",
-      attachedAt: new Date(10).toISOString(),
-      updatedAt: new Date(10).toISOString(),
+      ...shared,
+      attachedAt: iso(10),
+      updatedAt: iso(10),
+      parentTask: null,
+      fields: [],
+      lastNotifyingComment: null,
       task: {
         id: "task_1",
         key: "BBP-1",
         title: "Ready",
         status: "in_review",
-        updatedAt: new Date(20_000).toISOString(),
+        updatedAt: iso(20_000),
       },
-      parentTask: null,
-      fields: [],
-      lastNotifyingComment: null,
     };
     const crewSnapshot = vi.fn(async (_ids: readonly string[], changedSince?: string) =>
       changedSince === undefined ? [row] : [],
     );
     const issues = createIssues({ bb, store, tasks: { crewSnapshot }, now: () => 40_000 });
-    const rows = await issues.read(["thr_crew"], new Date(25_000).toISOString());
-    expect(rows.map((entry) => entry.task.key)).toEqual(["BBP-1"]);
+    expect((await issues.read(["thr_crew"], iso(25_000))).map((e) => e.task.key)).toEqual([
+      "BBP-1",
+    ]);
   });
 
   test("status --since shows a verdict recorded after the cursor", async () => {
-    const { host, as, dispatchOne, task } = await issuesHost();
+    const { host, dispatchOne, status, expectStatusRow, verdictOk, task } = await issuesHost();
     host.setNow(20_000);
     task.status = "in_review";
-    const threadId = await dispatchOne();
-    host.updateThread(threadId, { status: "idle" });
-    const { cursor } = parseCliJson<{ cursor: string }>((await as(["status", "--json"])).stdout);
+    host.updateThread(await dispatchOne(), { status: "idle" });
+    const { cursor } = await status();
     host.setNow(30_000);
-    expect(
-      (await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD])).exitCode,
-    ).toBe(0);
-    const since = parseCliJson<{ rows: { state: string; task: string | null }[] }>(
-      (await as(["status", "--since", cursor, "--json"])).stdout,
-    );
-    expect(since.rows).toContainEqual(
-      expect.objectContaining({ state: "ready", task: "BBPLUGINS-1" }),
-    );
+    await verdictOk("review", "passed", HEAD);
+    await expectStatusRow({ state: "ready", task: "BBPLUGINS-1" }, "--since", cursor);
   });
 });

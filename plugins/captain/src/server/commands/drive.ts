@@ -9,7 +9,7 @@ import {
   resolveDrivePath,
 } from "../drive.ts";
 import { driveTag } from "../../contract/rpc.ts";
-import { Refusal, render } from "../output.ts";
+import { render, refuseWith } from "../output.ts";
 import { driveSignature } from "../overview.ts";
 import {
   CAPTAIN_JSON_OPTIONS,
@@ -35,18 +35,14 @@ async function resolveDriveFile(
 ): Promise<{ file: string; driveDir: string }> {
   const root = await ensureStorageRoot(deps);
   if (root === null) {
-    throw new Refusal([
-      { reason: "the bb server's machine has no thread storage yet", fix: "bb host list" },
-    ]);
+    refuseWith("the bb server's machine has no thread storage yet", "bb host list");
   }
   const driveDir = join(root, captainId);
   try {
     return { file: resolveDrivePath(driveDir, path), driveDir };
   } catch (error) {
     if (!(error instanceof DrivePathError)) throw error;
-    throw new Refusal([
-      { reason: error.message, fix: `pass a path inside the Drive, such as ${example}` },
-    ]);
+    refuseWith(error.message, `pass a path inside the Drive, such as ${example}`);
   }
 }
 
@@ -59,12 +55,10 @@ async function readDriveChecked(
   const { file } = await resolveDriveFile(deps, captainId, path, fixes.example);
   const size = deps.drive.size(file);
   if (size === null) {
-    throw new Refusal([{ reason: `${path} is not in the Drive`, fix: fixes.missing }]);
+    refuseWith(`${path} is not in the Drive`, fixes.missing);
   }
   if (size > DRIVE_FILE_MAX_BYTES) {
-    throw new Refusal([
-      { reason: `${path} is over ${DRIVE_FILE_MAX_BYTES} bytes`, fix: fixes.oversized },
-    ]);
+    refuseWith(`${path} is over ${DRIVE_FILE_MAX_BYTES} bytes`, fixes.oversized);
   }
   return { content: deps.drive.read(file) ?? "", size };
 }
@@ -149,12 +143,10 @@ export function driveWriteCommand(deps: CommandDeps) {
           const { file: target, driveDir } = await resolveDriveFile(deps, captain.threadId, path);
           // The Drive's rules steer the crew, so crew write only their own folder.
           if (crew && !inCrewDir(driveDir, target)) {
-            throw new Refusal([
-              {
-                reason: `crew write only under ${CREW_DRIVE_DIR}/ in the Drive, not ${path}`,
-                fix: `write to ${CREW_DRIVE_DIR}/<file>, or report the change to your Captain`,
-              },
-            ]);
+            refuseWith(
+              `crew write only under ${CREW_DRIVE_DIR}/ in the Drive, not ${path}`,
+              `write to ${CREW_DRIVE_DIR}/<file>, or report the change to your Captain`,
+            );
           }
           const source = input.options.file;
           const content =
@@ -163,12 +155,7 @@ export function driveWriteCommand(deps: CommandDeps) {
               : await readCallerFile(deps.bb, ctx, source);
           const bytes = Buffer.byteLength(content);
           if (bytes > DRIVE_FILE_MAX_BYTES) {
-            throw new Refusal([
-              {
-                reason: `content is over ${DRIVE_FILE_MAX_BYTES} bytes`,
-                fix: "write a smaller file",
-              },
-            ]);
+            refuseWith(`content is over ${DRIVE_FILE_MAX_BYTES} bytes`, "write a smaller file");
           }
           deps.drive.write(target, content);
           if (deps.registry.driveBaseline(captain.threadId) !== undefined) {

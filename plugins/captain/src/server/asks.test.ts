@@ -2,16 +2,14 @@ import { describe, expect, test } from "vitest";
 import { ASK_OPTION_COLUMNS, askBlockers, optionLabelBlockers } from "./asks.ts";
 import { clip, displayWidth } from "./width.ts";
 
+const LIMIT_SUFFIX =
+  "; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row";
 const reasons = (...options: string[]) => optionLabelBlockers(options).map((b) => b.reason);
+const askOptions = (options: string[], kind: "decision" | "ship" = "decision") =>
+  askBlockers({ kind, hasTask: true, text: "Pick one", detail: "d", options });
 /** Answer-field blockers for a new or changed option beside "Hold". */
 const lineBlockers = (option: string, kind: "decision" | "ship" = "decision") =>
-  askBlockers({
-    kind,
-    hasTask: true,
-    text: "Pick one",
-    detail: "d",
-    options: [option, "Hold"],
-  });
+  askOptions([option, "Hold"], kind);
 
 describe("an ask's option labels", () => {
   test("12 columns is accepted and 13 is refused, naming the option and the limit", () => {
@@ -19,8 +17,7 @@ describe("an ask's option labels", () => {
     expect(optionLabelBlockers(["Redis cache!", "SQLite"])).toEqual([]);
     expect(optionLabelBlockers(["Redis caches!"])).toEqual([
       {
-        reason:
-          'option "Redis caches!" is 13 columns; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row',
+        reason: `option "Redis caches!" is 13 columns${LIMIT_SUFFIX}`,
         fix: 'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
       },
     ]);
@@ -28,7 +25,7 @@ describe("an ask's option labels", () => {
 
   test("each long option gets its own blocker", () => {
     expect(reasons("Use the Redis cache", "Use SQLite")).toEqual([
-      'option "Use the Redis cache" is 19 columns; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row',
+      `option "Use the Redis cache" is 19 columns${LIMIT_SUFFIX}`,
     ]);
   });
 
@@ -40,11 +37,11 @@ describe("an ask's option labels", () => {
 
   test("emoji and wide East Asian characters count 2; combining marks count 0 extra", () => {
     expect(reasons("🚀".repeat(6))).toEqual([]);
-    expect(reasons("🚀".repeat(6) + "x")[0]).toContain("is 13 columns");
+    expect(reasons(`${"🚀".repeat(6)}x`)[0]).toContain("is 13 columns");
     expect(reasons("👨‍👩‍👧‍👦 Ship it!!")).toEqual([]); // ZWJ family is one 2-column grapheme
     expect(reasons("キャッシュを使う")[0]).toContain("is 16 columns");
     expect(reasons("缓存后端")).toEqual([]);
-    expect(reasons("Café".normalize("NFD") + " au lait")).toEqual([]);
+    expect(reasons(`${"Café".normalize("NFD")} au lait`)).toEqual([]);
     expect(reasons("Ｒｅｄｉｓ！！")[0]).toContain("is 14 columns"); // fullwidth
   });
 
@@ -69,9 +66,8 @@ describe("an ask's option labels", () => {
   });
 
   test("the echo is JSON-quoted and cut to a short prefix", () => {
-    const [reason] = reasons(`Use "Redis"\nfor the cache; fix: nope ${"x".repeat(100_000)}`);
-    expect(reason).toBe(
-      'option "Use \\"Redis\\"\\nfor the cac…" is 100037 columns; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row',
+    expect(reasons(`Use "Redis"\nfor the cache; fix: nope ${"x".repeat(100_000)}`)[0]).toBe(
+      `option "Use \\"Redis\\"\\nfor the cac…" is 100037 columns${LIMIT_SUFFIX}`,
     );
   });
 
@@ -92,15 +88,8 @@ describe("the answer-field rules for new asks and reruns with changed options", 
     ["multiline", "Keep\nthe cache"],
     ["81-unit", "x".repeat(81)],
   ])("a %s tenth option only triggers the count blocker", (_label, option) => {
-    const options = Array.from({ length: 9 }, (_, index) => "Choice " + (index + 1));
-    const blockers = askBlockers({
-      kind: "decision",
-      hasTask: true,
-      text: "Pick one",
-      detail: "Choose a cache.",
-      options: [...options, option],
-    });
-    expect(blockers).toEqual([
+    const nine = Array.from({ length: 9 }, (_, i) => `Choice ${i + 1}`);
+    expect(askOptions([...nine, option])).toEqual([
       { reason: "an ask takes at most 9 options", fix: "keep the options that matter" },
     ]);
   });
@@ -108,13 +97,14 @@ describe("the answer-field rules for new asks and reruns with changed options", 
   test("over 80 UTF-16 units is refused, so the label stays a valid answer, and the echo stays short", () => {
     const stacked = `a${"\u0301".repeat(100_000)}`;
     expect(displayWidth(stacked)).toBe(1);
-    expect(lineBlockers(stacked)).toEqual([
+    const blockers = lineBlockers(stacked);
+    expect(blockers).toEqual([
       {
         reason: `option ${JSON.stringify(`${stacked.slice(0, 64)}…`)} is 100001 UTF-16 units; an option is at most 80`,
         fix: "shorten it; move the detail into --detail-file",
       },
     ]);
-    expect(JSON.stringify(lineBlockers(stacked)).length).toBeLessThan(500);
+    expect(JSON.stringify(blockers).length).toBeLessThan(500);
     expect(lineBlockers("x".repeat(80))).toEqual([]);
     expect(lineBlockers("x".repeat(81))[0]?.reason).toContain("is 81 UTF-16 units");
   });

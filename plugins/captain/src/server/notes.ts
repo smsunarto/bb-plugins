@@ -11,7 +11,7 @@ import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
 import { CREW_TASK_KEY } from "./crew.ts";
-import { Refusal, type Blocker, type Item } from "./output.ts";
+import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import {
   actionColumns,
   actionFields,
@@ -312,7 +312,7 @@ export function noteOrRefuse(notes: Pick<Notes, "note">, captainId: string, addr
   const id = address.trim().toLowerCase();
   const note = notes.note(id);
   if (note === null || note.captainId !== captainId) {
-    throw new Refusal([{ reason: `no note ${id} on this Captain`, fix: "bb captain post --help" }]);
+    refuseWith(`no note ${id} on this Captain`, "bb captain post --help");
   }
   return note;
 }

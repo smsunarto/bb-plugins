@@ -4,6 +4,7 @@ import {
   resetHeaderBarRegistry,
   setHeaderBarSegments,
 } from "@bb-plugins/header-bar";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -11,7 +12,6 @@ import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
-import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
@@ -29,6 +29,7 @@ const CAPTAIN_B = "thr_captain_b";
 const CREW_1 = "thr_crew_1";
 const CREW_2 = "thr_crew_2";
 const UNRELATED = "thr_unrelated";
+const TASKS_INSTANCE = "test-scott-tasks";
 
 const member = (overrides: Partial<CrewRosterMember> & { threadId: string }): CrewRosterMember => ({
   title: "BBP-44 · Fix header row",
@@ -45,10 +46,7 @@ const rosterOf = (
   name: string,
   members: CrewRosterMember[],
   icon: CaptainIcon = { kind: "default" },
-): CrewRoster => ({
-  captain: { threadId: captainId, name, icon },
-  members,
-});
+): CrewRoster => ({ captain: { threadId: captainId, name, icon }, members });
 
 type RenderOptions = {
   captains?: string[];
@@ -66,15 +64,15 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
   const captains = options.captains ?? [CAPTAIN_A];
   const crewOfMap = options.crewOf ?? {};
   const rosters = options.rosters ?? {};
-  const BaseComponent = headerRow.component;
+  const Base = headerRow.component;
   const Row = options.withStrip
     ? (props: ExperimentalThreadHeaderRowProps) => (
         <>
-          <BaseComponent {...props} />
+          <Base {...props} />
           <HeaderStatusBar {...props} />
         </>
       )
-    : BaseComponent;
+    : Base;
   const Wrapped =
     options.compactViewport === undefined
       ? { ...headerRow, component: Row }
@@ -93,28 +91,21 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
     {
       experimental_rpcContract: captainContract,
       pluginId: "captain",
-      experimental_panel: {
-        openTab: (arg: unknown) => {
-          openTabs.push(arg);
-          return true;
-        },
-      },
+      experimental_panel: { openTab: (arg: unknown) => (openTabs.push(arg), true) },
       experimental_panelTabs: {
         open: options.panelOpen ?? false,
         selectedKey: options.panelOpen ? "overview" : null,
         tabs: [],
       },
       rpc: {
-        captains: (input: unknown) => {
-          calls.push({ method: "captains", input });
-          return { ids: captains };
-        },
+        captains: (input: unknown) => (
+          calls.push({ method: "captains", input }),
+          { ids: captains }
+        ),
         crewOf: (input: unknown) => {
           calls.push({ method: "crewOf", input });
           const { keys = [] } = (input ?? {}) as { keys?: string[] };
-          const out: Record<string, string | null> = {};
-          for (const key of keys) out[key] = crewOfMap[key] ?? null;
-          return out;
+          return Object.fromEntries(keys.map((key) => [key, crewOfMap[key] ?? null]));
         },
         crewRoster: (input: unknown) => {
           calls.push({ method: "crewRoster", input });
@@ -128,103 +119,6 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
   );
   return { slot, calls, openTabs };
 }
-
-test("unrelated threads publish zero segments and never call crewRoster", async () => {
-  const { calls } = renderHeader(UNRELATED, {
-    captains: [CAPTAIN_A],
-    crewOf: { [UNRELATED]: null },
-  });
-
-  await waitFor(() => {
-    expect(calls.some((call) => call.method === "crewOf")).toBe(true);
-  });
-  expect(calls.some((call) => call.method === "crewRoster")).toBe(false);
-  expect(getResolvedHeaderBar(UNRELATED).isEmpty).toBe(true);
-});
-
-test("crew thread publishes lineage + crew menu at priority 10 and navigates cleanly", async () => {
-  const { slot } = renderHeader(CREW_1, {
-    captains: [CAPTAIN_A],
-    crewOf: { [CREW_1]: CAPTAIN_A },
-    rosters: {
-      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [
-        member({ threadId: CREW_1, state: "needs-input", role: "Implement", task: "BBP-44" }),
-        member({
-          threadId: CREW_2,
-          state: "working",
-          role: "Review",
-          task: "BBP-45",
-          title: "Review row",
-        }),
-      ]),
-    },
-  });
-
-  await waitFor(() => {
-    expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(false);
-  });
-
-  expect(slot.container.innerHTML).toBe("");
-  const resolved = getResolvedHeaderBar(CREW_1);
-  expect(resolved.slots.lineage?.owner).toBe("captain");
-  expect(resolved.slots.lineage?.priority).toBe(CAPTAIN_SEGMENT_PRIORITY);
-  expect(resolved.slots.lineage?.label).toBe("Plugins");
-  expect(resolved.slots.lineage?.tag).toBe("Implement");
-  expect(resolved.slots.threads?.menu?.triggerLabel).toBe("2 crew");
-  expect(resolved.slots.threads?.menu?.glyph).toEqual({ kind: "dot", tone: "warning" });
-
-  act(() => {
-    resolved.slots.lineage?.onClick?.();
-  });
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toThread",
-    threadId: CAPTAIN_A,
-  });
-
-  const siblingItem = resolved.slots.threads?.menu?.items.find((item) => item.id === CREW_2);
-  // The state in words beside its dot, not colour alone.
-  expect(siblingItem?.detail).toBe("Review · Working");
-  act(() => {
-    siblingItem?.onSelect();
-  });
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toThread",
-    threadId: CREW_2,
-  });
-
-  slot.unmount();
-  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
-});
-
-test("captain thread publishes crew dropdown and conditional Overview action", async () => {
-  const { openTabs } = renderHeader(CAPTAIN_A, {
-    captains: [CAPTAIN_A],
-    panelOpen: false,
-    compactViewport: false,
-    rosters: {
-      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [
-        member({ threadId: CREW_1, state: "working", title: "Worker A" }),
-      ]),
-    },
-  });
-
-  await waitFor(() => {
-    expect(getResolvedHeaderBar(CAPTAIN_A).slots.action).toBeDefined();
-  });
-
-  const resolved = getResolvedHeaderBar(CAPTAIN_A);
-  expect(resolved.slots.lineage).toBeUndefined();
-  expect(resolved.slots.threads?.menu?.triggerLabel).toBe("1 crew");
-  expect(resolved.slots.threads?.menu?.ariaLabel).toBe("1 crew thread — jump to thread");
-  expect(resolved.slots.action?.label).toBe("Overview");
-
-  act(() => {
-    resolved.slots.action?.onClick?.();
-  });
-  expect(openTabs.at(-1)).toMatchObject({ tab: CAPTAIN_OVERVIEW_TAB });
-});
-
-const TASKS_INSTANCE = "test-scott-tasks";
 
 /** A Tasks `threads` menu as scott-tasks publishes it (priority 20). */
 function publishTasksThreads(threadId: string) {
@@ -252,6 +146,78 @@ function openMenu(trigger: HTMLElement) {
   });
 }
 
+test("unrelated threads publish zero segments and never call crewRoster", async () => {
+  const { calls } = renderHeader(UNRELATED, { crewOf: { [UNRELATED]: null } });
+  await waitFor(() => expect(calls.some((call) => call.method === "crewOf")).toBe(true));
+  expect(calls.some((call) => call.method === "crewRoster")).toBe(false);
+  expect(getResolvedHeaderBar(UNRELATED).isEmpty).toBe(true);
+});
+
+test("crew thread publishes lineage + crew menu at priority 10 and navigates cleanly", async () => {
+  const { slot } = renderHeader(CREW_1, {
+    crewOf: { [CREW_1]: CAPTAIN_A },
+    rosters: {
+      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [
+        member({ threadId: CREW_1, state: "needs-input" }),
+        member({ threadId: CREW_2, role: "Review", task: "BBP-45", title: "Review row" }),
+      ]),
+    },
+  });
+  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(false));
+  expect(slot.container.innerHTML).toBe("");
+  const resolved = getResolvedHeaderBar(CREW_1);
+  expect(resolved.slots.lineage).toMatchObject({
+    owner: "captain",
+    priority: CAPTAIN_SEGMENT_PRIORITY,
+    label: "Plugins",
+    tag: "Implement",
+  });
+  expect(resolved.slots.threads?.menu).toMatchObject({
+    triggerLabel: "2 crew",
+    glyph: { kind: "dot", tone: "warning" },
+  });
+
+  act(() => resolved.slots.lineage?.onClick?.());
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    method: "toThread",
+    threadId: CAPTAIN_A,
+  });
+
+  const sibling = resolved.slots.threads?.menu?.items.find((item) => item.id === CREW_2);
+  // The state in words beside its dot, not colour alone.
+  expect(sibling?.detail).toBe("Review · Working");
+  act(() => sibling?.onSelect());
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    method: "toThread",
+    threadId: CREW_2,
+  });
+
+  slot.unmount();
+  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+});
+
+test("captain thread publishes crew dropdown and conditional Overview action", async () => {
+  const { openTabs } = renderHeader(CAPTAIN_A, {
+    panelOpen: false,
+    compactViewport: false,
+    rosters: {
+      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [
+        member({ threadId: CREW_1, title: "Worker A" }),
+      ]),
+    },
+  });
+  await waitFor(() => expect(getResolvedHeaderBar(CAPTAIN_A).slots.action).toBeDefined());
+  const resolved = getResolvedHeaderBar(CAPTAIN_A);
+  expect(resolved.slots.lineage).toBeUndefined();
+  expect(resolved.slots.threads?.menu).toMatchObject({
+    triggerLabel: "1 crew",
+    ariaLabel: "1 crew thread — jump to thread",
+  });
+  expect(resolved.slots.action?.label).toBe("Overview");
+  act(() => resolved.slots.action?.onClick?.());
+  expect(openTabs.at(-1)).toMatchObject({ tab: CAPTAIN_OVERVIEW_TAB });
+});
+
 test.each([
   { count: 1, trigger: "1 crew" },
   { count: 3, trigger: "3 crew" },
@@ -262,13 +228,11 @@ test.each([
       member({ threadId: `thr_crew_${index + 1}`, title: `Worker ${index + 1}` }),
     );
     const { slot } = renderHeader(CAPTAIN_A, {
-      captains: [CAPTAIN_A],
       panelOpen: true,
       compactViewport: false,
       withStrip: true,
       rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", members) },
     });
-
     const crewTrigger = await waitFor(() => {
       const found = slot.container.querySelector<HTMLElement>(
         '[data-testid="captain-hb-threads-trigger"]',
@@ -276,7 +240,6 @@ test.each([
       expect(found?.textContent).toBe(trigger);
       return found!;
     });
-
     const strip = slot.container.querySelector<HTMLElement>(
       '[data-testid="thread-header-status-bar"]',
     )!;
@@ -286,9 +249,7 @@ test.each([
 
     openMenu(crewTrigger);
     const pick = await screen.findByRole("menuitem", { name: new RegExp(`Worker ${count}`) });
-    act(() => {
-      fireEvent.click(pick);
-    });
+    act(() => fireEvent.click(pick));
     expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
       method: "toThread",
       threadId: `thr_crew_${count}`,
@@ -299,24 +260,18 @@ test.each([
 test("captain thread with no crew keeps the note in lineage beside the Tasks threads menu", async () => {
   publishTasksThreads(CAPTAIN_A);
   const { slot } = renderHeader(CAPTAIN_A, {
-    captains: [CAPTAIN_A],
     panelOpen: false,
     compactViewport: false,
     withStrip: true,
     rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
   });
-
-  await waitFor(() => {
-    expect(getResolvedHeaderBar(CAPTAIN_A).slots.action?.label).toBe("Overview");
-  });
-
+  await waitFor(() => expect(getResolvedHeaderBar(CAPTAIN_A).slots.action?.label).toBe("Overview"));
   const resolved = getResolvedHeaderBar(CAPTAIN_A);
   expect(resolved.slots.lineage).toMatchObject({ owner: "captain", label: "No active crew" });
   expect(resolved.slots.lineage?.glyph).toBeUndefined();
   expect(resolved.slots.lineage?.onClick).toBeUndefined();
   expect(resolved.slots.threads?.owner).toBe("scott-tasks");
   expect(resolved.slots.threads?.menu?.triggerLabel).toBe("2 threads");
-
   const strip = slot.container.querySelector<HTMLElement>(
     '[data-testid="thread-header-status-bar"]',
   )!;
@@ -329,51 +284,37 @@ test("captain thread with no crew keeps the note in lineage beside the Tasks thr
 
 test("captain thread publishes nothing when crew is empty and desktop side panel is open", async () => {
   const { calls } = renderHeader(CAPTAIN_A, {
-    captains: [CAPTAIN_A],
     panelOpen: true,
     compactViewport: false,
-    rosters: {
-      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []),
-    },
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
   });
-
-  await waitFor(() => {
-    expect(calls.some((call) => call.method === "crewRoster")).toBe(true);
-  });
+  await waitFor(() => expect(calls.some((call) => call.method === "crewRoster")).toBe(true));
   expect(getResolvedHeaderBar(CAPTAIN_A).isEmpty).toBe(true);
 });
 
 test("degraded crewRoster error retains back-to-captain lineage and Retry action", async () => {
   const { calls } = renderHeader(CREW_1, {
-    captains: [CAPTAIN_A],
     crewOf: { [CREW_1]: CAPTAIN_A },
     rosters: { [CAPTAIN_A]: new Error("Tasks unavailable") },
   });
-
-  await waitFor(() => {
-    expect(getResolvedHeaderBar(CREW_1).slots.action?.label).toBe("Retry");
-  });
-
+  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).slots.action?.label).toBe("Retry"));
   const resolved = getResolvedHeaderBar(CREW_1);
   expect(resolved.slots.lineage?.label).toBe("Captain");
   const before = calls.filter((call) => call.method === "crewRoster").length;
-  act(() => {
-    resolved.slots.action?.onClick?.();
-  });
-  await waitFor(() => {
-    expect(calls.filter((call) => call.method === "crewRoster").length).toBeGreaterThan(before);
-  });
+  act(() => resolved.slots.action?.onClick?.());
+  await waitFor(() =>
+    expect(calls.filter((call) => call.method === "crewRoster").length).toBeGreaterThan(before),
+  );
 });
 
 test("split panes keep Captain A and Captain B segments isolated", async () => {
+  const captains = [CAPTAIN_A, CAPTAIN_B];
   renderHeader(CAPTAIN_A, {
-    captains: [CAPTAIN_A, CAPTAIN_B],
-    rosters: {
-      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Alpha", [member({ threadId: CREW_1 })]),
-    },
+    captains,
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Alpha", [member({ threadId: CREW_1 })]) },
   });
   renderHeader(CAPTAIN_B, {
-    captains: [CAPTAIN_A, CAPTAIN_B],
+    captains,
     rosters: {
       [CAPTAIN_B]: rosterOf(CAPTAIN_B, "Beta", [
         member({ threadId: CREW_1 }),
@@ -381,7 +322,6 @@ test("split panes keep Captain A and Captain B segments isolated", async () => {
       ]),
     },
   });
-
   await waitFor(() => {
     expect(getResolvedHeaderBar(CAPTAIN_A).slots.threads?.menu?.triggerLabel).toBe("1 crew");
     expect(getResolvedHeaderBar(CAPTAIN_B).slots.threads?.menu?.triggerLabel).toBe("2 crew");

@@ -15,7 +15,7 @@ import {
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren, steer } from "./crew.ts";
 import { mapLimit } from "./deadline.ts";
-import { Refusal, type Blocker } from "./output.ts";
+import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import { NOTICE } from "./store.ts";
 import { clip } from "./width.ts";
 
@@ -65,12 +65,10 @@ export function refuseActionOn(
 ): void {
   if (flags.url === undefined && flags.browserSession === undefined) return;
   if (kind === allowed.kind) return;
-  throw new Refusal([
-    {
-      reason: `only ${allowed.noun} takes --url or --browser-session; this is ${kind}`,
-      fix: `pass --kind ${allowed.kind} for a step only the user can do, or put the link in --detail`,
-    },
-  ]);
+  refuseWith(
+    `only ${allowed.noun} takes --url or --browser-session; this is ${kind}`,
+    `pass --kind ${allowed.kind} for a step only the user can do, or put the link in --detail`,
+  );
 }
 
 /** `--url`, `--url-label` and `--bb-browser` as a link, or the blockers to it. */
@@ -227,37 +225,29 @@ export async function resolveBrowserSession(
 ): Promise<BrowserSessionRef> {
   const sessionId = raw.trim().toLowerCase();
   if (!BROWSER_SESSION_ID.test(sessionId)) {
-    throw new Refusal([
-      {
-        reason: `${JSON.stringify(raw.slice(0, 64))} is not a browser-automation session id`,
-        fix: "pass the id bb browser-automation open printed, such as 0f8e…-…",
-      },
-    ]);
+    refuseWith(
+      `${JSON.stringify(raw.slice(0, 64))} is not a browser-automation session id`,
+      "pass the id bb browser-automation open printed, such as 0f8e…-…",
+    );
   }
   const crew = await listChildren(bb, captainId, false).catch(() => []);
   const threads = [captainId, ...crew.map((thread) => thread.id)];
   const { found, failed } = await findSession(bb, threads, sessionId);
   if (found === undefined) {
-    throw new Refusal([
-      {
-        reason:
-          failed === undefined
-            ? `no open browser session ${sessionId} in this Captain's thread or its crew's`
-            : `browser sessions could not be read: ${failed}`,
-        fix:
-          failed === undefined
-            ? "open it with bb browser-automation open in the crew thread, then pass the id it printed"
-            : "check that the browser-automation plugin is enabled, then rerun",
-      },
-    ]);
+    refuseWith(
+      failed === undefined
+        ? `no open browser session ${sessionId} in this Captain's thread or its crew's`
+        : `browser sessions could not be read: ${failed}`,
+      failed === undefined
+        ? "open it with bb browser-automation open in the crew thread, then pass the id it printed"
+        : "check that the browser-automation plugin is enabled, then rerun",
+    );
   }
   if (!sessionIsOpen(found, now)) {
-    throw new Refusal([
-      {
-        reason: `browser session ${sessionId} has ${found.state === "ready" ? "expired" : found.state}`,
-        fix: "have its thread open a new session and pass the new id",
-      },
-    ]);
+    refuseWith(
+      `browser session ${sessionId} has ${found.state === "ready" ? "expired" : found.state}`,
+      "have its thread open a new session and pass the new id",
+    );
   }
   return sessionRef(found);
 }

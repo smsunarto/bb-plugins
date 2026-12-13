@@ -38,7 +38,7 @@ import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Ask, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError } from "./tasks-client.ts";
-import { Refusal } from "./output.ts";
+import { refuseWith } from "./output.ts";
 
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
@@ -535,7 +535,7 @@ export async function dismissRow(
   threadId: string | undefined,
 ): Promise<void> {
   const problem = await rowProblem(deps, captainId, key, threadId);
-  if (problem !== null) throw new Refusal([{ reason: problem, fix: "reload the banner" }]);
+  if (problem !== null) refuseWith(problem, "reload the banner");
   deps.store.dismissNotice(key, deps.now());
   deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
 }

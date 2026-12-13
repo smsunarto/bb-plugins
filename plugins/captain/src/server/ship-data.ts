@@ -31,7 +31,7 @@ import { isNotFound } from "./audience.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import { errorMessage } from "./deadline.ts";
-import { Refusal, type Blocker } from "./output.ts";
+import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset, type ShipVerdict } from "./roles.ts";
 import type { Ask } from "./store.ts";
@@ -766,11 +766,6 @@ async function unreadOwners(
 }
 
 type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
-
-function refuse(reason: string, fix: string): never {
-  throw new Refusal([{ reason, fix }]);
-}
-
 async function orRefuse<T>(
   run: () => Promise<T>,
   reason: (msg: string) => string,
@@ -779,7 +774,7 @@ async function orRefuse<T>(
   try {
     return await run();
   } catch (error) {
-    refuse(reason(errorMessage(error)), fix);
+    refuseWith(reason(errorMessage(error)), fix);
   }
 }
 
@@ -841,13 +836,13 @@ async function resolveAttachedOpenPrs(
   for (const attached of attachedPrs) {
     const parsed = parseRepoFromPrUrl(attached.url);
     if (parsed === null) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: ${taskKey} PR #${attached.number} has invalid or non-HTTPS URL ${JSON.stringify(attached.url)}`,
         `attach a valid https://github.com/${prRepo}/pull/<n> URL`,
       );
     }
     if (parsed.repo.toLowerCase() !== prRepo.toLowerCase()) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: ${taskKey} PR #${attached.number} belongs to ${parsed.repo}, not ${prRepo}`,
         `detach the mismatched PR or fix Repo: in repos/${taskPrefix(taskKey)}.md`,
       );
@@ -861,7 +856,7 @@ async function resolveAttachedOpenPrs(
       `check gh auth and PR #${parsed.number} on ${prRepo}`,
     );
     if (livePr === null) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: PR #${parsed.number} was not found on ${prRepo}`,
         `check PR #${parsed.number} on ${prRepo}`,
       );
@@ -885,13 +880,13 @@ function pickDirectOrPrPath(input: {
   const repoAllowsDirect = isDirectShipRepo(input.repoInfo);
   if (repoAllowsDirect && input.briefDirect && input.openPrs.length === 0) {
     if (input.fallbackTarget === null) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: direct ship for ${input.taskKey} has no target branch`,
         `add "Target branch: <branch>" to ${input.taskKey}'s brief`,
       );
     }
     if (input.crewBranch === null) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: direct ship for ${input.taskKey} has no Implement crew branch`,
         `ensure ${input.taskKey}'s Implement thread is on a pushed branch and retry`,
       );
@@ -915,13 +910,13 @@ function pickDirectOrPrPath(input: {
     const fix = repoAllowsDirect
       ? `open a PR on ${input.prRepo} and attach it to ${input.taskKey}, or set "Remote: direct ship" in the brief`
       : `open a PR on ${input.prRepo} and attach it to ${input.taskKey} before running verdict --ship`;
-    refuse(`cannot classify ship path: ${why}`, fix);
+    refuseWith(`cannot classify ship path: ${why}`, fix);
   }
   let chosen = input.openPrs[0]!;
   if (input.openPrs.length > 1) {
     const exact = input.openPrs.filter((pr) => pr.headSha?.toLowerCase() === input.head);
     if (exact.length !== 1) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: ${input.taskKey} has ${input.openPrs.length} open PRs (${input.openPrs.map((pr) => `#${pr.number}`).join(", ")})`,
         "close or detach the extra PR so one open PR matches the reviewed head",
       );
@@ -1003,13 +998,13 @@ export function createShipService(provider: ShipDataProvider) {
     const head = input.head.toLowerCase();
     const { repoPath, lines } = await readDriveRepoLines(deps, captain.threadId, input.task.key);
     if (lines.length === 0) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: ${repoPath} has no Repo: <owner>/<repo> line`,
         `write one "Repo: <owner>/<repo>" line to ${repoPath} in the Captain's Drive`,
       );
     }
     if (lines.length > 1) {
-      refuse(
+      refuseWith(
         `cannot classify ship path: ${repoPath} has ${lines.length} Repo: lines`,
         `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
       );
@@ -1088,7 +1083,7 @@ export function createShipService(provider: ShipDataProvider) {
       `push ${crewBranch} to ${repo} and retry`,
     );
     if (remoteHead === null) {
-      refuse(
+      refuseWith(
         `cannot open ship ask: crew-branch-missing — branch ${crewBranch} is not pushed to ${repo}`,
         `push ${crewBranch} at ${head} to ${repo} before running verdict --ship`,
       );

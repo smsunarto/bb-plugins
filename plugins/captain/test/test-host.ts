@@ -7,6 +7,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
   makeHostResponse,
+  makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -24,7 +25,6 @@ export const MAC_HOST = "host_mac";
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
 const ULID = (n: number) => `01J${String(n).padStart(23, "0")}`;
 const NEVER = new Promise<void>(() => {});
-
 const httpError = (message: string, status?: number, code?: string) =>
   Object.assign(
     new Error(message),
@@ -33,12 +33,13 @@ const httpError = (message: string, status?: number, code?: string) =>
   );
 
 /** The manifest skill names, read from each SKILL.md's frontmatter as bb reads them. */
-export function manifestSkillIds(): string[] {
+function manifestSkillIds(): string[] {
   return readdirSync(SKILLS_DIR)
     .filter((entry) => statSync(join(SKILLS_DIR, entry)).isDirectory())
     .map((entry) => {
-      const text = readFileSync(join(SKILLS_DIR, entry, "SKILL.md"), "utf8");
-      const name = /^name:\s*(.+)$/mu.exec(text)?.[1]?.trim();
+      const name = /^name:\s*(.+)$/mu
+        .exec(readFileSync(join(SKILLS_DIR, entry, "SKILL.md"), "utf8"))?.[1]
+        ?.trim();
       if (name === undefined) throw new Error(`skills/${entry}/SKILL.md has no name`);
       return name;
     });
@@ -46,17 +47,20 @@ export function manifestSkillIds(): string[] {
 
 type TasksProject = { id: string; name: string; prefix: string; linkedBbProjectId: string | null };
 type Preset = { id: string; name: string } & Record<string, unknown>;
-type Thread = ReturnType<typeof makeThreadResponse> & {
-  hasPendingInteraction: boolean;
-  environmentIsWorktree: boolean | null;
-  environmentBranchName: string | null;
+const defaultListFields = () => ({
+  hasPendingInteraction: false,
+  environmentIsWorktree: null as boolean | null,
+  environmentBranchName: null as string | null,
   activity: {
-    activeBackgroundAgentCount: number;
-    activeBackgroundCommandCount: number;
-    activePlanModeCount: number;
-    activeWorkflowCount: number;
-  };
-};
+    activeBackgroundAgentCount: 0,
+    activeBackgroundCommandCount: 0,
+    activePlanModeCount: 0,
+    activeWorkflowCount: 0,
+  },
+});
+type Thread = ReturnType<typeof makeThreadResponse> & ReturnType<typeof defaultListFields>;
+const makeThread = (overrides: Partial<Thread>): Thread =>
+  ({ ...defaultListFields(), ...makeThreadResponse(overrides) }) as Thread;
 
 export type FakeTask = {
   id: string;
@@ -90,10 +94,8 @@ export type FakeComment = {
   createdAt: string;
   attachments?: { id: string; fileName: string }[];
 };
-export type AttachMode = "ok" | "hang" | "hang-unattached";
-export type SpawnMode = "ok" | "refuse";
 
-export type FakeOptions = {
+export type FakeOptions = Omit<StartOptions, "captainsDir" | "now"> & {
   bbProjects?: { id: string; name: string }[];
   tasksProjects?: TasksProject[];
   presets?: Preset[];
@@ -104,17 +106,6 @@ export type FakeOptions = {
   metadataDelayMs?: number;
   pluginHold?: boolean;
   noProjectFolders?: boolean;
-  tasksDeadlineMs?: number;
-  crewPollMs?: number;
-  pokeDebounceMs?: number;
-  captainDeadlineMs?: number;
-  fallbackCheck?: StartOptions["fallbackCheck"];
-  maintenanceDeadlineMs?: number;
-  threadDeadlineMs?: number;
-  driveScanMs?: number;
-  tasksPollMs?: number;
-  defaultTimezone?: string;
-  shipData?: ShipDataProvider;
 };
 
 type FakePr = {
@@ -127,27 +118,24 @@ type FakePr = {
 
 function noopShipDataProvider(pullRequests: Map<string, FakePr[]>): ShipDataProvider {
   return {
-    readRepoInfo: async (repo) => ({
-      nameWithOwner: repo,
+    readRepoInfo: async (nameWithOwner) => ({
+      nameWithOwner,
       isFork: false,
       parent: null,
       defaultBranch: "main",
     }),
     readPullRequest: async (_repo, prNumber) => {
-      for (const list of pullRequests.values()) {
-        const hit = list.find((pr) => pr.number === prNumber);
-        if (hit !== undefined) {
-          return {
+      const hit = [...pullRequests.values()].flat().find((pr) => pr.number === prNumber);
+      return hit
+        ? {
             number: hit.number,
             title: hit.title,
             url: hit.url,
             state: hit.state,
             baseBranch: "main",
             headSha: null,
-          };
-        }
-      }
-      return null;
+          }
+        : null;
     },
     findPullRequestForHead: async () => null,
     readCompare: async (_repo, _baseRef, head) => ({
@@ -208,25 +196,18 @@ export type FakePool = {
   }[];
 } | null;
 
-type QueuedRow = {
-  id: string;
-  text: string;
-  state: string;
-  content: { type: "text"; text: string; mentions: [] }[];
-  waitingOn: { kind: string; pluginId?: string; reason?: string };
-};
-
 export const queuedRow = (
   id: string,
   text: string,
-  waitingOn: QueuedRow["waitingOn"],
-): QueuedRow => ({
+  waitingOn: { kind: string; pluginId?: string; reason?: string },
+) => ({
   id,
   text,
   state: waitingOn.kind === "time" ? "scheduled" : "queued",
-  content: [{ type: "text", text, mentions: [] }],
+  content: [{ type: "text" as const, text, mentions: [] as [] }],
   waitingOn,
 });
+type QueuedRow = ReturnType<typeof queuedRow>;
 
 export type FakeAutomation = {
   id: string;
@@ -239,7 +220,7 @@ export type FakeAutomation = {
 };
 
 /** bb Automations as Captain calls it: create, update, get, pause, resume, run, delete, list. */
-export function fakeAutomations(now: () => number = Date.now) {
+function fakeAutomations(now: () => number = Date.now) {
   const rows = new Map<string, FakeAutomation>();
   let next = 0;
   let runs = 0;
@@ -268,6 +249,49 @@ export function fakeAutomations(now: () => number = Date.now) {
     }
     return row;
   };
+  const withExec = (row: FakeAutomation) =>
+    Object.assign(status(row), { execution: row.execution });
+  const setEnabled = (input: Record<string, unknown>, enabled: boolean) => {
+    const row = find(input);
+    row.enabled = enabled;
+    return status(row);
+  };
+  const handlers: Record<string, (input: Record<string, unknown>) => unknown> = {
+    automations_create: (input) => {
+      if (state.refuseCreate !== null) throw new Error(state.refuseCreate);
+      const row: FakeAutomation = {
+        id: `auto_${++next}`,
+        projectId: String(input["projectId"]),
+        name: String(input["name"]),
+        enabled: input["enabled"] !== false,
+        trigger: input["trigger"] as FakeAutomation["trigger"],
+        execution: input["execution"] as FakeAutomation["execution"],
+        runs: [],
+      };
+      rows.set(row.id, row);
+      return status(row);
+    },
+    automations_update: (input) => {
+      const row = find(input);
+      if (input["name"] !== undefined) row.name = String(input["name"]);
+      if (input["trigger"] !== undefined)
+        row.trigger = input["trigger"] as FakeAutomation["trigger"];
+      return status(row);
+    },
+    automations_get: (input) => withExec(find(input)),
+    automations_pause: (input) => setEnabled(input, false),
+    automations_resume: (input) => setEnabled(input, true),
+    automations_delete: (input) => (rows.delete(find(input).id), { ok: true }),
+    automations_run: (input) => {
+      const row = find(input);
+      const run = { id: `arun_${++runs}`, trigger: "manual" as const };
+      row.runs.push(run);
+      setTimeout(() => void state.onRun?.(row, run.id), 0);
+      return { run: { ...run, status: "running", startedAt: 1 } };
+    },
+    automations_list: (input) =>
+      [...rows.values()].filter((row) => row.projectId === input["projectId"]).map(withExec),
+  };
   async function call(method: string, input: Record<string, unknown>): Promise<unknown> {
     state.calls.push({ method, input });
     if (state.gate !== null && (state.gate.methods?.has(method) ?? true)) {
@@ -281,64 +305,11 @@ export function fakeAutomations(now: () => number = Date.now) {
     if (state.down) throw new Error("plugin automations is not running");
     if (state.failNext.delete(method)) throw new Error(`${method} failed once`);
     const runAt = (input["trigger"] as { runAt?: number } | undefined)?.runAt;
-    if (runAt !== undefined && runAt <= now()) {
+    if (runAt !== undefined && runAt <= now())
       throw new Error("One-shot run time must be in the future");
-    }
-    switch (method) {
-      case "automations_create": {
-        if (state.refuseCreate !== null) throw new Error(state.refuseCreate);
-        const row: FakeAutomation = {
-          id: `auto_${++next}`,
-          projectId: String(input["projectId"]),
-          name: String(input["name"]),
-          enabled: input["enabled"] !== false,
-          trigger: input["trigger"] as FakeAutomation["trigger"],
-          execution: input["execution"] as FakeAutomation["execution"],
-          runs: [],
-        };
-        rows.set(row.id, row);
-        return status(row);
-      }
-      case "automations_update": {
-        const row = find(input);
-        if (input["name"] !== undefined) row.name = String(input["name"]);
-        if (input["trigger"] !== undefined) {
-          row.trigger = input["trigger"] as FakeAutomation["trigger"];
-        }
-        return status(row);
-      }
-      case "automations_get": {
-        const row = find(input);
-        return { ...status(row), execution: row.execution };
-      }
-      case "automations_pause": {
-        const row = find(input);
-        row.enabled = false;
-        return status(row);
-      }
-      case "automations_resume": {
-        const row = find(input);
-        row.enabled = true;
-        return status(row);
-      }
-      case "automations_delete":
-        find(input);
-        rows.delete(String(input["automationId"]));
-        return { ok: true };
-      case "automations_run": {
-        const row = find(input);
-        const run = { id: `arun_${++runs}`, trigger: "manual" as const };
-        row.runs.push(run);
-        setTimeout(() => void state.onRun?.(row, run.id), 0);
-        return { run: { ...run, status: "running", startedAt: 1 } };
-      }
-      case "automations_list":
-        return [...rows.values()]
-          .filter((row) => row.projectId === input["projectId"])
-          .map((row) => Object.assign(status(row), { execution: row.execution }));
-      default:
-        throw new Error(`unexpected Automations method ${method}`);
-    }
+    const handler = handlers[method];
+    if (handler === undefined) throw new Error(`unexpected Automations method ${method}`);
+    return handler(input);
   }
   return Object.assign(state, { call });
 }
@@ -354,17 +325,16 @@ afterAll(async () => {
 async function waitGate(gate: Promise<void> | null, signal?: AbortSignal): Promise<void> {
   if (gate === null) return;
   if (signal?.aborted) throw signal.reason ?? new Error("aborted");
-  if (signal === undefined) {
-    await gate;
-    return;
-  }
+  if (signal === undefined) return gate;
   let onAbort!: () => void;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(signal.reason ?? new Error("aborted"));
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
   try {
-    await Promise.race([gate, aborted]);
+    await Promise.race([
+      gate,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error("aborted"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
@@ -378,43 +348,42 @@ export function deferred<T = void>() {
   return { promise, resolve };
 }
 
-function withListFields(
-  thread: ReturnType<typeof makeThreadResponse>,
-  extra: Partial<Thread> = {},
-): Thread {
-  return {
-    hasPendingInteraction: false,
-    environmentIsWorktree: null,
-    environmentBranchName: null,
-    activity: {
-      activeBackgroundAgentCount: 0,
-      activeBackgroundCommandCount: 0,
-      activePlanModeCount: 0,
-      activeWorkflowCount: 0,
-    },
-    ...thread,
-    ...extra,
-  } as Thread;
-}
+type FakeEvent = {
+  type: string;
+  createdAt: number;
+  data: unknown;
+  scope?: { kind: string; turnId?: string };
+};
+type FakeTimeline = {
+  rows: unknown[];
+  timelinePage?: { olderCursor: { anchorId: string; anchorSeq: number } | null };
+  activeThinking?: unknown;
+  activeWorkflows?: { turnId?: string | null }[];
+  activeBackgroundCommands?: { turnId?: string | null }[];
+};
 
 function createFakeHostState(options: FakeOptions, root: string) {
   let clock = 1_000;
   let serial = 0;
   return {
-    options,
+    internal: {
+      options,
+      bbProjects: options.bbProjects ?? [
+        { id: "proj_plugins", name: "bb-plugins" },
+        { id: "proj_rampage", name: "rampage" },
+      ],
+      iso: () => new Date(clock).toISOString(),
+      nextSerial: () => ++serial,
+      folderLimit: 64,
+      serverRef: { current: null as Awaited<ReturnType<typeof start>> | null },
+    },
     root,
     storageRoot: join(root, "thread-storage"),
     captainsDir: join(root, "Captains"),
-    bbProjects: options.bbProjects ?? [
-      { id: "proj_plugins", name: "bb-plugins" },
-      { id: "proj_rampage", name: "rampage" },
-    ],
     now: () => clock,
     setNow(at: number) {
       clock = at;
     },
-    iso: () => new Date(clock).toISOString(),
-    nextSerial: () => ++serial,
     tasks: {
       projects: [...(options.tasksProjects ?? [])],
       presets: [...(options.presets ?? [])],
@@ -426,7 +395,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
       listTaskPullRequestsFails: false,
       attachments: new Map<string, { id: string; fileName: string }[]>(),
       comments: [] as FakeComment[],
-      attachMode: "ok" as AttachMode,
+      attachMode: "ok" as "ok" | "hang" | "hang-unattached",
       onComment: undefined as ((body: string) => Promise<void> | void) | undefined,
       down: options.tasksDown === true,
       failing: new Set<string>(),
@@ -434,9 +403,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
       createTaskHangs: false,
     },
     spawn: {
-      mode: "ok" as SpawnMode,
+      mode: "ok" as "ok" | "refuse",
       error: null as Error | null,
-      branchesError: null as Error | null,
       onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
     },
     pushes: [] as { method: string; input: unknown }[],
@@ -447,27 +415,10 @@ function createFakeHostState(options: FakeOptions, root: string) {
     interactions: new Map<string, unknown[]>(),
     pool: { status: { routing: {}, accounts: [] } as FakePool },
     retryDecisions: new Map<string, unknown>(),
-    events: new Map<
-      string,
-      {
-        type: string;
-        createdAt: number;
-        data: unknown;
-        scope?: { kind: string; turnId?: string };
-      }[]
-    >(),
+    events: new Map<string, FakeEvent[]>(),
     eventsFail: new Set<string>(),
     eventsHang: new Set<string>(),
-    timelines: new Map<
-      string,
-      {
-        rows: unknown[];
-        timelinePage?: { olderCursor: { anchorId: string; anchorSeq: number } | null };
-        activeThinking?: unknown;
-        activeWorkflows?: { turnId?: string | null }[];
-        activeBackgroundCommands?: { turnId?: string | null }[];
-      }
-    >(),
+    timelines: new Map<string, FakeTimeline>(),
     timelineCalls: [] as { threadId: string; includeNestedRows?: string; signal?: AbortSignal }[],
     timelineHold: {
       gate: null as Promise<void> | null,
@@ -476,7 +427,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     archiveFails: new Set<string>(),
     threads: new Map<string, Thread>(),
     providerList: {
-      value: DEFAULT_PROVIDERS.map(({ id, modes }): FakeProvider => ({
+      value: DEFAULT_PROVIDERS.map(({ id, modes }) => ({
         id,
         available: true,
         permissionModes: [...modes],
@@ -485,7 +436,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
       reads: [] as (string | undefined)[],
     },
     providerCatalog: {
-      value: DEFAULT_PROVIDERS.map(({ id, pluginName }): FakeProviderCatalogEntry => ({
+      value: DEFAULT_PROVIDERS.map(({ id, pluginName }) => ({
         id,
         enabled: true,
         pluginEnabled: true,
@@ -494,9 +445,9 @@ function createFakeHostState(options: FakeOptions, root: string) {
       reads: 0,
     },
     providerStates: {
-      value: DEFAULT_PROVIDERS.map(({ id }): FakeProviderState => ({
+      value: DEFAULT_PROVIDERS.map(({ id }) => ({
         providerId: id,
-        status: "ready",
+        status: "ready" as const,
       })) as FakeProviderState[] | null,
       byHost: {} as Record<string, FakeProviderState[] | null>,
       reads: [] as { hostId: string | undefined; providerId: string | undefined }[],
@@ -505,7 +456,6 @@ function createFakeHostState(options: FakeOptions, root: string) {
     projectSources: new Map<string, { hostId: string; isDefault: boolean; path?: string }[]>(),
     createdProjects: new Map<string, { id: string; name: string; hostId: string }>(),
     projectFolders: new Map<string, { id: string; path: string; sourceId: string }[]>(),
-    folderLimit: 64,
     goneSources: new Set<string>(),
     projectKinds: new Map<string, "standard" | "personal">(),
     projectBranches: new Map<string, string | null>(),
@@ -533,26 +483,53 @@ function createFakeHostState(options: FakeOptions, root: string) {
     threadFaults: { list: null as unknown, send: null as unknown, get: null as unknown },
     automations: fakeAutomations(() => clock),
     released: [] as { threadId: string; marked: boolean; registered: boolean }[],
-    serverRef: { current: null as Awaited<ReturnType<typeof start>> | null },
   };
 }
 
 type FakeHostState = ReturnType<typeof createFakeHostState>;
+function findBy<T>(items: readonly T[], pred: (item: T) => boolean, message: string): T {
+  const hit = items.find(pred);
+  if (hit === undefined) throw new Error(message);
+  return hit;
+}
+const byId = <T extends { id: unknown }>(items: readonly T[], id: unknown, label: string) =>
+  findBy(items, (entry) => entry.id === id, `${label} not found`);
+const taskById = (state: FakeHostState, id: unknown): FakeTask =>
+  findBy(state.tasks.tasks, (entry) => entry.id === id, `Task not found: ${String(id)}`);
+const failIf = (state: FakeHostState, key: string) => {
+  if (state.sdkFailing.has(key)) throw new Error(`${key} timed out`);
+};
+const requireThread = (state: FakeHostState, threadId: string): Thread => {
+  const thread = state.threads.get(threadId);
+  if (thread === undefined) throw httpError(`thread ${threadId} not found`, 404);
+  return thread;
+};
+const patchThread = (state: FakeHostState, threadId: string, patch: Partial<Thread>): Thread => {
+  const next = { ...requireThread(state, threadId), ...patch };
+  state.threads.set(threadId, next);
+  return next;
+};
+const metaKey = (threadId: string, pluginId: string) => `${threadId} ${pluginId}`;
 
-function taskById(state: FakeHostState, id: unknown): FakeTask {
-  const task = state.tasks.tasks.find((entry) => entry.id === id);
-  if (task === undefined) throw new Error(`Task not found: ${String(id)}`);
-  return task;
+function pushComment(
+  state: FakeHostState,
+  comment: Omit<FakeComment, "id" | "delivery" | "createdAt">,
+): FakeComment {
+  const created: FakeComment = {
+    id: ULID(state.internal.nextSerial()),
+    ...comment,
+    delivery: { state: "delivered" },
+    createdAt: state.internal.iso(),
+  };
+  state.tasks.comments.push(created);
+  return created;
 }
 
 function liveStatusFor(state: FakeHostState, row: FakeTaskThread): string {
-  if (
-    state.threads.get(row.threadId)?.status === "error" &&
+  return state.threads.get(row.threadId)?.status === "error" &&
     (row.liveStatus === "starting" || row.liveStatus === "working" || row.liveStatus === "idle")
-  ) {
-    return "failed";
-  }
-  return row.liveStatus;
+    ? "failed"
+    : row.liveStatus;
 }
 
 function attachTaskThread(
@@ -561,31 +538,30 @@ function attachTaskThread(
   threadId: string,
   presetName: string,
 ): void {
+  const liveStatus = state.threads.get(threadId)?.status === "error" ? "failed" : "starting";
+  const now = state.internal.iso();
   const existing = state.tasks.taskThreads.find(
     (row) => row.taskId === taskId && row.threadId === threadId,
   );
-  const liveStatus = state.threads.get(threadId)?.status === "error" ? "failed" : "starting";
-  if (existing !== undefined) {
-    Object.assign(existing, { presetName, liveStatus, updatedAt: state.iso() });
-    return;
+  if (existing) Object.assign(existing, { presetName, liveStatus, updatedAt: now });
+  else {
+    state.tasks.taskThreads.push({
+      taskId,
+      threadId,
+      presetName,
+      liveStatus,
+      attachedAt: now,
+      updatedAt: now,
+    });
   }
-  state.tasks.taskThreads.push({
-    taskId,
-    threadId,
-    presetName,
-    liveStatus,
-    attachedAt: state.iso(),
-    updatedAt: state.iso(),
-  });
 }
 
 function snapshotFakeTask(state: FakeHostState, task: FakeTask) {
   const projectId =
-    task.projectId ??
-    state.tasks.projects.find((entry) => task.key.startsWith(`${entry.prefix}-`))?.id;
+    task.projectId ?? state.tasks.projects.find((e) => task.key.startsWith(`${e.prefix}-`))?.id;
   return {
     id: task.id,
-    ...(projectId === undefined ? {} : { projectId }),
+    ...(projectId !== undefined && { projectId }),
     key: task.key,
     title: task.title,
     description: task.description,
@@ -596,17 +572,21 @@ function snapshotFakeTask(state: FakeHostState, task: FakeTask) {
   };
 }
 
+const maybeTask = (state: FakeHostState, task: FakeTask | undefined) => ({
+  task: task === undefined ? null : snapshotFakeTask(state, task),
+});
+
 function addFakeTask(
   state: FakeHostState,
   key: string,
   overrides: Partial<Omit<FakeTask, "key">> = {},
 ): FakeTask {
   const task: FakeTask = {
-    id: ULID(state.nextSerial()),
+    id: ULID(state.internal.nextSerial()),
     key,
     title: `Task ${key}`,
     status: "todo",
-    updatedAt: state.iso(),
+    updatedAt: state.internal.iso(),
     ...overrides,
   };
   state.tasks.tasks.push(task);
@@ -623,7 +603,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
   listProjects: (state) => ({ projects: state.tasks.projects }),
   createProject: (state, input) => {
     const project = {
-      id: `tp_${state.nextSerial()}`,
+      id: `tp_${state.internal.nextSerial()}`,
       name: String(input["name"]),
       prefix: String(input["prefix"]),
       linkedBbProjectId: (input["linkedBbProjectId"] as string | null) ?? null,
@@ -632,8 +612,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     return { project };
   },
   updateProject: (state, input) => {
-    const project = state.tasks.projects.find((entry) => entry.id === input["projectId"]);
-    if (project === undefined) throw new Error("project not found");
+    const project = byId(state.tasks.projects, input["projectId"], "project");
     project.linkedBbProjectId = input["linkedBbProjectId"] as string;
     return { project };
   },
@@ -642,29 +621,28 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     if (state.tasks.presets.some((entry) => entry.name === input["name"])) {
       throw new Error("SqliteError: UNIQUE constraint failed: presets.name");
     }
-    const preset = { id: `pr_${state.nextSerial()}`, ...input } as Preset;
+    const preset = { id: `pr_${state.internal.nextSerial()}`, ...input } as Preset;
     state.tasks.presets.push(preset);
     return { preset };
   },
   updatePreset: (state, input) => {
-    const preset = state.tasks.presets.find((entry) => entry.id === input["presetId"]);
-    if (preset === undefined) throw new Error("preset not found");
-    const { presetId: _id, ...patch } = input;
-    Object.assign(preset, patch);
-    return { preset };
+    const { presetId, ...patch } = input;
+    return { preset: Object.assign(byId(state.tasks.presets, presetId, "preset"), patch) };
   },
-  getTask: (state, input) => {
-    const task = state.tasks.tasks.find((entry) => entry.id === input["taskId"]);
-    return { task: task === undefined ? null : snapshotFakeTask(state, task) };
-  },
+  getTask: (state, input) =>
+    maybeTask(
+      state,
+      state.tasks.tasks.find((e) => e.id === input["taskId"]),
+    ),
   getTaskByKey: (state, input) => {
     const key = String(input["taskKey"]);
-    const task =
-      state.tasks.tasks.find((entry) => entry.key === key) ??
-      state.tasks.tasks.find((entry) => entry.formerKeys?.includes(key) === true);
-    return { task: task === undefined ? null : snapshotFakeTask(state, task) };
+    const { tasks } = state.tasks;
+    return maybeTask(
+      state,
+      tasks.find((e) => e.key === key) ?? tasks.find((e) => e.formerKeys?.includes(key)),
+    );
   },
-  listTasks: (state, input) => listFakeTasks(state, input),
+  listTasks: listFakeTasks,
   listTaskThreads: (state, input) => ({
     taskThreads: state.tasks.taskThreads
       .filter((row) => row.taskId === input["taskId"])
@@ -702,21 +680,15 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
   updateTask: (state, input) => {
     const task = taskById(state, input["taskId"]);
     if (typeof input["status"] === "string") task.status = input["status"];
-    task.updatedAt = state.iso();
+    task.updatedAt = state.internal.iso();
     return { ok: true, task: snapshotFakeTask(state, task) };
   },
   taskThreadsAttach: async (state, input, signal) => {
     if (state.tasks.attachMode !== "hang-unattached") {
-      attachTaskThread(
-        state,
-        taskById(state, input["taskId"]).id,
-        String(input["threadId"]),
-        String(input["presetName"]),
-      );
+      const { id } = taskById(state, input["taskId"]);
+      attachTaskThread(state, id, String(input["threadId"]), String(input["presetName"]));
     }
-    if (state.tasks.attachMode === "hang" || state.tasks.attachMode === "hang-unattached") {
-      await waitGate(NEVER, signal);
-    }
+    if (state.tasks.attachMode !== "ok") await waitGate(NEVER, signal);
     return { threadId: input["threadId"] };
   },
   taskThreadsDetach: (state, input) => {
@@ -733,7 +705,6 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     const rows = state.tasks.taskThreads
       .filter((row) => ids.has(row.threadId))
       .map((row) => {
-        const task = taskById(state, row.taskId);
         const report = state.tasks.comments.findLast(
           (comment) => comment.notifyParent && comment.threadId === row.threadId,
         );
@@ -744,45 +715,40 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
           liveStatusChangedAt: row.updatedAt,
           attachedAt: row.attachedAt,
           updatedAt: row.updatedAt,
-          task: snapshotFakeTask(state, task),
+          task: snapshotFakeTask(state, taskById(state, row.taskId)),
           parentTask: null,
-          lastNotifyingComment:
-            report === undefined
-              ? null
-              : { id: report.id, createdAt: report.createdAt, delivery: report.delivery },
+          lastNotifyingComment: report
+            ? { id: report.id, createdAt: report.createdAt, delivery: report.delivery }
+            : null,
         };
       });
     await state.crewSnapshotHold.afterCapture;
     return { rows };
   },
   createComment: async (state, input) => {
-    const comment: FakeComment = {
-      id: ULID(state.nextSerial()),
+    const comment = pushComment(state, {
       taskId: taskById(state, input["taskId"]).id,
       body: String(input["body"]),
       authorName: (input["author"] as string | undefined) ?? "You",
       source: input["source"] as string | undefined,
       threadId: input["threadId"] as string | undefined,
       notifyParent: false,
-      delivery: { state: "delivered" },
-      createdAt: state.iso(),
-    };
-    state.tasks.comments.push(comment);
+    });
     await state.tasks.onComment?.(comment.body);
     return { comment: { id: comment.id } };
   },
   listComments: (state, input) => ({
     comments: state.tasks.comments
-      .filter((comment) => comment.taskId === input["taskId"])
-      .map((comment) =>
-        Object.assign({}, comment, {
-          attachments: comment.attachments ?? [],
+      .filter((c) => c.taskId === input["taskId"])
+      .map((c) =>
+        Object.assign({}, c, {
+          attachments: c.attachments ?? [],
           source:
-            typeof comment.source === "object" && comment.source !== null
-              ? comment.source
+            typeof c.source === "object" && c.source !== null
+              ? c.source
               : {
-                  ...(comment.source === undefined ? {} : { kind: comment.source }),
-                  ...(comment.threadId === undefined ? {} : { threadId: comment.threadId }),
+                  ...(c.source !== undefined && { kind: c.source }),
+                  ...(c.threadId !== undefined && { threadId: c.threadId }),
                 },
         }),
       ),
@@ -815,42 +781,66 @@ const disabledProviderIds = (state: FakeHostState) =>
       .map((entry) => entry.id),
   );
 
+const enabledByHost = <K extends "providerStates" | "providerList">(
+  state: FakeHostState,
+  bucket: K,
+  hostId: string | undefined,
+) => {
+  const { value, byHost } = state[bucket];
+  const list =
+    hostId !== undefined && Object.hasOwn(byHost, hostId) ? (byHost[hostId] ?? null) : value;
+  if (list === null) {
+    throw new Error(
+      `${bucket === "providerList" ? "provider list" : "provider states"} unavailable`,
+    );
+  }
+  const disabled = disabledProviderIds(state);
+  return list.filter(
+    (item) => !disabled.has("providerId" in item ? item.providerId : item.id),
+  ) as NonNullable<FakeHostState[K]["value"]>;
+};
+
+type ThreadArg = { threadId: string };
+type SourceArg = { projectId: string; sourceId: string };
+type PluginMetaArg = { threadId: string; pluginId: string };
+type EventsArgs = ThreadArg & {
+  types?: readonly string[];
+  order?: "asc" | "desc";
+  limit?: string;
+  signal?: AbortSignal;
+};
+type TimelineArgs = ThreadArg & { includeNestedRows?: string; signal?: AbortSignal };
+type UpdateMetaArgs = PluginMetaArg & { set?: Record<string, unknown>; remove?: string[] };
+type PluginRpcArgs = {
+  pluginId: string;
+  method: string;
+  input?: unknown;
+  outputSchema: z.ZodType<unknown>;
+  signal?: AbortSignal;
+};
+type SpawnArgs = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & {
+  originPluginId?: string | null;
+};
+
 function createFakeSystemAndProvidersSdk(state: FakeHostState) {
   return {
     system: {
       config: async () => ({ primaryHostId: SERVER_HOST }) as never,
-      providerStates: async (args?: { hostId?: string; providerId?: string }) => {
-        const { hostId, providerId } = args ?? {};
+      providerStates: async ({
+        hostId,
+        providerId,
+      }: { hostId?: string; providerId?: string } = {}) => {
         state.providerStates.reads.push({ hostId, providerId });
         await state.providerStates.hold;
-        const list =
-          hostId !== undefined && Object.hasOwn(state.providerStates.byHost, hostId)
-            ? (state.providerStates.byHost[hostId] ?? null)
-            : state.providerStates.value;
-        if (list === null) throw new Error("provider states unavailable");
-        const disabled = disabledProviderIds(state);
         return {
-          providers: list
-            .filter(
-              (entry) =>
-                !disabled.has(entry.providerId) &&
-                (providerId === undefined || entry.providerId === providerId),
-            )
-            .map((entry) => ({
-              providerId: entry.providerId,
-              displayName: entry.providerId,
-              status: entry.status,
-              statusMessage: entry.statusMessage ?? null,
-              accountEmail: entry.status === "ready" ? "user@example.com" : null,
-              planLabel: null,
-              installedVersion: entry.status === "not_installed" ? null : "1.0.0",
-              minimumSupportedVersion: null,
-              canInstall: false,
-              canUpdate: false,
-              loginCommand: entry.loginCommand ?? null,
-              localLoginCommand: entry.localLoginCommand ?? null,
-              internal_DO_NOT_USE_guidedSignIn: false,
-              internal_DO_NOT_USE_setupGuidePlanLabel: null,
+          providers: enabledByHost(state, "providerStates", hostId)
+            .filter((e) => providerId === undefined || e.providerId === providerId)
+            .map((e) => ({
+              providerId: e.providerId,
+              status: e.status,
+              statusMessage: e.statusMessage ?? null,
+              loginCommand: e.loginCommand ?? null,
+              localLoginCommand: e.localLoginCommand ?? null,
             })),
         } as never;
       },
@@ -861,54 +851,112 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
         if (state.providerCatalog.value === null) throw new Error("provider catalog unavailable");
         return state.providerCatalog.value.map((entry) => ({
           ...entry,
-          displayName: entry.id,
-          pluginId: entry.id,
           available: entry.enabled && entry.pluginEnabled,
-          logoUrl: null,
-          info: null,
         })) as never;
       },
-      list: async (args?: { hostId?: string }) => {
-        const hostId = args?.hostId;
+      list: async ({ hostId }: { hostId?: string } = {}) => {
         state.providerList.reads.push(hostId);
-        const list =
-          hostId !== undefined && Object.hasOwn(state.providerList.byHost, hostId)
-            ? (state.providerList.byHost[hostId] ?? null)
-            : state.providerList.value;
-        if (list === null) throw new Error("provider list unavailable");
-        const disabled = disabledProviderIds(state);
-        return list
-          .filter((provider) => !disabled.has(provider.id))
-          .map((provider) => ({
-            id: provider.id,
-            available: provider.available,
-            capabilities: { permissionModes: provider.permissionModes },
-            maintenance: {
-              health: provider.reportsHealth ?? true,
-              installation: true,
-              usage: true,
-            },
-          })) as never;
+        return enabledByHost(state, "providerList", hostId).map((p) => ({
+          id: p.id,
+          available: p.available,
+          capabilities: { permissionModes: p.permissionModes },
+          maintenance: { health: p.reportsHealth ?? true, installation: true, usage: true },
+        })) as never;
       },
     },
   };
 }
 
+const mapSources = (
+  sources: { hostId: string; isDefault: boolean; path?: string }[],
+  projectId: string,
+  path: string,
+) => sources.map((s) => Object.assign({ id: `src_${projectId}_${s.hostId}`, path }, s));
+
+function createdSources(
+  state: FakeHostState,
+  path: string,
+  project: { id: string; hostId: string },
+) {
+  const extra = mapSources(state.projectSources.get(project.id) ?? [], project.id, path);
+  return [
+    ...extra,
+    { id: `src_${project.id}`, hostId: project.hostId, path, isDefault: extra.length === 0 },
+  ];
+}
+
+function repoSources(state: FakeHostState, projectId: string, name: string) {
+  const path = join(state.root, "git", name);
+  const listed = state.projectSources.get(projectId);
+  return listed !== undefined
+    ? mapSources(listed, projectId, path)
+    : [{ id: `src_${projectId}`, hostId: SERVER_HOST, path, isDefault: true }];
+}
+
 function createFakeHostsAndProjectsSdk(state: FakeHostState) {
   let folderSerial = 0;
+  const hostName = (id: string) => (id === MAC_HOST ? "Local Mac" : id);
+  const createdProject = (path: string, p: { id: string; name: string; hostId: string }) => ({
+    id: p.id,
+    name: p.name,
+    kind: "standard",
+    sources: createdSources(state, path, p),
+  });
+  const experimental_folders = {
+    list: async ({ projectId, sourceId }: SourceArg) => {
+      if (state.goneSources.has(sourceId)) {
+        throw httpError(`HTTP 404: source ${sourceId} not found`, 404);
+      }
+      return (state.projectFolders.get(projectId) ?? [])
+        .filter((f) => f.sourceId === sourceId)
+        .map(({ id, path }) => ({ id, path })) as never;
+    },
+    add: async ({ projectId, sourceId, path }: SourceArg & { path: string }) => {
+      failIf(state, "folders.add");
+      const folders = state.projectFolders.get(projectId) ?? [];
+      const mine = folders.filter((f) => f.sourceId === sourceId);
+      if (mine.some((f) => f.path === path)) {
+        throw httpError(
+          `HTTP 409: Folder ${path} is already listed`,
+          409,
+          "project_source_folder_conflict",
+        );
+      }
+      if (mine.length >= state.internal.folderLimit) {
+        throw httpError(
+          `HTTP 409: A project checkout can have at most ${state.internal.folderLimit} folders`,
+          409,
+          "invalid_request",
+        );
+      }
+      const folder = { id: `fld_${++folderSerial}`, path, sourceId };
+      state.projectFolders.set(projectId, [...folders, folder]);
+      return { id: folder.id, path } as never;
+    },
+    remove: async ({ projectId, sourceId, folderId }: SourceArg & { folderId: string }) => {
+      failIf(state, "folders.remove");
+      state.projectFolders.set(
+        projectId,
+        (state.projectFolders.get(projectId) ?? []).filter(
+          (f) => f.id !== folderId || f.sourceId !== sourceId,
+        ),
+      );
+      return { ok: true } as never;
+    },
+  };
   return {
     hosts: {
       list: async () => {
         state.sdkReads.hostsList += 1;
-        if (state.sdkFailing.has("hosts.list")) throw new Error("hosts.list timed out");
+        failIf(state, "hosts.list");
         return [SERVER_HOST, MAC_HOST].map((id) => ({
           id,
-          name: id === MAC_HOST ? "Local Mac" : id,
+          name: hostName(id),
           status: state.connectedHosts.has(id) ? "connected" : "disconnected",
         })) as never;
       },
       get: async ({ hostId }: { hostId: string }) => ({
-        ...makeHostResponse({ id: hostId, name: hostId === MAC_HOST ? "Local Mac" : hostId }),
+        ...makeHostResponse({ id: hostId, name: hostName(hostId) }),
         connectMachineId: null,
         threadStorageRootPath: hostId === SERVER_HOST ? state.storageRoot : null,
       }),
@@ -916,34 +964,22 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
     projects: {
       list: async () => {
         state.projectLists.count += 1;
-        if (state.sdkFailing.has("projects.list")) throw new Error("projects.list timed out");
+        failIf(state, "projects.list");
         return [
-          ...state.bbProjects.map((project) => ({
+          ...state.internal.bbProjects.map((project) => ({
             ...project,
             sources: repoSources(state, project.id, project.name),
           })),
-          ...[...state.createdProjects.entries()].map(([path, project]) => ({
-            id: project.id,
-            name: project.name,
-            sources: createdSources(state, path, project),
-          })),
+          ...[...state.createdProjects.entries()].map(([path, project]) =>
+            createdProject(path, project),
+          ),
         ] as never;
       },
       get: async ({ projectId }: { projectId: string }) => {
         state.sdkReads.projectsGet += 1;
-        if (state.sdkFailing.has("projects.get")) throw new Error("projects.get timed out");
-        const created = [...state.createdProjects.entries()].find(
-          ([, project]) => project.id === projectId,
-        );
-        if (created !== undefined) {
-          const [path, project] = created;
-          return {
-            id: project.id,
-            name: project.name,
-            kind: "standard",
-            sources: createdSources(state, path, project),
-          } as never;
-        }
+        failIf(state, "projects.get");
+        const created = [...state.createdProjects.entries()].find(([, p]) => p.id === projectId);
+        if (created !== undefined) return createdProject(created[0], created[1]) as never;
         return {
           id: projectId,
           name: projectId,
@@ -953,87 +989,18 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
           ],
         } as never;
       },
-      sources:
-        state.options.noProjectFolders === true
-          ? {}
-          : {
-              experimental_folders: {
-                list: async ({ projectId, sourceId }: { projectId: string; sourceId: string }) => {
-                  if (state.goneSources.has(sourceId)) {
-                    throw httpError(`HTTP 404: source ${sourceId} not found`, 404);
-                  }
-                  return (state.projectFolders.get(projectId) ?? [])
-                    .filter((folder) => folder.sourceId === sourceId)
-                    .map(({ id, path }) => ({ id, path })) as never;
-                },
-                add: async ({
-                  projectId,
-                  sourceId,
-                  path,
-                }: {
-                  projectId: string;
-                  sourceId: string;
-                  path: string;
-                }) => {
-                  if (state.sdkFailing.has("folders.add")) throw new Error("folders.add timed out");
-                  const folders = state.projectFolders.get(projectId) ?? [];
-                  const mine = folders.filter((folder) => folder.sourceId === sourceId);
-                  if (mine.some((folder) => folder.path === path)) {
-                    throw httpError(
-                      `HTTP 409: Folder ${path} is already listed`,
-                      409,
-                      "project_source_folder_conflict",
-                    );
-                  }
-                  if (mine.length >= state.folderLimit) {
-                    throw httpError(
-                      `HTTP 409: A project checkout can have at most ${state.folderLimit} folders`,
-                      409,
-                      "invalid_request",
-                    );
-                  }
-                  folderSerial += 1;
-                  const folder = { id: `fld_${folderSerial}`, path, sourceId };
-                  state.projectFolders.set(projectId, [...folders, folder]);
-                  return { id: folder.id, path } as never;
-                },
-                remove: async ({
-                  projectId,
-                  sourceId,
-                  folderId,
-                }: {
-                  projectId: string;
-                  sourceId: string;
-                  folderId: string;
-                }) => {
-                  if (state.sdkFailing.has("folders.remove")) {
-                    throw new Error("folders.remove timed out");
-                  }
-                  state.projectFolders.set(
-                    projectId,
-                    (state.projectFolders.get(projectId) ?? []).filter(
-                      (folder) => folder.id !== folderId || folder.sourceId !== sourceId,
-                    ),
-                  );
-                  return { ok: true } as never;
-                },
-              },
-            },
+      sources: state.internal.options.noProjectFolders === true ? {} : { experimental_folders },
       branches: async ({ projectId, hostId }: { projectId: string; hostId?: string }) => {
         if (state.sdkFailing.has("projects.branches")) {
-          throw (
-            state.spawn.branchesError ??
-            httpError("HTTP 409: Host is not connected", 409, "host_unavailable")
-          );
+          throw httpError("HTTP 409: Host is not connected", 409, "host_unavailable");
         }
-        const keyed =
-          hostId === undefined ? undefined : state.projectBranches.get(`${projectId}:${hostId}`);
-        const defaultWorktreeBaseBranch =
-          keyed !== undefined
-            ? keyed
-            : state.projectBranches.has(projectId)
-              ? (state.projectBranches.get(projectId) ?? null)
-              : "main";
+        const key =
+          hostId !== undefined && state.projectBranches.has(`${projectId}:${hostId}`)
+            ? `${projectId}:${hostId}`
+            : projectId;
+        const defaultWorktreeBaseBranch = state.projectBranches.has(key)
+          ? (state.projectBranches.get(key) ?? null)
+          : "main";
         return { defaultWorktreeBaseBranch } as never;
       },
       create: async (args: { name: string; source: { hostId: string; path: string } }) => {
@@ -1057,93 +1024,66 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
   };
 }
 
-function createdSources(
-  state: FakeHostState,
-  path: string,
-  project: { id: string; hostId: string },
-) {
-  const extra = (state.projectSources.get(project.id) ?? []).map((source) =>
-    Object.assign({ id: `src_${project.id}_${source.hostId}`, path }, source),
-  );
-  return [
-    ...extra,
-    { id: `src_${project.id}`, hostId: project.hostId, path, isDefault: extra.length === 0 },
-  ];
-}
-
-function repoSources(state: FakeHostState, projectId: string, name: string) {
-  const path = join(state.root, "git", name);
-  const listed = state.projectSources.get(projectId);
-  return listed !== undefined
-    ? listed.map((source) =>
-        Object.assign({ id: `src_${projectId}_${source.hostId}`, path }, source),
-      )
-    : [{ id: `src_${projectId}`, hostId: SERVER_HOST, path, isDefault: true }];
-}
-
 function createFakeThreadsLifecycleSdk(state: FakeHostState) {
+  const enqueue = (threadId: string, text: string, waitingOn: Parameters<typeof queuedRow>[2]) => {
+    const row = queuedRow(`qm_${state.internal.nextSerial()}`, text, waitingOn);
+    state.queued.set(threadId, [...(state.queued.get(threadId) ?? []), row]);
+    return row;
+  };
   return {
-    spawn: async (
-      args: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & {
-        originPluginId?: string | null;
-      },
-    ) => {
+    spawn: async (args: SpawnArgs) => {
       const isCrew = !(args.pluginMetadata as Record<string, unknown> | undefined)?.["captain"];
       if (isCrew && state.spawn.mode === "refuse") {
         throw state.spawn.error ?? new Error("spawn refused: model not available");
       }
-      const thread = makeFakeSpawnedThread(args, isCrew, state.nextSerial(), state.now());
+      const thread = makeFakeSpawnedThread(args, isCrew, state.internal.nextSerial(), state.now());
       state.threads.set(thread.id, thread);
       if (args.pluginMetadata !== undefined) {
         state.metadata.set(
-          `${thread.id} ${args.originPluginId ?? "captain"}`,
+          metaKey(thread.id, args.originPluginId ?? "captain"),
           structuredClone(args.pluginMetadata as Record<string, unknown>),
         );
       }
       if (isCrew) await state.spawn.onSpawn?.(thread.id);
       if (args.sendAt !== undefined) {
-        const waitingOn =
-          state.options.pluginHold === true
+        enqueue(
+          thread.id,
+          args.prompt ?? "",
+          state.internal.options.pluginHold === true
             ? { kind: "plugin", pluginId: "concurrency-limit", reason: "at its cap" }
-            : { kind: "time" };
-        state.queued.set(thread.id, [
-          queuedRow(`qm_${state.nextSerial()}`, args.prompt ?? "", waitingOn),
-        ]);
+            : { kind: "time" },
+        );
       }
       return thread as never;
     },
     queuedMessages: {
-      list: async ({ threadId }: { threadId: string }) =>
-        (state.queued.get(threadId) ?? []) as never,
-      send: async ({
-        threadId,
-        queuedMessageId,
-      }: {
-        threadId: string;
-        queuedMessageId: string;
-      }) => {
-        if (state.options.queueSendDown === true) throw new Error("queued message is claimed");
+      list: async ({ threadId }: ThreadArg) => (state.queued.get(threadId) ?? []) as never,
+      send: async ({ threadId, queuedMessageId }: ThreadArg & { queuedMessageId: string }) => {
+        if (state.internal.options.queueSendDown === true) {
+          throw new Error("queued message is claimed");
+        }
         const rows = state.queued.get(threadId) ?? [];
-        const row = rows.find((entry) => entry.id === queuedMessageId);
-        if (row === undefined) throw new Error(`queued message ${queuedMessageId} not found`);
+        const row = findBy(
+          rows,
+          (entry) => entry.id === queuedMessageId,
+          `queued message ${queuedMessageId} not found`,
+        );
         state.queued.set(
           threadId,
           rows.filter((entry) => entry !== row),
         );
         state.released.push({
           threadId,
-          marked: state.metadata.has(`${threadId} genui`),
-          registered: state.serverRef.current?.registry.get(threadId) !== null,
+          marked: state.metadata.has(metaKey(threadId, "genui")),
+          registered: state.internal.serverRef.current?.registry.get(threadId) !== null,
         });
         return { ok: true, delivery: "sent" } as never;
       },
     },
-    get: async ({ threadId, signal }: { threadId: string; signal?: AbortSignal }) => {
+    get: async ({ threadId, signal }: ThreadArg & { signal?: AbortSignal }) => {
       await waitGate(state.threadHolds.get, signal);
       if (state.threadFaults.get !== null) throw state.threadFaults.get;
-      const thread = state.threads.get(threadId);
-      if (thread === undefined) throw httpError(`thread ${threadId} not found`, 404);
-      return thread as never;
+      return requireThread(state, threadId) as never;
     },
     send: async (args: Parameters<BbPluginApi["sdk"]["threads"]["send"]>[0]) => {
       await state.threadHolds.send;
@@ -1153,18 +1093,13 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       }
       if (state.threadFaults.send !== null) throw state.threadFaults.send;
       const target = state.threads.get(args.threadId);
-      const catalogEntry =
-        target === undefined
-          ? undefined
-          : state.providerCatalog.value?.find((entry) => entry.id === target.providerId);
-      if (catalogEntry !== undefined && (!catalogEntry.enabled || !catalogEntry.pluginEnabled)) {
+      if (target !== undefined && disabledProviderIds(state).has(target.providerId)) {
         throw httpError(
-          `HTTP 409: Provider "${target?.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
+          `HTTP 409: Provider "${target.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
           409,
         );
       }
-      const [part] = args.input;
-      const text = part !== undefined && part.type === "text" ? part.text : "";
+      const text = args.input[0]?.type === "text" ? args.input[0].text : "";
       state.sent.push({
         threadId: args.threadId,
         text,
@@ -1172,16 +1107,17 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         senderThreadId: args.senderThreadId,
       });
       if (args.mode === "queue-if-active" && state.busy.has(args.threadId)) {
-        const row = queuedRow(`qm_${state.nextSerial()}`, text, { kind: "turn" });
-        state.queued.set(args.threadId, [...(state.queued.get(args.threadId) ?? []), row]);
-        return { ok: true, delivery: "queued", queuedMessage: row } as never;
+        return {
+          ok: true,
+          delivery: "queued",
+          queuedMessage: enqueue(args.threadId, text, { kind: "turn" }),
+        } as never;
       }
       return { ok: true, delivery: "sent" } as never;
     },
-    archive: async ({ threadId }: { threadId: string }) => {
+    archive: async ({ threadId }: ThreadArg) => {
       if (state.archiveFails.has(threadId)) throw new Error(`archive of ${threadId} failed`);
-      const thread = state.threads.get(threadId);
-      if (thread !== undefined) state.threads.set(threadId, { ...thread, archivedAt: 5_000 });
+      if (state.threads.has(threadId)) patchThread(state, threadId, { archivedAt: 5_000 });
       return { ok: true } as never;
     },
   };
@@ -1190,18 +1126,19 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
 function createFakeThreadsInspectSdk(state: FakeHostState) {
   return {
     interactions: {
-      list: async ({ threadId }: { threadId: string }) => {
+      list: async ({ threadId }: ThreadArg) => {
         state.interactionReads.push(threadId);
         await state.interactionListHolds.get(threadId);
         return (state.interactions.get(threadId) ?? []).filter(
           (each) => (each as { status?: unknown }).status === "pending",
         ) as never;
       },
-      get: async ({ threadId, interactionId }: { threadId: string; interactionId: string }) => {
-        if (state.interactionGetHold.gate !== null) {
-          state.interactionGetHold.waiting += 1;
-          await state.interactionGetHold.gate;
-          state.interactionGetHold.waiting -= 1;
+      get: async ({ threadId, interactionId }: ThreadArg & { interactionId: string }) => {
+        const hold = state.interactionGetHold;
+        if (hold.gate !== null) {
+          hold.waiting += 1;
+          await hold.gate;
+          hold.waiting -= 1;
         }
         const found = (state.interactions.get(threadId) ?? []).find(
           (each) => (each as { id?: unknown }).id === interactionId,
@@ -1210,7 +1147,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         return found as never;
       },
     },
-    defaultExecutionOptions: async ({ threadId }: { threadId: string }) =>
+    defaultExecutionOptions: async ({ threadId }: ThreadArg) =>
       ({
         model: "claude-opus-5-5",
         permissionMode: state.permissionModes.get(threadId) ?? "full",
@@ -1228,16 +1165,11 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
           (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
       ) as never;
     },
-    update: async ({ threadId, ...patch }: { threadId: string } & Partial<Thread>) => {
-      const thread = state.threads.get(threadId);
-      if (thread === undefined) throw new Error(`thread ${threadId} not found`);
-      const next = { ...thread, ...patch } as Thread;
-      state.threads.set(threadId, next);
-      return next as never;
-    },
-    getPluginMetadata: async ({ threadId, pluginId }: { threadId: string; pluginId: string }) => {
-      if (!state.threads.has(threadId)) throw httpError(`thread ${threadId} not found`, 404);
-      return structuredClone(state.metadata.get(`${threadId} ${pluginId}`) ?? {}) as never;
+    update: async ({ threadId, ...patch }: ThreadArg & Partial<Thread>) =>
+      patchThread(state, threadId, patch) as never,
+    getPluginMetadata: async ({ threadId, pluginId }: PluginMetaArg) => {
+      requireThread(state, threadId);
+      return structuredClone(state.metadata.get(metaKey(threadId, pluginId)) ?? {}) as never;
     },
     experimental_listPluginMetadata: async ({
       threadIds,
@@ -1248,46 +1180,24 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
     }) =>
       ({
         threads: threadIds.flatMap((threadId) => {
-          const entry = state.metadata.get(`${threadId} ${pluginId}`);
+          const entry = state.metadata.get(metaKey(threadId, pluginId));
           return entry === undefined ? [] : [{ threadId, metadata: structuredClone(entry) }];
         }),
       }) as never,
-    updatePluginMetadata: async ({
-      threadId,
-      pluginId,
-      set = {},
-      remove = [],
-    }: {
-      threadId: string;
-      pluginId: string;
-      set?: Record<string, unknown>;
-      remove?: string[];
-    }) => {
-      if (state.options.metadataDown === true) throw new Error("metadata write refused");
-      if (state.options.metadataDelayMs !== undefined) {
-        await new Promise((resolve) => setTimeout(resolve, state.options.metadataDelayMs));
+    updatePluginMetadata: async ({ threadId, pluginId, set = {}, remove = [] }: UpdateMetaArgs) => {
+      if (state.internal.options.metadataDown === true) throw new Error("metadata write refused");
+      if (state.internal.options.metadataDelayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, state.internal.options.metadataDelayMs));
       }
-      if (!state.threads.has(threadId)) throw httpError(`thread ${threadId} not found`, 404);
-      const key = `${threadId} ${pluginId}`;
+      requireThread(state, threadId);
+      const key = metaKey(threadId, pluginId);
       const next: Record<string, unknown> = { ...state.metadata.get(key), ...set };
       for (const field of remove) delete next[field];
       state.metadata.set(key, next);
       return next as never;
     },
     events: {
-      list: async ({
-        threadId,
-        types,
-        order,
-        limit,
-        signal,
-      }: {
-        threadId: string;
-        types?: readonly string[];
-        order?: "asc" | "desc";
-        limit?: string;
-        signal?: AbortSignal;
-      }) => {
+      list: async ({ threadId, types, order, limit, signal }: EventsArgs) => {
         if (state.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
         if (state.eventsHang.has(threadId)) await waitGate(NEVER, signal);
         const rows = (state.events.get(threadId) ?? [])
@@ -1302,15 +1212,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         return (limit === undefined ? ordered : ordered.slice(0, Number(limit))) as never;
       },
     } as never,
-    timeline: async ({
-      threadId,
-      includeNestedRows,
-      signal,
-    }: {
-      threadId: string;
-      includeNestedRows?: string;
-      signal?: AbortSignal;
-    }) => {
+    timeline: async ({ threadId, includeNestedRows, signal }: TimelineArgs) => {
       state.timelineCalls.push({ threadId, includeNestedRows, signal });
       state.timelineHold.onCall?.();
       await waitGate(state.timelineHold.gate, signal);
@@ -1331,40 +1233,28 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
   };
 }
 
-async function callFakePluginRpc(
-  state: FakeHostState,
-  args: {
-    pluginId: string;
-    method: string;
-    input?: unknown;
-    outputSchema: z.ZodType<unknown>;
-    signal?: AbortSignal;
-  },
-) {
+async function resolveFakePluginRpc(state: FakeHostState, args: PluginRpcArgs): Promise<unknown> {
   const input = (args.input ?? {}) as Record<string, unknown>;
   switch (args.pluginId) {
     case "automations":
-      return args.outputSchema.parse(await state.automations.call(args.method, input));
+      return state.automations.call(args.method, input);
     case "scott-tasks":
-      return args.outputSchema.parse(await runTasksRpc(state, args.method, input, args.signal));
+      return runTasksRpc(state, args.method, input, args.signal);
     case "account-pool":
       if (state.pool.status === null) throw new Error("plugin account-pool is not loaded");
-      return args.outputSchema.parse({ accepting: true, ...state.pool.status });
+      return { accepting: true, ...state.pool.status };
     case "provider-retry":
-      return args.outputSchema.parse(state.retryDecisions.get(String(input["threadId"])) ?? null);
+      return state.retryDecisions.get(String(input["threadId"])) ?? null;
     case "push-notifications":
-      if (state.options.pushDown === true)
+      if (state.internal.options.pushDown === true) {
         throw new Error("plugin push-notifications is not loaded");
-      state.pushes.push({ method: args.method, input });
-      return args.outputSchema.parse(
-        args.method === "notifications.send"
-          ? { ok: true, channels: ["web"] }
-          : { own: input["level"], ancestorCap: null },
-      );
-    case "browser-automation":
-      if (args.method === "list") {
-        return args.outputSchema.parse(state.browserSessions.get(String(input["threadId"])) ?? []);
       }
+      state.pushes.push({ method: args.method, input });
+      return args.method === "notifications.send"
+        ? { ok: true, channels: ["web"] }
+        : { own: input["level"], ancestorCap: null };
+    case "browser-automation":
+      if (args.method === "list") return state.browserSessions.get(String(input["threadId"])) ?? [];
       break;
   }
   throw new Error(`unexpected plugin ${args.pluginId}`);
@@ -1374,10 +1264,7 @@ function createFakeSdk(state: FakeHostState) {
   return {
     ...createFakeSystemAndProvidersSdk(state),
     ...createFakeHostsAndProjectsSdk(state),
-    threads: {
-      ...createFakeThreadsLifecycleSdk(state),
-      ...createFakeThreadsInspectSdk(state),
-    },
+    threads: { ...createFakeThreadsLifecycleSdk(state), ...createFakeThreadsInspectSdk(state) },
     environments: {
       get: async () => ({ id: "env_mac", hostId: MAC_HOST, path: "/repo" }) as never,
     },
@@ -1386,26 +1273,9 @@ function createFakeSdk(state: FakeHostState) {
         ({ content: readFileSync(path, "utf8"), contentEncoding: "utf8" }) as never,
     },
     plugins: {
-      callRpc: (args: Parameters<typeof callFakePluginRpc>[1]) => callFakePluginRpc(state, args),
+      callRpc: async (args: PluginRpcArgs) =>
+        args.outputSchema.parse(await resolveFakePluginRpc(state, args)),
     },
-  };
-}
-
-function buildStartOptions(state: FakeHostState, options: FakeOptions): StartOptions {
-  return {
-    captainsDir: state.captainsDir,
-    now: state.now,
-    defaultTimezone: options.defaultTimezone,
-    tasksDeadlineMs: options.tasksDeadlineMs ?? 500,
-    maintenanceDeadlineMs: options.maintenanceDeadlineMs,
-    threadDeadlineMs: options.threadDeadlineMs,
-    crewPollMs: options.crewPollMs ?? 20,
-    pokeDebounceMs: options.pokeDebounceMs,
-    captainDeadlineMs: options.captainDeadlineMs,
-    fallbackCheck: options.fallbackCheck,
-    driveScanMs: options.driveScanMs ?? 40,
-    tasksPollMs: options.tasksPollMs ?? 40,
-    shipData: options.shipData ?? noopShipDataProvider(state.tasks.pullRequests),
   };
 }
 
@@ -1419,34 +1289,31 @@ function listFakeTasks(state: FakeHostState, input: Record<string, unknown>) {
       "handler_error",
     );
   }
-  const project =
-    input["projectId"] === undefined
-      ? undefined
-      : tasks.projects.find((entry) => entry.id === input["projectId"]);
+  const projectId = input["projectId"] as string | undefined;
   const statuses = input["statuses"] as string[] | undefined;
   const taskIds = input["taskIds"] as string[] | undefined;
   if (taskIds !== undefined && taskIds.length > 500) throw new Error("taskIds: too many ids");
   const search = input["search"] as string | undefined;
   const parentTaskId = input["parentTaskId"] as string | null | undefined;
+  const prefix = projectId && tasks.projects.find((e) => e.id === projectId)?.prefix;
   const matching = tasks.tasks.filter(
-    (task) =>
-      (input["projectId"] === undefined ||
-        (project !== undefined && task.key.startsWith(`${project.prefix}-`))) &&
-      (parentTaskId === undefined || (task.parentTaskId ?? null) === parentTaskId) &&
-      (statuses === undefined || statuses.includes(task.status)) &&
-      (taskIds === undefined || taskIds.includes(task.id)) &&
-      (search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search)),
+    (t) =>
+      (projectId === undefined || (prefix !== undefined && t.key.startsWith(`${prefix}-`))) &&
+      (parentTaskId === undefined || (t.parentTaskId ?? null) === parentTaskId) &&
+      (statuses === undefined || statuses.includes(t.status)) &&
+      (taskIds === undefined || taskIds.includes(t.id)) &&
+      (search === undefined || `${t.title}\n${t.description ?? ""}`.includes(search)),
   );
   const start = Number(input["cursor"] ?? 0);
   const end = start + Number(input["limit"] ?? 100);
   return {
-    tasks: matching.slice(start, end).map((task) => snapshotFakeTask(state, task)),
+    tasks: matching.slice(start, end).map((t) => snapshotFakeTask(state, t)),
     nextCursor: end < matching.length ? String(end) : null,
   };
 }
 
 function makeFakeSpawnedThread(
-  args: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & { originPluginId?: string | null },
+  args: SpawnArgs,
   isCrew: boolean,
   number: number,
   clock: number,
@@ -1454,7 +1321,7 @@ function makeFakeSpawnedThread(
   const isWorktree =
     args.environment.type === "host" && args.environment.workspace.type === "managed-worktree";
   const slug = (args.title ?? "task").split(" · ")[0]?.toLowerCase() || "task";
-  const base = makeThreadResponse({
+  return makeThread({
     id: isCrew ? `thr_crew${number}` : `thr_captain${number}`,
     projectId: args.projectId,
     providerId: args.providerId ?? "claude-code",
@@ -1466,16 +1333,38 @@ function makeFakeSpawnedThread(
     environmentId: "env_mac",
     createdAt: clock,
     updatedAt: clock,
+    ...(isCrew && {
+      environmentIsWorktree: isWorktree,
+      environmentBranchName: isWorktree ? `crew/${slug}-${number}` : "main",
+    }),
   });
-  return withListFields(
-    base,
-    isCrew
-      ? {
-          environmentIsWorktree: isWorktree,
-          environmentBranchName: isWorktree ? `crew/${slug}-${number}` : "main",
-        }
-      : {},
-  );
+}
+
+function hostHelpers(state: FakeHostState) {
+  return {
+    setFolderLimit: (limit: number) => void (state.internal.folderLimit = limit),
+    drainQueue: (threadId: string) =>
+      void state.queued.set(threadId, (state.queued.get(threadId) ?? []).slice(1)),
+    addThread: (overrides: Partial<Thread> & { id: string }) => {
+      const thread = makeThread(overrides);
+      state.threads.set(thread.id, thread);
+      return thread;
+    },
+    updateThread: (threadId: string, patch: Partial<Thread>) => patchThread(state, threadId, patch),
+    addTask: (key: string, overrides?: Partial<Omit<FakeTask, "key">>) =>
+      addFakeTask(state, key, overrides),
+    attach: (taskId: string, threadId: string, presetName: string) =>
+      attachTaskThread(state, taskId, threadId, presetName),
+    report: (taskKey: string, threadId: string, body = "Final: done") =>
+      pushComment(state, {
+        taskId: findBy(state.tasks.tasks, (item) => item.key === taskKey, `no task ${taskKey}`).id,
+        body,
+        authorName: "agent",
+        source: "agent",
+        threadId,
+        notifyParent: true,
+      }),
+  };
 }
 
 export async function captainHost(options: FakeOptions = {}) {
@@ -1491,123 +1380,74 @@ export async function captainHost(options: FakeOptions = {}) {
   });
   let current = host;
   entry.dispose = () => current.harness.lifecycle.dispose();
-  const startOptions = buildStartOptions(state, options);
-  let server = await start(host.bb, startOptions);
-  state.serverRef.current = server;
-  await server.ready;
-  await server.defaultsReady;
+  const startOptions: StartOptions = {
+    ...options,
+    captainsDir: state.captainsDir,
+    now: state.now,
+    tasksDeadlineMs: options.tasksDeadlineMs ?? 500,
+    crewPollMs: options.crewPollMs ?? 20,
+    driveScanMs: options.driveScanMs ?? 40,
+    tasksPollMs: options.tasksPollMs ?? 40,
+    shipData: options.shipData ?? noopShipDataProvider(state.tasks.pullRequests),
+  };
+  let server!: Awaited<ReturnType<typeof start>>;
+  async function boot(bb: BbPluginApi): Promise<void> {
+    server = await start(bb, startOptions);
+    state.internal.serverRef.current = server;
+    await server.ready;
+    await server.defaultsReady;
+  }
+  await boot(host.bb);
 
   async function reload(duringGap?: () => Promise<void>): Promise<void> {
     if (duringGap !== undefined) {
       current = await current.harness.lifecycle.reload(() => {});
       await duringGap();
     }
-    current = await current.harness.lifecycle.reload(async (bb) => {
-      server = await start(bb, startOptions);
-      state.serverRef.current = server;
-      await server.ready;
-      await server.defaultsReady;
-    });
+    current = await current.harness.lifecycle.reload(boot);
   }
 
-  const {
-    options: _options,
-    iso: _iso,
-    nextSerial: _nextSerial,
-    bbProjects: _bbProjects,
-    folderLimit: _folderLimit,
-    serverRef: _serverRef,
-    ...exposed
-  } = state;
+  const { internal: _internal, ...exposed } = state;
 
   return {
     ...host,
     ...exposed,
+    ...hostHelpers(state),
     get server() {
       return server;
     },
     reload,
-    setFolderLimit: (limit: number) => {
-      state.folderLimit = limit;
-    },
-    drainQueue(threadId: string) {
-      const [, ...rest] = state.queued.get(threadId) ?? [];
-      state.queued.set(threadId, rest);
-    },
     logs: () => current.harness.inspection.logEntries,
     rpcInvalidations: () => current.harness.inspection.experimental_rpcInvalidations,
     callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),
     runCli: (argv: string[], cliOptions: { threadId?: string; cwd?: string } = {}) =>
       current.harness.behavior.runCli(argv, cliOptions),
-    addThread: (overrides: Partial<Thread> & { id: string }) => {
-      const {
-        hasPendingInteraction,
-        environmentIsWorktree,
-        environmentBranchName,
-        activity,
-        ...rest
-      } = overrides;
-      const thread = withListFields(makeThreadResponse(rest), {
-        ...(hasPendingInteraction === undefined ? {} : { hasPendingInteraction }),
-        ...(environmentIsWorktree === undefined ? {} : { environmentIsWorktree }),
-        ...(environmentBranchName === undefined ? {} : { environmentBranchName }),
-        ...(activity === undefined ? {} : { activity }),
-      });
-      state.threads.set(thread.id, thread);
-      return thread;
-    },
-    updateThread: (threadId: string, patch: Partial<Thread>) => {
-      const thread = state.threads.get(threadId);
-      if (thread === undefined) throw new Error(`no thread ${threadId}`);
-      const next = { ...thread, ...patch };
-      state.threads.set(threadId, next);
-      return next;
-    },
-    addTask: (key: string, overrides?: Partial<Omit<FakeTask, "key">>) =>
-      addFakeTask(state, key, overrides),
-    attach: (taskId: string, threadId: string, presetName: string) =>
-      attachTaskThread(state, taskId, threadId, presetName),
-    report: (taskKey: string, threadId: string, body = "Final: done") => {
-      const task = state.tasks.tasks.find((item) => item.key === taskKey);
-      if (task === undefined) throw new Error(`no task ${taskKey}`);
-      const comment: FakeComment = {
-        id: ULID(state.nextSerial()),
-        taskId: task.id,
-        body,
-        authorName: "agent",
-        source: "agent",
-        threadId,
-        notifyParent: true,
-        delivery: { state: "delivered" },
-        createdAt: state.iso(),
-      };
-      state.tasks.comments.push(comment);
-      return comment;
-    },
+    resolveConfig: (overrides: Parameters<typeof makePluginAgentConfigurationContext>[0]) =>
+      current.harness.behavior.resolveAgentConfiguration(
+        makePluginAgentConfigurationContext(overrides),
+      ),
   };
 }
 
 export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
 
-export function crewSpawns(host: CaptainHost): Record<string, unknown>[] {
-  return host.harness.inspection.sdk
+export const crewSpawns = (host: CaptainHost): Record<string, unknown>[] =>
+  host.harness.inspection.sdk
     .callsTo("threads.spawn")
     .map(([args]) => args as Record<string, unknown>)
     .filter(
       (args) => !(args["pluginMetadata"] as Record<string, unknown> | undefined)?.["captain"],
     );
-}
 
 export async function newCaptain(
   host: CaptainHost,
   args: string[] = ["--name", "Plugins", "--repo", "bb-plugins"],
 ): Promise<string> {
-  const result = await host.harness.behavior.runCli(["new", ...args, "--json"]);
-  if (result.exitCode !== 0) {
+  const result = await host.runCli(["new", ...args, "--json"]);
+  if (result.exitCode !== 0)
     throw new Error(`captain new failed: ${result.stdout}${result.stderr}`);
-  }
-  const id = (JSON.parse(result.stdout) as { results: { id: string }[] }).results[0]?.id;
-  if (id === undefined) throw new Error("captain new printed no id");
+  const id = parseCliJson(result.stdout).results[0]?.["id"];
+  if (typeof id !== "string") throw new Error("captain new printed no id");
   return id;
 }
 
@@ -1627,11 +1467,7 @@ type CliJson = {
   results: Record<string, unknown>[];
   blockers: { reason: string; fix: string }[];
 };
-
-export function parseCliJson<T = CliJson>(stdout: string): T {
-  return JSON.parse(stdout) as T;
-}
-
+export const parseCliJson = <T = CliJson>(stdout: string): T => JSON.parse(stdout) as T;
 type SessionTaskSpec = string | ({ key: string } & Partial<Omit<FakeTask, "key">>);
 
 export async function captainSession(
@@ -1647,39 +1483,47 @@ export async function captainSession(
   if (dropRoutines) clearRoutines(host, captainId);
   for (const task of tasks ?? []) {
     if (typeof task === "string") host.addTask(task);
-    else {
-      const { key, ...overrides } = task;
-      host.addTask(key, overrides);
-    }
+    else host.addTask(task.key, task);
   }
   const run = (argv: string[], threadId?: string, cwd?: string) =>
     host.runCli(argv, {
-      ...(threadId !== undefined ? { threadId } : {}),
-      ...(cwd !== undefined ? { cwd } : {}),
+      ...(threadId !== undefined && { threadId }),
+      ...(cwd !== undefined && { cwd }),
     });
   const as = (argv: string[]) => run(argv, captainId);
+  const asJson = async <T = CliJson>(argv: string[], threadId = captainId) => {
+    const result = await run(argv.includes("--json") ? argv : [...argv, "--json"], threadId);
+    return { result, json: parseCliJson<T>(result.stdout) };
+  };
   const rpc = <T = unknown>(method: string, input: unknown = {}) =>
     host.callRpc(method, input) as Promise<T>;
   const dispatch = async (key: string, role = "Implement", extra: string[] = []) => {
-    const result = await as(["dispatch", key, "--role", role, ...extra, "--json"]);
+    const { result, json } = await asJson(["dispatch", key, "--role", role, ...extra]);
     if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}${result.stderr}`);
-    const thread = String(parseCliJson(result.stdout).results[0]?.["thread"] ?? "");
+    const thread = String(json.results[0]?.["thread"] ?? "");
     if (!thread) throw new Error(`dispatch returned no thread: ${result.stdout}`);
     return thread;
   };
-  const invalidations = () => host.rpcInvalidations().flat();
-  return { host, captainId, run, as, rpc, dispatch, invalidations };
+  return {
+    host,
+    captainId,
+    run,
+    as,
+    asJson,
+    rpc,
+    dispatch,
+    invalidations: () => host.rpcInvalidations().flat(),
+    resolveConfig: host.resolveConfig,
+  };
 }
 
 export const lastCrew = (host: CaptainHost) =>
   [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
 
-export function pendingInteraction(threadId: string, id: string, title = "Approve") {
-  return {
-    id,
-    threadId,
-    status: "pending",
-    createdAt: 1_000,
-    payload: { kind: "plugin", title, data: null },
-  };
-}
+export const pendingInteraction = (threadId: string, id: string, title = "Approve") => ({
+  id,
+  threadId,
+  status: "pending",
+  createdAt: 1_000,
+  payload: { kind: "plugin", title, data: null },
+});

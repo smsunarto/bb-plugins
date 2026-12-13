@@ -22,6 +22,7 @@ import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import {
   CAPTAIN,
   cleanupBannerTest,
+  deferred,
   loadCaptainSlots,
   makeAsk,
   makeBlocked,
@@ -153,9 +154,74 @@ function mockScrollTop(el: HTMLElement) {
   };
 }
 
-async function openOther(slot: ReturnType<typeof render>["slot"]) {
+type RenderResult = ReturnType<typeof render>;
+type OfFn = RenderResult["of"];
+
+async function openOther(slot: RenderResult["slot"]) {
   fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
   return slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+}
+
+const expectRpcInputs = (of: OfFn, method: string, expected: unknown[]) =>
+  waitFor(() => expect(of(method).map(({ input }) => input)).toEqual(expected));
+
+const expectBrowserLink = (el: HTMLElement, url: string) => {
+  expect(isSdkUrlLink(el)).toBe(true);
+  expect(el.getAttribute("href")).toBe(url);
+  expect(el.getAttribute("target")).toBe("_blank");
+  expect(el.getAttribute("rel")).toContain("noopener");
+};
+
+const activeListing = (overrides: Partial<ActiveTasksListing> = {}): ActiveTasksListing => ({
+  tasks: [],
+  total: 0,
+  truncated: false,
+  crewError: null,
+  unavailable: [],
+  ...overrides,
+});
+
+function watchLiveHead() {
+  let latest: string | undefined;
+  sdkHooks.onRpcQuery((method, result) => {
+    if (method === "shipReview") {
+      latest = (result as { data?: ShipReviewResult }).data?.liveHead;
+    }
+  });
+  return () => latest;
+}
+
+async function withSourceControl(
+  run: (taken: PullRequestReviewRequest[]) => Promise<void>,
+  cleanupAfter = true,
+) {
+  const taken: PullRequestReviewRequest[] = [];
+  const controller = new AbortController();
+  takePullRequestReviews((request) => {
+    taken.push(request);
+    return true;
+  }, controller.signal);
+  try {
+    await run(taken);
+  } finally {
+    controller.abort();
+    if (cleanupAfter) cleanup();
+  }
+}
+
+const OVERVIEW_OPEN_CALL = {
+  method: "openTab",
+  options: { tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" } },
+};
+
+const expectFollows = (before: Node, after: Node) =>
+  expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+const delayedAnswer = () => deferred<{ state: "answered"; warnings: string[] }>();
+
+function submitOther(box: HTMLTextAreaElement, value: string) {
+  fireEvent.change(box, { target: { value } });
+  fireEvent.submit(box.form!);
 }
 
 function directShipSummary(overrides: Parameters<typeof makeShipSummary>[0] = {}) {
@@ -245,6 +311,15 @@ function render(
   return { slot, calls, of };
 }
 
+async function renderCard(
+  items: Parameters<typeof render>[1] = [decision],
+  options?: Parameters<typeof render>[2],
+) {
+  const view = render(CAPTAIN, items, options);
+  const card = await view.slot.findByTestId("captain-needs-you");
+  return { ...view, card };
+}
+
 test("on a thread that is not a Captain, the banner reads only the Captain list and draws nothing", async () => {
   const { slot, calls } = render("thr_other", [decision]);
   await waitFor(() => expect(calls.map((call) => call.method)).toEqual(["captains"]));
@@ -269,14 +344,11 @@ test("two items show readable tabs in queue order and one answer panel", async (
   expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
   expect(slot.queryByRole("button", { name: /Grant read-only/u })).toBeNull();
   act(() => slot.getByRole("button", { name: "SQLite" }).click());
-  await waitFor(() =>
-    expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "SQLite" }]),
-  );
+  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "SQLite" }]);
 });
 
 test("a lone item has no header: no tabs, counts or age, and its title once", async () => {
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(slot.queryByRole("tab")).toBeNull();
   expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
@@ -288,8 +360,7 @@ test("a lone item has no header: no tabs, counts or age, and its title once", as
 });
 
 test("an item's task key sits on its title's line unless omitted or already in the title", async () => {
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   const row = slot.getByTestId("captain-title-row");
   const key = slot.getByTestId("captain-task-key");
   expect([...row.children].map((child) => child.textContent)).toEqual([
@@ -338,8 +409,7 @@ test("an item's task key sits on its title's line unless omitted or already in t
 
 test("a lone item with something snoozed keeps a header for its age and N later", async () => {
   const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;
-  const { slot } = render(CAPTAIN, [decision, later]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([decision, later]);
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(slot.getByText("1 later")).toBeDefined();
   const header = card.firstElementChild!;
@@ -364,17 +434,14 @@ test("arrow keys choose among three or more asks and keep tab focus", async () =
 });
 
 test("keys: a number answers, S skips, L hides it, Enter on the banner picks the recommended", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { of, card } = await renderCard();
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "s" });
   fireEvent.keyDown(card, { key: "L" });
-  await waitFor(() =>
-    expect(of("defer").map((call) => call.input)).toEqual([
-      { captainId: CAPTAIN, key: "ask:a1", action: "skip" },
-      { captainId: CAPTAIN, key: "ask:a1", action: "later" },
-    ]),
-  );
+  await expectRpcInputs(of, "defer", [
+    { captainId: CAPTAIN, key: "ask:a1", action: "skip" },
+    { captainId: CAPTAIN, key: "ask:a1", action: "later" },
+  ]);
   // Later hid the only item, so a number has nothing left to answer.
   fireEvent.keyDown(card, { key: "2" });
   expect(of("resolveAsk")).toEqual([]);
@@ -383,16 +450,11 @@ test("keys: a number answers, S skips, L hides it, Enter on the banner picks the
   const fresh = await again.slot.findByTestId("captain-needs-you");
   act(() => fresh.focus());
   fireEvent.keyDown(fresh, { key: "2" });
-  await waitFor(() =>
-    expect(again.of("resolveAsk").map((call) => call.input)).toEqual([
-      { askId: "a1", answer: "SQLite" },
-    ]),
-  );
+  await expectRpcInputs(again.of, "resolveAsk", [{ askId: "a1", answer: "SQLite" }]);
 });
 
 test("answer shortcuts use accessible attributes, with a labeled Remind me later and no visible Skip", async () => {
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   ["Redis", "SQLite", "No cache"].forEach((name, index) => {
     const button = slot.getByRole("button", { name: new RegExp(name, "u") });
     expect(button.getAttribute("aria-keyshortcuts")).toBe(String(index + 1));
@@ -407,8 +469,7 @@ test("answer shortcuts use accessible attributes, with a labeled Remind me later
 });
 
 test("unfocused and pointer-focused controls do not arm letter or number shortcuts", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, of, card } = await renderCard();
   fireEvent.keyDown(card, { key: "1" });
   const later = slot.getByRole("button", { name: "Remind me later" });
   fireEvent.pointerDown(later);
@@ -425,32 +486,23 @@ test("unfocused and pointer-focused controls do not arm letter or number shortcu
 });
 
 test("Enter picks the recommended option only when the banner itself has focus", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, of, card } = await renderCard();
   fireEvent.keyDown(slot.getByRole("button", { name: "Other…" }), { key: "Enter" });
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter" });
-  await waitFor(() =>
-    expect(of("resolveAsk").map((call) => call.input)).toEqual([{ askId: "a1", answer: "Redis" }]),
-  );
+  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "Redis" }]);
 });
 
 test("Other… answers in words; typing in it is not a key shortcut", async () => {
   const { slot, of } = render(CAPTAIN, [decision]);
   const box = await openOther(slot);
   fireEvent.keyDown(box, { key: "1" });
-  fireEvent.change(box, { target: { value: "Use the shared cache" } });
-  fireEvent.submit(box.closest("form")!);
-  await waitFor(() =>
-    expect(of("resolveAsk").map((call) => call.input)).toEqual([
-      { askId: "a1", answer: "Use the shared cache" },
-    ]),
-  );
+  submitOther(box, "Use the shared cache");
+  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "Use the shared cache" }]);
 });
 
 test("an answer the Captain does not have yet shows Sending… and no answer buttons", async () => {
-  const { slot } = render(CAPTAIN, [{ ...decision, answer: "SQLite" } as QueueItem]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([{ ...decision, answer: "SQLite" } as QueueItem]);
   expect(card.textContent).toContain('Answered "SQLite" · Sending…');
   expect(slot.queryByRole("button", { name: /Redis/u })).toBeNull();
   expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
@@ -494,12 +546,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     text: "Ship BBP-155: Direct-ship script follow-ups",
     detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
   });
-  let latestLiveHead: string | undefined;
-  sdkHooks.onRpcQuery((method, result) => {
-    if (method === "shipReview") {
-      latestLiveHead = (result as { data?: ShipReviewResult }).data?.liveHead;
-    }
-  });
+  const liveHead = watchLiveHead();
   const { slot } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null, liveHead: "matched" }),
   });
@@ -510,12 +557,9 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   const pathLine = slot.getByTestId("ship-path-line");
   expect(pathLine.textContent).toContain("Ships PR #285 into main");
   const prLink = within(pathLine).getByRole("link", { name: "Open PR #285 on GitHub" });
-  expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
   // The same GitHub PR link the in-progress rows use: browser-owned, so bb opens github.com outside bb.
   expect(prLink.getAttribute("data-testid")).toBe("ship-pr-link");
-  expect(isSdkUrlLink(prLink)).toBe(true);
-  expect(prLink.getAttribute("target")).toBe("_blank");
-  expect(prLink.getAttribute("rel")).toContain("noopener");
+  expectBrowserLink(prLink, "https://github.com/smsunarto/bb-plugins/pull/285");
   expect(prLink.textContent).toBe("PR #285");
   expect(card.textContent).toContain("Review passed · 1 round");
   // A clean CI pass is the expected case, so the ask does not say it.
@@ -526,16 +570,10 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(card.textContent).toContain("+135");
   expect(card.textContent).toContain("−42");
 
-  await waitFor(() => expect(latestLiveHead).toBe("matched"));
+  await waitFor(() => expect(liveHead()).toBe("matched"));
 
   // View diff asks Source Control to open the PR's Review tab beside the Captain thread once live head matches.
-  const taken: PullRequestReviewRequest[] = [];
-  const controller = new AbortController();
-  takePullRequestReviews((request) => {
-    taken.push(request);
-    return true;
-  }, controller.signal);
-  try {
+  await withSourceControl(async (taken) => {
     fireEvent.click(slot.getByRole("button", { name: "View diff" }));
     expect(taken).toEqual([
       {
@@ -545,9 +583,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
       },
     ]);
     expect(slot.inspection.navigateCalls).toEqual([]);
-  } finally {
-    controller.abort();
-  }
+  }, false);
 
   // When Source Control is unavailable and live head matched, View diff falls back to opening the PR on GitHub.
   fireEvent.click(slot.getByRole("button", { name: "View diff" }));
@@ -582,37 +618,16 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     totalAdditions: 12,
     totalDeletions: 4,
   });
-
-  const withSourceControl = async (run: (taken: PullRequestReviewRequest[]) => Promise<void>) => {
-    const taken: PullRequestReviewRequest[] = [];
-    const controller = new AbortController();
-    takePullRequestReviews((request) => {
-      taken.push(request);
-      return true;
-    }, controller.signal);
-    try {
-      await run(taken);
-    } finally {
-      controller.abort();
-      cleanup();
-    }
-  };
+  const renderShip = (
+    summary: typeof baseSummary,
+    shipReview: NonNullable<Parameters<typeof render>[2]>["shipReview"],
+  ) => render(CAPTAIN, [makeShipAsk(summary, { since: decision.since })], { shipReview });
 
   // 1. Lookup pending -> opens pinned compare, then switches to Source Control once live head matches.
   await withSourceControl(async (taken) => {
-    let latestLiveHead: string | undefined;
-    sdkHooks.onRpcQuery((method, result) => {
-      if (method === "shipReview") {
-        latestLiveHead = (result as { data?: ShipReviewResult }).data?.liveHead;
-      }
-    });
-    let resolveReview!: (value: ShipReviewResult) => void;
-    const pendingReview = new Promise<ShipReviewResult>((resolve) => {
-      resolveReview = resolve;
-    });
-    const { slot, of } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
-      shipReview: () => pendingReview,
-    });
+    const liveHead = watchLiveHead();
+    const pendingReview = deferred<ShipReviewResult>();
+    const { slot, of } = renderShip(baseSummary, () => pendingReview.promise);
     await slot.findByTestId("ship-work-summary");
     await waitFor(() => expect(of("shipReview").length).toBe(1));
 
@@ -621,78 +636,72 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
 
     // 4. Head matched -> opens Source Control for the live PR.
-    resolveReview({ summary: baseSummary, unavailableReason: null, liveHead: "matched" });
-    await waitFor(() => expect(latestLiveHead).toBe("matched"));
+    pendingReview.resolve({ summary: baseSummary, unavailableReason: null, liveHead: "matched" });
+    await waitFor(() => expect(liveHead()).toBe("matched"));
     fireEvent.click(slot.getByRole("button", { name: "View diff" }));
     expect(taken).toEqual([{ url: prUrl, threadId: CAPTAIN, navigating: false }]);
     expect(slot.inspection.navigateCalls).toHaveLength(1);
     sdkHooks.onRpcQuery(null);
   });
 
-  // 2a. Lookup failed on server (liveHead: "unknown") -> opens pinned compare, never Source Control.
-  await withSourceControl(async (taken) => {
-    let latestLiveHead: string | undefined;
-    sdkHooks.onRpcQuery((method, result) => {
-      if (method === "shipReview") {
-        latestLiveHead = (result as { data?: ShipReviewResult }).data?.liveHead;
-      }
-    });
-    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
-      shipReview: () => ({ summary: baseSummary, unavailableReason: null, liveHead: "unknown" }),
-    });
-    await slot.findByTestId("ship-work-summary");
-    await waitFor(() => expect(latestLiveHead).toBe("unknown"));
-
-    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-    expect(taken).toEqual([]);
-    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
-    sdkHooks.onRpcQuery(null);
-  });
-
-  // 2b. Lookup failed with RPC error -> opens pinned compare, never Source Control.
-  await withSourceControl(async (taken) => {
-    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
-      shipReview: () => Promise.reject(new Error("gh pr view failed")),
-    });
-    await slot.findByTestId("ship-error-reason");
-
-    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-    expect(taken).toEqual([]);
-    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
-  });
-
-  // 3. Head moved -> opens pinned compare, never Source Control or live PR.
   const movedSummary = {
     ...baseSummary,
     headMoved: { currentHead: movedHead, source: "pr" as const },
   };
   expect(toShipPreview(movedSummary).mergeBase).toBe(mergeBase);
-  await withSourceControl(async (taken) => {
-    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
-      shipReview: () => ({ summary: movedSummary, unavailableReason: null, liveHead: "moved" }),
+  for (const scenario of [
+    // 2a. Lookup failed on server (liveHead: "unknown") -> opens pinned compare, never Source Control.
+    {
+      shipReview: () => ({
+        summary: baseSummary,
+        unavailableReason: null,
+        liveHead: "unknown" as const,
+      }),
+      ready: async (slot: RenderResult["slot"], liveHead: () => string | undefined) => {
+        await slot.findByTestId("ship-work-summary");
+        await waitFor(() => expect(liveHead()).toBe("unknown"));
+      },
+    },
+    // 2b. Lookup failed with RPC error -> opens pinned compare, never Source Control.
+    {
+      shipReview: () => Promise.reject(new Error("gh pr view failed")),
+      ready: (slot: RenderResult["slot"]) => slot.findByTestId("ship-error-reason"),
+    },
+    // 3. Head moved -> opens pinned compare, never Source Control or live PR.
+    {
+      shipReview: () => ({
+        summary: movedSummary,
+        unavailableReason: null,
+        liveHead: "moved" as const,
+      }),
+      ready: async (slot: RenderResult["slot"]) => {
+        expect((await slot.findByTestId("ship-head-moved")).textContent).toContain(
+          "showing reviewed aaaaaaa only",
+        );
+      },
+    },
+  ]) {
+    await withSourceControl(async (taken) => {
+      const liveHead = watchLiveHead();
+      const { slot } = renderShip(baseSummary, scenario.shipReview);
+      await scenario.ready(slot, liveHead);
+      fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+      expect(taken).toEqual([]);
+      expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+      sdkHooks.onRpcQuery(null);
     });
-    const movedNote = await slot.findByTestId("ship-head-moved");
-    expect(movedNote.textContent).toContain("showing reviewed aaaaaaa only");
-
-    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-    expect(taken).toEqual([]);
-    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
-  });
+  }
 
   // 5. Warm Retry after a matched head -> pinned compare while refetch is in flight, never stale Source Control match.
   await withSourceControl(async (taken) => {
     let reads = 0;
-    let resolveRefresh!: (value: ShipReviewResult) => void;
-    const slowRefresh = new Promise<ShipReviewResult>((resolve) => {
-      resolveRefresh = resolve;
-    });
+    const slowRefresh = deferred<ShipReviewResult>();
     const staleChecksMatched = { ...baseSummary, checksStale: true };
-    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
-      shipReview: () =>
-        ++reads === 1
-          ? { summary: staleChecksMatched, liveHead: "matched", unavailableReason: null }
-          : slowRefresh,
-    });
+    const { slot } = renderShip(baseSummary, () =>
+      ++reads === 1
+        ? { summary: staleChecksMatched, liveHead: "matched", unavailableReason: null }
+        : slowRefresh.promise,
+    );
     const retry = await slot.findByRole("button", { name: "Retry" });
     const clickDiff = () => fireEvent.click(slot.getByRole("button", { name: "View diff" }));
 
@@ -706,7 +715,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     expect(taken).toHaveLength(1);
     expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
 
-    resolveRefresh({
+    slowRefresh.resolve({
       summary: { ...staleChecksMatched, headMoved: { currentHead: movedHead, source: "pr" } },
       liveHead: "moved",
       unavailableReason: null,
@@ -724,23 +733,18 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
   const singleCommitMoved = makeShipSummary({
     head: reviewedHead,
     mergeBase: null,
-    pr: {
-      number: 285,
-      title: "Single commit moved PR",
-      url: prUrl,
-      state: "open",
-      baseBranch: "main",
-      headSha: movedHead,
-    },
+    pr: { ...baseSummary.pr!, title: "Single commit moved PR", headSha: movedHead },
     headMoved: { currentHead: movedHead, source: "pr" },
     commits: [{ sha: reviewedHead, subject: "feat: only commit" }],
     files: [fileChange("plugins/captain/src/app/ship-ask.tsx", 4, 1)],
     totalAdditions: 4,
     totalDeletions: 1,
   });
-  const singleSlot = render(CAPTAIN, [makeShipAsk(singleCommitMoved, { since: decision.since })], {
-    shipReview: () => ({ summary: singleCommitMoved, unavailableReason: null, liveHead: "moved" }),
-  }).slot;
+  const singleSlot = renderShip(singleCommitMoved, () => ({
+    summary: singleCommitMoved,
+    unavailableReason: null,
+    liveHead: "moved",
+  })).slot;
   await singleSlot.findByTestId("ship-head-moved");
   fireEvent.click(singleSlot.getByRole("button", { name: "View diff" }));
   expect(singleSlot.inspection.navigateCalls).toEqual([
@@ -753,9 +757,11 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
 
   // Multi-commit moved PR without mergeBase hides View diff rather than opening the live PR.
   const noBaseMoved = { ...movedSummary, mergeBase: null };
-  const noBaseSlot = render(CAPTAIN, [makeShipAsk(noBaseMoved, { since: decision.since })], {
-    shipReview: () => ({ summary: noBaseMoved, unavailableReason: null, liveHead: "moved" }),
-  }).slot;
+  const noBaseSlot = renderShip(noBaseMoved, () => ({
+    summary: noBaseMoved,
+    unavailableReason: null,
+    liveHead: "moved",
+  })).slot;
   await noBaseSlot.findByTestId("ship-head-moved");
   expect(noBaseSlot.queryByRole("button", { name: "View diff" })).toBeNull();
 });
@@ -854,8 +860,7 @@ function autoLayOut(initial: Parameters<typeof layOut>[0]) {
 
 test("More shows only when the two-line box cuts the detail off, and follows new content", async () => {
   const layout = autoLayOut({ lines: 2, content: 2 });
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   // The detail shows collapsed, with nothing to open.
   expect(card.textContent).toContain("Builds re-download deps.");
   expect(slot.queryByRole("button", { name: "More" })).toBeNull();
@@ -875,8 +880,7 @@ test("More shows in the same paint as clipped text, and stays hidden with nothin
   expect(plain.slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
   cleanup();
   const layout = autoLayOut({ lines: 0, content: 0 });
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   expect(slot.queryByRole("button", { name: "More" })).toBeNull();
   // bb's renderer fills the box after the first commit; the browser measures before it paints.
   layout.measure({ lines: 2, content: 4 });
@@ -898,8 +902,7 @@ test("a code block, diagram, table or image in two lines that fit still offers M
   for (const [kind, block] of Object.entries(blocks)) {
     const layout = layOut({ lines: 2, content: 2 });
     try {
-      const { slot } = render(CAPTAIN, [decision]);
-      const card = await slot.findByTestId("captain-needs-you");
+      const { slot, card } = await renderCard();
       expect(slot.queryByRole("button", { name: "More" }), kind).toBeNull();
       // The block arrives with bb's renderer, after the first commit; the box takes its size.
       card.querySelector("[data-detail-box] [data-testid=bb-markdown]")!.append(block());
@@ -915,8 +918,7 @@ test("a code block, diagram, table or image in two lines that fit still offers M
 test("new detail text under a box that keeps its size is measured afresh", async () => {
   const layout = autoLayOut({ lines: 2, content: 2 });
   let detail = decision.detail;
-  const { slot } = render(CAPTAIN, () => [{ ...decision, detail } as QueueItem]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard(() => [{ ...decision, detail } as QueueItem]);
   expect(slot.queryByRole("button", { name: "More" })).toBeNull();
   // A refetch brings a longer detail for the same ask; the two-line box stays two lines tall.
   detail =
@@ -929,8 +931,7 @@ test("new detail text under a box that keeps its size is measured afresh", async
 
 test("scrolling the open detail keeps its place, and collapsing resets scroll to the top", async () => {
   autoLayOut({ lines: 2, content: 12 });
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
   const scroll = mockScrollTop(box);
   act(() => slot.getByRole("button", { name: "More" }).click());
@@ -945,8 +946,7 @@ test("scrolling the open detail keeps its place, and collapsing resets scroll to
 
 test("Less keeps focus: the open detail fits its box, yet the toggle stays and reads More", async () => {
   const layout = autoLayOut({ lines: 2, content: 4 });
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   act(() => slot.getByRole("button", { name: "More" }).click());
   // Open, the box holds every line, as it does in a browser.
   layout.relayout({ lines: 2, content: 4 });
@@ -960,8 +960,7 @@ test("Less keeps focus: the open detail fits its box, yet the toggle stays and r
 
 test("More is a plain text disclosure at the text's start: hover lightens, a press dims and never fills", async () => {
   autoLayOut({ lines: 2, content: 4 });
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   const more = slot.getByRole("button", { name: "More" });
   const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
   for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
@@ -977,8 +976,7 @@ test("More is a plain text disclosure at the text's start: hover lightens, a pre
 
 test("when Less finds the preview now fits, More goes and focus moves to the banner", async () => {
   const layout = autoLayOut({ lines: 2, content: 4 });
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, of, card } = await renderCard();
   act(() => slot.getByRole("button", { name: "More" }).click());
   // Wider while open, or shorter after a refetch: two lines now hold it all.
   layout.relayout({ lines: 4, content: 4 });
@@ -994,8 +992,7 @@ test("when Less finds the preview now fits, More goes and focus moves to the ban
 });
 
 test("a held Enter that repeats onto the banner answers nothing", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { of, card } = await renderCard();
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter", repeat: true });
   await new Promise((settle) => setTimeout(settle, 30));
@@ -1004,8 +1001,7 @@ test("a held Enter that repeats onto the banner answers nothing", async () => {
 
 test("the next item starts collapsed, whatever the last one showed", async () => {
   autoLayOut({ lines: 2, content: 4 });
-  const { slot } = render(CAPTAIN, [decision, access]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([decision, access]);
   expect(card.textContent).toContain("Grant the crew a deploy key");
   act(() => slot.getByRole("button", { name: "More" }).click());
   act(() => slot.getByRole("tab", { name: /Pick the cache backend/u }).click());
@@ -1044,16 +1040,14 @@ function focusHiddenLink(
 
 test("Tab onto a link hidden in the collapsed detail opens it", async () => {
   autoLayOut({ lines: 2, content: 4 });
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   focusHiddenLink(card, "keyboard");
   expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
 });
 
 test("a click on a chip in the collapsed detail acts and leaves the detail as it was", async () => {
   autoLayOut({ lines: 2, content: 4 });
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   const { link, scrollTop } = focusHiddenLink(card, "pointer");
   const clicks: Event[] = [];
   link.addEventListener("click", (event) => {
@@ -1081,8 +1075,7 @@ function clampedPlan(card: HTMLElement) {
 
 test("Tab onto a link hidden in the collapsed plan opens it and scrolls the link into view", async () => {
   const detail = Array.from({ length: 40 }, (_, index) => `Step ${index + 1}.`).join("\n\n");
-  const { slot } = render(CAPTAIN, [{ ...planDecision, detail }]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([{ ...planDecision, detail }]);
   const read = slot.getByRole("button", { name: "Read plan" });
   expect(read.getAttribute("aria-expanded")).toBe("false");
   const { link, scrollIntoView } = focusHiddenLink(card, "keyboard", clampedPlan(card));
@@ -1096,8 +1089,7 @@ test("Tab onto a link hidden in the collapsed plan opens it and scrolls the link
 });
 
 test("a table scrolling sideways inside the collapsed plan leaves it closed", async () => {
-  const { slot } = render(CAPTAIN, [planDecision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([planDecision]);
   const clamp = clampedPlan(card);
   const table = document.createElement("div");
   table.style.overflowX = "auto";
@@ -1119,8 +1111,7 @@ test("a table scrolling sideways inside the collapsed plan leaves it closed", as
 });
 
 test("a pointer focus on a link in the collapsed plan leaves it closed at its first lines", async () => {
-  const { slot } = render(CAPTAIN, [planDecision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([planDecision]);
   const { scrollTop } = focusHiddenLink(card, "pointer", clampedPlan(card));
   expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
     "false",
@@ -1152,8 +1143,7 @@ test("an item that arrives while the snooze menu is open is not the one snoozed"
 });
 
 test("Remind me later's menu snoozes the item on show until the picked preset", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot, of } = await renderCard();
   const before = Date.now();
   snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "Tomorrow 9 AM");
   await waitFor(() =>
@@ -1175,18 +1165,7 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
   expect(row.textContent).toBe("All clearOverview");
   expect(row.querySelector("ul")).toBeNull();
   fireEvent.click(overview);
-  expect(slot.experimental_panelCalls).toEqual([
-    {
-      method: "openTab",
-      options: {
-        tab: {
-          id: "overview",
-          context: { kind: "thread" },
-          availability: "fixed",
-        },
-      },
-    },
-  ]);
+  expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
   expect(calls.map(({ method }) => method).sort()).toEqual([
     "activeTasks",
     "asks",
@@ -1204,8 +1183,7 @@ test("unavailable crew does not report All clear", async () => {
 });
 
 test("when the crew read fails, asks still show, the card says so, and Skip still works", async () => {
-  const { slot, of } = render(CAPTAIN, [decision], { crewFails: true });
-  const card = await slot.findByTestId("captain-needs-you");
+  const { of, card } = await renderCard([decision], { crewFails: true });
   await waitFor(() => expect(card.textContent).toContain("crew not read"));
   expect(card.textContent).toContain("Pick the cache backend");
   act(() => card.focus());
@@ -1299,8 +1277,7 @@ test("changing the selected side-panel tab does not rerender CaptainGate or Bann
     if (method === "asks") renderCounts.asks += 1;
   });
 
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   const before = { ...renderCounts };
   expect(before.captains).toBeGreaterThan(0);
   expect(before.asks).toBeGreaterThan(0);
@@ -1320,21 +1297,13 @@ test("changing the selected side-panel tab does not rerender CaptainGate or Bann
   act(() => {
     sdkHooks.setPanelTabs({ open: true, selectedKey: "info", tabs });
   });
-  expect(slot.inspection.experimental_panelCalls).toEqual([
-    {
-      method: "openTab",
-      options: {
-        tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" },
-      },
-    },
-  ]);
+  expect(slot.inspection.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
   expect(renderCounts).toEqual(before);
 });
 
 test("a ship panel does not answer on implicit Enter, uses plain action labels with tooltips, and Ship/Don't ship + shortcuts work", async () => {
   const ship = { ...decision, askKind: "ship", options: ["Ship", "Hold"] } as const;
-  const { slot, of } = render(CAPTAIN, [{ ...ship, options: [...ship.options] }]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, of, card } = await renderCard([{ ...ship, options: [...ship.options] }]);
   act(() => card.focus());
   fireEvent.keyDown(card, { key: "Enter" });
   expect(of("resolveAsk")).toEqual([]);
@@ -1472,20 +1441,15 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
       items: [{ name: "Test", state: "passed", url: null }],
     },
   });
-  let rejectGate!: (error: Error) => void;
-  const pending = new Promise<never>((_resolve, reject) => {
-    rejectGate = reject;
-  });
+  const pending = deferred<ShipReviewResult>();
   const { slot } = render(
     CAPTAIN,
     [makeShipAsk(summary, { task: "PLUG-8", since: decision.since })],
-    {
-      shipReview: () => pending,
-    },
+    { shipReview: () => pending.promise },
   );
   await slot.findByTestId("ship-work-summary");
 
-  rejectGate(new Error("gh auth expired"));
+  pending.reject(new Error("gh auth expired"));
   expect((await slot.findByTestId("ship-error-reason")).textContent).toContain("gh auth expired");
   const checksBadge = slot.getByTestId("ship-checks-badge");
   expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
@@ -1612,8 +1576,7 @@ test("two in-flight answers each have a selectable Sending panel until delivered
 
 test("a short plain line has neither fade nor More", async () => {
   autoLayOut({ lines: 1, content: 1 });
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   expect(slot.queryByRole("button", { name: "More" })).toBeNull();
   expect(card.querySelector("[data-preview-fade]")).toBeNull();
 });
@@ -1623,8 +1586,7 @@ test.each([
   ["code", "<button>Copy</button><pre><code>bun test</code></pre>"],
 ])("a single-line %s preview that hides part of the block offers More", async (_kind, markup) => {
   const layout = autoLayOut({ lines: 1, content: 1 });
-  const { slot } = render(CAPTAIN, [decision]);
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard();
   const frame = document.createElement("div");
   frame.innerHTML = markup;
   card.querySelector("[data-detail-box]")!.append(frame);
@@ -1635,8 +1597,7 @@ test.each([
 
 test("a single line clipped horizontally offers More", async () => {
   autoLayOut({ lines: 1, content: 1, horizontalOverflow: true });
-  const { slot } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard();
   fireEvent.click(slot.getByRole("button", { name: "More" }));
   expect(slot.getByRole("button", { name: "Less" })).toBeDefined();
 });
@@ -1666,8 +1627,7 @@ test("a rejected typed answer leaves the draft focused in the answer row", async
   const response = delayedAnswer();
   const { slot } = render(CAPTAIN, [decision], { resolve: () => response.promise });
   const input = await openOther(slot);
-  fireEvent.change(input, { target: { value: "Keep it local" } });
-  fireEvent.submit(input.form!);
+  submitOther(input, "Keep it local");
   expect(input.readOnly).toBe(true);
   expect(document.activeElement).toBe(input);
   await act(async () => response.reject(new Error("Try again")));
@@ -1705,9 +1665,7 @@ test("Retry on an undelivered answer's health row sends the recorded answer by t
   const { slot, of } = render(CAPTAIN, [undelivered]);
   const retry = await slot.findByRole("button", { name: /Retry/u });
   act(() => retry.click());
-  await waitFor(() =>
-    expect(of("resolveAsk").map((call) => call.input)).toEqual([{ askId: "a1" }]),
-  );
+  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1" }]);
 });
 
 describe("Other… applies the answer rule", () => {
@@ -1765,24 +1723,11 @@ test("exactly 4,000 characters sends; on a touch keyboard Return is a new line",
   }
 });
 
-function delayedAnswer() {
-  type Acknowledgement = { state: "answered"; warnings: string[] };
-  let resolve!: (result: Acknowledgement) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<Acknowledgement>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
 test("refreshing the final ask away keeps focus on the banner through All clear", async () => {
   const response = delayedAnswer();
   let items = [decision];
   const { slot, of } = render(CAPTAIN, () => items, { resolve: () => response.promise });
-  const input = await openOther(slot);
-  fireEvent.change(input, { target: { value: "Use the shared cache" } });
-  fireEvent.submit(input.form!);
+  submitOther(await openOther(slot), "Use the shared cache");
   await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
   items = [];
   await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
@@ -1795,9 +1740,7 @@ test("refreshing the final ask away keeps focus on the banner through All clear"
 test("revisiting a typed answer blocks a second answer until the refreshed queue arrives", async () => {
   const response = delayedAnswer();
   const { slot, of } = render(CAPTAIN, [decision, access], { resolve: () => response.promise });
-  const input = await openOther(slot);
-  fireEvent.change(input, { target: { value: "Read-only for a day" } });
-  fireEvent.submit(input.form!);
+  submitOther(await openOther(slot), "Read-only for a day");
   await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
   fireEvent.click(slot.getByRole("tab", { name: /Pick the cache/u }));
   expect(slot.getByRole("button", { name: "SQLite" })).toBeDefined();
@@ -1815,9 +1758,7 @@ test.each(["answered", "failed"] as const)(
     const { slot, of } = render(CAPTAIN, [decision, access], {
       resolve: () => response.promise,
     });
-    const first = await openOther(slot);
-    fireEvent.change(first, { target: { value: "Read-only, for one day" } });
-    fireEvent.submit(first.form!);
+    submitOther(await openOther(slot), "Read-only, for one day");
     await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
 
     fireEvent.click(slot.getByRole("tab", { name: /Pick the cache/u }));
@@ -1847,9 +1788,7 @@ test("refresh removing the submitting editor restores focus and arms the next as
     resolve: ({ askId }) =>
       askId === access.id ? response.promise : Promise.resolve({ state: "answered", warnings: [] }),
   });
-  const first = await openOther(slot);
-  fireEvent.change(first, { target: { value: "Read-only, for one day" } });
-  fireEvent.submit(first.form!);
+  submitOther(await openOther(slot), "Read-only, for one day");
   await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
   recorded = true;
   await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
@@ -1905,14 +1844,11 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
   const controller = new AbortController();
   const dispose = watchNewTabClicks(document, controller.signal);
 
-  let resolveCrew!: (value: { items: QueueItem[] }) => void;
-  const crewPromise = new Promise<{ items: QueueItem[] }>((resolve) => {
-    resolveCrew = resolve;
-  });
+  const crewPromise = deferred<{ items: QueueItem[] }>();
   let currentAsks: QueueItem[] = [decision];
   const { slot } = renderCaptainBanner(banner, {
     asks: () => currentAsks,
-    rpc: { crew: () => crewPromise },
+    rpc: { crew: () => crewPromise.promise },
   });
 
   // Ask renders while crew is still pending, mounting Queue and setting root.
@@ -1940,7 +1876,7 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
 
   slot.container.append(...Array.from(hostSection.childNodes));
   hostSection.remove();
-  await act(async () => resolveCrew({ items: [] }));
+  await act(async () => crewPromise.resolve({ items: [] }));
   await slot.findByText("All clear");
   dispose();
 });
@@ -2075,14 +2011,7 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   expect(slot.getByTestId("captain-in-progress-list")).toBeDefined();
 
   fireEvent.click(slot.getByRole("button", { name: "Overview" }));
-  expect(slot.experimental_panelCalls).toEqual([
-    {
-      method: "openTab",
-      options: {
-        tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" },
-      },
-    },
-  ]);
+  expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
 });
 
 const PR_CHANGE_KEY = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-203";
@@ -2229,20 +2158,17 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
   const row = slot.getByRole("link", { name: /BBP-331/u });
   const pr = slot.getByRole("link", { name: "PR #42 on GitHub" });
   expect(pr.getAttribute("data-testid")).toBe("captain-task-pr-link");
-  expect(isSdkUrlLink(pr)).toBe(true);
   // One PR: no overflow.
   expect(slot.queryByTestId("captain-task-pr-overflow")).toBeNull();
-  expect(pr.getAttribute("href")).toBe(PR_42.url);
   // An explicit target keeps the anchor browser-owned: github.com opens in the browser, not in bb.
-  expect(pr.getAttribute("target")).toBe("_blank");
-  expect(pr.getAttribute("rel")).toContain("noopener");
+  expectBrowserLink(pr, PR_42.url);
   expect(pr.textContent).toBe("PR #42");
   // The row still opens its change.
   expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF);
   // A sibling after the row link, never nested in it: its own focus stop, in reading order.
   expect(row.contains(pr)).toBe(false);
   expect(pr.parentElement).toBe(row.parentElement);
-  expect(row.compareDocumentPosition(pr) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expectFollows(row, pr);
   pr.focus();
   expect(document.activeElement).toBe(pr);
   row.focus();
@@ -2261,12 +2187,8 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
   const crewRow = slot.getByRole("link", { name: /BBP-332/u });
   const crewPr = slot.getByRole("link", { name: "PR #377 on GitHub" });
   const crewButton = slot.getByRole("button", { name: /open BBP-332's Implement thread/u });
-  expect(
-    crewRow.compareDocumentPosition(crewButton) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    crewButton.compareDocumentPosition(crewPr) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
+  expectFollows(crewRow, crewButton);
+  expectFollows(crewButton, crewPr);
   expect(crewPr.parentElement?.lastElementChild).toBe(crewPr);
   fireEvent.click(crewPr);
   fireEvent.click(crewRow);
@@ -2295,7 +2217,7 @@ test("a row with several candidate PRs links the first and lists every one behin
   }
   // Both are siblings after the row link, in reading order, each its own focus stop.
   expect(row.contains(first) || row.contains(more)).toBe(false);
-  expect(first.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expectFollows(first, more);
   expect(more.parentElement?.lastElementChild).toBe(more);
 
   act(() => more.focus());
@@ -2306,10 +2228,7 @@ test("a row with several candidate PRs links the first and lists every one behin
     "PR #43 on GitHub",
   ]);
   for (const [item, pr] of items.map((item, index) => [item, [PR_42, PR_43][index]!] as const)) {
-    expect(isSdkUrlLink(item)).toBe(true);
-    expect(item.getAttribute("href")).toBe(pr.url);
-    expect(item.getAttribute("target")).toBe("_blank");
-    expect(item.getAttribute("rel")).toContain("noopener");
+    expectBrowserLink(item, pr.url);
   }
   // Each opens in the browser: bb records no navigation, and the row does not open.
   fireEvent.click(items[1]!);
@@ -2318,8 +2237,7 @@ test("a row with several candidate PRs links the first and lists every one behin
 });
 
 test("when an ask is open, it takes priority and the header offers no in-progress toggle; Overview keeps the tasks", async () => {
-  const { slot } = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
-  const card = await slot.findByTestId("captain-needs-you");
+  const { slot, card } = await renderCard([decision], { tasks: activeTasksFixture });
   expect(slot.getByText("Pick the cache backend")).toBeDefined();
   expect(within(card).queryByRole("button", { name: /in progress/u })).toBeNull();
   expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
@@ -2327,23 +2245,13 @@ test("when an ask is open, it takes priority and the header offers no in-progres
 
 test("loading, failed, and incomplete activeTasks states never falsely report All clear", async () => {
   // Loading state reserves the row with aria-busy and never shows All clear.
-  let resolveTasks: (listing: ActiveTasksListing) => void = () => undefined;
-  const loadingView = render(CAPTAIN, [], {
-    tasksListing: () =>
-      new Promise<ActiveTasksListing>((resolve) => {
-        resolveTasks = resolve;
-      }),
-  });
-  const loadingRow = await loadingView.slot.findByTestId("captain-tasks-loading");
-  expect(loadingRow.getAttribute("aria-busy")).toBe("true");
+  const pendingTasks = deferred<ActiveTasksListing>();
+  const loadingView = render(CAPTAIN, [], { tasksListing: () => pendingTasks.promise });
+  expect(
+    (await loadingView.slot.findByTestId("captain-tasks-loading")).getAttribute("aria-busy"),
+  ).toBe("true");
   expect(loadingView.slot.queryByText("All clear")).toBeNull();
-  resolveTasks({
-    tasks: [],
-    total: 0,
-    truncated: false,
-    crewError: null,
-    unavailable: [],
-  });
+  pendingTasks.resolve(activeListing());
   await loadingView.slot.findByText("All clear");
   cleanup();
 
@@ -2357,7 +2265,7 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
         });
       }
       if (shouldFail === "error") throw new Error("Tasks did not answer");
-      return { tasks: [], total: 0, truncated: false, crewError: null, unavailable: [] };
+      return activeListing();
     },
   });
   await failedView.slot.findByText("Couldn’t load tasks");
@@ -2371,29 +2279,10 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
   cleanup();
 
   // Incomplete states with no active tasks never claim All clear.
-  const incompleteCases: [ActiveTasksListing, string][] = [
-    [
-      {
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
-        unavailable: ["WebApp"],
-      },
-      "Couldn’t load WebApp",
-    ],
-    [
-      {
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: "crew snapshot timed out",
-        unavailable: [],
-      },
-      "Crew unavailable",
-    ],
-  ];
-  for (const [listing, expected] of incompleteCases) {
+  for (const [listing, expected] of [
+    [activeListing({ unavailable: ["WebApp"] }), "Couldn’t load WebApp"],
+    [activeListing({ crewError: "crew snapshot timed out" }), "Crew unavailable"],
+  ] as const) {
     const view = render(CAPTAIN, [], { tasksListing: () => listing });
     await view.slot.findByText(expected);
     expect(view.slot.queryByText("All clear")).toBeNull();
@@ -2402,13 +2291,12 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
 
   // Active tasks with crewError still list the tasks and label Crew unavailable.
   const partialView = render(CAPTAIN, [], {
-    tasksListing: () => ({
-      tasks: [{ ...activeTasksFixture[2]!, crew: null }],
-      total: 1,
-      truncated: false,
-      crewError: "bb threads offline",
-      unavailable: [],
-    }),
+    tasksListing: () =>
+      activeListing({
+        tasks: [{ ...activeTasksFixture[2]!, crew: null }],
+        total: 1,
+        crewError: "bb threads offline",
+      }),
   });
   const list = await partialView.slot.findByTestId("captain-in-progress-list");
   expect(list.textContent).toContain("Crew unavailable");
@@ -2591,8 +2479,7 @@ test("blocked crew item outranks asks, opens its thread, and exposes Remind me l
     task: "BBP-162",
     since: NOW - 10_000,
   });
-  const { slot, calls } = render(CAPTAIN, [decision], { crew: [blocked] });
-  await slot.findByTestId("captain-needs-you");
+  const { slot, calls } = await renderCard([decision], { crew: [blocked] });
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
   fireEvent.click(slot.getByRole("button", { name: "Open thread" }));
   expect(slot.inspection.navigateCalls).toEqual([
@@ -2628,8 +2515,7 @@ test("with everything snoozed, All clear keeps an `N later` chip that opens Over
 });
 
 test("Pick a time… snoozes until the local date and time typed", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot, of } = await renderCard();
   snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "Pick a time…");
   const dialog = await within(document.body).findByTestId("captain-snooze-pick");
   const input = within(dialog).getByLabelText("Until");
@@ -2653,28 +2539,19 @@ test("Pick a time… snoozes until the local date and time typed", async () => {
 describe("Other… drafts", () => {
   test("a half-typed answer survives a remount and a reload, and goes once sent", async () => {
     const first = render(CAPTAIN, [decision]);
-    await first.slot.findByTestId("captain-needs-you");
-    act(() => first.slot.getByRole("button", { name: "Other…" }).click());
-    fireEvent.change(first.slot.getByRole("textbox", { name: "Your answer" }), {
-      target: { value: "Valkey, if" },
-    });
+    fireEvent.change(await openOther(first.slot), { target: { value: "Valkey, if" } });
     cleanup();
     // A reload: nothing kept in memory, only what localStorage holds.
     resetDraftCache();
     const second = render(CAPTAIN, [decision]);
-    await second.slot.findByTestId("captain-needs-you");
-    const other = second.slot.getByRole("button", { name: "Other…" });
+    const other = await second.slot.findByRole("button", { name: "Other…" });
     expect(other.hasAttribute("data-captain-other-draft")).toBe(true);
-    act(() => other.click());
-    const box = second.slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+    const box = await openOther(second.slot);
     expect(box.value).toBe("Valkey, if");
-    fireEvent.change(box, { target: { value: "Valkey, if it is free" } });
-    fireEvent.submit(box.closest("form")!);
-    await waitFor(() =>
-      expect(second.of("resolveAsk").map((call) => call.input)).toEqual([
-        { askId: "a1", answer: "Valkey, if it is free" },
-      ]),
-    );
+    submitOther(box, "Valkey, if it is free");
+    await expectRpcInputs(second.of, "resolveAsk", [
+      { askId: "a1", answer: "Valkey, if it is free" },
+    ]);
     await waitFor(() =>
       expect(Object.keys(window.localStorage).some((key) => key.includes("other-draft"))).toBe(
         false,
@@ -2683,18 +2560,17 @@ describe("Other… drafts", () => {
   });
 
   test("Alt-click and Shift-click put an option in Other… instead of sending it", async () => {
-    const { slot, of } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
+    const { slot, of } = await renderCard();
     const sqlite = slot.getByRole("button", { name: /SQLite/u });
     expect(sqlite.getAttribute("title")).toContain("Alt- or Shift-click");
     fireEvent.click(sqlite, { altKey: true });
-    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
     expect(box.value).toBe("SQLite ");
     expect(document.activeElement).toBe(box);
     expect(box.selectionStart).toBe("SQLite ".length);
     fireEvent.keyDown(box, { key: "Escape" });
     fireEvent.click(slot.getByRole("button", { name: /Redis/u }), { shiftKey: true });
-    expect((slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement).value).toBe(
+    expect((slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement).value).toBe(
       "Redis ",
     );
     expect(of("resolveAsk")).toEqual([]);
@@ -2702,33 +2578,25 @@ describe("Other… drafts", () => {
 
   test("on a ship ask Shift-click prefills Hold, never Ship, and typed words never ship", async () => {
     const ship = { ...decision, askKind: "ship" as const, options: ["Ship", "Hold"] };
-    const { slot, of } = render(CAPTAIN, [ship]);
-    await slot.findByTestId("captain-needs-you");
+    const { slot, of } = await renderCard([ship]);
     expect(
       slot.getByRole("button", { name: "Ship Recommended" }).getAttribute("title"),
     ).not.toContain("Shift-click");
     fireEvent.click(slot.getByRole("button", { name: "Don’t ship" }), { shiftKey: true });
-    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
     expect(box.value).toBe("Hold ");
-    fireEvent.change(box, { target: { value: "Ship" } });
-    fireEvent.submit(box.closest("form")!);
+    submitOther(box, "Ship");
     await slot.findByText(/Ship only with the Ship button/u);
     expect(of("resolveAsk")).toEqual([]);
-    fireEvent.change(box, { target: { value: "Hold until CI is green" } });
-    fireEvent.submit(box.closest("form")!);
-    await waitFor(() =>
-      expect(of("resolveAsk").map((call) => call.input)).toEqual([
-        { askId: "a1", answer: "Hold until CI is green" },
-      ]),
-    );
+    submitOther(box, "Hold until CI is green");
+    await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "Hold until CI is green" }]);
   });
 });
 
 test("an option's detail is in its tooltip, and each tab previews its whole line, task, kind and age", async () => {
   const detailed = { ...decision, optionDetails: ["Shared by every builder", null, null] };
   const later = { ...decision, key: "ask:a9", id: "a9", text: "Pick the queue backend for builds" };
-  const { slot } = render(CAPTAIN, [detailed, { ...later, since: NOW - 5 * 60_000 }]);
-  await slot.findByTestId("captain-needs-you");
+  const { slot } = await renderCard([detailed, { ...later, since: NOW - 5 * 60_000 }]);
   const redis = slot.getByRole("button", { name: /Redis/u });
   expect(redis.getAttribute("title")).toContain("Redis — Shared by every builder (1)");
   const tab = slot.getAllByRole("tab")[1]!;
@@ -2846,8 +2714,7 @@ describe("a plan ask", () => {
   };
 
   test("shows its title, task key and plan, with Approve, Request changes and Hold and no Other…", async () => {
-    const { slot } = render(CAPTAIN, [planAsk]);
-    const card = await slot.findByTestId("captain-needs-you");
+    const { slot, card } = await renderCard([planAsk]);
     expect(card.textContent).toContain("Approve the plan for plan asks");
     expect(card.textContent).toContain("BBP-268");
     const preview = card.querySelector<HTMLElement>("[data-plan-preview]");
@@ -2868,21 +2735,13 @@ describe("a plan ask", () => {
   });
 
   test("Approve and Hold answer at once", async () => {
-    const { slot, of } = render(CAPTAIN, [planAsk]);
-    const hold = await slot.findByRole("button", { name: "Hold" });
-    act(() => hold.click());
-    await waitFor(() =>
-      expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a9", answer: "Hold" }]),
-    );
-    cleanup();
-    const again = render(CAPTAIN, [planAsk]);
-    const approve = await again.slot.findByRole("button", { name: "Approve" });
-    act(() => approve.click());
-    await waitFor(() =>
-      expect(again.of("resolveAsk").map(({ input }) => input)).toEqual([
-        { askId: "a9", answer: "Approve" },
-      ]),
-    );
+    for (const answer of ["Hold", "Approve"]) {
+      const { slot, of } = render(CAPTAIN, [planAsk]);
+      const button = await slot.findByRole("button", { name: answer });
+      act(() => button.click());
+      await expectRpcInputs(of, "resolveAsk", [{ askId: "a9", answer }]);
+      cleanup();
+    }
   });
 
   async function openPlanFeedback(options?: Parameters<typeof render>[2]) {
@@ -2930,15 +2789,13 @@ describe("a plan ask", () => {
     fireEvent.keyDown(reopened, { key: "Enter" });
     expect(of("resolveAsk")).toEqual([]);
     fireEvent.keyDown(reopened, { key: "Enter", ctrlKey: true });
-    await waitFor(() =>
-      expect(of("resolveAsk").map(({ input }) => input)).toEqual([
-        {
-          askId: "a9",
-          answer: "Request changes",
-          feedback: "Split the store change\ninto its own commit.",
-        },
-      ]),
-    );
+    await expectRpcInputs(of, "resolveAsk", [
+      {
+        askId: "a9",
+        answer: "Request changes",
+        feedback: "Split the store change\ninto its own commit.",
+      },
+    ]);
     await waitFor(() =>
       expect(slot.getByTestId("captain-needs-you").textContent).toContain(
         'Answered "Request changes" · Sending…',
@@ -2953,16 +2810,13 @@ describe("a plan ask", () => {
       key: "Enter",
       metaKey: true,
     });
-    await waitFor(() =>
-      expect(meta.of("resolveAsk").map(({ input }) => input)).toEqual([
-        { askId: "a9", answer: "Request changes", feedback: "Drop step 3." },
-      ]),
-    );
+    await expectRpcInputs(meta.of, "resolveAsk", [
+      { askId: "a9", answer: "Request changes", feedback: "Drop step 3." },
+    ]);
   });
 
   test("keys: 2 opens the box, 1 approves, 3 holds; Enter on the banner never approves", async () => {
-    const { slot, of } = render(CAPTAIN, [planAsk]);
-    const card = await slot.findByTestId("captain-needs-you");
+    const { slot, of, card } = await renderCard([planAsk]);
     act(() => card.focus());
     fireEvent.keyDown(card, { key: "Enter" });
     expect(of("resolveAsk")).toEqual([]);
@@ -2974,9 +2828,7 @@ describe("a plan ask", () => {
     fireEvent.keyDown(box, { key: "Escape" });
     act(() => card.focus());
     fireEvent.keyDown(card, { key: "3" });
-    await waitFor(() =>
-      expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a9", answer: "Hold" }]),
-    );
+    await expectRpcInputs(of, "resolveAsk", [{ askId: "a9", answer: "Hold" }]);
   });
 
   test("a refused send keeps the box and its text", async () => {
@@ -3007,8 +2859,7 @@ describe("a crew thread's plan-mode request", () => {
   });
 
   test("shows the plan inline with a button to the thread's own form, and no answers", async () => {
-    const { slot, of } = render(CAPTAIN, [], { crew: [planReview] });
-    const card = await slot.findByTestId("captain-needs-you");
+    const { slot, of, card } = await renderCard([], { crew: [planReview] });
     expect(card.textContent).toContain("Implement plan waits for your review");
     expect(card.textContent).toContain("BBP-268");
     expect(card.querySelector("[data-plan-preview]")?.textContent).toContain("Write the code.");

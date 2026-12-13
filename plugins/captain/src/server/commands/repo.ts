@@ -2,7 +2,7 @@ import { cliCommand } from "@get-bb/plugin-sdk";
 import { withCaptainLock } from "../deadline.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { tasksOrRefuse } from "../crew.ts";
-import { Refusal, render } from "../output.ts";
+import { Refusal, render, refuseWith } from "../output.ts";
 import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
 import type { Captain } from "../registry.ts";
 import type { Repo } from "../store.ts";
@@ -111,12 +111,10 @@ export function repoRemoveCommand(deps: CommandDeps) {
               );
             }
             if (captain.repos.length === 1) {
-              throw new Refusal([
-                {
-                  reason: `${repo.tasksProjectKey} is this Captain's only repo`,
-                  fix: "bb captain repo add <project> first, or bb captain archive",
-                },
-              ]);
+              refuseWith(
+                `${repo.tasksProjectKey} is this Captain's only repo`,
+                "bb captain repo add <project> first, or bb captain archive",
+              );
             }
             const removed = repo;
             const rest = captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId);
@@ -139,9 +137,7 @@ export function repoRemoveCommand(deps: CommandDeps) {
 function freshCaptain(deps: CommandDeps, acting: Captain): Captain {
   const captain = deps.registry.get(acting.threadId);
   if (captain === null) {
-    throw new Refusal([
-      { reason: `${acting.name} is no longer a live Captain`, fix: "bb captain status --all" },
-    ]);
+    refuseWith(`${acting.name} is no longer a live Captain`, "bb captain status --all");
   }
   return captain;
 }
@@ -166,12 +162,10 @@ async function removeRepoFolder(
   const { primaryHostId } = await deps.bb.sdk.system.config();
   const removal = await removeFolder(deps, captain.homeProjectId, primaryHostId ?? "", folder);
   if (!removal.removed) {
-    throw new Refusal([
-      {
-        reason: `${removed.tasksProjectKey} is still a folder of the Captain's project: ${removal.warning ?? "not confirmed"}`,
-        fix: `rerun bb captain repo remove ${removed.tasksProjectKey}`,
-      },
-    ]);
+    refuseWith(
+      `${removed.tasksProjectKey} is still a folder of the Captain's project: ${removal.warning ?? "not confirmed"}`,
+      `rerun bb captain repo remove ${removed.tasksProjectKey}`,
+    );
   }
 }
 

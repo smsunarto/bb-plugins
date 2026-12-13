@@ -16,14 +16,14 @@ vi.mock("./icon-image.ts", () => ({
 }));
 
 const { captainIcons: section } = await loadCaptainSlots();
-
+const PNG_URL = "data:image/png;base64,AAAA";
 afterEach(cleanup);
 
-const PNG_URL = "data:image/png;base64,AAAA";
-
-function render(setIcon: (input: { icon: unknown }) => unknown) {
+function render(
+  setIcon: (input: { icon: unknown }) => unknown = () => undefined,
+  saved: unknown[] = [],
+) {
   let icon: CaptainIcon = { kind: "icon", name: "Star" };
-  const saved: unknown[] = [];
   const slot = renderSlot(section, {} as never, {
     experimental_rpcContract: captainContract,
     rpc: {
@@ -36,59 +36,55 @@ function render(setIcon: (input: { icon: unknown }) => unknown) {
       },
     } as never,
   });
-  return { slot, saved };
+  const setName = async (value: string) => {
+    const field = (await slot.findByLabelText("Icon name for Plugins")) as HTMLInputElement;
+    const initial = field.value;
+    fireEvent.change(field, { target: { value } });
+    fireEvent.click(slot.getByRole("button", { name: "Set icon" }));
+    return { field, initial };
+  };
+  const upload = async () =>
+    fireEvent.change(await slot.findByLabelText("Image for Plugins"), {
+      target: { files: [new File(["png"], "crest.png", { type: "image/png" })] },
+    });
+  return { slot, saved, setName, upload };
+}
+
+async function expectBrainDropsStaleDecode(target: ReturnType<typeof render>) {
+  await target.setName("Brain");
+  await waitFor(() => expect(target.saved).toEqual([{ kind: "icon", name: "Brain" }]));
+  await act(async () => decode.finish(PNG_URL));
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(target.saved).toEqual([{ kind: "icon", name: "Brain" }]);
 }
 
 test("a failed save keeps the name the user typed, with the reason", async () => {
-  const { slot } = render(() => {
+  const { slot, setName } = render(() => {
     throw new Error("bb is offline");
   });
-  const field = (await slot.findByLabelText("Icon name for Plugins")) as HTMLInputElement;
-  expect(field.value).toBe("Star");
-  fireEvent.change(field, { target: { value: "Target" } });
-  fireEvent.click(slot.getByRole("button", { name: "Set icon" }));
+  const { field, initial } = await setName("Target");
+  expect(initial).toBe("Star");
   await slot.findByText(/Not saved: .*bb is offline/u);
   expect(field.value).toBe("Target");
 });
 
 test("a save that lands clears the draft back to the stored name", async () => {
-  const { slot, saved } = render(() => undefined);
-  const field = (await slot.findByLabelText("Icon name for Plugins")) as HTMLInputElement;
-  fireEvent.change(field, { target: { value: "target" } });
-  fireEvent.click(slot.getByRole("button", { name: "Set icon" }));
+  const { saved, setName } = render();
+  const { field } = await setName("target");
   await waitFor(() => expect(saved).toEqual([{ kind: "icon", name: "Target" }]));
   await waitFor(() => expect(field.value).toBe("Target"));
 });
 
 test("an upload that finishes after a newer edit is dropped", async () => {
-  const { slot, saved } = render(() => undefined);
-  const field = (await slot.findByLabelText("Icon name for Plugins")) as HTMLInputElement;
-  const file = new File(["png"], "crest.png", { type: "image/png" });
-  fireEvent.change(slot.getByLabelText("Image for Plugins"), { target: { files: [file] } });
-  fireEvent.change(field, { target: { value: "Brain" } });
-  fireEvent.click(slot.getByRole("button", { name: "Set icon" }));
-  await waitFor(() => expect(saved).toEqual([{ kind: "icon", name: "Brain" }]));
-  await act(async () => decode.finish(PNG_URL));
-  await new Promise((settle) => setTimeout(settle, 20));
-  expect(saved).toEqual([{ kind: "icon", name: "Brain" }]);
+  const view = render();
+  await view.upload();
+  await expectBrainDropsStaleDecode(view);
 });
 
 test("an upload from an unmounted row cannot save after Settings is reopened", async () => {
-  const received: unknown[] = [];
-  const record = ({ icon }: { icon: unknown }) => {
-    received.push(icon);
-  };
-  const first = render(record).slot;
-  const input = await first.findByLabelText("Image for Plugins");
-  const file = new File(["png"], "crest.png", { type: "image/png" });
-  fireEvent.change(input, { target: { files: [file] } });
-  first.lifecycle.unmount();
-
-  const reopened = render(record).slot;
-  const field = await reopened.findByLabelText("Icon name for Plugins");
-  fireEvent.change(field, { target: { value: "Brain" } });
-  fireEvent.click(reopened.getByRole("button", { name: "Set icon" }));
-  await waitFor(() => expect(received).toEqual([{ kind: "icon", name: "Brain" }]));
-  await act(async () => decode.finish(PNG_URL));
-  expect(received).toEqual([{ kind: "icon", name: "Brain" }]);
+  const saved: unknown[] = [];
+  const first = render(undefined, saved);
+  await first.upload();
+  first.slot.lifecycle.unmount();
+  await expectBrainDropsStaleDecode(render(undefined, saved));
 });

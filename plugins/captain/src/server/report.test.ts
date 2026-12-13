@@ -5,6 +5,7 @@ import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {
   captainSession,
+  deferred,
   lastCrew,
   parseCliJson as json,
   type CaptainHost,
@@ -13,29 +14,11 @@ import {
 
 type StatusRow = { id: string; state: string; thread: string | null; note: string };
 
-/** A Captain over bb-plugins with two tasks and Implement crew dispatched on the first. */
-async function reportHost(options: FakeOptions = {}) {
-  const session = await captainSession({
-    ...options,
-    tasks: [
-      { key: "BBPLUGINS-1", title: "Render PR images", description: "Target branch: main" },
-      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
-    ],
-  });
-  session.host.setNow(10_000);
-  const crew = await session.dispatch("BBPLUGINS-1");
-  session.host.sent.length = 0;
-  const statusRow = async (thread = crew) => {
-    const result = await session.as(["status", "--all", "--json"]);
-    expect(result.exitCode).toBe(0);
-    return (JSON.parse(result.stdout) as { rows: StatusRow[] }).rows.find(
-      (row) => row.thread === thread,
-    );
-  };
-  const report = (body = "Final: done", extra: string[] = [], key = "BBPLUGINS-1", thread = crew) =>
-    session.run(["report", key, "--body", body, ...extra], thread);
-  return { ...session, crew, statusRow, report };
-}
+const wakesTo = (host: CaptainHost, captainId: string) =>
+  host.sent.filter((m) => m.threadId === captainId);
+const taskByKey = (host: CaptainHost, key: string) => host.tasks.tasks.find((e) => e.key === key);
+const commentsOn = (host: CaptainHost, key: string) =>
+  host.tasks.comments.filter((c) => c.taskId === taskByKey(host, key)?.id);
 
 /** Write a report body to a file the fake bb reads from disk. */
 function bodyFile(host: CaptainHost, name: string, body: string): string {
@@ -46,24 +29,74 @@ function bodyFile(host: CaptainHost, name: string, body: string): string {
   return path;
 }
 
-const wakesTo = (host: CaptainHost, captainId: string) =>
-  host.sent.filter((message) => message.threadId === captainId);
-
-const commentsOn = (host: CaptainHost, key: string) => {
-  const task = host.tasks.tasks.find((entry) => entry.key === key);
-  return host.tasks.comments.filter((comment) => comment.taskId === task?.id);
-};
+/** A Captain over bb-plugins with two tasks and Implement crew dispatched on the first. */
+async function reportHost(options: FakeOptions = {}) {
+  const session = await captainSession({
+    ...options,
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images", description: "Target branch: main" },
+      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+    ],
+  });
+  const { host, captainId, run, asJson, dispatch } = session;
+  host.setNow(10_000);
+  const crew = await dispatch("BBPLUGINS-1");
+  host.sent.length = 0;
+  const statusRow = async (thread = crew) => {
+    const { result, json: body } = await asJson<{ rows: StatusRow[] }>(["status", "--all"]);
+    expect(result.exitCode).toBe(0);
+    return body.rows.find((row) => row.thread === thread);
+  };
+  const report = (body = "Final: done", extra: string[] = [], key = "BBPLUGINS-1", thread = crew) =>
+    run(["report", key, "--body", body, ...extra], thread);
+  const reports = (key = "BBPLUGINS-1") =>
+    host.server.store.reportsOfTask(taskByKey(host, key)?.id ?? "");
+  const taskWakes = () => wakesTo(host, captainId).filter((m) => m.text.startsWith("[tasks]"));
+  const due = () => host.server.store.dueReports(Number.MAX_SAFE_INTEGER, 10)[0];
+  const passAt = (at: number) => {
+    host.setNow(at);
+    return host.server.check.pass();
+  };
+  const failWake = (extra: string[] = [], at = 20_000) => {
+    host.sendFails.add(captainId);
+    host.setNow(at);
+    return report("Final: done", extra);
+  };
+  const reportPushes = () =>
+    host.pushes.filter(
+      (p) =>
+        p.method === "notifications.send" &&
+        (p.input as { title?: string }).title === "Report not delivered: BBPLUGINS-1",
+    );
+  const stall = async () => {
+    host.updateThread(crew, { status: "idle", updatedAt: 20_000 });
+    await passAt(20_000);
+    host.setNow(20_000 + 20 * 60_000);
+  };
+  return {
+    ...session,
+    crew,
+    statusRow,
+    report,
+    reports,
+    taskWakes,
+    due,
+    passAt,
+    failWake,
+    reportPushes,
+    stall,
+  };
+}
 
 describe("bb captain report", () => {
   test.each([
     { name: "Final", body: "Final: shipped the seam" },
     { name: "Blocked", body: "Blocked: Choose the attachment path" },
   ])("$name: one comment, one crew_reports row and one wake", async ({ body }) => {
-    const { host, captainId, crew, report } = await reportHost();
+    const { host, captainId, crew, report, reports } = await reportHost();
     host.setNow(20_000);
 
     const result = await report(body, ["--json"]);
-
     expect(result.exitCode, result.stderr).toBe(0);
     const comments = commentsOn(host, "BBPLUGINS-1");
     expect(comments).toEqual([
@@ -87,8 +120,7 @@ describe("bb captain report", () => {
       firstLine: body,
       delivery: { state: "delivered" },
     });
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    expect(host.server.store.reportsOfTask(task?.id ?? "")).toEqual([
+    expect(reports()).toEqual([
       expect.objectContaining({
         threadId: crew,
         taskKey: "BBPLUGINS-1",
@@ -117,11 +149,10 @@ describe("bb captain report", () => {
     const path = bodyFile(host, "final.md", body);
 
     const result = await run(["report", "BBPLUGINS-1", "--body-file", path], crew);
-
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/^BBPLUGINS-1 {2}\S+ {2}reported {2}woke thr_/u);
-    expect(commentsOn(host, "BBPLUGINS-1").map((comment) => comment.body)).toEqual([body]);
-    expect(wakesTo(host, captainId).map((message) => message.text)).toEqual([
+    expect(commentsOn(host, "BBPLUGINS-1").map((c) => c.body)).toEqual([body]);
+    expect(wakesTo(host, captainId).map((m) => m.text)).toEqual([
       expect.stringMatching(
         new RegExp(`^\\[tasks\\] BBPLUGINS-1 Final: tracker seam in · ${crew} `, "u"),
       ),
@@ -129,34 +160,26 @@ describe("bb captain report", () => {
   });
 
   test("clears the report-due mark: the crew row reads idle, not stalled, and no stall wake follows", async () => {
-    const { host, captainId, crew, statusRow, report } = await reportHost();
-    host.updateThread(crew, { status: "idle", updatedAt: 20_000 });
-    host.setNow(20_000);
-    await host.server.check.pass();
-    host.setNow(20_000 + 20 * 60_000);
+    const { host, captainId, statusRow, report, passAt, stall } = await reportHost();
+    await stall();
     expect((await statusRow())?.state).toBe("stalled");
 
-    const result = await report();
-    expect(result.exitCode, result.stderr).toBe(0);
-
+    expect((await report()).exitCode).toBe(0);
     const row = await statusRow();
     expect(row?.state).toBe("idle");
     expect(row?.note).toMatch(/reported .+ ago/u);
     host.sent.length = 0;
-    host.setNow(20_000 + 40 * 60_000);
-    await host.server.check.pass();
+    await passAt(20_000 + 40 * 60_000);
     expect(wakesTo(host, captainId)).toEqual([]);
   });
 
   test("a failed wake retries on 1, 2, 5, 15, 15 minute backoff, then shows as undeliverable", async () => {
-    const { host, captainId, crew, statusRow, report } = await reportHost();
+    const { host, captainId, crew, statusRow, reports, due, passAt, failWake, reportPushes } =
+      await reportHost();
     host.updateThread(crew, { status: "idle", updatedAt: 20_000 });
-    host.sendFails.add(captainId);
     let at = 20_000;
-    host.setNow(at);
-    const due = () => host.server.store.dueReports(Number.MAX_SAFE_INTEGER, 10)[0];
 
-    const first = await report("Final: done", ["--json"]);
+    const first = await failWake(["--json"], at);
     expect(first.exitCode).toBe(0);
     expect(json(first.stdout).results[0]).toMatchObject({
       ok: true,
@@ -171,51 +194,37 @@ describe("bb captain report", () => {
         attempts: sent,
         nextAttemptAt: at + wait,
       });
-      host.setNow(at + wait - 1);
-      await host.server.check.pass();
+      await passAt(at + wait - 1);
       expect(due()?.attempts, `before send ${sent + 1}`).toBe(sent);
       at += wait;
-      host.setNow(at);
-      await host.server.check.pass();
+      await passAt(at);
     }
     expect(due()).toBeUndefined();
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    expect(host.server.store.reportsOfTask(task?.id ?? "")[0]?.delivery).toMatchObject({
+    expect(reports()[0]?.delivery).toMatchObject({
       state: "undeliverable",
       reason: `gave up after ${REPORT_MAX_ATTEMPTS} attempts: thread ${captainId} is busy`,
     });
     const row = await statusRow();
     expect(row).toMatchObject({ state: "undeliverable" });
     expect(row?.note).toContain(`gave up after ${REPORT_MAX_ATTEMPTS} attempts`);
-    expect(host.pushes).toContainEqual({
-      method: "notifications.send",
-      input: expect.objectContaining({ title: "Report not delivered: BBPLUGINS-1" }),
-    });
+    expect(reportPushes()).toHaveLength(1);
 
     // Settled: later passes send nothing more.
     host.sendFails.delete(captainId);
     host.sent.length = 0;
-    host.setNow(at + 60 * 60_000);
-    await host.server.check.pass();
+    await passAt(at + 60 * 60_000);
     expect(wakesTo(host, captainId)).toEqual([]);
   });
 
   test("a wake that lands on a retry reads delivered", async () => {
-    const { host, captainId, report } = await reportHost();
-    host.sendFails.add(captainId);
-    host.setNow(20_000);
-    await report();
+    const { host, captainId, reports, passAt, failWake } = await reportHost();
+    await failWake();
     host.sendFails.delete(captainId);
     host.sent.length = 0;
 
-    host.setNow(20_000 + 61_000);
-    await host.server.check.pass();
-
+    await passAt(20_000 + 61_000);
     expect(wakesTo(host, captainId)).toHaveLength(1);
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    expect(host.server.store.reportsOfTask(task?.id ?? "")[0]?.delivery).toEqual({
-      state: "delivered",
-    });
+    expect(reports()[0]?.delivery).toEqual({ state: "delivered" });
   });
 
   test("an archived Captain makes the wake undeliverable at once; the command exits 1", async () => {
@@ -223,7 +232,6 @@ describe("bb captain report", () => {
     host.updateThread(captainId, { archivedAt: 30_000 });
 
     const result = await report();
-
     // The registry still holds it live, so the report posts, then its wake cannot land.
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(`wake undeliverable: parent thread ${captainId} is archived`);
@@ -231,12 +239,11 @@ describe("bb captain report", () => {
   });
 
   test("refuses Captain, stranger, helper, terminal, unbound/detached crew, and bare Tasks attachments", async () => {
-    const { host, captainId, run, dispatch, crew } = await reportHost();
+    const { host, captainId, run, dispatch, crew, taskWakes } = await reportHost();
     host.addThread({ id: "thr_stranger" });
     host.addThread({ id: "thr_helper", parentThreadId: captainId, environmentId: "env_mac" });
     const other = await dispatch("BBPLUGINS-2");
-    const task2 = host.tasks.tasks.find((task) => task.key === "BBPLUGINS-2");
-    host.attach(task2?.id ?? "", crew, "Implement");
+    host.attach(taskByKey(host, "BBPLUGINS-2")?.id ?? "", crew, "Implement");
 
     const cases: [string | undefined, string, string][] = [
       [captainId, "BBPLUGINS-1", `${captainId} is the Plugins Captain; only its crew report`],
@@ -252,15 +259,14 @@ describe("bb captain report", () => {
         ["milestone", key, "--body", "halfway"],
       ]) {
         const result = await run(argv, thread);
-        expect(result.exitCode, `${thread} ${argv.join(" ")}`).toBe(1);
-        expect(result.stderr, `${thread} ${argv.join(" ")}`).toContain(
+        const label = `${thread} ${argv.join(" ")}`;
+        expect(result.exitCode, label).toBe(1);
+        expect(result.stderr, label).toContain(
           argv[0] === "milestone"
             ? reason.replace("only its crew report", "only its crew post milestones")
             : reason,
         );
-        expect(result.stderr, `${thread} ${argv.join(" ")}`).toContain(
-          `fix: run this from a crew thread bound to ${key}`,
-        );
+        expect(result.stderr, label).toContain(`fix: run this from a crew thread bound to ${key}`);
         expect(result.stderr).not.toContain("--captain");
         expect(result.stderr).not.toContain("the Captain thread");
       }
@@ -271,21 +277,17 @@ describe("bb captain report", () => {
     expect(detached.stderr).toContain(`${crew} was detached from BBPLUGINS-1`);
     expect(detached.stderr).toContain("fix: run this from a crew thread bound to BBPLUGINS-1");
     expect(host.tasks.comments).toEqual([]);
-    expect(host.sent.filter((message) => message.text.startsWith("[tasks]"))).toEqual([]);
+    expect(taskWakes()).toEqual([]);
   });
 });
 
 describe("bb captain milestone", () => {
   test("posts a plain comment, wakes no one and leaves report-due owed", async () => {
-    const { host, captainId, run, crew, statusRow } = await reportHost();
-    host.updateThread(crew, { status: "idle", updatedAt: 20_000 });
-    host.setNow(20_000);
-    await host.server.check.pass();
-    host.setNow(20_000 + 20 * 60_000);
+    const { host, run, crew, statusRow, reports, taskWakes, stall } = await reportHost();
+    await stall();
     host.sent.length = 0;
 
     const result = await run(["milestone", "BBPLUGINS-1", "--body", "tests green", "--json"], crew);
-
     expect(result.exitCode, result.stderr).toBe(0);
     expect(json(result.stdout).results[0]).toMatchObject({
       ok: true,
@@ -295,11 +297,8 @@ describe("bb captain milestone", () => {
     expect(commentsOn(host, "BBPLUGINS-1")).toEqual([
       expect.objectContaining({ body: "tests green", threadId: crew, notifyParent: false }),
     ]);
-    expect(
-      wakesTo(host, captainId).filter((message) => message.text.startsWith("[tasks]")),
-    ).toEqual([]);
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    expect(host.server.store.reportsOfTask(task?.id ?? "")).toEqual([
+    expect(taskWakes()).toEqual([]);
+    expect(reports()).toEqual([
       expect.objectContaining({ notify: false, delivery: null, firstLine: "tests green" }),
     ]);
     expect((await statusRow())?.state).toBe("stalled");
@@ -315,16 +314,13 @@ describe("old crew: bb tasks comment --notify-parent", () => {
       host.setNow(20_000);
     }
     viaOld.host.report("BBPLUGINS-1", viaOld.crew, "Final: done");
-    const posted = await viaNew.report();
-    expect(posted.exitCode, posted.stderr).toBe(0);
+    expect((await viaNew.report()).exitCode).toBe(0);
 
     const rows = [];
     for (const ctx of [viaOld, viaNew]) {
       ctx.host.setNow(25_000);
-      const row = await ctx.statusRow();
-      rows.push({ ...row, thread: "<crew>" });
-      const task = ctx.host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-      expect(ctx.host.server.store.reportsOfTask(task?.id ?? "")).toEqual([
+      rows.push({ ...(await ctx.statusRow()), thread: "<crew>" });
+      expect(ctx.reports()).toEqual([
         expect.objectContaining({
           threadId: ctx.crew,
           notify: true,
@@ -337,25 +333,21 @@ describe("old crew: bb tasks comment --notify-parent", () => {
   });
 
   test("Captain never sends its own wake for a report carried from Tasks", async () => {
-    const { host, captainId, as, crew } = await reportHost();
-    const comment = host.report("BBPLUGINS-1", crew, "Final: done");
-    comment.delivery = { state: "pending" };
+    const { host, as, crew, taskWakes, passAt } = await reportHost();
+    host.report("BBPLUGINS-1", crew, "Final: done").delivery = { state: "pending" };
     host.setNow(20_000);
     await as(["status", "--all"]);
-    host.setNow(20_000 + 60 * 60_000);
-    await host.server.check.pass();
+    await passAt(20_000 + 60 * 60_000);
 
-    expect(
-      wakesTo(host, captainId).filter((message) => message.text.startsWith("[tasks]")),
-    ).toEqual([]);
+    expect(taskWakes()).toEqual([]);
     expect(host.server.store.owesReports()).toBe(false);
   });
 });
 
 describe("bb captain task", () => {
   test("show --json returns the task, comments with source.threadId, pull requests, attachments and reports", async () => {
-    const { host, captainId, run, as, crew, report } = await reportHost();
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
+    const { host, captainId, run, as, asJson, crew, report } = await reportHost();
+    const task = taskByKey(host, "BBPLUGINS-1");
     host.tasks.attachments.set(task?.id ?? "", [{ id: "att_1", fileName: "brief.png" }]);
     host.tasks.pullRequests.set(task?.id ?? "", [
       {
@@ -372,12 +364,19 @@ describe("bb captain task", () => {
     await report("Final: done\n\nmore");
 
     for (const thread of [captainId, crew]) {
-      const result = await run(["task", "show", "bbplugins-1", "--json"], thread);
+      const { result, json: body } = await asJson<Record<string, unknown>>(
+        ["task", "show", "bbplugins-1"],
+        thread,
+      );
       expect(result.exitCode, result.stderr).toBe(0);
-      const body = JSON.parse(result.stdout) as Record<string, unknown>;
       expect(body).toMatchObject({
         ok: true,
-        task: { key: "BBPLUGINS-1", title: "Render PR images", status: "in_progress" },
+        task: {
+          key: "BBPLUGINS-1",
+          title: "Render PR images",
+          status: "in_progress",
+          description: "Target branch: main",
+        },
         attachments: [{ id: "att_1", fileName: "brief.png" }],
         pullRequests: [
           expect.objectContaining({ url: "https://github.com/get-bb/bb-plugins/pull/42" }),
@@ -409,7 +408,6 @@ describe("bb captain task", () => {
           },
         ],
       });
-      expect(body["task"]).toMatchObject({ description: "Target branch: main" });
     }
 
     const text = await as(["task", "show", "BBPLUGINS-1"]);
@@ -429,18 +427,17 @@ describe("bb captain task", () => {
   test.each(["done", "canceled"])(
     "status %s sets it and posts --reason as a comment",
     async (status) => {
-      const { host, captainId, as } = await reportHost();
-      const result = await as([
+      const { host, captainId, asJson } = await reportHost();
+      const { result, json: body } = await asJson([
         "task",
         "status",
         "BBPLUGINS-2",
         status,
         "--reason",
         "superseded by BBPLUGINS-1",
-        "--json",
       ]);
       expect(result.exitCode, result.stderr).toBe(0);
-      expect(json(result.stdout).results[0]).toMatchObject({
+      expect(body.results[0]).toMatchObject({
         id: "BBPLUGINS-2",
         ok: true,
         state: status,
@@ -448,7 +445,7 @@ describe("bb captain task", () => {
         was: "todo",
         reason: "superseded by BBPLUGINS-1",
       });
-      expect(host.tasks.tasks.find((task) => task.key === "BBPLUGINS-2")?.status).toBe(status);
+      expect(taskByKey(host, "BBPLUGINS-2")?.status).toBe(status);
       const label = status === "done" ? "Done" : "Canceled";
       expect(commentsOn(host, "BBPLUGINS-2")).toEqual([
         expect.objectContaining({
@@ -467,17 +464,64 @@ describe("bb captain task", () => {
     expect(bad.stderr).toContain(
       '"in_review" is not a status this sets; fix: pass done or canceled',
     );
-
     const fromCrew = await run(["task", "status", "BBPLUGINS-1", "done"], crew);
     expect(fromCrew.exitCode).toBe(1);
     expect(fromCrew.stderr).toContain(`${crew} is crew of the Plugins Captain`);
-    expect(host.tasks.tasks.find((task) => task.key === "BBPLUGINS-1")?.status).toBe("in_progress");
+    expect(taskByKey(host, "BBPLUGINS-1")?.status).toBe("in_progress");
+  });
+
+  test("show carries old-path reports and degrades gracefully when pull requests or crew sync fail", async () => {
+    const { host, asJson, crew } = await reportHost();
+    host.setNow(20_000);
+    host.report("BBPLUGINS-1", crew, "Final: via tasks\n\nmore");
+    for (const [failing, warning, extra] of [
+      ["listTaskPullRequests", "warning: pull requests not read:", { ok: true, pullRequests: [] }],
+      ["crewSnapshot", "warning: reports not synced:", {}],
+    ] as const) {
+      host.tasks.failing.add(failing);
+      const { result, json: body } = await asJson(["task", "show", "BBPLUGINS-1"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stderr).toContain(warning);
+      expect(body).toMatchObject({
+        ...extra,
+        reports: [
+          expect.objectContaining({ threadId: crew, notify: true, firstLine: "Final: via tasks" }),
+        ],
+      });
+    }
+  });
+
+  test("status posts --reason once, supersedes open ship asks and refreshes crew and since reads", async () => {
+    const { host, captainId, as, invalidations } = await reportHost();
+    const head = "b".repeat(40);
+    host.server.store.openAsk({
+      captainId,
+      taskKey: "BBPLUGINS-1",
+      kind: "ship",
+      text: "Ship BBPLUGINS-1: Render PR images",
+      detail: `Review passed at ${head}.`,
+      options: ["Ship", "Hold"],
+      head,
+      verdict: "passed",
+      askedAt: 15_000,
+    });
+    const before = invalidations().length;
+    for (let i = 0; i < 2; i += 1) {
+      expect(
+        (await as(["task", "status", "BBPLUGINS-1", "done", "--reason", "landed"])).exitCode,
+      ).toBe(0);
+    }
+    expect(commentsOn(host, "BBPLUGINS-1").filter((c) => c.body === "Done: landed")).toHaveLength(
+      1,
+    );
+    expect(
+      host.server.store.openAsksOnTask("BBPLUGINS-1").filter((a) => a.kind === "ship"),
+    ).toEqual([]);
+    expect(invalidations().slice(before)).toContain(crewTag(captainId));
   });
 });
 
 describe("bb captain report: delivery & edge cases", () => {
-  const due = (host: CaptainHost) => host.server.store.dueReports(Number.MAX_SAFE_INTEGER, 10)[0];
-
   test("dispatched crew whose Tasks attach has not landed yet can report", async () => {
     const { host, captainId, run, as } = await captainSession({
       tasksDeadlineMs: 50,
@@ -491,26 +535,20 @@ describe("bb captain report: delivery & edge cases", () => {
     expect(host.tasks.taskThreads.some((row) => row.threadId === crew)).toBe(false);
 
     const result = await run(["report", "BBPLUGINS-1", "--body", "Blocked: need a key"], crew);
-
     expect(result.exitCode, result.stderr).toBe(0);
-    expect(wakesTo(host, captainId).map((message) => message.text)).toEqual([
+    expect(wakesTo(host, captainId).map((m) => m.text)).toEqual([
       `[tasks] BBPLUGINS-1 Blocked: need a key · ${crew}`,
     ]);
   });
 
   test("an owed wake keeps the check at its busy pace with no live crew", async () => {
-    const { host, captainId, crew, report } = await reportHost();
-    host.sendFails.add(captainId);
-    host.setNow(20_000);
-    await report();
+    const { host, captainId, crew, passAt, failWake } = await reportHost();
+    await failWake();
     host.updateThread(crew, { archivedAt: 21_000 });
-
-    host.setNow(20_500);
-    expect((await host.server.check.pass()).busy).toBe(true);
+    expect((await passAt(20_500)).busy).toBe(true);
 
     host.sendFails.delete(captainId);
-    host.setNow(20_000 + REPORT_BACKOFF_MS[0]!);
-    await host.server.check.pass();
+    await passAt(20_000 + REPORT_BACKOFF_MS[0]!);
     expect(host.server.store.owesReports()).toBe(false);
     expect((await host.server.check.pass()).busy).toBe(false);
   });
@@ -519,9 +557,7 @@ describe("bb captain report: delivery & edge cases", () => {
     const { host, captainId, crew, report } = await reportHost();
     host.refusedSenders.add(crew);
 
-    const result = await report();
-
-    expect(result.exitCode, result.stderr).toBe(0);
+    expect((await report()).exitCode).toBe(0);
     expect(wakesTo(host, captainId)).toEqual([
       expect.objectContaining({
         text: expect.stringMatching(/^\[tasks\] BBPLUGINS-1 Final: done/u),
@@ -531,23 +567,15 @@ describe("bb captain report: delivery & edge cases", () => {
   });
 
   test("an abort during send 6 writes nothing: the report stays pending, the send uncounted", async () => {
-    const { host, captainId, report } = await reportHost();
-    host.sendFails.add(captainId);
+    const { host, due, passAt, failWake } = await reportHost();
     let at = 20_000;
-    host.setNow(at);
-    await report();
-    for (const delay of REPORT_BACKOFF_MS) {
-      at += delay;
-      host.setNow(at);
-      await host.server.check.pass();
-    }
-    const before = due(host);
+    await failWake([], at);
+    for (const delay of REPORT_BACKOFF_MS) await passAt((at += delay));
+    const before = due();
     expect(before).toMatchObject({ attempts: 5, delivery: { state: "pending" } });
     host.setNow(before?.nextAttemptAt ?? at);
-    let release = () => {};
-    host.threadHolds.get = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const hold = deferred();
+    host.threadHolds.get = hold.promise;
     const controller = new AbortController();
     const pushesBefore = host.pushes.length;
 
@@ -559,40 +587,33 @@ describe("bb captain report: delivery & edge cases", () => {
     controller.abort();
     await expect(pending).rejects.toThrow();
     host.threadHolds.get = null;
-    release();
+    hold.resolve();
 
-    const after = host.server.store.crewReport(before?.id ?? 0);
-    expect(after).toMatchObject({ attempts: 5, delivery: { state: "pending" } });
+    expect(host.server.store.crewReport(before?.id ?? 0)).toMatchObject({
+      attempts: 5,
+      delivery: { state: "pending" },
+    });
     expect(host.pushes.length).toBe(pushesBefore);
   });
 
   test.each(["active", "archived", "idle"] as const)(
     "the undeliverable push goes out once with %s crew, on the first send",
     async (state) => {
-      const { host, captainId, crew, statusRow, report } = await reportHost();
+      const { host, captainId, crew, statusRow, report, passAt, reportPushes } = await reportHost();
       if (state === "archived") host.updateThread(crew, { archivedAt: 15_000 });
       else host.updateThread(crew, { status: state, updatedAt: 20_000 });
       host.updateThread(captainId, { archivedAt: 16_000 });
       host.setNow(20_000);
 
-      const result = await report();
-
-      expect(result.exitCode).toBe(1);
-      expect(host.pushes).toContainEqual({
-        method: "notifications.send",
-        input: expect.objectContaining({ title: "Report not delivered: BBPLUGINS-1" }),
-      });
-      if (state === "idle") host.setNow(25_000);
-      else host.updateThread(captainId, { archivedAt: null });
-      await host.server.check.pass();
+      expect((await report()).exitCode).toBe(1);
+      expect(reportPushes()).toHaveLength(1);
+      if (state === "idle") await passAt(25_000);
+      else {
+        host.updateThread(captainId, { archivedAt: null });
+        await host.server.check.pass();
+      }
       if (state === "idle") expect((await statusRow())?.state).toBe("undeliverable");
-      expect(
-        host.pushes.filter(
-          (push) =>
-            push.method === "notifications.send" &&
-            (push.input as { title?: string }).title === "Report not delivered: BBPLUGINS-1",
-        ),
-      ).toHaveLength(1);
+      expect(reportPushes()).toHaveLength(1);
     },
   );
 });
@@ -624,106 +645,35 @@ describe("bb captain report: files and text", () => {
     expect(noEnv.stderr).toContain(`${crew} has no environment, so its files cannot be read`);
     expect(host.tasks.comments).toHaveLength(commentsBefore);
   });
-});
-
-describe("bb captain task: extra coverage", () => {
-  test("show carries old-path reports and degrades gracefully when pull requests or crew sync fail", async () => {
-    const { host, as, crew } = await reportHost();
-    host.setNow(20_000);
-    host.report("BBPLUGINS-1", crew, "Final: via tasks\n\nmore");
-    host.tasks.failing.add("listTaskPullRequests");
-    const withPrWarn = await as(["task", "show", "BBPLUGINS-1", "--json"]);
-    expect(withPrWarn.exitCode, withPrWarn.stderr).toBe(0);
-    expect(withPrWarn.stderr).toContain("warning: pull requests not read:");
-    expect(JSON.parse(withPrWarn.stdout)).toMatchObject({
-      ok: true,
-      pullRequests: [],
-      reports: [
-        expect.objectContaining({ threadId: crew, notify: true, firstLine: "Final: via tasks" }),
-      ],
-    });
-
-    host.tasks.failing.add("crewSnapshot");
-    const withSyncWarn = await as(["task", "show", "BBPLUGINS-1", "--json"]);
-    expect(withSyncWarn.exitCode, withSyncWarn.stderr).toBe(0);
-    expect(withSyncWarn.stderr).toContain("warning: reports not synced:");
-    expect(
-      (JSON.parse(withSyncWarn.stdout) as { reports: Record<string, unknown>[] }).reports,
-    ).toEqual([expect.objectContaining({ threadId: crew, firstLine: "Final: via tasks" })]);
-  });
-
-  test("status posts --reason once, supersedes open ship asks and refreshes crew and since reads", async () => {
-    const { host, captainId, as } = await reportHost();
-    const head = "b".repeat(40);
-    host.server.store.openAsk({
-      captainId,
-      taskKey: "BBPLUGINS-1",
-      kind: "ship",
-      text: "Ship BBPLUGINS-1: Render PR images",
-      detail: `Review passed at ${head}.`,
-      options: ["Ship", "Hold"],
-      head,
-      verdict: "passed",
-      askedAt: 15_000,
-    });
-    const before = host.rpcInvalidations().length;
-
-    for (let index = 0; index < 2; index += 1) {
-      const result = await as(["task", "status", "BBPLUGINS-1", "done", "--reason", "landed"]);
-      expect(result.exitCode, result.stderr).toBe(0);
-    }
-
-    expect(commentsOn(host, "BBPLUGINS-1").filter((c) => c.body === "Done: landed")).toHaveLength(
-      1,
-    );
-    expect(
-      host.server.store.openAsksOnTask("BBPLUGINS-1").filter((a) => a.kind === "ship"),
-    ).toEqual([]);
-    const tags = host.rpcInvalidations().slice(before).flat();
-    expect(tags).toContain(crewTag(captainId));
-  });
 
   test("a send that lands as the signal aborts is settled, so the Captain gets one wake", async () => {
-    const { host, captainId, report } = await reportHost();
-    host.sendFails.add(captainId);
-    host.setNow(20_000);
-    await report();
+    const { host, captainId, reports, taskWakes, passAt, failWake } = await reportHost();
+    await failWake();
     host.sendFails.delete(captainId);
     const at = 20_000 + 60_000;
     host.setNow(at);
     const controller = new AbortController();
     const threads = host.bb.sdk.threads;
-    const send = (args: Parameters<typeof threads.send>[0]) => threads.send(args);
-    const wrappedThreads = new Proxy(threads, {
-      get: (target, key, receiver) =>
-        key === "send"
-          ? async (args: Parameters<typeof threads.send>[0]) => {
-              const sent = await send(args);
-              // A reload lands just as bb takes the message.
-              controller.abort();
-              return sent;
-            }
-          : Reflect.get(target, key, receiver),
-    });
-    const sdk = new Proxy(host.bb.sdk, {
-      get: (target, key, receiver) =>
-        key === "threads" ? wrappedThreads : Reflect.get(target, key, receiver),
-    });
-    const bb = new Proxy(host.bb, {
-      get: (target, key, receiver) => (key === "sdk" ? sdk : Reflect.get(target, key, receiver)),
-    });
-
+    const bb = {
+      ...host.bb,
+      sdk: {
+        ...host.bb.sdk,
+        threads: {
+          ...threads,
+          send: async (args: Parameters<typeof threads.send>[0]) => {
+            const sent = await threads.send(args);
+            // A reload lands just as bb takes the message.
+            controller.abort();
+            return sent;
+          },
+        },
+      },
+    };
     await retryReports({ bb, store: host.server.store, now: () => at }, controller.signal).catch(
       () => undefined,
     );
-    host.setNow(at + 60 * 60_000);
-    await host.server.check.pass();
-
-    const wakes = wakesTo(host, captainId).filter((message) => message.text.startsWith("[tasks]"));
-    expect(wakes).toHaveLength(1);
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    expect(host.server.store.reportsOfTask(task?.id ?? "")[0]?.delivery).toEqual({
-      state: "delivered",
-    });
+    await passAt(at + 60 * 60_000);
+    expect(taskWakes()).toHaveLength(1);
+    expect(reports()[0]?.delivery).toEqual({ state: "delivered" });
   });
 });
