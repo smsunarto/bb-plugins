@@ -1,3 +1,4 @@
+import { drainQueue, requireIdle } from "./switch-queue.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { cp, lstat, rm } from "node:fs/promises";
 import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, ICONS_TAG, crewTag } from "../../contract/rpc.ts";
@@ -34,7 +35,7 @@ export function switchModelCommand(deps: CommandDeps) {
           address && (deps.store.modelMove(address) ?? deps.store.pendingDelivery(address));
         const { captain } = await actingFor(deps, ctx, {
           switching: true,
-          captain: pending && pending.message ? pending.successor : address,
+          captain: pending && pending.message !== null ? pending.successor : address,
         });
         const source =
           deps.store.modelMove(captain.threadId)?.source ??
@@ -58,6 +59,8 @@ export function switchModelCommand(deps: CommandDeps) {
                 warnings,
               );
             } catch (error) {
+              if (deps.store.modelMove(source))
+                void deps.bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
               if (deps.store.pendingDelivery(source))
                 return refuseWith(
                   "Switch already committed",
@@ -93,6 +96,8 @@ export function switchModelCommand(deps: CommandDeps) {
               options.json,
             );
           } catch (error) {
+            if (deps.store.modelMove(source))
+              void deps.bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
             return refuseWith(
               errorMessage(error),
               deps.store.pendingDelivery(source)
@@ -147,20 +152,20 @@ async function transfer(
   ];
   let crew = await children();
   if (dry) return preview(deps, old, name, environmentId, settings, pending?.successor, from, crew);
-  const quiet = () => requireQuiet(deps, source);
   requireIdleCrew(crew);
-  if (old.archivedAt === null) await quiet();
+  if (!pending) await requireQuiet(deps, source);
+  else if (old.archivedAt === null) await requireIdle(deps, source);
   const threadId =
     pending?.successor ?? (await spawnSuccessor(deps, old, environmentId, name, target));
   const to = registry.driveDir(threadId);
   if (!to) throw new Error("Successor Drive unavailable");
   let message = pending?.message;
   if (!message) {
-    await quiet();
+    await requireIdle(deps, source);
     message = await prepareSuccessor(deps, source, threadId, name, target);
     await deps.routines.switchSchedules(source, source, false);
     await copyDrive(deps, old.projectId, from, to);
-    await quiet();
+    await requireIdle(deps, source);
     crew = await children();
     requireIdleCrew(crew);
     store.bindMove(source, threadId, message, to);
@@ -183,10 +188,14 @@ async function transfer(
       await threads.updatePluginMetadata({ threadId: source, remove: ["captain"] });
       store.markMoveStep(source, "unmarked");
     }
-    await quiet();
     if ((await children()).length) throw new Error("Source still has children");
+    await drainQueue(deps, source, source, threadId);
+    await requireQuiet(deps, source);
     await threads.archive({ threadId: source });
   }
+  // Queue inspection and archive are separate SDK calls. Pick up any row
+  // admitted between them, including on a retry after an archive timeout.
+  await drainQueue(deps, source, source, threadId, { archived: true });
   await deps.routines.switchSchedules(source, threadId, true);
   store.finishMove(source, "commit");
   if (store.pendingDelivery(source)) await release(deps, source, threadId, message, name, target);
@@ -265,15 +274,15 @@ async function moveCrew(
   }
 }
 
-async function requireQuiet({ bb }: CommandDeps, source: string) {
-  const threads = bb.sdk.threads;
-  const thread = await threads.get({ threadId: source });
+async function requireQuiet(
+  deps: CommandDeps,
+  source: string,
+  role: "source" | "successor" = "source",
+) {
+  const thread = await requireIdle(deps, source, role);
   if (
-    thread.archivedAt !== null ||
-    thread.status !== "idle" ||
     thread.queuedMessageCount > 0 ||
-    thread.activeBackgroundAgentCount > 0 ||
-    (await threads.queuedMessages.list({ threadId: source })).length
+    (await deps.bb.sdk.threads.queuedMessages.list({ threadId: source })).length
   )
     throw new Error("Wait for an unarchived, idle Captain with no queued messages");
 }
@@ -393,40 +402,64 @@ function verifyHeld(row: QueueRow | undefined, text: string, id: string | undefi
   return row.id;
 }
 
+// Queue IDs are nonempty. Persist this sentinel before enqueueing so only a
+// known replacement attempt can adopt a new ID after a lost acknowledgement.
+const REPLACING = "";
+
+function findHeld(rows: QueueRow[], text: string, expected: string | undefined) {
+  const recorded = expected && rows.find((row) => row.id === expected);
+  if (recorded) {
+    verifyHeld(recorded, text, expected);
+    return recorded;
+  }
+  const candidates = rows.filter(
+    (row) => row.content[0]?.type === "text" && row.content[0].text === text,
+  );
+  if (expected && candidates.length) throw new Error("Held continuation ID changed");
+  if (candidates.length > 1) throw new Error("Multiple matching continuations");
+  const candidate = candidates[0];
+  if (candidate) verifyHeld(candidate, text, undefined);
+  return candidate;
+}
+
+async function enqueueHeld(
+  { bb, now }: CommandDeps,
+  threadId: string,
+  text: string,
+  target: Target,
+) {
+  const result = await bb.sdk.threads.send({
+    threadId,
+    mode: "queue-if-active",
+    model: target.model,
+    reasoningLevel: target.reasoningLevel,
+    permissionMode: "full",
+    sendAt: now() + 365 * 86400000,
+    input: [{ type: "text", text, mentions: [] }],
+  });
+  if (result.delivery !== "queued") throw new Error("Could not hold replacement continuation");
+  verifyHeld(result.queuedMessage, text, undefined);
+  return result.queuedMessage;
+}
+
 async function prepareSuccessor(
-  { bb, store, files, now }: CommandDeps,
+  deps: CommandDeps,
   source: string,
   threadId: string,
   name: string,
   target: Target,
 ) {
-  const threads = bb.sdk.threads;
+  const { bb, store, files } = deps;
   const text = files.read("continuation", { name, source });
-  let rows = await threads.queuedMessages.list({ threadId });
-  let expected = store.heldMessage(source);
-  if (!rows.length) {
-    const replacement = await threads.send({
-      threadId,
-      mode: "queue-if-active",
-      model: target.model,
-      reasoningLevel: target.reasoningLevel,
-      permissionMode: "full",
-      sendAt: now() + 365 * 86400000,
-      input: [{ type: "text", text, mentions: [] }],
-    });
-    if (replacement.delivery !== "queued")
-      throw new Error("Could not hold replacement continuation");
-    expected = replacement.queuedMessage.id;
-    store.recordHeld(source, expected);
-    rows = await threads.queuedMessages.list({ threadId });
+  const rows = await bb.sdk.threads.queuedMessages.list({ threadId });
+  const expected = store.heldMessage(source);
+  let held = findHeld(rows, text, expected);
+  if (!held) {
+    if (expected === undefined && rows.length) throw new Error("Held continuation mismatch");
+    store.recordHeld(source, REPLACING);
+    held = await enqueueHeld(deps, threadId, text, target);
   }
-  const message = verifyHeld(
-    expected
-      ? rows.find((row) => row.id === expected)
-      : rows.find((row) => row.content[0]?.type === "text" && row.content[0].text === text),
-    text,
-    expected,
-  );
+  const message = held.id;
   store.recordHeld(source, message);
   const warning = (await markPersonFacing(bb, threadId)) ?? (await setPushLevel(bb, threadId));
   if (warning) throw new Error(warning);
@@ -449,20 +482,19 @@ function requireIdleCrew(crew: Awaited<ReturnType<typeof listChildren>>) {
 }
 
 async function release(
-  { bb, store, files, now }: CommandDeps,
+  deps: CommandDeps,
   source: string,
   threadId: string,
   message: string,
   name: string,
   target: Target,
 ) {
+  const { bb, store, files } = deps;
   const threads = bb.sdk.threads;
   const rows = await threads.queuedMessages.list({ threadId });
   const text = files.read("continuation", { name, source });
-  let held = rows.find((row) => row.id === message);
+  let held = findHeld(rows, text, message);
   if (!held) {
-    if (rows.some((row) => row.content[0]?.type === "text" && row.content[0].text === text))
-      throw new Error("Held continuation ID changed");
     // A missing row can mean a lost acknowledgement or a deletion. Only
     // replace it when the full timeline proves the message never landed.
     const timeline = await withDeadline(
@@ -476,26 +508,15 @@ async function release(
     ) {
       if (timeline.timelinePage?.olderCursor)
         throw new Error("Cannot confirm continuation in partial timeline");
-      const result = await threads.send({
-        threadId,
-        mode: "queue-if-active",
-        model: target.model,
-        reasoningLevel: target.reasoningLevel,
-        permissionMode: "full",
-        sendAt: now() + 365 * 86400000,
-        input: [{ type: "text", text, mentions: [] }],
-      });
-      if (result.delivery !== "queued") throw new Error("Could not hold replacement continuation");
-      held = result.queuedMessage;
-      message = held.id;
-      store.replaceDelivery(source, message);
+      store.replaceDelivery(source, REPLACING);
+      held = await enqueueHeld(deps, threadId, text, target);
     }
   }
   if (held) {
-    verifyHeld(held, text, message);
+    if (held.id !== message) store.replaceDelivery(source, held.id);
     const result = await threads.queuedMessages.send({
       threadId,
-      queuedMessageId: message,
+      queuedMessageId: held.id,
       mode: "auto",
     });
     if (result.delivery !== "sent")
@@ -518,6 +539,8 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   const from = registry.driveDir(source);
   const to = registry.driveDir(successor);
   if (!from || !to) throw new Error("Thread storage unavailable");
+  const next = await threads.get({ threadId: successor });
+  if (next.archivedAt === null) await requireIdle(deps, successor, "successor");
   store.markMoveStep(source, "aborting");
   if (old.archivedAt !== null) await threads.unarchive({ threadId: source });
   if (pending.message) {
@@ -534,18 +557,32 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   }
   await threads.updatePluginMetadata({ threadId: source, set: { captain: { name } } });
   await moveFolder(bb, old.projectId, to, from);
-  const next = await threads.get({ threadId: successor });
   if (next.archivedAt === null) {
     if ((await listChildren(bb, successor, false)).length)
       throw new Error("Successor still has children");
     await threads.updatePluginMetadata({ threadId: successor, remove: ["captain"] });
+    const held = store.heldMessage(source);
+    const continuation =
+      held ||
+      findHeld(
+        await threads.queuedMessages.list({ threadId: successor }),
+        deps.files.read("continuation", { name, source }),
+        undefined,
+      )?.id;
+    await drainQueue(deps, source, successor, source, { heldId: continuation });
+    await requireQuiet(deps, successor, "successor");
     await threads.archive({ threadId: successor });
   }
+  await drainQueue(deps, source, successor, source, {
+    archived: true,
+    heldId: store.heldMessage(source),
+  });
   // A broken external schedule must not lock the restored Captain out of
   // the very routine commands needed to repair it. Report each failure.
   const warnings: string[] = [];
   await deps.routines.switchSchedules(source, source, true, warnings);
   store.finishMove(source, "abort");
+  void bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
   bb.rpc.experimental_invalidate([
     CAPTAINS_TAG,
     HIDDEN_CAPTAINS_TAG,

@@ -1,0 +1,131 @@
+import { isDeepStrictEqual } from "node:util";
+import type { CommandDeps } from "./deps.ts";
+
+type Row = Awaited<
+  ReturnType<CommandDeps["bb"]["sdk"]["threads"]["queuedMessages"]["list"]>
+>[number];
+
+export async function requireIdle(
+  { bb }: CommandDeps,
+  threadId: string,
+  role: "source" | "successor" = "source",
+) {
+  const thread = await bb.sdk.threads.get({ threadId });
+  if (
+    thread.archivedAt !== null ||
+    (thread.status !== "idle" && !(role === "successor" && thread.status === "pending")) ||
+    thread.activeBackgroundAgentCount > 0
+  )
+    throw new Error("Wait for an unarchived, idle Captain with no queued messages");
+  return thread;
+}
+
+function sameMessage(a: Row, b: Row) {
+  return (
+    isDeepStrictEqual(a.content, b.content) &&
+    (a.senderThreadId ?? null) === (b.senderThreadId ?? null) &&
+    (a.sendAt ?? null) === (b.sendAt ?? null)
+  );
+}
+
+// Both threads are held. One in-flight copy is enough because transfers are
+// serialized under the source lock. Remember existing matches before sending
+// so a lost response never causes us to consume an earlier identical message.
+async function copyMessage(
+  { bb, store }: CommandDeps,
+  source: string,
+  from: string,
+  to: string,
+  row: Row,
+) {
+  const threads = bb.sdk.threads;
+  const matches = (await threads.queuedMessages.list({ threadId: to })).filter((other) =>
+    sameMessage(row, other),
+  );
+  let entry = store.forwarding(source);
+  if (!entry) {
+    entry = { from, id: row.id, before: matches.map((r) => r.id) };
+    store.recordForward(source, entry);
+  }
+  const added = matches.filter((r) => !entry.before.includes(r.id));
+  if (entry.copy) {
+    if (!added.some((r) => r.id === entry.copy)) throw new Error("Forwarded message changed");
+    return;
+  }
+  if (added.length > 1) throw new Error("Ambiguous forwarded messages");
+  let copy = added[0];
+  if (!copy) {
+    const sent = await threads.send({
+      threadId: to,
+      mode: "queue-if-active",
+      input: row.content,
+      ...(row.senderThreadId ? { senderThreadId: row.senderThreadId } : {}),
+      ...(row.sendAt != null ? { sendAt: row.sendAt } : {}),
+    });
+    if (sent.delivery !== "queued")
+      throw new Error("Expected held message on the receiving Captain");
+    copy = sent.queuedMessage;
+  }
+  store.recordForward(source, { ...entry, copy: copy.id });
+}
+
+function checkRows(rows: Row[]) {
+  if (rows.some((row) => row.state === "claimed" || row.payload?.kind === "retry"))
+    throw new Error("Wait for claimed messages and retries to finish");
+}
+
+export async function drainQueue(
+  deps: CommandDeps,
+  source: string,
+  from: string,
+  to: string,
+  { heldId, archived = false }: { heldId?: string | undefined; archived?: boolean } = {},
+) {
+  const { bb, store } = deps;
+  const queue = bb.sdk.threads.queuedMessages;
+  if (!archived) await requireIdle(deps, from, from === source ? "source" : "successor");
+  const rows = [...(await queue.list({ threadId: from }))];
+  checkRows(rows);
+  await resumeForward(deps, source, from, to, rows);
+  for (const row of rows) {
+    if (row.id !== heldId && !row.systemNotice?.kind.startsWith("ownership-"))
+      await copyMessage(deps, source, from, to, row);
+    await queue.delete({ threadId: from, queuedMessageId: row.id });
+    store.recordForward(source, null);
+  }
+}
+
+async function resumeForward(
+  { bb, store }: CommandDeps,
+  source: string,
+  from: string,
+  to: string,
+  rows: Row[],
+) {
+  const entry = store.forwarding(source);
+  if (!entry) return;
+  if (entry.from === from) {
+    const index = rows.findIndex((row) => row.id === entry.id);
+    if (index >= 0) {
+      rows.unshift(...rows.splice(index, 1));
+      return;
+    }
+  } else {
+    // Abort reversed direction. Keep the original if deletion failed, otherwise
+    // forward the surviving copy back like any other successor message.
+    const queue = bb.sdk.threads.queuedMessages;
+    const original = (await queue.list({ threadId: to })).find((row) => row.id === entry.id);
+    if (original) {
+      const added = rows.filter(
+        (row) => !entry.before.includes(row.id) && sameMessage(row, original),
+      );
+      if (added.length > 1) throw new Error("Ambiguous forwarded messages");
+      const duplicate = added[0];
+      if (duplicate && (!entry.copy || entry.copy === duplicate.id)) {
+        await queue.delete({ threadId: from, queuedMessageId: duplicate.id });
+        rows.splice(rows.indexOf(duplicate), 1);
+      }
+    }
+  }
+  store.recordForward(source, null);
+}
