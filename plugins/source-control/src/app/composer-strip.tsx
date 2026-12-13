@@ -11,7 +11,8 @@ import {
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
+import { toast } from "sonner";
 import type { ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
@@ -27,9 +28,12 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
 import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
-import { usePullRequestActions } from "./status.tsx";
+import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
+// workaround:source-control/strip-action-margin begin
+import "./composer-strip.css";
+// workaround:source-control/strip-action-margin end
 
 /** bb's own changed-files segment, which already counts uncommitted files. */
 const CHANGED_FILES_SEGMENT = "bb--git/changed-files";
@@ -130,9 +134,30 @@ const STACKED =
   "@max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1";
 /** Under a finger on a phone, the lead reads at the composer's size. */
 const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
-/** A strip button: 36px visually with a 44px hit box under a finger on a phone. */
+/**
+ * A strip button at the height of bb's own strip actions (its pull request
+ * segment's Merge and Mark ready) on every pointer: one xs line, 2px block
+ * padding and a 1px edge on each side, as bb draws them, so both follow bb's
+ * touch type scale together, whether the theme draws the edge as a border or
+ * as an inset ring. Under a finger the 44px hit box is an invisible ::after,
+ * so it moves nothing.
+ */
 const STRIP_BUTTON =
-  "relative max-md:pointer-coarse:h-9 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1";
+  "relative h-[calc(1lh+0.375rem)] shrink-0 rounded max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-2.5";
+/**
+ * The strip's actions: right-aligned, with the end inset bb gives its own
+ * strip actions. `sc-strip-actions` lets one sit beside bb's pull request
+ * action instead of splitting the row's free space with it (composer-strip.css).
+ * What a press came to is a toast, never text in this cluster, so the gap
+ * beside bb's action never changes.
+ */
+const STRIP_ACTIONS = cx(
+  // Under a finger the row grows to 44px so bb's card, which clips, keeps the hit boxes whole.
+  "ml-auto flex shrink-0 items-center pr-2 max-md:pointer-coarse:min-h-9",
+  // workaround:source-control/strip-action-margin begin
+  "sc-strip-actions",
+  // workaround:source-control/strip-action-margin end
+);
 
 export function StripSummary({
   threadId,
@@ -192,6 +217,7 @@ export function StripSummary({
                   part.tone,
                   part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
                 )}
+                title={part.text}
               >
                 {part.text}
               </span>
@@ -215,7 +241,7 @@ export function StripAction({
   if (kind === "ship")
     return (
       <SourceControlTooltips>
-        <StripShip key={threadId} threadId={threadId} />
+        <StripShip key={threadId} threadId={threadId} branch={summary.branch?.name ?? null} />
       </SourceControlTooltips>
     );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
@@ -229,60 +255,33 @@ export function StripAction({
   return null;
 }
 
-/** A message beside a strip button: what it came to, in warning tone when it did not work. */
-function StripMessage({ text, failed = true }: { text: string | null; failed?: boolean }) {
-  return text ? (
-    <output
-      className={cx(
-        "max-w-60 truncate text-xs leading-4",
-        // Stacked, it wraps to two lines in a narrow column beside the button.
-        "@max-[34rem]/promptbox-shell:line-clamp-2 @max-[34rem]/promptbox-shell:max-w-32 @max-[34rem]/promptbox-shell:whitespace-normal",
-        failed ? "text-warning" : "text-muted-foreground",
-      )}
-      title={text}
-    >
-      {text}
-    </output>
-  ) : null;
-}
-
-/** The `shipThread` call behind the strip's Ship it, and what it came to. */
-function useStripShip(threadId: string) {
+/**
+ * The `shipThread` call behind the strip's Ship it. What it came to is a
+ * toast with a short title; the branch and the reason go in its description,
+ * which wraps, so it reads in full on a phone and still makes sense after the
+ * reader has moved to another thread. One id per thread: a retry replaces it.
+ */
+function useStripShip(threadId: string, branch: string | null) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
-  const [sent, setSent] = useState<{ threadId: string; text: string; failed: boolean } | null>(
-    null,
-  );
   const inFlight = useRef(false);
-  const activeThread = useRef(threadId);
-  useLayoutEffect(() => {
-    activeThread.current = threadId;
-  });
   const send = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    const targetThread = threadId;
-    setSent(null);
+    const id = `sc-strip-ship:${threadId}`;
+    const failed = (reason: string) =>
+      toast.error("Couldn't ship", { id, description: branch ? `${branch}: ${reason}` : reason });
     try {
-      const result = await ship.mutate({ threadId: targetThread });
-      if (activeThread.current !== targetThread) return;
-      setSent(
-        result.ok
-          ? { threadId: targetThread, text: "Asked the agent to ship it.", failed: false }
-          : { threadId: targetThread, text: result.message, failed: true },
-      );
+      const result = await ship.mutate({ threadId });
+      if (result.ok)
+        toast.success("Asked the agent to ship it.", { id, description: branch ?? undefined });
+      else failed(result.message);
     } catch (error) {
-      if (activeThread.current !== targetThread) return;
-      const text = error instanceof Error ? error.message : "The request failed.";
-      setSent({ threadId: targetThread, text, failed: true });
+      failed(error instanceof Error ? error.message : "The request failed.");
     } finally {
       inFlight.current = false;
     }
   };
-  return {
-    send,
-    pending: ship.isPending,
-    sent: sent?.threadId === threadId ? sent : null,
-  };
+  return { send, pending: ship.isPending };
 }
 
 /**
@@ -290,11 +289,10 @@ function useStripShip(threadId: string) {
  * work with the repository's workflow and settle the thread once merged if
  * nothing is left, as the thread card's Ship it does.
  */
-function StripShip({ threadId }: { threadId: string }) {
-  const ship = useStripShip(threadId);
+function StripShip({ threadId, branch }: { threadId: string; branch: string | null }) {
+  const ship = useStripShip(threadId, branch);
   return (
-    <span data-bb-plugin="source-control" className="ml-auto flex shrink-0 items-center gap-2">
-      <StripMessage text={ship.sent?.text ?? null} failed={ship.sent?.failed} />
+    <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button
         type="button"
         size="xs"
@@ -314,17 +312,31 @@ function StripShip({ threadId }: { threadId: string }) {
 
 function StripMarkReady({ threadId, summary }: { threadId: string; summary: ChangeSummary }) {
   const draft = usePullRequestActions(threadId, summary.pullRequest ?? null);
-  if (!draft.toggle) return null;
+  const toggle = draft.toggle;
+  if (!toggle) return null;
+  // What a press came to is a toast, as Ship it's is, under one id per thread,
+  // so a successful retry replaces an earlier failure. It is sent when the
+  // press settles, with the thread and number the press began with: GitHub's
+  // ready state can reach the strip first and unmount this button.
+  const press = async () => {
+    const id = `sc-strip-ready:${threadId}`;
+    const number = summary.pullRequest?.number;
+    const pr = number === undefined ? null : `#${number}`;
+    const result = await toggle();
+    if (!result) return;
+    const reason = forgeResultText(result);
+    if (reason === null) toast.success("Marked ready", { id, description: pr ?? undefined });
+    else toast.error("Couldn't mark ready", { id, description: pr ? `${pr}: ${reason}` : reason });
+  };
   return (
-    <span data-bb-plugin="source-control" className="ml-auto flex shrink-0 items-center gap-2">
-      <StripMessage text={draft.message} />
+    <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button
         type="button"
         size="xs"
         variant="outline"
         data-testid="sc-strip-mark-ready"
         {...KEEP_COMPOSER_FOCUS}
-        onClick={draft.toggle}
+        onClick={() => void press()}
         disabled={draft.pending}
         className={STRIP_BUTTON}
       >

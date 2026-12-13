@@ -39,13 +39,18 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
       /^@radix-ui\/react-dialog$/,
     ],
   });
-  // Shared app test harness in test/review-harness.ts; production files under src/ stay checked.
+  // Test-only exceptions, each scoped to its file; production files under src/ stay checked.
+  const exempt: Record<string, readonly string[]> = {
+    // Shared app test harness.
+    "test/review-harness.ts": ["@get-bb/plugin-sdk/testing/app"],
+    // Root dev tools: lays the strip out in Chromium with compiled Tailwind.
+    "src/app/composer-strip-layout.test.tsx": ["playwright", "tailwindcss"],
+  };
   const violations = scan.violations.filter(
     (entry) =>
       !(
-        entry.file.replaceAll("\\", "/") === "test/review-harness.ts" &&
-        entry.specifier === "@get-bb/plugin-sdk/testing/app" &&
-        entry.reason === "outside-allowlist"
+        entry.reason === "outside-allowlist" &&
+        exempt[entry.file.replaceAll("\\", "/")]?.includes(entry.specifier)
       ),
   );
   expect(violations).toEqual([]);
