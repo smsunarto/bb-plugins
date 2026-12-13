@@ -10,11 +10,19 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll } from "vitest";
+import { afterAll, expect } from "vitest";
 import type { z } from "zod";
 import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/ship-data.ts";
 import { start, type StartOptions } from "../src/server/server.ts";
@@ -97,10 +105,8 @@ export type FakeComment = {
 };
 
 export type FakeOptions = Omit<StartOptions, "captainsDir" | "now"> & {
-  bbProjects?: { id: string; name: string }[];
   tasksProjects?: TasksProject[];
   presets?: Preset[];
-  tasksDown?: boolean;
   pushDown?: boolean;
   metadataDown?: boolean;
   queueSendDown?: boolean;
@@ -117,7 +123,21 @@ type FakePr = {
   threadIds: string[];
 };
 
-function noopShipDataProvider(pullRequests: Map<string, FakePr[]>): ShipDataProvider {
+export const makeCompare = (
+  head: string,
+  overrides: Partial<Awaited<ReturnType<ShipDataProvider["readCompare"]>>> = {},
+): Awaited<ReturnType<ShipDataProvider["readCompare"]>> => ({
+  mergeBase: "0".repeat(40),
+  commits: [{ sha: head, subject: "stub commit" }],
+  commitsTruncated: false,
+  files: [],
+  filesTruncated: false,
+  totalAdditions: 0,
+  totalDeletions: 0,
+  ...overrides,
+});
+
+export function makeShipProvider(overrides: Partial<ShipDataProvider> = {}): ShipDataProvider {
   return {
     readRepoInfo: async (nameWithOwner) => ({
       nameWithOwner,
@@ -125,6 +145,17 @@ function noopShipDataProvider(pullRequests: Map<string, FakePr[]>): ShipDataProv
       parent: null,
       defaultBranch: "main",
     }),
+    readPullRequest: async () => null,
+    findPullRequestForHead: async () => null,
+    readCompare: async (_repo, _baseRef, head) => makeCompare(head),
+    readChecks: async () => EMPTY_CHECKS,
+    readBranchHead: async () => null,
+    ...overrides,
+  };
+}
+
+const noopShipDataProvider = (pullRequests: Map<string, FakePr[]>): ShipDataProvider =>
+  makeShipProvider({
     readPullRequest: async (_repo, prNumber) => {
       const hit = [...pullRequests.values()].flat().find((pr) => pr.number === prNumber);
       return hit
@@ -138,20 +169,7 @@ function noopShipDataProvider(pullRequests: Map<string, FakePr[]>): ShipDataProv
           }
         : null;
     },
-    findPullRequestForHead: async () => null,
-    readCompare: async (_repo, _baseRef, head) => ({
-      mergeBase: "0".repeat(40),
-      commits: [{ sha: head, subject: "stub commit" }],
-      commitsTruncated: false,
-      files: [],
-      filesTruncated: false,
-      totalAdditions: 0,
-      totalDeletions: 0,
-    }),
-    readChecks: async () => EMPTY_CHECKS,
-    readBranchHead: async () => null,
-  };
-}
+  });
 
 export type FakeProvider = {
   id: string;
@@ -369,7 +387,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
   return {
     internal: {
       options,
-      bbProjects: options.bbProjects ?? [
+      bbProjects: [
         { id: "proj_plugins", name: "bb-plugins" },
         { id: "proj_rampage", name: "rampage" },
       ],
@@ -393,12 +411,11 @@ function createFakeHostState(options: FakeOptions, root: string) {
       taskThreads: [] as FakeTaskThread[],
       pullRequests: new Map<string, FakePr[]>(),
       unavailablePullRequestThreads: new Map<string, string[]>(),
-      listTaskPullRequestsFails: false,
       attachments: new Map<string, { id: string; fileName: string }[]>(),
       comments: [] as FakeComment[],
       attachMode: "ok" as "ok" | "hang" | "hang-unattached",
       onComment: undefined as ((body: string) => Promise<void> | void) | undefined,
-      down: options.tasksDown === true,
+      down: false,
       failing: new Set<string>(),
       staleTaskPages: 0,
       createTaskHangs: false,
@@ -420,7 +437,6 @@ function createFakeHostState(options: FakeOptions, root: string) {
     eventsFail: new Set<string>(),
     eventsHang: new Set<string>(),
     timelines: new Map<string, FakeTimeline>(),
-    timelineCalls: [] as { threadId: string; includeNestedRows?: string; signal?: AbortSignal }[],
     timelineHold: {
       gate: null as Promise<void> | null,
       onCall: undefined as (() => void) | undefined,
@@ -434,7 +450,6 @@ function createFakeHostState(options: FakeOptions, root: string) {
         permissionModes: [...modes],
       })) as FakeProvider[] | null,
       byHost: {} as Record<string, FakeProvider[] | null>,
-      reads: [] as (string | undefined)[],
     },
     providerCatalog: {
       value: DEFAULT_PROVIDERS.map(({ id, pluginName }) => ({
@@ -443,7 +458,6 @@ function createFakeHostState(options: FakeOptions, root: string) {
         pluginEnabled: true,
         pluginName,
       })) as FakeProviderCatalogEntry[] | null,
-      reads: 0,
     },
     providerStates: {
       value: DEFAULT_PROVIDERS.map(({ id }) => ({
@@ -451,7 +465,6 @@ function createFakeHostState(options: FakeOptions, root: string) {
         status: "ready" as const,
       })) as FakeProviderState[] | null,
       byHost: {} as Record<string, FakeProviderState[] | null>,
-      reads: [] as { hostId: string | undefined; providerId: string | undefined }[],
       hold: null as Promise<void> | null,
     },
     projectSources: new Map<string, { hostId: string; isDefault: boolean; path?: string }[]>(),
@@ -463,14 +476,10 @@ function createFakeHostState(options: FakeOptions, root: string) {
     connectedHosts: new Set<string>([SERVER_HOST]),
     projectRead: { wait: undefined as (() => Promise<void>) | undefined },
     sdkFailing: new Set<string>(),
-    sdkReads: { hostsList: 0, projectsGet: 0 },
-    projectLists: { count: 0 },
-    threadLists: [] as (string | undefined)[],
     crewSnapshotHold: {
       gate: null as Promise<void> | null,
       afterCapture: null as Promise<void> | null,
     },
-    interactionReads: [] as string[],
     interactionGetHold: { gate: null as Promise<void> | null, waiting: 0 },
     interactionListHolds: new Map<string, Promise<void>>(),
     browserSessions: new Map<string, Record<string, unknown>[]>(),
@@ -658,7 +667,6 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     attachments: state.tasks.attachments.get(String(input["taskId"])) ?? [],
   }),
   listTaskPullRequests: (state, input) => {
-    if (state.tasks.listTaskPullRequestsFails) throw new Error("listTaskPullRequests failed");
     const taskId = String(input["taskId"]);
     return {
       pullRequests: state.tasks.pullRequests.get(taskId) ?? [],
@@ -832,7 +840,6 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
         hostId,
         providerId,
       }: { hostId?: string; providerId?: string } = {}) => {
-        state.providerStates.reads.push({ hostId, providerId });
         await state.providerStates.hold;
         return {
           providers: enabledByHost(state, "providerStates", hostId)
@@ -849,22 +856,19 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
     },
     providers: {
       catalog: async () => {
-        state.providerCatalog.reads += 1;
         if (state.providerCatalog.value === null) throw new Error("provider catalog unavailable");
         return state.providerCatalog.value.map((entry) => ({
           ...entry,
           available: entry.enabled && entry.pluginEnabled,
         })) as never;
       },
-      list: async ({ hostId }: { hostId?: string } = {}) => {
-        state.providerList.reads.push(hostId);
-        return enabledByHost(state, "providerList", hostId).map((p) => ({
+      list: async ({ hostId }: { hostId?: string } = {}) =>
+        enabledByHost(state, "providerList", hostId).map((p) => ({
           id: p.id,
           available: p.available,
           capabilities: { permissionModes: p.permissionModes },
           maintenance: { health: p.reportsHealth ?? true, installation: true, usage: true },
-        })) as never;
-      },
+        })) as never,
     },
   };
 }
@@ -949,7 +953,6 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
   return {
     hosts: {
       list: async () => {
-        state.sdkReads.hostsList += 1;
         failIf(state, "hosts.list");
         return [SERVER_HOST, MAC_HOST].map((id) => ({
           id,
@@ -965,7 +968,6 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
     },
     projects: {
       list: async () => {
-        state.projectLists.count += 1;
         failIf(state, "projects.list");
         return [
           ...state.internal.bbProjects.map((project) => ({
@@ -978,7 +980,6 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
         ] as never;
       },
       get: async ({ projectId }: { projectId: string }) => {
-        state.sdkReads.projectsGet += 1;
         await state.projectRead.wait?.();
         failIf(state, "projects.get");
         const created = [...state.createdProjects.entries()].find(([, p]) => p.id === projectId);
@@ -1157,7 +1158,6 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
   return {
     interactions: {
       list: async ({ threadId }: ThreadArg) => {
-        state.interactionReads.push(threadId);
         await state.interactionListHolds.get(threadId);
         return (state.interactions.get(threadId) ?? []).filter(
           (each) => (each as { status?: unknown }).status === "pending",
@@ -1188,7 +1188,6 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
     list: async (
       args: { parentThreadId?: string; archived?: boolean; offset?: number; limit?: number } = {},
     ) => {
-      state.threadLists.push(args.parentThreadId ?? undefined);
       await state.threadHolds.list;
       if (state.threadFaults.list !== null) throw state.threadFaults.list;
       return [...state.threads.values()]
@@ -1251,8 +1250,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         return (limit === undefined ? ordered : ordered.slice(0, Number(limit))) as never;
       },
     } as never,
-    timeline: async ({ threadId, includeNestedRows, signal }: TimelineArgs) => {
-      state.timelineCalls.push({ threadId, includeNestedRows, signal });
+    timeline: async ({ threadId, signal }: TimelineArgs) => {
       state.timelineHold.onCall?.();
       await waitGate(state.timelineHold.gate, signal);
       const entry = state.timelines.get(threadId);
@@ -1382,8 +1380,6 @@ function makeFakeSpawnedThread(
 function hostHelpers(state: FakeHostState) {
   return {
     setFolderLimit: (limit: number) => void (state.internal.folderLimit = limit),
-    drainQueue: (threadId: string) =>
-      void state.queued.set(threadId, (state.queued.get(threadId) ?? []).slice(1)),
     addThread: (overrides: Partial<Thread> & { id: string }) => {
       const thread = makeThread(overrides);
       state.threads.set(thread.id, thread);
@@ -1457,6 +1453,8 @@ export async function captainHost(options: FakeOptions = {}) {
     },
     reload,
     currentInspection: () => current.harness.inspection,
+    sdkCalls: <T = Record<string, unknown>>(path: string) =>
+      current.harness.inspection.sdk.callsTo(path).map(([args]) => (args ?? {}) as T),
     logs: () => current.harness.inspection.logEntries,
     rpcInvalidations: () => current.harness.inspection.experimental_rpcInvalidations,
     callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),
@@ -1567,3 +1565,38 @@ export const pendingInteraction = (threadId: string, id: string, title = "Approv
   createdAt: 1_000,
   payload: { kind: "plugin", title, data: null },
 });
+
+export function writeDrive(host: CaptainHost, captainId: string, relPath: string, content: string) {
+  const path = join(host.storageRoot, captainId, relPath);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+  return path;
+}
+
+export function expectNoLeakedSecret(host: CaptainHost, secret: string) {
+  const db = host.bb.storage.database();
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const file = join(host.root, `data.db${suffix}`);
+    try {
+      expect(readFileSync(file, "utf8")).not.toContain(secret);
+    } catch {
+      // Optional WAL/SHM sidecar may not exist.
+    }
+  }
+  expect(JSON.stringify(host.sent)).not.toContain(secret);
+  expect(JSON.stringify(host.logs())).not.toContain(secret);
+}
+
+export function expectUsesIndex(
+  host: CaptainHost,
+  sql: string,
+  params: unknown[],
+  indexName: string,
+) {
+  const plan = host.bb.storage
+    .database()
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...params) as { detail: string }[];
+  expect(plan.map((r) => r.detail).join("\n")).toContain(`USING INDEX ${indexName}`);
+}

@@ -25,10 +25,13 @@ import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
 import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import {
+  fileChange,
   loadCaptainSlots,
   makeShipAsk,
+  makeShipChecks,
   makeShipSummary,
   makeTaskItem,
+  mockMatchMedia,
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 import {
@@ -78,8 +81,8 @@ const LEGACY_PLAIN = "Skip the shared cache until the runners move to the new po
 
 // The phone branch: bb's phone breakpoints and a coarse pointer.
 const PHONE_WIDTH = 390;
-function phoneMatches(query: string): boolean {
-  return query.split(",").some((part) =>
+mockMatchMedia((query) =>
+  query.split(",").some((part) =>
     [...part.matchAll(/\(([^)]+)\)/gu)].every(([, feature]) => {
       const [name, value] = feature!.split(":").map((each) => each.trim());
       if (name === "pointer" || name === "any-pointer") return value === "coarse";
@@ -88,18 +91,8 @@ function phoneMatches(query: string): boolean {
       if (name === "min-width") return PHONE_WIDTH >= Number.parseFloat(value!);
       return false;
     }),
-  );
-}
-window.matchMedia = ((query: string) => ({
-  matches: phoneMatches(query),
-  media: query,
-  onchange: null,
-  addEventListener: () => {},
-  removeEventListener: () => {},
-  addListener: () => {},
-  removeListener: () => {},
-  dispatchEvent: () => false,
-})) as typeof window.matchMedia;
+  ),
+);
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const require = createRequire(import.meta.url);
@@ -237,6 +230,23 @@ const bannerSurface = (
     }),
 });
 
+const stepSurface = (label: string, at: number, extraClips: string[] = []): Surface =>
+  bannerSurface(
+    `banner: guided steps, ${label}`,
+    { asks: [{ ...steps, stepProgress: { at, outcomes: STEPS.map(() => null) } }] },
+    STEPS[at]!.title,
+    [STEPS[at]!.title, ...extraClips],
+  );
+
+const clickRoutineAction = async (slot: Slot, buttonName: string) => {
+  // The row stays open from the surface before: Routines keeps its state per Captain.
+  await slot.findByText(ROUTINES[0]!.name);
+  if (slot.queryByRole("button", { name: buttonName }) === null) {
+    fireEvent.click(slot.getByText(ROUTINES[0]!.name));
+  }
+  fireEvent.click(await slot.findByRole("button", { name: buttonName }));
+};
+
 const SURFACES: Surface[] = [
   bannerSurface("banner: decision ask", { asks: [decision] }, ASK, [ASK]),
   bannerSurface(
@@ -256,24 +266,9 @@ const SURFACES: Surface[] = [
   bannerSurface("banner: improve ask", { asks: [improve] }, ASK, [ASK]),
   bannerSurface("banner: plan ask", { asks: [plan] }, ASK, [ASK]),
   bannerSurface("banner: guided steps", { asks: [steps] }, ASK, [ASK, STEPS[0]!.title]),
-  bannerSurface(
-    "banner: guided steps, a choice",
-    { asks: [{ ...steps, stepProgress: { at: 2, outcomes: STEPS.map(() => null) } }] },
-    STEPS[2]!.title,
-    [STEPS[2]!.title],
-  ),
-  bannerSurface(
-    "banner: guided steps, a secret",
-    { asks: [{ ...steps, stepProgress: { at: 3, outcomes: STEPS.map(() => null) } }] },
-    STEPS[3]!.title,
-    [STEPS[3]!.title],
-  ),
-  bannerSurface(
-    "banner: guided steps, a confirm",
-    { asks: [{ ...steps, stepProgress: { at: 1, outcomes: STEPS.map(() => null) } }] },
-    STEPS[1]!.title,
-    [STEPS[1]!.title, CONFIRM_LABEL],
-  ),
+  stepSurface("a choice", 2),
+  stepSurface("a secret", 3),
+  stepSurface("a confirm", 1, [CONFIRM_LABEL]),
   bannerSurface("banner: ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
   bannerSurface(
     // A ship ask whose text omits its key: the key follows the title on its line.
@@ -393,12 +388,7 @@ const SURFACES: Surface[] = [
     {},
     ["Test failed: the Captain thread was busy"],
     async (slot) => {
-      // The row stays open from the surface before: Routines keeps its state per Captain.
-      await slot.findByText(ROUTINES[0]!.name);
-      if (slot.queryByRole("button", { name: "Test run · starts agent" }) === null) {
-        fireEvent.click(slot.getByText(ROUTINES[0]!.name));
-      }
-      fireEvent.click(await slot.findByRole("button", { name: "Test run · starts agent" }));
+      await clickRoutineAction(slot, "Test run · starts agent");
       await shows(/Test failed: the Captain thread/u);
     },
     {
@@ -437,12 +427,7 @@ const SURFACES: Surface[] = [
     {},
     ["When to run · Every weekday"],
     async (slot) => {
-      // The row stays open from the surface before: Routines keeps its state per Captain.
-      await slot.findByText(ROUTINES[0]!.name);
-      if (slot.queryByRole("button", { name: "Edit" }) === null) {
-        fireEvent.click(slot.getByText(ROUTINES[0]!.name));
-      }
-      fireEvent.click(await slot.findByRole("button", { name: "Edit" }));
+      await clickRoutineAction(slot, "Edit");
       await slot.findByTestId("captain-routine-form");
     },
   ),
@@ -619,6 +604,15 @@ function checkFixtures(): void {
   }
 }
 
+const pageHtml = (
+  style: string,
+  body: string,
+  width: number,
+  bodyStyle = "margin:0;font-family:sans-serif",
+  boxStyle = `width:${width}px;margin:0 auto`,
+) =>
+  `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${style}</style></head><body style="${bodyStyle}"><div style="${boxStyle}" data-bb-plugin="captain">${body}</div></body></html>`;
+
 beforeAll(async () => {
   checkFixtures();
   for (const surface of SURFACES) markup.set(surface.name, await surface.html());
@@ -626,11 +620,6 @@ beforeAll(async () => {
     OFF_BY_ONE_KEY,
     await capture(renderBanner({ asks: [{ ...ship, text: OFF_BY_ONE }] }), () => shows(OFF_BY_ONE)),
   );
-  if (process.env.ONELINE_HTML) {
-    const { writeFileSync } = await import("node:fs");
-    for (const [name, html] of markup)
-      writeFileSync(`${process.env.ONELINE_HTML}/${name.replace(/\W+/gu, "-")}.html`, html);
-  }
   css = (await compileCss([...markup.values()].join("\n"))) + CONTROLS_CSS;
   browser = await chromium.launch();
 }, 120_000);
@@ -645,10 +634,7 @@ const onPhone = <T,>(body: string, width: number, use: (page: Page) => Promise<T
     {
       viewport: { width: PHONE_WIDTH, height: 1600 },
       touch: true,
-      html: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}${TOUCH_TYPE}</style></head>
-       <body style="margin:0;font-family:sans-serif">
-         <div style="width:${width}px;margin:0 auto" data-bb-plugin="captain">${body}</div>
-       </body></html>`,
+      html: pageHtml(css + TOUCH_TYPE, body, width),
     },
     use,
   );
@@ -665,13 +651,6 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
       surface.name,
       async () => {
         const report = await probe(surface);
-        if (process.env.ONELINE_AUDIT) {
-          const { appendFileSync } = await import("node:fs");
-          appendFileSync(
-            process.env.ONELINE_AUDIT,
-            `${JSON.stringify({ surface: surface.name, ...report })}\n`,
-          );
-        }
         expect(report.checked).toBeGreaterThan(0);
         expect(
           report.wrapped.map((each) => `${each.lines} lines: ${each.text} (${each.where})`),
@@ -729,8 +708,17 @@ describe("the task key on the title's line", () => {
       }),
     );
 
-  test("a long title truncates and the key after it stays whole, on one line", async () => {
-    const { row, title, key } = await measure("banner: decision ask");
+  test.each([
+    [
+      "a long title truncates and the key after it stays whole, on one line",
+      "banner: decision ask",
+    ],
+    [
+      "a ship ask's title without its key keeps the key whole after it, on one line",
+      "banner: ship ask, key not in its text",
+    ],
+  ])("%s", async (_label, surfaceName) => {
+    const { row, title, key } = await measure(surfaceName);
     expect(title.clipped).toBe(true);
     expect(key.clipped).toBe(false);
     expect(key.text).toBe(KEY);
@@ -738,16 +726,6 @@ describe("the task key on the title's line", () => {
     expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
     // Inline, not a second line: the row is no taller than the title alone.
     expect(key.top).toBeLessThan(title.bottom);
-    expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
-  });
-
-  test("a ship ask's title without its key keeps the key whole after it, on one line", async () => {
-    const { row, title, key } = await measure("banner: ship ask, key not in its text");
-    expect(title.clipped).toBe(true);
-    expect(key.clipped).toBe(false);
-    expect(key.text).toBe(KEY);
-    expect(key.left).toBeGreaterThan(title.right);
-    expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
     expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
   });
 
@@ -819,11 +797,13 @@ describe("in-progress phone row layout", () => {
   });
   const ipTask = (key: string, overrides: Partial<CaptainTaskItem> = {}) =>
     makeTaskItem({ key, title: TASK_TITLE, updatedAt: NOW, ...overrides });
+  const idle = (threadId: string, since: number) =>
+    ({ threadId, role: "Implement", state: "idle", since, reportedAt: since }) as const;
   const IP_TASKS: CaptainTaskItem[] = [
     ipTask("GAMESTUDIO-137", {
       status: "in_review",
       ready: true,
-      crew: { threadId: "thr_a", role: "Implement", state: "idle", since: NOW, reportedAt: NOW },
+      crew: idle("thr_a", NOW),
       pullRequests: [pr(1234), pr(1235)],
     }),
     ipTask("GAMESTUDIO-138", {
@@ -832,15 +812,7 @@ describe("in-progress phone row layout", () => {
       crew: null,
       pullRequests: [pr(1236)],
     }),
-    ipTask("GAMESTUDIO-139", {
-      crew: {
-        threadId: "thr_c",
-        role: "Implement",
-        state: "idle",
-        since: NOW - 6 * DAY,
-        reportedAt: NOW - 6 * DAY,
-      },
-    }),
+    ipTask("GAMESTUDIO-139", { crew: idle("thr_c", NOW - 6 * DAY) }),
     ipTask("GAMESTUDIO-140", {
       status: "in_review",
       crew: { threadId: "thr_d", role: "Review", state: "working", since: NOW - 3_725_000 },
@@ -854,15 +826,7 @@ describe("in-progress phone row layout", () => {
     }),
   ];
   const LONG_KEY_TASKS: CaptainTaskItem[] = [
-    ipTask("WORKSPACEMOBILEAPP-1234", {
-      crew: {
-        threadId: "thr_f",
-        role: "Implement",
-        state: "idle",
-        since: NOW - 6 * DAY,
-        reportedAt: NOW - 6 * DAY,
-      },
-    }),
+    ipTask("WORKSPACEMOBILEAPP-1234", { crew: idle("thr_f", NOW - 6 * DAY) }),
     ipTask("WORKSPACEMOBILEAPP-1235", {
       status: "in_review",
       crew: { threadId: "thr_g", role: "Review", state: "working", since: NOW - 43_500_000 },
@@ -892,9 +856,7 @@ describe("in-progress phone row layout", () => {
     } finally {
       vi.useRealTimers();
     }
-    listCss =
-      (await compileCss(listHtml + longKeyHtml)) +
-      readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
+    listCss = (await compileCss(listHtml + longKeyHtml)) + CONTROLS_CSS;
   }, 120_000);
 
   const measureRows = (width: number, list = listHtml, touch = true) =>
@@ -902,10 +864,13 @@ describe("in-progress phone row layout", () => {
       {
         viewport: { width: width + 32, height: 900 },
         touch,
-        html: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${listCss}${TOUCH_TYPE}</style></head>
-         <body style="margin:0;padding:16px;font-family:sans-serif">
-           <div style="width:${width}px" data-bb-plugin="captain">${list}</div>
-         </body></html>`,
+        html: pageHtml(
+          listCss + TOUCH_TYPE,
+          list,
+          width,
+          "margin:0;padding:16px;font-family:sans-serif",
+          `width:${width}px`,
+        ),
       },
       (page) =>
         page.evaluate(() =>
@@ -1076,25 +1041,15 @@ describe("ship ask placeholders reserve the loaded height", () => {
         { sha: "c".repeat(40), subject: "feat(captain): flatten" },
         { sha: "d".repeat(40), subject: "test(captain): heights" },
       ],
-      files: Array.from({ length: 3 }, (_, index) => ({
-        path: `src/f${index}.ts`,
-        previousPath: null,
-        status: "modified" as const,
-        additions: 1,
-        deletions: 1,
-        binary: false,
-      })),
+      files: Array.from({ length: 3 }, (_, i) => fileChange(`src/f${i}.ts`, 1, 1)),
       totalAdditions: 3,
       totalDeletions: 3,
-      checks: { status: "passed", passed: 1, pending: 0, failed: 0, total: 1, items: [] },
+      checks: makeShipChecks({ passed: 1, items: [] }),
       ...overrides,
     });
 
   async function askMarkup(data: ShipSummary, state: "loading" | "loaded"): Promise<string> {
-    const item = makeShipAsk(null, {
-      text: "Ship BBP-282: Heights",
-      shipPath: data.path,
-    });
+    const item = makeShipAsk(null, { text: "Ship BBP-282: Heights", shipPath: data.path });
     const review = (): ShipReviewResult | Promise<ShipReviewResult> =>
       state === "loading"
         ? new Promise<never>(() => {})
@@ -1118,20 +1073,10 @@ describe("ship ask placeholders reserve the loaded height", () => {
   }
 
   type Device = { name: string; width: number; height: number; touch: boolean; askWidth: number };
-  const PHONE: Device = {
-    name: "phone touch",
-    width: 393,
-    height: 852,
-    touch: true,
-    askWidth: 341,
-  };
-  const DESKTOP: Device = {
-    name: "desktop mouse",
-    width: 1280,
-    height: 900,
-    touch: false,
-    askWidth: 720,
-  };
+  const DEVICES: Device[] = [
+    { name: "phone touch", width: 393, height: 852, touch: true, askWidth: 341 },
+    { name: "desktop mouse", width: 1280, height: 900, touch: false, askWidth: 720 },
+  ];
 
   const layOut = async (device: Device, html: string): Promise<number> =>
     withRenderedPage(
@@ -1139,7 +1084,13 @@ describe("ship ask placeholders reserve the loaded height", () => {
         viewport: { width: device.width, height: device.height },
         touch: device.touch,
         deviceScaleFactor: device.touch ? 3 : undefined,
-        html: `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await compileCss(html)}</style><style>${CONTROLS_CSS}</style><div style="width:${device.askWidth}px;font-family:sans-serif">${html}</div>`,
+        html: pageHtml(
+          (await compileCss(html)) + CONTROLS_CSS,
+          html,
+          device.askWidth,
+          "margin:0;font-family:sans-serif",
+          `width:${device.askWidth}px;font-family:sans-serif`,
+        ),
       },
       (page) =>
         page.evaluate(
@@ -1157,7 +1108,7 @@ describe("ship ask placeholders reserve the loaded height", () => {
     async (_name, data) => {
       const loading = await askMarkup(data, "loading");
       const loaded = await askMarkup(data, "loaded");
-      for (const device of [PHONE, DESKTOP]) {
+      for (const device of DEVICES) {
         const reserved = await layOut(device, loading);
         const drawn = await layOut(device, loaded);
         expect(Math.abs(reserved - drawn), device.name).toBeLessThanOrEqual(1);

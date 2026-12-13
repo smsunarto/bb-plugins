@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { DISMISS_UNDO_MS, type NoteKind, type QueueItem } from "../contract/queue.ts";
+import { DISMISS_UNDO_MS, type AskItem, type NoteKind, type QueueItem } from "../contract/queue.ts";
 import {
   CAPTAIN,
+  SAMPLE_STEPS,
+  cleanupBannerTest,
   loadCaptainSlots,
   makeAsk,
   makeBlocked,
+  makeHealth,
   makeNote,
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
@@ -15,117 +18,71 @@ const { banner } = await loadCaptainSlots();
 Element.prototype.scrollIntoView ??= () => undefined;
 
 afterEach(() => {
-  cleanup();
+  cleanupBannerTest();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  window.localStorage.clear();
 });
 
 const NOW = Date.now();
-const decision: QueueItem = makeAsk({
-  detail: "Builds re-download deps.",
-  since: NOW - 40 * 60_000,
-});
+const A1 = { captainId: CAPTAIN, key: "ask:a1" };
+const ask = (overrides: Partial<AskItem> = {}): QueueItem =>
+  makeAsk({ detail: "Builds re-download deps.", since: NOW - 40 * 60_000, ...overrides });
+const decision = ask();
 const note = (id: string, noteKind: NoteKind, text: string) =>
   makeNote({ id, noteKind, text, since: NOW - 5 * 60_000 });
 const blocked = (extra: Partial<QueueItem & { kind: "blocked" }> = {}): QueueItem =>
   makeBlocked({ since: NOW, ...extra });
 
-type Entry = { item: QueueItem; read: "asks" | "crew" | "notes" };
-
 /** One item of each kind the banner shows, by name. */
-const KINDS: Record<string, Entry> = {
-  decision: { item: decision, read: "asks" },
-  improve: { item: { ...decision, askKind: "improve" }, read: "asks" },
-  access: {
-    item: {
-      ...decision,
-      askKind: "access",
-      options: ["Done", "Can't now"],
-      link: { url: "https://linear.app/login", label: "Sign in to Linear", bbBrowser: false },
-    },
-    read: "asks",
-  },
-  ship: {
-    item: {
-      ...decision,
-      askKind: "ship",
-      text: "Ship PLUG-8: Render PR images",
-      options: ["Ship", "Hold"],
-      head: "a".repeat(40),
-      verdict: "passed",
-    },
-    read: "asks",
-  },
-  plan: {
-    item: {
-      ...decision,
-      askKind: "plan",
-      text: "Approve the cache plan",
-      detail: "# Plan\n\n1. Add Redis.",
-      options: ["Approve", "Request changes", "Hold"],
-    },
-    read: "asks",
-  },
-  steps: {
-    item: {
-      ...decision,
-      askKind: "access",
-      text: "Set up the Convex project",
-      options: [],
-      steps: [
-        { title: "Create a project named game-studio", action: { kind: "confirm" } },
-        { title: "Pick the region", action: { kind: "choice", options: ["EU", "US"] } },
-      ],
-    },
-    read: "asks",
-  },
-  "blocked approval": { item: blocked(), read: "crew" },
-  "blocked secret": {
-    item: blocked({
-      interactionKind: "plugin",
-      title: "secrets request: UNITY_TOKEN",
-      secret: { names: ["UNITY_TOKEN"], purpose: "Build the game" },
-    }),
-    read: "crew",
-  },
-  "blocked sudo": {
-    item: blocked({
-      title: "sudo request",
-      interactionKind: "plugin",
-      sudo: { command: "pacman -S ffmpeg", host: "Dev PC", purpose: null },
-    }),
-    read: "crew",
-  },
-  "blocked plan": { item: blocked({ plan: "# Plan\n\nShip it." }), read: "crew" },
-  health: {
-    item: {
-      kind: "health",
-      key: `health:${CAPTAIN}:7000`,
-      title: "Captain thread errored",
-      detail: null,
-      task: null,
-      since: NOW,
-      action: { kind: "retry-thread", threadId: CAPTAIN },
-      snoozedUntil: null,
-      skipOrder: null,
-    },
-    read: "crew",
-  },
-  "answer note": { item: note("n1", "answer", "Tasks reads use one index"), read: "notes" },
-  "result note": { item: note("n2", "result", "The share button shipped"), read: "notes" },
-  "blocker note": { item: note("n3", "blocker", "Dev Mac is offline"), read: "notes" },
+const KINDS: Record<string, QueueItem> = {
+  decision,
+  improve: ask({ askKind: "improve" }),
+  access: ask({
+    askKind: "access",
+    options: ["Done", "Can't now"],
+    link: { url: "https://linear.app/login", label: "Sign in to Linear", bbBrowser: false },
+  }),
+  ship: ask({
+    askKind: "ship",
+    text: "Ship PLUG-8: Render PR images",
+    options: ["Ship", "Hold"],
+    head: "a".repeat(40),
+    verdict: "passed",
+  }),
+  plan: ask({
+    askKind: "plan",
+    text: "Approve the cache plan",
+    detail: "# Plan\n\n1. Add Redis.",
+    options: ["Approve", "Request changes", "Hold"],
+  }),
+  steps: ask({
+    askKind: "access",
+    text: "Set up the Convex project",
+    options: [],
+    steps: SAMPLE_STEPS,
+  }),
+  "blocked approval": blocked(),
+  "blocked secret": blocked({
+    interactionKind: "plugin",
+    title: "secrets request: UNITY_TOKEN",
+    secret: { names: ["UNITY_TOKEN"], purpose: "Build the game" },
+  }),
+  "blocked sudo": blocked({
+    title: "sudo request",
+    interactionKind: "plugin",
+    sudo: { command: "pacman -S ffmpeg", host: "Dev PC", purpose: null },
+  }),
+  "blocked plan": blocked({ plan: "# Plan\n\nShip it." }),
+  health: makeHealth({ since: NOW }),
+  "answer note": note("n1", "answer", "Tasks reads use one index"),
+  "result note": note("n2", "result", "The share button shipped"),
+  "blocker note": note("n3", "blocker", "Dev Mac is offline"),
 };
 
-const improve: QueueItem = {
-  ...decision,
-  key: "ask:a2",
-  id: "a2",
-  askKind: "improve",
-  text: "Trim the logs",
-  detail: "Logs grow without bound.",
-};
-const TWO_ASKS: Entry[] = [KINDS["decision"]!, { item: improve, read: "asks" }];
+const TWO_ASKS: QueueItem[] = [
+  decision,
+  ask({ id: "a2", askKind: "improve", text: "Trim the logs", detail: "Logs grow without bound." }),
+];
 
 /**
  * The banner over a fake server holding `items` in their reads; a Dismiss
@@ -133,27 +90,24 @@ const TWO_ASKS: Entry[] = [KINDS["decision"]!, { item: improve, read: "asks" }];
  * reason instead. Pass the `server` of an earlier render to come back to it.
  */
 function render(
-  items: Entry[],
+  items: QueueItem[],
   refuse: Record<string, string> = {},
   shared?: Record<"asks" | "crew" | "notes", QueueItem[]>,
 ) {
   const server = shared ?? {
-    asks: items.filter((each) => each.read === "asks").map((each) => each.item),
-    crew: items.filter((each) => each.read === "crew").map((each) => each.item),
-    notes: items.filter((each) => each.read === "notes").map((each) => each.item),
+    asks: items.filter((each) => each.kind === "ask"),
+    crew: items.filter((each) => each.kind === "blocked" || each.kind === "health"),
+    notes: items.filter((each) => each.kind === "note"),
   };
   const { slot, inputsOf } = renderCaptainBanner(banner, {
     asks: () => [...server.asks],
     crew: () => [...server.crew],
     notes: () => [...server.notes],
     rpc: {
-      shipReview: () => ({ summary: null, unavailableReason: "none" }),
-      seeNote: () => ({ seenAt: NOW }),
       dismiss: ({ key }: { key: string }) => {
         if (refuse[key] !== undefined) throw new Error(refuse[key]);
-        for (const read of ["asks", "crew", "notes"] as const) {
+        for (const read of ["asks", "crew", "notes"] as const)
           server[read] = server[read].filter((each) => each.key !== key);
-        }
         return { dismissedAt: NOW };
       },
     },
@@ -162,7 +116,9 @@ function render(
   const answerElsewhere = (key: string) => {
     server.asks = server.asks.filter((each) => each.key !== key);
   };
-  return { slot, of: inputsOf, answerElsewhere, server };
+  const expectDismissed = (expected: unknown[]) =>
+    waitFor(() => expect(inputsOf("dismiss")).toEqual(expected));
+  return { slot, of: inputsOf, answerElsewhere, server, expectDismissed };
 }
 
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -170,20 +126,25 @@ const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const passWindow = () => advance(DISMISS_UNDO_MS + 10);
 const fakeTimers = () =>
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+const clickDismiss = (root: HTMLElement) =>
+  fireEvent.click(within(root).getByRole("button", { name: "Dismiss" }));
+const clickUndo = (undo: HTMLElement) =>
+  fireEvent.click(within(undo).getByRole("button", { name: "Undo" }));
+const failedNodes = () => [...document.querySelectorAll("[data-captain-dismiss-failed]")];
+const undoNode = () => document.querySelector("[data-captain-undo]");
 
 async function renderTwoAndDismissFirst() {
   fakeTimers();
   const rendered = render(TWO_ASKS);
   const card = await rendered.slot.findByTestId("captain-needs-you");
   await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-  fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+  clickDismiss(card);
   return { ...rendered, card };
 }
 
 describe("every banner item has Dismiss", () => {
-  test.each(Object.entries(KINDS))("%s", async (_name, entry) => {
-    const { slot } = render([entry]);
-    const card = await slot.findByTestId("captain-needs-you");
+  test.each(Object.entries(KINDS))("%s", async (_name, item) => {
+    const card = await render([item]).slot.findByTestId("captain-needs-you");
     const dismiss = await within(card).findByRole("button", { name: "Dismiss" });
     // The note footer's look: one shared text action with the press states.
     expect(dismiss.hasAttribute("data-captain-dismiss")).toBe(true);
@@ -195,23 +156,24 @@ describe("every banner item has Dismiss", () => {
 
 describe("Dismiss holds for the Undo window, then sends once", () => {
   test("hides the ask at once and sends nothing until the window passes", async () => {
-    const { slot, of, card } = await renderTwoAndDismissFirst();
-    const undo = await slot.findByRole("status");
-    expect(undo.textContent).toContain("Dismissed · Pick the cache backend");
+    const { slot, of, card, expectDismissed } = await renderTwoAndDismissFirst();
+    expect((await slot.findByRole("status")).textContent).toContain(
+      "Dismissed · Pick the cache backend",
+    );
     await waitFor(() => expect(card.textContent).toContain("Logs grow without bound."));
     expect(card.textContent).not.toContain("Builds re-download deps.");
     await advance(DISMISS_UNDO_MS - 100);
     expect(of("dismiss")).toEqual([]);
     expect(slot.queryByRole("status")).not.toBeNull();
     await passWindow();
-    await waitFor(() => expect(of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "ask:a1" }]));
+    await expectDismissed([A1]);
     expect(slot.queryByRole("status")).toBeNull();
     expect(card.textContent).not.toContain("Builds re-download deps.");
   });
 
   test("Undo brings the ask back, shows it, and sends nothing", async () => {
     const { slot, of, card } = await renderTwoAndDismissFirst();
-    fireEvent.click(within(await slot.findByRole("status")).getByRole("button", { name: "Undo" }));
+    clickUndo(await slot.findByRole("status"));
     await waitFor(() => expect(card.textContent).toContain("Builds re-download deps."));
     expect(slot.queryByRole("status")).toBeNull();
     await passWindow();
@@ -223,10 +185,10 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     const { slot, of, card } = await renderTwoAndDismissFirst();
     await advance(1_000);
     await waitFor(() => expect(card.textContent).toContain("Trim the logs"));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    clickDismiss(card);
     const undo = await slot.findByRole("status");
     expect(undo.textContent).toContain("Dismissed · 2 items");
-    fireEvent.click(within(undo).getByRole("button", { name: "Undo" }));
+    clickUndo(undo);
     const back = await slot.findByTestId("captain-needs-you");
     await waitFor(() => expect(back.textContent).toContain("Pick the cache backend"));
     expect(within(back).getAllByRole("tab")).toHaveLength(2);
@@ -235,43 +197,41 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   });
 
   test("each Dismiss keeps its own window", async () => {
-    const { slot, of, card } = await renderTwoAndDismissFirst();
+    const { slot, of, card, expectDismissed } = await renderTwoAndDismissFirst();
     await advance(3_000);
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    clickDismiss(card);
     await advance(2_100);
     // The first window passed and sent; the second still offers Undo.
-    await waitFor(() => expect(of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "ask:a1" }]));
+    await expectDismissed([A1]);
     const undo = await slot.findByRole("status");
     expect(undo.textContent).toContain("Dismissed · Trim the logs");
-    fireEvent.click(within(undo).getByRole("button", { name: "Undo" }));
+    clickUndo(undo);
     await slot.findByText("Logs grow without bound.");
     await passWindow();
     expect(of("dismiss")).toHaveLength(1);
   });
 
-  test("a crew row's Dismiss names its interaction's thread and only hides it", async () => {
+  test.each([
+    [
+      "a crew row's Dismiss names its interaction's thread and only hides it",
+      KINDS["blocked approval"]!,
+      { captainId: CAPTAIN, key: "blocked:int_1", threadId: "thr_crew" },
+    ],
+    [
+      "a note's Dismiss sends once the window passes",
+      KINDS["result note"]!,
+      { captainId: CAPTAIN, key: "note:n2" },
+    ],
+  ] as const)("%s", async (_name, item, expected) => {
     fakeTimers();
-    const { slot, of } = render([KINDS["blocked approval"]!]);
+    const { slot, of, expectDismissed } = render([item]);
     fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
     // The last item gone, Undo still shows on the empty banner.
     await slot.findByRole("status");
-    await passWindow();
-    await waitFor(() =>
-      expect(of("dismiss")).toEqual([
-        { captainId: CAPTAIN, key: "blocked:int_1", threadId: "thr_crew" },
-      ]),
-    );
-    expect(of("resolveAsk")).toEqual([]);
-  });
-
-  test("a note's Dismiss sends once the window passes", async () => {
-    fakeTimers();
-    const { slot, of } = render([KINDS["result note"]!]);
-    fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
-    await slot.findByRole("status");
     expect(of("dismiss")).toEqual([]);
     await passWindow();
-    await waitFor(() => expect(of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "note:n2" }]));
+    await expectDismissed([expected]);
+    expect(of("resolveAsk")).toEqual([]);
   });
 
   test("navigating away inside the window still sends it, and the item is gone on return (round 2, finding 1)", async () => {
@@ -280,9 +240,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     // Another thread: the banner unmounts, the window keeps running.
     first.slot.unmount();
     await passWindow();
-    await waitFor(() =>
-      expect(first.of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "ask:a1" }]),
-    );
+    await first.expectDismissed([A1]);
     const back = render([], {}, first.server);
     const again = await back.slot.findByTestId("captain-needs-you");
     await waitFor(() => expect(again.textContent).toContain("Trim the logs"));
@@ -296,7 +254,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     const back = render([], {}, first.server);
     const undo = await back.slot.findByRole("status");
     expect(undo.textContent).toContain("Dismissed · Pick the cache backend");
-    fireEvent.click(within(undo).getByRole("button", { name: "Undo" }));
+    clickUndo(undo);
     await back.slot.findByText("Builds re-download deps.");
     await passWindow();
     expect(first.of("dismiss")).toEqual([]);
@@ -305,46 +263,38 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
 });
 
 describe("a refused Dismiss (finding 6)", () => {
-  test("brings the item back with the server's reason, never Dismissed", async () => {
+  test.each([
+    [
+      "brings the item back with the server's reason, never Dismissed",
+      "a1 is snoozed elsewhere",
+      false,
+      "Couldn't dismiss Pick the cache backend: a1 is snoozed elsewhere",
+    ],
+    [
+      "leaves an ask answered elsewhere gone, with the reason",
+      'a1 was already answered "Redis"',
+      true,
+      'a1 was already answered "Redis"',
+    ],
+  ] as const)("%s", async (_name, reason, answeredElsewhere, expectedText) => {
     fakeTimers();
-    const { slot } = render([KINDS["decision"]!], { "ask:a1": "a1 is snoozed elsewhere" });
+    const { slot, answerElsewhere } = render([decision], { "ask:a1": reason });
     fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
+    if (answeredElsewhere) answerElsewhere("ask:a1");
     await passWindow();
-    await waitFor(() =>
-      expect(document.querySelector("[data-captain-dismiss-failed]")?.textContent).toContain(
-        "Couldn't dismiss Pick the cache backend: a1 is snoozed elsewhere",
-      ),
-    );
-    expect(document.querySelector("[data-captain-undo]")).toBeNull();
-    await slot.findByText("Builds re-download deps.");
-  });
-
-  test("leaves an ask answered elsewhere gone, with the reason", async () => {
-    fakeTimers();
-    const { slot, answerElsewhere } = render([KINDS["decision"]!], {
-      "ask:a1": 'a1 was already answered "Redis"',
-    });
-    fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
-    answerElsewhere("ask:a1");
-    await passWindow();
-    await waitFor(() =>
-      expect(document.querySelector("[data-captain-dismiss-failed]")?.textContent).toContain(
-        'a1 was already answered "Redis"',
-      ),
-    );
-    await waitFor(() => expect(slot.queryByText("Builds re-download deps.")).toBeNull());
-    expect(document.querySelector("[data-captain-undo]")).toBeNull();
+    await waitFor(() => expect(failedNodes()[0]?.textContent).toContain(expectedText));
+    expect(undoNode()).toBeNull();
+    if (answeredElsewhere) {
+      await waitFor(() => expect(slot.queryByText("Builds re-download deps.")).toBeNull());
+    } else {
+      await slot.findByText("Builds re-download deps.");
+    }
   });
 
   test("names each refused item with its own reason, grouping a shared one (round 2, finding 8)", async () => {
     fakeTimers();
     const { slot } = render(
-      [
-        KINDS["decision"]!,
-        KINDS["blocked approval"]!,
-        KINDS["answer note"]!,
-        KINDS["result note"]!,
-      ],
+      [decision, KINDS["blocked approval"]!, KINDS["answer note"]!, KINDS["result note"]!],
       {
         "ask:a1": 'a1 was already answered "Redis"',
         "blocked:int_1": "blocked:int_1 is no longer pending",
@@ -358,20 +308,19 @@ describe("a refused Dismiss (finding 6)", () => {
       fireEvent.click(await within(card).findByRole("button", { name: /^Dismiss$/u }));
       if (left > 1) {
         await waitFor(() =>
-          expect(document.querySelector("[data-captain-undo]")?.textContent).toContain(
+          expect(undoNode()?.textContent).toContain(
             5 - left === 1 ? "Dismissed · " : `${5 - left} items`,
           ),
         );
       }
     }
     await passWindow();
-    await waitFor(() =>
-      expect(document.querySelectorAll("[data-captain-dismiss-failed]")).toHaveLength(3),
-    );
-    const lines = [...document.querySelectorAll("[data-captain-dismiss-failed]")].map(
-      (line) => line.textContent,
-    );
-    expect(lines.toSorted()).toEqual([
+    await waitFor(() => expect(failedNodes()).toHaveLength(3));
+    expect(
+      failedNodes()
+        .map((line) => line.textContent)
+        .toSorted(),
+    ).toEqual([
       "Couldn't dismiss Implement needs you: approval: command execution: blocked:int_1 is no longer pending",
       'Couldn\'t dismiss Pick the cache backend: a1 was already answered "Redis"',
       "Couldn't dismiss Tasks reads use one index, The share button shipped: the Captain cleared it",

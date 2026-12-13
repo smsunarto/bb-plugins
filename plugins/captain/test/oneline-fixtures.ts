@@ -3,32 +3,30 @@
  * takes, for the one-line layout test (BBP-286) and for mocking the same reads
  * on a bb test instance.
  */
-import type {
-  AskItem,
-  BlockedItem,
-  HealthItem,
-  NoteItem,
-  QueueItem,
-} from "../src/contract/queue.ts";
-import type { CaptainTaskItem, DriveFileItem, RoutineRow } from "../src/contract/rpc.ts";
+import type { AskItem, BlockedItem, NoteItem, QueueItem } from "../src/contract/queue.ts";
+import type { CaptainTaskItem, RoutineRow } from "../src/contract/rpc.ts";
 import { toShipPreview, type ShipSummary } from "../src/contract/ship.ts";
 import type { Step } from "../src/contract/steps.ts";
 import {
+  buildBannerRpc,
   EMPTY_TASKS as emptyTasks,
+  fileChange,
   SHIP_HEAD as HEAD,
   makeAsk,
   makeBlocked,
   makeDriveFile,
+  makeHealth,
   makeNote,
   makeRoutine,
   makeShipAsk,
+  makeShipChecks,
   makeShipSummary,
   makeTaskItem,
 } from "./app-fixtures.ts";
 
 export const CAPTAIN = "thr_oneline_captain";
 export const NOW = Date.now();
-export const MINUTE = 60_000;
+const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
@@ -41,16 +39,10 @@ export const NOTE =
 export const TASK_TITLE =
   "Convex P0: foundations, auth bridge, and the schema every later Convex task waits on";
 export const KEY = "GAMESTUDIO-137";
-export const DETAIL =
+const DETAIL =
   "Builds re-download every dependency on each run. Redis is shared across the runners; SQLite keeps each runner's cache local and simple.";
-export const OPTIONS = ["Redis shared", "SQLite local", "No cache yet"];
-
-export const base = {
-  task: KEY,
-  since: NOW - 3 * DAY,
-  snoozedUntil: null,
-  skipOrder: null,
-} as const;
+const OPTIONS = ["Redis shared", "SQLite local", "No cache yet"];
+const base = { task: KEY, since: NOW - 3 * DAY, snoozedUntil: null, skipOrder: null } as const;
 
 export const ask = (id: string, overrides: Partial<AskItem>): AskItem =>
   makeAsk({ id, text: ASK, detail: DETAIL, options: OPTIONS, ...base, ...overrides });
@@ -69,12 +61,8 @@ export const improve = ask("a3", { askKind: "improve", task: null });
 export const plan = ask("a4", {
   askKind: "plan",
   options: ["Approve", "Request changes"],
-  detail: [
-    "## Plan: foundations, auth bridge and the shared schema",
-    "",
-    "1. Add the Convex project and the auth bridge that every later task depends on, with tests.",
-    "2. Move the shared schema into one package and generate its types for every client.",
-  ].join("\n"),
+  detail:
+    "## Plan: foundations, auth bridge and the shared schema\n\n1. Add the Convex project and the auth bridge that every later task depends on, with tests.\n2. Move the shared schema into one package and generate its types for every client.",
 });
 
 /** A 31-character confirm label with no spaces to break at (the reviewer's). */
@@ -105,7 +93,7 @@ export const STEPS: Step[] = [
 ];
 export const steps = ask("a5", { askKind: "access", options: [], steps: STEPS });
 
-export const shipSummary: ShipSummary = makeShipSummary({
+const shipSummary: ShipSummary = makeShipSummary({
   repo: "smsunarto/game-studio-production-monorepo",
   crewBranch: "scott/gamestudio-137-convex-p0-foundations-auth-bridge-schema",
   pr: {
@@ -125,40 +113,34 @@ export const shipSummary: ShipSummary = makeShipSummary({
     },
     { sha: "d".repeat(40), subject: "refactor(schema): move the shared schema into one package" },
   ],
-  files: Array.from({ length: 4 }, (_, index) => ({
-    path: `apps/game-studio/src/convex/foundations/auth-bridge/very-long-module-name-${index}.ts`,
-    previousPath: null,
-    status: "modified" as const,
-    additions: 120 + index,
-    deletions: index,
-    binary: false,
-  })),
+  files: Array.from({ length: 4 }, (_, i) =>
+    fileChange(
+      `apps/game-studio/src/convex/foundations/auth-bridge/very-long-module-name-${i}.ts`,
+      120 + i,
+      i,
+    ),
+  ),
   totalAdditions: 12_953,
   totalDeletions: 1_078,
-  checks: {
-    status: "passed",
+  checks: makeShipChecks({
     passed: 12,
-    pending: 0,
-    failed: 0,
-    total: 12,
     items: [{ name: "Build, lint, test and React Doctor", state: "passed", url: null }],
-  },
+  }),
   checksCapturedAt: NOW - 10_000,
 });
+
 /** Two named checks failed: the badge lists them in its one-line label. */
 export const failedChecksSummary: ShipSummary = {
   ...shipSummary,
-  checks: {
+  checks: makeShipChecks({
     status: "failed",
     passed: 10,
-    pending: 0,
     failed: 2,
-    total: 12,
     items: [
       { name: "Build and validate packaged extensions on macOS arm64", state: "failed", url: null },
       { name: "Run smoke tests against packaged extensions on Ubuntu", state: "failed", url: null },
     ],
-  },
+  }),
 };
 
 export const ship = makeShipAsk(shipSummary, {
@@ -168,7 +150,7 @@ export const ship = makeShipAsk(shipSummary, {
   ship: toShipPreview(shipSummary),
 });
 
-export const blocked = (key: string, overrides: Partial<BlockedItem>): BlockedItem =>
+const blocked = (key: string, overrides: Partial<BlockedItem>): BlockedItem =>
   makeBlocked({
     key: `blocked:${key}`,
     title: "Approve running the production database migration for every studio",
@@ -200,17 +182,14 @@ export const planRequest = blocked("pint_plan", {
   plan: "## Plan\n\n1. Add the Convex project and the auth bridge.\n2. Move the shared schema.",
 });
 export const form = blocked("pint_form", { interactionKind: "form" });
-export const health: HealthItem = {
-  kind: "health",
+export const health = makeHealth({
   key: "health:thr_crew",
   title: "Implement crew on GAMESTUDIO-137 stopped answering after its last turn",
   detail: "The thread errored with a provider overload three times in a row.",
   task: KEY,
   since: NOW - 2 * HOUR,
   action: { kind: "retry-thread", threadId: "thr_crew" },
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 
 export const note = (
   id: string,
@@ -229,7 +208,7 @@ export const note = (
     ...overrides,
   });
 
-export const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
+const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
   makeTaskItem({
     key: KEY,
     title: TASK_TITLE,
@@ -237,7 +216,7 @@ export const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
     updatedAt: NOW,
     ...overrides,
   });
-export const TASKS: CaptainTaskItem[] = [
+const TASKS: CaptainTaskItem[] = [
   task({
     status: "in_review",
     ready: true,
@@ -246,16 +225,13 @@ export const TASKS: CaptainTaskItem[] = [
   task({ key: "GAMESTUDIO-138", crew: { threadId: "thr_b", role: "Review", state: "working" } }),
   task({ key: "GAMESTUDIO-139", crew: null, status: "todo" }),
 ];
+const FILES = [
+  "CAPTAIN.md",
+  "briefs/gamestudio-137-convex-p0-foundations-auth-bridge-and-schema.md",
+  "crew/gamestudio-137-convex-production-deploy-steps.json",
+].map((path) => makeDriveFile(path, `# ${TASK_TITLE}\n\n${DETAIL}`, { modifiedAt: NOW }));
 
-export const driveFile = (path: string): DriveFileItem =>
-  makeDriveFile(path, `# ${TASK_TITLE}\n\n${DETAIL}`, { modifiedAt: NOW });
-export const FILES = [
-  driveFile("CAPTAIN.md"),
-  driveFile("briefs/gamestudio-137-convex-p0-foundations-auth-bridge-and-schema.md"),
-  driveFile("crew/gamestudio-137-convex-production-deploy-steps.json"),
-];
-
-export const routine = (overrides: Partial<RoutineRow>): RoutineRow =>
+const routine = (overrides: Partial<RoutineRow>): RoutineRow =>
   makeRoutine({
     captainId: CAPTAIN,
     name: "Stalled crew sweep across every studio repo and the shared build runners",
@@ -286,21 +262,23 @@ export const PRESETS = [
 ];
 
 export function rpcFor(
-  queue: {
-    asks?: QueueItem[];
-    crew?: QueueItem[];
-    notes?: NoteItem[];
-    routines?: RoutineRow[];
-  },
+  queue: { asks?: QueueItem[]; crew?: QueueItem[]; notes?: NoteItem[]; routines?: RoutineRow[] },
   /** Reads that replace the defaults, such as a ship ask with failed checks. */
   overrides: Record<string, (input: never) => unknown> = {},
 ) {
   const listing = { ...emptyTasks, tasks: TASKS, total: TASKS.length };
+  const {
+    dismiss: _dismiss,
+    reopenBrowser: _reopen,
+    ...bannerBase
+  } = buildBannerRpc({
+    captains: [CAPTAIN],
+    asks: queue.asks,
+    notes: queue.notes,
+  });
   return {
-    captains: () => ({ ids: [CAPTAIN] }),
-    asks: () => ({ items: queue.asks ?? [] }),
+    ...bannerBase,
     crew: () => ({ items: queue.crew ?? [], secretSteps: [] }),
-    notes: () => ({ items: queue.notes ?? [] }),
     activeTasks: () => listing,
     tasks: () => listing,
     routines: () => ({ routines: queue.routines ?? ROUTINES, serverTimezone: "UTC" }),
@@ -331,8 +309,6 @@ export function rpcFor(
       files: FILES,
       folder: { hostId: "host_server", path: "/storage/thr_captain" },
     }),
-    defer: () => ({ snoozedUntil: null, skipOrder: null }),
-    resolveAsk: () => ({ state: "answered", warnings: [] }),
     seeNote: () => ({ seenAt: NOW }),
     moveSteps: () => ({ progress: { at: 0, outcomes: STEPS.map(() => null) } }),
     shipReview: () => ({ summary: shipSummary, unavailableReason: null }),

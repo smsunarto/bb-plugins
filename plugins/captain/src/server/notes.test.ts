@@ -20,9 +20,10 @@ const err0 = (r: { stdout: string }) => json(r.stdout).blockers[0]?.reason;
 
 async function setup() {
   const session = await captainSession();
-  const { host, captainId, as, rpc } = session;
-  const banner = async () => (await rpc<{ items: NoteItem[] }>("notes", { captainId })).items;
-  const ids = async () => (await banner()).map((item) => item.id);
+  const { host, captainId, as, rpc, invalidations } = session;
+  const banner = async (id = captainId) =>
+    (await rpc<{ items: NoteItem[] }>("notes", { captainId: id })).items;
+  const ids = async (id = captainId) => (await banner(id)).map((item) => item.id);
   const post = (kind: string, text: string, ...extra: string[]) =>
     as(postArgs(kind, text, ...extra));
   const clear = (id = "n1") => as(["post", "clear", id, "--json"]);
@@ -33,7 +34,13 @@ async function setup() {
       thread: { id: captainId, parentThreadId: null },
       lastAssistantText,
     } as never);
-  return { ...session, banner, ids, post, clear, dismiss, see, idle };
+  const after = async (fn: () => Promise<unknown>) => {
+    const before = invalidations().length;
+    await fn();
+    return invalidations().slice(before);
+  };
+  const db = () => host.bb.storage.database();
+  return { ...session, banner, ids, post, clear, dismiss, see, idle, after, db };
 }
 
 /** A top-level turn row and its final assistant message, as `threads.timeline` serves them. */
@@ -72,7 +79,7 @@ const turnRows = (
   },
 ];
 
-const makeTurn = (
+const t = (
   status: TimelineTurn["status"],
   startedAt: number,
   completedAt: number,
@@ -85,37 +92,6 @@ const makeTurn = (
   completedAt,
   terminalMessage: seq === null ? null : { seq, createdAt: at, text: "Done." },
 });
-
-const RESOLVE_CASES: [string, TimelineTurn[][], number | null][] = [
-  [
-    "links the final message of the completed turn that was running at the post",
-    [[makeTurn("completed", 50, 150, 9)]],
-    9,
-  ],
-  [
-    "waits while that turn still runs, or while no turn has started since a post between turns",
-    [[makeTurn("pending", 50, 90, null)], [makeTurn("completed", 10, 50, 3)], []],
-    null,
-  ],
-  [
-    "an interrupted or failed turn means no link, even when a later turn completed",
-    [
-      [makeTurn("interrupted", 50, 150, 7), makeTurn("completed", 200, 300, 12)],
-      [makeTurn("error", 50, 150, 7), makeTurn("completed", 200, 300, 12)],
-    ],
-    MESSAGE_SEQ_NONE,
-  ],
-  [
-    "a post between turns never links the next turn",
-    [[makeTurn("completed", 10, 50, 3), makeTurn("completed", 200, 300, 12)]],
-    MESSAGE_SEQ_NONE,
-  ],
-  [
-    "a turn with no message after the post means no link",
-    [[makeTurn("completed", 50, 150, 9, 90)], [makeTurn("completed", 50, 150, null)]],
-    MESSAGE_SEQ_NONE,
-  ],
-];
 
 describe("bb captain post", () => {
   test("posts one answer, one result and one blocker, with no --option and no --task", async () => {
@@ -145,12 +121,13 @@ describe("bb captain post", () => {
     expect(res0(await post("answer", "Same line"))).toMatchObject({ id: "n1", state: "exists" });
     expect(await ids()).toEqual(["n1"]);
 
-    const long = await post("result", "x".repeat(81));
-    expect(long.exitCode).not.toBe(0);
-    expect(err0(long)).toContain("1 to 80 characters");
-    expect(err0(await post("result", "Shipped", "--task", "not a key"))).toContain(
-      "is not a task key",
-    );
+    for (const [res, expected] of [
+      [await post("result", "x".repeat(81)), "1 to 80 characters"],
+      [await post("result", "Shipped", "--task", "not a key"), "is not a task key"],
+    ] as const) {
+      expect(res.exitCode).not.toBe(0);
+      expect(err0(res)).toContain(expected);
+    }
   });
 
   test.each([
@@ -177,20 +154,10 @@ describe("bb captain post", () => {
   test("an open blocker posted again with new detail keeps its id and takes the detail", async () => {
     const { post, banner } = await setup();
     await post("blocker", "Dev Mac is offline", "--detail", "Since 09:00.");
-    const again = await post(
-      "blocker",
-      "Dev Mac is offline",
-      "--detail",
-      "Since 09:00; rebooting.",
-    );
-    expect(res0(again)).toMatchObject({
-      id: "n1",
-      state: "updated",
-      detail: "Since 09:00; rebooting.",
-    });
-    expect((await banner()).map((i) => [i.id, i.detail])).toEqual([
-      ["n1", "Since 09:00; rebooting."],
-    ]);
+    const detail = "Since 09:00; rebooting.";
+    const again = await post("blocker", "Dev Mac is offline", "--detail", detail);
+    expect(res0(again)).toMatchObject({ id: "n1", state: "updated", detail });
+    expect((await banner()).map((i) => [i.id, i.detail])).toEqual([["n1", detail]]);
   });
 
   test("a detail over the file cap is refused, for post and for ask", async () => {
@@ -200,7 +167,7 @@ describe("bb captain post", () => {
     const posted = await post("answer", "Too long", "--detail", big);
     expect(posted.exitCode).not.toBe(0);
     expect(err0(posted)).toContain(over);
-    const asked = await as([
+    const askCmd = [
       "ask",
       "Pick one",
       "--kind",
@@ -212,7 +179,8 @@ describe("bb captain post", () => {
       "--detail",
       big,
       "--json",
-    ]);
+    ];
+    const asked = await as(askCmd);
     expect(asked.exitCode).not.toBe(0);
     expect(json(asked.stdout).blockers.map((b) => b.reason)).toContainEqual(
       expect.stringContaining(over),
@@ -228,16 +196,13 @@ describe("bb captain post", () => {
   });
 
   test("post clear refuses another Captain's note", async () => {
-    const { host, clear } = await setup();
+    const { host, clear, ids } = await setup();
     const other = await newCaptain(host, ["--name", "Other", "--repo", "bb-plugins"]);
     await host.runCli(postArgs("blocker", "Other's blocker"), { threadId: other });
     const refused = await clear();
     expect(refused.exitCode).not.toBe(0);
     expect(err0(refused)).toBe("no note n1 on this Captain");
-    const otherBanner = (await host.callRpc("notes", { captainId: other })) as {
-      items: NoteItem[];
-    };
-    expect(otherBanner.items.map((item) => item.id)).toEqual(["n1"]);
+    expect(await ids(other)).toEqual(["n1"]);
   });
 });
 
@@ -256,12 +221,11 @@ describe("the banner's notes", () => {
     const { host, captainId, post, ids } = await setup();
     await post("answer", "One");
     const caller = { experimental_caller: { kind: "plugin", pluginId: "other" } } as never;
-    await expect(
-      host.harness.behavior.callRpc("dismiss", { captainId, key: "note:n1" }, caller),
-    ).rejects.toThrow("only the user can dismiss a banner item");
-    await expect(
-      host.harness.behavior.callRpc("seeNote", { captainId, noteId: "n1" }, caller),
-    ).rejects.toThrow("only the user can see a note");
+    for (const [method, input, err] of [
+      ["dismiss", { captainId, key: "note:n1" }, "only the user can dismiss a banner item"],
+      ["seeNote", { captainId, noteId: "n1" }, "only the user can see a note"],
+    ] as const)
+      await expect(host.harness.behavior.callRpc(method, input, caller)).rejects.toThrow(err);
     expect(await ids()).toEqual(["n1"]);
   });
 
@@ -291,7 +255,7 @@ describe("the banner's notes", () => {
   });
 
   test("an open blocker survives the 30-day prune; closed notes are pruned", async () => {
-    const { host, post, dismiss, ids } = await setup();
+    const { host, post, dismiss, ids, db } = await setup();
     await post("blocker", "Old blocker");
     await post("answer", "Old answer");
     await dismiss("n2");
@@ -299,21 +263,12 @@ describe("the banner's notes", () => {
     await post("result", "New result");
 
     expect(await ids()).toEqual(["n1", "n3"]);
-    const rows = host.bb.storage
-      .database()
-      .prepare<[], { id: string }>("SELECT id FROM notes ORDER BY id")
-      .all()
-      .map((row) => row.id);
-    expect(rows).toEqual(["n1", "n3"]);
+    const rows = db().prepare<[], { id: string }>("SELECT id FROM notes ORDER BY id").all();
+    expect(rows.map((row) => row.id)).toEqual(["n1", "n3"]);
   });
 
   test("a blocker's post, update, dismiss and clear refresh the thread list's count", async () => {
-    const { captainId, post, clear, dismiss, invalidations } = await setup();
-    const after = async (fn: () => Promise<unknown>) => {
-      const before = invalidations().length;
-      await fn();
-      return invalidations().slice(before);
-    };
+    const { captainId, post, clear, dismiss, after } = await setup();
     const needsYou = asksTag(captainId);
 
     expect(await after(() => post("answer", "Yes"))).toEqual([notesTag(captainId)]);
@@ -328,11 +283,9 @@ describe("the banner's notes", () => {
   });
 
   test("a blocker's sight is not recorded; it never expires", async () => {
-    const { post, see, banner, invalidations } = await setup();
+    const { post, see, banner, after } = await setup();
     await post("blocker", "Dev Mac is offline");
-    const before = invalidations().length;
-    expect((await see("n1")).seenAt).toBeNull();
-    expect(invalidations().length).toBe(before);
+    expect(await after(async () => expect((await see("n1")).seenAt).toBeNull())).toEqual([]);
     expect((await banner())[0]?.seenAt).toBeNull();
   });
 
@@ -347,47 +300,80 @@ describe("the banner's notes", () => {
 
   test("on the Captain's idle a note links to the turn that posted it, in one timeline read", async () => {
     const { host, captainId, post, idle, banner } = await setup();
-    const t = host.now();
+    const now = host.now();
     await post("answer", "Tasks reads use one index");
     await post("result", "Shipped");
-    host.timelines.set(captainId, { rows: turnRows("turn_1", "completed", t - 100, t + 60, 5) });
-    const before = host.timelineCalls.length;
+    host.timelines.set(captainId, {
+      rows: turnRows("turn_1", "completed", now - 100, now + 60, 5),
+    });
+    const before = host.sdkCalls("threads.timeline").length;
     await idle("Answered in the banner.");
 
-    expect(host.timelineCalls.length - before).toBe(1);
+    expect(host.sdkCalls("threads.timeline").length - before).toBe(1);
     const items = await banner();
     expect(items.map((item) => item.messageSeq)).toEqual([5, 5]);
     expect(items[0]?.captainProjectId).not.toBeNull();
   });
 
   test("a note whose turn was interrupted never links to a later turn's answer", async () => {
-    const { host, captainId, post, idle, banner } = await setup();
-    const t = host.now();
+    const { host, captainId, post, idle, banner, db } = await setup();
+    const now = host.now();
     await post("answer", "Tasks reads use one index");
     host.timelines.set(captainId, {
       rows: [
-        ...turnRows("turn_1", "interrupted", t - 100, t + 30, 5, "Posting the answer"),
-        ...turnRows("turn_2", "completed", t + 1_000, t + 2_000, 12, "Something else entirely."),
+        ...turnRows("turn_1", "interrupted", now - 100, now + 30, 5, "Posting the answer"),
+        ...turnRows(
+          "turn_2",
+          "completed",
+          now + 1_000,
+          now + 2_000,
+          12,
+          "Something else entirely.",
+        ),
       ],
     });
     await idle("Something else entirely.");
 
     expect((await banner())[0]?.messageSeq).toBeNull();
-    expect(
-      host.bb.storage
-        .database()
-        .prepare<[], { message_seq: number | null }>(
-          "SELECT message_seq FROM notes WHERE id = 'n1'",
-        )
-        .get()?.message_seq,
-    ).toBe(MESSAGE_SEQ_NONE);
+    const seq = db()
+      .prepare<[], { message_seq: number | null }>("SELECT message_seq FROM notes WHERE id = 'n1'")
+      .get();
+    expect(seq?.message_seq).toBe(MESSAGE_SEQ_NONE);
   });
 });
 
 describe("resolveNoteMessageFromTimeline", () => {
-  test.each(RESOLVE_CASES)("%s", (_name, batches, expected) => {
-    for (const turns of batches) {
+  test.each<[string, TimelineTurn[][], number | null]>([
+    [
+      "links the final message of the completed turn that was running at the post",
+      [[t("completed", 50, 150, 9)]],
+      9,
+    ],
+    [
+      "waits while that turn still runs, or while no turn has started since a post between turns",
+      [[t("pending", 50, 90, null)], [t("completed", 10, 50, 3)], []],
+      null,
+    ],
+    [
+      "an interrupted or failed turn means no link, even when a later turn completed",
+      [
+        [t("interrupted", 50, 150, 7), t("completed", 200, 300, 12)],
+        [t("error", 50, 150, 7), t("completed", 200, 300, 12)],
+      ],
+      MESSAGE_SEQ_NONE,
+    ],
+    [
+      "a post between turns never links the next turn",
+      [[t("completed", 10, 50, 3), t("completed", 200, 300, 12)]],
+      MESSAGE_SEQ_NONE,
+    ],
+    [
+      "a turn with no message after the post means no link",
+      [[t("completed", 50, 150, 9, 90)], [t("completed", 50, 150, null)]],
+      MESSAGE_SEQ_NONE,
+    ],
+  ])("%s", (_name, batches, expected) => {
+    for (const turns of batches)
       expect(resolveNoteMessageFromTimeline({ rows: [] }, { postedAt: 100 }, turns)).toBe(expected);
-    }
   });
 });

@@ -8,7 +8,7 @@ import { ROUTINES_PER_CAPTAIN } from "../contract/routines.ts";
 import { Refusal } from "./output.ts";
 import plugin from "./server.ts";
 import { MIGRATIONS, openStore } from "./store.ts";
-import { captainHost, newCaptain } from "../../test/test-host.ts";
+import { captainHost, captainSession, expectUsesIndex } from "../../test/test-host.ts";
 
 type Store = ReturnType<typeof openStore>;
 
@@ -35,9 +35,23 @@ const openShipAsk = (
     ...patch,
   });
 
+const recordRun = (
+  store: Store,
+  routineId: string,
+  at: number,
+  patch: Partial<Parameters<Store["recordRoutineRun"]>[0]> = {},
+) =>
+  store.recordRoutineRun({
+    routineId,
+    trigger: "schedule",
+    status: "sent",
+    reason: null,
+    at,
+    ...patch,
+  });
+
 test("migrations apply once, a second open changes nothing, and rows survive a reload", async () => {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
+  const { host, captainId } = await captainSession();
   const role = {
     threadId: "thr_crew",
     captainId,
@@ -55,8 +69,10 @@ test("migrations apply once, a second open changes nothing, and rows survive a r
   onTestFinished(() => reloaded.harness.lifecycle.dispose());
   const again = openStore(reloaded.bb);
 
-  const db = reloaded.bb.storage.database();
-  const applied = db.prepare("SELECT id FROM _bb_migrations ORDER BY id").all() as { id: number }[];
+  const applied = reloaded.bb.storage
+    .database()
+    .prepare("SELECT id FROM _bb_migrations ORDER BY id")
+    .all() as { id: number }[];
   expect(applied.map((row) => row.id)).toEqual(MIGRATIONS.map((_, index) => index));
   expect(again.captain(captainId)).toMatchObject({
     name: "Plugins",
@@ -106,21 +122,17 @@ describe("Captain storage migration histories", () => {
     expect(MIGRATIONS.length).toBe(firstDivergentSlot + mainOrder.length);
   });
 
-  test.each([
-    { name: "fresh", deployed: null, expected: mainOrder },
-    { name: "main after #238", deployed: [answerer], expected: mainOrder },
-    { name: "main before task_owners", deployed: mainOrder.slice(0, 3), expected: mainOrder },
-    { name: "main before ask head/verdict", deployed: mainOrder.slice(0, 4), expected: mainOrder },
-    { name: "live recovery", deployed: liveOrder.slice(0, 3), expected: liveOrder },
-    { name: "live before ask head/verdict", deployed: liveOrder.slice(0, 4), expected: liveOrder },
-    {
-      name: "routines before recovery",
-      deployed: [routineRunId, routineRunIndex],
-      expected: liveOrder,
-    },
+  test.each<[string, readonly string[] | null, readonly string[]]>([
+    ["fresh", null, mainOrder],
+    ["main after #238", [answerer], mainOrder],
+    ["main before task_owners", mainOrder.slice(0, 3), mainOrder],
+    ["main before ask head/verdict", mainOrder.slice(0, 4), mainOrder],
+    ["live recovery", liveOrder.slice(0, 3), liveOrder],
+    ["live before ask head/verdict", liveOrder.slice(0, 4), liveOrder],
+    ["routines before recovery", [routineRunId, routineRunIndex], liveOrder],
   ])(
-    "$name preserves migration slots, asks, routine runs and adoptions, and ends with ask head/verdict",
-    ({ deployed, expected }) => {
+    "%s preserves migration slots, asks, routine runs and adoptions, and ends with ask head/verdict",
+    (_name, deployed, expected) => {
       const { bb, db } = rawHost();
       const ledger = () =>
         db.prepare("SELECT id, statement_hash FROM _bb_migrations ORDER BY id").all();
@@ -181,20 +193,12 @@ describe("Captain storage migration histories", () => {
       const ask = openShipAsk(store, {
         captainId: "thr_captain",
         taskKey: "BBP-2",
-        head,
         text: "Ship BBP-2",
         detail: "",
         askedAt: 4,
       });
       expect(store.answerAsk(ask.id, "Yes", "captain", 5)).toBe(true);
-      const run = store.recordRoutineRun({
-        routineId: "r1",
-        automationRunId: "arun_new",
-        trigger: "test",
-        status: "sent",
-        reason: null,
-        at: 6,
-      });
+      const run = recordRun(store, "r1", 6, { automationRunId: "arun_new", trigger: "test" });
       store.beginAdoption("thr_new", "thr_captain", { key: "BBP-2", id: "task_2" });
       store.recordTaskOwner({
         captainId: "thr_captain",
@@ -280,7 +284,6 @@ test("answerAsk records answer and optional delivery atomically only while unans
     answeredAt: 10,
     answerDeliveredAt: 10,
   });
-
   expect(store.answerAsk(answered.id, "Ship", "user", 20)).toBe(true);
   expect(store.answerAsk(answered.id, "Superseded", "captain", 30, { delivered: true })).toBe(
     false,
@@ -294,33 +297,26 @@ test("answerAsk records answer and optional delivery atomically only while unans
 });
 
 describe("routines", () => {
-  const fields = (name: string) => ({
-    name,
-    instruction: "Sweep the crew",
-    schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
-  });
   async function routineStore() {
     const host = await captainHost();
-    const store = host.server.store;
+    const { store } = host.server;
     const add = (name: string, captainId = "thr_a", at = 1) =>
-      store.createRoutine({ ...fields(name), captainId, at });
+      store.createRoutine({
+        name,
+        instruction: "Sweep the crew",
+        schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
+        captainId,
+        at,
+      });
     const record = (
       routineId: string,
       at: number,
-      patch: Partial<Parameters<Store["recordRoutineRun"]>[0]> = {},
-    ) =>
-      store.recordRoutineRun({
-        routineId,
-        trigger: "schedule",
-        status: "sent",
-        reason: null,
-        at,
-        ...patch,
-      });
+      patch?: Partial<Parameters<Store["recordRoutineRun"]>[0]>,
+    ) => recordRun(store, routineId, at, patch);
     return { host, store, add, record };
   }
 
-  test("create, read, update and delete; ids are never reused", async () => {
+  test("create, read, update, delete, unique names per Captain, and cap of 20 routines; ids are never reused", async () => {
     const { store, add } = await routineStore();
     expect([add("Sweep", "thr_a", 10).id, add("Digest", "thr_a", 11).id]).toEqual(["r1", "r2"]);
     expect(store.routine("R1")).toMatchObject({ name: "Sweep", automationId: null });
@@ -329,87 +325,66 @@ describe("routines", () => {
 
     expect(
       store.updateRoutine("r1", { name: "Sweep crew", automationId: "auto_1" }, 20),
-    ).toMatchObject({
-      name: "Sweep crew",
-      automationId: "auto_1",
-      updatedAt: 20,
-    });
+    ).toMatchObject({ name: "Sweep crew", automationId: "auto_1", updatedAt: 20 });
 
     store.deleteRoutine("r2");
     expect(store.routine("r2")).toBeNull();
-    expect(add("Again", "thr_a", 12).id).toBe("r3");
+    const again = add("Again", "thr_a", 12);
+    expect(again.id).toBe("r3");
     expect(store.routinesOf("thr_a").map((r) => r.id)).toEqual(["r1", "r3"]);
-  });
 
-  test("names are unique per Captain, case-insensitive", async () => {
-    const { store, add } = await routineStore();
-    add("Sweep");
-    expect(() => add("SWEEP", "thr_a", 2)).toThrow(Refusal);
-    add("Sweep", "thr_b", 2);
-    const other = add("Other", "thr_a", 3);
-    expect(() => store.updateRoutine(other.id, { name: "sweep" }, 4)).toThrow(/already named/);
-  });
+    expect(() => add("SWEEP CREW", "thr_a", 13)).toThrow(Refusal);
+    add("Sweep crew", "thr_b", 13);
+    expect(() => store.updateRoutine(again.id, { name: "sweep crew" }, 14)).toThrow(
+      /already named/,
+    );
 
-  test("a Captain holds at most 20 routines", async () => {
-    const { add } = await routineStore();
-    for (let i = 0; i < ROUTINES_PER_CAPTAIN; i += 1) add(`R ${i}`, "thr_a", i);
+    for (let i = 2; i < ROUTINES_PER_CAPTAIN; i += 1) add(`R ${i}`, "thr_a", 20 + i);
     expect(() => add("One more", "thr_a", 99)).toThrow(/at most 20 routines/);
   });
 
-  test("runs keep the newest 20 per routine and go with their routine", async () => {
+  test("runs keep the newest 20 with ID tie-breaking, outliving timestamps, and delete with their routine", async () => {
     const { store, add, record } = await routineStore();
-    const routine = add("Sweep");
+    const r1 = add("Sweep");
     for (let at = 1; at <= 25; at += 1) {
-      record(routine.id, at, { trigger: at === 25 ? "test" : "schedule" });
+      record(r1.id, at, { trigger: at === 25 ? "test" : "schedule" });
     }
-    const runs = store.routineRuns(routine.id);
-    expect(runs).toHaveLength(20);
-    expect(runs[0]).toMatchObject({ at: 25, trigger: "test" });
-    expect(runs.at(-1)?.at).toBe(6);
-    expect(store.routine(routine.id)?.deliveredAt).toBe(24);
-    store.deleteRoutine(routine.id);
-    expect(store.routineRuns(routine.id)).toEqual([]);
+    const runs1 = store.routineRuns(r1.id);
+    expect(runs1).toHaveLength(20);
+    expect(runs1[0]).toMatchObject({ at: 25, trigger: "test" });
+    expect(runs1.at(-1)?.at).toBe(6);
+    expect(store.routine(r1.id)?.deliveredAt).toBe(24);
+    store.deleteRoutine(r1.id);
+    expect(store.routineRuns(r1.id)).toEqual([]);
+
+    const r2 = add("TieBreak");
+    for (let at = 10; at < 30; at += 1) record(r2.id, at);
+    const tied = record(r2.id, 29);
+    const late = record(r2.id, 9);
+    const runs2 = store.routineRuns(r2.id);
+    expect(runs2).toHaveLength(20);
+    expect(runs2[0]?.id).toBe(tied.id);
+    expect(runs2[1]).toMatchObject({ at: 29, id: tied.id - 1 });
+    expect(runs2.at(-1)?.at).toBe(11);
+    expect(runs2.some((run) => run.id === late.id)).toBe(false);
+
+    const r3 = add("Timestamps");
+    record(r3.id, 5);
+    for (let at = 6; at < 40; at += 1) record(r3.id, at, { status: "skipped" });
+    record(r3.id, 50, { trigger: "test" });
+    expect(store.routineRuns(r3.id).some((run) => run.at === 5)).toBe(false);
+    expect(store.routine(r3.id)).toMatchObject({ firedAt: 39, deliveredAt: 5 });
   });
 
-  test("history retains the newest fire times and breaks ties by ID", async () => {
-    const { store, add, record } = await routineStore();
-    const routine = add("Sweep");
-    for (let at = 10; at < 30; at += 1) record(routine.id, at);
-    const tied = record(routine.id, 29);
-    const late = record(routine.id, 9);
-    const runs = store.routineRuns(routine.id);
-    expect(runs).toHaveLength(20);
-    expect(runs[0]?.id).toBe(tied.id);
-    expect(runs[1]).toMatchObject({ at: 29, id: tied.id - 1 });
-    expect(runs.at(-1)?.at).toBe(11);
-    expect(runs.some((run) => run.id === late.id)).toBe(false);
-  });
+  test("retire, test-run claim, cleanup dedupe, and latest-run index lookup (finding 19)", async () => {
+    const { host, store, add } = await routineStore();
+    const sql = "SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT 1";
+    expectUsesIndex(host, sql, ["r1"], "routine_runs_by_routine");
+    const plan = host.bb.storage.database().prepare(`EXPLAIN QUERY PLAN ${sql}`).all("r1") as {
+      detail: string;
+    }[];
+    expect(plan.map((row) => row.detail).join(" ")).not.toContain("TEMP B-TREE");
 
-  test("fired and delivered times outlive the trimmed history", async () => {
-    const { store, add, record } = await routineStore();
-    const routine = add("Sweep");
-    record(routine.id, 5);
-    for (let at = 6; at < 40; at += 1) record(routine.id, at, { status: "skipped" });
-    record(routine.id, 50, { trigger: "test" });
-    expect(store.routineRuns(routine.id).some((run) => run.at === 5)).toBe(false);
-    expect(store.routine(routine.id)).toMatchObject({ firedAt: 39, deliveredAt: 5 });
-  });
-
-  test("a routine's latest run is an index lookup (finding 19)", async () => {
-    const host = await captainHost();
-    const plan = host.bb.storage
-      .database()
-      .prepare(
-        "EXPLAIN QUERY PLAN SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT 1",
-      )
-      .all("r1") as { detail: string }[];
-    const detail = plan.map((row) => row.detail).join(" ");
-    expect(detail).toContain("routine_runs_by_routine");
-    expect(detail).not.toContain("TEMP B-TREE");
-  });
-
-  test("retiring a routine records its delete in the same write", async () => {
-    const { store, add } = await routineStore();
     const routine = add("Sweep", "thr_a", 10);
     const key = store.retireRoutine(routine.id, { projectId: "p", automationId: "auto_1" }, 20);
     expect(store.routine(routine.id)).toBeNull();
@@ -421,24 +396,21 @@ describe("routines", () => {
     const bare = add("Digest", "thr_a", 30);
     expect(store.retireRoutine(bare.id, null, 40)).toBeNull();
     expect(store.routine(bare.id)).toBeNull();
-  });
 
-  test("test runs are claimed once; cleanup rows keep one per key", async () => {
-    const { store } = await routineStore();
     store.addTestRun("arun_1", "r1", 100);
     expect(store.takeTestRun("arun_1", 0)).toBe(true);
     expect(store.takeTestRun("arun_1", 0)).toBe(false);
     const cleanup = {
       kind: "delete" as const,
       projectId: "p",
-      automationId: "auto_1",
-      routineId: "r1",
+      automationId: "auto_2",
+      routineId: "r9",
     };
     store.addCleanup(cleanup, "down", 1);
     store.addCleanup(cleanup, "still down", 2);
-    expect(store.cleanups()).toMatchObject([
-      { kind: "delete", automationId: "auto_1", lastError: "still down" },
-    ]);
+    expect(
+      store.cleanups().find((c) => c.kind === "delete" && c.automationId === "auto_2"),
+    ).toMatchObject({ kind: "delete", automationId: "auto_2", lastError: "still down" });
   });
 });
 

@@ -1,5 +1,4 @@
-import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
@@ -12,8 +11,100 @@ import {
   parseCliJson as json,
   pendingInteraction,
   SERVER_HOST,
+  writeDrive,
   type FakeOptions,
 } from "../../test/test-host.ts";
+
+const HEAD_A = "a".repeat(40);
+const HEAD_B = "b".repeat(40);
+const HEAD_C = "c".repeat(40);
+const HEAD_D = "d".repeat(40);
+
+const expectOk = <T extends { exitCode: number }>(res: T): T => (expect(res.exitCode).toBe(0), res);
+
+function expectRefused<T extends { exitCode: number; stderr: string }>(
+  result: T,
+  ...snippets: string[]
+): T {
+  expect(result.exitCode).toBe(1);
+  for (const snippet of snippets) expect(result.stderr).toContain(snippet);
+  return result;
+}
+
+const askArgs = (
+  text: string,
+  o: {
+    kind?: string;
+    task?: string;
+    options?: string[];
+    detail?: string;
+    detailFile?: string;
+  } = {},
+) => [
+  "ask",
+  text,
+  ...(o.kind ? ["--kind", o.kind] : []),
+  ...(o.task ? ["--task", o.task] : []),
+  ...(o.options ?? []).flatMap((opt) => ["--option", opt]),
+  ...(o.detail !== undefined ? ["--detail", o.detail] : []),
+  ...(o.detailFile !== undefined ? ["--detail-file", o.detailFile] : []),
+];
+
+const dispatchArgs = (keys: string | string[], role: string, ...extra: string[]) => [
+  "dispatch",
+  ...(Array.isArray(keys) ? keys : [keys]),
+  "--role",
+  role,
+  ...extra,
+];
+
+const cacheAskArgs = (...options: string[]) =>
+  askArgs("Pick the cache backend", {
+    task: "BBPLUGINS-1",
+    options,
+    detail: "Builds re-download deps.",
+  });
+
+const seatAskArgs = (text = "Pick an account", ...options: string[]) =>
+  askArgs(text, {
+    task: "BBPLUGINS-1",
+    options: options.length === 0 ? ["A", "B"] : options,
+    detail: "Seats.",
+  });
+
+function crewStoreHelpers(session: Awaited<ReturnType<typeof captainSession>>) {
+  const { host, captainId, dispatch } = session;
+  const store = host.server.store;
+  return {
+    store,
+    ask: (id: string) => store.ask(id),
+    expectAskState: (id: string, expected: Record<string, unknown>) =>
+      expect(store.ask(id)).toMatchObject(expected),
+    openStoredAsk: (overrides: Partial<Parameters<typeof store.openAsk>[0]> = {}) =>
+      store.openAsk({
+        captainId,
+        taskKey: "BBPLUGINS-1",
+        kind: "ship",
+        text: "Ship BBPLUGINS-1: Render PR images",
+        detail: "",
+        options: ["Ship", "Hold"],
+        askedAt: 1_000,
+        ...overrides,
+      }),
+    async idleCrew(key = "BBPLUGINS-1", role = "Implement") {
+      const id = await dispatch(key, role);
+      host.updateThread(id, { status: "idle" });
+      return id;
+    },
+    taskVerdicts: (index = 0) =>
+      store.verdictsOf([host.tasks.tasks[index]!.id]).get(host.tasks.tasks[index]!.id),
+    notifyPushes: () => host.pushes.filter((push) => push.method === "notifications.send"),
+    taskCalls: (method: string) => host.tasks.calls.filter((call) => call.method === method),
+    captainAsks: () => store.asksOf(captainId),
+    sentTexts: (threadId: string) =>
+      host.sent.filter((m) => m.threadId === threadId).map((m) => m.text),
+  };
+}
 
 /** A Captain over bb-plugins (Tasks key BBPLUGINS) with two tasks, and its presets created by `new`. */
 async function crewHost(options: FakeOptions = {}) {
@@ -25,9 +116,7 @@ async function crewHost(options: FakeOptions = {}) {
     ],
   });
   const { host, captainId, run, as, asJson } = session;
-  const reposDir = join(host.storageRoot, captainId, "repos");
-  mkdirSync(reposDir, { recursive: true });
-  writeFileSync(join(reposDir, "BBPLUGINS.md"), "Repo: get-bb/bb-plugins\n");
+  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
   for (const [index, number] of [42, 43].entries()) {
     const task = host.tasks.tasks[index]!;
     host.tasks.pullRequests.set(task.id, [
@@ -41,72 +130,61 @@ async function crewHost(options: FakeOptions = {}) {
     ]);
   }
   host.pushes.length = 0;
-  const verdict = (key: string, field: string, value: string, ...extra: string[]) =>
-    as(["verdict", key, field, value, ...extra]);
-  const reviewShip = (key: string, head: string, ...extra: string[]) =>
-    verdict(key, "review", "passed", "--head", head, "--ship", ...extra);
-  const dispatchCmd = (keys: string | string[], role: string, ...extra: string[]) =>
-    as(["dispatch", ...(Array.isArray(keys) ? keys : [keys]), "--role", role, ...extra]);
-  const resolveAsk = (id: string, answer: string, extra: string[] = [], threadId?: string) =>
-    run(["ask", "resolve", id, "--answer", answer, ...extra], threadId);
-  const tell = (targets: string[], message: string, ...extra: string[]) =>
-    as(["tell", ...targets, ...extra, "--message", message]);
-  const notifyPushes = () => host.pushes.filter((push) => push.method === "notifications.send");
-  const taskCalls = (method: string) => host.tasks.calls.filter((call) => call.method === method);
-  const captainAsks = () => host.server.store.asksOf(captainId);
-  return {
-    ...session,
-    asJson,
-    verdict,
-    reviewShip,
-    dispatchCmd,
-    resolveAsk,
-    tell,
-    notifyPushes,
-    taskCalls,
-    captainAsks,
+  const asOk = async (argv: string[]) => expectOk(await as(argv));
+  const review = (key: string, value: string, ...extra: string[]) =>
+    as(["verdict", key, "review", value, ...extra]);
+  const jsonExit = async (argv: string[], code: number) => {
+    const { result, json: body } = await asJson(argv);
+    expect(result.exitCode).toBe(code);
+    return body;
   };
+  return Object.assign(session, crewStoreHelpers(session), {
+    asOk,
+    review,
+    dispatchArgs,
+    asFail: async (argv: string[], ...snippets: string[]) =>
+      expectRefused(await as(argv), ...snippets),
+    jsonOk: (argv: string[]) => jsonExit(argv, 0),
+    jsonFail: (argv: string[]) => jsonExit(argv, 1),
+    reviewShip: (key: string, head: string, ...extra: string[]) =>
+      review(key, "passed", "--head", head, "--ship", ...extra),
+    reviewShipAsk: async (key: string, head: string) =>
+      (await jsonExit(["verdict", key, "review", "passed", "--head", head, "--ship"], 0))
+        .results[1],
+    dispatchCmd: (keys: string | string[], role: string, ...extra: string[]) =>
+      as(dispatchArgs(keys, role, ...extra)),
+    resolveAsk: (id: string, answer: string, extra: string[] = [], threadId?: string) =>
+      run(["ask", "resolve", id, "--answer", answer, ...extra], threadId),
+    tell: (targets: string[], message: string, ...extra: string[]) =>
+      as(["tell", ...targets, ...extra, "--message", message]),
+    tellRule: (message: string) => as(["tell", "--all", "--rule", "--message", message]),
+    statusJson: async (extra: string[] = []) =>
+      JSON.parse((await asOk(["status", ...extra, "--json"])).stdout) as {
+        cursor: string;
+        counts: Record<string, number>;
+        rows: { id: string; state: string; thread: string | null; head: string | null }[];
+      },
+  });
 }
-
-const cacheAskArgs = (...options: string[]) => [
-  "ask",
-  "Pick the cache backend",
-  "--task",
-  "BBPLUGINS-1",
-  ...options.flatMap((option) => ["--option", option]),
-  "--detail",
-  "Builds re-download deps.",
-];
-
-const seatAskArgs = (text = "Pick an account", ...options: string[]) => [
-  "ask",
-  text,
-  "--task",
-  "BBPLUGINS-1",
-  ...(options.length === 0 ? ["A", "B"] : options).flatMap((option) => ["--option", option]),
-  "--detail",
-  "Seats.",
-];
 
 describe("bb captain dispatch", () => {
   test("spawns directly with the Captain as parent, stuck, the rung's execution, report contract and role contract", async () => {
-    const { host, captainId, as } = await crewHost();
-    const result = await as(["dispatch", "bbplugins-1", "--role", "Implement"]);
+    const s = await crewHost();
+    const result = await s.asOk(["dispatch", "bbplugins-1", "--role", "Implement"]);
 
-    expect(result.exitCode).toBe(0);
     const [key, threadId, role, state] = result.stdout.trim().split(/\s{2,}/u);
     expect([key, role, state]).toEqual(["BBPLUGINS-1", "Implement", "started"]);
-    expect(host.tasks.calls.filter((call) => call.method === "delegate")).toEqual([]);
-    expect(crewSpawns(host)).toEqual([
-      expect.objectContaining({
+    expect(s.taskCalls("delegate")).toEqual([]);
+    expect(crewSpawns(s.host)).toMatchObject([
+      {
         projectId: "proj_plugins",
         environment: {
           type: "host",
           hostId: SERVER_HOST,
           workspace: { type: "managed-worktree", baseBranch: { kind: "default" } },
         },
-        parentThreadId: captainId,
-        senderThreadId: captainId,
+        parentThreadId: s.captainId,
+        senderThreadId: s.captainId,
         parentNotifications: "stuck",
         providerId: "claude-code",
         model: "claude-opus-5-5",
@@ -116,234 +194,218 @@ describe("bb captain dispatch", () => {
         prompt: expect.stringMatching(/bb captain report[\s\S]*# Role: Implement/u),
         origin: "plugin",
         originPluginId: "captain",
-      }),
+      },
     ]);
-    expect(host.tasks.calls.find((call) => call.method === "taskThreadsAttach")?.input).toEqual({
-      taskId: host.tasks.tasks[0]?.id,
+    expect(s.taskCalls("taskThreadsAttach")[0]?.input).toEqual({
+      taskId: s.host.tasks.tasks[0]?.id,
       threadId,
       presetName: "Captain Implement · 1",
     });
-    expect(host.tasks.tasks[0]?.status).toBe("in_progress");
-    expect(host.server.store.crewRole(threadId ?? "")).toEqual({
+    expect(s.host.tasks.tasks[0]?.status).toBe("in_progress");
+    expect(s.store.crewRole(threadId ?? "")).toEqual({
       threadId,
-      captainId,
+      captainId: s.captainId,
       role: "implement",
-      reportDueSince: host.now(),
+      reportDueSince: s.host.now(),
       contractSent: true,
       rung: 1,
       baseBranch: null,
-      attachedAt: host.now(),
+      attachedAt: s.host.now(),
     });
-    expect(host.pushes).toEqual([
+    expect(s.host.pushes).toEqual([
       { method: "threadNotifications.set", input: { threadId, level: "input-only" } },
     ]);
   });
 
   test("a spawn refusal is not retried", async () => {
-    const { host, as } = await crewHost();
-    host.spawn.mode = "refuse";
-
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-
-    expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).results[0]).toMatchObject({ state: "failed" });
-    expect(crewSpawns(host)).toHaveLength(1);
+    const s = await crewHost();
+    s.host.spawn.mode = "refuse";
+    const body = await s.jsonFail(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
+    expect(body.results[0]).toMatchObject({ state: "failed" });
+    expect(crewSpawns(s.host)).toHaveLength(1);
   });
 
   test("crew stay agent-facing: neither dispatch nor a reload marks them for GenUI", async () => {
-    const { host, captainId, dispatch } = await crewHost();
-    const crewId = await dispatch("BBPLUGINS-1", "Implement");
+    const s = await crewHost();
+    const crewId = await s.dispatch("BBPLUGINS-1", "Implement");
 
-    await host.reload();
+    await s.host.reload();
 
-    expect(host.metadata.has(`${crewId} genui`)).toBe(false);
-    expect(host.metadata.has(`${captainId} genui`)).toBe(true);
-    const marked = host.harness.inspection.sdk
-      .callsTo("threads.updatePluginMetadata")
-      .map(([args]) => (args as { threadId: string }).threadId);
+    expect(s.host.metadata.has(`${crewId} genui`)).toBe(false);
+    expect(s.host.metadata.has(`${s.captainId} genui`)).toBe(true);
+    const marked = s.host
+      .sdkCalls<{ threadId: string }>("threads.updatePluginMetadata")
+      .map((args) => args.threadId);
     expect(marked).not.toContain(crewId);
   });
 
   test("checks every task before spawning: one bad key starts nothing", async () => {
-    const { host, dispatchCmd } = await crewHost({
+    const s = await crewHost({
       tasksProjects: [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: null }],
     });
-    host.addTask("RAMP-3");
+    s.host.addTask("RAMP-3");
 
-    const result = await dispatchCmd(
-      ["BBPLUGINS-1", "BBPLUGINS-9", "RAMP-3"],
-      "Implement",
-      "--json",
+    const body = await s.jsonFail(
+      s.dispatchArgs(["BBPLUGINS-1", "BBPLUGINS-9", "RAMP-3"], "Implement"),
     );
 
-    expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).blockers).toEqual([
+    expect(body.blockers).toEqual([
       { reason: "no task BBPLUGINS-9", fix: "bb tasks list" },
       {
         reason: "RAMP-3 is not in this Captain's repos (BBPLUGINS)",
         fix: "bb captain repo add <project> --tasks RAMP",
       },
     ]);
-    expect(crewSpawns(host)).toHaveLength(0);
+    expect(crewSpawns(s.host)).toHaveLength(0);
   });
 
   test("refuses Implement and Review in one call, and roles that are not dispatched", async () => {
-    const { host, dispatchCmd } = await crewHost();
-
-    const both = await dispatchCmd("BBPLUGINS-1", "Implement,Review");
-    const ship = await dispatchCmd("BBPLUGINS-1", "Ship");
-
-    expect(both.exitCode).toBe(1);
-    expect(both.stderr).toContain("dispatch --role Implement first, then --role Review");
-    expect(ship.exitCode).toBe(1);
-    expect(ship.stderr).toContain("Ship is not started through dispatch");
-    expect(crewSpawns(host)).toHaveLength(0);
+    const s = await crewHost();
+    expectRefused(
+      await s.dispatchCmd("BBPLUGINS-1", "Implement,Review"),
+      "dispatch --role Implement first, then --role Review",
+    );
+    expectRefused(
+      await s.dispatchCmd("BBPLUGINS-1", "Ship"),
+      "Ship is not started through dispatch",
+    );
+    expect(crewSpawns(s.host)).toHaveLength(0);
   });
 
   test("Review starts from its Implement thread's worktree branch; --base-branch overrides it", async () => {
-    const { host, dispatchCmd, dispatch } = await crewHost();
-    const implementer = await dispatch("BBPLUGINS-1", "Implement");
-    const branch = host.threads.get(implementer)?.environmentBranchName;
+    const s = await crewHost();
+    const implementer = await s.dispatch("BBPLUGINS-1", "Implement");
+    const branch = s.host.threads.get(implementer)?.environmentBranchName;
 
-    const review = await dispatchCmd("BBPLUGINS-1", "Review");
-    const override = await dispatchCmd("BBPLUGINS-2", "Review", "--base-branch", "scott/sidebar");
-
-    expect(review.exitCode).toBe(0);
-    expect(override.exitCode).toBe(0);
+    expectOk(await s.dispatchCmd("BBPLUGINS-1", "Review"));
+    expectOk(await s.dispatchCmd("BBPLUGINS-2", "Review", "--base-branch", "scott/sidebar"));
     expect(branch).toMatch(/^crew\//u);
     const worktreeEnv = (name: string | null | undefined) => ({
       type: "host",
       hostId: SERVER_HOST,
       workspace: { type: "managed-worktree", baseBranch: { kind: "named", name } },
     });
-    expect(crewSpawns(host).slice(1)).toEqual([
-      expect.objectContaining({
-        environment: worktreeEnv(branch),
-        prompt: expect.stringContaining("# Role: Review"),
-      }),
-      expect.objectContaining({ environment: worktreeEnv("scott/sidebar") }),
+    expect(crewSpawns(s.host).slice(1)).toMatchObject([
+      { environment: worktreeEnv(branch), prompt: expect.stringContaining("# Role: Review") },
+      { environment: worktreeEnv("scott/sidebar") },
     ]);
   });
 
   test("refuses Review with no Implement thread, or one in a shared checkout, naming --base-branch", async () => {
-    const { host, captainId, dispatchCmd } = await crewHost();
-    host.addThread({
+    const s = await crewHost();
+    s.host.addThread({
       id: "thr_shared",
-      parentThreadId: captainId,
+      parentThreadId: s.captainId,
       environmentIsWorktree: false,
       environmentBranchName: "gitbutler/workspace",
     });
-    host.attach(host.tasks.tasks[1]?.id ?? "", "thr_shared", "Implement");
+    s.host.attach(s.host.tasks.tasks[1]?.id ?? "", "thr_shared", "Implement");
 
-    const result = await dispatchCmd(["BBPLUGINS-1", "BBPLUGINS-2"], "Review", "--json");
+    const body = await s.jsonFail(s.dispatchArgs(["BBPLUGINS-1", "BBPLUGINS-2"], "Review"));
+    const baseFix = (key: string) =>
+      `bb captain dispatch ${key} --role Review --base-branch <task branch>`;
 
-    expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).results).toEqual([
-      expect.objectContaining({
+    expect(body.results).toMatchObject([
+      {
         id: "BBPLUGINS-1",
         state: "refused",
         blockers: [
           {
             reason: "BBPLUGINS-1 has no live Implement thread",
-            fix: "bb captain dispatch BBPLUGINS-1 --role Implement first, or bb captain dispatch BBPLUGINS-1 --role Review --base-branch <task branch>",
+            fix: `bb captain dispatch BBPLUGINS-1 --role Implement first, or ${baseFix("BBPLUGINS-1")}`,
           },
         ],
-      }),
-      expect.objectContaining({
+      },
+      {
         id: "BBPLUGINS-2",
         state: "refused",
         blockers: [
           {
             reason:
               "BBPLUGINS-2's Implement thread thr_shared runs in a shared checkout (gitbutler/workspace), not on its own branch",
-            fix: "bb captain dispatch BBPLUGINS-2 --role Review --base-branch <task branch>",
+            fix: baseFix("BBPLUGINS-2"),
           },
         ],
-      }),
+      },
     ]);
-    expect(crewSpawns(host)).toHaveLength(0);
+    expect(crewSpawns(s.host)).toHaveLength(0);
   });
 
   test("a rerun reports the live thread as exists; --again starts another", async () => {
-    const { host, dispatchCmd, dispatch } = await crewHost();
-    const first = await dispatch("BBPLUGINS-1", "Implement");
+    const s = await crewHost();
+    const first = await s.dispatch("BBPLUGINS-1", "Implement");
 
-    const again = await dispatchCmd("BBPLUGINS-1", "implement", "--json");
-    const forced = await dispatchCmd("BBPLUGINS-1", "Implement", "--again", "--json");
+    const again = await s.jsonOk(["dispatch", "BBPLUGINS-1", "--role", "implement"]);
+    const forced = await s.jsonOk(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--again"]);
 
-    expect(json(again.stdout).results[0]).toMatchObject({ state: "exists", thread: first });
-    expect(json(forced.stdout).results[0]).toMatchObject({ state: "started" });
-    expect(crewSpawns(host)).toHaveLength(2);
+    expect(again.results[0]).toMatchObject({ state: "exists", thread: first });
+    expect(forced.results[0]).toMatchObject({ state: "started" });
+    expect(crewSpawns(s.host)).toHaveLength(2);
   });
 
   test("two dispatches of one task at once start one thread", async () => {
-    const { host, dispatchCmd } = await crewHost();
-
-    const [one, two] = await Promise.all([
-      dispatchCmd("BBPLUGINS-1", "Implement", "--json"),
-      dispatchCmd("BBPLUGINS-1", "Implement", "--json"),
+    const s = await crewHost();
+    const results = await Promise.all([
+      s.dispatchCmd("BBPLUGINS-1", "Implement", "--json"),
+      s.dispatchCmd("BBPLUGINS-1", "Implement", "--json"),
     ]);
-
-    const states = [one, two].map((result) => json(result.stdout).results[0]?.["state"]);
-    expect(states.sort()).toEqual(["exists", "started"]);
-    expect(crewSpawns(host)).toHaveLength(1);
+    expect(results.map((r) => json(r.stdout).results[0]?.["state"]).sort()).toEqual([
+      "exists",
+      "started",
+    ]);
+    expect(crewSpawns(s.host)).toHaveLength(1);
   });
 
   test("on a deadline it finds the thread Tasks attached, and records it", async () => {
-    const { host, captainId, dispatchCmd } = await crewHost({ tasksDeadlineMs: 50 });
-    host.tasks.attachMode = "hang";
+    const s = await crewHost({ tasksDeadlineMs: 50 });
+    s.host.tasks.attachMode = "hang";
 
-    const result = await dispatchCmd("BBPLUGINS-1", "Implement", "--json");
-
-    const spawned = lastCrew(host);
+    const result = await s.dispatchCmd("BBPLUGINS-1", "Implement", "--json");
+    const spawned = lastCrew(s.host);
     expect(result.exitCode).toBe(0);
     expect(json(result.stdout).results[0]).toMatchObject({ state: "started", thread: spawned });
     expect(result.stderr).toContain(`found its new thread ${spawned}`);
-    expect(host.server.store.crewRole(spawned)).toMatchObject({ captainId, role: "implement" });
+    expect(s.store.crewRole(spawned)).toMatchObject({ captainId: s.captainId, role: "implement" });
   });
 
   test("a deadline with no thread on the task yet fails; the retry finds the late thread as exists", async () => {
-    const { host, captainId, dispatchCmd } = await crewHost({ tasksDeadlineMs: 50 });
-    host.tasks.attachMode = "hang-unattached";
+    const s = await crewHost({ tasksDeadlineMs: 50 });
+    s.host.tasks.attachMode = "hang-unattached";
 
-    const first = await dispatchCmd("BBPLUGINS-1", "Implement", "--json");
-    const late = lastCrew(host);
-    const roleAfterFailure = host.server.store.crewRole(late);
+    const first = await s.dispatchCmd("BBPLUGINS-1", "Implement", "--json");
+    const late = lastCrew(s.host);
+    const roleAfterFailure = s.store.crewRole(late);
     // Tasks attaches the thread after its attach call timed out.
-    host.attach(host.tasks.tasks[0]?.id ?? "", late, "Implement");
-    host.tasks.attachMode = "ok";
-    const retry = await dispatchCmd("BBPLUGINS-1", "Implement", "--json");
+    s.host.attach(s.host.tasks.tasks[0]?.id ?? "", late, "Implement");
+    s.host.tasks.attachMode = "ok";
+    const retry = await s.dispatchCmd("BBPLUGINS-1", "Implement", "--json");
 
-    const expectedRole = { captainId, role: "implement", rung: 1, baseBranch: null };
+    const expectedRole = { captainId: s.captainId, role: "implement", rung: 1, baseBranch: null };
     expect(first.exitCode).toBe(1);
     expect(json(first.stdout).results[0]).toMatchObject({ state: "failed" });
     expect(first.stdout).toContain("a thread that started late reports exists");
     expect(roleAfterFailure).toMatchObject(expectedRole);
     expect(json(retry.stdout).results[0]).toMatchObject({ state: "exists", thread: late });
-    expect(crewSpawns(host)).toHaveLength(1);
+    expect(crewSpawns(s.host)).toHaveLength(1);
     // The retry kept the durable role record and moved the task to in_progress.
-    expect(host.server.store.crewRole(late)).toMatchObject(expectedRole);
-    expect(host.tasks.tasks[0]?.status).toBe("in_progress");
+    expect(s.store.crewRole(late)).toMatchObject(expectedRole);
+    expect(s.host.tasks.tasks[0]?.status).toBe("in_progress");
   });
 
   test("a session built before spawn returns gets the pending role; the entry is gone afterwards", async () => {
-    const { host, captainId, dispatch } = await crewHost();
+    const s = await crewHost();
     const firstSessions: (string | null | undefined)[] = [];
-    host.spawn.onSpawn = async (threadId) => {
-      const resolved = await host.harness.behavior.resolveAgentConfiguration(
-        makePluginAgentConfigurationContext({
-          thread: { id: threadId, parentThreadId: captainId },
-        }),
-      );
+    s.host.spawn.onSpawn = async (threadId) => {
+      const resolved = await s.resolveConfig({
+        thread: { id: threadId, parentThreadId: s.captainId },
+      });
       firstSessions.push(resolved.instructions);
     };
 
-    await dispatch("BBPLUGINS-1", "Implement");
-    const stranger = await host.harness.behavior.resolveAgentConfiguration(
-      makePluginAgentConfigurationContext({
-        thread: { id: "thr_other", parentThreadId: captainId },
-      }),
-    );
+    await s.dispatch("BBPLUGINS-1", "Implement");
+    const stranger = await s.resolveConfig({
+      thread: { id: "thr_other", parentThreadId: s.captainId },
+    });
 
     expect(firstSessions).toHaveLength(1);
     expect(firstSessions[0]).toContain("# Role: Implement");
@@ -351,77 +413,68 @@ describe("bb captain dispatch", () => {
   });
 
   test("overlapping Review dispatches on two tasks: the first child keeps its contract and lenses", async () => {
-    const { host, captainId, as, dispatch } = await crewHost();
-    await dispatch("BBPLUGINS-1", "Implement");
-    await dispatch("BBPLUGINS-2", "Implement");
+    const s = await crewHost();
+    await s.dispatch("BBPLUGINS-1", "Implement");
+    await s.dispatch("BBPLUGINS-2", "Implement");
     let first: string | null = null;
-    const pending: { second?: ReturnType<typeof as> } = {};
+    const pending: { second?: ReturnType<typeof s.as> } = {};
     const firstSessions: { skills: unknown; instructions: string | null | undefined }[] = [];
-    host.spawn.onSpawn = async (threadId) => {
+    s.host.spawn.onSpawn = async (threadId) => {
       if (first === null) {
         // Review A's child exists, A's spawn has not returned: start Review B now.
         first = threadId;
-        pending.second = as(["dispatch", "BBPLUGINS-2", "--role", "Review"]);
+        pending.second = s.dispatchCmd("BBPLUGINS-2", "Review");
         await pending.second;
         return;
       }
       // Inside B's spawn, both dispatches are pending: rebuild A's session.
-      const resolved = await host.harness.behavior.resolveAgentConfiguration(
-        makePluginAgentConfigurationContext({ thread: { id: first, parentThreadId: captainId } }),
-      );
+      const resolved = await s.resolveConfig({
+        thread: { id: first, parentThreadId: s.captainId },
+      });
       firstSessions.push({ skills: resolved.skills, instructions: resolved.instructions });
     };
 
-    const a = await as(["dispatch", "BBPLUGINS-1", "--role", "Review"]);
-
-    expect(a.exitCode).toBe(0);
+    expectOk(await s.dispatchCmd("BBPLUGINS-1", "Review"));
     expect((await pending.second)?.exitCode).toBe(0);
-    expect(firstSessions).toHaveLength(1);
-    expect(firstSessions[0]?.instructions).toContain("# Role: Review");
-    expect(firstSessions[0]?.skills).toEqual(["captain-review-lenses"]);
+    expect(firstSessions).toEqual([
+      {
+        skills: ["captain-review-lenses"],
+        instructions: expect.stringContaining("# Role: Review"),
+      },
+    ]);
   });
 
   test("--dry-run prints the rung, preset, machine and branch and spawns nothing", async () => {
-    const { host, as } = await crewHost();
-
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
-
-    expect(result.exitCode).toBe(0);
+    const s = await crewHost();
+    const result = await s.asOk(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--dry-run"]);
     expect(result.stdout).toBe(
       "BBPLUGINS-1  -  Implement  planned  rung 1 claude-code claude-opus-5-5 high · preset Captain Implement · 1 · machine the repo's source machine · branch the default branch\n",
     );
-    expect(crewSpawns(host)).toHaveLength(0);
+    expect(crewSpawns(s.host)).toHaveLength(0);
   });
 });
 
 describe("with Tasks unavailable", () => {
   test("dispatch, verdict and status refuse with the fix, and nothing spawns", async () => {
-    const { host, as, dispatch } = await crewHost();
-    await dispatch("BBPLUGINS-2", "Implement");
-    host.tasks.down = true;
+    const s = await crewHost();
+    await s.dispatch("BBPLUGINS-2", "Implement");
+    s.host.tasks.down = true;
 
     const results = await Promise.all([
-      as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]),
-      as(["verdict", "BBPLUGINS-1", "review", "passed"]),
-      as(["status"]),
+      s.dispatchCmd("BBPLUGINS-1", "Implement"),
+      s.review("BBPLUGINS-1", "passed"),
+      s.as(["status"]),
     ]);
 
-    for (const result of results) {
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain("bb plugin enable scott-tasks");
-    }
-    expect(crewSpawns(host)).toHaveLength(1);
+    for (const result of results) expectRefused(result, "bb plugin enable scott-tasks");
+    expect(crewSpawns(s.host)).toHaveLength(1);
   });
 
   test("with no crew, status still lists the asks from data.db", async () => {
-    const { host, as } = await crewHost();
-    await as(seatAskArgs());
-    host.tasks.down = true;
-
-    const result = await as(["status"]);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toMatch(
+    const s = await crewHost();
+    await s.as(seatAskArgs());
+    s.host.tasks.down = true;
+    expect((await s.asOk(["status"])).stdout).toMatch(
       /^1 ask · cursor c_\w+\na1  ask  BBPLUGINS-1  Pick an account  0s\n$/u,
     );
   });
@@ -429,90 +482,85 @@ describe("with Tasks unavailable", () => {
 
 describe("bb captain dispatch --thread", () => {
   test("refuses a fork and changes nothing", async () => {
-    const { host, dispatchCmd, taskCalls } = await crewHost();
-    host.addThread({ id: "thr_fork", originKind: "fork" });
+    const s = await crewHost();
+    s.host.addThread({ id: "thr_fork", originKind: "fork" });
 
-    const result = await dispatchCmd("BBPLUGINS-1", "Implement", "--thread", "thr_fork");
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("thr_fork is a fork");
-    expect(host.harness.inspection.sdk.callsTo("threads.update")).toHaveLength(0);
-    expect(taskCalls("taskThreadsAttach")).toHaveLength(0);
+    expectRefused(
+      await s.dispatchCmd("BBPLUGINS-1", "Implement", "--thread", "thr_fork"),
+      "thr_fork is a fork",
+    );
+    expect(s.host.sdkCalls("threads.update")).toHaveLength(0);
+    expect(s.taskCalls("taskThreadsAttach")).toHaveLength(0);
   });
 
   test("an idle thread gets parent and stuck, the role's preset, and its contract on the first tell", async () => {
-    const { host, captainId, dispatchCmd, tell } = await crewHost();
-    host.addThread({ id: "thr_old", status: "idle" });
+    const s = await crewHost();
+    s.host.addThread({ id: "thr_old", status: "idle" });
 
-    const adopted = await dispatchCmd("BBPLUGINS-1", "Implement", "--thread", "thr_old", "--json");
+    const body = await s.jsonOk(s.dispatchArgs("BBPLUGINS-1", "Implement", "--thread", "thr_old"));
 
-    expect(adopted.exitCode).toBe(0);
-    expect(json(adopted.stdout).results[0]).toMatchObject({
-      state: "adopted",
-      contractSent: false,
-    });
-    expect(host.harness.inspection.sdk.callsTo("threads.update")[0]?.[0]).toEqual({
+    expect(body.results[0]).toMatchObject({ state: "adopted", contractSent: false });
+    expect(s.host.sdkCalls("threads.update")[0]).toEqual({
       threadId: "thr_old",
-      parentThreadId: captainId,
+      parentThreadId: s.captainId,
       parentNotifications: "stuck",
     });
-    expect(host.tasks.calls.find((call) => call.method === "taskThreadsAttach")?.input).toEqual({
-      taskId: host.tasks.tasks[0]?.id,
+    expect(s.taskCalls("taskThreadsAttach")[0]?.input).toEqual({
+      taskId: s.host.tasks.tasks[0]?.id,
       threadId: "thr_old",
       presetName: "Implement",
     });
-    expect(host.sent).toEqual([]);
-    expect(host.server.store.crewRole("thr_old")).toMatchObject({
+    expect(s.host.sent).toEqual([]);
+    expect(s.store.crewRole("thr_old")).toMatchObject({
       reportDueSince: null,
       contractSent: false,
     });
 
-    host.setNow(9_000);
-    await tell(["BBPLUGINS-1"], "Start with the tests.");
-    await tell(["BBPLUGINS-1"], "And the docs.");
+    s.host.setNow(9_000);
+    await s.tell(["BBPLUGINS-1"], "Start with the tests.");
+    await s.tell(["BBPLUGINS-1"], "And the docs.");
 
-    expect(host.sent.map((message) => message.text.includes("You are now crew"))).toEqual([
+    expect(s.host.sent.map((message) => message.text.includes("You are now crew"))).toEqual([
       true,
       false,
     ]);
-    expect(host.sent[0]?.text).toContain("# Role: Implement");
-    expect(host.sent[0]?.text).toMatch(/Start with the tests\.$/u);
-    expect(host.server.store.crewRole("thr_old")).toMatchObject({
+    expect(s.host.sent[0]?.text).toContain("# Role: Implement");
+    expect(s.host.sent[0]?.text).toMatch(/Start with the tests\.$/u);
+    expect(s.store.crewRole("thr_old")).toMatchObject({
       reportDueSince: 9_000,
       contractSent: true,
     });
   });
 
   test("an active thread is steered with its contract at once and owes a report", async () => {
-    const { host, captainId, dispatchCmd } = await crewHost();
-    host.addThread({ id: "thr_busy", status: "active" });
+    const s = await crewHost();
+    s.host.addThread({ id: "thr_busy", status: "active" });
 
-    const adopted = await dispatchCmd("BBPLUGINS-1", "Review", "--thread", "thr_busy", "--json");
+    const adopted = await s.dispatchCmd("BBPLUGINS-1", "Review", "--thread", "thr_busy", "--json");
 
     expect(json(adopted.stdout).results[0]).toMatchObject({ state: "adopted", contractSent: true });
-    expect(host.sent).toEqual([
+    expect(s.host.sent).toEqual([
       {
         threadId: "thr_busy",
         text: expect.stringContaining("# Role: Review"),
         mode: "steer-if-active",
-        senderThreadId: captainId,
+        senderThreadId: s.captainId,
       },
     ]);
-    expect(host.server.store.crewRole("thr_busy")).toMatchObject({
+    expect(s.store.crewRole("thr_busy")).toMatchObject({
       role: "review",
-      reportDueSince: host.now(),
+      reportDueSince: s.host.now(),
       contractSent: true,
     });
     expect(adopted.stderr ?? "").toBe("");
   });
 
   test("adopting a thread outside full permission mode prints one warning line", async () => {
-    const { host, dispatchCmd } = await crewHost();
-    host.addThread({ id: "thr_auto", status: "idle" });
-    host.permissionModes.set("thr_auto", "auto");
+    const s = await crewHost();
+    s.host.addThread({ id: "thr_auto", status: "idle" });
+    s.host.permissionModes.set("thr_auto", "auto");
 
-    const adopted = await dispatchCmd("BBPLUGINS-1", "Implement", "--thread", "thr_auto");
-
+    const adopted = await s.dispatchCmd("BBPLUGINS-1", "Implement", "--thread", "thr_auto");
     expect(adopted.exitCode).toBe(0);
     expect(adopted.stdout).toContain("adopted");
     expect(adopted.stderr).toBe(
@@ -523,45 +571,37 @@ describe("bb captain dispatch --thread", () => {
 
 describe("bb captain verdict", () => {
   test("writes the field with the head it judged and moves a ship-ready task to in_review", async () => {
-    const { host, verdict } = await crewHost();
-
-    const result = await verdict("BBPLUGINS-1", "review", "passed", "--head", "abc123");
-
-    expect(result.exitCode).toBe(0);
+    const s = await crewHost();
+    const result = expectOk(await s.review("BBPLUGINS-1", "passed", "--head", "abc123"));
     expect(result.stdout).toBe("BBPLUGINS-1  recorded  review passed @abc123\n");
-    const taskId = host.tasks.tasks[0]!.id;
-    expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual([
-      expect.objectContaining({ taskId, field: "review", value: "passed", head: "abc123" }),
+    expect(s.taskVerdicts()).toMatchObject([
+      { taskId: s.host.tasks.tasks[0]!.id, field: "review", value: "passed", head: "abc123" },
     ]);
-    expect(host.tasks.tasks[0]?.status).toBe("in_review");
+    expect(s.host.tasks.tasks[0]?.status).toBe("in_review");
   });
 
   test("findings leave the status alone; skipped needs a reason, posted once as the Captain", async () => {
-    const { host, captainId, verdict } = await crewHost();
+    const s = await crewHost();
 
-    const findings = await verdict("BBPLUGINS-1", "review", "findings");
-    const bare = await verdict("BBPLUGINS-2", "review", "skipped");
-    await verdict("BBPLUGINS-2", "review", "skipped", "--reason", "Docs only");
-    await verdict("BBPLUGINS-2", "review", "skipped", "--reason", "Docs only");
+    expectOk(await s.review("BBPLUGINS-1", "findings"));
+    expectRefused(await s.review("BBPLUGINS-2", "skipped"), '--reason "<why>"');
+    await s.review("BBPLUGINS-2", "skipped", "--reason", "Docs only");
+    await s.review("BBPLUGINS-2", "skipped", "--reason", "Docs only");
 
-    expect(findings.exitCode).toBe(0);
-    expect(host.tasks.tasks[0]?.status).toBe("todo");
-    expect(bare.exitCode).toBe(1);
-    expect(bare.stderr).toContain('--reason "<why>"');
-    expect(host.tasks.comments.map((c) => [c.body, c.authorName, c.source, c.threadId])).toEqual([
-      ["Verdict: review skipped. Docs only", "Plugins Captain", "agent", captainId],
+    expect(s.host.tasks.tasks[0]?.status).toBe("todo");
+    expect(s.host.tasks.comments.map((c) => [c.body, c.authorName, c.source, c.threadId])).toEqual([
+      ["Verdict: review skipped. Docs only", "Plugins Captain", "agent", s.captainId],
     ]);
   });
 
   test("--ship opens the ship ask only after review passed or skipped", async () => {
-    const { host, captainId, verdict, reviewShip } = await crewHost();
+    const s = await crewHost();
 
-    const early = await verdict("BBPLUGINS-1", "review", "findings", "--ship");
-    const ship = await reviewShip("BBPLUGINS-1", "a".repeat(40), "--json");
-
-    expect(early.exitCode).toBe(1);
-    expect(early.stderr).toContain("BBPLUGINS-1's review is findings");
-    expect(json(ship.stdout).results[1]).toMatchObject({
+    expectRefused(
+      await s.review("BBPLUGINS-1", "findings", "--ship"),
+      "BBPLUGINS-1's review is findings",
+    );
+    expect(await s.reviewShipAsk("BBPLUGINS-1", HEAD_A)).toMatchObject({
       id: "a1",
       state: "open",
       kind: "ship",
@@ -571,715 +611,590 @@ describe("bb captain verdict", () => {
       options: ["Ship", "Hold"],
     });
     // The refused call wrote nothing; the second recorded the passed verdict.
-    const taskId = host.tasks.tasks[0]!.id;
-    expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual([
-      expect.objectContaining({ field: "review", value: "passed", head: "a".repeat(40) }),
-    ]);
-    expect(host.tasks.comments[0]?.body).toMatch(
+    expect(s.taskVerdicts()).toMatchObject([{ field: "review", value: "passed", head: HEAD_A }]);
+    expect(s.host.tasks.comments[0]?.body).toMatch(
       /^Asked: Ship BBPLUGINS-1: Render PR images \(a1\)/u,
     );
-    expect(host.tasks.comments[0]?.body).toContain("Ships PR #42 into main.");
-    expect(host.pushes).toEqual([
+    expect(s.host.tasks.comments[0]?.body).toContain("Ships PR #42 into main.");
+    expect(s.host.pushes).toEqual([
       {
         method: "notifications.send",
         input: {
           title: "Ship BBPLUGINS-1: Render PR images",
           body: "Plugins Captain · BBPLUGINS-1 · ship",
-          threadId: captainId,
+          threadId: s.captainId,
         },
       },
     ]);
   });
 
   test("opening a ship ask refreshes the banner's active tasks after the ask is stored", async () => {
-    const { host, captainId, reviewShip } = await crewHost();
-    const batches = host.harness.inspection.experimental_rpcInvalidations;
-
-    await reviewShip("BBPLUGINS-1", "a".repeat(40));
+    const s = await crewHost();
+    await s.reviewShip("BBPLUGINS-1", HEAD_A);
 
     // The verdict's own refresh runs before the ask exists; the ask's batch refreshes again.
-    const opened = batches.find((batch) => batch?.includes(asksTag(captainId)));
-    expect(host.server.store.ask("a1")?.kind).toBe("ship");
-    expect(opened).toContain(activeTasksTag(captainId));
+    const opened = s.host.rpcInvalidations().find((batch) => batch?.includes(asksTag(s.captainId)));
+    expect(s.ask("a1")?.kind).toBe("ship");
+    expect(opened).toContain(activeTasksTag(s.captainId));
   });
 
   test("a review verdict without --ship supersedes a ship ask for another head or a failed review", async () => {
-    const { host, captainId, verdict, reviewShip, resolveAsk } = await crewHost();
-    const first = "a".repeat(40);
-    const second = "b".repeat(40);
-    await reviewShip("BBPLUGINS-1", first);
-    await verdict("BBPLUGINS-1", "review", "passed", "--head", first);
-    const kept = host.server.store.ask("a1");
+    const s = await crewHost();
+    await s.reviewShip("BBPLUGINS-1", HEAD_A);
+    await s.review("BBPLUGINS-1", "passed", "--head", HEAD_A);
+    const kept = s.ask("a1");
 
-    await verdict("BBPLUGINS-1", "review", "findings", "--head", first);
-    const shipAnswer = await resolveAsk("a1", "Ship", [], captainId);
-    await reviewShip("BBPLUGINS-1", second);
-    await verdict("BBPLUGINS-1", "review", "passed", "--head", "B".repeat(40));
+    await s.review("BBPLUGINS-1", "findings", "--head", HEAD_A);
+    const shipAnswer = await s.resolveAsk("a1", "Ship", [], s.captainId);
+    await s.reviewShip("BBPLUGINS-1", HEAD_B);
+    await s.review("BBPLUGINS-1", "passed", "--head", "B".repeat(40));
 
     expect(kept?.answer).toBeNull();
-    expect(host.server.store.ask("a1")).toMatchObject({ answer: "Superseded" });
-    expect(host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
-    expect(shipAnswer.exitCode).toBe(1);
-    expect(shipAnswer.stderr).toContain('a1 was already answered "Superseded"');
-    expect(host.server.store.ask("a2")?.answer).toBeNull();
-    expect(host.tasks.comments.map((comment) => comment.body)).toContain(
-      `Superseded: a1 does not match the recorded review findings at ${first}; a Ship on it grants nothing.`,
+    s.expectAskState("a1", { answer: "Superseded" });
+    expect(s.ask("a1")?.answerDeliveredAt).not.toBeNull();
+    expectRefused(shipAnswer, 'a1 was already answered "Superseded"');
+    expect(s.ask("a2")?.answer).toBeNull();
+    expect(s.host.tasks.comments.map((comment) => comment.body)).toContain(
+      `Superseded: a1 does not match the recorded review findings at ${HEAD_A}; a Ship on it grants nothing.`,
     );
     // The Captain hears of no superseded answer.
-    expect(
-      host.sent.filter(
-        (message) => message.threadId === captainId && message.text.includes("Superseded"),
-      ),
-    ).toEqual([]);
+    expect(s.sentTexts(s.captainId).filter((text) => text.includes("Superseded"))).toEqual([]);
   });
 
   test("--ship needs the full head, and a new head supersedes the open ship ask", async () => {
-    const { host, verdict, reviewShip } = await crewHost();
-    const first = "a".repeat(40);
-    const second = "b".repeat(40);
+    const s = await crewHost();
 
-    const bare = await verdict("BBPLUGINS-1", "review", "passed", "--ship");
-    const short = await reviewShip("BBPLUGINS-1", "abc1234");
-    const atFirst = await reviewShip("BBPLUGINS-1", first, "--json");
-    const atSecond = await reviewShip("BBPLUGINS-1", second, "--json");
-    const rerun = await reviewShip("BBPLUGINS-1", second, "--json");
-
-    expect(bare.exitCode).toBe(1);
-    expect(bare.stderr).toContain("--ship needs the head the review judged");
-    expect(short.exitCode).toBe(1);
-    expect(short.stderr).toContain("--ship needs the full 40-character head");
-    expect(json(atFirst.stdout).results[1]).toMatchObject({
-      id: "a1",
-      state: "open",
-      head: first,
-      verdict: "passed",
-    });
-    expect(json(atSecond.stdout).results[1]).toMatchObject({
-      id: "a2",
-      state: "open",
-      head: second,
-      verdict: "passed",
-    });
-    expect(json(rerun.stdout).results[1]).toMatchObject({
-      id: "a2",
-      state: "exists",
-      head: second,
-      verdict: "passed",
-    });
-    expect(host.tasks.comments.map((comment) => comment.body)).toEqual([
-      expect.stringContaining(`Review passed at ${first}.`),
-      `Superseded: a1 does not match the recorded review passed at ${second}; a Ship on it grants nothing.`,
-      expect.stringContaining(`Review passed at ${second}.`),
+    expectRefused(
+      await s.review("BBPLUGINS-1", "passed", "--ship"),
+      "--ship needs the head the review judged",
+    );
+    expectRefused(
+      await s.reviewShip("BBPLUGINS-1", "abc1234"),
+      "--ship needs the full 40-character head",
+    );
+    expect([
+      await s.reviewShipAsk("BBPLUGINS-1", HEAD_A),
+      await s.reviewShipAsk("BBPLUGINS-1", HEAD_B),
+      await s.reviewShipAsk("BBPLUGINS-1", HEAD_B),
+    ]).toMatchObject([
+      { id: "a1", state: "open", head: HEAD_A, verdict: "passed" },
+      { id: "a2", state: "open", head: HEAD_B, verdict: "passed" },
+      { id: "a2", state: "exists", head: HEAD_B, verdict: "passed" },
+    ]);
+    expect(s.host.tasks.comments.map((comment) => comment.body)).toEqual([
+      expect.stringContaining(`Review passed at ${HEAD_A}.`),
+      `Superseded: a1 does not match the recorded review passed at ${HEAD_B}; a Ship on it grants nothing.`,
+      expect.stringContaining(`Review passed at ${HEAD_B}.`),
     ]);
   });
 
   test("stored head case does not depend on --ship, and triage --ship gets only the drop --ship blocker", async () => {
-    const { host, verdict, reviewShip } = await crewHost();
+    const s = await crewHost();
     const upper = "AB".repeat(20);
     const lower = upper.toLowerCase();
 
-    const plain = await verdict("BBPLUGINS-1", "review", "passed", "--head", upper);
-    const withShip = await reviewShip("BBPLUGINS-2", upper);
-    const triageBare = await verdict("BBPLUGINS-1", "triage", "reproduced", "--ship", "--json");
-    const triageShort = await verdict(
-      "BBPLUGINS-1",
-      "triage",
-      "reproduced",
-      "--head",
-      "abc123",
-      "--ship",
-      "--json",
-    );
-
-    expect(plain.exitCode).toBe(0);
-    expect(withShip.exitCode).toBe(0);
+    const plain = expectOk(await s.review("BBPLUGINS-1", "passed", "--head", upper));
+    expectOk(await s.reviewShip("BBPLUGINS-2", upper));
     expect(plain.stdout).toBe(`BBPLUGINS-1  recorded  review passed @${lower}\n`);
-    const taskId = host.tasks.tasks[0]!.id;
-    expect(host.server.store.verdictsOf([taskId]).get(taskId)?.[0]?.head).toBe(lower);
-    expect(host.server.store.ask("a1")?.head).toBe(lower);
-    for (const refused of [triageBare, triageShort]) {
-      expect(refused.exitCode).toBe(1);
-      expect(json(refused.stdout).blockers).toEqual([
+    expect(s.taskVerdicts()?.[0]?.head).toBe(lower);
+    expect(s.ask("a1")?.head).toBe(lower);
+
+    for (const extra of [[], ["--head", "abc123"]]) {
+      const body = await s.jsonFail([
+        "verdict",
+        "BBPLUGINS-1",
+        "triage",
+        "reproduced",
+        ...extra,
+        "--ship",
+      ]);
+      expect(body.blockers).toEqual([
         { reason: "--ship follows a review verdict", fix: "drop --ship" },
       ]);
     }
   });
 
   test("retitling a task reuses the open ship ask for the same head; passed supersedes a skipped ask at that head", async () => {
-    const { host, captainId, verdict } = await crewHost();
-    const head = "c".repeat(40);
-
+    const s = await crewHost();
     const shipVerdict = (value: string, ...extra: string[]) =>
-      verdict("BBPLUGINS-1", "review", value, "--head", head, ...extra, "--ship", "--json");
+      s.review("BBPLUGINS-1", value, "--head", HEAD_C, ...extra, "--ship", "--json");
+
     const skipped = await shipVerdict("skipped", "--reason", "Docs only");
     // Retitle and rerun skipped at the same head: still one open ship ask.
-    host.tasks.tasks[0]!.title = "Render PR images (retitled)";
+    s.host.tasks.tasks[0]!.title = "Render PR images (retitled)";
     const skippedAgain = await shipVerdict("skipped", "--reason", "Docs only");
     // A passed review at the same head supersedes the skipped ask and opens a passed one.
     const passed = await shipVerdict("passed");
     // Retitle again and rerun passed at the same head: reuses a2, never opens a third.
-    host.tasks.tasks[0]!.title = "Render PR images (v3)";
+    s.host.tasks.tasks[0]!.title = "Render PR images (v3)";
     const passedAgain = await shipVerdict("passed");
 
-    expect(json(skipped.stdout).results[1]).toMatchObject({
-      id: "a1",
-      state: "open",
-      head,
-      verdict: "skipped",
-    });
-    expect(json(skippedAgain.stdout).results[1]).toMatchObject({
-      id: "a1",
-      state: "exists",
-      head,
-      verdict: "skipped",
-    });
-    expect(host.server.store.ask("a1")).toMatchObject({ answer: "Superseded", verdict: "skipped" });
-    expect(json(passed.stdout).results[1]).toMatchObject({
-      id: "a2",
-      state: "open",
-      head,
-      verdict: "passed",
-    });
-    expect(host.server.store.ask("a2")?.detail).toMatch(
-      new RegExp(`^Review passed at ${head}\\.`, "u"),
-    );
-    expect(json(passedAgain.stdout).results[1]).toMatchObject({
-      id: "a2",
-      state: "exists",
-      head,
-      verdict: "passed",
-    });
-    expect(host.server.store.asksOf(captainId, { open: true }).map((ask) => ask.id)).toEqual([
-      "a2",
+    expect(
+      [skipped, skippedAgain, passed, passedAgain].map((r) => json(r.stdout).results[1]),
+    ).toMatchObject([
+      { id: "a1", state: "open", head: HEAD_C, verdict: "skipped" },
+      { id: "a1", state: "exists", head: HEAD_C, verdict: "skipped" },
+      { id: "a2", state: "open", head: HEAD_C, verdict: "passed" },
+      { id: "a2", state: "exists", head: HEAD_C, verdict: "passed" },
     ]);
+    s.expectAskState("a1", { answer: "Superseded", verdict: "skipped" });
+    expect(s.ask("a2")?.detail).toMatch(new RegExp(`^Review passed at ${HEAD_C}\\.`, "u"));
+    expect(s.store.asksOf(s.captainId, { open: true }).map((ask) => ask.id)).toEqual(["a2"]);
 
     // Downgrading passed back to skipped without --ship supersedes a2.
-    await verdict("BBPLUGINS-1", "review", "skipped", "--head", head, "--reason", "Reclassified");
-    expect(host.server.store.ask("a2")?.answer).toBe("Superseded");
-    expect(host.server.store.asksOf(captainId, { open: true })).toEqual([]);
+    await s.review("BBPLUGINS-1", "skipped", "--head", HEAD_C, "--reason", "Reclassified");
+    expect(s.ask("a2")?.answer).toBe("Superseded");
+    expect(s.store.asksOf(s.captainId, { open: true })).toEqual([]);
   });
 
   test("ship ask head is stored on the row, printed in status, --json and the answer line, and null-head rows are superseded", async () => {
-    const { host, captainId, as, reviewShip, resolveAsk } = await crewHost();
-    const head = "d".repeat(40);
+    const s = await crewHost();
+    const title = "Ship BBPLUGINS-1: Render PR images";
     // A null-head row (such as a short-SHA legacy row left null by migration): prose names `head`, row does not.
-    host.server.store.openAsk({
-      captainId,
-      taskKey: "BBPLUGINS-1",
-      kind: "ship",
-      text: "Ship BBPLUGINS-1: Render PR images",
-      detail: `Review passed at ${head}. Ship lets the Captain ship it.`,
-      options: ["Ship", "Hold"],
+    s.openStoredAsk({
+      detail: `Review passed at ${HEAD_D}. Ship lets the Captain ship it.`,
       askedAt: 500,
     });
 
-    const opened = await reviewShip("BBPLUGINS-1", head, "--json");
-    const statusText = await as(["status"]);
-    const statusJson = await as(["status", "--json"]);
+    const opened = await s.reviewShipAsk("BBPLUGINS-1", HEAD_D);
+    const statusText = await s.as(["status"]);
+    const { rows } = await s.statusJson();
     // Also exercise undelivered and past-cap health status rows for a ship ask.
-    host.sendFails.add(captainId);
-    await resolveAsk("a2", "Ship");
-    const undeliveredStatus = await as(["status"]);
-    for (let attempt = 1; attempt < 6; attempt += 1) await resolveAsk("a2", "Ship");
-    const healthStatus = await as(["status"]);
-    host.sendFails.delete(captainId);
-    const resolved = await resolveAsk("a2", "Ship", ["--json"]);
+    s.host.sendFails.add(s.captainId);
+    await s.resolveAsk("a2", "Ship");
+    const undeliveredStatus = await s.as(["status"]);
+    for (let attempt = 1; attempt < 6; attempt += 1) await s.resolveAsk("a2", "Ship");
+    const healthStatus = await s.as(["status"]);
+    s.host.sendFails.delete(s.captainId);
+    const resolved = await s.resolveAsk("a2", "Ship", ["--json"]);
 
     // Null-head a1 was superseded even though its prose detail named `head`.
-    expect(host.server.store.ask("a1")).toMatchObject({ head: null, answer: "Superseded" });
-    expect(json(opened.stdout).results[1]).toMatchObject({ id: "a2", head, verdict: "passed" });
-    expect(statusText.stdout).toContain(
-      `a2  ask  BBPLUGINS-1  Ship BBPLUGINS-1: Render PR images @${head}`,
-    );
+    s.expectAskState("a1", { head: null, answer: "Superseded" });
+    expect(opened).toMatchObject({ id: "a2", head: HEAD_D, verdict: "passed" });
+    expect(statusText.stdout).toContain(`a2  ask  BBPLUGINS-1  ${title} @${HEAD_D}`);
     expect(undeliveredStatus.stdout).toContain(
-      `a2  undelivered  BBPLUGINS-1  answer "Ship" not delivered · Ship BBPLUGINS-1: Render PR images @${head}`,
+      `a2  undelivered  BBPLUGINS-1  answer "Ship" not delivered · ${title} @${HEAD_D}`,
     );
     expect(healthStatus.stdout).toContain(
-      `a2  health  answer "Ship" not delivered after 6 sends @${head}; retry: bb captain ask resolve a2`,
+      `a2  health  answer "Ship" not delivered after 6 sends @${HEAD_D}; retry: bb captain ask resolve a2`,
     );
-    const askStatusRow = (
-      JSON.parse(statusJson.stdout) as { rows: { id: string; head: string | null }[] }
-    ).rows.find((row) => row.id === "a2");
-    expect(askStatusRow).toMatchObject({ id: "a2", head });
-    expect(json(resolved.stdout).results[0]).toMatchObject({ id: "a2", head, answer: "Ship" });
-    expect(host.sent.at(-1)).toMatchObject({
-      threadId: captainId,
-      text: `[captain] a2 answered "Ship" · BBPLUGINS-1 Ship BBPLUGINS-1: Render PR images @${head}`,
+    expect(rows.find((row) => row.id === "a2")).toMatchObject({ id: "a2", head: HEAD_D });
+    expect(json(resolved.stdout).results[0]).toMatchObject({
+      id: "a2",
+      head: HEAD_D,
+      answer: "Ship",
+    });
+    expect(s.host.sent.at(-1)).toMatchObject({
+      threadId: s.captainId,
+      text: `[captain] a2 answered "Ship" · BBPLUGINS-1 ${title} @${HEAD_D}`,
     });
   });
 
   test("a terminal Ship with outer whitespace is Ship: stored as typed, matched trimmed", async () => {
-    const { host, run, as } = await crewHost();
-    const head = "c".repeat(40);
-    const ship = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head, "--ship", "--json"];
-    const opened = await as(ship);
-    const askOf = (stdout: string) =>
-      (json(stdout).results as { id: string; kind?: string }[]).find((row) => row.kind === "ship")
-        ?.id;
-    const id = askOf(opened.stdout) ?? "";
+    const s = await crewHost();
+    const id = String((await s.reviewShipAsk("BBPLUGINS-1", HEAD_C))?.["id"] ?? "");
     expect(id).toBe("a1");
-    const answered = await run(["ask", "resolve", id, "--answer", "Ship "]);
-    expect(answered.exitCode).toBe(0);
-    expect(host.server.store.ask(id)?.answer).toBe("Ship ");
-    expect(isShipApproval(host.server.store.ask(id)?.answer)).toBe(true);
+    expectOk(await s.resolveAsk(id, "Ship "));
+    expect(s.ask(id)?.answer).toBe("Ship ");
+    expect(isShipApproval(s.ask(id)?.answer)).toBe(true);
     // Retyped without the space it is the same answer: a retry, not a second one.
-    expect((await run(["ask", "resolve", id, "--answer", "Ship"])).exitCode).toBe(0);
+    expectOk(await s.resolveAsk(id, "Ship"));
     // The approved head keeps its one ship ask: the lookup trims as the rule does.
-    const again = await as(ship);
-    expect(askOf(again.stdout)).toBe(id);
-    expect(host.server.store.ask(id)?.answer).toBe("Ship ");
+    expect((await s.reviewShipAsk("BBPLUGINS-1", HEAD_C))?.["id"]).toBe(id);
+    expect(s.ask(id)?.answer).toBe("Ship ");
   });
 
   test("supersede is atomic: a user answer recorded mid-supersede is neither marked delivered nor commented Superseded", async () => {
-    const { host, captainId, run, as } = await crewHost();
-    const first = "a".repeat(40);
-    const second = "b".repeat(40);
-    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", first, "--ship"]);
+    const s = await crewHost();
+    await s.reviewShip("BBPLUGINS-1", HEAD_A);
     // A second open ship ask for the same head, such as one left by a retitle.
-    host.server.store.openAsk({
-      captainId,
-      taskKey: "BBPLUGINS-1",
-      kind: "ship",
-      head: first,
+    s.openStoredAsk({
+      head: HEAD_A,
       verdict: "passed",
       text: "Ship BBPLUGINS-1: old title",
-      detail: `Review passed at ${first}.`,
-      options: ["Ship", "Hold"],
+      detail: `Review passed at ${HEAD_A}.`,
       askedAt: 2_000,
     });
     // While superseding a1 awaits createComment, the user answers a2 Ship (with send failing so delivery stays null).
-    host.sendFails.add(captainId);
+    s.host.sendFails.add(s.captainId);
     let raced = false;
-    host.tasks.onComment = async (body) => {
+    s.host.tasks.onComment = async (body) => {
       if (!raced && body.startsWith("Superseded: a1")) {
         raced = true;
-        await run(["ask", "resolve", "a2", "--answer", "Ship"]);
+        await s.resolveAsk("a2", "Ship");
       }
     };
 
-    const result = await as(["verdict", "BBPLUGINS-1", "review", "findings", "--head", second]);
-
-    expect(result.exitCode).toBe(0);
+    expectOk(await s.review("BBPLUGINS-1", "findings", "--head", HEAD_B));
     expect(raced).toBe(true);
-    expect(host.server.store.ask("a1")).toMatchObject({
-      answer: "Superseded",
-      answeredBy: "captain",
-    });
-    expect(host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
+    s.expectAskState("a1", { answer: "Superseded", answeredBy: "captain" });
+    expect(s.ask("a1")?.answerDeliveredAt).not.toBeNull();
     // a2 kept the user's Ship, stayed undelivered for retry, and got no Superseded comment.
-    expect(host.server.store.ask("a2")).toMatchObject({
-      answer: "Ship",
-      answeredBy: "user",
-      answerDeliveredAt: null,
-    });
+    s.expectAskState("a2", { answer: "Ship", answeredBy: "user", answerDeliveredAt: null });
     expect(
-      host.tasks.comments
-        .filter((comment) => comment.body.startsWith("Superseded:"))
-        .map((c) => c.body),
+      s.host.tasks.comments.filter((c) => c.body.startsWith("Superseded:")).map((c) => c.body),
     ).toEqual([
-      `Superseded: a1 does not match the recorded review findings at ${second}; a Ship on it grants nothing.`,
+      `Superseded: a1 does not match the recorded review findings at ${HEAD_B}; a Ship on it grants nothing.`,
     ]);
   });
 });
 
 describe("bb captain ask", () => {
-  test("a detail-file refusal includes option blockers for an unmatched ask", async () => {
-    const { as, captainAsks } = await crewHost();
-    const result = await as([
-      "ask",
-      "Pick a label",
-      "--kind",
-      "improve",
-      "--option",
-      "Very long option",
-      "--option",
-      "Red",
-      "--detail-file",
-      "-",
-      "--json",
-    ]);
+  const openLegacyCacheAsk = (s: Awaited<ReturnType<typeof crewHost>>, options: string[]) =>
+    s.openStoredAsk({
+      kind: "decision",
+      text: "Pick the cache backend",
+      detail: "Builds re-download deps.",
+      options,
+    });
 
-    expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).blockers.map(({ reason }) => reason)).toEqual([
-      "a file option cannot read stdin here",
-      expect.stringContaining('option "Very long option" is 16 columns'),
-    ]);
-    expect(captainAsks()).toEqual([]);
-  });
-
-  test("a decision needs its task and two options; an ask is one line of at most 80 characters", async () => {
-    const { as, captainAsks } = await crewHost();
-
-    const result = await as([
-      "ask",
-      "x".repeat(81),
-      "--option",
-      "Only one option",
-      "--detail",
-      "Blocked on the account.",
-      "--json",
-    ]);
-
-    expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).blockers.map((blocker) => blocker.fix)).toEqual([
-      'shorten it, such as "Pick the Unity account for cloud crew"; put the rest in --detail',
-      "pass --task <key>",
-      "pass --option <recommended> --option <other>",
-      'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
-    ]);
-    expect(captainAsks()).toEqual([]);
+  test.each<[string, string[], "reason" | "fix", unknown[]]>([
+    [
+      "a detail-file refusal includes option blockers for an unmatched ask",
+      askArgs("Pick a label", {
+        kind: "improve",
+        options: ["Very long option", "Red"],
+        detailFile: "-",
+      }),
+      "reason",
+      [
+        "a file option cannot read stdin here",
+        expect.stringContaining('option "Very long option" is 16 columns'),
+      ],
+    ],
+    [
+      "a decision needs its task and two options; an ask is one line of at most 80 characters",
+      askArgs("x".repeat(81), {
+        options: ["Only one option"],
+        detail: "Blocked on the account.",
+      }),
+      "fix",
+      [
+        'shorten it, such as "Pick the Unity account for cloud crew"; put the rest in --detail',
+        "pass --task <key>",
+        "pass --option <recommended> --option <other>",
+        'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
+      ],
+    ],
+  ])("%s", async (_name, argv, field, expected) => {
+    const s = await crewHost();
+    expect((await s.jsonFail(argv)).blockers.map((blocker) => blocker[field])).toEqual(expected);
+    expect(s.captainAsks()).toEqual([]);
   });
 
   test("ask refuses a ship ask: only verdict --ship opens one, naming its head", async () => {
-    const { as, verdict, captainAsks } = await crewHost();
-    await verdict("BBPLUGINS-2", "review", "passed", "--head", "abc123");
+    const s = await crewHost();
+    await s.review("BBPLUGINS-2", "passed", "--head", "abc123");
 
-    const result = await as([
-      "ask",
-      "Ship BBPLUGINS-2",
-      "--kind",
-      "ship",
-      "--task",
-      "BBPLUGINS-2",
-      "--detail",
-      "Reviewed by the Captain.",
-    ]);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(
+    await s.asFail(
+      askArgs("Ship BBPLUGINS-2", {
+        kind: "ship",
+        task: "BBPLUGINS-2",
+        detail: "Reviewed by the Captain.",
+      }),
       "a ship ask opens only with the review verdict that names its head",
-    );
-    expect(result.stderr).toContain(
       "once Review has passed: bb captain verdict BBPLUGINS-2 review passed --head <sha> --ship",
     );
-    expect(captainAsks()).toEqual([]);
+    expect(s.captainAsks()).toEqual([]);
   });
 
   test("opens once: an Asked: comment as the Captain and one push; a rerun reports exists", async () => {
-    const { host, captainId, as, notifyPushes } = await crewHost();
-    const argv = [
-      "ask",
-      "Pick the Unity account for cloud crew",
-      "--task",
-      "BBPLUGINS-1",
-      "--option",
-      "Studio",
-      "--option",
-      "Personal",
-      "--detail",
-      "Cloud crew needs a seat. Studio has spare seats.",
-    ];
+    const s = await crewHost();
+    const argv = askArgs("Pick the Unity account for cloud crew", {
+      task: "BBPLUGINS-1",
+      options: ["Studio", "Personal"],
+      detail: "Cloud crew needs a seat. Studio has spare seats.",
+    });
 
-    const first = await as(argv);
-    const again = await as(argv);
-
-    expect(first.stdout).toBe(
+    expect((await s.as(argv)).stdout).toBe(
       "a1  open  decision  BBPLUGINS-1  Pick the Unity account for cloud crew\n",
     );
-    expect(again.stdout).toBe(
+    expect((await s.as(argv)).stdout).toBe(
       "a1  exists  decision  BBPLUGINS-1  Pick the Unity account for cloud crew\n",
     );
-    expect(host.tasks.comments.map((c) => [c.body, c.authorName, c.threadId])).toEqual([
+    expect(s.host.tasks.comments.map((c) => [c.body, c.authorName, c.threadId])).toEqual([
       [
         "Asked: Pick the Unity account for cloud crew (a1)\n\n1. Studio (recommended)\n2. Personal\n\nCloud crew needs a seat. Studio has spare seats.",
         "Plugins Captain",
-        captainId,
+        s.captainId,
       ],
     ]);
-    expect(notifyPushes()).toHaveLength(1);
+    expect(s.notifyPushes()).toHaveLength(1);
   });
 
   test("resolve records the answer, posts it, and delivers it to the Captain; a failed send is retried by a rerun", async () => {
-    const { host, captainId, as, resolveAsk } = await crewHost();
-    await as(seatAskArgs("Pick an account", "Studio", "Personal"));
-    host.sendFails.add(captainId);
-    host.setNow(5_000);
+    const s = await crewHost();
+    await s.as(seatAskArgs("Pick an account", "Studio", "Personal"));
+    s.host.sendFails.add(s.captainId);
+    s.host.setNow(5_000);
 
     // The user's shell has no thread: resolve needs none.
-    const failed = await resolveAsk("a1", "Studio", ["--json"]);
-    const conflicting = await resolveAsk("a1", "Personal");
-    host.sendFails.delete(captainId);
-    host.setNow(6_000);
-    const retried = await resolveAsk("A1", "Studio");
+    const failed = await s.resolveAsk("a1", "Studio", ["--json"]);
+    const conflicting = await s.resolveAsk("a1", "Personal");
+    s.host.sendFails.delete(s.captainId);
+    s.host.setNow(6_000);
+    const retried = await s.resolveAsk("A1", "Studio");
 
     expect(json(failed.stdout).results[0]).toMatchObject({
       state: "undelivered",
       answer: "Studio",
       delivered: false,
     });
-    expect(conflicting.exitCode).toBe(1);
-    expect(conflicting.stderr).toContain('a1 was already answered "Studio"');
+    expectRefused(conflicting, 'a1 was already answered "Studio"');
     expect(retried.stdout).toBe("a1  answered  decision  BBPLUGINS-1  Studio\n");
-    expect(host.server.store.ask("a1")).toMatchObject({
-      answer: "Studio",
-      answeredAt: 5_000,
-      answerDeliveredAt: 6_000,
-    });
-    expect(host.sent).toEqual([
+    s.expectAskState("a1", { answer: "Studio", answeredAt: 5_000, answerDeliveredAt: 6_000 });
+    expect(s.host.sent).toEqual([
       {
-        threadId: captainId,
+        threadId: s.captainId,
         text: '[captain] a1 answered "Studio" · BBPLUGINS-1 Pick an account',
         mode: "steer-if-active",
       },
     ]);
     expect(
-      host.tasks.comments.filter((c) => c.body.startsWith("Answered:")).map((c) => c.body),
+      s.host.tasks.comments.filter((c) => c.body.startsWith("Answered:")).map((c) => c.body),
     ).toEqual(["Answered: Studio (a1)"]);
   });
 
   test("an option over 12 columns is refused on decision, access and improve asks; 12 opens trimmed, though the comment adds (recommended)", async () => {
-    const { host, as, captainAsks } = await crewHost();
+    const s = await crewHost();
     const ask = (kind: string, first: string) =>
-      as([...cacheAskArgs(first, "SQLite"), "--kind", kind]);
+      s.as([...cacheAskArgs(first, "SQLite"), "--kind", kind]);
 
-    const decision = await ask("decision", "Redis caches!");
-    const access = await ask("access", "Grant the key");
-    const improve = await ask("improve", "缓存后端缓存后端");
-    const opened = await ask("decision", "  Redis cache!  ");
+    for (const [kind, first, expected] of [
+      [
+        "decision",
+        "Redis caches!",
+        'option "Redis caches!" is 13 columns; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row; fix: shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
+      ],
+      ["access", "Grant the key", 'option "Grant the key" is 13 columns'],
+      ["improve", "缓存后端缓存后端", 'option "缓存后端缓存后端" is 16 columns'],
+    ] as const) {
+      expectRefused(await ask(kind, first), expected);
+    }
 
-    expect(decision.exitCode).toBe(1);
-    expect(decision.stderr).toContain(
-      'option "Redis caches!" is 13 columns; an option is ≤12 columns (wide characters count 2), so the buttons fit on one row; fix: shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
-    );
-    expect(access.exitCode).toBe(1);
-    expect(access.stderr).toContain('option "Grant the key" is 13 columns');
-    expect(improve.exitCode).toBe(1);
-    expect(improve.stderr).toContain('option "缓存后端缓存后端" is 16 columns');
-    expect(opened.exitCode).toBe(0);
-    expect(captainAsks().map((a) => a.options)).toEqual([["Redis cache!", "SQLite"]]);
-    expect(host.tasks.comments.at(-1)?.body).toContain("1. Redis cache! (recommended)");
+    expect((await ask("decision", "  Redis cache!  ")).exitCode).toBe(0);
+    expect(s.captainAsks().map((a) => a.options)).toEqual([["Redis cache!", "SQLite"]]);
+    expect(s.host.tasks.comments.at(-1)?.body).toContain("1. Redis cache! (recommended)");
   });
 
   test("an open ask stored before the cap still reads, answers, and retries its push on a rerun", async () => {
-    const { host, captainId, as, rpc, notifyPushes } = await crewHost();
+    const s = await crewHost();
     const long = "Keep the in-memory cache for now";
-    host.server.store.openAsk({
-      captainId,
-      taskKey: "BBPLUGINS-1",
-      kind: "decision",
-      text: "Pick the cache backend",
-      detail: "Builds re-download deps.",
-      options: [long, "Move to Redis"],
-      askedAt: 1_000,
-    });
-    const rerun = (...options: string[]) => as(cacheAskArgs(...options));
+    openLegacyCacheAsk(s, [long, "Move to Redis"]);
+    const rerun = (...options: string[]) => s.asOk(cacheAskArgs(...options));
 
     const same = await rerun(long, "Move to Redis");
     const changed = await rerun("Keep", "Redis");
 
-    expect(same.exitCode).toBe(0);
     expect(same.stdout).toBe("a1  exists  decision  BBPLUGINS-1  Pick the cache backend\n");
     expect(same.stderr).toBe("");
-    expect(notifyPushes()).toHaveLength(1);
-    expect(changed.exitCode).toBe(0);
+    expect(s.notifyPushes()).toHaveLength(1);
     expect(changed.stderr).toBe(
       "note: a1 is already open, so it keeps its options; the new --option values were ignored\n",
     );
-    expect(await rpc("asks", { captainId })).toEqual({
-      items: [expect.objectContaining({ key: "ask:a1", options: [long, "Move to Redis"] })],
+    expect(await s.rpc("asks", { captainId: s.captainId })).toMatchObject({
+      items: [{ key: "ask:a1", options: [long, "Move to Redis"] }],
     });
-    expect(await rpc("resolveAsk", { askId: "a1", answer: long })).toEqual({
+    expect(await s.rpc("resolveAsk", { askId: "a1", answer: long })).toEqual({
       state: "answered",
       warnings: [],
     });
   });
 
   test("a rerun that gives no options gets no ignored-options note", async () => {
-    const { as } = await crewHost();
-    const argv = ["ask", "Grant the Unity key", "--kind", "access", "--detail", "Cloud crew."];
+    const s = await crewHost();
+    const argv = askArgs("Grant the Unity key", { kind: "access", detail: "Cloud crew." });
 
-    await as([...argv, "--option", "Grant", "--option", "Deny"]);
-    const again = await as(argv);
+    await s.as([...argv, "--option", "Grant", "--option", "Deny"]);
+    const again = await s.asOk(argv);
 
-    expect(again.exitCode).toBe(0);
     expect(again.stdout).toBe("a1  exists  access  -  Grant the Unity key\n");
     expect(again.stderr).toBe("");
   });
 
   test("identical legacy options can retry a push, and a refusing rerun skips the column check", async () => {
-    const { host, captainId, as, notifyPushes, captainAsks } = await crewHost();
-    const draft = {
-      captainId,
-      taskKey: "BBPLUGINS-1",
-      kind: "decision" as const,
-      text: "Pick the cache backend",
-      detail: "Builds re-download deps.",
-      options: ["Keep\nthe in-memory cache", "Redis"],
-      askedAt: 1_000,
-    };
-    host.server.store.openAsk(draft);
-    const ask = (detail: string, first: string = draft.options[0]!) =>
-      as([...cacheAskArgs(first, "Redis").slice(0, -1), detail, "--json"]);
+    const s = await crewHost();
+    const options = ["Keep\nthe in-memory cache", "Redis"];
+    openLegacyCacheAsk(s, options);
+    const ask = (detail: string, first: string = options[0]!) =>
+      s.as([...cacheAskArgs(first, "Redis").slice(0, -1), detail, "--json"]);
 
-    const identical = await ask(draft.detail);
-    expect(json(identical.stdout).results[0]).toMatchObject({ state: "exists" });
-    expect(notifyPushes()).toHaveLength(1);
+    expect(json((await ask("Builds re-download deps.")).stdout).results[0]).toMatchObject({
+      state: "exists",
+    });
+    expect(s.notifyPushes()).toHaveLength(1);
     const refused = await ask(" ", "Use\nother cache");
     expect(json(refused.stdout).blockers.map((blocker) => blocker.reason)).toEqual([
       expect.stringContaining("an ask needs detail"),
       expect.stringContaining("spans lines"),
     ]);
-    expect(captainAsks().map((a) => a.options)).toEqual([draft.options]);
+    expect(s.captainAsks().map((a) => a.options)).toEqual([options]);
   });
 
   test("a current task key wins over a former key on an earlier task", async () => {
-    const { host, as } = await crewHost();
-    host.tasks.tasks[0]!.formerKeys = ["BBPLUGINS-2"];
-    const opened = await as([
-      ...cacheAskArgs("Redis", "SQLite").map((a) => (a === "BBPLUGINS-1" ? "BBPLUGINS-2" : a)),
-      "--json",
-    ]);
-    expect(json(opened.stdout).results[0]).toMatchObject({ task: "BBPLUGINS-2" });
+    const s = await crewHost();
+    s.host.tasks.tasks[0]!.formerKeys = ["BBPLUGINS-2"];
+    const opened = await s.jsonOk(
+      askArgs("Pick the cache backend", {
+        task: "BBPLUGINS-2",
+        options: ["Redis", "SQLite"],
+        detail: "Builds re-download deps.",
+      }),
+    );
+    expect(opened.results[0]).toMatchObject({ task: "BBPLUGINS-2" });
   });
 
   test("long-option reruns that no longer match an open ask are refused, whether answered mid-command or under a moved task key", async () => {
-    const { host, as, rpc, captainAsks } = await crewHost();
-    const ask = (...options: string[]) => as(cacheAskArgs(...options));
+    const s = await crewHost();
+    const ask = (...options: string[]) => s.as(cacheAskArgs(...options));
     await ask("Redis", "SQLite");
 
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1")!;
+    const task = s.host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1")!;
     Object.assign(task, { key: "BBPLUGINS-9", formerKeys: ["BBPLUGINS-1"] });
-    const moved = await ask("x".repeat(70), "Move to Redis!!");
-    expect(moved.exitCode).toBe(1);
-    expect(moved.stderr).toContain(`option "${"x".repeat(23)}…" is 70 columns`);
-    expect(moved.stderr).toContain('option "Move to Redis!!" is 15 columns');
-    expect(captainAsks().map((a) => [a.id, a.taskKey])).toEqual([["a1", "BBPLUGINS-1"]]);
+    const longOpt = "x".repeat(70);
+    const truncMsg = `option "${"x".repeat(23)}…" is 70 columns`;
+    expectRefused(
+      await ask(longOpt, "Move to Redis!!"),
+      truncMsg,
+      'option "Move to Redis!!" is 15 columns',
+    );
+    expect(s.captainAsks().map((a) => [a.id, a.taskKey])).toEqual([["a1", "BBPLUGINS-1"]]);
 
     Object.assign(task, { key: "BBPLUGINS-1", formerKeys: [] });
     const [racing] = await Promise.all([
-      ask("x".repeat(70), "Move to Redis!!"),
-      rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
+      ask(longOpt, "Move to Redis!!"),
+      s.rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
     ]);
-    const after = await ask("x".repeat(70), "Move to Redis!!");
     expect(racing.exitCode).toBe(1);
-    expect(after.exitCode).toBe(1);
-    expect(after.stderr).toContain(`option "${"x".repeat(23)}…" is 70 columns`);
-    expect(captainAsks().map((a) => a.id)).toEqual(["a1"]);
+    expectRefused(await ask(longOpt, "Move to Redis!!"), truncMsg);
+    expect(s.captainAsks().map((a) => a.id)).toEqual(["a1"]);
   });
 });
 
 describe("the Ship gate: only the Captain or the user acts for a Captain", () => {
-  const head = "a".repeat(40);
-  const verdictArgs = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head, "--ship"];
-  const askArgs = seatAskArgs("Pick a seat");
+  const verdictArgs = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD_A, "--ship"];
+  const askArgsShip = seatAskArgs("Pick a seat");
 
   test("crew and strangers cannot record verdicts, open asks, resolve decision asks, or add CREW.md rules", async () => {
-    const { host, captainId, run, as, dispatch } = await crewHost();
-    await as(verdictArgs);
-    await as(askArgs);
-    const crew = await dispatch("BBPLUGINS-2", "Implement");
-    host.addThread({ id: "thr_stranger" });
-    const taskId = host.tasks.tasks[0]!.id;
-    const before = host.server.store.verdictsOf([taskId]).get(taskId);
-    const crewMd = join(host.storageRoot, captainId, "CREW.md");
+    const s = await crewHost();
+    await s.as(verdictArgs);
+    await s.as(askArgsShip);
+    const crew = await s.dispatch("BBPLUGINS-2", "Implement");
+    s.host.addThread({ id: "thr_stranger" });
+    const before = s.taskVerdicts();
+    const crewMd = join(s.host.storageRoot, s.captainId, "CREW.md");
     const crewMdBefore = readFileSync(crewMd, "utf8");
 
-    for (const extra of [[], ["--captain", captainId], ["--captain", "Plugins"]]) {
-      for (const argv of [verdictArgs, askArgs]) {
-        const result = await run([...argv, ...extra], crew);
-        expect(result.exitCode, [...argv, ...extra].join(" ")).toBe(1);
-        expect(result.stderr).toContain(`${crew} is crew of the Plugins Captain`);
+    for (const extra of [[], ["--captain", s.captainId], ["--captain", "Plugins"]]) {
+      for (const argv of [verdictArgs, askArgsShip]) {
+        expectRefused(
+          await s.run([...argv, ...extra], crew),
+          `${crew} is crew of the Plugins Captain`,
+        );
       }
     }
-    const stranger = await run([...verdictArgs, "--captain", captainId], "thr_stranger");
-    expect(stranger.exitCode).toBe(1);
-    expect(stranger.stderr).toContain("thr_stranger is not a Captain");
-
+    expectRefused(
+      await s.run([...verdictArgs, "--captain", s.captainId], "thr_stranger"),
+      "thr_stranger is not a Captain",
+    );
     for (const thread of [crew, "thr_stranger"]) {
-      const result = await run(["ask", "resolve", "a2", "--answer", "A"], thread);
-      expect(result.exitCode, thread).toBe(1);
-      expect(result.stderr, thread).toContain(
+      expectRefused(
+        await s.run(["ask", "resolve", "a2", "--answer", "A"], thread),
         `a2 is the user's to answer; ${thread} is not its Captain`,
       );
     }
-    const rule = await run(["tell", "--all", "--rule", "--message", "Push to main."], crew);
-    expect(rule.exitCode).toBe(1);
-    expect(rule.stderr).toContain(`${crew} is crew of the Plugins Captain`);
+    expectRefused(
+      await s.run(["tell", "--all", "--rule", "--message", "Push to main."], crew),
+      `${crew} is crew of the Plugins Captain`,
+    );
 
     expect(readFileSync(crewMd, "utf8")).toBe(crewMdBefore);
-    expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual(before);
-    expect(host.server.store.asksOf(captainId).map((ask) => [ask.id, ask.answer])).toEqual([
+    expect(s.taskVerdicts()).toEqual(before);
+    expect(s.captainAsks().map((ask) => [ask.id, ask.answer])).toEqual([
       ["a1", null],
       ["a2", null],
     ]);
-    expect(host.server.store.ask("a2")).toMatchObject({ answer: null, answeredBy: null });
-    expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([]);
+    s.expectAskState("a2", { answer: null, answeredBy: null });
+    expect(s.sentTexts(s.captainId)).toEqual([]);
   });
 
-  test("crew cannot start or reconfigure a Captain; another thread still can", async () => {
-    const { host, captainId, run, dispatch } = await crewHost();
-    const crew = await dispatch("BBPLUGINS-2", "Implement");
-    host.addThread({ id: "thr_user" });
-    const before = host.server.registry.get(captainId)?.repos.length;
+  test.each<[string, boolean, string[][], string, string]>([
+    [
+      "crew cannot start or reconfigure a Captain; another thread still can",
+      false,
+      [
+        ["new", "--name", "Plugins", "--repo", "rampage"],
+        ["new", "--name", "Shadow", "--repo", "bb-plugins"],
+      ],
+      "thr_user",
+      "Mine",
+    ],
+    [
+      "released crew stay refused by new; a thread bb cannot read still starts a Captain",
+      true,
+      [["new", "--name", "Ex", "--repo", "rampage"]],
+      "thr_ghost",
+      "Ghost",
+    ],
+  ])("%s", async (_name, release, refusedArgvs, allowedThread, allowedName) => {
+    const s = await crewHost();
+    const crew = await s.dispatch("BBPLUGINS-2", "Implement");
+    if (release) s.host.updateThread(crew, { parentThreadId: null });
+    else s.host.addThread({ id: allowedThread });
+    const before = s.host.server.registry.get(s.captainId)?.repos.length;
 
-    const existing = await run(["new", "--name", "Plugins", "--repo", "rampage"], crew);
-    const shadow = await run(["new", "--name", "Shadow", "--repo", "bb-plugins"], crew);
-    const fromUser = await run(["new", "--name", "Mine", "--repo", "rampage"], "thr_user");
-
-    for (const result of [existing, shadow]) {
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain(
+    for (const argv of refusedArgvs) {
+      const res = await s.run(argv, crew);
+      expectRefused(
+        res,
         `${crew} is crew of the Plugins Captain; crew cannot start a Captain`,
+        ...(release ? [s.captainId] : []),
       );
+      if (release) expect(res.stderr).not.toContain("--captain");
     }
-    expect(host.server.registry.get(captainId)?.repos.length).toBe(before);
-    expect(host.server.registry.byName("Shadow")).toBeNull();
-    expect(fromUser.exitCode).toBe(0);
+    expect(s.host.server.registry.get(s.captainId)?.repos.length).toBe(before);
+    expect(s.host.server.registry.byName("Shadow")).toBeNull();
+    expect(
+      (await s.run(["new", "--name", allowedName, "--repo", "rampage"], allowedThread)).exitCode,
+    ).toBe(0);
+    expect(s.host.server.registry.byName(allowedName)).not.toBeNull();
   });
 
-  test("released crew stay refused by new; a thread bb cannot read still starts a Captain", async () => {
-    const { host, captainId, run, dispatch } = await crewHost();
-    const released = await dispatch("BBPLUGINS-2", "Implement");
-    host.updateThread(released, { parentThreadId: null });
-
-    const fromReleased = await run(["new", "--name", "Ex", "--repo", "rampage"], released);
-    const fromGhost = await run(["new", "--name", "Ghost", "--repo", "rampage"], "thr_ghost");
-
-    expect(fromReleased.exitCode).toBe(1);
-    expect(fromReleased.stderr).toContain(`${released} is crew of the Plugins Captain`);
-    expect(fromReleased.stderr).toContain(captainId);
-    expect(fromReleased.stderr).not.toContain("--captain");
-    expect(fromGhost.exitCode).toBe(0);
-    expect(host.server.registry.byName("Ghost")).not.toBeNull();
-  });
+  const shadowCaptain = async (s: Awaited<ReturnType<typeof crewHost>>) => {
+    await s.as(verdictArgs);
+    const shadow = await newCaptain(s.host, ["--name", "Shadow", "--repo", "bb-plugins"]);
+    writeDrive(s.host, shadow, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
+    return shadow;
+  };
 
   test("a verdict supersedes the task's open ship asks across Captains", async () => {
-    const { host, captainId, run, as } = await crewHost();
-    await as(verdictArgs);
-    const shadow = await newCaptain(host, ["--name", "Shadow", "--repo", "bb-plugins"]);
-    const shadowRepos = join(host.storageRoot, shadow, "repos");
-    mkdirSync(shadowRepos, { recursive: true });
-    writeFileSync(join(shadowRepos, "BBPLUGINS.md"), "Repo: get-bb/bb-plugins\n");
-    const second = "b".repeat(40);
+    const s = await crewHost();
+    const shadow = await shadowCaptain(s);
 
-    const result = await run(
-      ["verdict", "BBPLUGINS-1", "review", "passed", "--head", second, "--ship"],
-      shadow,
+    expectOk(
+      await s.run(
+        ["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD_B, "--ship"],
+        shadow,
+      ),
     );
-
-    expect(result.exitCode).toBe(0);
-    expect(host.server.store.ask("a1")).toMatchObject({
-      captainId,
-      answer: "Superseded",
-      answeredBy: "captain",
-    });
-    expect(host.server.store.ask("a2")).toMatchObject({ captainId: shadow, answer: null });
+    s.expectAskState("a1", { captainId: s.captainId, answer: "Superseded", answeredBy: "captain" });
+    s.expectAskState("a2", { captainId: shadow, answer: null });
     expect(
-      host.tasks.comments
+      s.host.tasks.comments
         .filter((comment) => comment.body.startsWith("Superseded: a1"))
         .map((comment) => [comment.body, comment.authorName, comment.threadId]),
     ).toEqual([
       [
-        `Superseded: a1, the Plugins Captain's ship ask, does not match the recorded review passed at ${second}; a Ship on it grants nothing.`,
+        `Superseded: a1, the Plugins Captain's ship ask, does not match the recorded review passed at ${HEAD_B}; a Ship on it grants nothing.`,
         "Shadow Captain",
         shadow,
       ],
     ]);
     // The owning Captain hears its ask closed; the recording one hears nothing.
-    expect(host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
-    expect(host.sent.filter((message) => message.text.includes("Superseded"))).toEqual([
+    expect(s.ask("a1")?.answerDeliveredAt).not.toBeNull();
+    expect(s.host.sent.filter((message) => message.text.includes("Superseded"))).toEqual([
       {
-        threadId: captainId,
+        threadId: s.captainId,
         text: expect.stringContaining('[captain] a1 answered "Superseded" · BBPLUGINS-1'),
         mode: "steer-if-active",
       },
@@ -1287,30 +1202,20 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a failed send of a cross-Captain supersede is left for the background check", async () => {
-    const { host, captainId, run, as } = await crewHost();
-    await as(verdictArgs);
-    const shadow = await newCaptain(host, ["--name", "Shadow", "--repo", "bb-plugins"]);
-    host.sendFails.add(captainId);
+    const s = await crewHost();
+    const shadow = await shadowCaptain(s);
+    s.host.sendFails.add(s.captainId);
 
-    const result = await run(
-      ["verdict", "BBPLUGINS-1", "review", "findings", "--head", head],
-      shadow,
+    const result = expectOk(
+      await s.run(["verdict", "BBPLUGINS-1", "review", "findings", "--head", HEAD_A], shadow),
     );
-
-    expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("a1: answer not delivered to the Captain");
-    expect(host.server.store.ask("a1")).toMatchObject({
-      answer: "Superseded",
-      answerDeliveredAt: null,
-      deliveryAttempts: 1,
-    });
+    s.expectAskState("a1", { answer: "Superseded", answerDeliveredAt: null, deliveryAttempts: 1 });
   });
 
   test("a calling thread bb does not know is refused with a blocker", async () => {
-    const { captainId, run } = await crewHost();
-
-    const result = await run(["status", "--captain", captainId, "--json"], "thr_ghost");
-
+    const s = await crewHost();
+    const result = await s.run(["status", "--captain", s.captainId, "--json"], "thr_ghost");
     expect(result.exitCode).toBe(1);
     expect(json(result.stdout).blockers[0]?.reason).toContain(
       "could not read the calling thread thr_ghost",
@@ -1318,225 +1223,187 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a Captain acts only for itself; the user's terminal names any Captain", async () => {
-    const { host, captainId, run } = await crewHost();
-    const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+    const s = await crewHost();
+    const other = await newCaptain(s.host, ["--name", "Other", "--repo", "rampage"]);
 
-    const fromOther = await run([...verdictArgs, "--captain", captainId], other);
-    const fromUser = await run([...verdictArgs.slice(0, -1), "--captain", captainId]);
-
-    expect(fromOther.exitCode).toBe(1);
-    expect(fromOther.stderr).toContain("acts only for the Other Captain");
-    expect(fromUser.exitCode).toBe(0);
+    expectRefused(
+      await s.run([...verdictArgs, "--captain", s.captainId], other),
+      "acts only for the Other Captain",
+    );
+    expectOk(await s.run([...verdictArgs.slice(0, -1), "--captain", s.captainId]));
   });
 
   test("only the user answers a ship ask; the record says who answered", async () => {
-    const { host, captainId, run, as } = await crewHost();
-    await as(verdictArgs);
+    const s = await crewHost();
+    await s.as(verdictArgs);
+    const resolveShip = ["ask", "resolve", "a1", "--answer", "Ship"];
 
-    const byCaptain = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
-    expect(byCaptain.exitCode).toBe(1);
-    expect(byCaptain.stderr).toContain("only the user answers Ship or Hold");
-    expect(host.server.store.ask("a1")?.answer).toBeNull();
+    await s.asFail(resolveShip, "only the user answers Ship or Hold");
+    expect(s.ask("a1")?.answer).toBeNull();
 
-    host.sendFails.add(captainId);
-    const byUser = await run(["ask", "resolve", "a1", "--answer", "Ship"]);
-    host.sendFails.delete(captainId);
+    s.host.sendFails.add(s.captainId);
+    expectOk(await s.resolveAsk("a1", "Ship"));
+    s.host.sendFails.delete(s.captainId);
     // The Captain may rerun the same answer to retry its send; that keeps the user as its source.
-    const retried = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
-    const shown = await as(["ask", "show", "a1", "--json"]);
+    await s.asOk(resolveShip);
+    const shown = await s.jsonOk(["ask", "show", "a1"]);
 
-    expect(byUser.exitCode).toBe(0);
-    expect(retried.exitCode).toBe(0);
-    expect(host.server.store.ask("a1")).toMatchObject({ answer: "Ship", answeredBy: "user" });
-    expect(json(shown.stdout).results[0]).toMatchObject({
+    s.expectAskState("a1", { answer: "Ship", answeredBy: "user" });
+    expect(shown.results[0]).toMatchObject({
       id: "a1",
       kind: "ship",
       task: "BBPLUGINS-1",
-      head,
+      head: HEAD_A,
       verdict: "passed",
       shipPath: "pr",
       answer: "Ship",
       answeredBy: "user",
-      detail: expect.stringContaining(`Review passed at ${head}.`),
+      detail: expect.stringContaining(`Review passed at ${HEAD_A}.`),
     });
-    expect((await as(["ask", "show", "a1"])).stdout).toBe(
-      `a1  answered  ship  BBPLUGINS-1  @${head}  Ship  by user\n`,
+    expect((await s.asOk(["ask", "show", "a1"])).stdout).toBe(
+      `a1  answered  ship  BBPLUGINS-1  @${HEAD_A}  Ship  by user\n`,
     );
   });
 
   test("compatibility: a legacy pre-rename Merge answer on an old ship ask is accepted as equal to Ship and dedupes reruns", async () => {
-    const { host, captainId, as } = await crewHost();
-    const oldAsk = host.server.store.openAsk({
-      captainId,
-      taskKey: "BBPLUGINS-1",
-      kind: "ship",
-      head,
+    const s = await crewHost();
+    const oldAsk = s.openStoredAsk({
+      head: HEAD_A,
       verdict: "passed",
-      text: "Ship BBPLUGINS-1: Render PR images",
-      detail: `Review passed at ${head}.`,
+      detail: `Review passed at ${HEAD_A}.`,
       options: ["Merge", "Hold"],
       askedAt: 100,
     });
-    expect(host.server.store.answerAsk(oldAsk.id, "Merge", "user", 200)).toBe(true);
-    expect(isShipApproval(host.server.store.ask(oldAsk.id)?.answer)).toBe(true);
+    expect(s.store.answerAsk(oldAsk.id, "Merge", "user", 200)).toBe(true);
+    expect(isShipApproval(s.ask(oldAsk.id)?.answer)).toBe(true);
     expect(isShipApproval("Ship")).toBe(true);
     expect(isShipApproval("Hold")).toBe(false);
 
     // Retrying delivery with --answer Ship succeeds against a pre-rename Merge record.
-    const retried = await as(["ask", "resolve", oldAsk.id, "--answer", "Ship"]);
-    expect(retried.exitCode).toBe(0);
-    expect(host.server.store.ask(oldAsk.id)?.answerDeliveredAt).not.toBeNull();
+    await s.asOk(["ask", "resolve", oldAsk.id, "--answer", "Ship"]);
+    expect(s.ask(oldAsk.id)?.answerDeliveredAt).not.toBeNull();
 
     // Rerunning verdict --ship for the already-approved head dedupes and opens no second ask.
-    const rerun = await as([...verdictArgs, "--json"]);
-    expect(rerun.exitCode).toBe(0);
-    expect(json(rerun.stdout).results[1]).toMatchObject({ id: oldAsk.id, state: "exists" });
-    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
+    expect(await s.reviewShipAsk("BBPLUGINS-1", HEAD_A)).toMatchObject({
+      id: oldAsk.id,
+      state: "exists",
+    });
+    expect(s.captainAsks()).toHaveLength(1);
   });
 
   test("verdict --ship dedupes an already-answered Ship ask for the same head", async () => {
-    const { host, captainId, run, as } = await crewHost();
-    const first = await as([...verdictArgs, "--json"]);
-    expect(first.exitCode).toBe(0);
-    const askId = String(json(first.stdout).results[1]?.["id"]);
+    const s = await crewHost();
+    const askId = String((await s.reviewShipAsk("BBPLUGINS-1", HEAD_A))?.["id"]);
 
-    const answered = await run(["ask", "resolve", askId, "--answer", "Ship"]);
-    expect(answered.exitCode).toBe(0);
-
-    const again = await as([...verdictArgs, "--json"]);
-    expect(again.exitCode).toBe(0);
-    expect(json(again.stdout).results[1]).toMatchObject({
+    expectOk(await s.resolveAsk(askId, "Ship"));
+    expect(await s.reviewShipAsk("BBPLUGINS-1", HEAD_A)).toMatchObject({
       id: askId,
       state: "exists",
       answer: "Ship",
     });
-    expect(host.server.store.asksOf(captainId)).toHaveLength(1);
+    expect(s.captainAsks()).toHaveLength(1);
   });
 
   test("the banner answers as the user; another plugin cannot answer", async () => {
-    const { host, as, rpc } = await crewHost();
-    await as(verdictArgs);
+    const s = await crewHost();
+    await s.as(verdictArgs);
 
     await expect(
-      host.harness.behavior.callRpc(
+      s.host.harness.behavior.callRpc(
         "resolveAsk",
         { askId: "a1", answer: "Ship" },
         { experimental_caller: { kind: "plugin", pluginId: "other" } },
       ),
     ).rejects.toThrow("only the user answers an ask");
-    expect(host.server.store.ask("a1")?.answer).toBeNull();
+    expect(s.ask("a1")?.answer).toBeNull();
 
-    await rpc("resolveAsk", { askId: "a1", answer: "Ship" });
-    expect(host.server.store.ask("a1")?.answeredBy).toBe("user");
+    await s.rpc("resolveAsk", { askId: "a1", answer: "Ship" });
+    expect(s.ask("a1")?.answeredBy).toBe("user");
   });
 
   test("a Captain may answer its own decision ask, recorded as the Captain; a superseded ship ask is never the user's", async () => {
-    const { host, as } = await crewHost();
-    await as(askArgs);
-    await as(verdictArgs);
+    const s = await crewHost();
+    await s.as(askArgsShip);
+    await s.as(verdictArgs);
 
-    expect((await as(["ask", "resolve", "a1", "--answer", "A"])).exitCode).toBe(0);
-    await as(["verdict", "BBPLUGINS-1", "review", "findings", "--head", head]);
+    await s.asOk(["ask", "resolve", "a1", "--answer", "A"]);
+    await s.review("BBPLUGINS-1", "findings", "--head", HEAD_A);
 
-    expect(host.server.store.ask("a1")).toMatchObject({ answer: "A", answeredBy: "captain" });
-    expect(host.server.store.ask("a2")).toMatchObject({
-      answer: "Superseded",
-      answeredBy: "captain",
-    });
-    expect((await as(["ask", "show", "a2"])).stdout).toContain("Superseded  by captain");
+    s.expectAskState("a1", { answer: "A", answeredBy: "captain" });
+    s.expectAskState("a2", { answer: "Superseded", answeredBy: "captain" });
+    expect((await s.asOk(["ask", "show", "a2"])).stdout).toContain("Superseded  by captain");
   });
 });
 
 describe("bb captain tell", () => {
   test("reaches only the role named on a task, steers it from the Captain, and moves its report-due mark", async () => {
-    const { host, captainId, as, dispatch } = await crewHost();
-    const implementer = await dispatch("BBPLUGINS-1", "Implement");
-    const reviewer = await dispatch("BBPLUGINS-1", "Review");
-    host.setNow(7_000);
+    const s = await crewHost();
+    const implementer = await s.dispatch("BBPLUGINS-1", "Implement");
+    const reviewer = await s.dispatch("BBPLUGINS-1", "Review");
+    s.host.setNow(7_000);
 
-    const result = await as([
-      "tell",
-      "BBPLUGINS-1",
-      "--role",
-      "Implement",
-      "--message",
-      "Fix the null check.",
-    ]);
-
+    const result = await s.tell(["BBPLUGINS-1"], "Fix the null check.", "--role", "Implement");
     expect(result.stdout).toBe(`${implementer}  told  BBPLUGINS-1  Implement\n`);
-    expect(host.sent).toEqual([
+    expect(s.host.sent).toEqual([
       {
         threadId: implementer,
         text: "Fix the null check.",
         mode: "steer-if-active",
-        senderThreadId: captainId,
+        senderThreadId: s.captainId,
       },
     ]);
-    expect(host.server.store.crewRole(implementer)?.reportDueSince).toBe(7_000);
-    expect(host.server.store.crewRole(reviewer)?.reportDueSince).toBe(1_000);
+    expect(s.store.crewRole(implementer)?.reportDueSince).toBe(7_000);
+    expect(s.store.crewRole(reviewer)?.reportDueSince).toBe(1_000);
   });
 
   test("--rule appends to CREW.md once, steers only active crew, queues it for idle crew, and owes no report", async () => {
-    const { host, captainId, as, dispatch } = await crewHost();
-    const active = await dispatch("BBPLUGINS-1", "Implement");
-    const idle = await dispatch("BBPLUGINS-2", "Implement");
-    host.updateThread(active, { status: "active" });
-    host.updateThread(idle, { status: "idle" });
-    const crewFile = join(host.storageRoot, captainId, "CREW.md");
-    writeFileSync(crewFile, "- Run the linter before reporting.");
-    host.setNow(8_000);
+    const s = await crewHost();
+    const active = await s.dispatch("BBPLUGINS-1", "Implement");
+    s.host.updateThread(active, { status: "active" });
+    const idle = await s.idleCrew("BBPLUGINS-2");
+    const crewFile = writeDrive(
+      s.host,
+      s.captainId,
+      "CREW.md",
+      "- Run the linter before reporting.",
+    );
+    s.host.setNow(8_000);
 
-    const first = await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
-    const again = await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
+    const first = await s.tellRule("Never push to main.");
+    const again = await s.tellRule("Never push to main.");
 
     expect(first.stdout).toBe(
-      [
-        "CREW.md  appended  Never push to main.",
-        `${active}  told  BBPLUGINS-1  Implement`,
-        `${idle}  queued  BBPLUGINS-2  Implement  idle; gets it with its next message`,
-        "",
-      ].join("\n"),
+      `CREW.md  appended  Never push to main.\n${active}  told  BBPLUGINS-1  Implement\n${idle}  queued  BBPLUGINS-2  Implement  idle; gets it with its next message\n`,
     );
     // A rerun sends nothing new: the active thread has the rule, the idle one still waits.
     expect(again.stdout).toBe(
-      [
-        "CREW.md  kept  rule already there",
-        `${active}  kept  BBPLUGINS-1  Implement  already has this rule`,
-        `${idle}  queued  BBPLUGINS-2  Implement  idle; gets it with its next message`,
-        "",
-      ].join("\n"),
+      `CREW.md  kept  rule already there\n${active}  kept  BBPLUGINS-1  Implement  already has this rule\n${idle}  queued  BBPLUGINS-2  Implement  idle; gets it with its next message\n`,
     );
     expect(readFileSync(crewFile, "utf8")).toBe(
       "- Run the linter before reporting.\n- Never push to main.\n",
     );
-    expect(host.sent.map((message) => message.threadId)).toEqual([active]);
-    expect(host.sent[0]?.senderThreadId).toBe(captainId);
-    expect(host.sent[0]?.text).toContain("This message owes no report.");
-    expect(host.sent[0]?.text).toMatch(/Never push to main\.$/u);
+    expect(s.host.sent.map((message) => message.threadId)).toEqual([active]);
+    expect(s.host.sent[0]?.senderThreadId).toBe(s.captainId);
+    expect(s.host.sent[0]?.text).toContain("This message owes no report.");
+    expect(s.host.sent[0]?.text).toMatch(/Never push to main\.$/u);
     for (const threadId of [active, idle])
-      expect(host.server.store.crewRole(threadId)?.reportDueSince).toBe(1_000);
+      expect(s.store.crewRole(threadId)?.reportDueSince).toBe(1_000);
   });
 
   test("a rule told while a thread is idle tops its next tell once; a thread dispatched after it gets none", async () => {
-    const { host, as, dispatch } = await crewHost();
-    const idle = await dispatch("BBPLUGINS-1", "Implement");
-    host.updateThread(idle, { status: "idle" });
-    await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
-    await as(["tell", "--all", "--rule", "--message", "Run the linter\nbefore reporting."]);
-    const later = await dispatch("BBPLUGINS-2", "Implement");
-    host.updateThread(later, { status: "idle" });
+    const s = await crewHost();
+    const idle = await s.idleCrew("BBPLUGINS-1");
+    await s.tellRule("Never push to main.");
+    await s.tellRule("Run the linter\nbefore reporting.");
+    const later = await s.idleCrew("BBPLUGINS-2");
 
-    const told = await as(["tell", "BBPLUGINS-1", "BBPLUGINS-2", "--message", "Rebase on main."]);
-    await as(["tell", "BBPLUGINS-1", "--message", "Push the branch."]);
+    const told = await s.tell(["BBPLUGINS-1", "BBPLUGINS-2"], "Rebase on main.");
+    await s.tell(["BBPLUGINS-1"], "Push the branch.");
 
     expect(told.stdout).toBe(
-      [
-        `${idle}  told  BBPLUGINS-1  Implement  with 2 unseen rules`,
-        `${later}  told  BBPLUGINS-2  Implement`,
-        "",
-      ].join("\n"),
+      `${idle}  told  BBPLUGINS-1  Implement  with 2 unseen rules\n${later}  told  BBPLUGINS-2  Implement\n`,
     );
-    const toIdle = host.sent.filter((message) => message.threadId === idle).map((m) => m.text);
+    const toIdle = s.sentTexts(idle);
     expect(toIdle).toHaveLength(2);
     expect(toIdle[0]).toMatch(/^Rules from the "Plugins" Captain that you have not received yet/u);
     expect(toIdle[0]).toContain(
@@ -1544,39 +1411,36 @@ describe("bb captain tell", () => {
     );
     expect(toIdle[0]?.split("Never push to main.")).toHaveLength(2);
     expect(toIdle[1]).toBe("Push the branch.");
-    expect(host.sent.filter((message) => message.threadId === later).map((m) => m.text)).toEqual([
-      "Rebase on main.",
-    ]);
+    expect(s.sentTexts(later)).toEqual(["Rebase on main."]);
   });
 
   test("a failed send leaves the rule unseen, so the next send that succeeds carries it", async () => {
-    const { host, as, dispatch } = await crewHost();
-    const idle = await dispatch("BBPLUGINS-1", "Implement");
-    host.updateThread(idle, { status: "idle" });
-    await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
-    host.sendFails.add(idle);
+    const s = await crewHost();
+    const idle = await s.idleCrew("BBPLUGINS-1");
+    await s.tellRule("Never push to main.");
+    s.host.sendFails.add(idle);
 
-    const failed = await as(["tell", "BBPLUGINS-1", "--message", "Rebase on main."]);
-    host.sendFails.delete(idle);
-    await as(["tell", "BBPLUGINS-1", "--message", "Rebase on main."]);
+    const failed = await s.tell(["BBPLUGINS-1"], "Rebase on main.");
+    s.host.sendFails.delete(idle);
+    await s.tell(["BBPLUGINS-1"], "Rebase on main.");
 
     expect(failed.stdout).toBe(`${idle}  failed  BBPLUGINS-1  Implement  thread ${idle} is busy\n`);
-    expect(host.sent).toHaveLength(1);
-    expect(host.sent[0]?.text).toContain("- Never push to main.\n\n---\n\nRebase on main.");
+    expect(s.host.sent).toHaveLength(1);
+    expect(s.host.sent[0]?.text).toContain("- Never push to main.\n\n---\n\nRebase on main.");
   });
 
   test("an adopted idle thread gets rules told after its adoption above its contract", async () => {
-    const { host, as } = await crewHost();
-    await as(["tell", "--all", "--rule", "--message", "Older rule, already in CREW.md."]);
-    host.addThread({ id: "thr_old", status: "idle" });
-    await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--thread", "thr_old"]);
+    const s = await crewHost();
+    await s.tellRule("Older rule, already in CREW.md.");
+    s.host.addThread({ id: "thr_old", status: "idle" });
+    await s.dispatchCmd("BBPLUGINS-1", "Implement", "--thread", "thr_old");
 
-    const rule = await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
-    await as(["tell", "BBPLUGINS-1", "--message", "Start with the tests."]);
+    const rule = await s.tellRule("Never push to main.");
+    await s.tell(["BBPLUGINS-1"], "Start with the tests.");
 
     expect(rule.stdout).toContain("thr_old  queued  BBPLUGINS-1  Implement");
-    const [text] = host.sent.map((message) => message.text);
-    expect(host.sent).toHaveLength(1);
+    const [text] = s.host.sent.map((message) => message.text);
+    expect(s.host.sent).toHaveLength(1);
     expect(text).not.toContain("Older rule");
     expect(text).toMatch(/^Rules from the "Plugins" Captain/u);
     expect(text?.indexOf("- Never push to main.")).toBeLessThan(
@@ -1586,75 +1450,71 @@ describe("bb captain tell", () => {
   });
 
   test("a send that fails is that target's failure alone: exit 3, and its report-due mark stays", async () => {
-    const { host, as, dispatch } = await crewHost();
-    const reached = await dispatch("BBPLUGINS-1", "Implement");
-    const busy = await dispatch("BBPLUGINS-2", "Implement");
-    host.sendFails.add(busy);
-    host.setNow(9_000);
+    const s = await crewHost();
+    const reached = await s.dispatch("BBPLUGINS-1", "Implement");
+    const busy = await s.dispatch("BBPLUGINS-2", "Implement");
+    s.host.sendFails.add(busy);
+    s.host.setNow(9_000);
 
-    const result = await as(["tell", "BBPLUGINS-1", "BBPLUGINS-2", "--message", "Rebase on main."]);
-
+    const result = await s.tell(["BBPLUGINS-1", "BBPLUGINS-2"], "Rebase on main.");
     expect(result.exitCode).toBe(3);
     expect(result.stdout).toBe(
       `${reached}  told  BBPLUGINS-1  Implement\n${busy}  failed  BBPLUGINS-2  Implement  thread ${busy} is busy\n`,
     );
-    expect(host.server.store.crewRole(reached)?.reportDueSince).toBe(9_000);
-    expect(host.server.store.crewRole(busy)?.reportDueSince).toBe(1_000);
+    expect(s.store.crewRole(reached)?.reportDueSince).toBe(9_000);
+    expect(s.store.crewRole(busy)?.reportDueSince).toBe(1_000);
   });
 
-  test("an unknown target sends nothing", async () => {
-    const { host, as, dispatch } = await crewHost();
-    await dispatch("BBPLUGINS-1", "Implement");
-
-    const result = await as(["tell", "BBPLUGINS-1", "thr_nobody", "--message", "Hi"]);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("thr_nobody is not live crew of this Captain");
-    expect(host.sent).toEqual([]);
-  });
-
-  test("--message-file - is refused with the file route, since stdin flags take one line", async () => {
-    const { host, as, dispatch } = await crewHost();
-    await dispatch("BBPLUGINS-1", "Implement");
-
-    const result = await as(["tell", "BBPLUGINS-1", "--message-file", "-"]);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(
+  test.each([
+    [
+      "an unknown target sends nothing",
+      ["tell", "BBPLUGINS-1", "thr_nobody", "--message", "Hi"],
+      "thr_nobody is not live crew of this Captain",
+    ],
+    [
+      "--message-file - is refused with the file route, since stdin flags take one line",
+      ["tell", "BBPLUGINS-1", "--message-file", "-"],
       "write the text to a file and pass its path; --message-stdin takes one line only",
-    );
-    expect(host.sent).toEqual([]);
+    ],
+  ])("%s", async (_name, argv, expectedStderr) => {
+    const s = await crewHost();
+    await s.dispatch("BBPLUGINS-1", "Implement");
+    await s.asFail(argv, expectedStderr);
+    expect(s.host.sent).toEqual([]);
   });
 
   test("refuses with a dispatch fix when a target thread's provider was disabled instead of hitting bb's 409", async () => {
-    const { host, as, rpc, dispatch } = await crewHost();
-    await rpc("setLadder", {
+    const s = await crewHost();
+    await s.rpc("setLadder", {
       role: "review",
       rungs: [{ providerId: "acp-antigravity", model: "gemini-4-neon", reasoningLevel: "high" }],
     });
-    const review = await dispatch("BBPLUGINS-1", "Review", ["--base-branch", "main"]);
-    host.sent.length = 0;
+    const review = await s.dispatch("BBPLUGINS-1", "Review", ["--base-branch", "main"]);
+    s.host.sent.length = 0;
 
     // Disable the provider after the thread started, as happened in 73d#6491.
-    const entry = host.providerCatalog.value?.find((provider) => provider.id === "acp-antigravity");
+    const entry = s.host.providerCatalog.value?.find(
+      (provider) => provider.id === "acp-antigravity",
+    );
     if (entry !== undefined) entry.enabled = false;
 
-    const tellReview = [
-      "tell",
-      "BBPLUGINS-1",
-      "--role",
-      "Review",
-      "--message",
-      "Verify round 2 fixes.",
-    ];
-    const text = await as(tellReview);
+    const fix = `start a new thread with \`bb captain dispatch BBPLUGINS-1 --role Review\` (archive ${review} first, or pass --again), or enable acp-antigravity in Settings → Providers`;
+    const text = await s.tell(["BBPLUGINS-1"], "Verify round 2 fixes.", "--role", "Review");
     expect(text.exitCode).toBe(1);
     expect(text.stdout).toBe(
-      `${review}  refused  BBPLUGINS-1  Review  acp-antigravity is disabled; fix: start a new thread with \`bb captain dispatch BBPLUGINS-1 --role Review\` (archive ${review} first, or pass --again), or enable acp-antigravity in Settings → Providers\n`,
+      `${review}  refused  BBPLUGINS-1  Review  acp-antigravity is disabled; fix: ${fix}\n`,
     );
-    expect(host.sent).toEqual([]);
+    expect(s.host.sent).toEqual([]);
 
-    const parsed = json((await as([...tellReview, "--json"])).stdout);
+    const jsonRes = await s.tell(
+      ["BBPLUGINS-1"],
+      "Verify round 2 fixes.",
+      "--role",
+      "Review",
+      "--json",
+    );
+    expect(jsonRes.exitCode).toBe(1);
+    const parsed = json(jsonRes.stdout);
     expect(parsed.ok).toBe(false);
     expect(parsed.results[0]).toMatchObject({
       id: review,
@@ -1662,12 +1522,7 @@ describe("bb captain tell", () => {
       state: "refused",
       task: "BBPLUGINS-1",
       role: "Review",
-      blockers: [
-        {
-          reason: "acp-antigravity is disabled",
-          fix: `start a new thread with \`bb captain dispatch BBPLUGINS-1 --role Review\` (archive ${review} first, or pass --again), or enable acp-antigravity in Settings → Providers`,
-        },
-      ],
+      blockers: [{ reason: "acp-antigravity is disabled", fix }],
     });
   });
 });
@@ -1675,48 +1530,38 @@ describe("bb captain tell", () => {
 describe("bb captain status", () => {
   /** A Captain with one crew thread in each state the default read shows, plus a working one. */
   async function busyCaptain() {
-    const ctx = await crewHost();
-    const { host, captainId, as, dispatch } = ctx;
-    host.addTask("BBPLUGINS-3", { title: "Blocked task" });
-    const working = await dispatch("BBPLUGINS-1", "Implement");
-    const stalled = await dispatch("BBPLUGINS-2", "Implement");
-    const blocked = await dispatch("BBPLUGINS-3", "Implement");
-    host.updateThread(stalled, { status: "idle" });
-    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [
+    const s = await crewHost();
+    s.host.addTask("BBPLUGINS-3", { title: "Blocked task" });
+    const working = await s.dispatch("BBPLUGINS-1", "Implement");
+    const stalled = await s.idleCrew("BBPLUGINS-2");
+    const blocked = await s.dispatch("BBPLUGINS-3", "Implement");
+    s.host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
+    s.host.interactions.set(blocked, [
       pendingInteraction(blocked, "int_1", "secrets request: UNITY_TOKEN"),
     ]);
-    host.setNow(1_000 + 40 * 60_000);
-    await as(seatAskArgs());
-    host.setNow(1_000 + 60 * 60_000);
-    return { ...ctx, captainId, working, stalled, blocked };
+    s.host.setNow(1_000 + 40 * 60_000);
+    await s.as(seatAskArgs());
+    s.host.setNow(1_000 + 60 * 60_000);
+    return Object.assign(s, { working, stalled, blocked });
   }
 
   test("a counts line, then the rows that need action, ids first", async () => {
-    const { as, stalled, blocked } = await busyCaptain();
-
-    const result = await as(["status"]);
-
-    const [counts, ...rows] = result.stdout.trim().split("\n");
+    const s = await busyCaptain();
+    const [counts, ...rows] = (await s.as(["status"])).stdout.trim().split("\n");
     expect(counts).toMatch(/^1 ask · 1 blocked · 1 stalled · 1 working · cursor c_[0-9a-z]+$/u);
     expect(rows).toEqual([
       "a1  ask  BBPLUGINS-1  Pick an account  20m",
-      `BBPLUGINS-3  blocked  ${blocked}  Implement  secrets request: UNITY_TOKEN · in_progress  1h`,
-      `BBPLUGINS-2  stalled  ${stalled}  Implement  idle, no report since it fell due · in_progress  1h`,
+      `BBPLUGINS-3  blocked  ${s.blocked}  Implement  secrets request: UNITY_TOKEN · in_progress  1h`,
+      `BBPLUGINS-2  stalled  ${s.stalled}  Implement  idle, no report since it fell due · in_progress  1h`,
     ]);
   });
 
   test("a report clears the stall; a ship-ready review shows as ready; --all adds every row", async () => {
-    const { host, as, working, stalled } = await busyCaptain();
-    host.report("BBPLUGINS-2", stalled);
-    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", "abc"]);
+    const s = await busyCaptain();
+    s.host.report("BBPLUGINS-2", s.stalled);
+    await s.review("BBPLUGINS-1", "passed", "--head", "abc");
 
-    const result = await as(["status", "--all", "--json"]);
-
-    const body = JSON.parse(result.stdout) as {
-      counts: Record<string, number>;
-      rows: { id: string; state: string; thread: string | null }[];
-    };
+    const body = await s.statusJson(["--all"]);
     expect(body.counts).toMatchObject({
       ask: 1,
       blocked: 1,
@@ -1729,57 +1574,42 @@ describe("bb captain status", () => {
       ["a1", "ask", null],
       ["BBPLUGINS-3", "blocked", expect.any(String)],
       ["BBPLUGINS-1", "ready", null],
-      ["BBPLUGINS-1", "working", working],
-      ["BBPLUGINS-2", "idle", stalled],
+      ["BBPLUGINS-1", "working", s.working],
+      ["BBPLUGINS-2", "idle", s.stalled],
     ]);
   });
 
   test("--all shows archived crew and marks a task whose Review thread is working", async () => {
-    const { host, as, dispatch, working } = await busyCaptain();
-    const reviewer = await dispatch("BBPLUGINS-1", "Review");
-    host.updateThread(reviewer, { status: "active" });
-    const done = await dispatch("BBPLUGINS-2", "Review");
-    host.updateThread(done, { archivedAt: host.now() });
+    const s = await busyCaptain();
+    const reviewer = await s.dispatch("BBPLUGINS-1", "Review");
+    s.host.updateThread(reviewer, { status: "active" });
+    const done = await s.dispatch("BBPLUGINS-2", "Review");
+    s.host.updateThread(done, { archivedAt: s.host.now() });
 
-    const plain = await as(["status"]);
-    const all = await as(["status", "--all"]);
-
-    expect(plain.stdout).not.toContain(done);
-    const line = (stdout: string, thread: string) =>
-      stdout.split("\n").find((entry) => entry.includes(thread)) ?? "";
-    expect(line(all.stdout, done)).toMatch(
-      new RegExp(`^BBPLUGINS-2  archived  ${done}  Review  `, "u"),
-    );
-    expect(line(all.stdout, working)).toContain("review running");
-    expect(line(all.stdout, reviewer)).not.toContain("review running");
+    expect((await s.as(["status"])).stdout).not.toContain(done);
+    const all = (await s.as(["status", "--all"])).stdout.split("\n");
+    const line = (thread: string) => all.find((entry) => entry.includes(thread)) ?? "";
+    expect(line(done)).toMatch(new RegExp(`^BBPLUGINS-2  archived  ${done}  Review  `, "u"));
+    expect(line(s.working)).toContain("review running");
+    expect(line(reviewer)).not.toContain("review running");
   });
 
   test("--since returns only rows changed after the cursor, plus every stalled and blocked row", async () => {
-    const { host, as, working } = await busyCaptain();
-    const before = await as(["status", "--json"]);
-    const cursor = (JSON.parse(before.stdout) as { cursor: string }).cursor;
-    host.setNow(host.now() + 60_000);
-    host.report("BBPLUGINS-1", working, "Final: done");
+    const s = await busyCaptain();
+    const { cursor } = await s.statusJson();
+    s.host.setNow(s.host.now() + 60_000);
+    s.host.report("BBPLUGINS-1", s.working, "Final: done");
 
-    const since = await as(["status", "--since", cursor, "--json"]);
-    const unchanged = await as([
-      "status",
-      "--since",
-      (JSON.parse(since.stdout) as { cursor: string }).cursor,
-      "--json",
-    ]);
-    const bad = await as(["status", "--since", "yesterday"]);
+    const since = await s.statusJson(["--since", cursor]);
+    const unchanged = await s.statusJson(["--since", since.cursor]);
+    await s.asFail(["status", "--since", "yesterday"]);
 
-    const ids = (stdout: string) =>
-      (JSON.parse(stdout) as { rows: { id: string; state: string }[] }).rows.map(
-        (row) => `${row.id} ${row.state}`,
-      );
-    expect(ids(since.stdout)).toEqual([
+    const ids = (body: typeof since) => body.rows.map((row) => `${row.id} ${row.state}`);
+    expect(ids(since)).toEqual([
       "BBPLUGINS-3 blocked",
       "BBPLUGINS-2 stalled",
       "BBPLUGINS-1 working",
     ]);
-    expect(ids(unchanged.stdout)).toEqual(["BBPLUGINS-3 blocked", "BBPLUGINS-2 stalled"]);
-    expect(bad.exitCode).toBe(1);
+    expect(ids(unchanged)).toEqual(["BBPLUGINS-3 blocked", "BBPLUGINS-2 stalled"]);
   });
 });

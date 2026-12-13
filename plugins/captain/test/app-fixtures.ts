@@ -1,9 +1,11 @@
-import { cleanup } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
+import { vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import {
   noteExpiresAt,
   type AskItem,
   type BlockedItem,
+  type HealthItem,
   type NoteItem,
   type QueueItem,
 } from "../src/contract/queue.ts";
@@ -13,7 +15,8 @@ import {
   type DriveFileItem,
   type RoutineRow,
 } from "../src/contract/rpc.ts";
-import { toShipPreview, type ShipSummary } from "../src/contract/ship.ts";
+import { toShipPreview, type ShipChecks, type ShipSummary } from "../src/contract/ship.ts";
+import type { Step } from "../src/contract/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
 
@@ -95,6 +98,53 @@ export function makeBlocked(overrides: Partial<BlockedItem> = {}): BlockedItem {
   };
 }
 
+export function makeHealth(overrides: Partial<HealthItem> = {}): HealthItem {
+  return {
+    kind: "health",
+    key: `health:${CAPTAIN}:7000`,
+    title: "Captain thread errored",
+    detail: null,
+    task: null,
+    since: Date.now(),
+    action: { kind: "retry-thread", threadId: CAPTAIN },
+    snoozedUntil: null,
+    skipOrder: null,
+    ...overrides,
+  };
+}
+
+export const fileChange = (
+  path: string,
+  additions: number,
+  deletions: number,
+  status: "added" | "modified" | "deleted" | "renamed" = "modified",
+) => ({ path, previousPath: null, status, additions, deletions, binary: false });
+
+export function makeShipChecks(overrides: Partial<ShipChecks> = {}): ShipChecks {
+  const status = overrides.status ?? "passed";
+  const passed = overrides.passed ?? (status === "passed" ? 3 : 0);
+  const pending = overrides.pending ?? 0;
+  const failed = overrides.failed ?? 0;
+  return {
+    status,
+    passed,
+    pending,
+    failed,
+    total: overrides.total ?? passed + pending + failed,
+    items:
+      overrides.items ??
+      (status === "passed" ? [{ name: "Test", state: "passed", url: null }] : []),
+  };
+}
+
+export const SAMPLE_STEPS: Step[] = [
+  {
+    title: "Open your provider",
+    action: { kind: "link", url: "https://example.com/key", label: "Open" },
+  },
+  { title: "Click Create key", action: { kind: "confirm", label: "Created" } },
+];
+
 export function makeTaskItem(overrides: Partial<CaptainTaskItem> = {}): CaptainTaskItem {
   return {
     key: "GAME-5",
@@ -150,27 +200,11 @@ export function makeShipSummary(overrides: Partial<ShipSummary> = {}): ShipSumma
       { sha: "d".repeat(40), subject: "test(captain): no nested surfaces" },
     ],
     commitsTruncated: false,
-    files: [
-      {
-        path: "plugins/captain/src/app/banner.tsx",
-        previousPath: null,
-        status: "modified",
-        additions: 40,
-        deletions: 12,
-        binary: false,
-      },
-    ],
+    files: [fileChange("plugins/captain/src/app/banner.tsx", 40, 12)],
     filesTruncated: false,
     totalAdditions: 40,
     totalDeletions: 12,
-    checks: {
-      status: "passed",
-      passed: 3,
-      pending: 0,
-      failed: 0,
-      total: 3,
-      items: [{ name: "Test", state: "passed", url: null }],
-    },
+    checks: makeShipChecks(),
     checksCapturedAt: Date.now() - 10_000,
     checksStale: false,
     headMoved: null,
@@ -326,6 +360,97 @@ export function renderCaptainBanner(
   const of = (method: string) => calls.filter((call) => call.method === method);
   const inputsOf = (method: string) => of(method).map((call) => call.input);
   return { slot, calls, of, inputsOf };
+}
+
+type RenderOverviewOptions = {
+  threadId?: string;
+  pluginId?: string | null;
+  tabVisible?: boolean;
+  external?: boolean;
+  connection?: "connected" | "reconnecting";
+  panelTabs?: unknown;
+  rpc: Record<string, (...args: never[]) => unknown>;
+};
+
+export function renderCaptainOverview(
+  overview: CaptainSlots["overview"],
+  options: RenderOverviewOptions,
+) {
+  const threadId = options.threadId ?? CAPTAIN;
+  return renderSlot(overview as never, { threadId, environment: null } as never, {
+    experimental_rpcContract: captainContract,
+    ...(options.pluginId === null ? {} : { pluginId: options.pluginId ?? "captain" }),
+    ...(options.tabVisible === undefined ? {} : { tabVisible: options.tabVisible }),
+    ...(options.connection === undefined ? {} : { realtimeConnectionState: options.connection }),
+    openFilePreview: () => true,
+    openFileExternally: () => true,
+    canOpenFileExternally: () => options.external ?? true,
+    experimental_panel: { selectTab: () => true },
+    experimental_panelTabs: (options.panelTabs ?? {
+      open: true,
+      selectedKey: "overview",
+      tabs: [
+        { key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } },
+      ],
+    }) as never,
+    rpc: options.rpc as never,
+  });
+}
+
+export function mockMatchMedia(matches: boolean | ((query: string) => boolean)) {
+  const fn = typeof matches === "function" ? matches : () => matches;
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: fn(query),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = original;
+  };
+}
+
+export function mockResizeObserver(options?: {
+  onObserve?: (target: Element, notify: ResizeObserverCallback, observer: ResizeObserver) => void;
+}) {
+  const subs = new Map<ResizeObserverCallback, Element[]>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      readonly #cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        subs.set((this.#cb = cb), []);
+      }
+      observe(target: Element) {
+        subs.get(this.#cb)?.push(target);
+        options?.onObserve?.(target, this.#cb, this as never);
+      }
+      unobserve() {}
+      disconnect() {
+        subs.delete(this.#cb);
+      }
+    },
+  );
+  return {
+    subs,
+    notify(entryFor: (target: Element) => Partial<ResizeObserverEntry> = (target) => ({ target })) {
+      act(() => {
+        for (const [cb, targets] of subs) {
+          cb(
+            targets.map(
+              (target) => Object.assign({ target }, entryFor(target)) as ResizeObserverEntry,
+            ),
+            {} as ResizeObserver,
+          );
+        }
+      });
+    },
+  };
 }
 
 export function deferred<T = void>() {
