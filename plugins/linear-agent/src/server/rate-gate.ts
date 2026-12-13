@@ -96,17 +96,17 @@ export class RateGate {
 
   /** Charge the maximum query cost until Linear reports the actual cost.
    * A missing header leaves that conservative reservation in place. */
-  admitData(org: string, now: number, bulk: boolean, endpoint = "default") {
+  admitData(org: string, now: number, background: boolean, endpoint = "default") {
     const bucket = this.bucket(org, now);
     const usage = bucket.usage;
     while (usage[0] && usage[0].at + 3600000 <= now) usage.shift();
-    const ceiling = bulk ? 1490 : 1500;
+    const ceiling = background ? 1100 : 1500;
     const points = usage.reduce((sum, r) => sum + r.points, 0);
     const until = Math.max(bucket.dataUntil, bucket.endpointUntil.get(endpoint) ?? 0);
     if (until > now) return until - now;
-    if (usage.length >= ceiling || points + 10000 > (bulk ? 1100000 : 1200000))
+    if (usage.length >= ceiling || points + 10000 > (background ? 900000 : 1200000))
       return (usage[0]?.at ?? now) + 3600000 - now;
-    const wait = this.take(org, now, { stream: bulk });
+    const wait = this.take(org, now, { stream: background });
     if (wait) return wait;
     const charge = { at: now, points: 10000 };
     usage.push(charge);

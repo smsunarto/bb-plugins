@@ -159,9 +159,10 @@ export function registerData(
   store: RpcDeps["store"],
   fetch: typeof globalThis.fetch,
   wake: () => void,
+  settings: Parameters<typeof registerDataRpc>[5],
 ) {
   const feed = dataFeed(bb, store);
-  registerDataRpc(bb, runtime, store, fetch, feed.subscribe);
+  registerDataRpc(bb, runtime, store, fetch, feed.subscribe, settings);
   return (event: Parameters<typeof feed.append>[0]) => {
     wake();
     feed.append(event);

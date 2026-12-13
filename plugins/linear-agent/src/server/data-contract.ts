@@ -1,20 +1,25 @@
 /** Server-only. Invoke via bb.sdk.plugins.callRpc. Each success contains the
  * authoritative Linear selection. Reconcile unknown_outcome by UUID before
  * attempting another write. Follow pageInfo even on empty URL-prefix pages:
- * Linear filters the whole workspace and we return only the selected team.
+ * Linear filters the whole workspace and we return only the selected teams.
  * dataSubscribe is idempotent. Renew after reload and periodically. Implement
- * linearDataChanged({ changes: Change[] }) and verify the linear-agent caller.
+ * linearDataChanged({ feedEpoch, seq, changes: Change[] }) and verify the linear-agent caller.
  * A null teamId means resolve issueId locally or invalidate the workspace. */
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+export const DATA_VERSION = "1.1";
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const status = z.enum(["backlog", "todo", "in_progress", "in_review", "done", "canceled"]);
+const background = z.boolean().optional();
 const text = z.string(),
   key = text.min(1),
   uuid = z.uuid();
 const workspace = z.object({ organizationId: key });
 const team = workspace.extend({ teamId: uuid });
 const target = team.extend({ issueId: uuid });
-const paging = { after: key.optional(), first: z.int().min(1).max(100).default(50) };
+const readWorkspace = workspace.extend({ background });
+const paging = { background, after: key.optional(), first: z.int().min(1).max(100).default(50) };
 const priority = z.int().min(0).max(4);
 const fields = z
   .object({
@@ -32,9 +37,15 @@ const fields = z
 const ref = z.object({ id: key });
 const owned = ref.extend({ team: ref });
 const stamps = { createdAt: key, updatedAt: key };
-const state = ref.extend({ name: key, type: key, color: key });
+export const state = ref.extend({ position: z.number(), name: key, type: key, color: key });
 const issue = owned.extend({
   ...stamps,
+  subIssueSortOrder: z.number().nullable(),
+  startedAt: key.nullable(),
+  completedAt: key.nullable(),
+  canceledAt: key.nullable(),
+  archivedAt: key.nullable(),
+  trashed: z.boolean().nullable(),
   identifier: key,
   number: z.number(),
   title: text,
@@ -55,7 +66,7 @@ export const comment = ref.extend({
   parentId: text.nullable(),
   user: author.nullable(),
   externalUser: author.nullable(),
-  botActor: z.object({ name: text.nullable() }).nullable(),
+  botActor: z.object({ id: text.nullable(), type: key, name: text.nullable() }).nullable(),
 });
 const attachment = ref.extend({
   ...stamps,
@@ -73,6 +84,8 @@ export const failure = z.object({
   ok: z.literal(false),
   code: z.enum([
     "missing_grant",
+    "wrong_team",
+    "invalid_state_map",
     "uninstalled",
     "offline",
     "unknown_outcome",
@@ -97,13 +110,36 @@ export const change = z.object({
   id: key,
   issueId: key.nullable().optional(),
 });
+export const statePage = page(state);
 export const dataContract = defineRpcContract({
+  dataVersion: operation(z.object({}), z.literal(DATA_VERSION)),
+  dataWorkspaces: operation(
+    z.object({ background }),
+    z.object({
+      organizations: z.array(
+        ref.extend({ name: text, urlKey: text, scopes: z.array(key), appUserId: key }),
+      ),
+      projectMap: z.array(
+        z.object({ workspace: key.nullable(), team: key, label: key.nullable(), projectId: key }),
+      ),
+    }),
+  ),
+  dataStateMap: operation(
+    team.extend({ background }),
+    z.object({
+      mapRevision: key,
+      states: z.array(state.extend({ status })),
+      destinations: z.record(status, key),
+    }),
+  ),
+  dataComment: operation(readWorkspace.extend({ id: uuid }), comment.extend({ issue: owned })),
+  dataAttachment: operation(readWorkspace.extend({ id: uuid }), attachment),
   dataTeams: operation(
     workspace.extend(paging),
     page(ref.extend({ key, name: key, color: text.nullable() })),
   ),
-  dataStates: operation(team.extend(paging), page(state)),
-  dataIssue: operation(team.extend({ id: key }), issue),
+  dataStates: operation(team.extend(paging), statePage),
+  dataIssue: operation(team.extend({ background, id: key }), issue),
   dataIssues: operation(
     team.extend({
       ...paging,
@@ -139,7 +175,7 @@ export const dataContract = defineRpcContract({
   /** Append nodes in order, including empty pages. Retry the same continuation
    * on throttling. A null continuation completes the list. Restart on expired_cursor. */
   dataComments: operation(
-    target.extend({ continuation: uuid.optional() }),
+    target.extend({ background, continuation: uuid.optional() }),
     z.object({ nodes: z.array(comment), continuation: uuid.nullable() }),
   ),
   dataCommentCreate: operation(
@@ -154,8 +190,13 @@ export const dataContract = defineRpcContract({
   dataAttachments: operation(
     z.union([
       target.extend(paging).strict(),
-      team
-        .extend({ ...paging, urlPrefix: key, since: z.iso.datetime({ offset: true }).optional() })
+      workspace
+        .extend({
+          ...paging,
+          teamIds: z.array(uuid).min(1),
+          urlPrefix: key,
+          since: z.iso.datetime({ offset: true }).optional(),
+        })
         .strict(),
     ]),
     page(attachment),
@@ -173,8 +214,8 @@ export const dataContract = defineRpcContract({
     team.extend({ filename: key, contentType: key, base64: z.base64() }),
     z.url(),
   ),
-  dataDownload: operation(team.extend({ assetUrl: z.url() }), text),
-  dataSubscribe: operation(workspace, z.literal(true)),
+  dataDownload: operation(team.extend({ background, assetUrl: z.url() }), text),
+  dataSubscribe: operation(readWorkspace, z.object({ feedEpoch: uuid })),
 });
 export type DataInput<K extends keyof typeof dataContract> = z.output<
   (typeof dataContract)[K]["input"]

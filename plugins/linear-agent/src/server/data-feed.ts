@@ -16,7 +16,8 @@ const payload = z.object({
  * reload of either plugin. Delivery is a hint, never a grant or a receipt.
  * The subscriber checks the linear-agent caller on linearDataChanged. */
 export function dataFeed(bb: BbPluginApi, store: Store) {
-  const subscribers = new Map<string, Set<string>>();
+  const feedEpoch = crypto.randomUUID();
+  const subscribers = new Map<string, Map<string, number>>();
   const pending = new Map<string, z.infer<typeof change>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   bb.onDispose(() => {
@@ -35,13 +36,17 @@ export function dataFeed(bb: BbPluginApi, store: Store) {
     pending.clear();
     for (const [org, changes] of batches) {
       if (!store.installation(org)) continue;
-      for (const pluginId of subscribers.get(org) ?? []) {
+      const listeners = subscribers.get(org);
+      if (!listeners) continue;
+      for (const [pluginId, last] of listeners) {
+        const seq = last + 1;
+        listeners.set(pluginId, seq);
         void Promise.resolve()
           .then(() =>
             bb.sdk.plugins.callRpc({
               pluginId,
               method: "linearDataChanged",
-              input: { changes },
+              input: { feedEpoch, seq, changes },
               outputSchema: z.unknown(),
               signal: AbortSignal.timeout(5000),
             }),
@@ -52,9 +57,10 @@ export function dataFeed(bb: BbPluginApi, store: Store) {
   }
   return {
     subscribe(org: string, plugin: string) {
-      const set = subscribers.get(org) ?? new Set<string>();
-      set.add(plugin);
+      const set = subscribers.get(org) ?? new Map<string, number>();
+      if (!set.has(plugin)) set.set(plugin, 0);
       subscribers.set(org, set);
+      return { feedEpoch };
     },
     append(event: NewEvent) {
       if (

@@ -1,3 +1,4 @@
+import { dataContract } from "../src/server/data-contract.ts";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   agentSessionEvent,
@@ -357,14 +358,17 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
     fetch: async () => Response.json({ data: { organization: { id: "org-1" } } }),
   });
   seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
-  for (let i = 0; i < 2; i++)
-    expect(
-      await harness.behavior.callRpc(
-        "dataSubscribe",
-        { organizationId: "org-1" },
-        { experimental_caller: { kind: "plugin", pluginId: "consumer" } },
-      ),
-    ).toEqual({ ok: true, value: true });
+  const subscribe = (pluginId: string) =>
+    harness.behavior.callRpc(
+      "dataSubscribe",
+      { organizationId: "org-1" },
+      { experimental_caller: { kind: "plugin", pluginId } },
+    );
+  const subscribed = dataContract.dataSubscribe.output.parse(await subscribe("consumer"));
+  if (!subscribed.ok) throw new Error(subscribed.code);
+  const { feedEpoch } = subscribed.value;
+  expect(subscribed).toEqual({ ok: true, value: { feedEpoch: expect.any(String) } });
+  expect(await subscribe("consumer")).toEqual(subscribed);
   const event = (type: string, data: object, action = "create") =>
     JSON.stringify({ organizationId: "org-1", webhookTimestamp: T0, type, data, action });
   const issue = event("Issue", { id: "i", teamId: "t" });
@@ -384,6 +388,8 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
     pluginId: "consumer",
     method: "linearDataChanged",
     input: {
+      seq: 1,
+      feedEpoch,
       changes: [
         { organizationId: "org-1", entity: "Issue", id: "i", teamId: "t" },
         { entity: "Comment", id: "c", issueId: "i", teamId: "t" },
@@ -392,8 +398,24 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
       ],
     },
   });
+  expect(await subscribe("consumer")).toEqual(subscribed);
+  expect(await subscribe("late")).toEqual(subscribed);
   expect((await deliver(event("Issue", { id: "duplicate" }), "1")).status).toBe(200);
   expect((await deliver(event("Issue", { id: "other", teamId: "t" }), "6")).status).toBe(200);
-  await vi.waitFor(() => expect(received).toHaveLength(2));
-  expect(received[1]).toMatchObject({ input: { changes: [{ id: "other" }] } });
+  await vi.waitFor(() => expect(received).toHaveLength(3));
+  for (const [pluginId, seq] of [
+    ["late", 1],
+    ["consumer", 2],
+  ] as const)
+    expect(received).toContainEqual(
+      expect.objectContaining({
+        pluginId,
+        method: "linearDataChanged",
+        input: expect.objectContaining({
+          feedEpoch,
+          seq,
+          changes: [expect.objectContaining({ id: "other" })],
+        }),
+      }),
+    );
 });

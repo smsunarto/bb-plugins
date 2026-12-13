@@ -195,6 +195,14 @@ export const settingsDescriptors = {
     experimental_schema: standard(projectMapSchema),
     default: "",
   },
+  stateMap: {
+    type: "string",
+    label: "Workflow status overrides",
+    description:
+      'Optional JSON keyed by team UUID, then state UUID, e.g. {"team-uuid":{"state-uuid":"in_review"}}. Other states follow Linear. Use backlog, todo, in_progress, in_review, done or canceled.',
+    experimental_multiline: true,
+    default: "",
+  },
   routingConfidence: {
     type: "number",
     label: "Repository suggestion confidence",

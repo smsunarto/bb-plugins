@@ -134,6 +134,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     }
 
     let latest: Settings = initial;
+    const currentSettings = () => latest;
     // Every request the plugin makes carries a credential (Linear's client
     // secret or tokens, the Hookdeck API key), so none follows a redirect: a
     // redirect could carry it to another origin.
@@ -185,12 +186,12 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     const sessions = registerLinearWork(bb, runtime, {
       store,
       now,
-      settings: () => latest,
+      settings: currentSettings,
       appUrl,
       fetch: baseFetch,
     });
 
-    const appended = registerData(bb, runtime, store, baseFetch, sessions.wake);
+    const appended = registerData(bb, runtime, store, baseFetch, sessions.wake, currentSettings);
     const port = Effect.runSync(SubscriptionRef.make(initial.webhookPort));
     const tunnelConfig = Effect.runSync(SubscriptionRef.make<TunnelConfig | null>(null));
     // The tunnel restarts only when one of its own inputs changes: every restart

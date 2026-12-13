@@ -6,6 +6,10 @@ import { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
 import type { Store } from "./store.ts";
 import {
+  DATA_VERSION,
+  MAX_UPLOAD_BYTES,
+  state,
+  statePage,
   comment,
   dataContract,
   failure,
@@ -13,6 +17,8 @@ import {
   type DataResult,
 } from "./data-contract.ts";
 
+import { parseProjectMap, type Settings } from "./settings.ts";
+import { stateMap } from "./state-map.ts";
 type Failure = z.infer<typeof failure>;
 function fail(code: Failure["code"], retryAfterMs: number | null = null): never {
   throw {
@@ -22,10 +28,18 @@ function fail(code: Failure["code"], retryAfterMs: number | null = null): never 
     retryAfterMs,
   } satisfies Failure;
 }
-const issueFields =
-  "id team{id} identifier number title description priority state{id name type color} parent{id} labelIds dueDate sortOrder createdAt updatedAt url";
+const stateFields = "id name type color position";
+function checkOwner(
+  row: z.infer<typeof owner> | undefined,
+  id: string,
+  teamId: string | undefined,
+) {
+  if (row?.id !== id) fail("missing_grant");
+  if (row.team.id !== teamId) fail("wrong_team");
+}
+const issueFields = `id team{id} identifier number title description priority state{${stateFields}} parent{id} labelIds dueDate sortOrder subIssueSortOrder startedAt completedAt canceledAt archivedAt trashed createdAt updatedAt url`;
 const commentFields =
-  "id issueId body createdAt updatedAt parentId user{id name} externalUser{id name} botActor{name}";
+  "id issueId body createdAt updatedAt parentId user{id name} externalUser{id name} botActor{id name type}";
 const attachmentFields = "id issue{id team{id}} title url metadata createdAt updatedAt";
 const info = "pageInfo{hasNextPage endCursor}";
 const ref = z.object({ id: z.string() });
@@ -51,12 +65,48 @@ function asset(url: string) {
   return u;
 }
 
+type DataSettings = () => Pick<Settings, "projectMap" | "stateMap">;
+function discovery(store: Store, settings: DataSettings) {
+  return {
+    dataVersion: (
+      _: unknown,
+      ctx: ExperimentalPluginRpcHandlerContext,
+    ): DataResult<"dataVersion"> =>
+      ctx.experimental_caller.kind === "plugin"
+        ? { ok: true, value: DATA_VERSION }
+        : { ok: false, code: "missing_grant", retryable: false, retryAfterMs: null },
+    dataWorkspaces: (
+      _: unknown,
+      ctx: ExperimentalPluginRpcHandlerContext,
+    ): DataResult<"dataWorkspaces"> => {
+      if (ctx.experimental_caller.kind !== "plugin")
+        return { ok: false, code: "missing_grant", retryable: false, retryAfterMs: null };
+      const map = parseProjectMap(settings().projectMap);
+      if (!map.ok) return { ok: false, code: "invalid", retryable: false, retryAfterMs: null };
+      return {
+        ok: true,
+        value: {
+          organizations: store.installations().map((i) => ({
+            id: i.organizationId,
+            name: i.organizationName,
+            urlKey: i.organizationUrlKey,
+            appUserId: i.appUserId,
+            scopes: i.scope.split(/[,\s]+/).filter(Boolean),
+          })),
+          projectMap: map.entries,
+        },
+      };
+    },
+  };
+}
+
 export function registerDataRpc(
   bb: BbPluginApi,
   runtime: PluginRuntime<Linear>,
   store: Store,
   fetch: Fetch,
-  subscribe: (org: string, plugin: string) => void,
+  subscribe: (org: string, plugin: string) => { feedEpoch: string },
+  settings: DataSettings,
 ) {
   // Linear orders by creation time only. Keep just the unfinished timestamp
   // group until the next page establishes its boundary. Tokens cannot cross
@@ -75,7 +125,7 @@ export function registerDataRpc(
     cursors.set(token, resume);
     return token;
   }
-  function method<K extends keyof typeof dataContract>(
+  function method<K extends Exclude<keyof typeof dataContract, "dataVersion" | "dataWorkspaces">>(
     name: K,
     fn: (input: DataInput<K>, api: ReturnType<typeof client>, caller: string) => Promise<unknown>,
   ) {
@@ -87,7 +137,7 @@ export function registerDataRpc(
       const api = client(
         input,
         ctx.experimental_signal,
-        ["dataIssues", "dataAttachments", "dataComments", "dataTeams", "dataStates"].includes(name),
+        "background" in input && input.background === true,
       );
       try {
         if (ctx.experimental_caller.kind !== "plugin") fail("missing_grant");
@@ -98,8 +148,6 @@ export function registerDataRpc(
         const value = await fn(input, api, ctx.experimental_caller.pluginId);
         const output = dataContract[name].output.safeParse({ ok: true, value });
         if (!output.success) fail(write ? "unknown_outcome" : "rejected");
-        if (name === "dataSubscribe")
-          subscribe(input.organizationId, ctx.experimental_caller.pluginId);
         return output.data as DataResult<K>;
       } catch (error) {
         const parsed = failure.safeParse(error);
@@ -117,9 +165,9 @@ export function registerDataRpc(
     };
   }
   function client(
-    input: { organizationId: string; teamId?: string },
+    input: { organizationId: string; teamId?: string; teamIds?: string[] },
     signal: AbortSignal,
-    bulk: boolean,
+    background: boolean,
   ) {
     const { organizationId: org, teamId } = input;
     let sent = false;
@@ -133,7 +181,10 @@ export function registerDataRpc(
       sent = mutation;
       const r = await runtime.run(
         Linear.use((l) =>
-          l.request(org, { query, variables }, Schema.Unknown, { stream: bulk, data: endpoint }),
+          l.request(org, { query, variables }, Schema.Unknown, {
+            stream: background,
+            data: endpoint,
+          }),
         ).pipe(Effect.result),
         signal,
       );
@@ -175,15 +226,28 @@ export function registerDataRpc(
       defs = "",
       variables: Record<string, unknown> = {},
     ) {
-      const args = [teamId ? "$teamId:String!" : "", defs].filter(Boolean).join(",");
+      const teams = [...new Set(input.teamIds)];
+      const checks = teams.map((_, i) => `t${i}:team(id:$t${i}){id}`).join(" ");
+      const args = [...teams.map((_, i) => `$t${i}:String!`), teamId ? "$teamId:String!" : "", defs]
+        .filter(Boolean)
+        .join(",");
       const data = await request(
         endpoint,
-        `query DataRead${args ? "(" + args + ")" : ""}{organization{id} ${teamId ? "team(id:$teamId){id}" : ""} ${selection}}`,
-        { teamId, ...variables },
+        `query DataRead${args ? "(" + args + ")" : ""}{organization{id} ${checks} ${teamId ? "team(id:$teamId){id}" : ""} ${selection}}`,
+        { ...Object.fromEntries(teams.map((id, i) => ["t" + i, id])), teamId, ...variables },
       );
       const g = grant.safeParse(data);
-      if (!g.success || g.data.organization.id !== org || g.data.team?.id !== teamId)
+      if (
+        !g.success ||
+        g.data.organization.id !== org ||
+        g.data.team?.id.toLowerCase() !== teamId?.toLowerCase()
+      )
         fail("missing_grant");
+      if (teams.length) {
+        const result = z.looseObject({}).parse(data);
+        if (teams.some((id, i) => ref.safeParse(result["t" + i]).data?.id !== id))
+          fail("missing_grant");
+      }
       return data;
     }
     async function check(issueId?: string, parentId?: string | null) {
@@ -200,10 +264,8 @@ export function registerDataRpc(
           { issueId, parentId },
         ),
       );
-      if (issueId && (data.issue?.id !== issueId || data.issue.team.id !== teamId))
-        fail("missing_grant");
-      if (parentId && (data.parent?.id !== parentId || data.parent.team.id !== teamId))
-        fail("missing_grant");
+      if (issueId) checkOwner(data.issue, issueId, teamId);
+      if (parentId) checkOwner(data.parent, parentId, teamId);
       return true;
     }
     async function mutate(
@@ -239,7 +301,7 @@ export function registerDataRpc(
       const result = z.object({ result: z.unknown() });
       if (!issueId) return result.parse(data).result;
       const row = z.object({ issue: owner.extend(result.shape) }).parse(data).issue;
-      if (row.id !== issueId || row.team.id !== teamId) fail("missing_grant");
+      checkOwner(row, issueId, teamId);
       return row.result;
     }
     async function transfer(url: URL, init: RequestInit) {
@@ -261,6 +323,12 @@ export function registerDataRpc(
       }
     }
     return {
+      async entity(field: string, fields: string, id: string) {
+        const data = await read(field, `result:${field}(id:$id){${fields}}`, "$id:String!", { id });
+        const row = z.object({ result: ref.extend({ issue: owner }).loose() }).safeParse(data);
+        if (!row.success || row.data.result.id !== id) fail("missing_grant");
+        return row.data.result;
+      },
       read,
       check,
       page,
@@ -289,9 +357,38 @@ export function registerDataRpc(
   bb.rpc.register(
     dataContract,
     {
+      ...discovery(store, settings),
+      dataStateMap: method("dataStateMap", async (p, a) => {
+        const states: z.infer<typeof state>[] = [];
+        const seen = new Set<string>();
+        let after: string | undefined;
+        for (;;) {
+          const page = statePage.parse(
+            await a.page("workflowStates", stateFields, { first: 100, after }, [
+              "WorkflowStateFilter",
+              { team: { id: { eq: p.teamId } } },
+            ]),
+          );
+          states.push(...page.nodes);
+          const info = page.pageInfo;
+          if (!info.hasNextPage) break;
+          if (!info.endCursor || seen.has(info.endCursor) || !page.nodes.length) fail("rejected");
+          seen.add(info.endCursor);
+          after = info.endCursor;
+        }
+        return stateMap(p.teamId, states, settings().stateMap) ?? fail("invalid_state_map");
+      }),
+      dataComment: method("dataComment", async (p, a) => {
+        const row = await a.entity("comment", commentFields + " issue{id team{id}}", p.id);
+        if (row.issueId !== row.issue.id) fail("missing_grant");
+        return row;
+      }),
+      dataAttachment: method("dataAttachment", (p, a) =>
+        a.entity("attachment", attachmentFields, p.id),
+      ),
       dataTeams: method("dataTeams", (p, a) => a.page("teams", "id key name color", p)),
       dataStates: method("dataStates", (p, a) =>
-        a.page("workflowStates", "id name type color", p, [
+        a.page("workflowStates", stateFields, p, [
           "WorkflowStateFilter",
           { team: { id: { eq: p.teamId } } },
         ]),
@@ -302,7 +399,7 @@ export function registerDataRpc(
             id: p.id,
           }),
         ).result;
-        if (row.team.id !== p.teamId) fail("missing_grant");
+        if (row.team.id !== p.teamId) fail("wrong_team");
         return row;
       }),
       dataIssues: method("dataIssues", async (p, a) => {
@@ -329,7 +426,7 @@ export function registerDataRpc(
             .parse(rows)
             .nodes.some((i) => i.team.id !== p.teamId)
         )
-          fail("missing_grant");
+          fail("wrong_team");
         return rows;
       }),
       dataIssueCreate: method("dataIssueCreate", async (p, a) => {
@@ -396,12 +493,8 @@ export function registerDataRpc(
             }),
           })
           .parse(data);
-        if (
-          issue.id !== p.issueId ||
-          issue.team.id !== p.teamId ||
-          result.nodes.some((c) => c.issueId !== p.issueId)
-        )
-          fail("missing_grant");
+        checkOwner(issue, p.issueId, p.teamId);
+        if (result.nodes.some((c) => c.issueId !== p.issueId)) fail("missing_grant");
         const rows = [...(resume?.tail ?? []), ...result.nodes].sort(
           (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
         );
@@ -462,10 +555,11 @@ export function registerDataRpc(
               },
             ]),
           );
+        const selectedTeams = new Set(p.teamIds);
         return {
           ...page,
           nodes: page.nodes.filter(
-            (x) => x.issue.team.id === p.teamId && x.url.startsWith(p.urlPrefix),
+            (x) => selectedTeams.has(x.issue.team.id) && x.url.startsWith(p.urlPrefix),
           ),
         };
       }),
@@ -488,11 +582,12 @@ export function registerDataRpc(
             id: p.id,
           }),
         ).attachment;
-        if (x?.issue.id !== p.issueId || x.issue.team.id !== p.teamId || x.url !== p.url)
-          fail("missing_grant");
+        checkOwner(x?.issue, p.issueId, p.teamId);
+        if (x?.url !== p.url) fail("missing_grant");
         return a.mutate("attachmentDelete(id:$id)", "$id:String!", { id: p.id }, "");
       }),
       dataUpload: method("dataUpload", async (p, a) => {
+        if (Buffer.byteLength(p.base64, "base64") > MAX_UPLOAD_BYTES) fail("invalid");
         await a.check();
         const body = Buffer.from(p.base64, "base64");
         const file = upload.parse(
@@ -519,7 +614,10 @@ export function registerDataRpc(
         await a.check();
         return a.download(url);
       }),
-      dataSubscribe: method("dataSubscribe", (_, a) => a.check()),
+      dataSubscribe: method("dataSubscribe", async (p, a, caller) => {
+        await a.check();
+        return subscribe(p.organizationId, caller);
+      }),
     },
     { experimental_discoverable: false },
   );

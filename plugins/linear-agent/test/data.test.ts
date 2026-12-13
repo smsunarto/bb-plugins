@@ -25,7 +25,7 @@ const fields = {
   dueDate: "2027-01-02",
 };
 const stamps = { createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
-const state = { id, name: "Backlog", color: "red", type: "backlog" };
+const state = { position: 1, id, name: "Backlog", color: "red", type: "backlog" };
 const issue = {
   id: target.issueId,
   team: { id: team.teamId },
@@ -33,6 +33,12 @@ const issue = {
   ...fields,
   state,
   identifier: "A-1",
+  subIssueSortOrder: 2,
+  startedAt: null,
+  completedAt: null,
+  canceledAt: null,
+  archivedAt: null,
+  trashed: false,
   number: 1,
   url,
   parent: null,
@@ -43,7 +49,7 @@ const comment = {
   body,
   ...stamps,
   user: null,
-  botActor: null,
+  botActor: { id: null, type: "oauthClient", name: "bot" },
   parentId: null,
   externalUser: null,
 };
@@ -60,7 +66,10 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
-async function setup(...answers: unknown[]) {
+function setup(...answers: unknown[]) {
+  return configured({}, ...answers);
+}
+async function configured(settings: Record<string, string>, ...answers: unknown[]) {
   const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
   const fetch = vi.fn(async (url, init) => {
     if (String(url) === "https://api.linear.app/graphql") {
@@ -71,7 +80,7 @@ async function setup(...answers: unknown[]) {
     if (answer instanceof Error) throw answer;
     return answer instanceof Response ? answer : Response.json({ data: answer });
   });
-  const { store, harness, clock } = await loadPlugin({ fetch });
+  const { store, harness, clock } = await loadPlugin({ fetch, settings });
   cleanups.push(() => harness.lifecycle.dispose());
   seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
   return {
@@ -86,6 +95,9 @@ async function setup(...answers: unknown[]) {
 const get = { ...team, id: "A-1" };
 const input = { ...target, id, url };
 const samples = {
+  dataStateMap: team,
+  dataComment: { ...org, id },
+  dataAttachment: { ...org, id },
   dataTeams: { ...org, first: 5 },
   dataStates: { ...team, first: 5 },
   dataIssue: get,
@@ -110,7 +122,9 @@ const samples = {
   dataUpload: { ...team, filename: "file", contentType: "text/plain", base64: "YQ==" },
   dataDownload: { ...team, assetUrl },
   dataSubscribe: org,
-} satisfies { [K in keyof typeof dataContract]: DataInput<K> };
+} satisfies {
+  [K in Exclude<keyof typeof dataContract, "dataWorkspaces" | "dataVersion">]: DataInput<K>;
+};
 test.each(Object.keys(samples) as (keyof typeof samples)[])(
   "%s refuses missing grant",
   async (name) => {
@@ -218,7 +232,7 @@ test("1901 comments resume after throttling with UUID ties across page boundarie
   const received = [];
   let continuation: string | undefined;
   for (let n = 0; n < 20; n++) {
-    const input = { ...target, continuation };
+    const input = { ...target, continuation, background: true };
     if (n === 19) {
       expect(await call("dataComments", input)).toMatchObject({ code: "rate_limited" });
       clock.now += 1000;
@@ -239,14 +253,21 @@ test("issue attachments, workspace prefix, upsert and guarded deletion", async (
   const result = page(attachment);
   const { call } = await setup(
     { ...access, issue: { ...issue, result } },
-    { ...access, result: page(attachment, { ...attachment, issue: { id, team: { id } } }) },
+    {
+      organization: access.organization,
+      t0: issue.team,
+      result: page(attachment, { ...attachment, issue: { id, team: { id } } }),
+    },
     access,
     write(attachment),
     { ...access, attachment },
     write(null),
     { ...access, attachment },
   );
-  for (const p of [samples.dataAttachments, { ...team, first: 10, urlPrefix: url }])
+  for (const p of [
+    samples.dataAttachments,
+    { ...org, teamIds: [team.teamId], first: 10, urlPrefix: url },
+  ])
     expect(await call("dataAttachments", p)).toMatchObject(ok(resultWithoutIssue()));
   function resultWithoutIssue() {
     return page({ ...attachment, issue: { id: issue.id, team: issue.team } });
@@ -298,7 +319,7 @@ test("network loss before and after send, rejected write and moved issue", async
     { ...access, issue: { ...issue, team: { id } } },
   );
   expect(await call("dataIssue", get)).toMatchObject({ code: "offline", retryable: true });
-  for (const code of ["unknown_outcome", "rejected", "missing_grant"])
+  for (const code of ["unknown_outcome", "rejected", "wrong_team"])
     expect(await call("dataIssueUpdate", samples.dataIssueUpdate)).toMatchObject({
       code,
       retryable: false,
@@ -322,8 +343,12 @@ test("bulk pages yield to interactive calls", async () => {
     { ...access, result: issue },
   );
   for (let i = 0; i < BURST - STREAM_RESERVE; i++)
-    expect(await call("dataIssues", samples.dataIssues)).toEqual(ok(page()));
-  expect(await call("dataIssues", samples.dataIssues)).toMatchObject({ code: "rate_limited" });
+    expect(await call("dataIssues", { ...samples.dataIssues, background: true })).toEqual(
+      ok(page()),
+    );
+  expect(await call("dataIssues", { ...samples.dataIssues, background: true })).toMatchObject({
+    code: "rate_limited",
+  });
   expect(await call("dataIssue", get)).toMatchObject({ ok: true });
 });
 
@@ -454,4 +479,218 @@ test("a local refusal after token rotation leaves session acknowledgements avail
     agentSessionId: "session-1",
     content: { type: "thought", body: "Starting a bb thread to work on ENG-42." },
   });
+});
+
+test("plugin-only discovery exposes version and parsed routing without credentials or requests", async () => {
+  const { call, harness, calls } = await configured({ projectMap: "acme:eng/bug=proj_api" });
+  for (const name of ["dataVersion", "dataWorkspaces"] as const)
+    expect(await harness.behavior.callRpc(name, {})).toMatchObject({ code: "missing_grant" });
+  expect(await call("dataVersion", {})).toEqual(ok("1.1"));
+  expect(await call("dataWorkspaces", {})).toEqual(
+    ok({
+      organizations: [
+        {
+          id: "org-1",
+          name: "Acme",
+          urlKey: "acme",
+          appUserId: "app-user-1",
+          scopes: ["read", "write", "app:assignable", "app:mentionable"],
+        },
+      ],
+      projectMap: [{ workspace: "acme", team: "ENG", label: "bug", projectId: "proj_api" }],
+    }),
+  );
+  expect(calls).toHaveLength(0);
+});
+test("single reads prove issue ownership and preserve bot identity", async () => {
+  const owner = { id: issue.id, team: issue.team };
+  const row = { ...comment, issue: owner, botActor: { ...comment.botActor, id: "bot-id" } };
+  const response = (result: unknown) => ({ organization: access.organization, result });
+  const { call, calls } = await setup(
+    response(row),
+    response(attachment),
+    response({ ...row, issue: null }),
+    response({ ...attachment, id: issue.id }),
+  );
+  expect(await call("dataComment", samples.dataComment)).toEqual(ok(row));
+  expect(await call("dataAttachment", samples.dataAttachment)).toEqual(
+    ok({ ...attachment, issue: owner }),
+  );
+  const actor = calls[0]?.query.match(/\bbotActor\s*\{([^{}]*)\}/)?.[1];
+  expect(actor?.split(/[\s,]+/)).toEqual(expect.arrayContaining(["id", "name", "type"]));
+  for (const name of ["dataComment", "dataAttachment"] as const)
+    expect(await call(name, samples[name])).toMatchObject({ code: "missing_grant" });
+});
+test("issue reads select ordering, lifecycle and workflow position and distinguish moves", async () => {
+  const { call, calls } = await setup(
+    { ...access, result: issue },
+    { ...access, result: { ...issue, team: { id } } },
+  );
+  const { subIssueSortOrder, startedAt, completedAt, canceledAt, archivedAt, trashed } = issue;
+  const extra = { subIssueSortOrder, startedAt, completedAt, canceledAt, archivedAt, trashed };
+  expect(await call("dataIssue", get)).toMatchObject(ok({ ...extra, state }));
+  for (const field of [...Object.keys(extra), "position"]) expect(calls[0]?.query).toContain(field);
+  expect(await call("dataIssue", get)).toMatchObject({ code: "wrong_team" });
+});
+test("one prefix scan checks all requested grants, filters other teams and preserves cursor", async () => {
+  const input = { ...org, teamIds: [team.teamId, id], urlPrefix: url, first: 10 };
+  const second = { ...attachment, id: issue.id, issue: { id, team: { id } } };
+  const result = page(attachment, second, { ...attachment, issue: { id, team: { id: "other" } } });
+  result.pageInfo.hasNextPage = true;
+  const data = {
+    organization: access.organization,
+    t0: issue.team,
+    t1: { id },
+    result: { ...result, pageInfo: { hasNextPage: true, endCursor: "next" } },
+  };
+  const { call, calls } = await setup(data, { ...data, t1: null });
+  expect(await call("dataAttachments", input)).toMatchObject(
+    ok({ nodes: [{ id }, { id: issue.id }], pageInfo: data.result.pageInfo }),
+  );
+  expect(calls[0]?.variables).toMatchObject({ t0: team.teamId, t1: id });
+  expect(await call("dataAttachments", input)).toMatchObject({ code: "missing_grant" });
+});
+test("renewal preserves epoch and reload signals a feed gap", async () => {
+  const grant = { organization: access.organization };
+  const first = await setup(grant, grant);
+  const epoch = await first.call("dataSubscribe", org);
+  expect(epoch).toMatchObject(ok({ feedEpoch: expect.any(String) }));
+  expect(await first.call("dataSubscribe", org)).toEqual(epoch);
+  await cleanups.pop()?.();
+  const next = await setup(grant);
+  const renewed = await next.call("dataSubscribe", org);
+  expect(renewed).toMatchObject(ok({ feedEpoch: expect.any(String) }));
+  expect(renewed).not.toEqual(epoch);
+});
+test.each([
+  [1100, 1],
+  [90, 10000],
+])("background ceiling at %i leaves interactive headroom", (count, cost) => {
+  const gate = new RateGate({ load: () => null, save: () => {} });
+  for (let n = 0; n < count; n++) {
+    const record = gate.admitData("org", n * 1000, true);
+    if (typeof record === "number") throw new Error("denied early");
+    record(new Headers({ "x-complexity": String(cost) }));
+  }
+  expect(gate.admitData("org", count * 1000, true)).toBe(3600000 - count * 1000);
+  expect(typeof gate.admitData("org", count * 1000, false)).toBe("function");
+});
+test("10 MiB raw fits but one extra byte fails before grant or upload", async () => {
+  const { call, calls } = await setup(
+    access,
+    write({ assetUrl, uploadUrl: "https://storage.example.org/signed", headers: [] }),
+    new Response(),
+  );
+  const upload = (size: number) =>
+    call("dataUpload", { ...samples.dataUpload, base64: Buffer.alloc(size).toString("base64") });
+  expect(await upload(10485761)).toMatchObject({ code: "invalid" });
+  expect(calls).toHaveLength(0);
+  expect(await upload(10485760)).toEqual(ok(assetUrl));
+});
+const workflow = [
+  "triage",
+  "backlog",
+  "unstarted",
+  "started",
+  "started",
+  "completed",
+  "canceled",
+].map((type, i) => ({
+  color: state.color,
+  type,
+  id: crypto.randomUUID(),
+  position: i,
+  name: i === 4 ? "Code REVIEW" : type,
+}));
+const workflowPage = (...rows: typeof workflow) => ({ ...access, result: page(...rows) });
+test("workflow destinations use lowest position across pages with order-independent revision", async () => {
+  const { call } = await setup(
+    {
+      ...access,
+      result: { nodes: workflow.slice(1), pageInfo: { hasNextPage: true, endCursor: "more" } },
+    },
+    workflowPage(...workflow.slice(0, 1)),
+    workflowPage(...workflow),
+  );
+  const map = await call("dataStateMap", team);
+  expect(map).toMatchObject(
+    ok({
+      mapRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+      destinations: {
+        backlog: workflow[0]?.id,
+        todo: workflow[2]?.id,
+        in_progress: workflow[3]?.id,
+        in_review: workflow[4]?.id,
+        done: workflow[5]?.id,
+        canceled: workflow[6]?.id,
+      },
+    }),
+  );
+  expect(await call("dataStateMap", team)).toEqual(map);
+});
+test.each(["none", "multiple", "missing status"])("reject ambiguous workflow: %s", async (kind) => {
+  const rows = workflow.map((s) =>
+    s.type === "started" && kind !== "missing status"
+      ? { ...s, name: kind === "none" ? "Preview" : "Review" }
+      : s,
+  );
+  const { call } = await setup(
+    workflowPage(...(kind === "missing status" ? rows.slice(1, -1) : rows)),
+  );
+  expect(await call("dataStateMap", team)).toMatchObject({ code: "invalid_state_map" });
+});
+test("team override reclassifies states and changes revision", async () => {
+  const progress = workflow[3]!,
+    review = workflow[4]!;
+  const normal = await setup(workflowPage(...workflow));
+  const custom = await configured(
+    {
+      stateMap: JSON.stringify({
+        [team.teamId]: { [progress.id]: "in_review", [review.id]: "in_progress" },
+      }),
+    },
+    workflowPage(...workflow),
+  );
+  const map = dataContract.dataStateMap.output.parse(await custom.call("dataStateMap", team));
+  if (!map.ok) throw new Error(map.code);
+  expect(map.value.destinations.in_review).toBe(progress.id);
+  expect(await normal.call("dataStateMap", team)).not.toMatchObject(
+    ok({ mapRevision: map.value.mapRevision }),
+  );
+});
+
+test("UUID case does not change overrides, destinations or revision", async () => {
+  const progress = workflow[3]!,
+    review = workflow[4]!;
+  const run = async (upper: boolean) => {
+    const key = (id: string) => (upper ? id.toUpperCase() : id);
+    const stateMap = JSON.stringify({
+      [key(team.teamId)]: { [key(progress.id)]: "in_review", [key(review.id)]: "in_progress" },
+    });
+    const rows = structuredClone(workflow);
+    if (!upper) for (const row of rows) Object.assign(row, { id: row.id.toUpperCase() });
+    const { call } = await configured({ stateMap }, workflowPage(...rows));
+    return call("dataStateMap", {
+      ...team,
+      teamId: upper ? team.teamId : team.teamId.toUpperCase(),
+    });
+  };
+  const map = await run(true);
+  expect(map).toMatchObject(
+    ok({ destinations: { in_review: progress.id, in_progress: review.id } }),
+  );
+  expect(await run(false)).toEqual(map);
+});
+test.each(["team", "state"])("conflicting %s UUID case variants fail closed", async (kind) => {
+  const id = workflow[0]!.id;
+  const stateMap = JSON.stringify(
+    kind === "team"
+      ? {
+          [team.teamId]: { [id]: "backlog" },
+          [team.teamId.toUpperCase()]: { [id]: "todo" },
+        }
+      : { [team.teamId]: { [id]: "backlog", [id.toUpperCase()]: "todo" } },
+  );
+  const { call } = await configured({ stateMap }, workflowPage(...workflow));
+  expect(await call("dataStateMap", team)).toMatchObject({ code: "invalid_state_map" });
 });
