@@ -16,7 +16,7 @@
     {
       "id": "source-control/keyed-prediction-drop",
       "defect": "bb's keyed RPC prediction (cache.updateKey) loses an earlier accepted write to a key when a later write to the same key is predicted while the server's pushed invalidation read is in flight: the first check is unticked, the first new review comment disappears and the first dismissed finding comes back until a reload, though the server stored both.",
-      "verifiedOn": "0.49.0",
+      "verifiedOn": "0.52.0",
       "manual": "In plugins/source-control/src/app/review-data.ts, delete PendingWrites and its checks, drafts and dismissals, and predict setSelected, saveDraft, deleteDraft and dismissItem with cache.updateKey on reviewForChange again.",
       "probe": {
         "needed": null,
@@ -28,21 +28,9 @@
       "verify": "On a pull request's Files tab, add comments on three lines one after another: all three stay on screen without a reload. Tick two findings one after another: both stay ticked. Dismiss two findings one after another: neither comes back."
     },
     {
-      "id": "genui/source-view-remount",
-      "defect": "bb's source viewer (@pierre/diffs VirtualizedFile before 1.3.0) keeps a blank placeholder after being hidden with display:none and shown again.",
-      "verifiedOn": "0.51.0",
-      "manual": "Replace each SourceView with bb's HostSourceCode in plugins/genui/ui/components/code.tsx and FrameFooter.tsx, then delete SourceView, useTimesHidden, and their tests.",
-      "probe": {
-        "needed": null,
-        "fixed": null
-      },
-      "afterRemoval": ["cd plugins/genui && bun run typecheck && bun run test"],
-      "verify": "Collapse and reopen a Code or Snippet block in a GenUI card: the source lines are drawn when it reopens."
-    },
-    {
       "id": "agent-instructions/sidebar-fill",
       "defect": "bb mounts a navPanel's experimental_sidebar in an auto-height block inside the scrolling [data-sidebar=\"content\"] column and offers no fill layout, so a sidebar whose content sizes itself with flex-1 min-h-0 (the Agent Instructions project file tree) renders 0px tall.",
-      "verifiedOn": "0.51.0",
+      "verifiedOn": "0.52.0",
       "files": ["packages/ui/src/sidebar-fill.ts", "packages/ui/test/sidebar-fill.test.ts"],
       "probe": {
         "needed": null,
@@ -59,7 +47,7 @@
     {
       "id": "source-control/shadow-code-sidebar-swipe",
       "defect": "bb's mobile swipe-to-open-sidebar skips a touch that starts in a horizontally scrollable element by walking parentElement from the event target, which is retargeted to a shadow host. Code scrolling inside a diff's shadow root (@pierre/diffs) is invisible to it, so the gesture takes the swipe: the code cannot scroll sideways and a right swipe opens the sidebar.",
-      "verifiedOn": "0.49.0",
+      "verifiedOn": "0.52.0",
       "files": [
         "plugins/source-control/src/app/code-swipe.ts",
         "plugins/source-control/src/app/code-swipe.test.ts"
@@ -69,12 +57,12 @@
         "fixed": null
       },
       "afterRemoval": ["cd plugins/source-control && bun run typecheck && bun run test"],
-      "verify": "On a phone (bun scripts/phone-shot.ts start iphone-17-pro), open a thread's Source Control tab and expand a file with a line wider than the screen: a left then right swipe on the code scrolls it and leaves the panel and sidebar where they were; a right swipe on a file whose code fits still closes the panel. At a 700px touch viewport, open a local change's Files tab on a long file whose only wide line is far down, scroll to it, and swipe left: the code scrolls and the right panel stays shut."
+      "verify": "On a phone (bun scripts/phone-shot.ts start iphone-17-pro), open a thread's Source Control tab, which wraps code at phone width, and expand a file: a right swipe on its code still closes the panel. At a 700px touch viewport, open a local change's Files tab on a long file whose only wide line is far down, scroll to it, and swipe left: the code scrolls and the right panel stays shut."
     },
     {
       "id": "t3-composer/thread-permission-reset",
       "defect": "bb keeps a thread composer's permission mode in component-local state reset to the thread's last sent mode whenever the thread opens again (useThreadCreationOptions with resetKey: thread.id), and threads.update has no permissionMode, so a mode chosen on a thread but not yet sent is lost on a thread switch.",
-      "verifiedOn": "0.51.0",
+      "verifiedOn": "0.52.0",
       "files": [
         "plugins/t3-composer/src/thread-permission-picks.ts",
         "plugins/t3-composer/src/thread-permission-picks.test.tsx"
@@ -100,7 +88,7 @@
     },
     {
       "id": "t3-composer/prompt-stack-banner-chrome",
-      "defect": "bb's PromptStackCard renders 1px border-border hairlines beneath child fills, applies activityRowClass('active') wash/ring on core rows (Plan/Goal, background agents, child threads, to-do), darkens headers on hover (hover:bg-background/80) without a light-mode lift token, sets minHeight: 35 on ThreadPromptContextBanner, reserves a 1px transparent border-top on collapsed disclosure bodies, renders Active child threads and Queue labels at font-normal, inverts background-agent label/value colors and shines its value, and applies .animate-shine-icon masking to running banner icons.",
+      "defect": "bb's PromptStackCard renders 1px border-border hairlines beneath child fills, applies activityRowClass('active') wash/ring on core rows (Plan/Goal, background agents, child threads, to-do), darkens headers on hover (hover:bg-background/80) without a light-mode lift token, sets minHeight: 35 on ThreadPromptContextBanner, reserves a 1px transparent border-top on collapsed disclosure bodies, renders Active child threads and Queue labels at font-normal, inverts background-agent label/value colors and shines its value, and applies .bb-motion-shine masking on ActivityRowIcon/ActivityRowText to running banner icons and row text.",
       "verifiedOn": "0.50.1",
       "files": [
         "plugins/t3-composer/src/prompt-stack-banner-style.ts",
@@ -116,8 +104,8 @@
     },
     {
       "id": "t3-composer/hide-prompt-stack-activity",
-      "defect": "bb 0.51 has no setting to hide the prompt stack's passive activity: the background activity card (aria-label Background agents, Background commands, or Background activity) and the Active child threads card (aria-label Child threads). The user hides both, so t3-composer's private stylesheet selects bb's markup: each card is a PromptStackCard <section aria-label> and a direct child of the stack grid, [data-promptbox-shell] > div:first-child. Active child threads stays while it holds a child's pending question or permission, marked by bb's needs-input icon (data-icon=\"CircleQuestion\", aria-label Needs input), [data-child-question-row], the Back to active child threads header, or an inline interaction [data-presentation=\"inline\"]. This is a user preference, not a bb defect: it breaks silently when bb renames those labels or markers, or wraps the stack or the cards.",
-      "verifiedOn": "0.51.0",
+      "defect": "bb 0.51 and 0.52 have no setting to hide the prompt stack's passive activity: the background activity card (aria-label Background agents, Background commands, Background scripts from 0.52, or Background activity) and the Active child threads card (aria-label Child threads). The user hides both, so t3-composer's private stylesheet selects bb's markup: each card is a PromptStackCard <section aria-label> and a direct child of the stack grid, [data-promptbox-shell] > div:first-child. Active child threads stays while it holds a child's pending question or permission, marked by bb's needs-input icon (data-icon=\"CircleQuestion\", aria-label Needs input), [data-child-question-row], the Back to active child threads header, or an inline interaction [data-presentation=\"inline\"]. This is a user preference, not a bb defect: it breaks silently when bb renames those labels or markers, or wraps the stack or the cards.",
+      "verifiedOn": "0.52.0",
       "files": [
         "plugins/t3-composer/src/hidden-prompt-stack-cards.css",
         "plugins/t3-composer/src/hidden-prompt-stack-cards.test.ts",
@@ -134,7 +122,7 @@
         "scripts/fixtures/bb-0.51-prompt-stack/bundle-excerpts.txt"
       ],
       "probe": {
-        "needed": "^(?=[\\s\\S]*?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\(0,\\w+\\.jsx\\)\\(\\`div\\`,\\{className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\w+\\}\\))(?=[\\s\\S]*?(\\w+)=\\(0,\\w+\\.jsxs\\)\\(\\`div\\`,\\{ref:\\w+,className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\[\\w+,\\w+\\]\\}\\)[\\s\\S]{0,600}?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\[\\1,)(?=[\\s\\S]*?\\(\\`section\\`,\\{ref:\\w+,\"aria-label\":\\w+,className:)(?=[\\s\\S]*?ariaLabel:\\`Child threads\\`)(?=[\\s\\S]*?\\`Background activity\\`:\\w+\\?\\`Background agents\\`:\\`Background commands\\`)(?=[\\s\\S]*?\"data-child-question-row\":)(?=[\\s\\S]*?\"aria-label\":\\`Needs input\\`)(?=[\\s\\S]*?\"aria-label\":\\`Back to active child threads\\`)(?=[\\s\\S]*?\"data-presentation\":\\`inline\\`)(?=[\\s\\S]*?name:\\`CircleQuestion\\`[^}]{0,120}\"aria-label\":\\`Needs input\\`)",
+        "needed": "^(?=[\\s\\S]*?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\(0,\\w+\\.jsx\\)\\(\\`div\\`,\\{className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\w+\\}\\))(?=[\\s\\S]*?(\\w+)=\\(0,\\w+\\.jsxs\\)\\(\\`div\\`,\\{ref:\\w+,className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\[\\w+,\\w+\\]\\}\\)[\\s\\S]{0,600}?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\[\\1,)(?=[\\s\\S]*?\\(\\`section\\`,\\{ref:\\w+,\"aria-label\":\\w+,className:)(?=[\\s\\S]*?ariaLabel:\\`Child threads\\`)(?=[\\s\\S]*?(?:\\`Background activity\\`:\\w+\\?\\`Background agents\\`:\\`Background commands\\`|groupLabel:\\`Background agents\\`[^}]{0,80}\\}[^}]{0,200}?groupLabel:\\`Background commands\\`[^}]{0,80}\\}[^}]{0,200}?groupLabel:\\`Background scripts\\`[\\s\\S]{0,400}?===null\\?\\`Background activity\\`:\\w+\\[\\w+\\]\\.groupLabel))(?=[\\s\\S]*?\"data-child-question-row\":)(?=[\\s\\S]*?\"aria-label\":\\`Needs input\\`)(?=[\\s\\S]*?\"aria-label\":\\`Back to active child threads\\`)(?=[\\s\\S]*?\"data-presentation\":\\`inline\\`)(?=[\\s\\S]*?name:\\`CircleQuestion\\`[^}]{0,120}\"aria-label\":\\`Needs input\\`)",
         "fixed": null
       },
       "afterRemoval": [

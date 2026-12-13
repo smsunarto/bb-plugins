@@ -79,9 +79,6 @@ function CopyButton({ code }: { code: string }) {
   );
 }
 
-// workaround:genui/source-view-remount is retired: bb 0.52's viewer (@pierre/diffs
-// 1.7.2) redraws its lines when shown again, and keys its cache by path and
-// content. This tag goes when workarounds.json drops the entry.
 export function Code({ props }: { props: Props }) {
   const code = text(props.code);
   const language = optionalText(props.language)?.trim().toLowerCase() || null;
