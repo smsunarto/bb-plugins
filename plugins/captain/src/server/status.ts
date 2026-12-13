@@ -74,6 +74,7 @@ export type StatusInput = {
   /** Pending interaction lines per blocked thread, with when each began. */
   interactions: ReadonlyMap<string, { note: string; createdAt: number }[]>;
   asks: readonly Ask[];
+  heldComments?: ReadonlyMap<string, number>;
   /**
    * Task rows of every thread this Captain ever ran, archived crew included,
    * so a task's ready row outlives the threads that made it ready.
@@ -118,6 +119,15 @@ export function deriveStatus(input: StatusInput): Status {
     });
   }
   for (const ask of input.asks) {
+    const attempts = input.heldComments?.get(ask.id) ?? 0;
+    if (attempts >= ANSWER_MAX_ATTEMPTS) {
+      rows.push({
+        ...askRow(ask),
+        state: "health",
+        note: `Task comment pending after ${attempts} failures. Check ${ask.taskKey} and retry with bb captain ask resolve ${ask.id}. If the task is gone, acknowledge with bb captain maintenance drop-comment ${ask.id}`,
+      });
+      continue;
+    }
     if (ask.answer !== null && ask.answerDeliveredAt !== null) continue;
     rows.push(askRow(ask));
   }

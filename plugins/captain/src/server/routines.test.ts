@@ -1,6 +1,6 @@
 import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
@@ -1112,3 +1112,144 @@ async function waitFor(check: () => boolean, ms = 1_000): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+
+test("maintenance logs skipped scheduled fires without a catch-up burst", async () => {
+  const { host, store, create, fire } = await routineHost();
+  const routine = await create();
+  store.setMaintenance(true, "operator", host.now(), null);
+  for (let n = 0; n < 3; n++)
+    expect(await fire(routine)).toMatchObject({
+      state: "skipped",
+      run: { reason: "Captain maintenance" },
+    });
+  store.setMaintenance(false, "operator", host.now(), null);
+  await host.server.check.pass();
+  expect(store.routineRuns(routine.id).map((r) => r.status)).toEqual([
+    "skipped",
+    "skipped",
+    "skipped",
+  ]);
+  expect((await fire(routine)).state).toBe("sent");
+});
+
+test("an archive while frozen pauses schedules after maintenance", async () => {
+  const { host, store, archive, create, rows, routines } = await routineHost();
+  const r = await create();
+  store.setMaintenance(true, "operator", host.now(), null);
+  await archive();
+  expect(rows.get(r.automationId!)?.enabled).toBe(true);
+  store.setMaintenance(false, "operator", host.now(), null);
+  await routines.maintain();
+  expect(rows.get(r.automationId!)?.enabled).toBe(false);
+  expect(store.routineEvents()).toEqual([]);
+});
+
+test.each(["archived", "deleted"] as const)(
+  "fire keeps the maintenance guard until %s Captain cleanup settles",
+  async (kind) => {
+    const { host, captainId, store, rows, create, fire, gate } = await routineHost();
+    const first = await create();
+    await create({ name: "Second" });
+    host.updateThread(captainId, kind === "archived" ? { archivedAt: 9000 } : { deletedAt: 9000 });
+    const release = gate([kind === "archived" ? "automations_get" : "automations_delete"]);
+    try {
+      await expect(fire(first)).rejects.toThrow(kind);
+      await waitFor(() => host.automations.inFlight > 0);
+      expect((await host.runCli(["maintenance", "on"])).stderr).toContain("in flight");
+    } finally {
+      release();
+    }
+    await waitFor(() => store.routineEvents().length === 0);
+    expect(rows.size).toBe(kind === "archived" ? 2 : 0);
+    expect([...rows.values()].every((r) => !r.enabled)).toBe(true);
+    expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
+  },
+);
+
+test("failed deferred pauses remain queued until Automations recovers", async () => {
+  const { host, store, archive, create, rows, routines } = await routineHost();
+  const routine = await create();
+  store.setMaintenance(true, "operator", host.now(), null);
+  await archive();
+  store.setMaintenance(false, "operator", host.now(), null);
+  host.automations.failNext.add("automations_pause");
+  expect((await routines.maintain()).pending).toBe(true);
+  expect(rows.get(routine.automationId!)?.enabled).toBe(true);
+  expect(store.routineEvents()).toHaveLength(1);
+  host.setNow(host.now() + 60_000);
+  await routines.maintain();
+  expect(rows.get(routine.automationId!)?.enabled).toBe(false);
+  expect(store.routineEvents()).toEqual([]);
+});
+
+test("pause retries back off across reloads and never re-read successfully paused schedules", async () => {
+  const { host, store, create, archive, rows } = await routineHost();
+  await create();
+  await create({ name: "Second" });
+  store.setMaintenance(true, "operator", host.now(), null);
+  await archive();
+  store.setMaintenance(false, "operator", host.now(), null);
+  const reads = () =>
+    host.automations.calls
+      .filter((c) => c.method === "automations_get")
+      .map((c) => (c.input as { automationId: string }).automationId);
+  host.automations.calls.length = 0;
+  host.automations.failNext.add("automations_pause");
+  await host.server.routines.maintain();
+  const failed = [...rows.values()].find((r) => r.enabled)!.id;
+  expect(reads()).toHaveLength(2);
+  await host.reload();
+  for (const minutes of [1, 2, 4, 8, 15, 15]) {
+    host.automations.calls.length = 0;
+    host.setNow(host.now() + minutes * 60_000 - 1);
+    await host.server.routines.maintain();
+    expect(reads()).toEqual([]);
+    host.setNow(host.now() + 1);
+    host.automations.failNext.add("automations_pause");
+    await host.server.routines.maintain();
+    expect(reads()).toEqual([failed]);
+  }
+  host.setNow(host.now() + 15 * 60_000);
+  await host.server.routines.maintain();
+  expect(rows.get(failed)?.enabled).toBe(false);
+  expect(host.server.store.routineEvents()).toEqual([]);
+});
+
+test.each([true, false])(
+  "overlapping archived fires share a single pause pass (first pause fails: %s)",
+  async (fail) => {
+    const { host, captainId, store, create, fire, gate } = await routineHost();
+    const one = await create({ name: "One" });
+    const two = await create({ name: "Two" });
+    host.updateThread(captainId, { archivedAt: 5000 });
+    const { automations } = host;
+    automations.calls.length = 0;
+    const reads = () =>
+      automations.calls
+        .filter((call) => call.method === "automations_get")
+        .map((call) => (call.input as { automationId: string }).automationId);
+    const release = gate(["automations_get"]);
+    if (fail) automations.failNext.add("automations_pause");
+    try {
+      await expect(fire(one)).rejects.toThrow("archived");
+      await waitFor(() => automations.inFlight === 1);
+      // The gated read holds its routine lock. Either schedule can be first.
+      const [held] = reads();
+      expect([one.automationId, two.automationId]).toContain(held);
+      const other = held === one.automationId ? two : one;
+      await expect(fire(other)).rejects.toThrow("archived");
+    } finally {
+      release();
+    }
+
+    // The maintenance guard drains only after both detached cleanups settle.
+    await vi.waitFor(async () => {
+      expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
+    });
+    expect(reads().sort()).toEqual([one.automationId, two.automationId].sort());
+    expect(automations.calls.filter((call) => call.method === "automations_pause")).toHaveLength(2);
+    expect(store.routineEvents()).toHaveLength(fail ? 1 : 0);
+    expect(store.duePauses(captainId, host.now())).toHaveLength(0);
+    expect(store.duePauses(captainId, host.now() + 60_000)).toHaveLength(fail ? 1 : 0);
+  },
+);

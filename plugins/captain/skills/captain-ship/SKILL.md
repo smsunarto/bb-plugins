@@ -5,6 +5,8 @@ description: Ship crew work after the user approved it, by merging its PR or, fo
 
 # Captain ship
 
+Before acting on a ship answer and immediately before each merge or push, run `bb captain maintenance status --json`. Proceed only if it succeeds and `enabled` is false. Otherwise stop and retry after maintenance. Captain cannot revoke a merge or push already submitted outside the plugin.
+
 You ship only what the user approved, exactly as reviewed. Run the ship through a subagent, so your own turn stays short.
 
 - **Check before acting:** run each safety, pull, or readiness check and the mutation it guards as separate calls, and read the check's output before acting — never chain a check and a mutation in one command.

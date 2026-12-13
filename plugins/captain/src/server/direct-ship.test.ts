@@ -166,6 +166,7 @@ function makeGitShimEnv(
 ): NodeJS.ProcessEnv {
   const shimDir = join(root, `shim-${name}`);
   mkdirSync(shimDir, { recursive: true });
+  if (isolated) cpSync(join(root, "bb"), join(shimDir, "bb"));
   const checks = Object.entries(handlers)
     .map(([cmd, action]) => `  if [ "$arg" = ${JSON.stringify(cmd)} ]; then ${action}; fi`)
     .join("\n");
@@ -337,6 +338,12 @@ function makeDirectShipFixture() {
   cpSync(scratchTemplate.root, root, { recursive: true });
   const layout = fixtureLayout(root);
   const { storageDir, globalConfig, originDir, env, crewDir } = layout;
+  writeExec(
+    join(root, "bb"),
+    `#!/bin/sh
+echo '{"enabled":false}'`,
+  );
+  env.PATH = root + delimiter + env.PATH;
   const crewConfig = join(crewDir, ".git", "config");
   writeFileSync(
     crewConfig,
@@ -1210,6 +1217,19 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     });
   });
 
+  test("maintenance refuses a verified direct push", () => {
+    const fx = makeDirectShipFixture();
+    const sha = fx.makeCrewCommit("feat.txt", "feat", "task: feature");
+    const wd = fx.workdir("maintenance");
+    wd.clone();
+    wd.verify(sha);
+    writeExec(
+      join(fx.root, "bb"),
+      `#!/bin/sh
+echo '{"enabled":true}'`,
+    );
+    expectRun(wd.try.push(sha), { status: 1, err: "maintenance" });
+  });
   test("mutations in bare.git during checks (loose-object forge, commit-graph forge, core.sshCommand, grafts) cannot make push or confirm fake a landing", () => {
     const fx = makeDirectShipFixture();
     const sha = fx.makeCrewCommit("feat.txt", "feat\n", "task: feat");

@@ -206,3 +206,23 @@ In a project with several repos, crew list them with `bb environment repos "$BB_
 - The Tasks plugin (`scott-tasks`) enabled. `new` and `repo add` refuse while it does not answer.
 - Push notifications, optional: without it `new` warns and continues.
 - bb's built-in Automations plugin, for routines. `routine add` refuses while it does not answer.
+
+## Server-wide maintenance
+
+Drain crew and wait for running ship operations to finish first. Captain cannot revoke a merge or push already submitted outside the plugin.
+
+```sh
+bb captain maintenance on --reason "Linear cutover"
+bb captain maintenance status --json
+bb captain maintenance off --reason "Canary passed"
+```
+
+Check that `enabled` is true before switching stores. If a write is in flight, wait for it to settle and retry. Status includes the calling thread (or server account for a terminal call), the change time in Unix milliseconds and the reason. The setting survives reloads and restarts.
+
+Reads, Drive edits, presentation settings, ask binding and answer recording remain available. Retry refused reports and milestones after maintenance. Captain resumes pending report wakes, answers and held comments automatically. Scheduled firings are logged as skipped so stale prompts cannot pile up. The next scheduled firing runs normally.
+
+Archive waits for outstanding answer wakes and held task comments. After six failed attempts to replay a comment, Captain stops retrying it automatically. Run `bb captain status` to find the ask, restore access to the task, then run `bb captain ask resolve <ask-id>` to retry. Captain checks for the original comment before posting and leaves an already delivered wake alone.
+
+If the task is permanently gone, its Captain or a terminal operator can run `bb captain maintenance drop-comment <ask-id>` after six failed attempts. This acknowledges only the failed comment. It preserves the answer and leaves any pending wake blocking archive until delivered.
+
+When an archived Captain's schedules need pausing, each failed pause retries separately after 1, 2, 4, 8, then 15 minutes. The delay stays at 15 minutes until recovery. Successful pauses leave the retry queue.

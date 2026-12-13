@@ -677,3 +677,161 @@ describe("bb captain report: files and text", () => {
     expect(reports()[0]?.delivery).toEqual({ state: "delivered" });
   });
 });
+
+test("maintenance holds a report and a ship answer through reload and resumes each once", async () => {
+  const { host, run, as, captainId, failWake, taskWakes, passAt } = await reportHost();
+  await failWake();
+  host.sendFails.delete(captainId);
+  const ask = host.server.store.openAsk({
+    captainId,
+    taskKey: "BBPLUGINS-1",
+    kind: "ship",
+    text: "Ship changes?",
+    detail: "Ready",
+    options: ["Ship", "Hold"],
+    head: "b".repeat(40),
+    verdict: "passed",
+    askedAt: 15000,
+  });
+  expect((await as(["maintenance", "on", "--reason", "cutover"])).exitCode).toBe(0);
+  const before = host.tasks.comments.length;
+  expect((await run(["ask", "resolve", ask.id, "--answer", "Ship"])).exitCode).toBe(0);
+  await host.reload();
+  expect(host.server.store.maintenance()).toMatchObject({
+    enabled: true,
+    actor: captainId,
+    reason: "cutover",
+  });
+  for (const args of [
+    ["status"],
+    ["task", "list"],
+    ["task", "show", "BBPLUGINS-1"],
+    ["ask", "show", ask.id],
+  ])
+    expect((await as(args)).exitCode).toBe(0);
+  await passAt(200000);
+  expect(host.server.store.ask(ask.id)).toMatchObject({
+    answer: "Ship",
+    answerDeliveredAt: null,
+    deliveryAttempts: 0,
+  });
+  expect(host.tasks.comments).toHaveLength(before);
+  expect(taskWakes()).toHaveLength(0);
+  expect((await as(["maintenance", "off"])).exitCode).toBe(0);
+  await passAt(210000);
+  await passAt(220000);
+  expect(taskWakes()).toHaveLength(1);
+  expect(host.tasks.comments.filter((c) => c.body.includes("Answered: Ship"))).toHaveLength(1);
+  expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
+});
+
+async function heldShipAnswer() {
+  const session = await captainSession({ tasks: ["BBPLUGINS-1"] });
+  const { host, captainId, run, as } = session;
+  const ask = host.server.store.openAsk({
+    captainId,
+    taskKey: "BBPLUGINS-1",
+    kind: "ship",
+    text: "Ship changes?",
+    detail: "Ready",
+    options: ["Ship", "Hold"],
+    head: "b".repeat(40),
+    verdict: "passed",
+    askedAt: 15000,
+  });
+  expect((await as(["maintenance", "on"])).exitCode).toBe(0);
+  expect((await run(["ask", "resolve", ask.id, "--answer", "Ship"])).exitCode).toBe(0);
+  expect((await as(["maintenance", "off"])).exitCode).toBe(0);
+  return { ...session, ask, pass: () => host.server.check.pass() };
+}
+
+test("archive waits for the pending answer and held comment", async () => {
+  const { host, as, captainId, ask, pass } = await heldShipAnswer();
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  host.tasks.failing.add("listComments");
+  await pass();
+  expect(host.server.store.ask(ask.id)?.answerDeliveredAt).not.toBeNull();
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  host.tasks.failing.clear();
+  await pass();
+  expect((await as(["archive"])).exitCode).toBe(0);
+  expect(host.server.store.captain(captainId)?.archivedAt).not.toBeNull();
+});
+
+test("missing tasks stop polling and status gives an explicit retry without a second wake", async () => {
+  const { host, as, run, ask, captainId, pass } = await heldShipAnswer();
+  const removed = host.tasks.tasks.splice(0);
+  for (let i = 0; i < 6; i++) await pass();
+  expect((await pass()).busy).toBe(false);
+  expect((await as(["status"])).stdout).toContain("bb captain ask resolve " + ask.id);
+  host.tasks.tasks.push(...removed);
+  await pass();
+  expect(host.tasks.comments).toHaveLength(0);
+  expect((await run(["ask", "resolve", ask.id])).exitCode).toBe(0);
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
+});
+
+test("replay keeps an accepted comment through an unavailable list read and never reposts", async () => {
+  const { host, pass } = await heldShipAnswer();
+  host.tasks.onComment = () => {
+    throw new Error("lost acknowledgement");
+  };
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(host.server.store.heldComments()).toHaveLength(1);
+  host.tasks.onComment = undefined;
+  await host.reload();
+  host.tasks.failing.add("listComments");
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(host.server.store.heldComments()).toHaveLength(1);
+  host.tasks.failing.clear();
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(host.server.store.heldComments()).toEqual([]);
+});
+
+test("explicitly dropping an exhausted comment for a deleted task preserves the answer and unblocks archive", async () => {
+  const { host, as, ask, pass } = await heldShipAnswer();
+  const drop = ["maintenance", "drop-comment", ask.id];
+  host.tasks.tasks.splice(0);
+  expect((await as(drop)).exitCode).toBe(1);
+  for (let i = 0; i < 6; i++) await pass();
+  expect((await as(["status"])).stdout).toContain("bb captain " + drop.join(" "));
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  const saved = host.server.store.ask(ask.id);
+  expect(saved?.answer).toBe("Ship");
+  expect((await as(drop)).exitCode).toBe(0);
+  expect(host.server.store.ask(ask.id)).toEqual(saved);
+  expect((await as(["archive"])).exitCode).toBe(0);
+});
+
+test("dropping a comment cannot discard a pending answer wake", async () => {
+  const { host, as, run, ask, captainId, pass } = await heldShipAnswer();
+  host.tasks.tasks.splice(0);
+  host.sendFails.add(captainId);
+  for (let i = 0; i < 6; i++) await pass();
+  expect((await as(["maintenance", "drop-comment", ask.id])).exitCode).toBe(0);
+  expect(host.server.store.ask(ask.id)?.answerDeliveredAt).toBeNull();
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  host.sendFails.delete(captainId);
+  expect((await run(["ask", "resolve", ask.id])).exitCode).toBe(0);
+  expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
+  expect((await as(["archive"])).exitCode).toBe(0);
+});
+
+test("ordinary task status and verdict reasons still post when listComments is unavailable", async () => {
+  const { host, as } = await reportHost();
+  host.tasks.failing.add("listComments");
+  expect(
+    (await as(["task", "status", "BBPLUGINS-1", "done", "--reason", "checked"])).exitCode,
+  ).toBe(0);
+  expect(
+    (await as(["verdict", "BBPLUGINS-2", "review", "skipped", "--reason", "Docs only"])).exitCode,
+  ).toBe(0);
+  expect(host.tasks.comments.map((c) => c.body)).toEqual(
+    expect.arrayContaining(["Done: checked", "Verdict: review skipped. Docs only"]),
+  );
+});

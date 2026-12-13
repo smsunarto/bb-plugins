@@ -1,3 +1,4 @@
+import { maintenanceTables } from "../maintenance.ts";
 import { switchTables } from "./switch.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { asksTables, noticesTables } from "./asks.ts";
@@ -55,6 +56,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   ensureUnnumberedTables(db);
 
   return {
+    ...maintenanceTables(db),
     ...captainsTables(db),
     ...switchTables(db),
     ...taskOwnersTables(db),

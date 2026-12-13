@@ -167,6 +167,14 @@ function CaptainGate({ threadId }: { threadId: string }) {
   }, [clear, isCaptain, layout]);
   return (
     <>
+      {isCaptain && captains.data?.maintenance && (
+        <output
+          className="block truncate px-3 py-1 text-sm font-medium"
+          title="Captain maintenance is on"
+        >
+          Captain maintenance is on
+        </output>
+      )}
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
       {isCaptain === true ? (
         <Banner
