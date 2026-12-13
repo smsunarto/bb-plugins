@@ -1,6 +1,6 @@
 import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
@@ -1214,3 +1214,37 @@ test("pause retries back off across reloads and never re-read successfully pause
   expect(rows.get(failed)?.enabled).toBe(false);
   expect(host.server.store.routineEvents()).toEqual([]);
 });
+
+test.each([true, false])(
+  "overlapping archived fires share a single pause pass (first pause fails: %s)",
+  async (fail) => {
+    const { host, captainId, store, create, fire, gate } = await routineHost();
+    const one = await create({ name: "One" });
+    const two = await create({ name: "Two" });
+    host.updateThread(captainId, { archivedAt: 5000 });
+    const { automations } = host;
+    automations.calls.length = 0;
+    const release = gate(["automations_get"]);
+    if (fail) automations.failNext.add("automations_pause");
+    try {
+      await expect(fire(one)).rejects.toThrow("archived");
+      await waitFor(() => automations.inFlight === 1);
+      await expect(fire(two)).rejects.toThrow("archived");
+    } finally {
+      release();
+    }
+
+    // The maintenance guard drains only after both detached cleanups settle.
+    await vi.waitFor(async () => {
+      expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
+    });
+    const reads = automations.calls
+      .filter((call) => call.method === "automations_get")
+      .map((call) => (call.input as { automationId: string }).automationId);
+    expect(reads.sort()).toEqual([one.automationId, two.automationId].sort());
+    expect(automations.calls.filter((call) => call.method === "automations_pause")).toHaveLength(2);
+    expect(store.routineEvents()).toHaveLength(fail ? 1 : 0);
+    expect(store.duePauses(captainId, host.now())).toHaveLength(0);
+    expect(store.duePauses(captainId, host.now() + 60_000)).toHaveLength(fail ? 1 : 0);
+  },
+);

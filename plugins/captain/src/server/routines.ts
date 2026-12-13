@@ -805,7 +805,20 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
     }
   }
 
-  async function pauseCaptain(captainId: string): Promise<string[]> {
+  // Fires and maintenance can overlap. Share the pass before reading due
+  // pauses so a second snapshot cannot outlive the first pass's backoff.
+  const pausing = new Map<string, Promise<string[]>>();
+  function pauseCaptain(captainId: string): Promise<string[]> {
+    const current = pausing.get(captainId);
+    if (current) return current;
+    const pass = pauseDue(captainId).finally(() => {
+      pausing.delete(captainId);
+    });
+    pausing.set(captainId, pass);
+    return pass;
+  }
+
+  async function pauseDue(captainId: string): Promise<string[]> {
     const paused: string[] = [];
     for (const { routineId, attempts } of store.duePauses(captainId, now())) {
       await serial("routine:" + routineId, async () => {
