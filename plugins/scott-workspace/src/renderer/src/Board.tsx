@@ -5,6 +5,7 @@
 // target: the column under the cursor and the first card whose middle is below it (or the column's end),
 // so gaps between cards never jump to the bottom; it clears when any drag ends, wherever it was dropped.
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -13,13 +14,14 @@ import {
   type DragEvent,
   type ReactElement,
 } from "react";
-import { rowMeta } from "../../shared/rowMeta";
+import { rowMeta, type RowMeta } from "../../shared/rowMeta";
+import { todayKey } from "../../shared/time";
 import { idOf, type Task } from "../../shared/types";
 import { clickTask, moveToGroup, openQuick, reorder } from "./actions";
 import { useFlip } from "./motion";
 import { getModel, useModel } from "./data";
 import { Dot, I, OwnerFace, PrioIcon, StatusIcon } from "./icons";
-import { getUI, setUI, useUI } from "./store";
+import { getUI, setUI, useUI, type Display } from "./store";
 import type { Group } from "../../shared/tasksModel";
 import { useT } from "../../shared/i18n/react";
 import {
@@ -42,21 +44,31 @@ const accepts = (g: Group) => !!dragId && (!!g.target || g.items.some((x) => x._
 
 const sameDrop = (a: Drop, b: Drop) => a?.col === b?.col && a?.before === b?.before;
 
-function Card({ t: task, g, next, drop }: { t: Task; g: Group; next: string | null; drop: Drop }) {
+interface CardProps {
+  task: Task;
+  D: Display;
+  meta: RowMeta;
+  sel: boolean;
+  picked: boolean;
+  editing: boolean;
+  edge: "above" | "below" | null;
+}
+
+// Realtime deltas replace the model even when all the metadata on a card is unchanged.
+const sameCard = (a: CardProps, b: CardProps): boolean =>
+  a.task === b.task &&
+  a.D === b.D &&
+  a.sel === b.sel &&
+  a.picked === b.picked &&
+  a.editing === b.editing &&
+  a.edge === b.edge &&
+  (a.meta === b.meta || JSON.stringify(a.meta) === JSON.stringify(b.meta));
+
+const Card = memo(function Card({ task, D, meta, sel, picked, editing, edge }: CardProps) {
   const t = useT();
-  const ui = useUI(),
-    m = useModel(),
-    D = ui.display;
-  const sel = ui.sel?.kind === "task" && ui.sel.id === task._id,
-    picked = ui.picked.includes(task._id);
-  const editing = ui.editing === task._id;
-  const meta = rowMeta(m, task, D, true);
-  const here = drop?.col === g.key && dragId !== task._id;
-  const above = here && drop.before === task._id,
-    below = here && drop.before === null && next === null;
   return (
     <div
-      className={`card ${sel && !ui.picked.length ? "sel" : ""} ${picked ? "picked" : ""} ${above ? "drop-above" : ""} ${below ? "drop-below" : ""} ${task.status === "done" || task.status === "canceled" ? "done" : ""}`}
+      className={`card ${sel ? "sel" : ""} ${picked ? "picked" : ""} ${edge ? `drop-${edge}` : ""} ${task.status === "done" || task.status === "canceled" ? "done" : ""}`}
       data-task={task._id}
       draggable={!editing}
       onDragStart={(e) => {
@@ -125,11 +137,30 @@ function Card({ t: task, g, next, drop }: { t: Task; g: Group; next: string | nu
       </div>
     </div>
   );
-}
+}, sameCard);
 
-function Column({ g, drop, setDrop }: { g: Group; drop: Drop; setDrop: SetDrop }) {
+function Column({
+  g,
+  drop,
+  setDrop,
+  picks,
+}: {
+  g: Group;
+  drop: Drop;
+  setDrop: SetDrop;
+  picks: ReadonlySet<string>;
+}) {
   const t = useT();
+  const ui = useUI(),
+    m = useModel(),
+    D = ui.display;
+  const today = todayKey();
+  const metadata = useMemo(
+    () => g.items.map((task) => rowMeta(m, task, D, true, today)),
+    [m, g, D, today, t],
+  );
   const over = drop?.col === g.key;
+  const selected = !picks.size && ui.sel?.kind === "task" ? ui.sel.id : null;
   return (
     <div
       className={`bcol ${over ? "drop" : ""}`}
@@ -188,9 +219,28 @@ function Column({ g, drop, setDrop }: { g: Group; drop: Drop; setDrop: SetDrop }
         ) : null}
       </div>
       <div className="bcol-cards">
-        {g.items.map((t, i) => (
-          <Card key={t._id} t={t} g={g} next={g.items[i + 1]?._id ?? null} drop={drop} />
-        ))}
+        {g.items.map((task, i) => {
+          const id = task._id;
+          const here = over && dragId !== id;
+          return (
+            <Card
+              key={id}
+              task={task}
+              D={D}
+              meta={metadata[i]}
+              sel={selected === id}
+              picked={picks.has(id)}
+              editing={ui.editing === id}
+              edge={
+                here && drop.before === id
+                  ? "above"
+                  : here && drop.before === null && i === g.items.length - 1
+                    ? "below"
+                    : null
+              }
+            />
+          );
+        })}
         {!g.items.length ? (
           <div className="bcol-empty">{g.target ? t("tasks.dropHere") : t("tasks.noTasks")}</div>
         ) : null}
@@ -199,7 +249,13 @@ function Column({ g, drop, setDrop }: { g: Group; drop: Drop; setDrop: SetDrop }
   );
 }
 
-export function Board({ groups }: { groups: Group[] }): ReactElement {
+export function Board({
+  groups,
+  picks,
+}: {
+  groups: Group[];
+  picks: ReadonlySet<string>;
+}): ReactElement {
   const root = useRef<HTMLDivElement>(null);
   const [drop, setDrop] = useState<Drop>(null);
   // Workspace: cards glide only when the columns' contents or order change (motion.ts).
@@ -231,7 +287,7 @@ export function Board({ groups }: { groups: Group[] }): ReactElement {
       }}
     >
       {groups.map((g) => (
-        <Column key={g.key} g={g} drop={drop} setDrop={setDrop} />
+        <Column key={g.key} g={g} drop={drop} setDrop={setDrop} picks={picks} />
       ))}
       <HiddenTray board />
     </div>

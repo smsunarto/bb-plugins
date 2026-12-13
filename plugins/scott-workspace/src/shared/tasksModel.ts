@@ -7,7 +7,7 @@ export { movedSubtask } from "./ops";
 import { subKey } from "./selection";
 import type { Model } from "./model";
 import { addDays, fromKey, todayKey } from "./time";
-import { t } from "./i18n";
+import { lang, locale, t } from "./i18n";
 import { PRIO_KEY, STATUS_KEY, type ChecklistItem, type Status, type Task } from "./types";
 
 export type Layout = "list" | "board";
@@ -149,11 +149,12 @@ function inView(
   ui: Pick<TaskView, "tag"> & Partial<Pick<TaskView, "filters" | "project" | "pjTab">>,
 ): Task[] {
   const project = ui.project || overviewTab(m, ui);
+  const today = todayKey();
   return m.tasks.filter(
     (t) =>
       (!ui.tag || t.tags.includes(ui.tag)) &&
       (!project || t.project === project) &&
-      passes(m, t, ui.filters),
+      passes(m, t, ui.filters, today),
   );
 }
 
@@ -388,11 +389,33 @@ function build(m: Model, ui: View): Group[] {
   ];
 }
 
-/** Groups for the current view, minus hidden statuses. Empty groups are dropped unless "Show empty groups" is on. */
+// Keyboard actions and rendering share one order per snapshot. Keep only grouping inputs, never the whole UI
+// (which can retain editors and menus). The store replaces filter and hidden arrays on change.
+const grouped = new WeakMap<Model, { inputs: unknown[]; result: Group[] }>();
+
+/** Groups for the current view, minus hidden statuses. Treat the returned groups and their items as read-only. */
 export function groups(m: Model, ui: View): Group[] {
-  return build(m, ui).filter(
+  const inputs = [
+    ui.tag,
+    ui.project,
+    ui.pjTab,
+    ui.group,
+    ui.order,
+    ui.showEmpty,
+    ui.hidden,
+    ui.filters,
+    ui.layout,
+    todayKey(),
+    lang(),
+    locale(),
+  ];
+  const prev = grouped.get(m);
+  if (prev && inputs.every((v, i) => v === prev.inputs[i])) return prev.result;
+  const result = build(m, ui).filter(
     (g) => !(g.hides && ui.hidden.includes(g.hides)) && (ui.showEmpty || g.items.length),
   );
+  grouped.set(m, { inputs, result });
+  return result;
 }
 
 /** The status a subtask shows: Todo or Done from `done`, unless it has one of the other statuses. */
@@ -428,11 +451,21 @@ export function subtaskProgress(items: readonly { done: boolean }[]): {
   return { done, total, ratio: total ? done / total : 0 };
 }
 
+const navigation = new WeakMap<Group[], { collapsed: TaskView["collapsed"]; ids: string[] }>();
+
 /** Task ids in display order, skipping collapsed groups (for J/K). */
-export function flatRows(m: Model, ui: View & Pick<TaskView, "collapsed" | "layout">): string[] {
-  return groups(m, ui)
+export function flatRows(
+  m: Model,
+  ui: View & Pick<TaskView, "collapsed" | "layout">,
+): readonly string[] {
+  const gs = groups(m, ui);
+  const prev = navigation.get(gs);
+  if (prev && prev.collapsed === ui.collapsed) return prev.ids;
+  const ids = gs
     .filter((g) => ui.layout === "board" || !groupShut(ui.collapsed, g))
     .flatMap((g) => g.items.map((t) => t._id));
+  navigation.set(gs, { collapsed: ui.collapsed, ids });
+  return ids;
 }
 
 /** The list's rows in the order shown: each task, then its subtask rows (as "<task id>:<index>") while subtasks show and it isn't folded. */

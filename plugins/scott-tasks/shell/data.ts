@@ -51,12 +51,13 @@ export function useTasksLiveQuery<TContext extends Context>(
   queryKey: LiveQueryKey,
   query: (q: InitialQueryBuilder) => QueryBuilder<TContext> | undefined | null,
 ) {
-  const generation = useTasksUi((state) => state.syncGeneration);
   const [attempt, setAttempt] = useState<{ count: number; failedAt: number | null }>({
     count: 0,
     failedAt: null,
   });
   const live = useLiveQuery({ queryKey: [...queryKey, attempt.count], query });
+  // Healthy queries already subscribe to their rows. Only failed ones need the retry clock.
+  const generation = useTasksUi((state) => (live.isError ? state.syncGeneration : null));
   // A live query stays failed, so the retry is a new one; sync has re-read the failed subsets.
   if (live.isError && attempt.failedAt === null) {
     setAttempt({ count: attempt.count, failedAt: generation });

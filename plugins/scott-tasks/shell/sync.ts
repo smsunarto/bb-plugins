@@ -10,10 +10,12 @@ import {
   countAttachments,
   deleteServerTask,
   describeTaskThreadsSubset,
+  listAllTasks,
   reconcileRememberedTaskRecords,
   showsAttachmentCount,
   writeServerTask,
 } from "./collections.js";
+import type { Task } from "../shared/contract.js";
 import { tasksKeys, tasksQueryClient, tasksRpc } from "./query.js";
 import { useTasksUi } from "./ui-store.js";
 
@@ -119,14 +121,16 @@ const patching = new Map<string, Promise<void>>();
 const repatch = new Set<string>();
 
 /** Re-read one task into the collection; a signal during the read queues one more. */
-function patchTask(taskId: string): Promise<void> {
+function patchTask(taskId: string, batch?: Promise<ReadonlyMap<string, Task>>): Promise<void> {
   const running = patching.get(taskId);
   if (running) {
     repatch.add(taskId);
     return running;
   }
   const run = (async () => {
-    const { task } = await tasksRpc().call("getTask", { taskId });
+    const task = batch
+      ? ((await batch).get(taskId) ?? null)
+      : (await tasksRpc().call("getTask", { taskId })).task;
     if (task === null) {
       await deleteServerTask(taskId);
     } else {
@@ -140,6 +144,18 @@ function patchTask(taskId: string): Promise<void> {
   });
   patching.set(taskId, run);
   return run;
+}
+
+/** Share the read, keeping each task's in-flight guard and trailing update independent. */
+async function patchTasks(taskIds: readonly string[]): Promise<void> {
+  const unread = taskIds.filter((id) => !patching.has(id));
+  const batch =
+    unread.length > 1
+      ? listAllTasks(tasksRpc(), { taskIds: unread }).then(
+          (tasks) => new Map(tasks.map((task) => [task.id, task])),
+        )
+      : undefined;
+  await Promise.all(taskIds.map((id) => patchTask(id, batch)));
 }
 
 /**
@@ -235,7 +251,7 @@ function applyTaskSignals(batch: SignalBatch): void {
   // Patch only the rows that changed; a failed patch falls back to a full re-read.
   const taskIds = batch.ids("tasks:changed");
   batch.patches.push(
-    Promise.all(taskIds.map(patchTask)).catch(() => refresh(["tasks"])),
+    patchTasks(taskIds).catch(() => refresh(["tasks"])),
     patchAttachmentCounts(taskIds).catch(() => refresh(["attachmentCounts"])),
   );
   for (const taskId of taskIds) {

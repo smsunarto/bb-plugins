@@ -237,6 +237,31 @@ describe("the Tasks list with hundreds of tasks", () => {
     expect(top).toBe(lines * ROW);
   });
 
+  it("reuses offscreen subtasks on selection but updates the pinned row's position after folding", () => {
+    const read = vi.fn(() => [{ id: "s", text: "Offscreen", done: false }]);
+    const tasks = Array.from({ length: 500 }, (_, i) => T(i));
+    Object.defineProperty(tasks[300], "checklist", { get: read });
+    const model = new Model({ tasks, sessions: [], tags: [], nextNum: 501 });
+    draw(model);
+    expect(read).toHaveBeenCalled();
+    read.mockClear();
+    setUI({ sel: { kind: "task", id: "t499" } });
+    draw(model);
+    const gap = () => {
+      const pinned = host.querySelector<HTMLElement>('.row[data-task="t499"]')!;
+      const spacer = pinned.previousElementSibling;
+      if (!(spacer instanceof HTMLElement)) throw new Error("Missing spacer");
+      return parseFloat(spacer.style.height);
+    };
+    const before = gap();
+    expect(before).toBeGreaterThan(300 * ROW);
+    expect(read).not.toHaveBeenCalled();
+    setUI({ folded: { t300: true } });
+    draw(model);
+    expect(gap()).toBe(before - ROW);
+    expect(ids().at(-1)).toBe("t499");
+  });
+
   // Workspace: quick add scrolls to the task it made, so that row is drawn wherever it sorts (no fill, a688).
   it("draws a just-created row far off screen, so quick add can scroll to it", () => {
     draw(m);

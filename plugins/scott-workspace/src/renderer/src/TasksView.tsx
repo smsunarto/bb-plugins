@@ -126,7 +126,11 @@ export function HiddenTray({ board = false }: { board?: boolean }): ReactElement
   const ui = useUI(),
     m = useModel(),
     t = useT();
-  const hs = hiddenStatuses(m, ui);
+  const today = todayKey();
+  const hs = useMemo(
+    () => hiddenStatuses(m, ui),
+    [m, ui.tag, ui.project, ui.pjTab, ui.hidden, ui.filters, today, t],
+  );
   if (!hs.length) return null;
   return (
     <div className={board ? "hidden-tray bcol-hidden" : "hidden-tray"}>
@@ -764,7 +768,7 @@ function ProjectSection({
     p = m.project(section.project),
     shut = !!ui.collapsed[section.key];
   const open = gs.reduce(
-    (n, g) => n + g.items.filter((x) => OPEN_STATUSES.includes(x.status)).length,
+    (n, g) => n + (g.status && OPEN_STATUSES.includes(g.status) ? g.items.length : 0),
     0,
   );
   return (
@@ -1212,23 +1216,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
   const cols = [D.prio ? "16px" : "", D.id ? "48px" : "", "16px", "minmax(0,1fr)", "auto"]
     .filter(Boolean)
     .join(" ");
-  const gs = useMemo(
-    () => groups(m, ui),
-    [
-      m,
-      ui.tag,
-      ui.group,
-      ui.order,
-      ui.showEmpty,
-      ui.hidden,
-      ui.filters,
-      ui.project,
-      ui.pjTab,
-      ui.layout,
-      ui.tick,
-      t,
-    ],
-  );
+  const gs = groups(m, ui);
   const list = useRef<HTMLDivElement | null>(null);
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const listRef = useCallback((n: HTMLDivElement | null) => {
@@ -1237,30 +1225,33 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
   }, []);
   const adding = useAddingSub(),
     keep = useKept();
-  // Workspace: what the list shows and in what order, so rows glide only when it changes (motion.ts).
+  const rowH = ui.density === "compact" ? 33 : 40;
+  const sizes = rowSizes.get(ui.density) ?? rowSizes.set(ui.density, new Map()).get(ui.density)!;
+  const [measurement, remeasure] = useState(0);
+  // Selection and scroll move the window over these lines without rebuilding all the offscreen rows.
+  const layout = useMemo(() => {
+    if (ui.layout !== "list") return [];
+    return gs.map((g) => {
+      if (g.section && ui.collapsed[g.section.key]) return { signature: g.key + "~" };
+      const folded = groupFolded(ui.collapsed, g);
+      const lines = linesOf(g, ui, adding);
+      const index = new Map(lines.map((line, i) => [line.key, i]));
+      return {
+        signature: g.key + (folded ? "-" : "+") + lines.map((l) => l.key).join(","),
+        g,
+        folded,
+        lines,
+        index,
+        offsets: offsetsOf(lines.map((l) => sizes.get(l.key) ?? rowH)),
+      };
+    });
+  }, [gs, ui.layout, ui.collapsed, ui.folded, ui.showSubtasks, adding, sizes, rowH, measurement]);
   const order = useMemo(
-    () =>
-      ui.layout !== "list"
-        ? ""
-        : `${ui.density}|` +
-          gs
-            .map((g) =>
-              g.section && ui.collapsed[g.section.key]
-                ? `${g.key}~`
-                : `${g.key}${groupFolded(ui.collapsed, g) ? "-" : "+"}${linesOf(g, ui, adding)
-                    .map((l) => l.key)
-                    .join(",")}`,
-            )
-            .join("|"),
-    // linesOf reads only showSubtasks and folded from ui.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [gs, ui.layout, ui.density, ui.collapsed, ui.folded, ui.showSubtasks, adding],
+    () => ui.density + "|" + layout.map((x) => x.signature).join("|"),
+    [ui.density, layout],
   );
   useFlip(list, order);
   const view = useScrollWindow(listEl);
-  const rowH = ui.density === "compact" ? 33 : 40;
-  const sizes = rowSizes.get(ui.density) ?? rowSizes.set(ui.density, new Map()).get(ui.density)!;
-  const [, remeasure] = useState(0);
   const byKey = useRef(new Map<string, Group>());
   byKey.current = new Map(gs.map((g) => [g.key, g]));
   const groupOf = useCallback((k: string) => byKey.current.get(k), []);
@@ -1281,19 +1272,21 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     to = view.top + 2 * view.h;
   const blocks = new Map<string, ReactElement>();
   let y = 0;
-  for (const g of ui.layout === "list" ? gs : []) {
-    if (g.section && ui.collapsed[g.section.key]) continue;
-    const folded = groupFolded(ui.collapsed, g),
-      lines = linesOf(g, ui, adding);
-    const offsets = offsetsOf(lines.map((l) => sizes.get(l.key) ?? rowH)),
-      top = y + (groupGaps.get(g.key) ?? GAP);
+  for (const { g, folded, lines, offsets, index } of layout) {
+    if (!g) continue;
+    const pinned: number[] = [];
+    for (const key of pins) {
+      const at = key ? index.get(key) : undefined;
+      if (at !== undefined) pinned.push(at);
+    }
+    const top = y + (groupGaps.get(g.key) ?? GAP);
     y = top + (folded ? 0 : g.items.length ? offsets[offsets.length - 1] : rowH);
     // A folded group keeps its first screen of rows mounted, so folding and unfolding glide with the rows in place.
     const runs = windowRuns(
       offsets,
       folded ? Math.max(from - top, 0) : from - top,
       folded ? Math.min(to - top, view.h) : to - top,
-      lines.flatMap((l, i) => (pins.has(l.key) ? [i] : [])),
+      pinned,
     );
     const out: ReactElement[] = [];
     for (const r of runs) {
@@ -1472,7 +1465,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
           <HiddenTray />
         </div>
       ) : ui.layout === "board" ? (
-        <Board groups={gs} />
+        <Board groups={gs} picks={picks} />
       ) : (
         <div
           ref={listRef}

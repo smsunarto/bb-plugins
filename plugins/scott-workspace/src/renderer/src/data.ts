@@ -283,6 +283,9 @@ async function load(c: Client): Promise<void> {
     }
     snap ??= await c.snapshot();
     if (c !== client) return;
+    // A repeated signal after our own refresh can reuse the model. Pending writes still need
+    // reconciliation even on an empty delta (their answers may have just arrived).
+    const unchanged = snap === confirmed && !pending.length;
     if (!confirmed || snap.revision >= confirmed.revision) {
       // Changes reconcile only the tasks they name; a whole snapshot reconciles every task it holds.
       if (delta) {
@@ -292,7 +295,8 @@ async function load(c: Client): Promise<void> {
       confirmed = snap;
     }
     conn = { ready: true, error: null };
-    rebuild();
+    if (unchanged) emit();
+    else rebuild();
     for (const fn of reached) fn();
   } catch (e) {
     conn = { ready: conn.ready, error: errorText(e) };

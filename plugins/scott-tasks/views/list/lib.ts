@@ -9,11 +9,6 @@ import type { TaskSort } from "../../shared/pagination.js";
 import { sortTasks } from "../../shared/sort.js";
 import { threadAgentName } from "../../shared/task-thread.js";
 
-export interface SubTaskProgress {
-  done: number;
-  total: number;
-}
-
 export const STATUS_LABELS: Record<TaskStatus, string> = {
   backlog: "Backlog",
   todo: "Todo",
@@ -171,8 +166,7 @@ export function matchesFilters(
   );
 }
 
-export function matchesSearch(task: Task, search: string): boolean {
-  const needle = search.trim().toLowerCase();
+function matchesSearch(task: Task, needle: string): boolean {
   if (needle === "") return true;
   return task.key.toLowerCase().includes(needle) || task.title.toLowerCase().includes(needle);
 }
@@ -193,13 +187,14 @@ export interface TaskMatchCriteria {
   statuses: readonly TaskStatus[];
   priorities: readonly TaskPriority[];
   labelIds: readonly string[] | null;
-  search: string;
+  /** Trimmed and lowercased once per search. */
+  needle: string;
   activeIds: ReadonlySet<string> | null;
 }
 
 function isFiltering(criteria: TaskMatchCriteria): boolean {
   return (
-    criteria.search.trim() !== "" ||
+    criteria.needle !== "" ||
     criteria.statuses.length > 0 ||
     criteria.priorities.length > 0 ||
     criteria.labelIds !== null ||
@@ -224,11 +219,11 @@ export function parentIsOpen(
   return expanded.includes(parentId) || parentIsForcedOpen(parentId, criteria, visibleChildren);
 }
 
-export function taskMatches(task: Task, criteria: TaskMatchCriteria): boolean {
+function taskMatches(task: Task, criteria: TaskMatchCriteria): boolean {
   return (
     (criteria.activeIds === null || criteria.activeIds.has(task.id)) &&
     matchesFilters(task, criteria.statuses, criteria.priorities, criteria.labelIds) &&
-    matchesSearch(task, criteria.search)
+    matchesSearch(task, criteria.needle)
   );
 }
 
@@ -265,38 +260,31 @@ export function displayRows(
   rows: readonly Task[],
   criteria: TaskMatchCriteria,
   visibleChildren: ReadonlyMap<string, readonly Task[]>,
-): Task[] {
-  return rows.filter(
-    (task) => taskMatches(task, criteria) || (visibleChildren.get(task.id)?.length ?? 0) > 0,
-  );
-}
-
-export function childrenForList(
-  all: ReadonlyMap<string, readonly Task[]>,
-  criteria: TaskMatchCriteria,
-  sort: TaskSort,
 ) {
-  const visible = visibleChildrenByParent(all, criteria, sort);
-  const totals = new Map<string, SubTaskProgress>();
-  for (const [parentId, children] of all) {
-    totals.set(parentId, {
-      done: children.filter((child) => child.status === "done").length,
-      total: children.length,
-    });
-  }
-  return { visible, totals };
-}
-
-export function listTaskCount(
-  rows: readonly Task[],
-  criteria: TaskMatchCriteria,
-  visibleChildren: ReadonlyMap<string, readonly Task[]>,
-): number {
-  if (!isFiltering(criteria)) return rows.length;
+  // A matching child can keep an unmatched parent visible. Decide its styling
+  // and the match count here so neither counting nor scrolling repeats the search.
+  const mutedParentIds = new Set<string>();
+  if (!isFiltering(criteria)) return { tasks: rows, count: rows.length, mutedParentIds };
+  const tasks: Task[] = [];
   let count = 0;
   for (const task of rows) {
-    if (taskMatches(task, criteria)) count += 1;
-    count += visibleChildren.get(task.id)?.length ?? 0;
+    const childCount = visibleChildren.get(task.id)?.length ?? 0;
+    if (taskMatches(task, criteria)) count++;
+    else if (childCount > 0) mutedParentIds.add(task.id);
+    else continue;
+    tasks.push(task);
+    count += childCount;
   }
-  return count;
+  return { tasks, count, mutedParentIds };
+}
+
+/** Progress includes filtered-out children. Equal labels keep memoized rows stable across edits. */
+export function subTaskProgress(all: ReadonlyMap<string, readonly Task[]>) {
+  const progress = new Map<string, string>();
+  for (const [parentId, children] of all) {
+    let done = 0;
+    for (const child of children) if (child.status === "done") done++;
+    progress.set(parentId, `${done}/${children.length}`);
+  }
+  return progress;
 }

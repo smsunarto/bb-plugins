@@ -47,15 +47,14 @@ import {
 } from "./scroll-restoration.js";
 import {
   childrenByParent,
-  childrenForList,
+  visibleChildrenByParent,
   displayRows,
   groupTasksByStatus,
   labelFilterOptions,
-  listTaskCount,
+  subTaskProgress,
   parentIsForcedOpen,
   selectedLabelIds,
   STATUS_LABELS,
-  taskMatches,
   widestKeysByPrefix,
   type TaskMatchCriteria,
 } from "./lib.js";
@@ -215,8 +214,8 @@ interface ListStatusSectionProps {
   isCollapsed: boolean;
   onToggleCollapse: (status: TaskStatus) => void;
   onNewTask: (status: TaskStatus) => void;
-  matchCriteria: TaskMatchCriteria;
-  childTotals: ReadonlyMap<string, { total: number; done: number }>;
+  mutedParentIds: ReadonlySet<string>;
+  childProgress: ReadonlyMap<string, string>;
   onToggleSubTasks: (taskId: string) => void;
   activeThreads: ReadonlyMap<string, readonly TaskThread[]>;
   projectsById: ReadonlyMap<string, Project>;
@@ -240,8 +239,8 @@ function ListStatusSection({
   isCollapsed,
   onToggleCollapse,
   onNewTask,
-  matchCriteria,
-  childTotals,
+  mutedParentIds,
+  childProgress,
   onToggleSubTasks,
   activeThreads,
   projectsById,
@@ -305,8 +304,8 @@ function ListStatusSection({
                 key={task.id}
                 task={task}
                 child={child}
-                muted={!taskMatches(task, matchCriteria)}
-                subTasks={child ? undefined : childTotals.get(task.id)}
+                muted={mutedParentIds.has(task.id)}
+                subTaskProgress={child ? undefined : childProgress.get(task.id)}
                 subTasksOpen={open}
                 subTasksLocked={locked}
                 onToggleSubTasks={child ? undefined : onToggleSubTasks}
@@ -512,28 +511,27 @@ function useListTaskGroups(options: {
       statuses: backlogOnly ? EMPTY_STATUSES : filters.statuses,
       priorities: filters.priorities,
       labelIds,
-      search,
+      needle: search.trim().toLowerCase(),
       activeIds,
     }),
     [backlogOnly, filters.statuses, filters.priorities, labelIds, search, activeIds],
   );
-  const { visible: visibleChildren, totals: childTotals } = useMemo(
-    () => childrenForList(allChildrenByParent, matchCriteria, sort),
+  const childProgress = useMemo(() => subTaskProgress(allChildrenByParent), [allChildrenByParent]);
+  const visibleChildren = useMemo(
+    () => visibleChildrenByParent(allChildrenByParent, matchCriteria, sort),
     [allChildrenByParent, matchCriteria, sort],
   );
-  const displayTasks = useMemo(
+  const {
+    tasks: displayTasks,
+    count,
+    mutedParentIds,
+  } = useMemo(
     () => displayRows(topLevelTasks, matchCriteria, visibleChildren),
     [topLevelTasks, matchCriteria, visibleChildren],
   );
   const emptyWhilePending =
     tasksQuery.phase === "ready" && displayTasks.length === 0 && tasksQuery.closedPending;
-  const taskCount = useMemo(
-    () =>
-      tasksQuery.phase === "ready" && !emptyWhilePending
-        ? listTaskCount(displayTasks, matchCriteria, visibleChildren)
-        : undefined,
-    [tasksQuery.phase, emptyWhilePending, displayTasks, matchCriteria, visibleChildren],
-  );
+  const taskCount = tasksQuery.phase === "ready" && !emptyWhilePending ? count : undefined;
   const widestKeys = useMemo(() => widestKeysByPrefix(loadedTasks), [loadedTasks]);
   const groups = useMemo(
     () => buildStatusGroups(displayTasks, sort, expanded, matchCriteria, visibleChildren),
@@ -544,8 +542,8 @@ function useListTaskGroups(options: {
     [collapsed, groups],
   );
   return {
-    matchCriteria,
-    childTotals,
+    mutedParentIds,
+    childProgress,
     displayTasks,
     emptyWhilePending,
     taskCount,
@@ -834,8 +832,8 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
     projectsById,
   } = useListLabelsAndProjects(projectId, controls.filters.labelNames);
   const {
-    matchCriteria,
-    childTotals,
+    mutedParentIds,
+    childProgress,
     displayTasks,
     emptyWhilePending,
     taskCount,
@@ -953,8 +951,8 @@ export function ListView({ projectId, scope, resume, onOpenTask, onError: push }
             onToggleCollapse={controls.handleToggleCollapse}
             onClearFilters={controls.handleClearFilters}
             onOpenNewTask={openNewTask}
-            matchCriteria={matchCriteria}
-            childTotals={childTotals}
+            mutedParentIds={mutedParentIds}
+            childProgress={childProgress}
             onToggleSubTasks={controls.toggleSubTasks}
             activeThreads={activeThreads}
             projectsById={projectsById}

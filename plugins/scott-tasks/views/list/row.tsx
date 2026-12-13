@@ -23,7 +23,6 @@ import {
   formatUpdatedAt,
   isTaskOverdue,
   partitionLabels,
-  type SubTaskProgress,
 } from "./lib.js";
 import type { EditFn } from "./property-menus.js";
 import {
@@ -138,7 +137,7 @@ interface TaskRowProps {
   task: Task;
   child?: boolean;
   muted?: boolean;
-  subTasks?: SubTaskProgress;
+  subTaskProgress?: string;
   subTasksOpen?: boolean;
   subTasksLocked?: boolean;
   onToggleSubTasks?: (taskId: string) => void;
@@ -278,13 +277,13 @@ function RowSelection({
 
 function RowTitle({
   task,
-  subTasks,
+  subTaskProgress,
   subTasksOpen,
   subTasksLocked,
   onToggleSubTasks,
 }: {
   task: Task;
-  subTasks: SubTaskProgress | undefined;
+  subTaskProgress: string | undefined;
   subTasksOpen: boolean;
   subTasksLocked: boolean;
   onToggleSubTasks: ((taskId: string) => void) | undefined;
@@ -293,13 +292,13 @@ function RowTitle({
     <span
       className={cn(
         "pointer-events-none relative col-start-2 row-start-1 flex min-w-0 items-center gap-1.5 pointer-fine:@md:col-start-4",
-        subTasks === undefined ? "pointer-coarse:self-end" : "pointer-coarse:self-center",
+        subTaskProgress === undefined ? "pointer-coarse:self-end" : "pointer-coarse:self-center",
       )}
     >
       <span className="min-w-0 truncate text-sm font-semibold pointer-fine:@md:text-[0.9375rem] pointer-fine:@md:font-medium">
         {task.title}
       </span>
-      {subTasks !== undefined ? (
+      {subTaskProgress !== undefined ? (
         <CompactButton
           type="button"
           variant="outline"
@@ -311,7 +310,7 @@ function RowTitle({
           className="pointer-events-auto relative z-10 h-5 shrink-0 gap-0.5 px-1.5 text-2xs tabular-nums text-muted-foreground disabled:opacity-70 pointer-coarse:h-11 pointer-coarse:min-w-11"
         >
           <Icon name={subTasksOpen ? "ChevronDown" : "ChevronRight"} className="size-3" />
-          {subTasks.done}/{subTasks.total}
+          {subTaskProgress}
         </CompactButton>
       ) : null}
     </span>
@@ -389,7 +388,7 @@ export const TaskRow = memo(function TaskRow({
   task,
   child = false,
   muted = false,
-  subTasks,
+  subTaskProgress,
   subTasksOpen = false,
   subTasksLocked = false,
   onToggleSubTasks,
@@ -431,7 +430,7 @@ export const TaskRow = memo(function TaskRow({
         aria-busy={pending || undefined}
         className={cn(
           "group relative grid min-h-14 w-full grid-cols-[2.75rem_minmax(0,1fr)] grid-rows-[1.75rem_1.75rem] items-center gap-x-2 px-3 text-left hover:bg-state-hover pointer-coarse:grid-rows-[2rem_2.25rem]",
-          subTasks !== undefined && "pointer-coarse:grid-rows-[2.75rem_2.75rem]",
+          subTaskProgress !== undefined && "pointer-coarse:grid-rows-[2.75rem_2.75rem]",
           "pointer-fine:@md:h-9 pointer-fine:@md:min-h-9 pointer-fine:@md:grid-cols-[1.25rem_var(--task-key-width,3.7rem)_1.25rem_minmax(0,1fr)_minmax(0,9rem)_2.25rem_4.25rem] pointer-fine:@md:grid-rows-1 pointer-fine:@md:pl-7 pointer-fine:@md:pr-6",
           child && "pl-9 pointer-fine:@md:pl-12",
           selected && "bg-surface-selected",
@@ -478,7 +477,7 @@ export const TaskRow = memo(function TaskRow({
         />
         <RowTitle
           task={task}
-          subTasks={subTasks}
+          subTaskProgress={subTaskProgress}
           subTasksOpen={subTasksOpen}
           subTasksLocked={subTasksLocked}
           onToggleSubTasks={onToggleSubTasks}

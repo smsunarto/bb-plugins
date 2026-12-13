@@ -4,12 +4,12 @@ import {
   activeWorkLabel,
   isTaskOverdue,
   childrenByParent,
-  childrenForList,
+  visibleChildrenByParent,
   displayRows,
   formatDueDate,
   groupTasksByStatus,
   labelFilterOptions,
-  listTaskCount,
+  subTaskProgress,
   parentIsOpen,
   partitionLabels,
   selectedLabelIds,
@@ -159,7 +159,7 @@ describe("sub-task matching and widest keys", () => {
     statuses: [],
     priorities: [],
     labelIds: null,
-    search: "",
+    needle: "",
     activeIds: null,
   };
 
@@ -180,20 +180,26 @@ describe("sub-task matching and widest keys", () => {
       key: "TSK-13",
     });
     const grouped = childrenByParent([parent, doneChild, otherChild]);
-    const criteria: TaskMatchCriteria = { ...emptyCriteria, search: "needle" };
-    const { visible, totals } = childrenForList(grouped, criteria, "manual");
+    const criteria: TaskMatchCriteria = { ...emptyCriteria, needle: "needle" };
+    const visible = visibleChildrenByParent(grouped, criteria, "manual");
 
-    expect(totals.get(parent.id)).toEqual({ done: 1, total: 2 });
+    expect(subTaskProgress(grouped).get(parent.id)).toBe("1/2");
     expect(visible.get(parent.id)?.map((t) => t.id)).toEqual([doneChild.id]);
-    expect(displayRows([parent], criteria, visible).map((t) => t.id)).toEqual([parent.id]);
+    expect(displayRows([parent], criteria, visible)).toEqual({
+      tasks: [parent],
+      count: 1,
+      mutedParentIds: new Set([parent.id]),
+    });
     expect(parentIsOpen(parent.id, [], criteria, visible)).toBe(true);
-    expect(listTaskCount([parent], criteria, visible)).toBe(1);
-    expect(listTaskCount([parent], emptyCriteria, visible)).toBe(1);
+    expect(displayRows([parent], emptyCriteria, visible).count).toBe(1);
     expect(widestKeysByPrefix([parent, doneChild, otherChild])).toEqual(["TSK-12"]);
 
     const bothMatch: TaskMatchCriteria = { ...emptyCriteria, statuses: ["todo"] };
-    const { visible: todoVisible } = childrenForList(grouped, bothMatch, "manual");
-    expect(displayRows([parent], bothMatch, todoVisible)).toHaveLength(1);
-    expect(listTaskCount([parent], bothMatch, todoVisible)).toBe(2);
+    const todoVisible = visibleChildrenByParent(grouped, bothMatch, "manual");
+    expect(displayRows([parent], bothMatch, todoVisible)).toEqual({
+      tasks: [parent],
+      count: 2,
+      mutedParentIds: new Set(),
+    });
   });
 });

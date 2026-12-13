@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeTask, rpcInput } from "../test-fixtures.js";
 import type { Task } from "../shared/contract.js";
+import * as filterBar from "../views/list/filter-bar.js";
+import * as menus from "../views/list/property-menus.js";
 
 if (!window.matchMedia) {
   window.matchMedia = (query: string) => ({
@@ -53,7 +55,7 @@ interface Counters {
   countTaskAttachments: string[];
 }
 
-function trackedRpc(store: Map<string, Task>, counters: Counters) {
+function trackedRpc(store: Map<string, Task>, counters: Counters, batchGate?: Promise<void>) {
   const handlers = {
     listProjects: () => ({ projects: [project] }),
     listFolders: () => ({ folders: [] }),
@@ -66,8 +68,12 @@ function trackedRpc(store: Map<string, Task>, counters: Counters) {
     listTaskThreads: () => ({ taskThreads: [] }),
     listActiveTaskThreads: () => ({ taskThreads: [] }),
     getTaskByKey: () => ({ task: null }),
-    listTasks: (input: { statuses?: string[] }) => {
+    listTasks: (input: { statuses?: string[]; taskIds?: string[] }) => {
       counters.listTasks += 1;
+      if (input.taskIds) {
+        const tasks = input.taskIds.flatMap((id) => store.get(id) ?? []);
+        return batchGate ? batchGate.then(() => ({ tasks })) : { tasks };
+      }
       return {
         tasks: [...store.values()].filter(
           (entry) =>
@@ -105,6 +111,82 @@ afterEach(() => {
 });
 
 describe("incremental task list updates", () => {
+  it("skips the healthy list on comments and only redraws a row when its progress changes", async () => {
+    const parent = { ...task("TSK-1", "todo", 1), title: "Parent" };
+    const child = { ...task("TSK-2", "todo", 2), parentTaskId: parent.id };
+    const store = seed(parent, child);
+    const bar = vi.spyOn(filterBar, "ListFilterBar");
+    // Each row renders its own context menu, inside the row's memo boundary.
+    const row = vi.spyOn(menus, "TaskContextMenu");
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "all" },
+      { rpc: trackedRpc(store, counters()) },
+    );
+    await slot.findByText("0/1");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await flushBatch();
+    bar.mockClear();
+    row.mockClear();
+    await slot.emitRealtime("comments:changed", { taskId: parent.id });
+    await flushBatch();
+    expect(bar).not.toHaveBeenCalled();
+
+    const search = slot.getByLabelText("Search tasks");
+    for (const value of ["P", "  PAre "]) {
+      fireEvent.change(search, { target: { value } });
+      expect(slot.getByText("Parent")).toBeTruthy();
+      expect(slot.getByText("1 task")).toBeTruthy();
+    }
+    expect(bar).toHaveBeenCalled();
+    expect(row).not.toHaveBeenCalled();
+    store.set(child.id, { ...child, status: "done" });
+    await slot.emitRealtime("tasks:changed", { taskId: child.id });
+    await flushBatch();
+    vi.useRealTimers();
+    await slot.findByText("1/1");
+    expect(row).toHaveBeenCalled();
+  });
+
+  it("reads a burst by ID, handles deletion and follows up only the task changed mid-read", async () => {
+    const first = task("TSK-1", "todo", 1);
+    const second = task("TSK-2", "todo", 2);
+    const third = task("TSK-3", "todo", 3);
+    const store = seed(first, second, third);
+    const gate = readGate();
+    const calls = counters();
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "all" },
+      { rpc: trackedRpc(store, calls, gate.promise) },
+    );
+    await slot.findByText(second.title);
+    const baseline = calls.listTasks;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    store.delete(second.id);
+    await slot.emitRealtime("tasks:changed", { taskId: first.id });
+    await slot.emitRealtime("tasks:changed", { taskId: second.id });
+    await flushBatch();
+    expect(calls.getTask).toEqual([]);
+    expect(calls.listTasks).toBe(baseline + 1);
+    expect(slot.inspection.rpcCalls).toContainEqual({
+      method: "listTasks",
+      input: expect.objectContaining({ taskIds: [first.id, second.id] }),
+    });
+    store.set(first.id, { ...first, title: "Latest" });
+    await slot.emitRealtime("tasks:changed", { taskId: first.id });
+    await flushBatch();
+    expect(calls.getTask).toEqual([]);
+    gate.resolve();
+    await flushBatch();
+    vi.useRealTimers();
+    await slot.findByText("Latest");
+    expect(slot.queryByText(second.title)).toBeNull();
+    expect(slot.getByText(third.title)).toBeTruthy();
+    expect(calls.getTask).toEqual([first.id]);
+    expect(calls.listTasks).toBe(baseline + 1);
+  });
+
   it("patches one row per burst instead of refetching the list", async () => {
     const first = task("TSK-1", "todo", 1);
     const second = task("TSK-2", "in_progress", 2);

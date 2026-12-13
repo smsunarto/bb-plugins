@@ -7,9 +7,18 @@ import { makeTask } from "../../test-fixtures.js";
 import { TasksDataRoot } from "../../shell/data-root.js";
 
 vi.mock("../../shell/routes.js", () => ({ useTasksNavigation: () => ({ go() {} }) }));
-vi.mock("../../editor/tasks-editor.js", () => ({ TasksEditor: () => null }));
+vi.mock("../../editor/tasks-editor.js", () => ({
+  TasksEditor: ({ value, onChange }: { value: string; onChange(value: string): void }) => (
+    <textarea
+      aria-label="Description"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
+const renderActivity = vi.hoisted(() => vi.fn(() => null));
 vi.mock("../activity/task-activity.js", () => ({
-  TaskActivity: () => null,
+  TaskActivity: renderActivity,
   TaskCommentComposer: () => null,
 }));
 vi.mock("./threads.js", () => ({ ThreadsSection: () => null }));
@@ -59,8 +68,32 @@ function mount(update: () => Promise<unknown>) {
 type Slot = ReturnType<typeof mount>;
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   server = task;
   readTask = () => ({ task: server });
+});
+
+it("keeps description typing out of activity and flushes the latest draft on exit", async () => {
+  const update = vi.fn(async () => ({ ok: true }));
+  const slot = mount(update);
+  const description = await slot.findByLabelText("Description");
+  expect(renderActivity).toHaveBeenCalled();
+  renderActivity.mockClear();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  for (const value of ["D", "Dr", "Dra", "Draf", "Draft"]) {
+    fireEvent.change(description, { target: { value } });
+    expect(slot.getByDisplayValue(value)).toBe(description);
+  }
+  expect(renderActivity).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  slot.unmount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(slot.inspection.rpcCalls.filter(({ method }) => method === "updateTask")).toEqual([
+    { method: "updateTask", input: { taskId: task.id, description: "Draft" } },
+  ]);
 });
 
 async function refetch(slot: Slot, next: Task) {

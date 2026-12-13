@@ -197,8 +197,7 @@ function DetailSkeleton() {
 type TasksRpc = ReturnType<typeof useTasksRpc>;
 
 /** The description as typed: saved on a debounce, and flushed when the page leaves the task. */
-function useDescriptionDraft(task: Task, rpc: TasksRpc) {
-  const [draft, setDraft] = useState<{ taskId: string; markdown: string }>();
+function useDescriptionSaver(task: Task, rpc: TasksRpc) {
   const rpcRef = useRef(rpc);
   useLayoutEffect(() => {
     rpcRef.current = rpc;
@@ -219,13 +218,40 @@ function useDescriptionDraft(task: Task, rpc: TasksRpc) {
     return () => saverRef.current?.flush(task.id);
   }, [task.id]);
   return {
-    value: draft && draft.taskId === task.id ? draft.markdown : task.description,
-    onChange: (markdown: string) => {
-      setDraft({ taskId: task.id, markdown });
-      saverRef.current?.onChange(task.id, markdown);
-    },
+    onChange: (markdown: string) => saverRef.current?.onChange(task.id, markdown),
     flush: () => saverRef.current?.flush(task.id),
   };
+}
+
+// Keep each keystroke local to the editor. The page owns the saver so it can flush before a move.
+function DescriptionEditor({
+  task,
+  onChange,
+  onUploadImage,
+}: {
+  task: Task;
+  onChange: (markdown: string) => void;
+  onUploadImage: ReturnType<typeof useTaskAttachments>["uploadFromEditor"];
+}) {
+  const [draft, setDraft] = useState<{ taskId: string; markdown: string }>();
+  const mentionItems = useMentionItems();
+  const navigate = useBbNavigate();
+  return (
+    <TasksEditor
+      value={draft?.taskId === task.id ? draft.markdown : task.description}
+      onChange={(markdown) => {
+        setDraft({ taskId: task.id, markdown });
+        onChange(markdown);
+      }}
+      variant="doc"
+      className="min-h-20 @[45rem]:[--tasks-editor-font-size:15px]"
+      placeholder="Add a description…"
+      ariaLabel="Description"
+      onUploadImage={onUploadImage}
+      mentionItems={mentionItems}
+      onOpenThread={(threadId) => navigate.toThread(threadId)}
+    />
+  );
 }
 
 const NO_SUBTASKS: Task[] = [];
@@ -342,15 +368,13 @@ function TaskDetail({ task }: { task: Task }) {
   const pageRef = useRef<HTMLDivElement>(null);
   usePanelHeightVar(pageRef);
 
-  const description = useDescriptionDraft(task, rpc);
+  const saver = useDescriptionSaver(task, rpc);
   const projects = useProjects();
   const project = projects.data?.find((entry) => entry.id === task.projectId);
   const { parentTask, subtasks, labels, threads } = useTaskRelations(task);
   const attachments = useTaskAttachments(task.id);
-  const { moveToProject, createSubtask } = useTaskWrites(task, description.flush);
+  const { moveToProject, createSubtask } = useTaskWrites(task, saver.flush);
   const presets = usePresets();
-  const mentionItems = useMentionItems();
-  const navigate = useBbNavigate();
 
   // Title and property edits draw on the click, the same way the list's do,
   // and roll back with a toast when the write fails.
@@ -425,16 +449,10 @@ function TaskDetail({ task }: { task: Task }) {
           ) : null}
         </PropertiesRail>
         <div className="mx-auto w-full min-w-0 max-w-[49rem] px-4 pb-6 @[45rem]:col-start-1 @[45rem]:row-start-2 @[45rem]:px-8 @[70rem]:px-10">
-          <TasksEditor
-            value={description.value}
-            onChange={description.onChange}
-            variant="doc"
-            className="min-h-20 @[45rem]:[--tasks-editor-font-size:15px]"
-            placeholder="Add a description…"
-            ariaLabel="Description"
+          <DescriptionEditor
+            task={task}
+            onChange={saver.onChange}
             onUploadImage={attachments.uploadFromEditor}
-            mentionItems={mentionItems}
-            onOpenThread={(threadId) => navigate.toThread(threadId)}
           />
 
           <SubTasksSection

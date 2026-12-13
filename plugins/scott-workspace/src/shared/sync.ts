@@ -30,6 +30,15 @@ export type { ProjectCall, TagCall, UndoEntry, WorkspaceChanges };
  */
 export function applyChanges(snap: Snap, ch: WorkspaceChanges): Snap | null {
   if (ch.since !== snap.revision) return null;
+  if (
+    ch.revision === snap.revision &&
+    ch.nextNum === snap.nextNum &&
+    !ch.tasks.length &&
+    !ch.tags.length &&
+    !ch.projects.length &&
+    !ch.deleted.length
+  )
+    return snap;
   const gone = new Set(ch.deleted.map((d) => d.id));
   const merge = <T extends { _id: string }>(held: T[], changed: T[]): T[] => {
     const byId = new Map(held.map((d) => [d._id, d]));

@@ -164,6 +164,47 @@ describe("bulk steps", () => {
 });
 
 describe("reads", () => {
+  it("retires a pending write even when its revision arrived before the reply", async () => {
+    vi.resetModules();
+    const tab = await import("./data");
+    const c = fakeClient();
+    const reply = later<{ undo: []; revision: number }>();
+    c.run = () => reply.promise;
+    tab.connect(c);
+    await tab.refresh();
+    const id = "t_00000000000000000001";
+    const created = tab.run({ kind: "createTask", task: newTask, id });
+    c.changes = async (since) => ({
+      since,
+      revision: 1,
+      nextNum: 2,
+      deleted: [],
+      tags: [],
+      projects: [],
+      tasks:
+        since === 0
+          ? [
+              {
+                ...newTask,
+                _id: id,
+                _creationTime: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                checklist: [],
+                num: 1,
+              },
+            ]
+          : [],
+    });
+    await tab.refresh();
+    expect(tab.retained().pending).toBe(1);
+    reply.resolve({ undo: [], revision: 1 });
+    await created;
+    await tab.refresh();
+    expect(tab.retained().pending).toBe(0);
+    expect(tab.getModel().tasks.map((t) => t._id)).toEqual([id]);
+  });
+
   it("asks only for what changed once it holds a snapshot", async () => {
     const c = fakeClient();
     connect(c);
