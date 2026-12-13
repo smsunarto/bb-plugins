@@ -14,7 +14,6 @@ import {
   type HeaderBarTone,
 } from "@bb-plugins/header-bar";
 import {
-  experimental_usePluginId as usePluginId,
   experimental_useAppPanel as useAppPanel,
   experimental_usePanelTabs as usePanelTabs,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
@@ -22,8 +21,8 @@ import {
   useBbNavigate,
   type ExperimentalThreadHeaderRowProps,
 } from "@get-bb/plugin-sdk/app";
-import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
-import { useEffect, useMemo } from "react";
+import { useHeaderHint } from "./header-hints.ts";
+import { useMemo } from "react";
 import { DEFAULT_ICON_GLYPH, type CaptainIcon } from "../contract/icon.ts";
 import {
   captainContract,
@@ -290,16 +289,9 @@ export function CaptainHeaderRow({ threadId }: ExperimentalThreadHeaderRowProps)
       ? crewCaptainId
       : null;
 
-  // Remember only geometry. Never request a roster or expose controls on a cached hint.
-  const key = `${usePluginId()}:header-row:${threadId}`;
-  const known = useMemo(() => readStoredJson(key, (value) => value === true, false), [key]);
   const pending =
     captainIds === undefined || (hasCaptains && !isCaptain && crewCaptainId === undefined);
-  useEffect(() => {
-    if (pending) return;
-    if (captainId) writeStoredJson(key, true);
-    else removeStoredKey(key);
-  }, [key, pending, captainId]);
+  const known = useHeaderHint(threadId, captainIds, pending ? undefined : captainId);
 
   if (pending) {
     const error = captainIds === undefined ? captains.error : crewOf.error;

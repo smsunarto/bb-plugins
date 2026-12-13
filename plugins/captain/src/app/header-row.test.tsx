@@ -11,13 +11,14 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
+import type { AdoptData } from "./adopt.tsx";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
 import { deferred, loadCaptainSlots } from "../../test/app-fixtures.ts";
 
-const { headerRow } = await loadCaptainSlots();
+const { headerRow, adoptAction } = await loadCaptainSlots();
 
 afterEach(() => {
   cleanup();
@@ -51,7 +52,7 @@ const rosterOf = (
 
 type RenderOptions = {
   captains?: string[];
-  crewOf?: Record<string, string | null>;
+  crewOf?: Record<string, string | null> | Promise<Record<string, string | null>>;
   rosters?: Record<string, CrewRoster | Error | Promise<CrewRoster>>;
   panelOpen?: boolean;
   compactViewport?: boolean;
@@ -105,6 +106,7 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
         ),
         crewOf: (input: unknown) => {
           calls.push({ method: "crewOf", input });
+          if (crewOfMap instanceof Promise) return crewOfMap;
           const { keys = [] } = (input ?? {}) as { keys?: string[] };
           return Object.fromEntries(keys.map((key) => [key, crewOfMap[key] ?? null]));
         },
@@ -349,12 +351,65 @@ test.each([CAPTAIN_A, CREW_1])(
   },
 );
 
-test("reserves a remembered row synchronously and drops it on lost membership", async () => {
-  const key = `captain:header-row:${CREW_1}`;
-  localStorage.setItem(key, "true");
-  const { calls } = renderHeader(CREW_1);
+async function visitCrew() {
+  const { slot } = renderHeader(CREW_1, { crewOf: { [CREW_1]: CAPTAIN_A } });
+  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).slots.lineage?.label).toBe("Plugins"));
+  slot.unmount();
+}
+
+test("reopens with a placeholder only until membership loss is known", async () => {
+  await visitCrew();
+  const membership = deferred<Record<string, string | null>>();
+  const { slot, calls } = renderHeader(CREW_1, { crewOf: membership.promise });
   expect(getResolvedHeaderBar(CREW_1).slots.lineage?.label).toBe("Loading crew…");
-  await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
-  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+  await waitFor(() => expect(calls.some((call) => call.method === "crewOf")).toBe(true));
+  membership.resolve({ [CREW_1]: null });
+  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true));
   expect(calls.some((call) => call.method === "crewRoster")).toBe(false);
+  slot.unmount();
+
+  renderHeader(CREW_1, { crewOf: deferred<Record<string, string | null>>().promise });
+  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+});
+
+test.each(["crew removed", "Captain archived"])(
+  "no flash on reopen after the sidebar learns %s",
+  async (reason) => {
+    await visitCrew();
+    const input = { threadIds: [CREW_1], experimental_threads: [] };
+    function Sidebar() {
+      const data = adoptAction.useData!(input) as AdoptData | null;
+      return data && (!data.captains.has(CAPTAIN_A) || data.crewOf[CREW_1] === null) ? (
+        <span>Membership checked</span>
+      ) : null;
+    }
+    const sidebar = renderSlot({ ...headerRow, component: Sidebar } as never, {} as never, {
+      experimental_rpcContract: captainContract,
+      pluginId: "captain",
+      rpc: {
+        captains: () => ({ ids: [reason === "crew removed" ? CAPTAIN_A : CAPTAIN_B] }),
+        crewOf: () =>
+          reason === "crew removed"
+            ? { [CREW_1]: null }
+            : deferred<Record<string, string | null>>().promise,
+      },
+    });
+    await screen.findByText("Membership checked");
+    sidebar.unmount();
+    renderHeader(CREW_1, { crewOf: deferred<Record<string, string | null>>().promise });
+    expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+  },
+);
+
+test("drops the previous Captain's hint without waiting for crewOf", async () => {
+  await visitCrew();
+  const { calls, slot } = renderHeader(CREW_1, {
+    captains: [CAPTAIN_B],
+    crewOf: deferred<Record<string, string | null>>().promise,
+  });
+  await waitFor(() => expect(calls.some((call) => call.method === "crewOf")).toBe(true));
+  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+  slot.unmount();
+  renderHeader(CREW_1);
+  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
 });
