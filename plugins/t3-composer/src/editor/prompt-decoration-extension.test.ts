@@ -9,6 +9,7 @@ import {
   refreshPromptDecorations,
   type PromptDecorationExtensionOptions,
 } from "./prompt-decoration-extension";
+import * as serialization from "./prompt-editor-serialization";
 import { promptEditorExtensions } from "./prompt-editor-extensions";
 import {
   promptEditorSerializationFromDoc,
@@ -89,6 +90,79 @@ describe("PromptDecorationExtension", () => {
     expect(decorationClasses(editor)).toContain("plugin-beta");
     expect(promptEditorValueFromDoc(editor.state.doc)).toEqual(before);
     editor.destroy();
+  });
+
+  it("skips position mapping without sources and paints when a source arrives", () => {
+    let enabled = false;
+    const editor = createEditor(paragraphContent("note"), {
+      getDecorationSources: () => (enabled ? [highlightSource] : []),
+    });
+    try {
+      const mapped = vi.spyOn(serialization, "promptEditorSerializationFromDoc");
+      editor.commands.insertContentAt(5, " highlight");
+      expect(promptEditorValueFromDoc(editor.state.doc)).toEqual({
+        text: "note highlight",
+        mentions: [],
+      });
+      expect(mapped).not.toHaveBeenCalled();
+      enabled = true;
+      refreshPromptDecorations(editor);
+      expect(mapped).toHaveBeenCalledOnce();
+      expect(decorationClasses(editor)).toEqual([HIGHLIGHT_CLASS]);
+      enabled = false;
+      refreshPromptDecorations(editor);
+      expect(decorationClasses(editor)).toEqual([]);
+      expect(mapped).toHaveBeenCalledOnce();
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("paints out-of-order and overlapping ranges across line breaks without painting gaps", () => {
+    const editor = createEditor(
+      {
+        type: "doc",
+        content: ["abc", "def", "ghi"].map((text) => ({
+          type: "paragraph",
+          content: [{ type: "text", text }],
+        })),
+      },
+      {
+        getDecorationSources: () => [
+          {
+            id: "ranges",
+            generation: 1,
+            effects: [
+              {
+                id: "overlap",
+                className: HIGHLIGHT_CLASS,
+                match: () => [
+                  { from: 9, to: 50 },
+                  { from: 3, to: 4 },
+                  { from: 1, to: 6 },
+                  { from: 5, to: 7 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    );
+    try {
+      expect(promptEditorValueFromDoc(editor.state.doc).text).toBe("abc\ndef\nghi");
+      expect(
+        getPromptDecorationSet(editor.state)
+          ?.find()
+          .map(({ from, to }) => [from, to]),
+      ).toEqual([
+        [2, 4],
+        [6, 8],
+        [7, 9],
+        [12, 14],
+      ]);
+    } finally {
+      editor.destroy();
+    }
   });
 
   it("maps serialized offsets across an atomic mention", () => {

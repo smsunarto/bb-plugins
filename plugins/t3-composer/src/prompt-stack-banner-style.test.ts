@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CARD_ATTR,
   FLAT_ROW_ATTR,
@@ -325,6 +325,44 @@ describe("mountPromptStackBannerStyle", () => {
     expect(card2.hasAttribute(CARD_ATTR)).toBe(false);
 
     dispose();
+  });
+
+  it("releases detached shells without searching removed subtrees and keeps moved shells live", async () => {
+    const dispose = mountPromptStackBannerStyle(document, new AbortController().signal);
+    const pane = document.createElement("div");
+    pane.innerHTML = "<div data-promptbox-shell><div><section></section></div></div>";
+    const shell = pane.firstElementChild!;
+    const card = pane.querySelector("section")!;
+    document.body.append(pane);
+    await flushMutations();
+    expect(card.hasAttribute(CARD_ATTR)).toBe(true);
+
+    const scan = vi.spyOn(pane, "querySelectorAll");
+    try {
+      pane.remove();
+      document.body.append(shell);
+      await flushMutations();
+      expect(card.hasAttribute(CARD_ATTR)).toBe(true);
+      expect(scan).not.toHaveBeenCalled();
+
+      const next = document.createElement("section");
+      card.replaceWith(next);
+      await flushMutations();
+      expect(card.hasAttribute(CARD_ATTR)).toBe(false);
+      expect(next.hasAttribute(CARD_ATTR)).toBe(true);
+
+      pane.append(shell);
+      document.body.append(pane);
+      await flushMutations();
+      scan.mockClear();
+      pane.remove();
+      await flushMutations();
+      expect(next.hasAttribute(CARD_ATTR)).toBe(false);
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore();
+      dispose();
+    }
   });
 
   it("tags 1-item and 2-item Background agents cards, updates cleanly on 1↔2 re-render, and cleans on dispose", async () => {

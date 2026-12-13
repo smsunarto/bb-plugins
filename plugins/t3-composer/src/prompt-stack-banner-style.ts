@@ -470,8 +470,12 @@ export function syncPromptStackCards(
   return next;
 }
 
-function collectShells(node: Node, out: Element[]): void {
-  if (!(node instanceof Element)) return;
+/** A single text node is common while streaming and cannot contain a composer. */
+function mayContainShell(nodes: NodeList): boolean {
+  return nodes.length > 1 || nodes[0] instanceof Element;
+}
+
+function collectShells(node: Element, out: Element[]): void {
   if (node.matches(SHELL)) out.push(node);
   if (node.childElementCount > 0) {
     for (const found of node.querySelectorAll(SHELL)) out.push(found);
@@ -563,21 +567,20 @@ export function mountPromptStackBannerStyle(document: Document, signal: AbortSig
 
   const bodyObserver = new MutationObserver((records) => {
     const added: Element[] = [];
-    const removed: Element[] = [];
+    let checkDisconnected = false;
     for (const record of records) {
-      // Mutations inside an already-watched shell can only add nested shells,
-      // which watchShell ignores anyway — skip scanning them on bodyObserver.
-      if (
-        watchedShells.size > 0 &&
-        record.target instanceof Element &&
-        record.target.closest(SHELL) !== null
-      ) {
+      const { addedNodes, removedNodes, target } = record;
+      checkDisconnected ||= mayContainShell(removedNodes);
+      if (!mayContainShell(addedNodes)) continue;
+      // Inside an existing shell we only find nested composers, which watchShell ignores.
+      if (watchedShells.size > 0 && target instanceof Element && target.closest(SHELL) !== null)
         continue;
-      }
-      for (const node of record.addedNodes) collectShells(node, added);
-      for (const node of record.removedNodes) collectShells(node, removed);
+      for (const node of addedNodes) if (node instanceof Element) collectShells(node, added);
     }
-    for (const shell of removed) if (!shell.isConnected) unwatchShell(shell);
+    // A removed timeline subtree can be large. Only the shells we already watch need cleanup.
+    if (checkDisconnected) {
+      for (const shell of watchedShells.keys()) if (!shell.isConnected) unwatchShell(shell);
+    }
     for (const shell of added) if (shell.isConnected) watchShell(shell);
   });
   bodyObserver.observe(document.body, { childList: true, subtree: true });

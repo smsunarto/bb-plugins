@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
@@ -184,13 +184,8 @@ export function useStarredModels(options: { enabled?: boolean } = {}): StarredMo
     [shown],
   );
 
-  return {
-    keys: stars.keys,
-    models: stars.models,
-    current: serverKeys !== undefined && !query.isFetching && query.error === null,
-    failed: query.error !== null,
-    refetch: query.refetch,
-    toggle(providerId, model) {
+  const toggle = useCallback(
+    (providerId: string, model: string) => {
       const entry = { providerId, model };
       const input: StarredModelsChange = stars.keys.has(starKey(providerId, model))
         ? { add: [], remove: [entry] }
@@ -210,6 +205,16 @@ export function useStarredModels(options: { enabled?: boolean } = {}): StarredMo
       // A failed write rolls its prediction back and shows through `notice`.
       mutate({ add: [...input.add], remove: [...input.remove] }).catch(() => undefined);
     },
+    [mutate, stars.keys],
+  );
+
+  return {
+    keys: stars.keys,
+    models: stars.models,
+    current: serverKeys !== undefined && !query.isFetching && query.error === null,
+    failed: query.error !== null,
+    refetch: query.refetch,
+    toggle,
     notice: change.error
       ? `Could not save that star: ${change.error.message}`
       : query.error && !serverKeys

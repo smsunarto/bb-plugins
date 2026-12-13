@@ -80,6 +80,18 @@ function decorationForIntersection(
   return docFrom < docTo ? Decoration.inline(docFrom, docTo, { class: className }, spec) : null;
 }
 
+/** Serialized segments are in text order, but a plugin may supply overlapping ranges in any order. */
+function firstOverlap(segments: readonly PromptEditorOffsetSegment[], from: number): number {
+  let low = 0;
+  let high = segments.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (segments[middle].textTo <= from) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function defaultRuleErrorLogger(sourceId: string, ruleId: string, error: unknown): void {
   console.warn(
     `[composer-decoration:${sourceId}/${ruleId}] match failed; disabled until the next plugin generation`,
@@ -94,6 +106,7 @@ function buildDecorations(
   disabledRules: Map<string, string | number>,
   onRuleError: PromptDecorationExtensionOptions["onRuleError"],
 ): DecorationSet | null {
+  if (sources.length === 0) return null;
   const serialization = promptEditorSerializationFromDoc(doc);
   const decorations: Decoration[] = [];
 
@@ -126,7 +139,10 @@ function buildDecorations(
           from: range.from,
           to: Math.min(range.to, serialization.text.length),
         };
-        for (const segment of serialization.offsetMapping) {
+        const segments = serialization.offsetMapping;
+        for (let i = firstOverlap(segments, range.from); i < segments.length; i++) {
+          const segment = segments[i];
+          if (segment.textFrom >= boundedRange.to) break;
           const decoration = decorationForIntersection(doc, segment, boundedRange, rule.className, {
             className: rule.className,
             ...(source.pluginId ? { "data-bb-plugin-decoration": source.pluginId } : {}),

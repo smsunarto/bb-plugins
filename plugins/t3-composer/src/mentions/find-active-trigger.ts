@@ -57,6 +57,7 @@ export function findActiveTrigger(
   const textBeforeCursor = editor.state.doc.textBetween(scanStart, selection.from, "\n", "\n");
 
   for (const trigger of triggers) {
+    if (!textBeforeCursor.includes(trigger.char)) continue;
     const match = triggerPattern(trigger, { windowed }).exec(textBeforeCursor);
     if (!match) continue;
 

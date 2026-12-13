@@ -303,6 +303,7 @@ export function promptEditorInlineContentFromValue(value: PromptEditorContentVal
 function serializePromptEditorNode(
   doc: ProseMirrorNode,
   rootPosition: number,
+  mapOffsets: boolean,
 ): PromptEditorSerialization {
   let text = "";
   let previousSerializedBlockWasBlockquote: boolean | null = null;
@@ -318,13 +319,14 @@ function serializePromptEditorNode(
   ): { end: number; start: number } => {
     const start = text.length;
     text += value;
-    offsetMapping.push({
-      textFrom: start,
-      textTo: text.length,
-      docFrom,
-      docTo,
-      kind,
-    });
+    if (mapOffsets)
+      offsetMapping.push({
+        textFrom: start,
+        textTo: text.length,
+        docFrom,
+        docTo,
+        kind,
+      });
     return { start, end: text.length };
   };
 
@@ -378,7 +380,7 @@ function serializePromptEditorNode(
   };
 
   const appendBlockquote = (node: ProseMirrorNode, nodePosition: number) => {
-    const inner = serializePromptEditorNode(node, nodePosition);
+    const inner = serializePromptEditorNode(node, nodePosition, mapOffsets);
     const lines = inner.text.split("\n");
     const prefixedLines: string[] = [];
     const lineEnds: number[] = [];
@@ -467,11 +469,12 @@ function serializePromptEditorNode(
 }
 
 export function promptEditorSerializationFromDoc(doc: ProseMirrorNode): PromptEditorSerialization {
-  return serializePromptEditorNode(doc, 0);
+  return serializePromptEditorNode(doc, 0, true);
 }
 
 export function promptEditorValueFromDoc(doc: ProseMirrorNode): PromptEditorValue {
-  const { text, mentions } = promptEditorSerializationFromDoc(doc);
+  // Draft updates only need the text and mentions, not a position map for every line.
+  const { text, mentions } = serializePromptEditorNode(doc, 0, false);
   return { text, mentions };
 }
 

@@ -25,6 +25,7 @@ import {
 } from "./starred-models/contract";
 import { resetStarredModelsForTest } from "./starred-models/useStarredModels";
 import { resetMachineDataForTest } from "./machine-picker/machine-data";
+import * as modelSearch from "./model-picker/model-search";
 import * as catalogStore from "./model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
@@ -675,6 +676,32 @@ describe("T3 Code model picker", () => {
       const active = document.getElementById(search.getAttribute("aria-activedescendant") ?? "");
       expect(active?.textContent).toContain("Sonnet 5.5");
     } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("moves the search highlight without ranking the same models again", async () => {
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    const rank = vi.spyOn(modelSearch, "rankModelSearch");
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "luna" } });
+      const first = await slot.findByRole("option", { name: /GPT-6-Luna/ });
+      const second = slot.getByRole("option", { name: /GPT-5.6-Luna/ });
+      expect(rank).toHaveBeenCalled();
+      rank.mockClear();
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(search.getAttribute("aria-activedescendant")).toBe(second.id);
+      fireEvent.pointerMove(first);
+      expect(search.getAttribute("aria-activedescendant")).toBe(first.id);
+      expect(rank).not.toHaveBeenCalled();
+
+      fireEvent.change(search, { target: { value: "sonnet" } });
+      expect(rank).toHaveBeenCalled();
+      fireEvent.keyDown(search, { key: "Enter" });
+      await waitFor(() => expect(slot.composer.selections.at(-1)?.model).toBe("claude-sonnet-5-5"));
+    } finally {
+      rank.mockRestore();
       slot.lifecycle.unmount();
     }
   });

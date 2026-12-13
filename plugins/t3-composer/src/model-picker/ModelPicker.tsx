@@ -2,10 +2,13 @@
 // ModelPickerSidebar.tsx and ModelListRow.tsx. On a phone the picker opens as a bottom sheet,
 // like the effort panel, without the search box, whose keyboard would cover the list.
 import {
+  memo,
+  useCallback,
   useEffect,
   useEffectEvent,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -85,16 +88,33 @@ function jumpLabel(index: number) {
   return isMacPlatform() ? `⌘${index + 1}` : `Ctrl+${index + 1}`;
 }
 
-function tabHeightUnits(rowsByTab: Map<Tab, number[]>) {
+function pickerItems(
+  catalog: ModelCatalog,
+  providerId: string | undefined,
+  favorites: ReadonlySet<string>,
+) {
+  const allItems: PickerItem[] = [];
+  const heights = new Map<Tab, number>();
   let tallest = 0;
-  for (const rows of rowsByTab.values()) {
-    const units = rows.reduce(
-      (sum, row, index) => sum + row + (index > 0 ? ROW_SEPARATOR_UNITS : 0),
-      0,
-    );
-    tallest = Math.max(tallest, units);
+  const addRow = (tab: Tab, units: number) => {
+    const previous = heights.get(tab) ?? 0;
+    const height = previous + units + (previous ? ROW_SEPARATOR_UNITS : 0);
+    heights.set(tab, height);
+    tallest = Math.max(tallest, height);
+  };
+  for (const provider of catalog.providers) {
+    if (!provider.available && provider.id !== providerId) continue;
+    const entry = catalog.catalogFor(provider.id);
+    const disabled = catalog.pickable(provider.id).length === 0;
+    for (const model of entry.models) {
+      const key = starKey(provider.id, model.model);
+      const isFavorite = favorites.has(key);
+      allItems.push({ key, provider, model, isFavorite, disabled });
+      addRow(provider.id, ONE_LINE_ROW_UNITS);
+      if (isFavorite) addRow("favorites", TWO_LINE_ROW_UNITS);
+    }
   }
-  return Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS);
+  return { allItems, height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS) };
 }
 
 export function ModelPicker(props: {
@@ -253,43 +273,30 @@ function ModelPickerContent(props: {
   const isSearching = query.trim().length > 0;
   const activeKey = props.providerId && props.model ? starKey(props.providerId, props.model) : null;
 
-  // A provider that is not ready cannot take a pick, so its models stay out of search and Favorites.
-  const selectableProviders = catalog.providers.filter(
-    (provider) => provider.available || provider.id === props.providerId,
+  // The catalog changes as providers answer. Moving the highlight needs neither a new
+  // catalog walk nor another search.
+  const { providerId, onSelect } = props;
+  const { allItems, height } = useMemo(
+    () => pickerItems(catalog, providerId, favorites),
+    [catalog, providerId, favorites],
   );
-  const allItems: PickerItem[] = selectableProviders.flatMap((provider) => {
-    const entry = catalog.catalogFor(provider.id);
-    const disabled = catalog.pickable(provider.id).length === 0;
-    return entry.models.map((model) => {
-      const key = starKey(provider.id, model.model);
-      return { key, provider, model, isFavorite: favorites.has(key), disabled };
-    });
-  });
-  const rowsByTab = new Map<Tab, number[]>();
-  for (const item of allItems) {
-    rowsByTab.set(item.provider.id, [
-      ...(rowsByTab.get(item.provider.id) ?? []),
-      ONE_LINE_ROW_UNITS,
-    ]);
-    if (item.isFavorite)
-      rowsByTab.set("favorites", [...(rowsByTab.get("favorites") ?? []), TWO_LINE_ROW_UNITS]);
-  }
   // Fit the tallest tab so switching tabs never resizes the popup under the cursor.
-  const minHeightUnits = useHeldHeight(catalog.providersKnown, tabHeightUnits(rowsByTab));
+  const minHeightUnits = useHeldHeight(catalog.providersKnown, height);
 
-  const visibleItems = isSearching
-    ? rankModelSearch(allItems, query, (item) => ({
+  const visibleItems = useMemo(() => {
+    if (isSearching)
+      return rankModelSearch(allItems, query, (item) => ({
         name: item.model.displayName,
         model: item.model.model,
         providerName: item.provider.displayName,
         isFavorite: item.isFavorite,
-      }))
-    : tab === "favorites"
-      ? allItems.filter((item) => item.isFavorite)
-      : // Favorites lead inside a provider's tab, as in T3 Code.
-        allItems
-          .filter((item) => item.provider.id === tab)
-          .sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite));
+      }));
+    if (tab === "favorites") return allItems.filter((item) => item.isFavorite);
+    // Favorites lead inside a provider's tab, as in T3 Code.
+    return allItems
+      .filter((item) => item.provider.id === tab)
+      .sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite));
+  }, [allItems, isSearching, query, tab]);
   const rowsMixProviders = isSearching || tab === "favorites";
   const highlightIndex = Math.max(
     0,
@@ -314,9 +321,12 @@ function ModelPickerContent(props: {
       ?.scrollIntoView?.({ block: "nearest" });
   }, [highlightIndex]);
 
-  const select = (item: PickerItem | undefined) => {
-    if (item && !item.disabled) props.onSelect(item.provider.id, item.model.model);
-  };
+  const select = useCallback(
+    (item: PickerItem | undefined) => {
+      if (item && !item.disabled) onSelect(item.provider.id, item.model.model);
+    },
+    [onSelect],
+  );
 
   // Capture gives the jump shortcuts priority over the composer underneath.
   const onJumpKey = useEffectEvent((event: KeyboardEvent) => {
@@ -469,9 +479,9 @@ function ModelPickerContent(props: {
                   large={sheet}
                   jumpLabel={!sheet && index < JUMP_KEY_COUNT ? jumpLabel(index) : null}
                   // A touch scroll moves the pointer too; following it would scroll the list.
-                  onHighlight={sheet ? undefined : () => setHighlightedKey(item.key)}
-                  onSelect={() => select(item)}
-                  onToggleFavorite={() => toggle(item.provider.id, item.model.model)}
+                  onHighlight={sheet ? undefined : setHighlightedKey}
+                  onSelect={select}
+                  onToggleFavorite={toggle}
                 />
               ))}
             </div>
@@ -557,7 +567,7 @@ function ListNotice(props: {
   );
 }
 
-function ModelRow(props: {
+interface ModelRowProps {
   id: string;
   index: number;
   item: PickerItem;
@@ -569,11 +579,27 @@ function ModelRow(props: {
   /** The sheet's one Tab stop in the list; arrow keys move between rows from there. */
   tabStop: boolean;
   jumpLabel: string | null;
-  onHighlight?(): void;
-  onSelect(): void;
-  onToggleFavorite(): void;
-}) {
-  const { item } = props;
+  onHighlight?(key: string): void;
+  onSelect(item: PickerItem): void;
+  onToggleFavorite(providerId: string, model: string): void;
+}
+
+function modelRowClass({ large, selected, highlighted, item: { disabled } }: ModelRowProps) {
+  return cn(
+    "group relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm",
+    large
+      ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      : // A touch screen's popover rows fit the star's 44px target.
+        "min-h-7 py-1 pointer-coarse:min-h-11",
+    selected && "bg-foreground/[0.06] text-foreground",
+    highlighted && "bg-foreground/[0.09] text-accent-foreground",
+    disabled && "cursor-not-allowed opacity-50",
+  );
+}
+
+const ModelRow = memo(function ModelRow(props: ModelRowProps) {
+  const { item, onHighlight } = props;
+  const toggleFavorite = () => props.onToggleFavorite(item.provider.id, item.model.model);
   const favoriteLabel = item.isFavorite ? "Remove from favorites" : "Add to favorites";
   return (
     // The search box keeps focus and owns the keys through aria-activedescendant.
@@ -587,9 +613,9 @@ function ModelRow(props: {
       aria-disabled={item.disabled || undefined}
       data-index={props.index}
       data-highlighted={props.highlighted ? "" : undefined}
-      onPointerMove={props.onHighlight}
+      onPointerMove={onHighlight && (() => onHighlight(item.key))}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={props.onSelect}
+      onClick={() => props.onSelect(item)}
       onKeyDown={(event) => {
         // Reached in the sheet, or if an assistive tool focuses the option itself.
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -605,18 +631,9 @@ function ModelRow(props: {
         }
         if (!isNonImeKey(event, "Enter") && event.key !== " ") return;
         event.preventDefault();
-        props.onSelect();
+        props.onSelect(item);
       }}
-      className={cn(
-        "group relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm",
-        props.large
-          ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          : // A touch screen's popover rows fit the star's 44px target.
-            "min-h-7 py-1 pointer-coarse:min-h-11",
-        props.selected && "bg-foreground/[0.06] text-foreground",
-        props.highlighted && "bg-foreground/[0.09] text-accent-foreground",
-        item.disabled && "cursor-not-allowed opacity-50",
-      )}
+      className={modelRowClass(props)}
     >
       <div className="min-w-0 flex-1 text-left">
         <div className="min-w-0 truncate text-sm font-normal leading-snug">
@@ -655,7 +672,7 @@ function ModelRow(props: {
               key: "favorite",
               label: favoriteLabel,
               icon: "Star",
-              onSelect: props.onToggleFavorite,
+              onSelect: toggleFavorite,
             },
           ]}
         >
@@ -670,7 +687,7 @@ function ModelRow(props: {
             data-t3-favorite-toggle={item.isFavorite ? "on" : "off"}
             onClick={(event) => {
               event.stopPropagation();
-              props.onToggleFavorite();
+              toggleFavorite();
             }}
             // 44px to a finger, reaching into the row's own padding, not its neighbours'.
             className="-mr-1 pointer-coarse:-my-1 pointer-coarse:size-11"
@@ -691,7 +708,7 @@ function ModelRow(props: {
       </div>
     </div>
   );
-}
+});
 
 function ProviderRail(props: {
   providers: readonly CatalogProvider[];
