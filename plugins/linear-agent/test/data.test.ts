@@ -780,3 +780,139 @@ test("uppercase team input accepts lowercase Linear ownership on read and create
   );
   expect(calls).toHaveLength(3);
 });
+
+const writes = [
+  "dataIssueCreate",
+  "dataIssueUpdate",
+  "dataCommentCreate",
+  "dataAttachmentUpsert",
+  "dataAttachmentDelete",
+  "dataUpload",
+] as const;
+const preflight = { ...access, attachment };
+const unknownOutcome = { ok: false, code: "unknown_outcome", retryable: false, retryAfterMs: null };
+function partial(code: string, status = 200, message = "failed selection") {
+  return Response.json(
+    { data: write(null), errors: [{ message, extensions: { code } }] },
+    { status },
+  );
+}
+test.each(writes)(
+  "%s distinguishes grant refusals from failed mutation selections",
+  async (name) => {
+    for (const response of [
+      partial("FORBIDDEN"),
+      partial("OTHER", 403),
+      partial("OTHER", 200, "entity not found"),
+      partial("PERMISSION_DENIED"),
+      partial("AUTHORIZATION_ERROR"),
+    ]) {
+      const { call, calls } = await setup(response.clone(), preflight, response);
+      expect(await call(name, samples[name])).toMatchObject({ code: "missing_grant" });
+      expect(calls).toHaveLength(1);
+      expect(await call(name, samples[name])).toEqual(unknownOutcome);
+      expect(calls.map((c) => c.query.split(" ")[0])).toEqual(["query", "query", "mutation"]);
+    }
+  },
+);
+test.each(writes)("%s trusts only an error-free negative acknowledgement", async (name) => {
+  const negative = { result: { success: false } };
+  const { call } = await setup(
+    preflight,
+    negative,
+    preflight,
+    Response.json({ data: negative, errors: [{ message: "failed" }] }),
+  );
+  expect(await call(name, samples[name])).toMatchObject({ code: "rejected" });
+  expect(await call(name, samples[name])).toEqual(unknownOutcome);
+});
+test.each([400, 500, 401, 429, 200])(
+  "HTTP %i after mutation dispatch never permits retry",
+  async (status) => {
+    const { call, fetch } = await setup(access, new Response("bad response", { status }));
+    expect(await call("dataIssueCreate", samples.dataIssueCreate)).toEqual(unknownOutcome);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
+test.each(["AUTHENTICATION_ERROR", "RATELIMITED"])(
+  "partial %s does not replay the mutation",
+  async (code) => {
+    const { call, fetch } = await setup(access, partial(code));
+    expect(await call("dataIssueCreate", samples.dataIssueCreate)).toEqual(unknownOutcome);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
+test("preflight authentication rejection still allows read-only token rotation", async () => {
+  const { call, calls } = await setup(
+    partial("AUTHENTICATION_ERROR"),
+    Response.json({ access_token: "new", refresh_token: "next", expires_in: 86400 }),
+    partial("AUTHENTICATION_ERROR"),
+  );
+  expect(await call("dataIssueCreate", samples.dataIssueCreate)).toMatchObject({
+    code: "missing_grant",
+  });
+  expect(calls.map((c) => c.query.split(" ")[0])).toEqual(["query", "query"]);
+});
+test("local rate gate stops the mutation before dispatch", async () => {
+  const { call, calls } = await setup(
+    Response.json(
+      { data: access },
+      {
+        headers: {
+          "x-ratelimit-requests-remaining": "0",
+          "x-ratelimit-requests-reset": String(T0 + 60000),
+        },
+      },
+    ),
+  );
+  expect(await call("dataIssueCreate", samples.dataIssueCreate)).toMatchObject({
+    code: "rate_limited",
+    retryable: true,
+    retryAfterMs: 60000,
+  });
+  expect(calls).toHaveLength(1);
+});
+test("token refresh failure between preflight and mutation is offline", async () => {
+  const { call, clock, fetch } = await setup(new Error("refresh failed"));
+  fetch.mockImplementationOnce(async () => {
+    clock.now += DAY_MS;
+    return Response.json({ data: access });
+  });
+  expect(await call("dataIssueCreate", samples.dataIssueCreate)).toMatchObject({
+    code: "offline",
+    retryable: true,
+  });
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    "https://api.linear.app/graphql",
+    "https://api.linear.app/oauth/token",
+  ]);
+});
+test.each([401, 403, 400, 429, 503])(
+  "signed PUT %i preserves fileUpload uncertainty",
+  async (status) => {
+    const { call, fetch } = await setup(
+      access,
+      write({ assetUrl, uploadUrl: url, headers: [] }),
+      new Response(null, { status }),
+    );
+    expect(await call("dataUpload", samples.dataUpload)).toEqual(unknownOutcome);
+    expect(fetch.mock.calls[2]?.[1].method).toBe("PUT");
+  },
+);
+test("invalid MIME precedes dispatch, invalid returned URLs and malformed results follow it", async () => {
+  const { call, fetch } = await setup(
+    access,
+    write({ assetUrl: url, uploadUrl: url, headers: [] }),
+    access,
+    write(null),
+    preflight,
+    { result: {} },
+  );
+  expect(await call("dataUpload", { ...samples.dataUpload, contentType: "bad" })).toMatchObject({
+    code: "invalid",
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await call("dataUpload", samples.dataUpload)).toEqual(unknownOutcome);
+  expect(await call("dataIssueUpdate", samples.dataIssueUpdate)).toEqual(unknownOutcome);
+  expect(await call("dataAttachmentDelete", input)).toEqual(unknownOutcome);
+});

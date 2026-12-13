@@ -79,6 +79,8 @@ export type LinearCallError = LinearRequestError | TokenUnavailable;
 
 const describe = (error: { _tag: string; message: string }) => `${error._tag}: ${error.message}`;
 
+type RequestOptions = Admission & { noAuthRetry?: boolean };
+
 export class Linear extends Context.Service<
   Linear,
   {
@@ -104,7 +106,7 @@ export class Linear extends Context.Service<
       organizationId: string,
       operation: { query: string; variables?: Record<string, unknown> },
       schema: S,
-      admission?: Admission,
+      admission?: RequestOptions,
     ): Effect.Effect<S["Type"], LinearCallError>;
     /** Smoke test: the app user the workspace's token acts as. */
     viewer(organizationId: string): Effect.Effect<{ id: string; name: string }, LinearCallError>;
@@ -379,7 +381,7 @@ export class Linear extends Context.Service<
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
-          admission: Admission = {},
+          admission: RequestOptions = {},
         ): Effect.Effect<S["Type"], LinearCallError> => {
           const reservation = admission.data
             ? gate.admitData(organizationId, now(), !!admission.stream, admission.data)
@@ -392,8 +394,7 @@ export class Linear extends Context.Service<
             operation,
             schema,
             typeof reservation === "function" ? reservation : undefined,
-            !!admission.stream,
-            admission.data,
+            admission,
           ).pipe(
             Effect.tapError((error) =>
               Effect.sync(() => {
@@ -409,8 +410,7 @@ export class Linear extends Context.Service<
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
           observe: ((headers: Headers) => void) | undefined,
-          bulk: boolean,
-          endpoint?: string,
+          options: RequestOptions,
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
             Effect.flatMap((token) =>
@@ -418,19 +418,22 @@ export class Linear extends Context.Service<
                 // A revoked or rotated-away token: retry once, and only with a
                 // different token, so a failed refresh never replays the call.
                 Effect.catchTag("LinearUnauthorized", (unauthorized) =>
-                  tokenFor(organizationId, token).pipe(
-                    Effect.flatMap((replacement) => {
-                      if (replacement === token) return Effect.fail(unauthorized);
-                      const retry = observe
-                        ? gate.admitData(organizationId, now(), bulk, endpoint)
-                        : undefined;
-                      if (typeof retry === "number")
-                        return Effect.fail(
-                          new LinearRateLimited({ retryAfterMs: retry, local: true }),
-                        );
-                      return graphql(deps.fetch, replacement, operation, schema, now, retry);
-                    }),
-                  ),
+                  // A data mutation may already have executed before a selection failed.
+                  options.noAuthRetry
+                    ? Effect.fail(unauthorized)
+                    : tokenFor(organizationId, token).pipe(
+                        Effect.flatMap((replacement) => {
+                          if (replacement === token) return Effect.fail(unauthorized);
+                          const retry = observe
+                            ? gate.admitData(organizationId, now(), !!options.stream, options.data)
+                            : undefined;
+                          if (typeof retry === "number")
+                            return Effect.fail(
+                              new LinearRateLimited({ retryAfterMs: retry, local: true }),
+                            );
+                          return graphql(deps.fetch, replacement, operation, schema, now, retry);
+                        }),
+                      ),
                 ),
               ),
             ),

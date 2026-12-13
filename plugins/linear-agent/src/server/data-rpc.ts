@@ -1,3 +1,4 @@
+import { MIMEType } from "node:util";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from "@get-bb/plugin-sdk";
 import { Effect, Schema } from "effect";
@@ -151,13 +152,13 @@ export function registerDataRpc(
         if (!output.success) fail(write ? "unknown_outcome" : "rejected");
         return output.data as DataResult<K>;
       } catch (error) {
-        const parsed = failure.safeParse(error);
+        const parsed = api.mayHaveWritten ? undefined : failure.safeParse(error);
         return (
-          parsed.success
+          parsed?.success
             ? parsed.data
             : {
                 ok: false,
-                code: api.sent ? "unknown_outcome" : "rejected",
+                code: api.mayHaveWritten ? "unknown_outcome" : "rejected",
                 retryable: false,
                 retryAfterMs: null,
               }
@@ -171,7 +172,9 @@ export function registerDataRpc(
     background: boolean,
   ) {
     const { organizationId: org, teamId } = input;
-    let sent = false;
+    // Once submitted, even a permission error can come from a partial result.
+    // Only a local refusal or explicit negative acknowledgement clears this.
+    let mayHaveWritten = false;
     async function request(
       endpoint: string,
       query: string,
@@ -179,12 +182,13 @@ export function registerDataRpc(
       mutation = false,
     ) {
       if (signal.aborted) fail("offline");
-      sent = mutation;
+      mayHaveWritten = mutation;
       const r = await runtime.run(
         Linear.use((l) =>
           l.request(org, { query, variables }, Schema.Unknown, {
             stream: background,
             data: endpoint,
+            noAuthRetry: mutation,
           }),
         ).pipe(Effect.result),
         signal,
@@ -193,8 +197,10 @@ export function registerDataRpc(
       const e = r.failure;
       switch (e._tag) {
         case "LinearRateLimited":
+          if (e.local) mayHaveWritten = false;
           fail("rate_limited", e.retryAfterMs);
         case "TokenUnavailable":
+          mayHaveWritten = false;
           fail(
             e.reason === "not-installed"
               ? "uninstalled"
@@ -205,7 +211,7 @@ export function registerDataRpc(
         case "LinearUnauthorized":
           fail("missing_grant");
         case "LinearNetworkError":
-          fail(mutation ? "unknown_outcome" : "offline");
+          fail("offline");
         case "LinearGraphqlError":
           if (
             e.status === 403 ||
@@ -217,8 +223,8 @@ export function registerDataRpc(
             )
           )
             fail("missing_grant");
-          if (e.status >= 500) fail(mutation ? "unknown_outcome" : "offline");
-          fail(mutation ? "unknown_outcome" : "rejected");
+          if (e.status >= 500) fail("offline");
+          fail("rejected");
       }
     }
     async function read(
@@ -279,7 +285,10 @@ export function registerDataRpc(
           true,
         ),
       );
-      if (!data.result.success) fail("rejected");
+      if (!data.result.success) {
+        mayHaveWritten = false;
+        fail("rejected");
+      }
       return selection ? data.result.value : true;
     }
     async function page(
@@ -333,8 +342,8 @@ export function registerDataRpc(
       page,
       mutate,
       transfer,
-      get sent() {
-        return sent;
+      get mayHaveWritten() {
+        return mayHaveWritten;
       },
       async download(url: URL) {
         const result = await runtime.run(
@@ -587,6 +596,16 @@ export function registerDataRpc(
       }),
       dataUpload: method("dataUpload", async (p, a) => {
         if (Buffer.byteLength(p.base64, "base64") > MAX_UPLOAD_BYTES) fail("invalid");
+        let headers: Headers;
+        try {
+          void new MIMEType(p.contentType);
+          headers = new Headers({
+            "Content-Type": p.contentType,
+            "Cache-Control": "public, max-age=31536000",
+          });
+        } catch {
+          fail("invalid");
+        }
         await a.check();
         const body = Buffer.from(p.base64, "base64");
         const file = upload.parse(
@@ -600,10 +619,7 @@ export function registerDataRpc(
         asset(file.assetUrl);
         const url = new URL(file.uploadUrl);
         if (url.protocol !== "https:") fail("invalid");
-        const headers = new Headers({
-          "Content-Type": p.contentType,
-          "Cache-Control": "public, max-age=31536000",
-        });
+
         for (const { key, value } of file.headers) headers.set(key, value);
         await a.transfer(url, { method: "PUT", body, headers });
         return file.assetUrl;
