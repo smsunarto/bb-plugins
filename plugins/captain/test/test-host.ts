@@ -1103,6 +1103,12 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         );
       }
       const text = args.input[0]?.type === "text" ? args.input[0].text : "";
+      if (args.sendAt !== undefined)
+        return {
+          ok: true,
+          delivery: "queued",
+          queuedMessage: enqueue(args.threadId, text, { kind: "time" }),
+        } as never;
       state.sent.push({
         threadId: args.threadId,
         text,
@@ -1117,6 +1123,10 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         } as never;
       }
       return { ok: true, delivery: "sent" } as never;
+    },
+    unarchive: async ({ threadId }: ThreadArg) => {
+      patchThread(state, threadId, { archivedAt: null });
+      return { ok: true } as never;
     },
     archive: async ({ threadId }: ThreadArg) => {
       if (state.archiveFails.has(threadId)) throw new Error(`archive of ${threadId} failed`);

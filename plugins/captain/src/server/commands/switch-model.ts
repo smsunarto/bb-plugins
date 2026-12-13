@@ -18,9 +18,13 @@ export function switchModelCommand(deps: CommandDeps) {
     summary: "Move an idle Captain and its Drive to another provider and model",
     options: {
       ...CAPTAIN_JSON_OPTIONS,
-      provider: { type: "string", required: true, description: "Provider ID" },
-      model: { type: "string", required: true, description: "Model ID" },
-      reasoning: { type: "string", required: true, description: "Reasoning level" },
+      provider: { type: "string", description: "Provider ID" },
+      model: { type: "string", description: "Model ID" },
+      reasoning: { type: "string", description: "Reasoning level" },
+      abort: {
+        type: "boolean",
+        description: "Undo an interrupted move and restore the source Captain",
+      },
       "dry-run": { type: "boolean", description: "Show the move without writing anything" },
     },
     run({ options }, ctx) {
@@ -31,14 +35,36 @@ export function switchModelCommand(deps: CommandDeps) {
           switching: true,
           captain: pending && pending.message ? pending.successor : address,
         });
+        const source = deps.store.modelMove(captain.threadId)?.source ?? captain.threadId;
+        if (options.abort) {
+          if (
+            !address ||
+            options["dry-run"] ||
+            options.model ||
+            options.provider ||
+            options.reasoning
+          )
+            refuseWith("Abort takes only a Captain", "use switch-model --captain <id> --abort");
+          return withCaptainLock(source, async () => {
+            try {
+              const warnings = await abortMove(deps, source, captain.name);
+              return render(
+                [{ id: source, ok: true, state: "aborted", detail: "Source Captain restored" }],
+                options.json,
+                warnings,
+              );
+            } catch (error) {
+              return refuseWith(errorMessage(error), "resolve the error and repeat --abort");
+            }
+          });
+        }
         const target = {
-          providerId: options.provider.trim(),
-          model: options.model.trim(),
-          reasoningLevel: options.reasoning.trim(),
+          providerId: options.provider?.trim() ?? "",
+          model: options.model?.trim() ?? "",
+          reasoningLevel: options.reasoning?.trim() ?? "",
         };
         if (Object.values(target).some((v) => !v))
           refuseWith("Missing model settings", "provide --provider, --model and --reasoning");
-        const source = deps.store.modelMove(captain.threadId)?.source ?? captain.threadId;
         return withCaptainLock(source, async () => {
           try {
             const run = () => move(deps, source, captain.name, target, options["dry-run"]);
@@ -60,7 +86,7 @@ export function switchModelCommand(deps: CommandDeps) {
           } catch (error) {
             return refuseWith(
               errorMessage(error),
-              "resolve the error and rerun switch-model with the same arguments",
+              `resolve the error and rerun switch-model with the same arguments, or undo a pending move with bb captain switch-model --captain ${source} --abort`,
             );
           }
         });
@@ -74,6 +100,7 @@ async function move(deps: CommandDeps, source: string, name: string, target: Tar
   const threads = bb.sdk.threads;
   const settings = JSON.stringify(target);
   const pending = store.modelMove(source);
+  if (store.moveStep(source, "aborting")) throw new Error("Abort in progress. Repeat --abort");
   if (pending && pending.settings !== settings)
     throw new Error(`Finish the pending switch to ${pending.settings} first`);
   const old = await threads.get({ threadId: source });
@@ -98,8 +125,8 @@ async function move(deps: CommandDeps, source: string, name: string, target: Tar
   let message = pending?.message;
   if (!message) {
     await quiet();
+    message = await prepareSuccessor(deps, source, threadId, name, target);
     await deps.routines.switchSchedules(source, source, false);
-    message = await prepareSuccessor(deps, threadId);
     await copyDrive(deps, old.projectId, from, to);
     await quiet();
     crew = await children();
@@ -107,6 +134,8 @@ async function move(deps: CommandDeps, source: string, name: string, target: Tar
     store.bindMove(source, threadId, message, to);
     registry.switched(source, threadId);
   }
+  // Reparenting can start a turn with a bb system notice. Deliver the handoff first.
+  await release(deps, source, threadId, message, name, target);
   // Re-read remaining children on retry. Metadata is written before the parent,
   // so a failed update always leaves the child discoverable under the source.
   await moveCrew(deps, crew, source, threadId);
@@ -119,7 +148,6 @@ async function move(deps: CommandDeps, source: string, name: string, target: Tar
   ]);
   refreshIcon(deps, source);
   refreshIcon(deps, threadId);
-  await release(deps, source, threadId, message, name);
   if (old.archivedAt === null) {
     if (!store.moveStep(source, "unmarked")) {
       await threads.updatePluginMetadata({ threadId: source, remove: ["captain"] });
@@ -142,6 +170,9 @@ async function copyDrive({ bb }: CommandDeps, projectId: string, from: string, t
   if (dest && !dest.isDirectory()) throw new Error("Invalid successor Drive");
   if (dest) await rm(to, { recursive: true });
   await cp(from, to, { recursive: true, verbatimSymlinks: true });
+  await moveFolder(bb, projectId, from, to);
+}
+async function moveFolder(bb: CommandDeps["bb"], projectId: string, from: string, to: string) {
   const folders = foldersArea(bb);
   if (folders) {
     const { sources } = await bb.sdk.projects.get({ projectId });
@@ -184,6 +215,7 @@ async function moveCrew(
         threadId: childId,
         set: { crew: { ...binding, captainId: threadId } },
       });
+    if (child.parentThreadId === threadId) continue;
     await threads.update({
       threadId: childId,
       parentThreadId: threadId,
@@ -232,13 +264,13 @@ async function preview(
       `Rebind captains (including hidden state), captain_icons, notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
     );
   }
-  for (const c of crew)
-    plan.push(`Move ${c.id} parent and crew metadata, keep notifications ${c.parentNotifications}`);
   if (!store.moveStep(source, "sent"))
     plan.push("Deliver continuation (NOTES.md and bb captain status --all)");
+  for (const c of crew)
+    plan.push(`Move ${c.id} parent and crew metadata, keep notifications ${c.parentNotifications}`);
   if (!store.moveStep(source, "unmarked")) plan.push("Remove old captain metadata");
   if (old.archivedAt === null) plan.push("Archive " + source);
-  plan.push(...scheduleRestores(store, source, Boolean(move?.message), schedules));
+  plan.push(...scheduleRestores(store, source, Boolean(move?.message), schedules, deps.now()));
   plan.push("Clear move journal");
   return { plan, successor: successor ?? null };
 }
@@ -248,9 +280,14 @@ function scheduleRestores(
   source: string,
   bound: boolean,
   schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  now: number,
 ) {
   const plan: string[] = [];
   for (const r of schedules) {
+    if ("at" in r.schedule && r.schedule.at <= now) {
+      if (store.moveStep(source, "resume:" + r.id)) plan.push("Skip expired one-shot " + r.id);
+      continue;
+    }
     const enabled = r.automation?.enabled;
     const restore = bound
       ? store.moveStep(source, "resume:" + r.id) && !enabled
@@ -272,6 +309,7 @@ async function spawnSuccessor(
 ) {
   const source = old.id;
   await requireQuiet(deps, source);
+  const enabled = await deps.routines.preflightSchedules(source);
   const { threads } = deps.bb.sdk;
   // Hold the first turn through a process restart or a long retry. Only release the recorded row.
   const created = await threads.spawn({
@@ -288,21 +326,63 @@ async function spawnSuccessor(
     sendAt: deps.now() + 365 * 86400000,
   });
 
-  deps.store.startMove(source, created.id, JSON.stringify(target));
+  deps.store.startMove(source, created.id, JSON.stringify(target), enabled);
   return created.id;
 }
 
-async function prepareSuccessor({ bb }: CommandDeps, threadId: string) {
-  const threads = bb.sdk.threads;
-  const rows = (await threads.queuedMessages.list({ threadId })).filter(
-    (row) => row.waitingOn?.kind === "time",
-  );
-  const first = rows[0];
-  if (!first || rows.length !== 1) throw new Error("Expected one held continuation");
+type QueueRow = Awaited<
+  ReturnType<CommandDeps["bb"]["sdk"]["threads"]["queuedMessages"]["list"]>
+>[number];
 
+function verifyHeld(row: QueueRow | undefined, text: string, id: string | undefined) {
+  const block = row?.content[0];
+  if (
+    !row ||
+    (id !== undefined && row.id !== id) ||
+    row.waitingOn?.kind !== "time" ||
+    row.content.length !== 1 ||
+    block?.type !== "text" ||
+    block.text !== text ||
+    row.groupWithNext ||
+    block.mentions.length !== 0
+  )
+    throw new Error("Held continuation mismatch. Restore the original message or abort");
+  return row.id;
+}
+
+async function prepareSuccessor(
+  { bb, store, files, now }: CommandDeps,
+  source: string,
+  threadId: string,
+  name: string,
+  target: Target,
+) {
+  const threads = bb.sdk.threads;
+  const text = files.read("continuation", { name, source });
+  let rows = await threads.queuedMessages.list({ threadId });
+  let expected = store.heldMessage(source);
+  if (!rows.length) {
+    const replacement = await threads.send({
+      threadId,
+      mode: "queue-if-active",
+      model: target.model,
+      reasoningLevel: target.reasoningLevel,
+      permissionMode: "full",
+      sendAt: now() + 365 * 86400000,
+      input: [{ type: "text", text, mentions: [] }],
+    });
+    if (replacement.delivery !== "queued")
+      throw new Error("Could not hold replacement continuation");
+    expected = replacement.queuedMessage.id;
+    store.recordHeld(source, expected);
+    rows = await threads.queuedMessages.list({ threadId });
+  }
+  if (rows.length !== 1) throw new Error("Expected only the held continuation");
+  const message = verifyHeld(rows[0], text, expected);
+  store.recordHeld(source, message);
   const warning = (await markPersonFacing(bb, threadId)) ?? (await setPushLevel(bb, threadId));
   if (warning) throw new Error(warning);
-  return first.id;
+  return message;
 }
 
 function requireIdleCrew(crew: Awaited<ReturnType<typeof listChildren>>) {
@@ -326,20 +406,18 @@ async function release(
   threadId: string,
   message: string,
   name: string,
+  target: Target,
 ) {
   if (store.moveStep(source, "sent")) return;
   const threads = bb.sdk.threads;
   const rows = await threads.queuedMessages.list({ threadId });
   const text = files.read("continuation", { name, source });
-  const queued = rows.find(
-    (row) =>
-      row.id === message ||
-      row.content.some((block) => block.type === "text" && block.text === text),
-  );
-  if (queued) {
+  if (rows.length) {
+    if (rows.length !== 1) throw new Error("Unexpected messages alongside held continuation");
+    verifyHeld(rows[0], text, message);
     const result = await threads.queuedMessages.send({
       threadId,
-      queuedMessageId: queued.id,
+      queuedMessageId: message,
       mode: "auto",
     });
     if (result.delivery !== "sent")
@@ -361,6 +439,9 @@ async function release(
       const result = await threads.send({
         threadId,
         mode: "queue-if-active",
+        model: target.model,
+        reasoningLevel: target.reasoningLevel,
+        permissionMode: "full",
         input: [{ type: "text", text, mentions: [] }],
       });
       if (result.delivery !== "sent")
@@ -368,4 +449,56 @@ async function release(
     }
   }
   store.markMoveStep(source, "sent");
+}
+
+// Rollback is retryable too. Keep both IDs guarded until the last external
+// operation succeeds. Never archive a parent with children still attached.
+async function abortMove(deps: CommandDeps, source: string, name: string) {
+  const { store, registry, bb } = deps;
+  const pending = store.modelMove(source);
+  if (!pending) throw new Error("No pending move for this Captain");
+  const { successor } = pending;
+  const threads = bb.sdk.threads;
+  const old = await threads.get({ threadId: source });
+  await ensureStorageRoot(deps);
+  const from = registry.driveDir(source);
+  const to = registry.driveDir(successor);
+  if (!from || !to) throw new Error("Thread storage unavailable");
+  store.markMoveStep(source, "aborting");
+  if (old.archivedAt !== null) await threads.unarchive({ threadId: source });
+  if (pending.message) {
+    // A failed parent update can leave successor metadata on a source child.
+    const crew = [];
+    for (const parent of [source, successor]) {
+      for (const archived of [false, true])
+        crew.push(...(await listChildren(bb, parent, archived)));
+    }
+    await moveCrew(deps, crew, successor, source);
+    store.bindMove(successor, source, null, from);
+    registry.switched(successor, source);
+  }
+  await threads.updatePluginMetadata({ threadId: source, set: { captain: { name } } });
+  await moveFolder(bb, old.projectId, to, from);
+  const next = await threads.get({ threadId: successor });
+  if (next.archivedAt === null) {
+    if ((await listChildren(bb, successor, false)).length)
+      throw new Error("Successor still has children");
+    await threads.updatePluginMetadata({ threadId: successor, remove: ["captain"] });
+    await threads.archive({ threadId: successor });
+  }
+  // A broken external schedule must not lock the restored Captain out of
+  // the very routine commands needed to repair it. Report each failure.
+  const warnings: string[] = [];
+  await deps.routines.switchSchedules(source, source, true, warnings);
+  store.finishMove(source);
+  bb.rpc.experimental_invalidate([
+    CAPTAINS_TAG,
+    HIDDEN_CAPTAINS_TAG,
+    ICONS_TAG,
+    crewTag(source),
+    crewTag(successor),
+  ]);
+  refreshIcon(deps, source);
+  refreshIcon(deps, successor);
+  return warnings;
 }
