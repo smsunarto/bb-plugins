@@ -16,6 +16,7 @@ export function maintenanceTables(db: Database) {
  INSERT OR IGNORE INTO captain_maintenance(singleton,enabled) VALUES(1,0);
  CREATE TABLE IF NOT EXISTS held_routine_events (id TEXT PRIMARY KEY, action TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS held_answer_comments (id TEXT PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS held_comment_failures (id TEXT PRIMARY KEY REFERENCES held_answer_comments(id) ON DELETE CASCADE, attempts INTEGER NOT NULL);
  CREATE TRIGGER IF NOT EXISTS hold_answer_comment AFTER UPDATE OF answer ON asks
  WHEN OLD.answer IS NULL AND NEW.answer IS NOT NULL AND NEW.dismissed_at IS NULL
  AND NEW.task_key IS NOT NULL AND (SELECT enabled FROM captain_maintenance)=1
@@ -29,9 +30,35 @@ export function maintenanceTables(db: Database) {
     if (!row) throw new Error("Missing maintenance state");
     return { ...row, enabled: Boolean(row.enabled) };
   };
+  const archiving = new Set<string>();
+  function requireNotArchiving(id: string) {
+    if (archiving.has(id)) refuseWith("Captain is archiving", "wait for archive to finish");
+  }
   let active = 0;
   return {
     maintenance,
+    requireNotArchiving,
+    async withArchive<T>(id: string, work: () => Promise<T>) {
+      requireNotArchiving(id);
+      const pending = db
+        .prepare<
+          [string],
+          { id: string }
+        >(`SELECT id FROM asks WHERE captain_id=? AND answer IS NOT NULL
+      AND (answer_delivered_at IS NULL OR id IN (SELECT id FROM held_answer_comments)) LIMIT 1`)
+        .get(id);
+      if (pending)
+        refuseWith(
+          `Pending answer or task comment for ${pending.id}`,
+          `wait for delivery or retry with bb captain ask resolve ${pending.id}`,
+        );
+      archiving.add(id);
+      try {
+        return await work();
+      } finally {
+        archiving.delete(id);
+      }
+    },
     holdRoutineEvent: (id: string, action: "pause" | "remove") =>
       db.prepare("INSERT OR REPLACE INTO held_routine_events VALUES(?,?)").run(id, action),
     routineEvents: () =>
@@ -40,9 +67,22 @@ export function maintenanceTables(db: Database) {
           "SELECT id,action FROM held_routine_events",
         )
         .all(),
-    clearRoutineEvent: (id: string) =>
-      db.prepare("DELETE FROM held_routine_events WHERE id=?").run(id),
-    heldComments: () => db.prepare<[], { id: string }>("SELECT id FROM held_answer_comments").all(),
+    clearRoutineEvent: (id: string, action: "pause" | "remove") =>
+      db.prepare("DELETE FROM held_routine_events WHERE id=? AND action=?").run(id, action),
+    heldComments: () =>
+      db
+        .prepare<[], { id: string; attempts: number }>(
+          "SELECT id, COALESCE(attempts,0) attempts FROM held_answer_comments LEFT JOIN held_comment_failures USING(id)",
+        )
+        .all(),
+    failComment: (id: string) =>
+      db
+        .prepare(
+          "INSERT INTO held_comment_failures VALUES(?,1) ON CONFLICT(id) DO UPDATE SET attempts=attempts+1",
+        )
+        .run(id),
+    retryComment: (id: string) =>
+      db.prepare("DELETE FROM held_comment_failures WHERE id=?").run(id).changes > 0,
     finishComment: (id: string) =>
       db.prepare("DELETE FROM held_answer_comments WHERE id=?").run(id),
     setMaintenance(enabled: boolean, actor: string, at: number, reason: string | null) {

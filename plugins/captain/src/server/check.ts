@@ -158,20 +158,25 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     });
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
-    for (const { id } of deps.store.heldComments()) {
+    for (const { id, attempts } of deps.store.heldComments()) {
+      if (attempts >= ANSWER_MAX_ATTEMPTS) continue;
       signal?.throwIfAborted();
       const ask = deps.store.ask(id);
-      if (!ask || !ask.answer) continue;
+      if (!ask || !ask.answer) {
+        deps.store.finishComment(id);
+        continue;
+      }
       const captain = deps.registry.get(ask.captainId);
       if (
         captain &&
         !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true))
       )
         deps.store.finishComment(id);
+      else deps.store.failComment(id);
     }
     signal?.throwIfAborted();
     const busy =
-      deps.store.heldComments().length > 0 ||
+      deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||

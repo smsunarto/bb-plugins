@@ -220,3 +220,5 @@ bb captain maintenance off --reason "Canary passed"
 Check that `enabled` is true before switching stores. If a write is in flight, wait for it to settle and retry. Status includes the calling thread (or server account for a terminal call), the change time in Unix milliseconds and the reason. The setting survives reloads and restarts.
 
 Reads, Drive edits, presentation settings, ask binding and answer recording remain available. Retry refused reports and milestones after maintenance. Captain resumes pending report wakes, answers and held comments automatically. Scheduled firings are logged as skipped so stale prompts cannot pile up. The next scheduled firing runs normally.
+
+Archive waits for outstanding answer wakes and held task comments. After six failed attempts to replay a comment, Captain stops retrying it automatically. Run `bb captain status` to find the ask, restore access to the task, then run `bb captain ask resolve <ask-id>` to retry. Captain checks for the original comment before posting and leaves an already delivered wake alone.

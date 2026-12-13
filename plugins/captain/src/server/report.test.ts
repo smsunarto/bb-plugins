@@ -724,3 +724,71 @@ test("maintenance holds a report and a ship answer through reload and resumes ea
   expect(host.tasks.comments.filter((c) => c.body.includes("Answered: Ship"))).toHaveLength(1);
   expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
 });
+
+async function heldShipAnswer() {
+  const session = await captainSession({ tasks: ["BBPLUGINS-1"] });
+  const { host, captainId, run, as } = session;
+  const ask = host.server.store.openAsk({
+    captainId,
+    taskKey: "BBPLUGINS-1",
+    kind: "ship",
+    text: "Ship changes?",
+    detail: "Ready",
+    options: ["Ship", "Hold"],
+    head: "b".repeat(40),
+    verdict: "passed",
+    askedAt: 15000,
+  });
+  expect((await as(["maintenance", "on"])).exitCode).toBe(0);
+  expect((await run(["ask", "resolve", ask.id, "--answer", "Ship"])).exitCode).toBe(0);
+  expect((await as(["maintenance", "off"])).exitCode).toBe(0);
+  return { ...session, ask, pass: () => host.server.check.pass() };
+}
+
+test("archive waits for the pending answer and held comment", async () => {
+  const { host, as, captainId, ask, pass } = await heldShipAnswer();
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  host.tasks.failing.add("listComments");
+  await pass();
+  expect(host.server.store.ask(ask.id)?.answerDeliveredAt).not.toBeNull();
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  host.tasks.failing.clear();
+  await pass();
+  expect((await as(["archive"])).exitCode).toBe(0);
+  expect(host.server.store.captain(captainId)?.archivedAt).not.toBeNull();
+});
+
+test("missing tasks stop polling and status gives an explicit retry without a second wake", async () => {
+  const { host, as, run, ask, captainId, pass } = await heldShipAnswer();
+  const removed = host.tasks.tasks.splice(0);
+  for (let i = 0; i < 6; i++) await pass();
+  expect((await pass()).busy).toBe(false);
+  expect((await as(["status"])).stdout).toContain("bb captain ask resolve " + ask.id);
+  host.tasks.tasks.push(...removed);
+  await pass();
+  expect(host.tasks.comments).toHaveLength(0);
+  expect((await run(["ask", "resolve", ask.id])).exitCode).toBe(0);
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
+});
+
+test("replay keeps an accepted comment through an unavailable list read and never reposts", async () => {
+  const { host, pass } = await heldShipAnswer();
+  host.tasks.onComment = () => {
+    throw new Error("lost acknowledgement");
+  };
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(host.server.store.heldComments()).toHaveLength(1);
+  host.tasks.onComment = undefined;
+  await host.reload();
+  host.tasks.failing.add("listComments");
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(host.server.store.heldComments()).toHaveLength(1);
+  host.tasks.failing.clear();
+  await pass();
+  expect(host.tasks.comments).toHaveLength(1);
+  expect(host.server.store.heldComments()).toEqual([]);
+});

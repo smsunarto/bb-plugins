@@ -24,24 +24,26 @@ export function archiveCommand(deps: CommandDeps) {
           );
         }
         const { captain } = await actingFor(deps, ctx, { captain: address });
-        const items = await releaseCrew(deps, captain.threadId);
-        if (items.some((item) => !item.ok)) {
-          items.push({
-            id: captain.threadId,
-            ok: false,
-            state: "refused",
-            blockers: [{ reason: "some crew were not released", fix: "bb captain archive" }],
-          });
+        return deps.store.withArchive(captain.threadId, async () => {
+          const items = await releaseCrew(deps, captain.threadId);
+          if (items.some((item) => !item.ok)) {
+            items.push({
+              id: captain.threadId,
+              ok: false,
+              state: "refused",
+              blockers: [{ reason: "some crew were not released", fix: "bb captain archive" }],
+            });
+            return render(items, json);
+          }
+          const thread = await deps.bb.sdk.threads.get({ threadId: captain.threadId });
+          if (thread.archivedAt === null)
+            await deps.bb.sdk.threads.archive({ threadId: captain.threadId });
+          deps.registry.archive(captain.threadId, deps.now());
+          deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
+          refreshIcon(deps, captain.threadId);
+          items.push({ id: captain.threadId, ok: true, state: "archived", detail: captain.name });
           return render(items, json);
-        }
-        const thread = await deps.bb.sdk.threads.get({ threadId: captain.threadId });
-        if (thread.archivedAt === null)
-          await deps.bb.sdk.threads.archive({ threadId: captain.threadId });
-        deps.registry.archive(captain.threadId, deps.now());
-        deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
-        refreshIcon(deps, captain.threadId);
-        items.push({ id: captain.threadId, ok: true, state: "archived", detail: captain.name });
-        return render(items, json);
+        });
       });
     },
   });

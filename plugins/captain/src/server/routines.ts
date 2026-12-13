@@ -494,7 +494,7 @@ type RoutineOperations = ReturnType<typeof createRoutineOperations>;
 function createRoutineDelivery(
   deps: RoutinesDeps,
   operations: RoutineOperations,
-  { pauseOne, pauseCaptain, removeCaptain }: ReturnType<typeof createRoutineMaintenance>,
+  { scheduleCleanup }: ReturnType<typeof createRoutineMaintenance>,
 ) {
   const { bb, store, files, now } = deps;
   const { serial, changed, requireActiveGeneration, boundedThread } = operations;
@@ -587,17 +587,12 @@ function createRoutineDelivery(
     requireActiveGeneration();
     if (captainRow === null || thread === null || thread.deletedAt != null) {
       recordRun(delivery, "failed", "Captain deleted");
-      void removeCaptain(routine.captainId).catch((error: unknown) =>
-        bb.log.warn(`routines of ${routine.captainId} not removed: ${errorMessage(error)}`),
-      );
+      scheduleCleanup(routine.captainId, "remove");
       refuseWith(`${routine.captainId} was deleted`, "its routines are removed");
     }
     if (captainRow.archivedAt !== null || thread.archivedAt !== null) {
       recordRun(delivery, "failed", "Captain archived");
-      // Inside this routine's lock: pause this one directly, the others after.
-      await pauseOne(routine);
-      requireActiveGeneration();
-      void pauseCaptain(routine.captainId, routine.id);
+      scheduleCleanup(routine.captainId, "pause");
       refuseWith(
         `${captainRow.name} Captain is archived`,
         "its routines are paused; unarchive it and resume them",
@@ -793,7 +788,7 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
       signal,
     );
 
-  async function pauseOne(routine: Routine): Promise<boolean> {
+  async function pauseOne(routine: Routine): Promise<boolean | "retry"> {
     const found = targetOf(routine);
     if (found === null) return false;
     try {
@@ -804,22 +799,25 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
     } catch (error) {
       if (!isMissing(error)) {
         bb.log.warn(`routine ${routine.id} not paused: ${errorMessage(error)}`);
+        return "retry";
       }
       return false;
     }
   }
 
-  async function pauseCaptain(captainId: string, skip?: string): Promise<string[]> {
+  async function pauseCaptain(captainId: string): Promise<string[]> {
+    let retry = false;
     const paused: string[] = [];
     for (const routine of store.routinesOf(captainId)) {
-      if (routine.id === skip) continue;
       const done = await serial(`routine:${routine.id}`, async () => {
         const latest = store.routine(routine.id);
         return latest === null ? false : pauseOne(latest);
       });
-      if (done) paused.push(routine.id);
+      if (done === "retry") retry = true;
+      else if (done) paused.push(routine.id);
     }
     if (paused.length > 0) changed(captainId);
+    if (retry) throw new Error("Some schedules could not be paused. Will retry.");
     return paused;
   }
 
@@ -1121,6 +1119,22 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
     }
   }
 
+  async function applyCleanup(id: string, action: "pause" | "remove") {
+    if (action === "remove") await removeCaptain(id);
+    else await pauseCaptain(id);
+    store.clearRoutineEvent(id, action);
+  }
+
+  // Fire already owns a routine lock. Queue cleanup without awaiting that
+  // lock, but keep a separate maintenance lease until the last write settles.
+  function scheduleCleanup(id: string, action: "pause" | "remove") {
+    store.holdRoutineEvent(id, action);
+    if (store.maintenance().enabled) return;
+    void store
+      .guarded("freeze", () => applyCleanup(id, action))
+      .catch((error: unknown) => bb.log.warn(`routine cleanup for ${id}: ${errorMessage(error)}`));
+  }
+
   async function maintain(signal?: AbortSignal): Promise<{ pending: boolean }> {
     let defaultsComplete = false;
     const step = async (name: string, work: () => Promise<unknown>) => {
@@ -1132,50 +1146,36 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
       }
     };
     for (const { id, action } of store.routineEvents()) {
-      await step(action, async () => {
-        if (action === "remove") await removeCaptain(id);
-        else await pauseCaptain(id);
-        store.clearRoutineEvent(id);
-      });
+      await step(action, () => applyCleanup(id, action));
     }
     await step("reconcile", () => reconcile(signal));
     await step("cleanup", () => drainCleanup(signal));
     await step("defaults", async () => {
       defaultsComplete = (await backfillDefaults(signal)).complete;
     });
-    return { pending: !reconciled || store.cleanups().length > 0 || !defaultsComplete };
+    return {
+      pending:
+        store.routineEvents().length > 0 ||
+        !reconciled ||
+        store.cleanups().length > 0 ||
+        !defaultsComplete,
+    };
   }
 
   function register(host: Pick<BbPluginApi, "events" | "background">): void {
     host.events.on("thread.archived", ({ thread }) => {
       if (store.captain(thread.id) === null) return;
       archived.add(thread.id);
-      if (store.maintenance().enabled) {
-        store.holdRoutineEvent(thread.id, "pause");
-        return;
-      }
-      void store
-        .guarded("freeze", () => pauseCaptain(thread.id))
-        .catch((error: unknown) =>
-          bb.log.warn(`routines of ${thread.id} not paused: ${errorMessage(error)}`),
-        );
+      scheduleCleanup(thread.id, "pause");
     });
     host.events.on("thread.unarchived", ({ thread }) => {
-      store.clearRoutineEvent(thread.id);
+      store.clearRoutineEvent(thread.id, "pause");
       archived.delete(thread.id);
     });
     host.events.on("thread.deleted", ({ thread }) => {
       archived.delete(thread.id);
       if (store.captain(thread.id) === null) return;
-      if (store.maintenance().enabled) {
-        store.holdRoutineEvent(thread.id, "remove");
-        return;
-      }
-      void store
-        .guarded("freeze", () => removeCaptain(thread.id))
-        .catch((error: unknown) =>
-          bb.log.warn(`routines of ${thread.id} not removed: ${errorMessage(error)}`),
-        );
+      scheduleCleanup(thread.id, "remove");
     });
     host.background.service("routines", {
       async start(signal) {
@@ -1196,7 +1196,7 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
   }
 
   return {
-    pauseOne,
+    scheduleCleanup,
     pauseCaptain,
     removeCaptain,
     seedDefaults,

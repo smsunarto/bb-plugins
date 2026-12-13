@@ -65,6 +65,7 @@ export function statusCommand(deps: CommandDeps) {
           crew,
           archived: joinCrew(deps, archived, rows),
           interactions,
+          heldComments: new Map(deps.store.heldComments().map((c) => [c.id, c.attempts])),
           asks: deps.store.asksOf(captain.threadId),
           taskRows: rows,
           since,

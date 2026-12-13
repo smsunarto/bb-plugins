@@ -666,7 +666,7 @@ export async function captainComment(
  * Captain, so a rerun posts no duplicate. Returns a `warning:` note, or null.
  */
 export async function captainCommentOnce(
-  deps: CommandDeps,
+  deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
   taskId: string,
   body: string,
@@ -675,7 +675,8 @@ export async function captainCommentOnce(
   const posted = await deps.tasks
     .listComments(taskId)
     .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
-    .catch(() => false);
+    .catch(() => null);
+  if (posted === null) return "warning: could not check existing comments";
   if (posted) return null;
   const warning = await captainComment(deps, captain, taskId, body);
   return warning === null ? null : `warning: ${warning}`;
@@ -929,14 +930,7 @@ export async function postAnsweredComment(
     ? `Answered: ${answer} (${ask.id})`
     : `Answered (${ask.id}):\n\n${answer}`;
   const body = feedback === null ? answered : `${answered}\n\n${feedback}`;
-  if (replay) {
-    // A reload can interrupt us after Tasks accepted the comment. If we cannot
-    // check for it, leave the row pending instead of risking a duplicate.
-    const comments = await deps.tasks.listComments(task.id).catch(() => null);
-    if (!comments) return "could not check existing answer comments";
-    if (comments.some((c) => c.body === body && c.authorName === `${captain.name} Captain`))
-      return null;
-  }
+  if (replay) return captainCommentOnce(deps, captain, task.id, body);
   return captainComment(deps, captain, task.id, body);
 }
 
@@ -963,6 +957,7 @@ export async function resolveAsk(
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
+  deps.store.requireNotArchiving(ask.captainId);
   const answer = rawAnswer === null ? null : normalizeAnswer(rawAnswer);
   const feedback = rawFeedback?.trim() || null;
   const by = answerer(ask, fromThread);
@@ -993,6 +988,10 @@ export async function resolveAsk(
   }
   const answered = deps.store.ask(ask.id);
   if (answered === null || answered.answer === null) throw new Error(`${ask.id} lost its answer`);
+  if (ask.answer !== null && deps.store.retryComment(ask.id)) {
+    deps.wakeCheck();
+    notes.push("Task comment queued for retry");
+  }
   let state: Resolved["state"] = "answered";
   if (answered.answerDeliveredAt === null) {
     const warning = await deliverAnswer(deps, { ...answered, answer: answered.answer });
@@ -1097,6 +1096,7 @@ export async function dismissAsk(
   address: string,
 ): Promise<{ ask: Ask; warning: string | null }> {
   const ask = askOrRefuse(deps.store, address);
+  deps.store.requireNotArchiving(ask.captainId);
   if (ask.answer !== null || !deps.store.dismissAsk(ask.id, deps.now())) {
     const after = deps.store.ask(ask.id) ?? ask;
     throw new Refusal([

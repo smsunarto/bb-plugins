@@ -1143,3 +1143,40 @@ test("an archive while frozen pauses schedules after maintenance", async () => {
   expect(rows.get(r.automationId!)?.enabled).toBe(false);
   expect(store.routineEvents()).toEqual([]);
 });
+
+test.each(["archived", "deleted"] as const)(
+  "fire keeps the maintenance guard until %s Captain cleanup settles",
+  async (kind) => {
+    const { host, captainId, store, rows, create, fire, gate } = await routineHost();
+    const first = await create();
+    await create({ name: "Second" });
+    host.updateThread(captainId, kind === "archived" ? { archivedAt: 9000 } : { deletedAt: 9000 });
+    const release = gate([kind === "archived" ? "automations_get" : "automations_delete"]);
+    try {
+      await expect(fire(first)).rejects.toThrow(kind);
+      await waitFor(() => host.automations.inFlight > 0);
+      expect((await host.runCli(["maintenance", "on"])).stderr).toContain("in flight");
+    } finally {
+      release();
+    }
+    await waitFor(() => store.routineEvents().length === 0);
+    expect(rows.size).toBe(kind === "archived" ? 2 : 0);
+    expect([...rows.values()].every((r) => !r.enabled)).toBe(true);
+    expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
+  },
+);
+
+test("failed deferred pauses remain queued until Automations recovers", async () => {
+  const { host, store, archive, create, rows, routines } = await routineHost();
+  const routine = await create();
+  store.setMaintenance(true, "operator", host.now(), null);
+  await archive();
+  store.setMaintenance(false, "operator", host.now(), null);
+  host.automations.failNext.add("automations_pause");
+  expect((await routines.maintain()).pending).toBe(true);
+  expect(rows.get(routine.automationId!)?.enabled).toBe(true);
+  expect(store.routineEvents()).toHaveLength(1);
+  await routines.maintain();
+  expect(rows.get(routine.automationId!)?.enabled).toBe(false);
+  expect(store.routineEvents()).toEqual([]);
+});
