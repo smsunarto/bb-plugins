@@ -27,7 +27,7 @@ function refuse(error: unknown): never {
 }
 
 /** The calling plugin's id; app, CLI and agent callers are refused. */
-function requirePluginCaller(caller: ExperimentalPluginRpcCaller, action: string): string {
+export function requirePluginCaller(caller: ExperimentalPluginRpcCaller, action: string): string {
   if (caller.kind === "plugin") return caller.pluginId;
   throw new experimental_PluginRpcRefusal({
     code: "forbidden",

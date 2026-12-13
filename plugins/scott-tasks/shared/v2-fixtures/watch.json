@@ -1,0 +1,88 @@
+[
+  {
+    "scenario": "feed gap",
+    "method": "watchChanges",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "since": "g1:1",
+      "waitMs": 100
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "kind": "reset"
+    }
+  },
+  {
+    "scenario": "generation mismatch",
+    "method": "watchChanges",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "since": "g0:1",
+      "waitMs": 100
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "kind": "reset"
+    }
+  },
+  {
+    "scenario": "unchanged",
+    "method": "watchChanges",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "since": "g1:2",
+      "waitMs": 100
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "kind": "unchanged"
+    }
+  },
+  {
+    "scenario": "issue changed",
+    "method": "watchChanges",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "since": "g1:1",
+      "waitMs": 100
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "kind": "changed",
+      "issueIds": ["00000000-0000-4000-8000-000000000003"],
+      "workflowChanged": false
+    }
+  }
+]

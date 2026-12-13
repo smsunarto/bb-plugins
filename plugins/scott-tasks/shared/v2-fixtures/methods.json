@@ -1,0 +1,491 @@
+[
+  {
+    "method": "getStateMap",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "mapRevision": "r1",
+      "states": [
+        {
+          "name": "backlog",
+          "id": "00000000-0000-4000-8000-000000000010",
+          "status": "backlog"
+        },
+        {
+          "name": "todo",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "status": "todo"
+        },
+        {
+          "name": "in_progress",
+          "id": "00000000-0000-4000-8000-000000000012",
+          "status": "in_progress"
+        },
+        {
+          "name": "in_review",
+          "id": "00000000-0000-4000-8000-000000000013",
+          "status": "in_review"
+        },
+        {
+          "name": "done",
+          "id": "00000000-0000-4000-8000-000000000014",
+          "status": "done"
+        },
+        {
+          "name": "canceled",
+          "id": "00000000-0000-4000-8000-000000000015",
+          "status": "canceled"
+        }
+      ],
+      "destinations": {
+        "backlog": "00000000-0000-4000-8000-000000000010",
+        "todo": "00000000-0000-4000-8000-000000000011",
+        "in_progress": "00000000-0000-4000-8000-000000000012",
+        "in_review": "00000000-0000-4000-8000-000000000013",
+        "done": "00000000-0000-4000-8000-000000000014",
+        "canceled": "00000000-0000-4000-8000-000000000015"
+      }
+    }
+  },
+  {
+    "method": "getTaskByKey",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "consistency": "fresh",
+      "taskKey": "OPS-1"
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "task": {
+        "organizationId": "00000000-0000-4000-8000-000000000001",
+        "teamId": "00000000-0000-4000-8000-000000000002",
+        "id": "00000000-0000-4000-8000-000000000003",
+        "title": "Check logs",
+        "description": "",
+        "priority": "none",
+        "status": "todo",
+        "key": "OPS-1",
+        "url": "https://example.com/OPS-1",
+        "stateId": "00000000-0000-4000-8000-000000000011",
+        "parentId": null,
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "statusChangedAt": null
+      }
+    }
+  },
+  {
+    "method": "getTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "task": {
+        "organizationId": "00000000-0000-4000-8000-000000000001",
+        "teamId": "00000000-0000-4000-8000-000000000002",
+        "id": "00000000-0000-4000-8000-000000000003",
+        "title": "Check logs",
+        "description": "",
+        "priority": "none",
+        "status": "todo",
+        "key": "OPS-1",
+        "url": "https://example.com/OPS-1",
+        "stateId": "00000000-0000-4000-8000-000000000011",
+        "parentId": null,
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "statusChangedAt": null
+      }
+    }
+  },
+  {
+    "method": "listTasks",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "limit": 10,
+      "filter": {
+        "kind": "team",
+        "statuses": ["todo"]
+      }
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000002",
+          "id": "00000000-0000-4000-8000-000000000003",
+          "title": "Check logs",
+          "description": "",
+          "priority": "none",
+          "status": "todo",
+          "key": "OPS-1",
+          "url": "https://example.com/OPS-1",
+          "stateId": "00000000-0000-4000-8000-000000000011",
+          "parentId": null,
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "statusChangedAt": null
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false
+    }
+  },
+  {
+    "method": "listAttachments",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "fileName": "logs.txt",
+          "commentId": null
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false
+    }
+  },
+  {
+    "method": "listTaskThreads",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "threadId": "thr_a",
+          "presetName": null,
+          "liveStatus": "idle",
+          "attachedAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false
+    }
+  },
+  {
+    "method": "listTaskPullRequests",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "pullRequests": [],
+      "unavailableThreadIds": ["thr_a"]
+    }
+  },
+  {
+    "method": "crewSnapshot",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "limit": 10,
+      "threadIds": ["thr_a"]
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "threadId": "thr_a",
+          "presetName": null,
+          "liveStatus": "idle",
+          "attachedAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "task": {
+            "organizationId": "00000000-0000-4000-8000-000000000001",
+            "teamId": "00000000-0000-4000-8000-000000000002",
+            "id": "00000000-0000-4000-8000-000000000003",
+            "title": "Check logs",
+            "description": "",
+            "priority": "none",
+            "status": "todo",
+            "key": "OPS-1",
+            "url": "https://example.com/OPS-1",
+            "stateId": "00000000-0000-4000-8000-000000000011",
+            "parentId": null,
+            "updatedAt": "2026-01-01T00:00:00Z",
+            "statusChangedAt": null
+          },
+          "parentTask": null,
+          "lastNotifyingComment": null
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false
+    }
+  },
+  {
+    "method": "createTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "Check logs",
+      "description": "",
+      "priority": "none",
+      "status": "todo",
+      "mapRevision": "r1"
+    },
+    "output": {
+      "ok": true,
+      "task": {
+        "organizationId": "00000000-0000-4000-8000-000000000001",
+        "teamId": "00000000-0000-4000-8000-000000000002",
+        "id": "00000000-0000-4000-8000-000000000003",
+        "title": "Check logs",
+        "description": "",
+        "priority": "none",
+        "status": "todo",
+        "key": "OPS-1",
+        "url": "https://example.com/OPS-1",
+        "stateId": "00000000-0000-4000-8000-000000000011",
+        "parentId": null,
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "statusChangedAt": null
+      }
+    }
+  },
+  {
+    "method": "updateTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "status": "todo",
+      "expectedStateId": "00000000-0000-4000-8000-000000000010",
+      "mapRevision": "r1"
+    },
+    "output": {
+      "ok": true,
+      "task": {
+        "organizationId": "00000000-0000-4000-8000-000000000001",
+        "teamId": "00000000-0000-4000-8000-000000000002",
+        "id": "00000000-0000-4000-8000-000000000003",
+        "title": "Check logs",
+        "description": "",
+        "priority": "none",
+        "status": "todo",
+        "key": "OPS-1",
+        "url": "https://example.com/OPS-1",
+        "stateId": "00000000-0000-4000-8000-000000000011",
+        "parentId": null,
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "statusChangedAt": null
+      }
+    }
+  },
+  {
+    "method": "taskThreadsAttach",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "threadId": "thr_a",
+      "presetName": null
+    },
+    "output": {
+      "ok": true,
+      "threadId": "thr_a",
+      "attachmentId": "00000000-0000-4000-8000-000000000005"
+    }
+  },
+  {
+    "method": "taskThreadsDetach",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "threadId": "thr_a",
+      "attachmentId": "00000000-0000-4000-8000-000000000005"
+    },
+    "output": {
+      "ok": true,
+      "threadId": "thr_a"
+    }
+  },
+  {
+    "method": "createComment",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "id": "00000000-0000-4000-8000-000000000006",
+      "body": "Done"
+    },
+    "output": {
+      "ok": true,
+      "comment": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "taskId": "00000000-0000-4000-8000-000000000003",
+        "parentId": null,
+        "body": "Done",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "authorName": "Example",
+        "actorId": null,
+        "actorKind": "unknown",
+        "source": {
+          "kind": "external",
+          "threadId": null
+        }
+      }
+    }
+  },
+  {
+    "method": "getComment",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh",
+      "commentId": "00000000-0000-4000-8000-000000000006"
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "comment": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "taskId": "00000000-0000-4000-8000-000000000003",
+        "parentId": null,
+        "body": "Done",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "authorName": "Example",
+        "actorId": null,
+        "actorKind": "unknown",
+        "source": {
+          "kind": "external",
+          "threadId": null
+        }
+      }
+    }
+  },
+  {
+    "method": "listComments",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "taskId": "00000000-0000-4000-8000-000000000003",
+          "parentId": null,
+          "body": "Done",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "authorName": "Example",
+          "actorId": null,
+          "actorKind": "unknown",
+          "source": {
+            "kind": "external",
+            "threadId": null
+          }
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false
+    }
+  }
+]

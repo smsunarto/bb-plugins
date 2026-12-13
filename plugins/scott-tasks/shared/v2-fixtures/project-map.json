@@ -1,0 +1,156 @@
+[
+  {
+    "method": "listTeams",
+    "input": {
+      "bbProjectId": "proj_unmapped",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000002",
+          "key": "OPS",
+          "name": "Operations"
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false,
+      "projectMap": null
+    }
+  },
+  {
+    "method": "listTeams",
+    "input": {
+      "bbProjectId": "proj_mapped",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000002",
+          "key": "OPS",
+          "name": "Operations"
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false,
+      "projectMap": {
+        "kind": "mapped",
+        "teamId": "00000000-0000-4000-8000-000000000002"
+      }
+    }
+  },
+  {
+    "method": "listTeams",
+    "input": {
+      "bbProjectId": "proj_ambiguous",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000002",
+          "key": "OPS",
+          "name": "Operations"
+        },
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000004",
+          "key": "ENG",
+          "name": "Operations"
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false,
+      "projectMap": {
+        "kind": "ambiguous",
+        "teamIds": ["00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000004"]
+      }
+    }
+  },
+  {
+    "method": "listTeams",
+    "input": {
+      "bbProjectId": "proj_labelScoped",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000002",
+          "key": "OPS",
+          "name": "Operations"
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false,
+      "projectMap": {
+        "kind": "labelScoped"
+      }
+    }
+  },
+  {
+    "method": "listTeams",
+    "input": {
+      "bbProjectId": "proj_stale-key",
+      "limit": 10
+    },
+    "output": {
+      "ok": true,
+      "snapshot": {
+        "generation": "g1",
+        "revision": "g1:2",
+        "asOf": "2026-01-01T00:00:00Z",
+        "freshness": "current",
+        "complete": true
+      },
+      "items": [
+        {
+          "organizationId": "00000000-0000-4000-8000-000000000001",
+          "teamId": "00000000-0000-4000-8000-000000000002",
+          "key": "NEW",
+          "name": "Operations"
+        }
+      ],
+      "nextCursor": null,
+      "truncated": false,
+      "projectMap": null
+    }
+  }
+]

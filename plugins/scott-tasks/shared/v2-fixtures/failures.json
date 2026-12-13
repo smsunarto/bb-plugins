@@ -1,0 +1,140 @@
+[
+  {
+    "method": "getTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "wrong_team",
+        "message": "wrong_team",
+        "retryAfterMs": null,
+        "outcome": "no_write"
+      }
+    }
+  },
+  {
+    "method": "getTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "scope_mismatch",
+        "message": "scope_mismatch",
+        "retryAfterMs": null,
+        "outcome": "no_write"
+      }
+    }
+  },
+  {
+    "method": "getTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "not_found",
+        "message": "not_found",
+        "retryAfterMs": null,
+        "outcome": "no_write"
+      }
+    }
+  },
+  {
+    "method": "getTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "consistency": "fresh"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "unauthorized",
+        "message": "unauthorized",
+        "retryAfterMs": null,
+        "outcome": "no_write"
+      }
+    }
+  },
+  {
+    "method": "listTasks",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "limit": 10,
+      "filter": {
+        "kind": "team",
+        "statuses": ["todo"]
+      },
+      "cursor": "expired"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "stale_cursor",
+        "message": "stale_cursor",
+        "retryAfterMs": null,
+        "outcome": "no_write"
+      }
+    }
+  },
+  {
+    "method": "createTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "Check logs",
+      "description": "",
+      "priority": "none",
+      "status": "todo",
+      "mapRevision": "r1"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "invalid_state_map",
+        "message": "invalid_state_map",
+        "retryAfterMs": null,
+        "outcome": "no_write"
+      }
+    }
+  },
+  {
+    "method": "createTask",
+    "input": {
+      "organizationId": "00000000-0000-4000-8000-000000000001",
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "Check logs",
+      "description": "",
+      "priority": "none",
+      "status": "todo",
+      "mapRevision": "r1"
+    },
+    "output": {
+      "ok": false,
+      "error": {
+        "code": "unknown_outcome",
+        "message": "unknown_outcome",
+        "retryAfterMs": null,
+        "outcome": "unknown"
+      }
+    }
+  }
+]
