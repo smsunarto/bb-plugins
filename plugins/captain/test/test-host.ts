@@ -1577,12 +1577,23 @@ export function expectNoLeakedSecret(host: CaptainHost, secret: string) {
   const db = host.bb.storage.database();
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   for (const suffix of ["", "-wal", "-shm"]) {
-    const file = join(host.root, `data.db${suffix}`);
+    const file = `${db.name}${suffix}`;
+    let content = "";
     try {
-      expect(readFileSync(file, "utf8")).not.toContain(secret);
-    } catch {
-      // Optional WAL/SHM sidecar may not exist.
+      content = readFileSync(file, "utf8");
+    } catch (error) {
+      if (
+        suffix !== "" &&
+        error !== null &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        continue;
+      }
+      throw error;
     }
+    expect(content).not.toContain(secret);
   }
   expect(JSON.stringify(host.sent)).not.toContain(secret);
   expect(JSON.stringify(host.logs())).not.toContain(secret);

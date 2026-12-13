@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { checkLinkLabel, checkLinkUrl } from "../contract/link.ts";
 import type { QueueItem } from "../contract/queue.ts";
@@ -525,6 +526,47 @@ describe("secret and sudo forms on the banner", () => {
       );
     }
     expect(readFileSync(db.name).includes(Buffer.from(VALUE))).toBe(false);
+  });
+
+  test("expectNoLeakedSecret fails on leaks in db.name or -wal/-shm sidecars and errors on missing primary or non-ENOENT sidecar", async () => {
+    const { host } = await setup();
+    const secret = "sk_live_helper_leak_sentinel";
+    expectNoLeakedSecret(host, secret);
+
+    const db = host.bb.storage.database();
+    db.exec("CREATE TABLE leak_probe (val TEXT)");
+    db.prepare("INSERT INTO leak_probe (val) VALUES (?)").run(secret);
+    expect(() => expectNoLeakedSecret(host, secret)).toThrow(secret);
+
+    const dir = join(host.root, "custom-db");
+    mkdirSync(dir, { recursive: true });
+    const dbPath = join(dir, "custom.sqlite");
+    const fakeHost = {
+      root: host.root,
+      bb: { storage: { database: () => ({ name: dbPath, exec() {} }) } },
+      sent: [],
+      logs: () => [],
+    } as unknown as CaptainHost;
+
+    // Missing primary db.name file must fail rather than be ignored.
+    expect(() => expectNoLeakedSecret(fakeHost, secret)).toThrow(/ENOENT/u);
+
+    // Primary file clean and optional -wal/-shm absent passes.
+    writeFileSync(dbPath, "clean");
+    expectNoLeakedSecret(fakeHost, secret);
+
+    // Leak in db.name, -wal, or -shm must fail.
+    for (const suffix of ["", "-wal", "-shm"] as const) {
+      writeFileSync(dbPath, suffix === "" ? `prefix ${secret} suffix` : "clean");
+      if (suffix !== "") writeFileSync(`${dbPath}${suffix}`, `sidecar ${secret}`);
+      expect(() => expectNoLeakedSecret(fakeHost, secret)).toThrow(secret);
+      if (suffix !== "") rmSync(`${dbPath}${suffix}`);
+    }
+    writeFileSync(dbPath, "clean");
+
+    // Non-ENOENT errors on optional sidecars (e.g. EISDIR) must be rethrown.
+    mkdirSync(`${dbPath}-wal`);
+    expect(() => expectNoLeakedSecret(fakeHost, secret)).toThrow(/EISDIR/u);
   });
 
   test("a crew's and the Captain's own sudo approvals show the command, never the password", async () => {
