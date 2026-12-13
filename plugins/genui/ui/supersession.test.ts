@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { affectsConversation, hasLaterUserMessage, type OutlineItem } from "./supersession";
+import { affectsConversation, ReplyIndex, type OutlineItem } from "./supersession";
 
 // Ids as BB's conversation outline and timeline rows write them.
 const ASK = "thr_a:assistant:kind:assistant|turn:t12|parent:root|item:i20";
@@ -11,13 +11,22 @@ const OUTLINE: readonly OutlineItem[] = [
   { id: LATEST, role: "assistant" },
 ];
 
-describe("hasLaterUserMessage", () => {
+describe("ReplyIndex", () => {
+  const index = new ReplyIndex(OUTLINE);
+
+  it("keeps the first position of each id, including position zero", () => {
+    const repeated = new ReplyIndex([...OUTLINE, ...OUTLINE]);
+    expect(repeated.position(OUTLINE[0].id)).toBe(0);
+    expect(repeated.position(ASK)).toBe(1);
+    expect(repeated.position("absent")).toBeNull();
+  });
+
   it("is true for a reply the user has answered since", () => {
-    expect(hasLaterUserMessage(OUTLINE, ASK)).toBe(true);
+    expect(index.hasLaterUserMessage(ASK)).toBe(true);
   });
 
   it("is false while the reply is the latest exchange", () => {
-    expect(hasLaterUserMessage(OUTLINE, LATEST)).toBe(false);
+    expect(index.hasLaterUserMessage(LATEST)).toBe(false);
   });
 
   it("ignores later assistant messages of the same turn", () => {
@@ -26,22 +35,21 @@ describe("hasLaterUserMessage", () => {
       { id: "a1", role: "assistant" },
       { id: "a2", role: "assistant" },
     ];
-    expect(hasLaterUserMessage(outline, "a1")).toBe(false);
+    expect(new ReplyIndex(outline).hasLaterUserMessage("a1")).toBe(false);
   });
 
   it("does not count user messages before the reply", () => {
-    expect(hasLaterUserMessage([{ id: "u1", role: "user" }, { id: "a1", role: "assistant" }], "a1")).toBe(false);
+    expect(new ReplyIndex([{ id: "u1", role: "user" }, { id: "a1", role: "assistant" }]).hasLaterUserMessage("a1")).toBe(false);
   });
 
   it("ignores a user row listed out of sequence, like BB's rejected steer at the end", () => {
     const stale: OutlineItem = { id: "thr_a:user-seed:30", role: "user" };
-    expect(hasLaterUserMessage([...OUTLINE, stale], LATEST)).toBe(false);
-    expect(hasLaterUserMessage([...OUTLINE, stale, { id: "thr_a:user-seed:50", role: "user" }], LATEST)).toBe(true);
+    expect(new ReplyIndex([...OUTLINE, stale]).hasLaterUserMessage(LATEST)).toBe(false);
+    expect(new ReplyIndex([...OUTLINE, stale, { id: "thr_a:user-seed:50", role: "user" }]).hasLaterUserMessage(LATEST)).toBe(true);
   });
 
-  it("is unknown when the outline is not loaded or lacks the reply", () => {
-    expect(hasLaterUserMessage(null, ASK)).toBeNull();
-    expect(hasLaterUserMessage(OUTLINE, "thr_a:assistant:nested")).toBeNull();
+  it("is unknown when the outline lacks the reply", () => {
+    expect(index.hasLaterUserMessage("thr_a:assistant:nested")).toBeNull();
   });
 });
 

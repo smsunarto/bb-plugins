@@ -27,19 +27,29 @@ const settings = vi.hoisted(() => {
 
 /** Source Control's rows as `statusForThread` serves them to a keyed read, by thread id. */
 const sourceControl = vi.hoisted(() => ({ rows: {} as Record<string, unknown> }));
-const openUrl = vi.hoisted(() => vi.fn((_url: string) => true));
+const markdown = vi.hoisted(() => vi.fn());
+// Keep the host clients stable like the SDK harness so code updates don't also replace the runtime.
+const { sdk, navigate, rpc } = vi.hoisted(() => ({
+  sdk: {},
+  navigate: { openUrl: vi.fn((_url: string) => true) },
+  rpc: { call: vi.fn() },
+}));
+const { openUrl } = navigate;
 const copyToClipboard = vi.hoisted(() => vi.fn<typeof PluginSdkApp.experimental_copyToClipboard>());
 
 // Only BB's runtime is replaced; compilation, Fence, AppBlock and diagnostics are real.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
   useComposers: () => [],
-  useSdk: () => ({}),
-  useBbNavigate: () => ({ openUrl }),
+  useSdk: () => sdk,
+  useBbNavigate: () => navigate,
   experimental_copyToClipboard: copyToClipboard,
-  useRpc: () => ({ call: vi.fn() }),
+  useRpc: () => rpc,
   useSettings: () => useSyncExternalStore(settings.subscribe, settings.get),
-  Markdown: ({ content }: { content: string }) => <p>{content}</p>,
+  Markdown: ({ content }: { content: string }) => {
+    markdown(content);
+    return <p>{content}</p>;
+  },
   experimental_WideBlock: ({ fit, children }: { fit: string; children: ReactNode }) => <div data-wide-block={fit}>{children}</div>,
   experimental_Icon: ({ name }: { name?: string }) => <span aria-hidden="true" data-icon={name} />,
   UrlLink: ({ href, className, children }: { href: string; className?: string; children: ReactNode }) => (
@@ -122,6 +132,28 @@ function renderedBlocks() {
     Reflect.deleteProperty(Element.prototype, "animate");
   });
 }
+
+describe("a streaming card", () => {
+  renderedBlocks();
+
+  it("keeps the same preview while a reference grows, then shows changed content and the final action", () => {
+    const prefix = 'Card("Plan", [Text("Ready"), Button("Proceed", Send("';
+    const id = "stream:assistant:1";
+    render("ui", "streaming", prefix, id);
+    expect(container.textContent).toContain("Ready");
+    markdown.mockClear();
+    render("ui", "streaming", prefix + "contin", id);
+    render("ui", "streaming", prefix + "continue", id);
+    expect(markdown).not.toHaveBeenCalled();
+
+    const revised = prefix.replace("Ready", "Later");
+    render("ui", "streaming", revised + "continue", id);
+    expect(markdown).toHaveBeenCalledWith("Later");
+    expect(container.textContent).not.toContain("Ready");
+    render("ui", "closed", revised + 'continue"))])', id);
+    expect(container.textContent).toContain("Proceed");
+  });
+});
 
 describe("a block that doesn't compile", () => {
   renderedBlocks();

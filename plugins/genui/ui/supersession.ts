@@ -13,28 +13,34 @@ function userSeq(id: string): number | null {
   return match === null ? null : Number(match[1]);
 }
 
-/**
- * Whether a user message follows the message `anchorId` (the assistant reply
- * holding a block). Null when the anchor is not in the outline, so the
- * caller can keep what it knew: a nested agent's message, or a reply the
- * outline no longer lists.
- *
- * A user row whose sequence is below one already seen is out of place, not a
- * reply: BB's outline can list a rejected steer, sent long before, at its end.
- */
-export function hasLaterUserMessage(items: readonly OutlineItem[] | null, anchorId: string): boolean | null {
-  if (items === null) return null;
-  const anchor = items.findIndex((item) => item.id === anchorId);
-  if (anchor === -1) return null;
-  let highest = -1;
-  for (const [index, item] of items.entries()) {
-    if (item.role !== "user") continue;
-    const seq = userSeq(item.id);
-    if (seq !== null && seq < highest) continue;
-    if (index > anchor) return true;
-    if (seq !== null) highest = seq;
+/** Build once per outline read. All fences ask for both values on every React snapshot. */
+export class ReplyIndex {
+  private readonly positions = new Map<string, number>();
+  private readonly lastUser: number = -1;
+
+  constructor(items: readonly OutlineItem[]) {
+    let highest = -1;
+    for (const [index, item] of items.entries()) {
+      // Preserve the first match if an id occurs more than once.
+      if (!this.positions.has(item.id)) this.positions.set(item.id, index);
+      if (item.role !== "user") continue;
+      // BB can list a rejected steer at the end. Ignore rows older than a user row already seen.
+      const seq = userSeq(item.id);
+      if (seq !== null && seq < highest) continue;
+      this.lastUser = index;
+      if (seq !== null) highest = seq;
+    }
   }
-  return false;
+
+  position(messageId: string): number | null {
+    return this.positions.get(messageId) ?? null;
+  }
+
+  /** Null for a nested agent's message or a reply the outline no longer lists. */
+  hasLaterUserMessage(messageId: string): boolean | null {
+    const index = this.position(messageId);
+    return index === null ? null : this.lastUser > index;
+  }
 }
 
 /** The part of BB's `thread:changed` realtime event this module reads. */

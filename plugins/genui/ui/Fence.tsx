@@ -1,9 +1,9 @@
 // One fenced block in an assistant reply: ```ui renders the spec language
 // through LiveUi, ```app renders a sandboxed HTML app. Both the BB fence slot
 // and the DOM overlay mount this, so they behave the same.
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { useBbNavigate, useComposers, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
-import { compileStreaming } from "../core";
+import { createStreamingPreview } from "../core/streaming";
 import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
 import { workEnvironment, type WorkingThread } from "../core/work-environment";
 import { useAnswerComposers } from "./answerSheet";
@@ -175,11 +175,8 @@ function UiFence({
   fence: number;
   actions: ThreadActions;
 }) {
-  const result = useMemo(() => compileStreaming(code), [code]);
-  // While the reply streams, an unparseable prefix keeps the last good render.
-  const lastGood = useRef(result.program === null ? null : result);
-  if (result.program !== null) lastGood.current = result;
-  const shown = lastGood.current;
+  const [preview] = useState(createStreamingPreview);
+  const { result, shown } = useMemo(() => preview(code), [preview, code]);
   const data = useLoadedData({ threadId }, shown?.program ?? null);
   const loadImage = useImageLoader({ threadId }, stateKey);
   const readText = useTextLoader({ threadId });
@@ -195,6 +192,7 @@ function UiFence({
     return complete ? (
       <RenderFailure source={code} diagnostics={result.diagnostics} />
     ) : (
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- the shared Skeleton renders a div
       <Skeleton {...motion} role="status" aria-label="Building UI" className="not-prose my-3 h-20 rounded-xl" />
     );
   }

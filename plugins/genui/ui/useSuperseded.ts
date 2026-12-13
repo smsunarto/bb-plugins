@@ -6,7 +6,7 @@
 // since it reads the thread from the server, not the DOM.
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useSdk, type PluginBrowserBbSdk as Sdk } from "@get-bb/plugin-sdk/app";
-import { affectsConversation, hasLaterUserMessage, type OutlineItem } from "./supersession";
+import { affectsConversation, ReplyIndex } from "./supersession";
 
 /** Coalesces the burst of events a send produces into one read. */
 const REFRESH_DELAY_MS = 150;
@@ -14,7 +14,7 @@ const REFRESH_DELAY_MS = 150;
 const RELEASE_DELAY_MS = 10_000;
 
 interface ThreadEntry {
-  items: readonly OutlineItem[] | null;
+  index: ReplyIndex | null;
   readonly listeners: Set<() => void>;
   readonly unsubscribe: () => void;
   readonly abort: AbortController;
@@ -32,8 +32,8 @@ class ThreadOutlines {
 
   constructor(private readonly sdk: Sdk) {}
 
-  items(threadId: string): readonly OutlineItem[] | null {
-    return this.entries.get(threadId)?.items ?? null;
+  index(threadId: string): ReplyIndex | null {
+    return this.entries.get(threadId)?.index ?? null;
   }
 
   listen(threadId: string, listener: () => void): () => void {
@@ -51,7 +51,7 @@ class ThreadOutlines {
 
   private open(threadId: string): ThreadEntry {
     const entry: ThreadEntry = {
-      items: null,
+      index: null,
       listeners: new Set(),
       unsubscribe: this.sdk.subscribe({
         event: "thread:changed",
@@ -107,19 +107,19 @@ class ThreadOutlines {
     }
     entry.fetching = true;
     entry.stale = false;
+    const publish = (index: ReplyIndex) => {
+      entry.index = index;
+      for (const listener of entry.listeners) listener();
+    };
     this.sdk.threads
       .conversationOutline({ threadId, signal: entry.abort.signal })
       .then(
-        ({ items }) => {
-          entry.items = items.map(({ id, role }) => ({ id, role }));
-          for (const listener of entry.listeners) listener();
-        },
+        ({ items }) => publish(new ReplyIndex(items)),
         // A failed read keeps the last outline; the next change reads again. Without one,
         // replies count as unanswered, as they did before any outline: not left provisional.
         () => {
-          if (entry.items !== null || entry.abort.signal.aborted) return;
-          entry.items = [];
-          for (const listener of entry.listeners) listener();
+          if (entry.index !== null || entry.abort.signal.aborted) return;
+          publish(new ReplyIndex([]));
         },
       )
       .finally(() => {
@@ -174,9 +174,9 @@ function rememberAnswered(messageId: string, isAnswered: boolean): void {
 /** What the outline says of a reply: not read yet, not listed (a nested agent's), answered or not. */
 type OutlineVerdict = "pending" | "unlisted" | "answered" | "open";
 
-function verdictOf(items: readonly OutlineItem[] | null, messageId: string): OutlineVerdict {
-  if (items === null) return "pending";
-  const later = hasLaterUserMessage(items, messageId);
+function verdictOf(index: ReplyIndex | null, messageId: string): OutlineVerdict {
+  if (index === null) return "pending";
+  const later = index.hasLaterUserMessage(messageId);
   return later === null ? "unlisted" : later ? "answered" : "open";
 }
 
@@ -204,13 +204,18 @@ function outlinesFor(sdk: Sdk): ThreadOutlines {
 export function useSuperseded(threadId: string, messageId: string): boolean | null {
   const store = outlinesFor(useSdk());
   const subscribe = useCallback((listener: () => void) => store.listen(threadId, listener), [store, threadId]);
-  const verdict = useSyncExternalStore(subscribe, () => verdictOf(store.items(threadId), messageId));
-  const known = useRef<boolean | null>(null);
-  if (verdict === "answered" || verdict === "open") known.current = verdict === "answered";
+  const known = useRef<{ messageId: string; verdict: "answered" | "open" } | null>(null);
+  const verdict = useSyncExternalStore(subscribe, () => {
+    const current = verdictOf(store.index(threadId), messageId);
+    if (current === "answered" || current === "open") return current;
+    return known.current?.messageId === messageId ? known.current.verdict : current;
+  });
   useEffect(() => {
-    if (verdict === "answered" || verdict === "open") rememberAnswered(messageId, verdict === "answered");
+    if (verdict !== "answered" && verdict !== "open") return;
+    known.current = { messageId, verdict };
+    rememberAnswered(messageId, verdict === "answered");
   }, [verdict, messageId]);
-  if (known.current !== null) return known.current;
+  if (verdict === "answered" || verdict === "open") return verdict === "answered";
   if (answeredReplies().has(messageId)) return true;
   return verdict === "pending" ? null : false;
 }
@@ -223,8 +228,5 @@ export function useSuperseded(threadId: string, messageId: string): boolean | nu
 export function useReplyIndex(threadId: string, messageId: string): number | null {
   const store = outlinesFor(useSdk());
   const subscribe = useCallback((listener: () => void) => store.listen(threadId, listener), [store, threadId]);
-  return useSyncExternalStore(subscribe, () => {
-    const index = store.items(threadId)?.findIndex((item) => item.id === messageId) ?? -1;
-    return index === -1 ? null : index;
-  });
+  return useSyncExternalStore(subscribe, () => store.index(threadId)?.position(messageId) ?? null);
 }

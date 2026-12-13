@@ -37,17 +37,48 @@ interface Cut {
  * reported). `program` is null only when no prefix compiles (e.g. only state
  * declarations so far, or empty).
  */
-export function compileStreaming(source: string): {
+export function compileStreaming(source: string) {
+  return compileStream(source);
+}
+
+/**
+ * One per mounted fence. While a reference or expression is being written,
+ * many successive chunks can show exactly the same repaired prefix. Keep
+ * its program stable so React can reuse the evaluation and rendered tree.
+ */
+export function createStreamingPreview() {
+  const cache: PrefixCache = { last: null };
+  let shown: ReturnType<typeof compileStream> | null = null;
+  return (source: string) => {
+    const result = compileStream(source, cache);
+    // An unparseable chunk keeps the last good preview. Diagnostics still belong to this chunk.
+    if (result.program !== null) shown = result;
+    return { result, shown };
+  };
+}
+
+interface PrefixCache {
+  last: { prefix: string; program: Program } | null;
+}
+
+function compileStream(source: string, cache?: PrefixCache): {
   program: Program | null;
   diagnostics: Diagnostic[];
   complete: boolean;
 } {
   const full = compile(source);
-  if (full.program !== null) return { ...full, complete: true };
+  if (full.program !== null) {
+    if (cache) cache.last = null;
+    return { ...full, complete: true };
+  }
   const cuts = lastCuts(source);
   for (let k = cuts.length - 1; k >= 0; k--) {
-    const { program } = compile(source.slice(0, cuts[k].end) + cuts[k].closers);
-    if (program !== null) return { program, diagnostics: full.diagnostics, complete: false };
+    const prefix = source.slice(0, cuts[k].end) + cuts[k].closers;
+    if (cache?.last?.prefix === prefix) return { program: cache.last.program, diagnostics: full.diagnostics, complete: false };
+    const { program } = compile(prefix);
+    if (program === null) continue;
+    if (cache) cache.last = { prefix, program };
+    return { program, diagnostics: full.diagnostics, complete: false };
   }
   return { program: null, diagnostics: full.diagnostics, complete: false };
 }
@@ -71,52 +102,62 @@ function lastCuts(source: string): Cut[] {
     if (cuts.length > MAX_ATTEMPTS) cuts.shift();
     pending = false;
   };
-  for (let i = 0; i < source.length; i++) {
+  const literal = (i: number, end: number) => {
     const c = source[i];
-    const end = skipLiteral(source, i);
     if (end === -1) {
-      if ((c === '"' || c === "'") && !source.includes("\n", i) && isProse(source.slice(0, i), callees)) {
-        // An odd run of trailing backslashes is an escape cut in half.
-        const cut = source.length - (/\\*$/.exec(source)![0].length % 2);
-        record(cut, mendMarkdown(source.slice(i + 1, cut)) + c + closers);
-      }
-      break;
+      if (!isOpenProse(source, i, callees)) return;
+      // An odd run of trailing backslashes is an escape cut in half.
+      const cut = source.length - (/\\*$/.exec(source)![0].length % 2);
+      record(cut, mendMarkdown(source.slice(i + 1, cut)) + c + closers);
+      return;
     }
-    if (end > i) {
+    // A comment ends before its newline, which is then scanned as a separator.
+    if (c === "/") return;
+    // Right after a string: keep it shown while its expression (`"$" + price`) grows.
+    if (closers !== "") record(end);
+    else pending = true;
+  };
+  for (let i = 0; i < source.length; i++) {
+    const end = skipLiteral(source, i);
+    if (end !== i) {
+      literal(i, end);
+      if (end === -1) break;
       i = end - 1;
-      if (c === "/") {
-        // A comment ends before its newline, which is then scanned as a separator.
-      } else if (closers !== "") {
-        // Right after a string: what streamed into it stays shown while the
-        // expression it starts (`"$" + price`) is still being written.
-        record(end);
-      } else {
-        pending = true;
-      }
-    } else if (c === "(" || c === "[" || c === "{") {
+      continue;
+    }
+    const c = source[i];
+    if ("([{".includes(c)) {
       closers = CLOSER[c] + closers;
-      callees.push(c === "(" ? (/([A-Za-z_]\w*)\s*$/.exec(source.slice(Math.max(0, i - 40), i))?.[1] ?? null) : null);
+      callees.push(calleeAt(source, i));
       record(i + 1);
-    } else if (c === ")" || c === "]" || c === "}") {
+    } else if (")]}".includes(c)) {
       closers = closers.slice(1);
       callees.pop();
       pending = true;
     } else if (c === ",") {
       record(i);
-    } else if (c === "\n" || c === ";") {
+    } else if ("\n;".includes(c)) {
       if (closers === "" && pending) record(i);
-    } else if (c !== " " && c !== "\t" && c !== "\r") {
+    } else if (!" \t\r".includes(c)) {
       pending = true;
     }
   }
   return cuts;
 }
 
-/** Whether a string opened right after `before` is prose inside a `proseStreaming` component. */
-function isProse(before: string, callees: readonly (string | null)[]): boolean {
-  const callee = callees.filter((name) => name !== null).pop();
-  if (callee === undefined || componentSpec(callee)?.proseStreaming !== true) return false;
-  const key = /([A-Za-z_]\w*)\s*:\s*$/.exec(before)?.[1];
+function calleeAt(source: string, i: number): string | null {
+  if (source[i] !== "(") return null;
+  return /([A-Za-z_]\w*)\s*$/.exec(source.slice(Math.max(0, i - 40), i))?.[1] ?? null;
+}
+
+/** Only an unfinished prose string on the last line can grow as it streams. */
+function isOpenProse(source: string, i: number, callees: readonly (string | null)[]): boolean {
+  if ((source[i] !== '"' && source[i] !== "'") || source.includes("\n", i)) return false;
+  let at = callees.length - 1;
+  while (at >= 0 && callees[at] === null) at--;
+  const callee = callees[at];
+  if (callee == null || componentSpec(callee)?.proseStreaming !== true) return false;
+  const key = /([A-Za-z_]\w*)\s*:\s*$/.exec(source.slice(0, i))?.[1];
   return key === undefined || !Object.hasOwn(REFERENCE_KEYS, key);
 }
 
@@ -152,21 +193,22 @@ function skipLiteral(source: string, i: number): number {
     }
     return -1;
   }
-  if (c === "`") {
-    for (let j = i + 1; j < source.length; j++) {
-      const d = source[j];
-      if (d === "`") return j + 1;
-      if (d === "\\") {
-        j++;
-      } else if (d === "$" && source[j + 1] === "{") {
-        j = skipInterpolation(source, j + 2);
-        if (j === -1) return -1;
-        j--;
-      }
+  return c === "`" ? skipTemplate(source, i) : i;
+}
+
+function skipTemplate(source: string, i: number): number {
+  for (let j = i + 1; j < source.length; j++) {
+    const d = source[j];
+    if (d === "`") return j + 1;
+    if (d === "\\") {
+      j++;
+    } else if (d === "$" && source[j + 1] === "{") {
+      j = skipInterpolation(source, j + 2);
+      if (j === -1) return -1;
+      j--;
     }
-    return -1;
   }
-  return i;
+  return -1;
 }
 
 /** From inside a template's `${`: the index just past its `}`, or -1 if it never closes. */
