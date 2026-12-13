@@ -69,7 +69,7 @@ Agents, providers, and automation:
 - [Agent Instructions](agent-instructions.md) (`agent-instructions`) covers the instruction and skill catalog.
 - [Captain](captain.md) (`captain`) covers Captain threads and their crews.
 - [Devin](devin.md) (`devin`) covers the Devin provider and its Cloud handoff.
-- [Tasks](scott-tasks.md) (`scott-tasks`) covers the task board and list.
+- [Tasks](scott-tasks.md) (`scott-tasks`) covers the CLI and checks that bb exposes no Tasks UI.
 - [SlopCop](slopcop.md) (`slopcop`) covers GitHub issue and PR rules.
 - [Sauce Live](sauce.md) (`sauce`) covers real-device sessions.
 - [Secrets](scott-secrets.md) (`scott-secrets`) covers credential requests and sudo.
