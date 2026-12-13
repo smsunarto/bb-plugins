@@ -119,8 +119,8 @@ export function ShipTitle({
     <div
       className={cn(
         "flex min-w-0 flex-col items-start",
-        // On phones the collapsed title and More share one tap target.
-        !open && "max-sm:grid max-sm:grid-cols-1",
+        // On narrow touch screens the collapsed title and More share one tap target.
+        !open && "max-sm:pointer-coarse:grid max-sm:pointer-coarse:grid-cols-1",
       )}
     >
       {keyAfter === null ? (
@@ -157,7 +157,7 @@ export function ShipTitle({
           DISCLOSURE_TOGGLE,
           "font-normal max-sm:ml-0 max-sm:px-0",
           !open &&
-            "max-sm:col-start-1 max-sm:row-start-1 max-sm:h-auto max-sm:min-h-11 max-sm:w-full max-sm:justify-start max-sm:pt-5",
+            "max-sm:pointer-coarse:col-start-1 max-sm:pointer-coarse:row-start-1 max-sm:pointer-coarse:h-auto max-sm:pointer-coarse:min-h-11 max-sm:pointer-coarse:w-full max-sm:pointer-coarse:justify-start max-sm:pointer-coarse:pt-5",
         )}
         onClick={() => setOpen((value) => !value)}
       >
