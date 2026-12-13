@@ -393,6 +393,29 @@ test("Global is the first editor and lists the rules with their scope", async ()
   tab.unmount();
 });
 
+test("Rules reserves a non-interactive button row until New rule loads", async () => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const tab = await sidebar(
+    "global",
+    server({
+      rules: async () => {
+        await gate;
+        return { revision: 1_000_000, rules: [] };
+      },
+    }),
+  );
+  const rules = await tab.findByRole("region", { name: "Rules" });
+  expect(within(rules).queryByRole("button")).toBeNull();
+  // The shared row applies its compact touch height only to buttons and links.
+  expect(rules.querySelector('button[data-size="row"]')).toHaveProperty("disabled", true);
+  release();
+  const add = await within(rules).findByRole("button", { name: "+ New rule" });
+  expect(add.getAttribute("data-size")).toBe("row");
+  expect(add).toHaveProperty("disabled", false);
+  tab.unmount();
+});
+
 test("a new rule from the Global sidebar opens it in the rules editor", async () => {
   const tab = await sidebar("global");
   const rules = await tab.findByRole("region", { name: "Rules" });
