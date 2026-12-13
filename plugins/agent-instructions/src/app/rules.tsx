@@ -569,7 +569,11 @@ export function RulesSection({ subPath }: { subPath: string }) {
           <AlertDescription>{rules.error.message}</AlertDescription>
         </Alert>
       ) : (
-        <Skeleton className="m-2 h-3 w-3/5" />
+        <Item asChild size="row">
+          <button type="button" disabled aria-hidden="true">
+            <Skeleton className="h-3 w-3/5" />
+          </button>
+        </Item>
       )}
     </section>
   );
