@@ -2,7 +2,7 @@
 // bb's archive action and the list's advance only exist inside a mounted
 // inbox. The mounted list publishes its settle and New Captain actions here so
 // the palette and navigation drive the same mounted inbox.
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export interface PublishedSidebarActions {
   settle(threadId: string): void;
@@ -95,3 +95,15 @@ export function useSettleableThreads(): ReadonlySet<string> | null {
 // The palette row still asks for archiveThread; a settle is an archive plus
 // advancing to the next visible row.
 export const archiveThread = settleThread;
+
+let nextCount = 0;
+export function usePublishNextCount(count: number) {
+  useEffect(() => {
+    if (nextCount === count) return;
+    nextCount = count;
+    notify();
+  }, [count]);
+}
+export function useNextCount() {
+  return useSyncExternalStore(subscribeBridge, () => nextCount);
+}

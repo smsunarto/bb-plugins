@@ -7,6 +7,8 @@ import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import "./app.css";
 import { ThreadInbox } from "./components/inbox/thread-inbox";
 import { mountNewThreadFabStyle } from "./components/inbox/new-thread-fab-style";
+import { LinearRail } from "./components/nav/linear-rail";
+import { RailHeader } from "./components/nav/rail-header";
 import { CapyNavigation } from "./components/nav/capy-navigation";
 import { archiveThread, canSettleThread } from "./lib/sidebar-actions-bridge";
 import { newThreadHeaderAction, settleHeaderAction } from "./lib/header-actions";
@@ -31,6 +33,15 @@ export default definePluginApp((app) => {
     title: "GTD Sidebar (Inbox)",
     description: "Next Action and Waiting, with the newest arrivals first.",
     component: ThreadInbox,
+  });
+
+  // Automatic chooses the first third-party provider. Keep explicit Capy picks intact.
+  app.slots.experimental_sidebarNavigation({
+    id: "linear-rail",
+    title: "GTD Sidebar (Linear Rail)",
+    placement: "rail",
+    component: LinearRail,
+    headerComponent: RailHeader,
   });
 
   app.slots.experimental_sidebarNavigation({

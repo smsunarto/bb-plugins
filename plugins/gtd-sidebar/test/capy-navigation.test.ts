@@ -608,3 +608,64 @@ describe("CapyNavigation", () => {
     });
   });
 });
+
+describe("Linear rail", () => {
+  it("moves conditional destinations between More and the rail as badges change", async () => {
+    const { onRail } = await import("../components/nav/rail-header.tsx");
+    const panel = item(
+      "scott-tasks/tasks",
+      "Tasks",
+      { kind: "open-plugin-panel", pluginId: "scott-tasks", panelId: "tasks" },
+      "extensions",
+    );
+    const setting = panel.id + "=When badged";
+    assert.equal(onRail(panel, ""), true);
+    assert.equal(onRail(panel, setting), false);
+    assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 task" } }, setting), true);
+    assert.equal(onRail(panel, panel.id + "=More"), false);
+  });
+  it("retains Search and puts other destinations under More", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    const slot = renderSlot(
+      { component: LinearRail },
+      { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
+      {
+        sdk: {
+          subscribe: () => () => {},
+          plugins: { list: (async () => ({ plugins: [] })) as never },
+        },
+        sidebarNavigation: { items: items(), activeItemId: null },
+      },
+    );
+    assert.deepEqual(rowIds(slot), [SEARCH]);
+    fireEvent.click(slot.getByRole("button", { name: "Search threads" }));
+    fireEvent.keyDown(slot.getByRole("button", { name: "More" }), { key: "Enter" });
+    fireEvent.click(slot.getByRole("menuitem", { name: "Plugins" }));
+    assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
+      { method: "activate", itemId: SEARCH, target: "current" },
+      { method: "activate", itemId: "__bb__/extensions", target: "current" },
+    ]);
+  });
+  it("keeps Home and provider settings after a rail child crashes", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const slot = renderSlot(
+        { component: LinearRail },
+        { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
+        {
+          sdk: {
+            subscribe: () => {
+              throw new Error("test subscription crash");
+            },
+          },
+          sidebarNavigation: { items: items(), activeItemId: null },
+        },
+      );
+      assert.ok(slot.getByRole("button", { name: "Threads" }));
+      assert.ok(slot.getByRole("button", { name: "Change navigation provider" }));
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
