@@ -82,17 +82,17 @@ function pill(parent: Element, pressed: boolean) {
 }
 
 /** Moves the selection the way bb does: both buttons flip in one commit. */
-function select(from: HTMLButtonElement, to: HTMLButtonElement) {
+function select(from: HTMLButtonElement, to: HTMLButtonElement, pointer = true) {
+  if (pointer) to.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
   from.setAttribute("aria-pressed", "false");
   to.setAttribute("aria-pressed", "true");
 }
 
-function mount(options: { pointer?: boolean; reduced?: boolean } = {}) {
+function mount(options: { reduced?: boolean } = {}) {
   const controller = new AbortController();
   mounted.push(controller);
   const dispose = mountPanelTabGlide({
     signal: controller.signal,
-    isPointerSwitch: () => options.pointer ?? true,
     reducedMotion: () => options.reduced ?? false,
   });
   return { controller, dispose };
@@ -263,8 +263,8 @@ test("tabs of one width but another height switch instantly", async () => {
 
 test("a keyboard switch, reduced motion, or a closed tab stays instant", async () => {
   const keyboard = pager([112], -1);
-  const first = mount({ pointer: false });
-  select(keyboard.pins[0]!, keyboard.pins[1]!);
+  const first = mount();
+  select(keyboard.pins[0]!, keyboard.pins[1]!, false);
   await frame();
   expect(keyboard.root.querySelector(GLIDE)).toBeNull();
   first.dispose();
@@ -278,6 +278,7 @@ test("a keyboard switch, reduced motion, or a closed tab stays instant", async (
 
   const closed = pager([112], -1);
   const third = mount();
+  closed.pins[1]!.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
   closed.pins[0]!.parentElement!.remove();
   closed.pins[1]!.setAttribute("aria-pressed", "true");
   await frame();
@@ -462,6 +463,7 @@ test("a viewport resize mid-flight leaves the flight alone", async () => {
 test("a pager step without a switch is forgotten by the next switch", async () => {
   const { row, pins } = pager([112], -1);
   const { dispose } = mount();
+  pins[0]!.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
   row.setAttribute("style", "transform: translateX(-50px);");
   await frame();
   await frame();
@@ -484,4 +486,33 @@ test("disposal removes the highlight, the mark, and the style", async () => {
   select(pins[1]!, pins[0]!);
   await frame();
   expect(root.querySelector(GLIDE)).toBeNull();
+});
+
+test("unrelated style and pressed changes never reach the glide observer, even during a swipe", async () => {
+  const { root, pins } = pager([112], -1);
+  const other = document.createElement("button");
+  document.body.append(other);
+  const NativeObserver = MutationObserver;
+  let unrelated = 0;
+  globalThis.MutationObserver = class extends NativeObserver {
+    constructor(callback: MutationCallback) {
+      super((records, observer) => {
+        for (const record of records) if (record.target === other) unrelated++;
+        callback(records, observer);
+      });
+    }
+  };
+  try {
+    mount();
+  } finally {
+    globalThis.MutationObserver = NativeObserver;
+  }
+  other.style.opacity = "0.5";
+  await frame();
+  select(pins[0]!, pins[1]!);
+  other.style.opacity = "1";
+  other.setAttribute("aria-pressed", "true");
+  await frame();
+  expect(root.querySelector(GLIDE)).not.toBeNull();
+  expect(unrelated).toBe(0);
 });

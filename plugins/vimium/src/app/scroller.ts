@@ -72,6 +72,8 @@ export interface Scroller {
   noteKeyup(code: string): void;
   /** Ends every running animator's continuous phase, as a window blur does. */
   cancel(): void;
+  /** Discard even unfinished steps on content script teardown. */
+  dispose(): void;
   scrollBy(area: HTMLElement, amount: number, continuous: boolean): void;
 }
 
@@ -87,6 +89,7 @@ export function createScroller(
   // A key is still down for an animator when no keydown, keyup, or blur has
   // landed since it started. Keyboard repeat starts no new animator, so the
   // running one keeps scrolling instead of restarting each repeat.
+  let disposed = false;
   let time = 0;
   let keyDownCode: string | null = null;
   let lastKeydownWasRepeat = false;
@@ -108,6 +111,10 @@ export function createScroller(
       time += 1;
     },
 
+    dispose(): void {
+      disposed = true;
+    },
+
     scrollBy(area: HTMLElement, amount: number, continuous: boolean): void {
       if (amount === 0 || lastKeydownWasRepeat) return;
 
@@ -125,6 +132,7 @@ export function createScroller(
       let previousTimestamp: number | null = null;
 
       const animate = (timestamp: number): void => {
+        if (disposed) return;
         if (previousTimestamp === null || timestamp === previousTimestamp) {
           previousTimestamp = timestamp;
           requestFrame(animate);

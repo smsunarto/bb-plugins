@@ -29,6 +29,7 @@ import type {
   PluginContentScriptDisposer,
 } from "@get-bb/plugin-sdk/app";
 import {
+  SCROLL_SHORTCUTS,
   SCROLL_STEP_PX,
   adjacentThreadIndex,
   directShortcutFor,
@@ -58,6 +59,8 @@ type HintMode =
   | {
       kind: "active";
       hints: readonly Hint[];
+      labels: readonly string[];
+      dispose: () => void;
       typed: string;
       /** The popup a scoped reprompt is pinned to; null for a whole-screen prompt. */
       scopeRoot: HTMLElement | null;
@@ -67,9 +70,16 @@ type HintMode =
       scopeKind: ScopedKind;
     };
 
-interface Hint {
-  readonly label: string;
+interface HintTarget {
   readonly target: HTMLElement;
+  readonly left: number;
+  readonly top: number;
+}
+
+interface Hint extends HintTarget {
+  readonly label: string;
+  readonly typedSpan: HTMLElement;
+  readonly restSpan: HTMLElement;
   readonly marker: HTMLElement;
 }
 
@@ -112,11 +122,10 @@ export function activeTransition(
   const char = key.length === 1 ? key.toLowerCase() : "";
   if (char === "") return { kind: "exit" };
   const next = typed + char;
-  const matching = labels.filter((label) => label.startsWith(next));
-  if (matching.length === 0) return { kind: "exit" };
-  const exact = matching.find((label) => label === next);
-  if (exact !== undefined) return { kind: "activate", label: exact };
-  return { kind: "retype", typed: next };
+  if (labels.includes(next)) return { kind: "activate", label: next };
+  return labels.some((label) => label.startsWith(next))
+    ? { kind: "retype", typed: next }
+    : { kind: "exit" };
 }
 
 /**
@@ -169,48 +178,6 @@ export function opensDropdown(probe: DropdownProbe): boolean {
   if (haspopup === "menu" || haspopup === "listbox" || haspopup === "dialog") return true;
   if (haspopup === "true") return true;
   return probe.getAttribute("role") === "combobox";
-}
-
-/** The element facts the candidate decision reads, gathered off the DOM. */
-export interface CandidateView {
-  readonly clickableBeyondTabindex: boolean;
-  readonly tabindex: string | null;
-  readonly disabled: boolean;
-  readonly insideAriaHidden: boolean;
-  /** Inside an inert subtree, such as the closed compact sidebar drawer bb keeps mounted. */
-  readonly insideInert: boolean;
-  readonly insideQuietZone: boolean;
-  readonly blockedByActiveAgent: boolean;
-  readonly rect: { top: number; left: number; width: number; height: number };
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly display: string;
-  readonly visibility: string;
-  /**
-   * Element.checkVisibility(), which sees ancestor opacity the computed
-   * display/visibility strings miss; null where the API does not exist.
-   */
-  readonly visibleToUser: boolean | null;
-}
-
-/** True when the element deserves a hint marker. */
-export function isViableCandidate(view: CandidateView): boolean {
-  if (view.tabindex === "-1" && !view.clickableBeyondTabindex) return false;
-  if (
-    view.disabled ||
-    view.insideAriaHidden ||
-    view.insideInert ||
-    view.insideQuietZone ||
-    view.blockedByActiveAgent
-  ) {
-    return false;
-  }
-  if (view.rect.width <= 0 || view.rect.height <= 0) return false;
-  if (view.rect.top + view.rect.height <= 0 || view.rect.left + view.rect.width <= 0) return false;
-  if (view.rect.top >= view.viewportHeight || view.rect.left >= view.viewportWidth) return false;
-  if (view.display === "none" || view.visibility !== "visible") return false;
-  if (view.visibleToUser === false) return false;
-  return true;
 }
 
 const CLICKABLE_SELECTORS = [
@@ -290,7 +257,7 @@ export function vimiumCommandAvailable(): boolean {
     altKey: event.altKey,
     editableTarget: isEditableEvent(event),
   });
-  return !typing && nativePickerPopups().length === 0;
+  return !typing && !nativePickerOpen();
 }
 
 /** Runs a vimium bb command's action through the mounted content script. */
@@ -346,47 +313,55 @@ function isEditableTarget(target: EventTarget | null): boolean {
   });
 }
 
-function findActivePrimaryComposer(): HTMLElement | null {
-  for (const composer of document.querySelectorAll<HTMLElement>(
-    '[data-app-composer-role="primary"]',
-  )) {
-    if (composer.querySelector('button[aria-label="Stop run"]') !== null) return composer;
+// Resolve the locked controls once per scan. An active composer can lack a footer,
+// in which case its Scroll to latest event button is still locked.
+function activeAgentControls(): { lockedGroup: Element | null } | null {
+  for (const composer of document.querySelectorAll('[data-app-composer-role="primary"]')) {
+    if (composer.querySelector('button[aria-label="Stop run"]')) {
+      const footer = composer.querySelector("[data-follow-up-composer-footer]");
+      return { lockedGroup: footer?.firstElementChild ?? null };
+    }
   }
   return null;
 }
 
-function isBlockedByActiveAgent(element: Element, activeComposer: HTMLElement | null): boolean {
-  if (activeComposer === null) return false;
-  if (element.matches('button[aria-label="Scroll to latest event"]')) return true;
+// A direct key can still name a control in the closed compact drawer.
+const EXCLUDED_CONTROL = `[aria-hidden="true"], ${QUIET_ZONE_SELECTOR}`;
+const EXCLUDED_HINT = `[inert], ${EXCLUDED_CONTROL}`;
 
-  const footer = activeComposer.querySelector<HTMLElement>("[data-follow-up-composer-footer]");
-  return footer?.firstElementChild?.contains(element) === true;
-}
+/** Reject excluded subtrees before layout and offscreen boxes before style reads. */
+function candidateRect(
+  element: Element,
+  active: ReturnType<typeof activeAgentControls>,
+  kind: "hint" | "direct",
+): DOMRect | null {
+  if (element.closest(kind === "hint" ? EXCLUDED_HINT : EXCLUDED_CONTROL)) return null;
+  if (element.matches(':disabled, [disabled], [aria-disabled="true"]')) return null;
+  if (element.getAttribute("tabindex") === "-1" && !element.matches(NON_TABINDEX_SELECTOR))
+    return null;
+  if (
+    active &&
+    (active.lockedGroup?.contains(element) ||
+      element.matches('button[aria-label="Scroll to latest event"]'))
+  )
+    return null;
 
-function candidateView(element: Element, activeComposer: HTMLElement | null): CandidateView {
-  const style = window.getComputedStyle(element);
   const rect = element.getBoundingClientRect();
-  return {
-    clickableBeyondTabindex: element.matches(NON_TABINDEX_SELECTOR),
-    tabindex: element.getAttribute("tabindex"),
-    disabled:
-      element.matches(":disabled") ||
-      element.hasAttribute("disabled") ||
-      element.getAttribute("aria-disabled") === "true",
-    insideAriaHidden: element.closest('[aria-hidden="true"]') !== null,
-    insideInert: element.closest("[inert]") !== null,
-    insideQuietZone: element.closest(QUIET_ZONE_SELECTOR) !== null,
-    blockedByActiveAgent: isBlockedByActiveAgent(element, activeComposer),
-    rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight,
-    display: style.display,
-    visibility: style.visibility,
-    visibleToUser:
-      typeof element.checkVisibility === "function"
-        ? element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-        : null,
-  };
+  if (
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    rect.top + rect.height <= 0 ||
+    rect.left + rect.width <= 0 ||
+    rect.top >= window.innerHeight ||
+    rect.left >= window.innerWidth
+  )
+    return null;
+  const style = window.getComputedStyle(element);
+  if (style.display === "none" || style.visibility !== "visible") return null;
+  // Ancestor opacity isn't reflected in the element's own styles.
+  if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)
+    return null;
+  return rect;
 }
 
 interface ThreadRow {
@@ -474,16 +449,13 @@ function threadRowToSettle(activeId: string): ThreadRow | undefined {
 }
 
 function findControl(selector: string): HTMLElement | null {
-  const activeComposer = findActivePrimaryComposer();
+  const active = activeAgentControls();
   const control = RESERVED_CONTROLS.find((entry) => entry.selector === selector);
   const candidates =
     control && "fallback" in control ? `${selector}, ${control.fallback.selector}` : selector;
   for (const element of document.querySelectorAll<HTMLElement>(candidates)) {
     if (control && !matchesReservedControl(element, control)) continue;
-    // A direct key names its control, so one in the closed compact drawer still runs;
-    // only hint markers, which point at what is on screen, skip inert subtrees.
-    const view = { ...candidateView(element, activeComposer), insideInert: false };
-    if (isViableCandidate(view)) return element;
+    if (candidateRect(element, active, "direct")) return element;
   }
   return null;
 }
@@ -504,17 +476,18 @@ function findConversationScrollArea(): HTMLElement | null {
   return null;
 }
 
-function collectTargets(scope: ParentNode): HTMLElement[] {
-  const targets: HTMLElement[] = [];
-  const activeComposer = findActivePrimaryComposer();
+function collectTargets(scope: ParentNode): HintTarget[] {
+  const targets: HintTarget[] = [];
+  const active = activeAgentControls();
   for (const element of scope.querySelectorAll<HTMLElement>(CANDIDATE_SELECTOR)) {
     if (element.matches('[role="radiogroup"]')) continue;
-    if (isViableCandidate(candidateView(element, activeComposer))) targets.push(element);
+    const rect = candidateRect(element, active, "hint");
+    if (rect) targets.push({ target: element, left: rect.left, top: rect.top });
   }
   return targets;
 }
 
-function topLevelFact(element: HTMLElement): TopLevelFact {
+function topLevelFact({ target: element }: HintTarget): TopLevelFact {
   const reserved = RESERVED_CONTROLS.find((control) => matchesReservedControl(element, control));
   return {
     reservedChar: reserved?.char ?? null,
@@ -539,14 +512,15 @@ function scopedFact(kind: ScopedKind, element: HTMLElement): ScopedFact {
 /** Resolve only the native pickers whose options intentionally have no hints. */
 const NATIVE_PICKER_CONTROLS = RESERVED_CONTROLS.filter((control) => "nativePicker" in control);
 
-function nativePickerPopups(): HTMLElement[] {
-  return NATIVE_PICKER_CONTROLS.flatMap((control) =>
-    Array.from(document.querySelectorAll<HTMLElement>(control.selector)).flatMap((trigger) => {
-      const id = trigger.getAttribute("aria-controls");
-      const popup = id ? document.getElementById(id) : null;
-      return popup && popup.getAttribute("data-state") !== "closed" ? [popup] : [];
-    }),
-  );
+const NATIVE_PICKER_SELECTOR = NATIVE_PICKER_CONTROLS.map((control) => control.selector).join(", ");
+
+function nativePickerOpen(): boolean {
+  for (const trigger of document.querySelectorAll(NATIVE_PICKER_SELECTOR)) {
+    const id = trigger.getAttribute("aria-controls");
+    const popup = id ? document.getElementById(id) : null;
+    if (popup && popup.getAttribute("data-state") !== "closed") return true;
+  }
+  return false;
 }
 
 const modalOpen = (): boolean => document.querySelector(OPEN_MODAL_SELECTOR) !== null;
@@ -560,7 +534,7 @@ const modalOpen = (): boolean => document.querySelector(OPEN_MODAL_SELECTOR) !==
 function escapeBelongsElsewhere(target: Element | null): boolean {
   const modalOwnsKeys =
     modalOpen() && target?.closest(COMPOSER_SELECTOR)?.closest(OPEN_MODAL_SELECTOR) == null;
-  return modalOwnsKeys || nativePickerPopups().length > 0;
+  return modalOwnsKeys || nativePickerOpen();
 }
 
 /**
@@ -579,17 +553,7 @@ function findPopupRoot(trigger: HTMLElement): HTMLElement | null {
   return popups.item(popups.length - 1);
 }
 
-function createMarker(): HTMLElement {
-  const marker = document.createElement("div");
-  marker.className = "vimium-hint-marker";
-  return marker;
-}
-
-/**
- * Positions every marker in one pass: read the target rects, the safe-area insets
- * (the layer pads itself by them), and the marker sizes together, then write. A
- * marker never sits under the notch or home indicator or on top of another.
- */
+/** Targets were measured during discovery. Read safe insets and badge sizes together, then write. */
 function positionMarkers(layer: HTMLElement, hints: readonly Hint[]): void {
   const style = window.getComputedStyle(layer);
   const bounds = {
@@ -599,10 +563,9 @@ function positionMarkers(layer: HTMLElement, hints: readonly Hint[]): void {
     bottom: window.innerHeight - (Number.parseFloat(style.paddingBottom) || 0),
   };
   const boxes = hints.map((hint) => {
-    const rect = hint.target.getBoundingClientRect();
     return {
-      left: rect.left,
-      top: rect.top,
+      left: hint.left,
+      top: hint.top,
       width: hint.marker.offsetWidth,
       height: hint.marker.offsetHeight,
       pinned: hint.label.length === 1,
@@ -617,13 +580,15 @@ function positionMarkers(layer: HTMLElement, hints: readonly Hint[]): void {
   }
 }
 
-function renderMarker(hint: Hint, typedCount: number): void {
+function createHint(target: HintTarget, label: string): Hint {
+  const marker = document.createElement("div");
+  marker.className = "vimium-hint-marker";
   const typedSpan = document.createElement("span");
   typedSpan.className = "vimium-hint-typed";
-  typedSpan.textContent = hint.label.slice(0, typedCount);
   const restSpan = document.createElement("span");
-  restSpan.textContent = hint.label.slice(typedCount);
-  hint.marker.replaceChildren(typedSpan, restSpan);
+  restSpan.textContent = label;
+  marker.append(typedSpan, restSpan);
+  return { ...target, label, marker, typedSpan, restSpan };
 }
 
 function isTextEntry(target: HTMLElement): boolean {
@@ -727,9 +692,6 @@ interface LinkHintsState {
   readonly scroller: Scroller;
   readonly archiveUndo: ReturnType<typeof mountArchiveUndo>;
   mode: HintMode;
-  container: HTMLElement | null;
-  /** Stops the scoped prompt's popup watch; null for a whole-screen prompt. */
-  cancelPopupWatch: (() => void) | null;
   /** True while dispatchEscape's own synthetic Escape is in flight. */
   dismissingLayer: boolean;
   /** Until this time, the next key may complete an Escape sequence. */
@@ -766,20 +728,14 @@ function swallow(event: KeyboardEvent): void {
 }
 
 function exit(state: LinkHintsState): void {
-  state.cancelPopupWatch?.();
-  state.cancelPopupWatch = null;
+  if (state.mode.kind === "idle") return;
+  state.mode.dispose();
   state.mode = { kind: "idle" };
-  state.container?.remove();
-  state.container = null;
-}
-
-function exitIfActive(state: LinkHintsState): void {
-  if (state.mode.kind === "active") exit(state);
 }
 
 function show(
   state: LinkHintsState,
-  targets: readonly HTMLElement[],
+  targets: readonly HintTarget[],
   labels: readonly string[],
   scopeRoot: HTMLElement | null,
   refocusComposer: boolean,
@@ -792,16 +748,32 @@ function show(
   // The labels are keyboard targets drawn over the page, not page content.
   layer.setAttribute("aria-hidden", "true");
   const hints = targets.map((target, index): Hint => {
-    const hint: Hint = { label: labels[index] ?? "", target, marker: createMarker() };
-    renderMarker(hint, 0);
+    const hint = createHint(target, labels[index] ?? "");
     layer.appendChild(hint.marker);
     return hint;
   });
   document.body.appendChild(layer);
   positionMarkers(layer, hints);
-  state.container = layer;
-  state.mode = { kind: "active", hints, typed: "", scopeRoot, refocusComposer, scopeKind };
-  if (scopeRoot !== null) watchPopup(state, scopeRoot);
+  const scroll = (event: Event) => onScroll(state, event);
+  const resize = () => exit(state);
+  window.addEventListener("scroll", scroll, true);
+  window.addEventListener("resize", resize);
+  const cancelWatch = scopeRoot ? watchPopup(state, scopeRoot) : null;
+  state.mode = {
+    kind: "active",
+    hints,
+    labels,
+    typed: "",
+    scopeRoot,
+    refocusComposer,
+    scopeKind,
+    dispose() {
+      cancelWatch?.();
+      window.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", resize);
+      layer.remove();
+    },
+  };
 }
 
 function enterTopLevel(state: LinkHintsState): boolean {
@@ -821,7 +793,7 @@ function enterScoped(
   if (targets.length === 0) return false;
   const labels = assignScopedLabels(
     scopeKind,
-    targets.map((target) => scopedFact(scopeKind, target)),
+    targets.map(({ target }) => scopedFact(scopeKind, target)),
   );
   show(state, targets, labels, root, refocusComposer, scopeKind);
   return true;
@@ -872,13 +844,13 @@ function dispatchEscape(state: LinkHintsState): void {
 // A click outside or an app-level Escape unmounts the popup without any key
 // reaching the hint listener, so a scoped prompt has to see the removal
 // itself.
-function watchPopup(state: LinkHintsState, root: HTMLElement): void {
-  state.cancelPopupWatch = pollUntil({
+function watchPopup(state: LinkHintsState, root: HTMLElement): () => void {
+  return pollUntil({
     signal: state.signal,
     intervalMs: 100,
     step: () => {
       if (root.isConnected) return false;
-      exitIfActive(state);
+      exit(state);
       return true;
     },
   });
@@ -1106,11 +1078,7 @@ function scrollConversation(scroller: Scroller, motion: ScrollMotion): boolean {
       }),
     );
   }
-  const amount = scrollAmountFor(motion, {
-    scrollTop: area.scrollTop,
-    scrollHeight: area.scrollHeight,
-    clientHeight: area.clientHeight,
-  });
+  const amount = scrollAmountFor(motion, area);
   if (amount !== 0) {
     if (prefersReducedMotion()) area.scrollBy({ top: amount, behavior: "instant" });
     else scroller.scrollBy(area, amount, motion !== "bottom");
@@ -1147,12 +1115,15 @@ function runDirectShortcut(state: LinkHintsState, shortcut: DirectShortcut): boo
 }
 
 function applyTyped(state: LinkHintsState, typed: string): void {
-  if (state.mode.kind !== "active") return;
-  state.mode = { ...state.mode, typed };
+  if (state.mode.kind !== "active" || state.mode.typed === typed) return;
+  state.mode.typed = typed;
   for (const hint of state.mode.hints) {
     const matches = hint.label.startsWith(typed);
     hint.marker.style.display = matches ? "" : "none";
-    if (matches) renderMarker(hint, typed.length);
+    if (matches) {
+      hint.typedSpan.textContent = typed;
+      hint.restSpan.textContent = hint.label.slice(typed.length);
+    }
   }
 }
 
@@ -1170,10 +1141,10 @@ function openAgentation(state: LinkHintsState): boolean {
 }
 
 /** True when the key may start or finish an Escape sequence: not in a terminal or a non-composer field. */
-function acceptsEscapeSequence(event: KeyboardEvent, target: Element | null): boolean {
+function acceptsEscapeSequence(original: EventTarget | null, target: Element | null): boolean {
   return (
     !target?.closest(".xterm") &&
-    (!isEditableEvent(event) || target?.closest(COMPOSER_SELECTOR) !== null)
+    (!isEditableTarget(original) || target?.closest(COMPOSER_SELECTOR) !== null)
   );
 }
 
@@ -1207,18 +1178,19 @@ function runSequenceAction(state: LinkHintsState, event: KeyboardEvent): boolean
  * Tracks Escape sequences: Escape, then a, m, r, or `;` within 1.5s. True when
  * the keydown ran a sequence action or repeats its held key, and was swallowed.
  */
-function consumeEscapeSequence(
-  state: LinkHintsState,
-  event: KeyboardEvent,
-  target: Element | null,
-): boolean {
-  const acceptsSequence = acceptsEscapeSequence(event, target);
+function consumeEscapeSequence(state: LinkHintsState, event: KeyboardEvent): boolean {
+  if (!event.repeat) state.sequenceKey = null;
+  // Ordinary typing needs no composed path or ancestry checks.
+  if (event.key !== "Escape" && state.escapePrefixUntil === 0 && event.key !== state.sequenceKey)
+    return false;
+  const original = event.composedPath()[0] ?? event.target;
+  const target = original instanceof Element ? original : document.activeElement;
+  const acceptsSequence = acceptsEscapeSequence(original, target);
   if (!acceptsSequence) state.escapePrefixUntil = 0;
   if (acceptsSequence && event.repeat && event.key === state.sequenceKey) {
     swallow(event);
     return true;
   }
-  if (!event.repeat) state.sequenceKey = null;
   if (startsEscapeSequence(state, event, acceptsSequence, target)) {
     state.escapePrefixUntil = Date.now() + 1500;
     return false;
@@ -1228,13 +1200,14 @@ function consumeEscapeSequence(
   state.escapePrefixUntil = 0;
   if (!acceptsSequence || !prefixed || !runSequenceAction(state, event)) return false;
   state.sequenceKey = event.key;
-  exitIfActive(state);
+  exit(state);
   swallow(event);
   return true;
 }
 
 function onIdleKeydown(state: LinkHintsState, event: KeyboardEvent): void {
   // Idle, Vimium's own keys are the scroll keys; bb dispatches the rest.
+  if (!SCROLL_SHORTCUTS.has(event.key)) return;
   const shortcut = directShortcutFor({
     key: event.key,
     ctrlKey: event.ctrlKey,
@@ -1245,7 +1218,7 @@ function onIdleKeydown(state: LinkHintsState, event: KeyboardEvent): void {
   });
   // An open native picker keeps every key. Finding one scans the document, so look only for
   // a key Vimium would otherwise act on: typing in the composer never is one.
-  if (shortcut === null || nativePickerPopups().length > 0) return;
+  if (shortcut === null || nativePickerOpen()) return;
   // A scroll with no conversation to move leaves the key to bb.
   if (!runDirectShortcut(state, shortcut)) return;
   swallow(event);
@@ -1257,11 +1230,7 @@ function onActiveKeydown(state: LinkHintsState, mode: ActiveMode, event: Keyboar
     exit(state);
     return;
   }
-  const action = activeTransition(
-    mode.hints.map((hint) => hint.label),
-    mode.typed,
-    event.key,
-  );
+  const action = activeTransition(mode.labels, mode.typed, event.key);
   if (action.kind === "ignore") return;
   swallow(event);
   if (action.kind === "exit") {
@@ -1298,8 +1267,6 @@ function pickHint(state: LinkHintsState, mode: ActiveMode, label: string): void 
 }
 
 function onKeydown(state: LinkHintsState, event: KeyboardEvent): void {
-  const originalTarget = event.composedPath()[0] ?? event.target;
-  const target = originalTarget instanceof Element ? originalTarget : document.activeElement;
   // Any key but another plain `s`, which joins it, is newer than a Search
   // threads drill-in still waiting on the palette. Vimium's own Ctrl+K goes out
   // before its request is stored.
@@ -1307,8 +1274,8 @@ function onKeydown(state: LinkHintsState, event: KeyboardEvent): void {
   // A key after a thread step is the user's own next move; their composer focus stands.
   // A lone modifier is not a move yet.
   if (!SEQUENCE_MODIFIER_KEYS.has(event.key)) state.cancelComposerGuard?.();
-  if (consumeEscapeSequence(state, event, target)) return;
-  state.scroller.noteKeydown({ code: event.code, repeat: event.repeat });
+  if (consumeEscapeSequence(state, event)) return;
+  state.scroller.noteKeydown(event);
   if (isForceChord(event)) {
     exit(state);
     if (enterTopLevelDismissing(state)) swallow(event);
@@ -1400,7 +1367,7 @@ function onBlur(state: LinkHintsState): void {
   state.escapePrefixUntil = 0;
   state.sequenceKey = null;
   state.scroller.cancel();
-  exitIfActive(state);
+  exit(state);
 }
 
 // Markers are pinned to rects measured at entry, so a scroll that moves a
@@ -1425,8 +1392,6 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
     scroller: createScroller(),
     archiveUndo: mountArchiveUndo(),
     mode: { kind: "idle" },
-    container: null,
-    cancelPopupWatch: null,
     dismissingLayer: false,
     escapePrefixUntil: 0,
     sequenceKey: null,
@@ -1437,6 +1402,7 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
   const cleanup = (): void => {
     if (commandRunner === runner) commandRunner = null;
     if (pendingThreadSearch?.signal === signal) cancelThreadSearch();
+    state.scroller.dispose();
     state.archiveUndo.dispose();
     exit(state);
   };
@@ -1451,8 +1417,6 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
     { capture: true, signal },
   );
   window.addEventListener("keyup", (event) => onKeyup(state, event), { capture: true, signal });
-  window.addEventListener("scroll", (event) => onScroll(state, event), { capture: true, signal });
-  window.addEventListener("resize", () => exitIfActive(state), { signal });
   window.addEventListener("blur", () => onBlur(state), { signal });
 
   return cleanup;

@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import { createElement, useState } from "react";
+import { createElement, Profiler, useState } from "react";
 import type { AgentationProps } from "../vendor/agentation/dist/index.mjs";
 import {
   FEEDBACK_MODE_LABEL,
@@ -9,7 +9,7 @@ import {
 } from "../lib/feedback-mode.ts";
 
 installDom();
-const { render, fireEvent, cleanup, waitFor } = await import("@testing-library/react");
+const { act, render, fireEvent, cleanup, waitFor } = await import("@testing-library/react");
 const { Agentation } = await import("../vendor/agentation/dist/index.mjs");
 afterEach(cleanup);
 
@@ -117,4 +117,86 @@ test("the footer launcher's tooltip shows the toolbar's shortcut and still finds
     createElement("button", { "aria-label": feedbackModeLauncherLabel("Linux x86_64") }, "Footer"),
   );
   expect(feedbackModeLauncher()).toBe(view.getByText("Footer"));
+});
+
+test("hover identifies page content and excludes launcher children without searching the document", () => {
+  const view = render(
+    createElement(
+      "div",
+      null,
+      createElement("button", null, "Inspect this"),
+      createElement(
+        "button",
+        { "aria-label": FEEDBACK_MODE_LABEL },
+        createElement("span", null, "Launcher"),
+      ),
+      createElement<AgentationProps>(Agentation, {
+        active: true,
+        hideLauncher: true,
+        getLauncherElement: feedbackModeLauncher,
+      }),
+    ),
+  );
+  const root = document.querySelector("agentation-toolbar")!.shadowRoot!;
+  const target = view.getByText("Inspect this");
+  const launcherIcon = view.getByText("Launcher");
+  const hitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
+  const queries = spyOn(document, "querySelector");
+  try {
+    fireEvent.mouseMove(target, { clientX: 20, clientY: 60 });
+    expect(root.textContent).toContain("Inspect this");
+    fireEvent.mouseMove(launcherIcon);
+    expect(root.textContent).not.toContain("Inspect this");
+    expect(
+      queries.mock.calls.filter(([selector]) => selector.includes(FEEDBACK_MODE_LABEL)),
+    ).toHaveLength(0);
+  } finally {
+    queries.mockRestore();
+    if (hitTest) Object.defineProperty(document, "elementFromPoint", hitTest);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+  }
+});
+
+test("a mounted idle toolbar skips scroll updates and still activates from a late iframe", async () => {
+  let commits = 0;
+  const view = render(
+    createElement(
+      Profiler,
+      {
+        id: "toolbar",
+        onRender: () => {
+          commits += 1;
+        },
+      },
+      createElement<AgentationProps>(Agentation, { hideLauncher: true }),
+    ),
+  );
+  const root = document.querySelector("agentation-toolbar")!.shadowRoot!;
+  const toolbar = root.querySelector<HTMLElement>("[data-agentation-toolbar]")!;
+  expect(toolbar.style.display).toBe("none");
+  const idle = commits;
+  fireEvent.scroll(view.container);
+  expect(commits).toBe(idle);
+
+  const leaf = document.createElement("span");
+  const search = spyOn(leaf, "querySelector");
+  const wrapper = document.createElement("div");
+  const frame = document.createElement("iframe");
+  wrapper.append(frame);
+  await act(async () => {
+    const loaded = new Promise<void>((resolve) =>
+      frame.addEventListener("load", () => resolve(), { once: true }),
+    );
+    view.container.append(leaf, wrapper);
+    await loaded;
+  });
+  expect(search).not.toHaveBeenCalled();
+  search.mockRestore();
+  fireEvent.keyDown(frame.contentDocument!.body, { key: "F", ctrlKey: true, shiftKey: true });
+  expect(toolbar.style.display).not.toBe("none");
+  const active = commits;
+  fireEvent.scroll(view.container);
+  expect(commits).toBeGreaterThan(active);
+  view.unmount();
 });

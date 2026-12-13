@@ -140,8 +140,8 @@ type PageFeedbackToolbarCSSProps = {
     onActiveChange?: (active: boolean) => void;
     /** Hide the collapsed floating launcher; expanded controls and markers remain. */
     hideLauncher?: boolean;
-    /** Host launcher excluded from targeting and used to restore keyboard focus. */
-    getLauncherElement?: () => HTMLElement | null;
+    /** Host launcher containing the target, or the current launcher for focus restoration. */
+    getLauncherElement?: (target?: Element) => HTMLElement | null;
     /** Separate feedback and sessions by pathname + hash. Defaults to false. */
     useHashLocation?: boolean;
     /** Optional app name included in copied and submitted feedback. */

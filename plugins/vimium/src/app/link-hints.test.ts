@@ -4,9 +4,7 @@ import {
   activeTransition,
   isEditableProbe,
   isForceChord,
-  isViableCandidate,
   opensDropdown,
-  type CandidateView,
   type DropdownProbe,
   type EditableProbe,
 } from "./link-hints.ts";
@@ -141,71 +139,5 @@ describe("activeTransition", () => {
   test("an exact label activates", () => {
     expect(activeTransition(labels, "s", "d")).toEqual({ kind: "activate", label: "sd" });
     expect(activeTransition(["s"], "", "s")).toEqual({ kind: "activate", label: "s" });
-  });
-});
-
-describe("isViableCandidate", () => {
-  function view(overrides: Partial<CandidateView> = {}): CandidateView {
-    return {
-      clickableBeyondTabindex: true,
-      tabindex: null,
-      disabled: false,
-      insideAriaHidden: false,
-      insideInert: false,
-      insideQuietZone: false,
-      blockedByActiveAgent: false,
-      rect: { top: 10, left: 10, width: 40, height: 20 },
-      viewportWidth: 1024,
-      viewportHeight: 768,
-      display: "inline-block",
-      visibility: "visible",
-      visibleToUser: null,
-      ...overrides,
-    };
-  }
-
-  test("a visible clickable element is viable", () => {
-    expect(isViableCandidate(view())).toBe(true);
-  });
-
-  test("tabindex -1 disqualifies unless the element is otherwise clickable", () => {
-    expect(isViableCandidate(view({ tabindex: "-1", clickableBeyondTabindex: false }))).toBe(false);
-    expect(isViableCandidate(view({ tabindex: "-1" }))).toBe(true);
-    expect(isViableCandidate(view({ tabindex: "0", clickableBeyondTabindex: false }))).toBe(true);
-  });
-
-  test("disabled, hidden, quiet-zone, and active-agent-locked elements are not viable", () => {
-    expect(isViableCandidate(view({ disabled: true }))).toBe(false);
-    expect(isViableCandidate(view({ insideAriaHidden: true }))).toBe(false);
-    // The closed compact sidebar drawer stays mounted but inert; its rows have no hint.
-    expect(isViableCandidate(view({ insideInert: true }))).toBe(false);
-    expect(isViableCandidate(view({ insideQuietZone: true }))).toBe(false);
-    expect(isViableCandidate(view({ blockedByActiveAgent: true }))).toBe(false);
-  });
-
-  test("zero-size and offscreen rects are not viable", () => {
-    expect(isViableCandidate(view({ rect: { top: 10, left: 10, width: 0, height: 20 } }))).toBe(
-      false,
-    );
-    expect(isViableCandidate(view({ rect: { top: -30, left: 10, width: 40, height: 20 } }))).toBe(
-      false,
-    );
-    expect(isViableCandidate(view({ rect: { top: 800, left: 10, width: 40, height: 20 } }))).toBe(
-      false,
-    );
-    expect(isViableCandidate(view({ rect: { top: 10, left: 2000, width: 40, height: 20 } }))).toBe(
-      false,
-    );
-  });
-
-  test("hidden computed styles are not viable", () => {
-    expect(isViableCandidate(view({ display: "none" }))).toBe(false);
-    expect(isViableCandidate(view({ visibility: "hidden" }))).toBe(false);
-  });
-
-  test("checkVisibility overrules element-level styles, absent API changes nothing", () => {
-    expect(isViableCandidate(view({ visibleToUser: false }))).toBe(false);
-    expect(isViableCandidate(view({ visibleToUser: true }))).toBe(true);
-    expect(isViableCandidate(view({ visibleToUser: null }))).toBe(true);
   });
 });

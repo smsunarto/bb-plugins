@@ -1,4 +1,5 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 
 /**
  * The phone right panel's depth: the parts of the theme's "Phone right panel
@@ -175,11 +176,17 @@ export function mountPanelDepth({
       }
     }
   });
-  observer.observe(root, {
-    subtree: true,
-    attributes: true,
-    attributeFilter: [PANEL_SHELF, "style"],
-  });
+  // Only the compact shell drives a swipe with inline styles. Keep watching
+  // the shelf itself so its removal still clears the wash on a wider screen.
+  const compact = win.matchMedia?.(COMPACT_VIEWPORT_QUERY);
+  const watchShelf = () => {
+    observer.observe(root, {
+      subtree: true,
+      attributeFilter: compact?.matches === false ? [PANEL_SHELF] : [PANEL_SHELF, "style"],
+    });
+  };
+  watchShelf();
+  compact?.addEventListener("change", watchShelf);
   doc.addEventListener("transitionend", onTransitionEnd, true);
   doc.addEventListener("click", onClick, true);
   doc.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
@@ -194,6 +201,7 @@ export function mountPanelDepth({
   }
 
   const dispose = () => {
+    compact?.removeEventListener("change", watchShelf);
     observer.disconnect();
     doc.removeEventListener("transitionend", onTransitionEnd, true);
     doc.removeEventListener("click", onClick, true);

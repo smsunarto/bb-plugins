@@ -36,7 +36,6 @@ import type {
   AnnotationRouting,
   AnnotationSeverity,
   AnnotationStatus,
-  SessionSummary,
   StoredAnnotation,
 } from "../lib/afs.ts";
 
@@ -73,7 +72,6 @@ function useAnnotations(filter: FilterId) {
   const rpc = useRpc<typeof rpcContract>();
   const [annotations, setAnnotations] = useState<StoredAnnotation[]>([]);
   const [routings, setRoutings] = useState<Record<string, AnnotationRouting>>({});
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
@@ -89,21 +87,17 @@ function useAnnotations(filter: FilterId) {
   const refresh = useCallback(() => {
     const seq = ++requestSeq.current;
     const key = statuses?.join(",") ?? "all";
-    return Promise.all([
-      sharedRequest(`listAnnotations:${key}`, () =>
-        rpc.call("listAnnotations", {
-          sessionId: null,
-          statuses: statuses ? [...statuses] : null,
-          pluginId: null,
-        }),
-      ),
-      sharedRequest("listSessions", () => rpc.call("listSessions", { status: null })),
-    ])
-      .then(([annotationResult, sessionResult]) => {
+    return sharedRequest(`listAnnotations:${key}`, () =>
+      rpc.call("listAnnotations", {
+        sessionId: null,
+        statuses: statuses ? [...statuses] : null,
+        pluginId: null,
+      }),
+    )
+      .then((annotationResult) => {
         if (seq !== requestSeq.current) return undefined;
         setAnnotations(annotationResult.annotations);
         setRoutings(annotationResult.routings);
-        setSessions(sessionResult.sessions);
         loadedFor.current = key;
         setHasLoaded(true);
         setError(null);
@@ -176,7 +170,7 @@ function useAnnotations(filter: FilterId) {
     void refresh();
   }, [refresh]);
 
-  return { annotations, routings, sessions, hasLoaded, error, retry, apply };
+  return { annotations, routings, hasLoaded, error, retry, apply };
 }
 
 /** Titles fetched so far; `null` marks a thread bb could not read. */
@@ -656,22 +650,19 @@ function PanelEmptyState({ filter }: { filter: FilterId }) {
 
 /** One annotated page, headed by where it was: a thread's title or the route's label. */
 function SessionGroup({
-  heading: fallbackHeading,
   annotations,
   routings,
   threadTitles,
   rpc,
   onChanged,
 }: {
-  heading: string;
-  annotations: StoredAnnotation[];
+  annotations: [StoredAnnotation, ...StoredAnnotation[]];
   routings: Record<string, AnnotationRouting>;
   threadTitles: ThreadTitles;
   rpc: Rpc;
   onChanged: (update: CardUpdate) => void;
 }) {
-  const first = annotations[0];
-  const heading = first ? annotationPlaceLabel(first.bb, threadTitles) : fallbackHeading;
+  const heading = annotationPlaceLabel(annotations[0].bb, threadTitles);
   const count = annotations.length;
   return (
     <section className="flex flex-col gap-2">
@@ -704,11 +695,10 @@ function SessionGroup({
 export function AnnotationPanel() {
   const rpc = useRpc<typeof rpcContract>();
   const [filter, setFilter] = useState<FilterId>("open");
-  const { annotations, routings, sessions, hasLoaded, error, retry, apply } =
-    useAnnotations(filter);
+  const { annotations, routings, hasLoaded, error, retry, apply } = useAnnotations(filter);
 
   const grouped = useMemo(() => {
-    const bySession = new Map<string, StoredAnnotation[]>();
+    const bySession = new Map<string, [StoredAnnotation, ...StoredAnnotation[]]>();
     for (const annotation of annotations) {
       const bucket = bySession.get(annotation.sessionId);
       if (bucket) bucket.push(annotation);
@@ -716,11 +706,6 @@ export function AnnotationPanel() {
     }
     return [...bySession.entries()];
   }, [annotations]);
-
-  const sessionsById = useMemo(
-    () => new Map(sessions.map((session) => [session.id, session])),
-    [sessions],
-  );
 
   const threadIds = useMemo(
     () => [
@@ -798,7 +783,6 @@ export function AnnotationPanel() {
           grouped.map(([sessionId, sessionAnnotations]) => (
             <SessionGroup
               key={sessionId}
-              heading={sessionsById.get(sessionId)?.route ?? sessionId}
               annotations={sessionAnnotations}
               routings={routings}
               threadTitles={threadTitles}

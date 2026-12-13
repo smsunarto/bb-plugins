@@ -233,11 +233,9 @@ const pagerOfRow = (element: HTMLElement) =>
 export function mountPanelTabGlide({
   signal,
   document: doc = document,
-  isPointerSwitch,
   reducedMotion,
 }: Pick<PluginContentScriptContext, "signal"> & {
   document?: Document;
-  isPointerSwitch?: (pill: Element) => boolean;
   reducedMotion?: () => boolean;
 }) {
   const view = doc.defaultView;
@@ -250,14 +248,18 @@ export function mountPanelTabGlide({
   let pointer: { pager: Element; at: number } | null = null;
   const onPointer = (event: PointerEvent) => {
     const pager = event.target instanceof Element ? event.target.closest(PAGER) : null;
-    if (pager !== null) pointer = { pager, at: win.performance.now() };
+    if (pager === null) return;
+    // Only a pointer in this pager can start a glide. Observe before bb's
+    // handler flips the pills, without collecting old styles across the app.
+    if (pointer?.pager !== pager) {
+      observer.observe(pager, {
+        subtree: true,
+        attributeFilter: ["aria-pressed", "style"],
+        attributeOldValue: true,
+      });
+    }
+    pointer = { pager, at: win.performance.now() };
   };
-  const fromPointer =
-    isPointerSwitch ??
-    ((pill: Element) =>
-      pointer !== null &&
-      pill.closest(PAGER) === pointer.pager &&
-      win.performance.now() - pointer.at < POINTER_WINDOW_MS);
 
   const style = doc.createElement("style");
   style.setAttribute(STYLE, "");
@@ -287,7 +289,12 @@ export function mountPanelTabGlide({
   function glide(from: Element, to: Element, retarget = false) {
     const pager = to.closest(PAGER);
     if (pager === null || from.closest(PAGER) !== pager || !from.isConnected) return;
-    if (!retarget && (prefersReduced() || !fromPointer(to))) {
+    if (
+      !retarget &&
+      (prefersReduced() ||
+        pointer?.pager !== pager ||
+        win.performance.now() - pointer.at >= POINTER_WINDOW_MS)
+    ) {
       land(pager);
       return;
     }
@@ -404,12 +411,6 @@ export function mountPanelTabGlide({
     }
     // Measure once, before the next paint, after bb's layout effects place the new tab.
     if (switches.length > 0 || stepped.size > 0) frame ??= win.requestAnimationFrame(run);
-  });
-  observer.observe(doc.documentElement, {
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["aria-pressed", "style"],
-    attributeOldValue: true,
   });
   doc.addEventListener("pointerdown", onPointer, { capture: true, passive: true });
   doc.addEventListener("pointerup", onPointer, { capture: true, passive: true });

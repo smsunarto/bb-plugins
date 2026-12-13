@@ -30,11 +30,13 @@ export function mountArchiveToast({ signal }: Pick<PluginContentScriptContext, "
   }
 
   function inspect(node: Node) {
-    const element = node instanceof Element ? node : node.parentElement;
-    if (!element) return;
-    const toast = element.closest(TOAST);
-    if (toast) reconcile(toast);
-    else for (const child of element.querySelectorAll(TOAST)) reconcile(child);
+    // The mutation target already accounted for an enclosing toast. Text
+    // cannot introduce a toast, and its parent may hold a whole stream.
+    if (!(node instanceof Element)) return;
+    if (node.matches(TOAST)) reconcile(node);
+    else if (node.firstElementChild) {
+      for (const child of node.querySelectorAll(TOAST)) reconcile(child);
+    }
   }
 
   // One initial document scan. Subsequent work stays inside changed subtrees.

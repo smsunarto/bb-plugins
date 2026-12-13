@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
-import { readHeaderKind } from "../app/diff-header.ts";
+import { expect, spyOn, test } from "bun:test";
+import { installDom } from "@bb-plugins/testing";
+import { mountDiffHeader, readHeaderKind } from "../app/diff-header.ts";
 
 function header(changeKind: unknown) {
   const root = { stateNode: { current: null as unknown }, return: null };
@@ -55,4 +56,45 @@ test("reads mounted rows even when their parent tree points at the old root", ()
   Object.assign(fixture.fiber, { return: parent });
   fixture.root.stateNode.current = {};
   expect(readHeaderKind(fixture.element)).toBe("modified");
+});
+
+test("diff discovery skips timeline header searches and finds a late nested panel", async () => {
+  installDom();
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  const controller = new AbortController();
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+  document.documentElement.style.setProperty("--bb-monokai-active", "1");
+  try {
+    mountDiffHeader({ pluginId: "monokai", generation: 1, signal: controller.signal });
+    await frame();
+    const row = document.createElement("div");
+    row.innerHTML =
+      '<div class="bg-background"><div class="flex"><span><button aria-expanded="false"></button></span></div></div>';
+    const searches = spyOn(row, "querySelector");
+    document.body.append(row);
+    await frame();
+    expect(searches.mock.calls.filter(([selector]) => selector.includes(":has("))).toHaveLength(0);
+    expect(row.querySelector("[data-monokai-diff-header]")).toBeNull();
+    const pane = document.createElement("div");
+    pane.innerHTML =
+      '<section data-testid="secondary-panel-shelf"><div data-testid="git-diff-toolbar-layout"></div></section>';
+    pane.firstElementChild!.append(row.cloneNode(true));
+    document.body.append(pane);
+    await frame();
+    expect(
+      pane.querySelector("[data-monokai-diff-panel] [data-monokai-diff-header]"),
+    ).not.toBeNull();
+    controller.abort();
+    expect(pane.querySelector("[data-monokai-diff-header]")).toBeNull();
+  } finally {
+    controller.abort();
+    document.documentElement.style.removeProperty("--bb-monokai-active");
+    document.body.replaceChildren();
+    globalThis.ResizeObserver = original;
+  }
 });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { mountPanelDepth } from "../app/panel-depth.ts";
 
@@ -143,4 +143,43 @@ test("removes what it added once disposed", async () => {
   controller.abort();
   expect([washElement(), depth()]).toEqual([null, null]);
   expect(document.documentElement.hasAttribute("data-monokai-panel-depth")).toBe(false);
+});
+
+test("desktop style churn skips panel depth while crossing the breakpoint preserves swipes and cleanup", async () => {
+  controller.abort();
+  inset.removeAttribute("data-panel-shelf");
+  const original = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  const media = Object.assign(new window.EventTarget(), { matches: false });
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => media });
+  try {
+    controller = new AbortController();
+    mountPanelDepth({ signal: controller.signal });
+    const row = document.createElement("div");
+    inset.append(row);
+    const checks = spyOn(row, "matches");
+    row.style.translate = "100px";
+    await flush();
+    expect(checks).not.toHaveBeenCalled();
+
+    media.matches = true;
+    media.dispatchEvent(new window.Event("change"));
+    inset.setAttribute("data-panel-shelf", "closed");
+    await flush();
+    drag(-WIDTH / 2);
+    await flush();
+    expect(Number(wash())).toBeCloseTo(0.5, 2);
+
+    media.matches = false;
+    media.dispatchEvent(new window.Event("change"));
+    inset.removeAttribute("data-panel-shelf");
+    await flush();
+    expect([washElement(), depth()]).toEqual([null, null]);
+    row.style.translate = "200px";
+    await flush();
+    expect(checks).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    if (original) Object.defineProperty(window, "matchMedia", original);
+    else Reflect.deleteProperty(window, "matchMedia");
+  }
 });

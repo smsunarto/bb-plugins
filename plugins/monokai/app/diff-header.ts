@@ -168,8 +168,19 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
   const schedule = () => {
     if (!disposed && frame === null) frame = requestAnimationFrame(reconcile);
   };
-  const containsWatched = (node: Node) =>
-    node instanceof Element && (node.matches(WATCHED) || node.querySelector(WATCHED) !== null);
+  const containsWatched = (node: Node, inPanel: boolean) => {
+    if (!(node instanceof Element)) return false;
+    // Outside a panel, only a subtree bringing a panel with it can
+    // contain a header. Keep the :has() search off streamed timeline rows.
+    if (!inPanel) {
+      if (!node.firstElementChild || (!node.matches(PANEL) && !node.querySelector(PANEL)))
+        return false;
+    }
+    return (
+      node.matches(WATCHED) ||
+      (node.firstElementChild !== null && node.querySelector(WATCHED) !== null)
+    );
+  };
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (filenames.size === 0) break;
@@ -194,9 +205,10 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
           return false;
         const target =
           mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+        const inPanel = Boolean(target?.closest(PANEL));
         return (
-          // The cheap panel test first: a timeline record is in no panel.
-          Boolean(target?.closest(PANEL) && target.closest(HEADER)) || changed.some(containsWatched)
+          Boolean(inPanel && target?.closest(HEADER)) ||
+          changed.some((node) => containsWatched(node, inPanel))
         );
       })
     )

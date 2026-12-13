@@ -433,6 +433,7 @@ function createPageEvents(root, onGeometryChange) {
     const visit = (tree) => {
       roots.push(tree);
       for (const element of tree.querySelectorAll("*")) {
+        if (!element.shadowRoot && element.tagName !== "IFRAME") continue;
         if (element.matches("agentation-toolbar, [data-agentation-portal]")) continue;
         if (element.shadowRoot) visit(element.shadowRoot);
         if (element.tagName === "IFRAME") {
@@ -473,7 +474,7 @@ function createPageEvents(root, onGeometryChange) {
       const observer = new MutationObserver((records) => {
         const structural = records.some(
           (record) => [...record.addedNodes, ...record.removedNodes].some(
-            (node) => node.nodeType === 1 && !node.closest("agentation-toolbar, [data-agentation-portal]") && (node.tagName === "IFRAME" || !!node.shadowRoot || !!node.querySelector("iframe"))
+            (node) => node.nodeType === 1 && (node.tagName === "IFRAME" || !!node.shadowRoot || node.firstElementChild && node.querySelector("iframe")) && !node.closest("agentation-toolbar, [data-agentation-portal]")
           )
         );
         if (structural && !queued) {
@@ -9655,7 +9656,7 @@ function PageFeedbackToolbarForRoute({
   getLauncherElement
 }) {
   const [isActive, setIsActive] = activeState;
-  const isToolbarControl = (element) => getLauncherElement?.()?.contains(element) || closestCrossingShadow(element, "[data-feedback-toolbar]");
+  const isToolbarControl = (element) => getLauncherElement?.(element)?.contains(element) || closestCrossingShadow(element, "[data-feedback-toolbar]");
   const [, updateFrameScroll] = useState11(0);
   const [pageEvents] = useState11(() => createPageEvents(document, () => updateFrameScroll((value) => value + 1)));
   useEffect8(() => {
@@ -9975,7 +9976,6 @@ function PageFeedbackToolbarForRoute({
   }, [shouldShowMarkers]);
   useEffect8(() => {
     setMounted(true);
-    setScrollY(window.scrollY);
     const stored = loadAnnotations(pathname);
     setAnnotations(stored.filter(isRenderableAnnotation));
     if (!hasPlayedEntranceAnimation) {
@@ -10355,7 +10355,14 @@ function PageFeedbackToolbarForRoute({
       timeoutIds.forEach(clearTimeout);
     };
   }, [enableDemoMode, mounted, demoAnnotations, demoDelay]);
+  // Keep tracking through the marker exit animation, then sleep until reopened.
+  const trackScroll = isActive || markersVisible;
   useEffect8(() => {
+    if (!trackScroll) {
+      setIsScrolling(false);
+      return;
+    }
+    setScrollY(window.scrollY);
     const handleScroll = () => {
       setScrollY(window.scrollY);
       updateFrameScroll((value) => value + 1);
@@ -10374,7 +10381,7 @@ function PageFeedbackToolbarForRoute({
         clearTimeout(scrollTimeoutRef.current);
       }
     };
-  }, [pageEvents]);
+  }, [pageEvents, trackScroll]);
   useEffect8(() => {
     if (!mounted) return;
     const saved = annotations.filter((a) => !exitingMarkers.has(a.id));
@@ -10784,7 +10791,7 @@ function PageFeedbackToolbarForRoute({
     const evaluateHover = (x, y, piercing) => {
       const normalElement = deepElementFromPoint(x, y);
       const elementUnder = piercing ? pierceElementFromPoint(x, y) : normalElement;
-      if (!elementUnder || getLauncherElement?.()?.contains(elementUnder) || closestCrossingShadow(
+      if (!elementUnder || getLauncherElement?.(elementUnder)?.contains(elementUnder) || closestCrossingShadow(
         elementUnder,
         "[data-feedback-toolbar], [data-annotation-popup], [data-annotation-marker]"
       )) {
@@ -10804,7 +10811,7 @@ function PageFeedbackToolbarForRoute({
     };
     const handleMouseMove = (e) => {
       const target = e.composedPath()[0] || e.target;
-      if (getLauncherElement?.()?.contains(target) || closestCrossingShadow(
+      if (getLauncherElement?.(target)?.contains(target) || closestCrossingShadow(
         target,
         "[data-feedback-toolbar], [data-annotation-popup], [data-annotation-marker]"
       )) {

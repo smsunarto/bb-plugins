@@ -55,11 +55,7 @@ function annotation(overrides: Partial<StoredAnnotation> = {}): StoredAnnotation
 }
 
 function render(rpc: Record<string, (input: unknown) => unknown>) {
-  return renderSlot(
-    { component: AnnotationPanel },
-    {},
-    { pluginId: "agentation", rpc: { listSessions: () => ({ sessions: [] }), ...rpc } },
-  );
+  return renderSlot({ component: AnnotationPanel }, {}, { pluginId: "agentation", rpc });
 }
 
 test("a card leads with the comment and names its element and thread for people", async () => {
@@ -124,6 +120,21 @@ const settingsBb = {
   pluginId: null,
   surface: null,
 };
+
+test("opening and refreshing a page group needs only the annotation list", async () => {
+  const slot = render({
+    listAnnotations: () => ({ annotations: [annotation({ bb: settingsBb })], routings: {} }),
+    listSessions: () => ({ sessions: [] }),
+  });
+  await waitFor(() => expect(slot.queryByRole("heading", { name: "Settings" })).not.toBeNull());
+  await slot.emitRealtime("annotations", { type: "routing" });
+  await waitFor(() =>
+    expect(slot.inspection.rpcCalls.map((call) => call.method)).toEqual([
+      "listAnnotations",
+      "listAnnotations",
+    ]),
+  );
+});
 
 test("a failed refresh of the same filter keeps the loaded list and offers Retry", async () => {
   let calls = 0;

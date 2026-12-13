@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { mountArchiveToast } from "../app/archive-toast.ts";
 
@@ -39,4 +39,28 @@ test("archive pills survive late mount and rerender, restore on disposal, and pr
   document.body.append(toast());
   await flush();
   expect(document.querySelector("[data-monokai-archive-toast]")).toBeNull();
+});
+
+test("streaming text and leaf nodes leave existing siblings alone, while nested toasts still work", async () => {
+  const stream = document.createElement("p");
+  const leaf = document.createElement("span");
+  leaf.textContent = "code";
+  document.body.append(stream);
+  const controller = new AbortController();
+  const dispose = mountArchiveToast({ signal: controller.signal });
+  try {
+    const parentScans = spyOn(stream, "querySelectorAll");
+    const leafScans = spyOn(leaf, "querySelectorAll");
+    stream.append("new text", leaf);
+    const list = document.createElement("ol");
+    const archived = toast();
+    list.append(archived);
+    document.body.append(list);
+    await flush();
+    expect(archived.hasAttribute("data-monokai-archive-toast")).toBe(true);
+    expect(parentScans).not.toHaveBeenCalled();
+    expect(leafScans).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
 });

@@ -20,8 +20,13 @@ export function feedbackModeLauncherLabel(platform: string): string {
   return `${FEEDBACK_MODE_LABEL} (${feedbackModeShortcutLabel(platform)})`;
 }
 
-export function feedbackModeLauncher(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`button[aria-label^="${FEEDBACK_MODE_LABEL}"]`);
+export function feedbackModeLauncher(target?: Element): HTMLElement | null {
+  const selector = `button[aria-label^="${FEEDBACK_MODE_LABEL}"]`;
+  // Hover and drag test many candidates. Only focus restoration needs to
+  // locate the launcher without a target. Ignore lookalikes inside frames.
+  if (target)
+    return target.getRootNode() === document ? target.closest<HTMLElement>(selector) : null;
+  return document.querySelector<HTMLElement>(selector);
 }
 
 export function feedbackModeSnapshot() {

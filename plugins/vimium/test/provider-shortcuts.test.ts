@@ -500,6 +500,7 @@ test("terminal and unrelated text inputs retain Escape commands", () => {
 });
 
 test("focused split composer wins over the primary route", async () => {
+  const { makeThreadResponse } = await import("@get-bb/plugin-sdk/testing");
   const app = await loadPluginApp(() => import("../src/app/app.tsx"));
   const calls: string[] = [];
   const slot = renderSlot(
@@ -536,7 +537,6 @@ test("focused split composer wins over the primary route", async () => {
         threads: {
           get: async ({ threadId }) => {
             calls.push(threadId);
-            const { makeThreadResponse } = await import("@get-bb/plugin-sdk/testing");
             return makeThreadResponse({ id: threadId, environmentId: "env_child" });
           },
         },
@@ -554,16 +554,20 @@ test("focused split composer wins over the primary route", async () => {
   );
   const controller = new window.AbortController();
   const dispose = mountLinkHints({ pluginId: "vimium", generation: 1, signal: controller.signal });
-  await act(async () => {
-    press("Escape");
-    press("r");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  });
-  expect(calls).toEqual(["thr_child"]);
-  expect(slot.inspection.composer.selections).toEqual([{ reasoningLevel: "high" }]);
-  slot.lifecycle.unmount();
-  void dispose();
-  controller.abort();
+  try {
+    await act(async () => {
+      press("Escape");
+      press("r");
+      // Both SDK fixtures resolve immediately. Drain their promise continuations.
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+    expect(calls).toEqual(["thr_child"]);
+    expect(slot.inspection.composer.selections).toEqual([{ reasoningLevel: "high" }]);
+  } finally {
+    slot.lifecycle.unmount();
+    controller.abort();
+    await dispose();
+  }
 });
 
 test("focused non-thread split leaves an unfocused new-thread composer alone", async () => {

@@ -1,6 +1,6 @@
 import "./helpers/dom.ts";
 import "./helpers/bb-keybindings.ts";
-import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { mountLinkHints, setBbNavigation } from "../src/app/link-hints.ts";
 import { setProviderShortcuts } from "../src/app/provider-shortcuts.ts";
@@ -325,6 +325,144 @@ afterEach(() => {
 // The suite is several same-titled blocks, so full test names read "mountLinkHints <test>".
 // Entry, typing, and pinned labels.
 describe("mountLinkHints", () => {
+  test("unbound typing skips DOM probes while scroll keys still respect the editor", () => {
+    document.body.innerHTML = '<div role="textbox"><span></span></div>';
+    const span = document.querySelector("span")!;
+    const controller = newController();
+    mountLinkHints(contextWith(controller.signal));
+    const closest = spyOn(span, "closest");
+    try {
+      const key = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
+      const path = spyOn(key, "composedPath");
+      expect(span.dispatchEvent(key)).toBe(true);
+      expect(path).not.toHaveBeenCalled();
+      expect(closest).not.toHaveBeenCalled();
+      expect(pressKey("j", span)).toBe(true);
+      expect(closest).toHaveBeenCalled();
+    } finally {
+      controller.abort();
+    }
+  });
+
+  test("hints skip excluded controls before layout and reuse the visible rect for placement", () => {
+    document.body.innerHTML =
+      "<div data-timeline-row-list><button>Timeline</button></div>" +
+      '<div aria-hidden="true"><button>Hidden</button></div>' +
+      '<div inert><button aria-label="Settings">Settings</button></div>' +
+      '<button disabled></button><button aria-disabled="true"></button><div tabindex="-1"></div>' +
+      '<div data-app-composer-role="primary"><div data-follow-up-composer-footer><div><button>Locked</button></div></div>' +
+      '<button aria-label="Scroll to latest event"></button><button id="stop" aria-label="Stop run" tabindex="-1"></button></div>';
+    const stop = document.getElementById("stop")!;
+    const settings = document.querySelector('button[aria-label="Settings"]')!;
+    const measured: Element[] = [];
+    for (const target of document.querySelectorAll("button, [tabindex]")) {
+      target.getBoundingClientRect = () => {
+        measured.push(target);
+        return new DOMRect(23, 45, 60, 20);
+      };
+    }
+    const controller = newController();
+    mountLinkHints(contextWith(controller.signal));
+    try {
+      pressKey("f");
+      expect(markers()).toEqual(["dd"]);
+      expect(measured.map((element) => element.id)).toEqual([stop.id]);
+      const marker = document.querySelector<HTMLElement>(".vimium-hint-marker")!;
+      expect([marker.style.left, marker.style.top]).toEqual(["23px", "45px"]);
+      window.dispatchEvent(new window.Event("resize"));
+      expect(markers()).toEqual([]);
+      const click = mock(() => {});
+      settings.addEventListener("click", click);
+      pressKey(",");
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort();
+    }
+  });
+
+  test("hints check style and ancestor opacity only for viewport candidates", () => {
+    document.body.innerHTML =
+      '<button id="zero"></button><button id="above"></button><button id="below"></button><button id="right"></button>' +
+      '<button id="none" style="display:none"></button><button id="hidden" style="visibility:hidden"></button>' +
+      '<button id="transparent"></button><button id="visible"></button><div id="fallback" tabindex="0"></div>';
+    giveRect(document.getElementById("above")!, 10, -20);
+    giveRect(document.getElementById("below")!, 10, window.innerHeight);
+    giveRect(document.getElementById("right")!, window.innerWidth, 10);
+    for (const id of ["none", "hidden", "transparent", "visible", "fallback"]) {
+      giveRect(document.getElementById(id)!, 10, 10);
+    }
+    document.getElementById("transparent")!.checkVisibility = () => false;
+    document.getElementById("visible")!.checkVisibility = () => true;
+    const controller = newController();
+    mountLinkHints(contextWith(controller.signal));
+    const style = spyOn(window, "getComputedStyle");
+    try {
+      pressKey("f");
+      expect(markers()).toEqual(["dd", "df"]);
+      const styled = style.mock.calls.map(([element]) => element.id).filter(Boolean);
+      expect(styled).toEqual(["none", "hidden", "transparent", "visible", "fallback"]);
+    } finally {
+      style.mockRestore();
+      controller.abort();
+    }
+  });
+
+  test("filter and backspace update the badges in place and still pick the right control", () => {
+    document.body.innerHTML =
+      '<button>Other</button><button aria-label="Settings">Settings</button>';
+    for (const button of document.querySelectorAll("button")) giveRect(button, 10, 10);
+    const click = mock(() => {});
+    document.querySelector("button")!.addEventListener("click", click);
+    const controller = newController();
+    mountLinkHints(contextWith(controller.signal));
+    try {
+      pressKey("f");
+      expect(markers()).toEqual(["dd", ","]);
+      const [other, settings] = document.querySelectorAll<HTMLElement>(".vimium-hint-marker");
+      const suffix = other!.lastElementChild!;
+      pressKey("d");
+      expect(suffix.isConnected).toBe(true);
+      expect(suffix.textContent).toBe("d");
+      expect(settings!.style.display).toBe("none");
+      pressKey("Backspace");
+      expect(suffix.textContent).toBe("dd");
+      expect(settings!.style.display).toBe("");
+      pressKey("d");
+      pressKey("d");
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(markers()).toEqual([]);
+    } finally {
+      controller.abort();
+    }
+  });
+
+  test("an open native picker keeps scroll keys, then teardown stops a held scroll", () => {
+    const controller = newController();
+    mountLinkHints(contextWith(controller.signal));
+    const frames = installFrames();
+    const { area } = installScroller();
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<div data-app-composer><button data-promptbox-project-control aria-controls="closed"></button>' +
+        '<button aria-label="Machine" aria-controls="open"></button></div>' +
+        '<div id="closed" data-state="closed"></div><div id="open"></div>',
+    );
+    try {
+      expect(pressKey("j", window, { code: "KeyJ" })).toBe(true);
+      document.getElementById("open")!.remove();
+      expect(pressKey("j", window, { code: "KeyJ" })).toBe(false);
+      frames.run(4);
+      const held = area.scrollTop;
+      expect(held).toBeGreaterThan(0);
+      controller.abort();
+      frames.run(20);
+      expect(area.scrollTop).toBe(held);
+    } finally {
+      frames.restore();
+      controller.abort();
+    }
+  });
+
   test("f shows markers, typing a label clicks its target, and the DOM comes back clean", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
