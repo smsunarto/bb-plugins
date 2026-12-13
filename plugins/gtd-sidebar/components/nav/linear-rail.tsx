@@ -24,7 +24,7 @@ import {
   openNewCaptain,
   useHasSidebarActions,
 } from "../../lib/sidebar-actions-bridge";
-import { useCaptainAvailable } from "../../hooks/use-captain";
+import { useCaptainAvailability } from "../../hooks/use-captain";
 import { defaults, onRail } from "./rail-header";
 
 function label(item: Item) {
@@ -114,7 +114,7 @@ function ServerMenu() {
 }
 function More({ items }: { items: Item[] }) {
   const { actions, activeItemId } = useNavigation();
-  const captain = useCaptainAvailable();
+  const { available: captain } = useCaptainAvailability();
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
   const badges = items.filter((i) => i.badge).map(label);

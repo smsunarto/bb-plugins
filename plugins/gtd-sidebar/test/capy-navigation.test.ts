@@ -624,6 +624,53 @@ describe("Linear rail", () => {
     assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 task" } }, setting), true);
     assert.equal(onRail(panel, panel.id + "=More"), false);
   });
+  it("offers New Captain in More only after discovery confirms the cached availability", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    let opened = false;
+    const actions = {
+      settle() {},
+      canSettle: () => false,
+      openNewCaptain: () => {
+        opened = true;
+      },
+    };
+    const key = "gtd-sidebar:captain-row";
+    const previous = localStorage.getItem(key);
+    localStorage.setItem(key, "1");
+    publishSidebarActions(actions);
+    try {
+      let confirm!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        confirm = resolve;
+      });
+      const slot = renderSlot(
+        { component: LinearRail },
+        { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
+        {
+          sdk: {
+            subscribe: () => () => {},
+            plugins: {
+              list: (async () => {
+                await ready;
+                return { plugins: [{ id: "captain", enabled: true, status: "running" }] };
+              }) as never,
+            },
+          },
+          sidebarNavigation: { items: items(), activeItemId: null },
+        },
+      );
+      fireEvent.keyDown(slot.getByRole("button", { name: "More" }), { key: "Enter" });
+      assert.ok(slot.getByRole("menuitem", { name: "Plugins" }));
+      assert.equal(slot.queryByRole("menuitem", { name: "New Captain" }), null);
+      confirm();
+      fireEvent.click(await slot.findByRole("menuitem", { name: "New Captain" }));
+      assert.equal(opened, true);
+    } finally {
+      forgetSidebarActions(actions);
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
   it("retains Search and puts other destinations under More", async () => {
     const { LinearRail } = await import("../components/nav/linear-rail.tsx");
     const slot = renderSlot(
