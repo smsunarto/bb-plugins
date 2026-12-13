@@ -1224,12 +1224,20 @@ test.each([true, false])(
     host.updateThread(captainId, { archivedAt: 5000 });
     const { automations } = host;
     automations.calls.length = 0;
+    const reads = () =>
+      automations.calls
+        .filter((call) => call.method === "automations_get")
+        .map((call) => (call.input as { automationId: string }).automationId);
     const release = gate(["automations_get"]);
     if (fail) automations.failNext.add("automations_pause");
     try {
       await expect(fire(one)).rejects.toThrow("archived");
       await waitFor(() => automations.inFlight === 1);
-      await expect(fire(two)).rejects.toThrow("archived");
+      // The gated read holds its routine lock. Either schedule can be first.
+      const [held] = reads();
+      expect([one.automationId, two.automationId]).toContain(held);
+      const other = held === one.automationId ? two : one;
+      await expect(fire(other)).rejects.toThrow("archived");
     } finally {
       release();
     }
@@ -1238,10 +1246,7 @@ test.each([true, false])(
     await vi.waitFor(async () => {
       expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
     });
-    const reads = automations.calls
-      .filter((call) => call.method === "automations_get")
-      .map((call) => (call.input as { automationId: string }).automationId);
-    expect(reads.sort()).toEqual([one.automationId, two.automationId].sort());
+    expect(reads().sort()).toEqual([one.automationId, two.automationId].sort());
     expect(automations.calls.filter((call) => call.method === "automations_pause")).toHaveLength(2);
     expect(store.routineEvents()).toHaveLength(fail ? 1 : 0);
     expect(store.duePauses(captainId, host.now())).toHaveLength(0);
