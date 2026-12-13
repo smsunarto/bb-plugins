@@ -1710,6 +1710,35 @@ describe("isRateLimit", () => {
 });
 
 describe("Captain role settings", () => {
+  test("permission advice follows the owner through import, rollback and explicit override", async () => {
+    const { host, as, setLadder, impl } = await ladderHost(UNROUTED);
+    setPermission(host, "Implement", "auto");
+    await setLadder([ANTIGRAVITY, CODEX]);
+    const force = () => impl("--rung", "1", "--dry-run", "--json");
+    const checkFix = async (fix: string) => {
+      const result = await force();
+      expect(result.exitCode).toBe(1);
+      expect(blockersOf(result)).toMatchObject([{ fix }]);
+    };
+    const local =
+      "bb captain role set implement --permission-mode accept-edits or bb captain role set implement --permission-mode full, or use another rung";
+    const legacy =
+      "set the Implement preset's permission to accept-edits or full, or use another rung";
+    await checkFix(legacy);
+    expect((await as(["role", "import"])).exitCode).toBe(0);
+    setPermission(host, "Implement", "full");
+    await checkFix(local);
+    const setMode = (mode: string) => as(["role", "set", "implement", "--permission-mode", mode]);
+    expect((await setMode("full")).exitCode).toBe(0);
+    expect((await force()).exitCode).toBe(0);
+    setPermission(host, "Implement", "auto");
+    expect((await as(["role", "rollback"])).exitCode).toBe(0);
+    await checkFix(legacy);
+    setPermission(host, "Implement", "full");
+    expect((await force()).exitCode).toBe(0);
+    expect((await setMode("auto")).exitCode).toBe(0);
+    await checkFix(local);
+  });
   test("uses local settings across reload, new, dry-run, dispatch and rate-limit restart", async () => {
     const { host, failed } = await rateLimited(CLAUDE_CAPPED, { imported: true });
     await passN(host);
@@ -1793,7 +1822,16 @@ describe("Captain role settings", () => {
     expect(store.roleExecution()).toEqual(prior);
     expect(store.ladderJson("implement")).toBe(ladder);
     host.tasks.calls.length = 0;
-    await impl("--dry-run");
+    host.tasks.failing.clear();
+    setPreset(host, "Captain Implement · 2", {
+      machineId: null,
+      environmentKind: "new-worktree",
+      baseBranch: "updated-v1",
+      permissionMode: "full",
+    });
+    const restored = await impl("--rung", "2", "--dry-run");
+    expect(restored.exitCode).toBe(0);
+    expect(restored.stdout).toContain("branch updated-v1");
     expect(taskCalls(host, "listPresets")).toHaveLength(1);
   });
   test("refuses unavailable or ambiguous v1 and retries with a case-insensitive template and missing review", async () => {

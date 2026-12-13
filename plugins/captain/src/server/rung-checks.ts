@@ -1,7 +1,12 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole } from "../contract/ladder.ts";
 import { withDeadline } from "./deadline.ts";
-import { type RoleSource, resolveRoleDefaults, type RoleExecutionDefaults } from "./roles.ts";
+import {
+  permissionModeSchema,
+  type RoleSource,
+  resolveRoleDefaults,
+  type RoleExecutionDefaults,
+} from "./roles.ts";
 
 /**
  * What bb would refuse when a rung's thread starts, read before Captain spawns
@@ -61,8 +66,7 @@ function listRefusal(
   providerId: string,
   providers: ProviderViews,
   hostId: string,
-  permissionMode: string | null,
-  presetName: string,
+  { permissionMode, presetName, localRole }: RoleExecutionDefaults,
 ): Refusal | null {
   const provider = providers.get(providerId);
   const where = ` on ${hostId}`;
@@ -72,10 +76,16 @@ function listRefusal(
       fix: `install, enable or sign in to ${providerId}${where}, or use another rung`,
     };
   }
-  if (permissionMode !== null && !provider.permissionModes.includes(permissionMode)) {
+  if (!provider.permissionModes.includes(permissionMode)) {
+    const fixes =
+      localRole === undefined
+        ? [`set the ${presetName} preset's permission to ${provider.permissionModes.join(" or ")}`]
+        : provider.permissionModes
+            .filter((mode) => permissionModeSchema.safeParse(mode).success)
+            .map((mode) => `bb captain role set ${localRole} --permission-mode ${mode}`);
     return {
       reason: `${providerId} does not take permission mode ${permissionMode}`,
-      fix: `set the ${presetName} preset's permission to ${provider.permissionModes.join(" or ")}, or use another rung`,
+      fix: fixes.length ? `${fixes.join(" or ")}, or use another rung` : "use another rung",
     };
   }
   return null;
@@ -296,13 +306,7 @@ export function createCheckReader(
       if (place.kind === "unknown") return { unread: false, refusal: null };
       const list = await providers(place.hostId);
       if (list === null) return { unread: true, refusal: null };
-      const listed = listRefusal(
-        input.providerId,
-        list,
-        place.hostId,
-        defaults.permissionMode,
-        defaults.presetName,
-      );
+      const listed = listRefusal(input.providerId, list, place.hostId, defaults);
       if (listed !== null) return { unread: false, refusal: listed };
       if (list.get(input.providerId)?.reportsHealth === false) {
         return { unread: false, refusal: null };

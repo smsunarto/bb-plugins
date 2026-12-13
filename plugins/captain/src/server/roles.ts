@@ -13,7 +13,7 @@ export const permissionModeSchema = z.enum(["accept-edits", "auto", "full"]);
 export const environmentKindSchema = z.enum(["project-default", "new-worktree"]);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 export type EnvironmentKind = z.infer<typeof environmentKindSchema>;
-export type RoleSource = Omit<TasksPreset, "id">;
+export type RoleSource = Omit<TasksPreset, "id"> & { localRole?: Role };
 
 /** Execution defaults a dispatchable role uses when spawning a crew thread. */
 export type PresetSpec = {
@@ -28,11 +28,13 @@ export type PresetSpec = {
 /**
  * Resolved execution settings for one role/rung spawn: permission mode,
  * workspace kind, optional pinned machine/base branch, and optional preset
- * instructions. Comes from `ROLE_SPECS` overlaid with any user-edited Tasks
- * role preset (`Implement`, `Review`) or legacy rung preset.
+ * instructions. Saved Captain settings take precedence over the v1
+ * template, legacy rung preset and built-in defaults.
  */
 export type RoleExecutionDefaults = {
   presetName: string;
+  /** Present when the operator must edit Captain settings instead of Tasks. */
+  localRole?: Role;
   permissionMode: PermissionMode;
   environmentKind: EnvironmentKind;
   baseBranch: string | null;
@@ -70,6 +72,7 @@ export function resolveRoleDefaults(
     environmentKindSchema.safeParse(source?.environmentKind).data ?? spec.environmentKind;
   return {
     presetName: spec.name,
+    localRole: source?.localRole,
     permissionMode,
     environmentKind,
     baseBranch: nonBlank(source?.baseBranch),

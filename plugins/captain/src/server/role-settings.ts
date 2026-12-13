@@ -33,7 +33,7 @@ export function readSettings(store: Deps["store"]) {
 export function sources(saved: Saved, presets: readonly RoleSource[]): RoleSource[] {
   return [
     ...ROLES.flatMap((role) =>
-      saved[role] ? [{ name: ROLE_SPECS[role].label, ...saved[role] }] : [],
+      saved[role] ? [{ name: ROLE_SPECS[role].label, localRole: role, ...saved[role] }] : [],
     ),
     ...presets,
   ];
