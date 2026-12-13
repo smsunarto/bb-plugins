@@ -1,3 +1,4 @@
+import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread, crewResultItem } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
@@ -20,7 +21,13 @@ import {
   type RungChoice,
 } from "../ladder.ts";
 import type { Captain } from "../registry.ts";
-import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
+import {
+  parseDispatchRoles,
+  resolveRoleDefaults,
+  type RoleSource,
+  ROLE_SPECS,
+  type Role,
+} from "../roles.ts";
 import { createCheckReader, type CheckReader } from "../rung-checks.ts";
 import { errorMessage } from "../deadline.ts";
 import {
@@ -31,12 +38,7 @@ import {
   reconcileCrewMember,
   spawnCrew,
 } from "../spawn.ts";
-import {
-  TasksError,
-  type TasksPreset,
-  type TasksProject,
-  type TasksTask,
-} from "../tasks-client.ts";
+import { TasksError, type TasksProject, type TasksTask } from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
@@ -55,8 +57,8 @@ type Plan = {
   units: Unit[];
   /** The live crew as read during validation. */
   crew: CrewThread[];
-  /** Every Tasks preset, as read during validation. */
-  presets: TasksPreset[];
+  /** Role settings shared by validation and spawn. */
+  presets: RoleSource[];
   /** Memoized host/project reader shared by rung checks and spawns. */
   reader: CheckReader;
   /** Memoized Tasks project list shared across units in one dispatch. */
@@ -252,7 +254,7 @@ async function planUnitRung(
   deps: CommandDeps,
   captain: Captain,
   unit: Unit,
-  presets: readonly TasksPreset[],
+  presets: readonly RoleSource[],
   pool: PoolView | null,
   reader: CheckReader,
   forced: number | undefined,
@@ -302,13 +304,13 @@ async function validateDispatch(
 
   const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
   const readsPool = forced === undefined;
-  let presets: TasksPreset[];
+  let presets: RoleSource[];
   let crew: CrewThread[];
   let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
   let pool: PoolView | null = null;
   try {
     [presets, crew, resolved, pool] = await Promise.all([
-      deps.tasks.listPresets(),
+      roleSources(deps),
       readCrew(deps, captain.threadId),
       Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
       readsPool ? readPool(deps.bb) : Promise.resolve(null),

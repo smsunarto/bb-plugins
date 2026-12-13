@@ -14,6 +14,7 @@ import {
   crewSpawns,
   deferred,
   lastCrew,
+  newCaptain,
   parseCliJson as json,
   SERVER_HOST,
   type CaptainHost,
@@ -773,10 +774,21 @@ async function rateLimited(
     /** The Implement ladder the thread starts on, saved before the dispatch. */
     ladder?: unknown[];
     hostOptions?: FakeOptions;
+    imported?: boolean;
   } = {},
 ) {
   const setup = await ladderHost(ALL_READY, options.hostOptions);
   const { host, setLadder, impl } = setup;
+  if (options.imported) {
+    setPreset(host, "Implement", { instructions: "local launch" });
+    expect((await setup.as(["role", "import"])).exitCode).toBe(0);
+    host.tasks.calls.length = 0;
+    host.tasks.presets = [];
+    host.tasks.failing.add("listPresets");
+    host.tasks.failing.add("createPreset");
+    await host.reload();
+    expect((await impl("--dry-run")).exitCode).toBe(0);
+  }
   if (options.ladder !== undefined) await setLadder(options.ladder);
   const started = await impl(
     ...(options.rung === undefined ? [] : ["--rung", options.rung]),
@@ -1694,5 +1706,129 @@ describe("isRateLimit", () => {
         errorInfo: { category: "max-output-tokens", providerCode: null, httpStatusCode: null },
       }),
     ).toBe(false);
+  });
+});
+
+describe("Captain role settings", () => {
+  test("uses local settings across reload, new, dry-run, dispatch and rate-limit restart", async () => {
+    const { host, failed } = await rateLimited(CLAUDE_CAPPED, { imported: true });
+    await passN(host);
+    expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 2 });
+    const starts = host.currentInspection().sdk.callsTo("threads.spawn");
+    expect(starts).toHaveLength(2);
+    for (const [start] of starts)
+      expect(start).toMatchObject({ prompt: expect.stringContaining("local launch") });
+    await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+    expect(taskCalls(host, "listPresets", "createPreset")).toEqual([]);
+  });
+  test("previews per rung, imports a whole legacy row, keeps explicit edits and restores the prior selection", async () => {
+    const { host, as, asJson, captainId, setLadder, impl } = await ladderHost();
+    const { store } = host.server;
+    const spec = { ...CODEX, serviceTier: "fast" };
+    await setLadder([spec, OPUS]);
+    const ladder = store.ladderJson("implement");
+    expect((await as(["role", "set", "Review", "--base-branch", " explicit "])).exitCode).toBe(0);
+    setPreset(host, "Review", { baseBranch: "ignored" });
+    pinLegacyRungPreset(host, 2, " mac ");
+    setPreset(host, "Captain Implement · 2", {
+      permissionMode: "auto",
+      environmentKind: "project-default",
+      instructions: " hello ",
+      baseBranch: "  ",
+    });
+    const prior = store.roleExecution();
+    const preview = await asJson(["role", "import", "--dry-run"]);
+    const after = {
+      permissionMode: "auto",
+      environmentKind: "project-default",
+      baseBranch: null,
+      machineId: "mac",
+      instructions: "hello",
+    };
+    expect(preview.json.results[0]).toMatchObject({
+      captain: captainId,
+      role: "implement",
+      rung: 1,
+      spec,
+      before: {
+        permissionMode: "full",
+        environmentKind: "new-worktree",
+        baseBranch: null,
+        machineId: null,
+        instructions: "",
+      },
+      after,
+    });
+    expect(preview.json.results[1]).toMatchObject({ rung: 2, before: after, after });
+    expect(preview.json.results[2]).toMatchObject({
+      role: "review",
+      after: { baseBranch: "explicit" },
+    });
+    expect(store.roleExecution()).toEqual(prior);
+    expect((await as(["role", "import"])).exitCode).toBe(0);
+    const applied = store.roleExecution();
+    host.tasks.failing.add("listPresets");
+    expect((await as(["role", "import"])).exitCode).toBe(0);
+    expect(store.roleExecution()).toEqual(applied);
+    expect(
+      (
+        await as([
+          "role",
+          "set",
+          "implement",
+          "--instructions",
+          "  ",
+          "--machine-id",
+          " ",
+          "--base-branch",
+          "edited",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect((await as(["role", "import"])).exitCode).toBe(0);
+    expect((await asJson(["role", "show"])).json.results[0]).toMatchObject({
+      settings: { ...after, machineId: null, instructions: "", baseBranch: "edited" },
+    });
+    expect((await as(["role", "rollback"])).exitCode).toBe(0);
+    expect(store.roleExecution()).toEqual(prior);
+    expect(store.ladderJson("implement")).toBe(ladder);
+    host.tasks.calls.length = 0;
+    await impl("--dry-run");
+    expect(taskCalls(host, "listPresets")).toHaveLength(1);
+  });
+  test("refuses unavailable or ambiguous v1 and retries with a case-insensitive template and missing review", async () => {
+    const { host, as, asJson } = await ladderHost();
+    const prior = host.server.store.roleExecution();
+    const refused = async () => {
+      const result = await as(["role", "import"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("retry");
+      expect(host.server.store.roleExecution()).toEqual(prior);
+    };
+    host.tasks.failing.add("listPresets");
+    await refused();
+    host.tasks.failing.clear();
+    const template = { id: "a", name: "IMPLEMENT", instructions: " template ", machineId: "  " };
+    host.tasks.presets.push(template);
+    await refused();
+    host.tasks.presets = [
+      { id: "b", name: "Captain Implement · 1", machineId: "mac" },
+      { id: "c", name: "Captain Implement · 2", machineId: "pc" },
+    ];
+    await refused();
+    host.tasks.presets.push(template);
+    const result = await asJson(["role", "import"]);
+    expect(result.json.results[0]).toMatchObject({
+      after: { instructions: "template", machineId: null },
+    });
+    expect(result.json.results[2]).toMatchObject({
+      after: {
+        instructions: "",
+        machineId: null,
+        baseBranch: null,
+        permissionMode: "full",
+        environmentKind: "new-worktree",
+      },
+    });
   });
 });

@@ -1,8 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole } from "../contract/ladder.ts";
 import { withDeadline } from "./deadline.ts";
-import { resolveRoleDefaults, type RoleExecutionDefaults } from "./roles.ts";
-import type { TasksPreset } from "./tasks-client.ts";
+import { type RoleSource, resolveRoleDefaults, type RoleExecutionDefaults } from "./roles.ts";
 
 /**
  * What bb would refuse when a rung's thread starts, read before Captain spawns
@@ -134,8 +133,8 @@ type RungCheckInput = {
   role: LadderRole;
   rung: number;
   providerId: string;
-  /** Tasks' presets, or null when they could not be read. */
-  presets: readonly TasksPreset[] | null;
+  /** Role settings, or null when they could not be read. */
+  presets: readonly RoleSource[] | null;
   /** The bb project the task's thread spawns in; null when not known. */
   bbProjectId: string | null;
   rungPresetName: (rung: number) => string;

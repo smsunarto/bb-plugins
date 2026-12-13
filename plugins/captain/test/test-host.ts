@@ -1439,6 +1439,7 @@ export async function captainHost(options: FakeOptions = {}) {
       return server;
     },
     reload,
+    currentInspection: () => current.harness.inspection,
     logs: () => current.harness.inspection.logEntries,
     rpcInvalidations: () => current.harness.inspection.experimental_rpcInvalidations,
     callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),

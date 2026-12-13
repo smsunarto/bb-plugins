@@ -149,6 +149,20 @@ export function captainsTables(db: Database) {
         bbProjectId,
       );
     },
+    roleExecution() {
+      return (
+        db
+          .prepare<[], { settings: string; importedAt: number | null; snapshot: string | null }>(
+            "SELECT settings, imported_at AS importedAt, snapshot FROM role_execution",
+          )
+          .get() ?? { settings: "{}", importedAt: null, snapshot: null }
+      );
+    },
+    saveRoleExecution(settings: string, importedAt: number | null, snapshot: string | null) {
+      db.prepare(
+        "INSERT OR REPLACE INTO role_execution (singleton, settings, imported_at, snapshot) VALUES (1, ?, ?, ?)",
+      ).run(settings, importedAt, snapshot);
+    },
     /** A role's saved ladder as stored JSON, or null for the default. */
     ladderJson(role: string): string | null {
       return (
