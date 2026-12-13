@@ -37,7 +37,7 @@ const ROW_LINK = cn(
   TAP,
   surface.bannerHover,
   TEXT_ACTION_PRESS,
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded px-2 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1",
+  "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded px-2 max-sm:pl-0 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1",
 );
 
 function SourceControlLinkItem({
@@ -212,7 +212,7 @@ export function ShipLinkGroup({
   return (
     <div
       data-captain-ship-links=""
-      className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1"
+      className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1 max-sm:contents"
     >
       {sourceControl !== null ? (
         <SourceControlLinkItem sourceControl={sourceControl} isPr={isPr} />
