@@ -16,6 +16,17 @@ export function NewThreadOverlay() {
     function open(event: Event) {
       if (!(event instanceof CustomEvent) || !event.detail) return;
       event.preventDefault();
+      // The SDK reports "new-thread" for both page and plugin editors.
+      const page = document.getElementById("root-compose-main-panel");
+      const editor = page?.querySelector<HTMLElement>('[data-promptbox] [contenteditable="true"]');
+      if (
+        editor &&
+        !editor.closest('[inert],[hidden],[aria-hidden="true"]') &&
+        editor.checkVisibility?.() !== false
+      ) {
+        editor.focus({ preventScroll: true });
+        return;
+      }
       const opener = event.detail.opener ?? document.activeElement;
       setRequest(
         (current) =>

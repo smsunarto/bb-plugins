@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { PopupComposer, draftKey, readSelection, saveSelection } from "./selection";
+import { useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -33,6 +34,8 @@ export default function Popup({
   projectId: string | null;
   close: (restore: boolean) => void;
 }) {
+  const titleId = useId();
+  const [seed] = useState(readSelection);
   const navigate = useBbNavigate();
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +48,7 @@ export default function Popup({
     setSending(true);
     try {
       const result = await start.mutate(request);
+      saveSelection(null);
       close(false);
       navigate.toThread(result.threadId);
     } catch (cause) {
@@ -63,13 +67,21 @@ export default function Popup({
           {error}
         </p>
       )}
-      <Composer
-        draftKey="t3-composer:new-thread"
-        defaultProjectId={projectId ?? undefined}
-        layout="document"
-        focusRequest={1}
-        onSubmit={submit}
-      />
+      <PopupComposer.Provider value={true}>
+        <Composer
+          draftKey={draftKey}
+          defaultProjectId={seed?.projectId ?? projectId ?? undefined}
+          defaultEnvironment={seed?.environment}
+          defaultProviderId={seed?.providerId}
+          defaultModel={seed?.model}
+          defaultReasoningLevel={seed?.reasoningLevel}
+          defaultPermissionMode={seed?.permissionMode}
+          defaultServiceTier={seed?.serviceTier}
+          layout="document"
+          focusRequest={1}
+          onSubmit={submit}
+        />
+      </PopupComposer.Provider>
     </>
   );
   const icon = <Icon name="X" className="size-4" />;
@@ -81,7 +93,7 @@ export default function Popup({
         open
         onOpenChange={dismiss}
         motionDurationMs={reduced ? 0 : 150}
-        srLabel="New thread"
+        labelledBy={titleId}
       >
         <div
           data-t3-new-thread=""
@@ -89,7 +101,9 @@ export default function Popup({
         >
           <div ref={measureSheet} className="grid grid-cols-[minmax(0,1fr)] gap-1">
             <div className="flex min-w-0 items-center justify-between pl-1">
-              <h2 className="truncate text-sm font-medium">New thread</h2>
+              <h2 id={titleId} className="truncate text-sm font-medium">
+                New thread
+              </h2>
               <button
                 type="button"
                 disabled={sending}

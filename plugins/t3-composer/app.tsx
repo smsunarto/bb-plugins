@@ -9,7 +9,8 @@ import { useCaptainProjectGuard } from "./src/captain-projects/useCaptainProject
 // workaround:t3-composer/prompt-stack-banner-chrome begin
 import { mountPromptStackBannerStyle } from "./src/prompt-stack-banner-style";
 // workaround:t3-composer/prompt-stack-banner-chrome end
-import { ComposerHandleProvider } from "./src/composer-handle";
+import { usePopupSelection } from "./src/new-thread/selection";
+import { ComposerHandleProvider, useComposerHandle } from "./src/composer-handle";
 import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import "./src/composer.css";
@@ -18,8 +19,10 @@ import "./app.css";
 import "./src/hidden-prompt-stack-cards.css";
 // workaround:t3-composer/hide-prompt-stack-activity end
 
-/** Applies setting keywords typed in the draft; renders nothing. */
-function SettingKeywords() {
+/** Applies setting keywords and remembers the popup's selections. */
+function ComposerSettings() {
+  const composer = useComposerHandle();
+  usePopupSelection(composer.selection, composer.isEmpty);
   useSettingKeywords();
   return null;
 }
@@ -36,7 +39,7 @@ function T3Composer() {
   const { onCollapse: _onCollapse, compact: _compact, ...expanded } = input;
   return (
     <ComposerHandleProvider>
-      <SettingKeywords />
+      <ComposerSettings />
       <CaptainProjectGuard />
       <PromptBoxInternal {...expanded} />
     </ComposerHandleProvider>
