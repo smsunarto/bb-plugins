@@ -49,6 +49,19 @@ function items(
   ];
 }
 
+function setMedia(matches: (query: string) => boolean) {
+  window.matchMedia = (query) => ({
+    media: query,
+    matches: matches(query),
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  });
+}
+
 function mount(
   list = items(),
   options: {
@@ -64,16 +77,7 @@ function mount(
   coarsePointer = isCompactViewport,
 ): ReturnType<typeof renderSlot> {
   const { plugins, listPlugins, subscribe, ...sidebarNavigation } = options;
-  window.matchMedia = (query) => ({
-    media: query,
-    matches: coarsePointer && query === "(pointer: coarse)",
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent: () => true,
-  });
+  setMedia((query) => coarsePointer && query === "(pointer: coarse)");
   return renderSlot(
     { component: CapyNavigation },
     { isCompactViewport, placement: "list", experimental_Original: () => null },
@@ -98,6 +102,52 @@ afterEach(() => {
   disposeCaptainAvailability();
   cleanup();
   window.matchMedia = originalMatchMedia;
+});
+
+describe("compact More sheets", () => {
+  for (const placement of ["rail", "list"] as const) {
+    it(placement + " exposes hidden destination status on the compact button", async () => {
+      const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+      const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");
+      setMedia((query) => query === COMPACT_VIEWPORT_QUERY);
+      const slot = renderSlot(
+        { component: placement === "rail" ? LinearRail : CapyNavigation },
+        { isCompactViewport: true, placement, experimental_Original: () => null },
+        {
+          sdk: {
+            subscribe: () => () => {},
+            plugins: { list: (async () => ({ plugins: [] })) as never },
+          },
+          sidebarNavigation: {
+            activeItemId: "__bb__/extensions",
+            items: items(
+              {},
+              {
+                isVisible: false,
+                isLoading: true,
+                badge: { label: "Update", tone: "warning" },
+                shortcut: { label: "Ctrl P", ariaKeyShortcuts: "Control+P" },
+              },
+            ),
+          },
+        },
+      );
+      fireEvent.click(slot.getByRole("button", { name: "More, Plugins: Update" }));
+      const entry = await slot.findByRole("menuitem", {
+        name: "Plugins · Update · Ctrl P",
+        busy: true,
+      });
+      assert.equal(entry.tagName, "BUTTON");
+      if (placement === "rail") {
+        assert.equal(entry.getAttribute("aria-current"), "page");
+        assert.equal(entry.getAttribute("aria-keyshortcuts"), "Control+P");
+      }
+      fireEvent.click(entry);
+      assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
+        { method: "activate", itemId: "__bb__/extensions", target: "current" },
+      ]);
+    });
+  }
 });
 
 describe("CapyNavigation", () => {
@@ -643,7 +693,11 @@ describe("Linear rail", () => {
     );
     assert.equal(slot.queryByText("Threads"), null);
     assert.ok(slot.getByRole("button", { name: "Threads options" }));
-    fireEvent.click(slot.getByRole("button", { name: "New thread · Ctrl N" }), { ctrlKey: true });
+    const { matchesReservedControl, reservedControl } =
+      await import("../../vimium/src/app/hint-labels.ts");
+    const button = slot.getByRole("button", { name: "New thread · Ctrl N" });
+    assert.ok(matchesReservedControl(button, reservedControl("new-thread")));
+    fireEvent.click(button, { ctrlKey: true });
     assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
       { method: "activate", itemId: "__bb__/new-thread", target: "tab" },
     ]);

@@ -145,6 +145,7 @@ export function RailHeader({
           type="button"
           {...splitProps}
           className="gtd-tile gtd-round"
+          data-sidebar-navigation-item={item.id}
           title={title}
           aria-label={title}
           aria-busy={item.isLoading || undefined}
