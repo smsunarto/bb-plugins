@@ -13,7 +13,7 @@ export const stamp = {
   freshness: "current",
   complete: true,
 };
-const success = { ok: true, snapshot: stamp };
+
 export const version = {
   ok: true,
   major: 2,
@@ -61,9 +61,10 @@ function stateMap(rows: typeof workflow) {
     states.filter((s) => s.status === "in_review").length !== 1
   )
     return refusal("invalid_state_map");
-  return { ...success, states, destinations, mapRevision: "map1" };
+  return { ok: true, states, destinations, mapRevision: JSON.stringify(rows) };
 }
 
+export const initialRevision = JSON.stringify(workflow);
 function task(n: number, parentId: string | null = null) {
   return {
     ...bound,
@@ -95,6 +96,7 @@ function comment(n: number, parentId: string | null = null) {
   };
 }
 const link = {
+  taskId: target.taskId,
   id: uuid(12),
   threadId: "thr_a",
   presetName: null,
@@ -104,8 +106,14 @@ const link = {
 };
 
 export class V2Fake {
+  revision = 1;
+  nextLink = 15;
+  get success() {
+    return { ok: true, snapshot: { ...stamp, revision: "rev" + this.revision } };
+  }
   calls: string[] = [];
-  maps = new Map([[bound.teamId, workflow.slice()]]);
+  lastSignal?: AbortSignal;
+  maps = new Map([[bound.teamId, structuredClone(workflow)]]);
   projectMap: unknown = { kind: "mapped", teamId: bound.teamId };
   tasks = [task(3), task(4, target.taskId), task(5, target.taskId)];
   comments = [comment(6), comment(7, uuid(6))];
@@ -115,15 +123,22 @@ export class V2Fake {
   cursors = new Map<string, { offset: number; args: string }>();
   page(input: { limit: number; cursor?: string }, items: unknown[]) {
     const { limit, cursor, ...rest } = input;
-    const args = JSON.stringify([this.calls.at(-1), limit, rest]);
+    const args = JSON.stringify([
+      this.calls.at(-1),
+      limit,
+      rest,
+      this.success.snapshot.revision,
+      items,
+    ]);
     const token = cursor ? this.cursors.get(cursor) : { offset: 0, args };
     if (!token || token.args !== args) return refusal("stale_cursor");
     const end = token.offset + limit;
     const nextCursor = end < items.length ? "page-" + this.cursors.size : null;
     if (nextCursor) this.cursors.set(nextCursor, { offset: end, args });
-    return { ...success, items: items.slice(token.offset, end), truncated: false, nextCursor };
+    return { ...this.success, items: items.slice(token.offset, end), truncated: false, nextCursor };
   }
   reply(value: unknown) {
+    this.revision++;
     if (this.loseReply) throw new Error("lost reply");
     return value;
   }
@@ -142,12 +157,15 @@ export class V2Fake {
           projectMap: this.projectMap,
         };
       case "v2GetStateMap":
-        return stateMap(this.maps.get(contract.getStateMap.input.parse(input).teamId) ?? []);
+        return {
+          ...this.success,
+          ...stateMap(this.maps.get(contract.getStateMap.input.parse(input).teamId) ?? []),
+        };
       case "v2WatchChanges":
         return {
-          ...success,
+          ...this.success,
           kind:
-            contract.watchChanges.input.parse(input).since === stamp.revision
+            contract.watchChanges.input.parse(input).since === this.success.snapshot.revision
               ? "unchanged"
               : "reset",
         };
@@ -160,13 +178,13 @@ export class V2Fake {
       case "v2GetTaskByKey": {
         const { taskKey } = contract.getTaskByKey.input.parse(input);
         const found = this.tasks.find((t) => t.key === taskKey);
-        return found ? { ...success, task: found } : refusal("not_found");
+        return found ? { ...this.success, task: found } : refusal("not_found");
       }
       case "v2GetTask": {
         const { taskId, teamId } = contract.getTask.input.parse(input);
         const found = this.tasks.find((t) => t.id === taskId);
         if (!found) return refusal("not_found");
-        return found.teamId === teamId ? { ...success, task: found } : refusal("wrong_team");
+        return found.teamId === teamId ? { ...this.success, task: found } : refusal("wrong_team");
       }
       case "v2ListTasks": {
         const args = contract.listTasks.input.parse(input);
@@ -186,11 +204,16 @@ export class V2Fake {
           { id: uuid(8), fileName: "direct", commentId: null },
           { id: uuid(9), fileName: "reply", commentId: uuid(7) },
         ]);
-      case "v2ListTaskThreads":
-        return this.page(contract.listTaskThreads.input.parse(input), this.links);
+      case "v2ListTaskThreads": {
+        const args = contract.listTaskThreads.input.parse(input);
+        return this.page(
+          args,
+          this.links.flatMap(({ taskId, ...item }) => (taskId === args.taskId ? [item] : [])),
+        );
+      }
       case "v2ListTaskPullRequests":
         return {
-          ...success,
+          ...this.success,
           pullRequests: [
             {
               url: "https://github.com/org/project/pull/1",
@@ -203,30 +226,57 @@ export class V2Fake {
           unavailableThreadIds: ["thr_b"],
         };
       case "v2CrewSnapshot":
+        return this.crew(input);
+      case "v2ListComments": {
+        const args = contract.listComments.input.parse(input);
         return this.page(
-          contract.crewSnapshot.input.parse(input),
-          this.links.map((l) => ({
-            ...l,
-            task: this.tasks[0],
-            parentTask: null,
-            lastNotifyingComment: null,
-          })),
+          args,
+          this.comments.filter((c) => c.taskId === args.taskId),
         );
-      case "v2ListComments":
-        return this.page(contract.listComments.input.parse(input), this.comments);
+      }
       case "v2GetComment": {
         const { commentId } = contract.getComment.input.parse(input);
         const found = this.comments.find((c) => c.id === commentId);
-        return found ? { ...success, comment: found } : refusal("not_found");
+        return found ? { ...this.success, comment: found } : refusal("not_found");
       }
       default:
         return this.write(method, input);
     }
   }
+  crew(input: unknown) {
+    const args = contract.crewSnapshot.input.parse(input);
+    const requested = new Set<string>(args.threadIds);
+    const tasks = new Map(
+      this.tasks
+        .filter((t) => t.teamId === args.teamId && t.organizationId === args.organizationId)
+        .map((t) => [t.id, t]),
+    );
+    const rows = this.links.flatMap(({ taskId, ...item }) => {
+      const task = tasks.get(taskId);
+      if (!task || !requested.has(item.threadId)) return [];
+      const parentTask = task.parentId ? (tasks.get(task.parentId) ?? null) : null;
+      return [{ ...item, task, parentTask, lastNotifyingComment: null }];
+    });
+    rows.sort(
+      (a, b) =>
+        a.threadId.localeCompare(b.threadId) ||
+        a.task.id.localeCompare(b.task.id) ||
+        a.id.localeCompare(b.id),
+    );
+    return this.page(args, rows);
+  }
+  currentMap(teamId: string, revision: string) {
+    const map = stateMap(this.maps.get(teamId) ?? []);
+    if (!("destinations" in map)) return map;
+    return map.mapRevision === revision ? map : refusal("conflict");
+  }
   write(method: string, input: unknown) {
     switch (method) {
       case "v2CreateTask": {
-        const { id, title, status, description, priority } = contract.createTask.input.parse(input);
+        const { id, title, status, description, priority, teamId, organizationId, mapRevision } =
+          contract.createTask.input.parse(input);
+        const map = this.currentMap(teamId, mapRevision);
+        if (!("destinations" in map)) return map;
         const created = {
           ...task(30),
           id,
@@ -234,7 +284,9 @@ export class V2Fake {
           status,
           description,
           priority,
-          stateId: uuid(status === "todo" ? 103 : 101),
+          teamId,
+          organizationId,
+          stateId: map.destinations[status]!,
         };
         this.tasks.push(created);
         return this.reply({ ok: true, task: created });
@@ -243,10 +295,9 @@ export class V2Fake {
         const { taskId, teamId, status, expectedStateId, mapRevision } =
           contract.updateTask.input.parse(input);
         const found = this.tasks.find((t) => t.id === taskId);
-        const map = stateMap(this.maps.get(teamId) ?? []);
+        const map = this.currentMap(teamId, mapRevision);
         if (!("destinations" in map)) return map;
-        if (!found || found.stateId !== expectedStateId || mapRevision !== map.mapRevision)
-          return refusal("conflict");
+        if (!found || found.stateId !== expectedStateId) return refusal("conflict");
         Object.assign(found, {
           status,
           stateId: map.destinations[status],
@@ -261,14 +312,20 @@ export class V2Fake {
         return this.reply({ ok: true, comment: created });
       }
       case "v2TaskThreadsAttach": {
-        const { threadId, presetName } = contract.taskThreadsAttach.input.parse(input);
-        const id = uuid(15);
-        this.links.push({ ...link, id, threadId, presetName });
+        const { threadId, taskId, presetName } = contract.taskThreadsAttach.input.parse(input);
+        const existing = this.links.find((l) => l.taskId === taskId && l.threadId === threadId);
+        const id = existing?.id ?? uuid(this.nextLink++);
+        if (existing) existing.presetName = presetName;
+        else this.links.push({ ...link, id, threadId, presetName, taskId });
         return this.reply({ ok: true, threadId, attachmentId: id });
       }
       case "v2TaskThreadsDetach": {
-        const { threadId, attachmentId } = contract.taskThreadsDetach.input.parse(input);
-        this.links = this.links.filter((l) => l.id !== attachmentId || l.threadId !== threadId);
+        const { taskId, threadId, attachmentId } = contract.taskThreadsDetach.input.parse(input);
+        const index = this.links.findIndex(
+          (l) => l.taskId === taskId && l.threadId === threadId && l.id === attachmentId,
+        );
+        if (index < 0) return refusal("not_found");
+        this.links.splice(index, 1);
         return this.reply({ ok: true, threadId });
       }
       default:
@@ -280,7 +337,8 @@ export class V2Fake {
       pluginId: "captain",
       sdk: {
         plugins: {
-          callRpc: async ({ method, input, pluginId, outputSchema }) => {
+          callRpc: async ({ method, input, pluginId, signal, outputSchema }) => {
+            this.lastSignal = signal;
             if (pluginId !== "scott-tasks") throw new Error(pluginId);
             return outputSchema.parse(await this.handle(method, input));
           },

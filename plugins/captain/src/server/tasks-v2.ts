@@ -109,6 +109,11 @@ function matchesTask(input: Input<Method>, response: Success) {
   }
   return true;
 }
+function contradictory(error: Failure["error"], write: boolean) {
+  if (error.code === "unknown_outcome") return !write || error.outcome !== "unknown";
+  return !write && error.outcome === "unknown";
+}
+
 async function send(bb: Host, method: Method, input: Input<Method>, outer: AbortSignal) {
   const { output, write } = contract[method];
   const deadline = new AbortController();
@@ -136,9 +141,7 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
       const parsed = output.safeParse(raw);
       if (
         !parsed.success ||
-        (parsed.data.ok
-          ? !matches(input, parsed.data)
-          : !write && parsed.data.error.outcome === "unknown")
+        (parsed.data.ok ? !matches(input, parsed.data) : contradictory(parsed.data.error, write))
       ) {
         return failed("invalid_response", method + " returned invalid data", write, parsed.error);
       }
@@ -188,7 +191,11 @@ function nativeClient(bb: Host): TasksClientV2 {
   let lifetime = new AbortController();
   let generation: string | undefined;
   let ready = false;
-  function invalidate() {
+  let blocked: Method | undefined;
+  let pending: Promise<Result<"version">> | undefined;
+  function reset(fault?: Method) {
+    blocked = fault;
+    pending = undefined;
     const old = lifetime;
     lifetime = new AbortController();
     generation = undefined;
@@ -199,7 +206,7 @@ function nativeClient(bb: Host): TasksClientV2 {
     const version = await send(bb, "version", {}, signal);
     if (signal.aborted) return failed("aborted", "Negotiation canceled");
     if (!version.ok) {
-      invalidate();
+      reset(blocked);
       return version;
     }
     const advertised = new Set("capabilities" in version ? version.capabilities : []);
@@ -208,7 +215,7 @@ function nativeClient(bb: Host): TasksClientV2 {
       version.major !== 2 ||
       !capabilities.every((c) => advertised.has(c))
     ) {
-      invalidate();
+      reset(blocked);
       return failed(
         "incompatible",
         "Require Tasks 2 with " + capabilities.join(", ") + "; observed " + JSON.stringify(version),
@@ -216,6 +223,27 @@ function nativeClient(bb: Host): TasksClientV2 {
     }
     ready = true;
     return version;
+  }
+  async function handshake(outer?: AbortSignal) {
+    if (!pending) {
+      const current = negotiate(lifetime.signal);
+      pending = current;
+      void current.finally(() => {
+        if (pending === current) pending = undefined;
+      });
+    }
+    if (!outer) return pending;
+    // Each waiter may leave without aborting negotiation for other callers.
+    let cancel!: () => void;
+    const canceled = new Promise<Failure>((resolve) => {
+      cancel = () => resolve(failed("aborted", "Negotiation canceled"));
+      outer.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      return await Promise.race([pending, canceled]);
+    } finally {
+      outer.removeEventListener("abort", cancel);
+    }
   }
   async function call(
     method: Method,
@@ -226,11 +254,17 @@ function nativeClient(bb: Host): TasksClientV2 {
     if (!parsed.success)
       return failed("invalid_input", method + " invalid input", false, parsed.error);
     const signal = outer ? AbortSignal.any([outer, lifetime.signal]) : lifetime.signal;
-    if (!ready || method === "version") {
-      const version = await negotiate(signal);
+    if (signal.aborted) return failed("aborted", "Canceled before submission");
+    if (blocked && contract[method].write)
+      return failed("incompatible", wireName(blocked) + " failed; reconnect before writing");
+    if (!ready || pending || method === "version") {
+      const version = await handshake(outer);
       if (!version.ok || method === "version") return version;
     }
-    const result = await send(bb, method, parsed.data, signal);
+    return dispatch(method, parsed.data, signal);
+  }
+  async function dispatch(method: Method, input: Input<Method>, signal: AbortSignal) {
+    const result = await send(bb, method, input, signal);
     if (signal.aborted)
       return !result.ok && result.error.code === "aborted"
         ? result
@@ -241,13 +275,13 @@ function nativeClient(bb: Host): TasksClientV2 {
           result.error.code,
         )
       )
-        invalidate();
+        reset(blocked ?? method);
       return result;
     }
     if ("snapshot" in result) {
       const next = result.snapshot.generation;
       if (generation !== undefined && next !== generation) {
-        invalidate();
+        reset(blocked);
         return failed("incompatible", "Tasks generation changed; renegotiate");
       }
       generation = next;
@@ -261,7 +295,7 @@ function nativeClient(bb: Host): TasksClientV2 {
       (input: Input<Method>, signal?: AbortSignal) => call(name as Method, input, signal),
     ]),
   ) as Methods;
-  return { ...methods, invalidate };
+  return { ...methods, invalidate: () => reset() };
 }
 
 export function selectTasksClient(bb: Host, mode?: "v1", deadlineMs?: number): TasksClient;

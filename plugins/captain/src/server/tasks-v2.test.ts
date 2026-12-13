@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   bound,
   fresh,
+  initialRevision,
   refusal,
   stamp,
   target,
@@ -34,7 +35,7 @@ const create = contract.createTask.input.parse({
   description: "",
   priority: "none",
   status: "todo",
-  mapRevision: "map1",
+  mapRevision: initialRevision,
 });
 const post = contract.createComment.input.parse({ ...target, id: uuid(31), body: "Hello" });
 
@@ -93,10 +94,17 @@ test("changed generation invalidates in-flight results and requires a new handsh
 test("10 s deadline even if the transport ignores abort", async () => {
   vi.useFakeTimers();
   fake.overrides.set("v2CreateTask", () => new Promise(() => {}));
-  const pending = client.createTask(create);
+  let settled = false;
+  const pending = client.createTask(create).finally(() => {
+    settled = true;
+  });
   await vi.advanceTimersByTimeAsync(9999);
+  expect(settled).toBe(false);
+  const signal = fake.lastSignal;
+  expect(signal?.aborted).toBe(false);
   expect(fake.calls).toEqual(["version", "v2CreateTask"]);
   await vi.advanceTimersByTimeAsync(1);
+  expect(signal?.aborted).toBe(true);
   expect(await pending).toMatchObject({
     error: { code: "timeout", outcome: "unknown" },
     cause: { timedOut: true },
@@ -262,7 +270,7 @@ test("createTask and updateTask retain the mutation envelope and conflict", asyn
     ...target,
     status: "done",
     expectedStateId: uuid(101),
-    mapRevision: "map1",
+    mapRevision: initialRevision,
   });
   expect(await client.updateTask(update)).toMatchObject({
     ok: true,
@@ -303,7 +311,9 @@ test("createComment and getComment use native IDs", async () => {
 });
 test("lost replies reconcile by UUID without replay", async () => {
   fake.loseReply = true;
-  for (const result of [await client.createTask(create), await client.createComment(post)]) {
+  for (const write of [() => client.createTask(create), () => client.createComment(post)]) {
+    client.invalidate();
+    const result = await write();
     if (result.ok) throw new Error("Expected lost reply");
     expect(recoveryFor(result.error)).toBe("reconcile");
   }
@@ -367,4 +377,139 @@ test("partial snapshot pages are display-only", async () => {
   expect(await collectEvidence((cursor) => client.listComments({ ...args, cursor }))).toMatchObject(
     { error: { code: "invalid_response" } },
   );
+});
+
+test("a missing required RPC keeps writes closed until explicit recovery", async () => {
+  fake.overrides.set("v2GetTask", () => {
+    throw new Error("method missing");
+  });
+  expect(await client.getTask(get)).toMatchObject({ error: { code: "unavailable" } });
+  expect(await client.version({})).toEqual(version);
+  expect(await client.createComment(post)).toMatchObject({
+    error: { code: "incompatible", outcome: "no_write" },
+  });
+  expect(fake.calls).not.toContain("v2CreateComment");
+  fake.overrides.delete("v2GetTask");
+  client.invalidate();
+  expect(await client.createComment(post)).toMatchObject({ ok: true });
+  expect(fake.calls.slice(-2)).toEqual(["version", "v2CreateComment"]);
+});
+test("unknown_outcome contradicting no_write requires reconciliation", async () => {
+  fake.overrides.set("v2CreateComment", () => refusal("unknown_outcome"));
+  const result = await client.createComment(post);
+  if (result.ok) throw new Error("accepted malformed write failure");
+  expect(result.error.outcome).toBe("unknown");
+  expect(recoveryFor(result.error)).toBe("reconcile");
+});
+test("both writes require a valid current workflow and use its destinations", async () => {
+  const readMap = () =>
+    client.getStateMap(contract.getStateMap.input.parse({ ...bound, consistency: "fresh" }));
+  const initial = await readMap();
+  if (!initial.ok) throw new Error(initial.error.message);
+  const update = contract.updateTask.input.parse({
+    ...target,
+    status: "todo",
+    expectedStateId: uuid(101),
+    mapRevision: initial.mapRevision,
+  });
+  fake.maps.get(bound.teamId)?.push(["unstarted", "Next", 0]);
+  const current = await readMap();
+  if (!current.ok) throw new Error(current.error.message);
+  expect(current.mapRevision).not.toBe(initial.mapRevision);
+  expect(await client.createTask({ ...create, mapRevision: initial.mapRevision })).toEqual(
+    refusal("conflict"),
+  );
+  expect(await client.updateTask(update)).toEqual(refusal("conflict"));
+  const mapRevision = current.mapRevision;
+  expect(await client.createTask({ ...create, mapRevision })).toMatchObject({
+    task: { stateId: uuid(100) },
+  });
+  expect(await client.updateTask({ ...update, mapRevision })).toMatchObject({
+    task: { stateId: uuid(100) },
+  });
+  fake.maps.set(bound.teamId, []);
+  expect(await client.createTask(create)).toEqual(refusal("invalid_state_map"));
+  expect(await client.updateTask(update)).toEqual(refusal("invalid_state_map"));
+});
+test("comment continuations expire on membership and revision changes", async () => {
+  const args = { ...get, limit: 1 };
+  const first = await client.listComments(args);
+  if (!first.ok || !first.nextCursor) throw new Error("missing first page");
+  const more = () => client.listComments({ ...args, cursor: first.nextCursor ?? undefined });
+  fake.comments.reverse();
+  expect(await more()).toEqual(refusal("stale_cursor"));
+  fake.comments.reverse();
+  expect(await client.createComment(post)).toMatchObject({ ok: true });
+  expect(await more()).toEqual(refusal("stale_cursor"));
+  fake.comments.pop();
+  expect(await more()).toEqual(refusal("stale_cursor"));
+  const next = await client.listComments(args);
+  if (!next.ok) throw new Error(next.error.message);
+  expect(next.snapshot.revision).not.toBe(first.snapshot.revision);
+});
+test("crew filters before paging and link upsert and detach are per issue", async () => {
+  const crew = (...threadIds: string[]) =>
+    client.crewSnapshot(contract.crewSnapshot.input.parse({ ...bound, threadIds, limit: 1 }));
+  expect(await crew("thr_b")).toMatchObject({ items: [], nextCursor: null });
+  const attach = (taskId: string, threadId: string) =>
+    client.taskThreadsAttach(
+      contract.taskThreadsAttach.input.parse({ ...bound, taskId, threadId, presetName: "review" }),
+    );
+  expect(await attach(get.taskId, "thr_a")).toMatchObject({ attachmentId: uuid(12) });
+  expect(await crew("thr_a")).toMatchObject({
+    items: [{ presetName: "review" }],
+    nextCursor: null,
+  });
+  const child = contract.getTask.input.parse({ ...get, taskId: uuid(4) });
+  const second = await attach(child.taskId, "thr_a");
+  if (!second.ok) throw new Error(second.error.message);
+  expect(second.attachmentId).not.toBe(uuid(12));
+  await attach(child.taskId, "thr_b");
+  expect(await crew("thr_b")).toMatchObject({
+    items: [{ threadId: "thr_b", task: { id: child.taskId }, parentTask: { id: get.taskId } }],
+    nextCursor: null,
+  });
+  expect(
+    await client.taskThreadsDetach({
+      ...targetInput(),
+      threadId: second.threadId,
+      attachmentId: second.attachmentId,
+    }),
+  ).toMatchObject({ ok: false });
+  expect(await client.listTaskThreads({ ...child, limit: 10 })).toMatchObject({
+    items: [{ threadId: "thr_a" }, { threadId: "thr_b" }],
+  });
+  expect(await client.listTaskThreads({ ...get, limit: 10 })).toMatchObject({
+    items: [{ id: uuid(12) }],
+  });
+});
+test("concurrent cold calls share negotiation with independent cancellation", async () => {
+  let resolve!: () => void;
+  fake.overrides.set(
+    "version",
+    () =>
+      new Promise((done) => {
+        resolve = () => done(version);
+      }),
+  );
+  const controller = new AbortController();
+  const canceled = client.getTask(get, controller.signal);
+  const pending = Promise.all(Array.from({ length: 20 }, () => client.getTask(get)));
+  controller.abort();
+  expect(await canceled).toMatchObject({ error: { code: "aborted", outcome: "no_write" } });
+  expect(fake.calls).toEqual(["version"]);
+  resolve();
+  expect((await pending).every((r) => r.ok)).toBe(true);
+  expect(fake.calls.filter((m) => m === "v2GetTask")).toHaveLength(20);
+});
+test("backlog team and ID filters select different nonempty sets", async () => {
+  const list = (filter: unknown) =>
+    client.listTasks(contract.listTasks.input.parse({ ...bound, limit: 10, filter }));
+  const statuses = ["backlog"];
+  expect(await list({ kind: "team", statuses })).toMatchObject({
+    items: [{ id: uuid(3) }, { id: uuid(4) }, { id: uuid(5) }],
+  });
+  expect(await list({ kind: "ids", statuses, taskIds: [uuid(4), uuid(5)] })).toMatchObject({
+    items: [{ id: uuid(4) }, { id: uuid(5) }],
+  });
 });
