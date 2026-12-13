@@ -1,5 +1,4 @@
 import { parseRole, type Role } from "../roles.ts";
-import { CREW_ROLE_COLS, toCrewRole, type CrewRole, type RawCrewRole } from "./crew.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
 
 /** The live status Captain records when Tasks no longer has a thread on a task it once had. */
@@ -153,9 +152,6 @@ const ISSUE_THREAD_INSERT = `INSERT INTO issue_threads (thread_id, task_id, task
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 export function issuesTables(db: Database) {
-  const crewRolesStmt = db.prepare<[string], RawCrewRole>(
-    `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE thread_id ${IN_IDS}`,
-  );
   const bindStmt = db.prepare(
     `${ISSUE_THREAD_INSERT}
      ON CONFLICT (thread_id, task_id) DO UPDATE SET task_key = excluded.task_key,
@@ -262,14 +258,6 @@ export function issuesTables(db: Database) {
   return {
     transaction<T>(run: () => T): T {
       return db.transaction(run)();
-    },
-    crewRolesFor(threadIds: readonly string[]): Map<string, CrewRole> {
-      const roles = new Map<string, CrewRole>();
-      for (const row of crewRolesStmt.all(idList(threadIds))) {
-        const role = toCrewRole(row);
-        if (role !== null) roles.set(row.threadId, role);
-      }
-      return roles;
     },
     bindIssueThread(binding: IssueThread): void {
       bindStmt.run(...issueThreadValues(binding));

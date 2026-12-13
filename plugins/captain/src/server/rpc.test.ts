@@ -927,6 +927,39 @@ describe("the Overview's routines", () => {
 });
 
 describe("crewRoster", () => {
+  test("the menu and roster read a whole crew without per-thread SQLite queries", async () => {
+    const { host, captainId, rpc } = await captainSession();
+    const keys = Array.from({ length: 32 }, (_, i) => {
+      const id = `thr_member${i}`;
+      host.addThread({ id, parentThreadId: captainId, status: "active" });
+      host.server.store.putCrewRole({
+        threadId: id,
+        captainId,
+        role: "implement",
+        reportDueSince: 1000,
+        contractSent: true,
+      });
+      return id;
+    });
+    // Count executions including statements prepared at startup.
+    const db = host.bb.storage.database();
+    const statement = db.prepare("SELECT 1");
+    const prototype: typeof statement = Object.getPrototypeOf(statement);
+    const gets = vi.spyOn(prototype, "get");
+    const lists = vi.spyOn(prototype, "all");
+    try {
+      expect(await rpc("crewOf", { keys })).toEqual(
+        Object.fromEntries(keys.map((id) => [id, captainId])),
+      );
+      const roster = await rpc<{ members: { role: string }[] }>("crewRoster", { captainId });
+      expect(roster.members.map((member) => member.role)).toEqual(keys.map(() => "Implement"));
+      expect(gets.mock.calls.length + lists.mock.calls.length).toBeLessThan(16);
+    } finally {
+      gets.mockRestore();
+      lists.mockRestore();
+    }
+  });
+
   test("returns Captain identity and live crew sorted by attention priority, excluding archived crew", async () => {
     const { host, captainId, dispatch, rpc } = await bannerHost();
     host.addTask("BBPLUGINS-3", { title: "Audit permissions" });
@@ -999,19 +1032,32 @@ describe("crewRoster", () => {
     await expect(rpc("crewRoster", { captainId: crewId })).rejects.toThrow(/not a live Captain/u);
   });
 
-  test("shares the in-flight crew read when called concurrently with crew", async () => {
-    const { host, captainId, dispatch, rpc } = await bannerHost();
-    await dispatch("BBPLUGINS-1");
+  test("the roster, banner and badge share pending reads until a crew event", async () => {
+    const { host, captainId, blockCrew, rpc } = await bannerHost();
+    const child = await blockCrew("BBPLUGINS-1", "int_1");
     const hold = deferred();
-    host.crewSnapshotHold.gate = hold.promise;
+    host.threadHolds.list = hold.promise;
     const before = host.threadLists.length;
-
-    const first = rpc("crew", { captainId });
-    const second = rpc("crewRoster", { captainId });
-    hold.resolve();
-    await Promise.all([first, second]);
-
-    expect(host.threadLists.slice(before)).toEqual([captainId]);
+    const count = () => rpc("needsYou", { keys: [captainId] });
+    const pending = Promise.all([
+      rpc("crew", { captainId }),
+      rpc("crewRoster", { captainId }),
+      count(),
+    ]);
+    try {
+      await vi.waitFor(() => expect(host.threadLists.slice(before)).toEqual([captainId]));
+      host.threadHolds.list = null;
+      await host.harness.behavior.emitThreadEvent("thread.active", {
+        thread: makeThreadResponse({ id: child, parentThreadId: captainId, status: "active" }),
+      });
+      expect(await count()).toEqual({ [captainId]: 2 });
+      expect(host.threadLists.slice(before)).toEqual([captainId, captainId]);
+    } finally {
+      hold.resolve();
+      await pending;
+    }
+    host.updateThread(child, { hasPendingInteraction: false });
+    expect(await count()).toEqual({ [captainId]: 1 });
   });
 });
 

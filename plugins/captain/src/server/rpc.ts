@@ -1,4 +1,4 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import {
   describeSchedule,
@@ -114,22 +114,14 @@ export function registerRpc(
     if (crewUnavailable.delete(captainId)) bb.rpc.experimental_invalidate([crewTag(captainId)]);
   };
   const primaryHost = createPrimaryHost(deps);
-  const ladderOf = (role: LadderRole) => ({
-    role,
-    label: ROLE_SPECS[role].label,
-    ...roleLadder(deps.store, role),
-    defaults: [...DEFAULT_LADDERS[role]],
-  });
   const trackCrew = (captainId: string, crewError: string | null) => {
     if (crewError === null) crewRecovered(captainId);
     else crewUnavailable.add(captainId);
   };
-  const ownedAsk = (captainId: string, askId: string) => {
-    const ask = deps.store.ask(askId);
-    return ask !== null && ask.captainId === captainId ? ask : null;
-  };
   bb.rpc.register(captainContract, {
     ...routineHandlers(deps, live),
+    ...settingsHandlers(deps, live),
+    ...askHandlers(deps, live),
     tasks: async ({ captainId }) => {
       live(captainId);
       const listing = await captainTasks(deps, readCrew, captainId);
@@ -142,13 +134,84 @@ export function registerRpc(
       trackCrew(captainId, listing.crewError);
       return listing;
     },
+    crew: async ({ captainId }) => {
+      live(captainId);
+      const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
+      return {
+        items,
+        ...(sessions.length === 0 ? {} : { sessions }),
+        ...(secretSteps.length === 0 ? {} : { secretSteps }),
+      };
+    },
+    crewRoster: async ({ captainId }) => {
+      live(captainId);
+      return crewRoster(deps, captainId, readCrew);
+    },
+    drive: ({ captainId }) => {
+      live(captainId);
+      return driveFiles(deps, primaryHost, captainId);
+    },
+    needsYou: async ({ keys }) => {
+      const ids = [...new Set(keys)];
+      const counts = await Promise.all(ids.map((id) => needsYouCount(deps, id, readCrew)));
+      return Object.fromEntries(ids.map((id, index) => [id, counts[index] ?? 0]));
+    },
+    crewOf: ({ keys }) => crewOf(deps, keys),
+    adoptOptions: ({ threadId }) => adoptOptions(deps, threadId),
+    adopt: (input) =>
+      refusalAsResult(async () => {
+        const result = await adoptFromMenu(deps, input);
+        crewReads.changed(input.captainId);
+        bb.rpc.experimental_invalidate([crewTag(input.captainId), crewOfTag(input.threadId)]);
+        return result;
+      }),
+    newCaptain: ({ name, repos }) =>
+      refusalAsResult(async () => {
+        const started = await startCaptain(deps, { name, repos });
+        if (!started.ok) return started;
+        const { threadId, state, warnings } = started.captain;
+        return { ok: true as const, threadId, state, warnings };
+      }),
+  });
+
+  const captainOf = (read: object) => captainOfRead(deps.registry, read);
+  // Every watch loop ends with the plugin instance, even one bb never tells to stop.
+  const lifetime = new AbortController();
+  bb.onDispose(() => lifetime.abort());
+  const within = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal]);
+  registerCrewWatch(
+    deps,
+    captainOf,
+    within,
+    createCrewWatch(deps, crewPollMs, crewReads.changed, lifetime),
+    { crewReads, crewUnavailable, crewRecovered, tasksPollMs },
+  );
+  registerDriveScan(deps, captainOf, within, driveScanMs);
+
+  registerEvents(deps, crewReads.changed, lifetime.signal);
+}
+
+type CaptainHandlers = Partial<ExperimentalPluginRpcHandlersWithContext<typeof captainContract>>;
+type LiveCaptain = (captainId: string) => Captain;
+
+function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
+  const { bb } = deps;
+  const ladderOf = (role: LadderRole) => ({
+    role,
+    label: ROLE_SPECS[role].label,
+    ...roleLadder(deps.store, role),
+    defaults: [...DEFAULT_LADDERS[role]],
+  });
+  return {
     ladders: () => ({ roles: LADDER_ROLES.map(ladderOf) }),
     setLadder: ({ role, rungs }) => {
       deps.store.setLadderJson(role, rungs === null ? null : JSON.stringify(rungs), deps.now());
       bb.rpc.experimental_invalidate([LADDERS_TAG]);
       return ladderOf(role);
     },
-    captains: () => ({ ids: deps.store.liveCaptains().map((captain) => captain.threadId) }),
+    captains: () => ({
+      ids: deps.store.liveCaptainIdentities().map((captain) => captain.threadId),
+    }),
     hiddenCaptains: () => ({ ids: deps.store.hiddenCaptainIds() }),
     setHidden: ({ captainId, hidden }) => {
       live(captainId);
@@ -157,8 +220,28 @@ export function registerRpc(
       return { hidden };
     },
     homeProjects: () => ({
-      projectIds: [...new Set(deps.store.liveCaptains().map((captain) => captain.homeProjectId))],
+      projectIds: [
+        ...new Set(deps.store.liveCaptainIdentities().map((captain) => captain.homeProjectId)),
+      ],
     }),
+    icons: ({ keys }) => captainIcons(deps, keys),
+    captainIcons: () => ({
+      captains: deps.store.liveCaptainIdentities().map((captain) => ({
+        threadId: captain.threadId,
+        name: captain.name,
+        icon: deps.store.captainIcon(captain.threadId),
+      })),
+    }),
+    setIcon: ({ captainId, icon }) => setCaptainIcon(deps, captainId, icon),
+  } satisfies CaptainHandlers;
+}
+
+function askHandlers(deps: CommandDeps, live: LiveCaptain) {
+  const ownedAsk = (captainId: string, askId: string) => {
+    const ask = deps.store.ask(askId);
+    return ask !== null && ask.captainId === captainId ? ask : null;
+  };
+  return {
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
     notes: ({ captainId }) => ({
       items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
@@ -194,23 +277,6 @@ export function registerRpc(
         if (warning !== null) deps.bb.log.warn(`${ask.id} dismissal: ${warning}`);
         return { dismissedAt: dismissed.dismissedAt ?? deps.now() };
       }),
-    crew: async ({ captainId }) => {
-      live(captainId);
-      const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
-      return {
-        items,
-        ...(sessions.length === 0 ? {} : { sessions }),
-        ...(secretSteps.length === 0 ? {} : { secretSteps }),
-      };
-    },
-    crewRoster: async ({ captainId }) => {
-      live(captainId);
-      return crewRoster(deps, captainId, readCrew);
-    },
-    drive: ({ captainId }) => {
-      live(captainId);
-      return driveFiles(deps, primaryHost, captainId);
-    },
     resolveAsk: ({ askId, answer, feedback }, { experimental_caller: caller }) =>
       asUser(
         caller,
@@ -240,36 +306,6 @@ export function registerRpc(
       live(captainId);
       return deferItem(deps, captainId, key, action, until);
     },
-    needsYou: async ({ keys }) => {
-      const ids = [...new Set(keys)];
-      const counts = await Promise.all(ids.map((id) => needsYouCount(deps, id)));
-      return Object.fromEntries(ids.map((id, index) => [id, counts[index] ?? 0]));
-    },
-    crewOf: ({ keys }) => crewOf(deps, keys),
-    adoptOptions: ({ threadId }) => adoptOptions(deps, threadId),
-    adopt: (input) =>
-      refusalAsResult(async () => {
-        const result = await adoptFromMenu(deps, input);
-        crewReads.changed(input.captainId);
-        bb.rpc.experimental_invalidate([crewTag(input.captainId), crewOfTag(input.threadId)]);
-        return result;
-      }),
-    newCaptain: ({ name, repos }) =>
-      refusalAsResult(async () => {
-        const started = await startCaptain(deps, { name, repos });
-        if (!started.ok) return started;
-        const { threadId, state, warnings } = started.captain;
-        return { ok: true as const, threadId, state, warnings };
-      }),
-    icons: ({ keys }) => captainIcons(deps, keys),
-    captainIcons: () => ({
-      captains: deps.store.liveCaptains().map((captain) => ({
-        threadId: captain.threadId,
-        name: captain.name,
-        icon: deps.store.captainIcon(captain.threadId),
-      })),
-    }),
-    setIcon: ({ captainId, icon }) => setCaptainIcon(deps, captainId, icon),
     shipReview: async ({ captainId, askId }) => {
       const captain = live(captainId);
       const ask = ownedAsk(captainId, askId);
@@ -284,23 +320,7 @@ export function registerRpc(
       const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
       return { title: task?.title ?? null };
     },
-  });
-
-  const captainOf = (read: object) => captainOfRead(deps.registry, read);
-  // Every watch loop ends with the plugin instance, even one bb never tells to stop.
-  const lifetime = new AbortController();
-  bb.onDispose(() => lifetime.abort());
-  const within = (signal: AbortSignal) => AbortSignal.any([signal, lifetime.signal]);
-  registerCrewWatch(
-    deps,
-    captainOf,
-    within,
-    createCrewWatch(deps, crewPollMs, crewReads.changed, lifetime),
-    { crewReads, crewUnavailable, crewRecovered, tasksPollMs },
-  );
-  registerDriveScan(deps, captainOf, within, driveScanMs);
-
-  registerEvents(deps, crewReads.changed, lifetime.signal);
+  } satisfies CaptainHandlers;
 }
 
 /**
@@ -620,7 +640,7 @@ const liveOf = (view: RoutineView): LiveSchedule => ({
  * live schedule last read for each routine, then reads Automations in the
  * background and refreshes the list's tag when that read changed anything.
  */
-function routineHandlers(deps: CommandDeps, live: (captainId: string) => Captain) {
+function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
   const serverTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const schedules = new Map<string, Map<string, LiveSchedule>>();
   const reading = new Map<string, { again: boolean }>();

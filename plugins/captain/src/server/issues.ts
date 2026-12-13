@@ -99,7 +99,7 @@ type CarryOptions = {
 /** A Tasks attachment as Captain mirrors it, with the role row on record. */
 function mirroredBinding(
   row: TasksCrewRow,
-  role: CrewRole | undefined,
+  role: CrewRole | null | undefined,
   source: IssueThreadSource,
 ): IssueThread {
   return {
@@ -346,7 +346,7 @@ export function createIssues(deps: IssuesDeps) {
   function refreshReads(): void {
     try {
       const tags = deps.store
-        .liveCaptains()
+        .liveCaptainIdentities()
         .flatMap((captain) => [crewTag(captain.threadId), activeTasksTag(captain.threadId)]);
       if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
     } catch (error) {

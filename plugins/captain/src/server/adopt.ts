@@ -569,8 +569,9 @@ export async function crewOf(
 ): Promise<Record<string, string | null>> {
   const crew: Record<string, string | null> = {};
   const unrecorded: string[] = [];
+  const roles = deps.store.crewRolesFor(threadIds);
   for (const id of new Set(threadIds)) {
-    const captain = deps.registry.get(deps.store.crewRole(id)?.captainId ?? null);
+    const captain = deps.registry.get(roles.get(id)?.captainId ?? null);
     crew[id] = captain?.threadId ?? null;
     if (captain === null) unrecorded.push(id);
   }

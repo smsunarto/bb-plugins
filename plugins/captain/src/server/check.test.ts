@@ -73,6 +73,32 @@ function mutateServed(host: CaptainHost, threadId: string) {
 }
 
 describe("the stall wake", () => {
+  test("a busy crew clears only unsent notices for its current report marks", async () => {
+    const { host, captainId, passAt } = await checkHost();
+    const { store } = host.server;
+    for (const id of ["thr_resumed", "thr_notified"]) {
+      host.addThread({ id, parentThreadId: captainId, status: "active" });
+      store.putCrewRole({
+        threadId: id,
+        captainId,
+        role: "implement",
+        reportDueSince: 1000,
+        contractSent: true,
+      });
+      store.noticeFirstSeen(NOTICE.command(id, 1000), 2000);
+      store.noticeFirstSeen(NOTICE.stall(id, 1000), 2000);
+    }
+    store.markNoticeSent(NOTICE.stall("thr_notified", 1000), 3000);
+    store.noticeFirstSeen(NOTICE.stall("thr_resumed", 500), 600);
+
+    expect(await passAt(MINUTE)).toMatchObject({ skipped: [], woke: [] });
+    expect(store.noticeSeenAt(NOTICE.command("thr_resumed", 1000))).toBeNull();
+    expect(store.noticeSeenAt(NOTICE.command("thr_notified", 1000))).toBeNull();
+    expect(store.noticeSeenAt(NOTICE.stall("thr_resumed", 1000))).toBeNull();
+    expect(store.noticeSentAt(NOTICE.stall("thr_notified", 1000))).toBe(3000);
+    expect(store.noticeSeenAt(NOTICE.stall("thr_resumed", 500))).toBe(600);
+  });
+
   test("wakes the Captain once, 15 minutes after a pass first saw the stall, across a reload", async () => {
     const { host, idleCrew, passAt } = await checkHost();
     const thread = await idleCrew("BBPLUGINS-1");

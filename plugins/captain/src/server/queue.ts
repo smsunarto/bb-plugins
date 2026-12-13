@@ -263,19 +263,8 @@ export async function crewRead(
       const pending = interactions.get(member.thread.id) ?? [];
       items.push(...blockedItems(deps, member.thread.id, { task, role, browser }, pending));
     }
-    const need = task === null ? undefined : needing.get(task);
-    if (task !== null && held !== undefined && need !== undefined) {
-      const replaces = need.stored
-        .filter((ref) => ref.threadId === member.thread.id && !held.open.has(ref.sessionId))
-        .map((ref) => ref.sessionId);
-      if (need.bare || replaces.length > 0) {
-        taskSessions.push({
-          task,
-          browser: held.best,
-          ...(replaces.length === 0 ? {} : { replaces }),
-        });
-      }
-    }
+    const session = taskSession(member.thread.id, task, held, needing);
+    if (session !== null) taskSessions.push(session);
     const comment = member.rows[0]?.lastNotifyingComment;
     if (state === "undeliverable" && comment) {
       items.push(reportHealth(deps, member.thread.id, task, comment));
@@ -288,6 +277,23 @@ export async function crewRead(
 }
 
 type SessionNeed = { bare: boolean; stored: BrowserSessionRef[] };
+
+/** Offer a crew session for a bare request or in place of a closed session on that thread. */
+function taskSession(
+  threadId: string,
+  task: string | null,
+  held: ThreadSessions | undefined,
+  needing: ReadonlyMap<string, SessionNeed>,
+): TaskSession | null {
+  if (task === null || held === undefined) return null;
+  const need = needing.get(task);
+  if (need === undefined) return null;
+  const replaces = need.stored
+    .filter((ref) => ref.threadId === threadId && !held.open.has(ref.sessionId))
+    .map((ref) => ref.sessionId);
+  if (!need.bare && replaces.length === 0) return null;
+  return { task, browser: held.best, ...(replaces.length === 0 ? {} : { replaces }) };
+}
 
 /** Tasks with an open access ask or blocker note, and the open browser sessions their crew holds. */
 async function collectTaskSessions(
@@ -471,10 +477,14 @@ export async function crewRoster(
  * only inform and are not counted. 0 for a thread that is not a live Captain.
  * When the crew read fails, the asks and blockers alone.
  */
-export async function needsYouCount(deps: QueueDeps, captainId: string): Promise<number> {
+export async function needsYouCount(
+  deps: QueueDeps,
+  captainId: string,
+  readCrew: CrewReads["read"],
+): Promise<number> {
   if (deps.registry.get(captainId) === null) return 0;
   const asks = askItems(deps, captainId);
-  const crew = await crewItems(deps, captainId).catch((error: unknown) => {
+  const crew = await crewItems(deps, captainId, readCrew).catch((error: unknown) => {
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${(error as Error).message}`);
     return [];
   });

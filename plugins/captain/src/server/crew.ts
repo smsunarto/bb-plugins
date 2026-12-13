@@ -152,11 +152,6 @@ export async function listCrewMetadata(
   return byThread;
 }
 
-/** Whether a fallback row holds its thread as failed: opened from an agy quota turn, not released. */
-function isHeld(fallback: { heldSeq: number | null; holdReleased: boolean } | null): boolean {
-  return fallback !== null && fallback.heldSeq !== null && !fallback.holdReleased;
-}
-
 /** Join threads with their task rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
 export function joinCrew(
   deps: Pick<CommandDeps, "store">,
@@ -164,6 +159,20 @@ export function joinCrew(
   rows: readonly CrewRow[],
   metaByThread: ReadonlyMap<string, CrewMetadata> = new Map(),
 ): CrewThread[] {
+  if (threads.length === 0) return [];
+  const ids = threads.map((thread) => thread.id);
+  const roles = deps.store.crewRolesFor(ids);
+  const held = new Set(
+    deps.store
+      .heldFallbacks(ids)
+      .filter((row) => !row.holdReleased)
+      .map((row) => row.failedThreadId),
+  );
+  const commands: string[] = [];
+  for (const [id, role] of roles) {
+    if (role?.reportDueSince != null) commands.push(NOTICE.command(id, role.reportDueSince));
+  }
+  const seen = deps.store.noticeTimes(commands);
   const byThread = new Map<string, CrewRow[]>();
   for (const row of rows) {
     const list = byThread.get(row.threadId) ?? [];
@@ -174,11 +183,11 @@ export function joinCrew(
     const own = (byThread.get(thread.id) ?? []).sort((a, b) =>
       b.attachedAt.localeCompare(a.attachedAt),
     );
-    const crewRole = deps.store.crewRole(thread.id);
+    const crewRole = roles.get(thread.id) ?? null;
     const meta = metaByThread.get(thread.id) ?? null;
     const preset = own[0]?.presetName;
     const due = crewRole?.reportDueSince ?? null;
-    const fallbackRole = deps.store.hasCrewRow(thread.id)
+    const fallbackRole = roles.has(thread.id)
       ? null
       : (meta?.role ?? (preset === undefined ? null : roleOfPreset(preset)));
     return {
@@ -187,8 +196,8 @@ export function joinCrew(
       meta,
       role: crewRole?.role ?? fallbackRole,
       rows: own,
-      commandSeenAt: due === null ? null : deps.store.noticeSeenAt(NOTICE.command(thread.id, due)),
-      held: isHeld(deps.store.fallback(thread.id)),
+      commandSeenAt: due === null ? null : (seen.get(NOTICE.command(thread.id, due)) ?? null),
+      held: held.has(thread.id),
     };
   });
 }

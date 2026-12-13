@@ -40,6 +40,9 @@ export function captainsTables(db: Database) {
   const reposOf = db.prepare<[string], Repo>(
     "SELECT bb_project_id AS bbProjectId, tasks_project_key AS tasksProjectKey FROM captain_repos WHERE captain_id = ? ORDER BY rowid",
   );
+  const live = db.prepare<[], RawCaptain>(
+    `SELECT ${CAPTAIN_COLS} FROM captains WHERE archived_at IS NULL ORDER BY created_at, thread_id`,
+  );
   const selectCaptain = db.prepare<[string], RawCaptain>(
     `SELECT ${CAPTAIN_COLS} FROM captains WHERE thread_id = ?`,
   );
@@ -55,12 +58,11 @@ export function captainsTables(db: Database) {
   return {
     /** Every Captain not archived, oldest first. */
     liveCaptains(): CaptainRow[] {
-      return db
-        .prepare<[], RawCaptain>(
-          `SELECT ${CAPTAIN_COLS} FROM captains WHERE archived_at IS NULL ORDER BY created_at, thread_id`,
-        )
-        .all()
-        .map(toCaptain);
+      return live.all().map(toCaptain);
+    },
+    /** Same order without loading every Captain's repos for menus and membership checks. */
+    liveCaptainIdentities(): Pick<CaptainRow, "threadId" | "name" | "homeProjectId">[] {
+      return live.all();
     },
     captain(threadId: string): CaptainRow | null {
       const row = selectCaptain.get(threadId);

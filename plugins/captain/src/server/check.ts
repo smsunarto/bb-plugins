@@ -358,13 +358,14 @@ function collectStalls(
   now: number,
 ): { key: string; line: string }[] {
   const stalls: { key: string; line: string }[] = [];
+  const cleared: string[] = [];
   for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
     if (due === null) continue;
     const key = NOTICE.stall(member.thread.id, due);
     if (crewState(member, now) !== "stalled") {
       // Seen moving again before its wake: the next stall starts a fresh clock.
-      deps.store.clearUnsentNotice(key);
+      cleared.push(key);
       continue;
     }
     const first = deps.store.noticeFirstSeen(key, now);
@@ -373,6 +374,7 @@ function collectStalls(
     const task = member.rows[0]?.task.key ?? "-";
     stalls.push({ key, line: `${task} ${member.thread.id} ${label} ${age(now, first)}` });
   }
+  deps.store.clearUnsentNotices(cleared);
   return stalls;
 }
 
@@ -397,13 +399,15 @@ async function checkCaptain(
   signal.throwIfAborted();
 
   // Only an idle thread can stall, and only a thread with no role row needs one backfilled.
+  const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
   const needRows = threads.filter(
     (thread) =>
-      (thread.status === "idle" && !thread.hasPendingInteraction) ||
-      !deps.store.hasCrewRow(thread.id),
+      (thread.status === "idle" && !thread.hasPendingInteraction) || !roles.has(thread.id),
   );
-  const neverAttached = threads.filter((thread) =>
-    isNeverAttachedCrew(deps, captain.threadId, thread.id, metaByThread.get(thread.id) ?? null),
+  const neverAttached = threads.filter(
+    (thread) =>
+      roles.get(thread.id)?.attachedAt == null &&
+      isNeverAttachedCrew(deps, captain.threadId, thread.id, metaByThread.get(thread.id) ?? null),
   );
   const needsFallback = hasFallbackCandidates(deps, captain, threads, metaByThread);
   const snapshotIds = needsFallback
@@ -580,9 +584,12 @@ function backfillRoles(
   threads: readonly ListedThread[],
   rows: readonly CrewRow[],
 ): void {
+  if (rows.length === 0 || threads.length === 0) return;
+  // Attachment and adoption can change roles while the Tasks snapshot is in flight.
+  const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
   for (const thread of threads) {
     // A row whose role was retired is kept as it is, not backfilled again.
-    if (deps.store.hasCrewRow(thread.id)) continue;
+    if (roles.has(thread.id)) continue;
     const own = rows
       .filter((row) => row.threadId === thread.id)
       .sort((a, b) => b.attachedAt.localeCompare(a.attachedAt));
@@ -606,8 +613,10 @@ function backfillRoles(
 
 /** Start the background-command allowance when a pass first sees it; forget it once the thread moves. */
 function recordCommandWaits(deps: CheckDeps, threads: readonly ListedThread[], now: number): void {
+  const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
+  const cleared: string[] = [];
   for (const thread of threads) {
-    const due = deps.store.crewRole(thread.id)?.reportDueSince ?? null;
+    const due = roles.get(thread.id)?.reportDueSince ?? null;
     if (due === null) continue;
     const key = NOTICE.command(thread.id, due);
     const { activeBackgroundAgentCount, activeWorkflowCount, activeBackgroundCommandCount } =
@@ -618,8 +627,9 @@ function recordCommandWaits(deps: CheckDeps, threads: readonly ListedThread[], n
       activeBackgroundAgentCount + activeWorkflowCount === 0 &&
       activeBackgroundCommandCount > 0;
     if (commandsOnly) deps.store.noticeFirstSeen(key, now);
-    else deps.store.clearUnsentNotice(key);
+    else cleared.push(key);
   }
+  deps.store.clearUnsentNotices(cleared);
 }
 
 /** One wake line for every stall that came due this pass; a failed send is retried next pass. */

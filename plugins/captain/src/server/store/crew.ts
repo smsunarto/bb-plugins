@@ -54,10 +54,10 @@ export type Served = {
 /** A rule `bb captain tell --rule` added to CREW.md; ids grow in the order rules were added. */
 export type CrewRule = { id: number; text: string };
 
-export const CREW_ROLE_COLS = `thread_id AS threadId, captain_id AS captainId, role,
+const CREW_ROLE_COLS = `thread_id AS threadId, captain_id AS captainId, role,
   report_due_since AS reportDueSince, contract_sent AS contractSent, rung,
   base_branch AS baseBranch, attached_at AS attachedAt`;
-export type RawCrewRole = Omit<CrewRole, "role" | "contractSent"> & {
+type RawCrewRole = Omit<CrewRole, "role" | "contractSent"> & {
   role: string;
   contractSent: number;
 };
@@ -77,7 +77,7 @@ type RawFallback = Omit<Fallback, "role" | "skipped" | "archived" | "holdRelease
 const SERVED_COLS = `thread_id AS threadId, captain_id AS captainId, spec, text, fingerprint,
   served_at AS servedAt`;
 
-export function toCrewRole(row: RawCrewRole): CrewRole | null {
+function toCrewRole(row: RawCrewRole): CrewRole | null {
   const role = parseRole(row.role);
   return role === null ? null : { ...row, role, contractSent: row.contractSent === 1 };
 }
@@ -130,6 +130,9 @@ function markRulesSeenRow(db: Database, threadId: string, ruleId: number): void 
 }
 
 export function crewTables(db: Database) {
+  const crewRolesStmt = db.prepare<[string], RawCrewRole>(
+    `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE thread_id ${IN_IDS}`,
+  );
   const selectCrewRole = db.prepare<[string], RawCrewRole>(
     `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE thread_id = ?`,
   );
@@ -139,37 +142,19 @@ export function crewTables(db: Database) {
   >(
     "SELECT task_id AS taskId, task_key AS taskKey FROM pending_adoptions WHERE thread_id = ? AND captain_id = ?",
   );
-  const getFallback = (failedThreadId: string): Fallback | null => {
-    const row = db
-      .prepare<[string], RawFallback>(
-        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE failed_thread_id = ?`,
-      )
-      .get(failedThreadId);
-    return row === undefined ? null : toFallback(row);
-  };
-  const listFallbacks = (sql: string, param: string): Fallback[] =>
-    db
-      .prepare<[string], RawFallback>(sql)
-      .all(param)
-      .flatMap((row) => toFallback(row) ?? []);
-  const setFallbackCol = (
-    column: "new_thread_id" | "archived" | "woke_at" | "held_checked_at",
-    failedThreadId: string,
-    value: string | number,
-  ) => {
-    db.prepare(`UPDATE fallbacks SET ${column} = ? WHERE failed_thread_id = ?`).run(
-      value,
-      failedThreadId,
-    );
-  };
-  const agyRow = db.prepare<[string], { seen_updated_at: number; floor_seq: number | null }>(
-    "SELECT seen_updated_at, floor_seq FROM agy_idle_judged WHERE thread_id = ?",
-  );
-
   return {
     crewRole(threadId: string): CrewRole | null {
       const row = selectCrewRole.get(threadId);
       return row === undefined ? null : toCrewRole(row);
+    },
+    /** A retired role still has a row (null). Only a missing row may inherit a role. */
+    crewRolesFor(threadIds: readonly string[]): Map<string, CrewRole | null> {
+      const roles = new Map<string, CrewRole | null>();
+      if (threadIds.length === 0) return roles;
+      for (const row of crewRolesStmt.all(idList(threadIds))) {
+        roles.set(row.threadId, toCrewRole(row));
+      }
+      return roles;
     },
     hasCrewRow(threadId: string): boolean {
       return selectCrewRole.get(threadId) !== undefined;
@@ -224,6 +209,13 @@ export function crewTables(db: Database) {
     putCrewRole(crew: CrewRoleInput): void {
       putCrewRoleRow(db, crew);
     },
+    ...instructionTables(db),
+    ...fallbackTables(db),
+  };
+}
+
+function instructionTables(db: Database) {
+  return {
     addRule(captainId: string, text: string, at: number): CrewRule {
       db.prepare(
         `INSERT INTO crew_rules (captain_id, text, created_at) VALUES (?, ?, ?)
@@ -304,6 +296,43 @@ export function crewTables(db: Database) {
         db.prepare("DELETE FROM served_instructions WHERE thread_id = ?").run(threadId).changes > 0
       );
     },
+  };
+}
+
+function fallbackTables(db: Database) {
+  const releaseHold = db.prepare(
+    `UPDATE fallbacks SET hold_released = 1,
+       held_seq = CASE WHEN to_rung IS NULL THEN held_seq ELSE NULL END
+     WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND hold_released = 0`,
+  );
+  const getFallback = (failedThreadId: string): Fallback | null => {
+    const row = db
+      .prepare<[string], RawFallback>(
+        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE failed_thread_id = ?`,
+      )
+      .get(failedThreadId);
+    return row === undefined ? null : toFallback(row);
+  };
+  const listFallbacks = (sql: string, param: string): Fallback[] =>
+    db
+      .prepare<[string], RawFallback>(sql)
+      .all(param)
+      .flatMap((row) => toFallback(row) ?? []);
+  const setFallbackCol = (
+    column: "new_thread_id" | "archived" | "woke_at" | "held_checked_at",
+    failedThreadId: string,
+    value: string | number,
+  ) => {
+    db.prepare(`UPDATE fallbacks SET ${column} = ? WHERE failed_thread_id = ?`).run(
+      value,
+      failedThreadId,
+    );
+  };
+  const agyRow = db.prepare<[string], { seen_updated_at: number; floor_seq: number | null }>(
+    "SELECT seen_updated_at, floor_seq FROM agy_idle_judged WHERE thread_id = ?",
+  );
+
+  return {
     fallback: getFallback,
     openFallback(
       fallback: Omit<
@@ -344,11 +373,7 @@ export function crewTables(db: Database) {
           );
     },
     releaseFallbackHold(threadId: string): void {
-      db.prepare(
-        `UPDATE fallbacks SET hold_released = 1,
-           held_seq = CASE WHEN to_rung IS NULL THEN held_seq ELSE NULL END
-         WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND hold_released = 0`,
-      ).run(threadId);
+      releaseHold.run(threadId);
     },
     closeReleasedFallback(threadId: string): number | null {
       return (

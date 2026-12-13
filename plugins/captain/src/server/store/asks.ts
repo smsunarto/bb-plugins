@@ -377,41 +377,7 @@ export function asksTables(db: Database) {
           .run(messageSeq, id).changes > 0
       );
     },
-    answerAsk(
-      id: string,
-      answer: string,
-      by: Answerer,
-      at: number,
-      options?: { delivered?: boolean; feedback?: string | null },
-    ): boolean {
-      const deliveredAt = options?.delivered === true ? at : null;
-      return (
-        db
-          .prepare(
-            `UPDATE asks
-             SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
-                 answer_delivered_at = COALESCE(answer_delivered_at, ?)
-             WHERE id = ? AND answer IS NULL`,
-          )
-          .run(answer, options?.feedback ?? null, by, at, deliveredAt, id).changes === 1
-      );
-    },
-    markAnswerDelivered(id: string, at: number): void {
-      db.prepare(
-        "UPDATE asks SET answer_delivered_at = ? WHERE id = ? AND answer_delivered_at IS NULL",
-      ).run(at, id);
-    },
-    claimAnswerAttempt(id: string, attempts: number, nextAt: number): boolean {
-      return (
-        db
-          .prepare(
-            `UPDATE asks SET delivery_attempts = delivery_attempts + 1, next_delivery_at = ?
-             WHERE id = ? AND delivery_attempts = ? AND answer IS NOT NULL
-               AND answer_delivered_at IS NULL`,
-          )
-          .run(nextAt, id, attempts).changes === 1
-      );
-    },
+    ...answerWrites(db),
     undeliveredAnswers(maxAttempts?: number): Ask[] {
       return listAsks(
         `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
@@ -452,7 +418,52 @@ export function asksTables(db: Database) {
   };
 }
 
+function answerWrites(db: Database) {
+  return {
+    answerAsk(
+      id: string,
+      answer: string,
+      by: Answerer,
+      at: number,
+      options?: { delivered?: boolean; feedback?: string | null },
+    ): boolean {
+      const deliveredAt = options?.delivered === true ? at : null;
+      return (
+        db
+          .prepare(
+            `UPDATE asks
+             SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
+                 answer_delivered_at = COALESCE(answer_delivered_at, ?)
+             WHERE id = ? AND answer IS NULL`,
+          )
+          .run(answer, options?.feedback ?? null, by, at, deliveredAt, id).changes === 1
+      );
+    },
+    markAnswerDelivered(id: string, at: number): void {
+      db.prepare(
+        "UPDATE asks SET answer_delivered_at = ? WHERE id = ? AND answer_delivered_at IS NULL",
+      ).run(at, id);
+    },
+    claimAnswerAttempt(id: string, attempts: number, nextAt: number): boolean {
+      return (
+        db
+          .prepare(
+            `UPDATE asks SET delivery_attempts = delivery_attempts + 1, next_delivery_at = ?
+             WHERE id = ? AND delivery_attempts = ? AND answer IS NOT NULL
+               AND answer_delivered_at IS NULL`,
+          )
+          .run(nextAt, id, attempts).changes === 1
+      );
+    },
+  };
+}
+
 export function noticesTables(db: Database) {
+  const seen = db.prepare<[string], { key: string; first_seen: number }>(
+    `SELECT key, first_seen FROM notices WHERE key ${IN_IDS}`,
+  );
+  const clearUnsent = db.prepare(`DELETE FROM notices WHERE key ${IN_IDS} AND sent_at IS NULL`);
+
   function noticeSentAt(key: string): number | null {
     const row = db
       .prepare<[string], { sent_at: number | null }>("SELECT sent_at FROM notices WHERE key = ?")
@@ -481,6 +492,12 @@ export function noticesTables(db: Database) {
           .prepare<[string], { first_seen: number }>("SELECT first_seen FROM notices WHERE key = ?")
           .get(key)?.first_seen ?? at
       );
+    },
+    noticeTimes(keys: readonly string[]): Map<string, number> {
+      const times = new Map<string, number>();
+      if (keys.length === 0) return times;
+      for (const row of seen.all(idList(keys))) times.set(row.key, row.first_seen);
+      return times;
     },
     /** A notice's first-seen time without recording one. */
     noticeSeenAt(key: string): number | null {
@@ -559,8 +576,8 @@ export function noticesTables(db: Database) {
       return { snoozedUntil: row?.snoozed_until ?? null, skipOrder: row?.skip_order ?? null };
     },
     /** Forget an unsent notice, so its clock starts again the next time its condition is seen. */
-    clearUnsentNotice(key: string): void {
-      db.prepare("DELETE FROM notices WHERE key = ? AND sent_at IS NULL").run(key);
+    clearUnsentNotices(keys: readonly string[]): void {
+      if (keys.length > 0) clearUnsent.run(idList(keys));
     },
     /** Whether one built-in default routine was seeded for a Captain: a `notices` marker. */
     defaultRoutineSeeded(captainId: string, key: string): boolean {

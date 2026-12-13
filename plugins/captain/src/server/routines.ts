@@ -130,42 +130,15 @@ function mergeResults(results: readonly (SeedResult | undefined)[], expected: nu
   };
 }
 
-export function createRoutines(deps: RoutinesDeps) {
-  const { bb, store, files, now, automations } = deps;
-  const deadlineMs = deps.maintenanceDeadlineMs ?? 20_000;
+/** The editor, delivery and maintenance share the same locks and Captain lifecycle. */
+function createRoutineOperations(deps: RoutinesDeps) {
+  const { bb, store, now, automations } = deps;
+  let disposed = false;
   const threadDeadlineMs = deps.threadDeadlineMs ?? 10_000;
   const serial = createKeyedLock();
 
-  const dataDir = bb.server.experimental_dataDir;
-  const deliveries = (processState.captainRoutineDeliveries ??= new Map<string, DeliveryState>());
-  const deliveryState = deliveries.get(dataDir) ?? {
-    pending: new Set<string>(),
-    recorders: new Set<RecordDelivery>(),
-  };
-  deliveries.set(dataDir, deliveryState);
-  // A live upgrade can inherit this process state from an older generation.
-  const waiting = (deliveryState.waiting ??= []);
-  const delivering = deliveryState.pending;
-  const recorders = deliveryState.recorders;
-  const forgetDeliveryState = () => {
-    if (
-      deliveries.get(dataDir) === deliveryState &&
-      delivering.size === 0 &&
-      recorders.size === 0
-    ) {
-      deliveries.delete(dataDir);
-    }
-  };
-
   const removing = new Set<string>();
   const archived = new Set<string>();
-  const refreshFailed = new Set<string>();
-  let disposed = false;
-  let reconciled = false;
-  let reconcileWarned = false;
-  let backfillWarned = false;
-  let backfillInFlight: Promise<SeedResult> | null = null;
-
   const changed = (captainId: string) => bb.rpc.experimental_invalidate([routinesTag(captainId)]);
 
   function requireActiveGeneration(): void {
@@ -211,34 +184,6 @@ export function createRoutines(deps: RoutinesDeps) {
       threadDeadlineMs,
       undefined,
       `bb did not answer ${what} in ${threadDeadlineMs / 1000}s`,
-    );
-
-  async function slowWarning<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-    const timer = setTimeout(
-      () => bb.log.warn(`routine maintenance: ${label} still running after ${ms / 1000}s`),
-      ms,
-    );
-    try {
-      return await promise;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  const runMaintenanceItems = <T, R>(
-    items: readonly T[],
-    run: (item: T) => Promise<R>,
-    signal?: AbortSignal,
-  ): Promise<R[]> =>
-    mapLimit(
-      items,
-      MAINTENANCE_CONCURRENCY,
-      (item) =>
-        slowWarning(run(item), deadlineMs, "item").catch((error: unknown) => {
-          bb.log.warn(`routine maintenance item skipped: ${errorMessage(error)}`);
-          return undefined as R;
-        }),
-      signal,
     );
 
   async function settleDelete(key: string, found: AutomationTarget): Promise<void> {
@@ -515,7 +460,59 @@ export function createRoutines(deps: RoutinesDeps) {
     });
   }
 
-  // --- Delivery ---
+  return {
+    serial,
+    removing,
+    archived,
+    changed,
+    requireActiveGeneration,
+    boundedThread,
+    targetOf,
+    isSpent,
+    deleteAutomation,
+    retireRoutine,
+    makeAutomation,
+    parseFields,
+    view,
+    create,
+    writeRoutineUpdate,
+    act,
+    isDisposed: () => disposed,
+    dispose() {
+      disposed = true;
+    },
+  };
+}
+
+type RoutineOperations = ReturnType<typeof createRoutineOperations>;
+
+function createRoutineDelivery(
+  deps: RoutinesDeps,
+  operations: RoutineOperations,
+  { pauseOne, pauseCaptain, removeCaptain }: ReturnType<typeof createRoutineMaintenance>,
+) {
+  const { bb, store, files, now } = deps;
+  const { serial, changed, requireActiveGeneration, boundedThread } = operations;
+  const dataDir = bb.server.experimental_dataDir;
+  const deliveries = (processState.captainRoutineDeliveries ??= new Map<string, DeliveryState>());
+  const deliveryState = deliveries.get(dataDir) ?? {
+    pending: new Set<string>(),
+    recorders: new Set<RecordDelivery>(),
+  };
+  deliveries.set(dataDir, deliveryState);
+  // A live upgrade can inherit this process state from an older generation.
+  const waiting = (deliveryState.waiting ??= []);
+  const delivering = deliveryState.pending;
+  const recorders = deliveryState.recorders;
+  const forgetDeliveryState = () => {
+    if (
+      deliveries.get(dataDir) === deliveryState &&
+      delivering.size === 0 &&
+      recorders.size === 0
+    ) {
+      deliveries.delete(dataDir);
+    }
+  };
 
   function recordRun(
     { routine, run }: DeliveryRecord,
@@ -715,7 +712,78 @@ export function createRoutines(deps: RoutinesDeps) {
     });
   }
 
-  // --- Reconcile & lifecycle ---
+  const persistDelivery: RecordDelivery = ({ routine, run }, status, reason) => {
+    const latest = store.routine(routine.id);
+    if (latest === null) return null;
+    const sameSchedule =
+      latest.automationId === routine.automationId &&
+      JSON.stringify(latest.schedule) === JSON.stringify(routine.schedule);
+    const recorded = store.recordRoutineRun({ ...run, status, reason }, sameSchedule);
+    changed(routine.captainId);
+    return recorded;
+  };
+  recorders.add(persistDelivery);
+  bb.onDispose(() => {
+    operations.dispose();
+    recorders.delete(persistDelivery);
+    forgetDeliveryState();
+  });
+  for (const complete of waiting.splice(0)) complete(persistDelivery);
+
+  return fire;
+}
+
+function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperations) {
+  const { bb, store, files, now, automations } = deps;
+  const {
+    serial,
+    removing,
+    archived,
+    changed,
+    boundedThread,
+    targetOf,
+    isSpent,
+    deleteAutomation,
+    retireRoutine,
+    makeAutomation,
+    create,
+    writeRoutineUpdate,
+    isDisposed,
+  } = operations;
+  const deadlineMs = deps.maintenanceDeadlineMs ?? 20_000;
+  const refreshFailed = new Set<string>();
+  let reconciled = false;
+  let reconcileWarned = false;
+  let backfillWarned = false;
+  let backfillInFlight: Promise<SeedResult> | null = null;
+
+  async function slowWarning<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    const timer = setTimeout(
+      () => bb.log.warn(`routine maintenance: ${label} still running after ${ms / 1000}s`),
+      ms,
+    );
+    try {
+      return await promise;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const runMaintenanceItems = <T, R>(
+    items: readonly T[],
+    run: (item: T) => Promise<R>,
+    signal?: AbortSignal,
+  ): Promise<R[]> =>
+    mapLimit(
+      items,
+      MAINTENANCE_CONCURRENCY,
+      (item) =>
+        slowWarning(run(item), deadlineMs, "item").catch((error: unknown) => {
+          bb.log.warn(`routine maintenance item skipped: ${errorMessage(error)}`);
+          return undefined as R;
+        }),
+      signal,
+    );
 
   async function pauseOne(routine: Routine): Promise<boolean> {
     const found = targetOf(routine);
@@ -800,7 +868,7 @@ export function createRoutines(deps: RoutinesDeps) {
       const owner = store.captain(routine.captainId);
       if (owner !== null) projects.add(owner.homeProjectId);
     }
-    for (const captain of store.liveCaptains()) projects.add(captain.homeProjectId);
+    for (const captain of store.liveCaptainIdentities()) projects.add(captain.homeProjectId);
     for (const cleanup of store.cleanups()) {
       if (cleanup.kind === "delete") projects.add(cleanup.projectId);
     }
@@ -891,7 +959,7 @@ export function createRoutines(deps: RoutinesDeps) {
     files,
     now,
     timezone: deps.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-    isDisposed: () => disposed,
+    isDisposed,
     isLiveInStore: (captainId: string) => {
       const live = store.captain(captainId);
       return (
@@ -914,7 +982,7 @@ export function createRoutines(deps: RoutinesDeps) {
   });
 
   async function seedDefaults(captain: RoutineOwner): Promise<SeedResult> {
-    if (disposed) return { complete: false, warnings: [] };
+    if (isDisposed()) return { complete: false, warnings: [] };
     if (unseededSpecs(store, captain.threadId).length === 0)
       return { complete: true, warnings: [] };
     return serial(`seed:${captain.threadId}`, () => seedCaptainDefaults(seedDeps(), captain));
@@ -922,7 +990,7 @@ export function createRoutines(deps: RoutinesDeps) {
 
   const maintainedCaptains = () =>
     store
-      .liveCaptains()
+      .liveCaptainIdentities()
       .filter((captain) => !removing.has(captain.threadId) && !archived.has(captain.threadId));
 
   async function refreshStaleDefault(
@@ -984,7 +1052,7 @@ export function createRoutines(deps: RoutinesDeps) {
         const items: SeedResult[] = [];
         let moved = false;
         for (const item of stale) {
-          if (disposed) break;
+          if (isDisposed()) break;
           const result = await refreshStaleDefault(owner, item);
           moved ||= result.moved;
           items.push(result);
@@ -1003,7 +1071,7 @@ export function createRoutines(deps: RoutinesDeps) {
    * start and on each maintenance pass; both halves are idempotent.
    */
   async function backfillDefaults(signal?: AbortSignal): Promise<SeedResult> {
-    const stopped = () => signal?.aborted === true || disposed;
+    const stopped = () => signal?.aborted === true || isDisposed();
     if (stopped()) return { complete: false, warnings: [] };
     if (backfillInFlight !== null) return backfillInFlight;
     const pass = (async () => {
@@ -1096,28 +1164,36 @@ export function createRoutines(deps: RoutinesDeps) {
     });
   }
 
-  const persistDelivery: RecordDelivery = ({ routine, run }, status, reason) => {
-    const latest = store.routine(routine.id);
-    if (latest === null) return null;
-    const sameSchedule =
-      latest.automationId === routine.automationId &&
-      JSON.stringify(latest.schedule) === JSON.stringify(routine.schedule);
-    const recorded = store.recordRoutineRun({ ...run, status, reason }, sameSchedule);
-    changed(routine.captainId);
-    return recorded;
+  return {
+    pauseOne,
+    pauseCaptain,
+    removeCaptain,
+    seedDefaults,
+    backfillDefaults,
+    reconcile,
+    maintain,
+    register,
   };
-  recorders.add(persistDelivery);
-  bb.onDispose(() => {
-    disposed = true;
-    recorders.delete(persistDelivery);
-    forgetDeliveryState();
-  });
-  for (const complete of waiting.splice(0)) complete(persistDelivery);
+}
 
+export function createRoutines(deps: RoutinesDeps) {
+  const operations = createRoutineOperations(deps);
+  const maintenance = createRoutineMaintenance(deps, operations);
+  const fire = createRoutineDelivery(deps, operations, maintenance);
+  const { parseFields, view, create, writeRoutineUpdate, changed, act } = operations;
+  const {
+    pauseCaptain,
+    removeCaptain,
+    seedDefaults,
+    backfillDefaults,
+    reconcile,
+    maintain,
+    register,
+  } = maintenance;
   return {
     parseFields,
     view,
-    list: (captainId: string) => Promise.all(store.routinesOf(captainId).map(view)),
+    list: (captainId: string) => Promise.all(deps.store.routinesOf(captainId).map(view)),
     create: (
       captain: RoutineOwner,
       input: z.input<typeof routineFieldsSchema>,
