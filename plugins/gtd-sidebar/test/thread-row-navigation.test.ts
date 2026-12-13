@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeEach, describe, it, mock, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, it, jest, mock, spyOn } from "bun:test";
 import type {
   BbNavigate,
   PluginBoundThreadAction,
@@ -3476,23 +3476,80 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       }
     });
 
-    it("keeps following rows mounted through a rapid close and reopen of a large group", async () => {
+    it("scrolls and changes the active pin in one render each without re-estimating the list", async () => {
+      const estimates = spyOn(await import("../lib/inbox-window.ts"), "estimateInboxItemSize");
+      try {
+        layout.viewport = 200;
+        layout.rowHeight = 36;
+        const view = mount(hostState(Array.from({ length: 80 }, (_, i) => thread(`item-${i}`))));
+        await act(async () => {});
+        const all = navigationOrder(view.slot);
+        assert.equal(all.length, 80);
+        assert.ok(estimates.mock.calls.length > 0);
+        const focused = row(view.slot, all[12]!);
+        keyboardFocus(focused);
+        estimates.mockClear();
+        inboxRender.mockClear();
+        scrollList(view.slot, 40 * 36);
+        assert.ok(row(view.slot, all[40]!));
+        assert.equal(document.activeElement, focused);
+        assert.equal(inboxRender.mock.calls.length, 1);
+        assert.ok(!rowIds(view.slot).includes(all[79]!));
+
+        inboxRender.mockClear();
+        view.updateInbox({ activeThreadId: all[79] });
+        assert.ok(row(view.slot, all[79]!));
+        assert.equal(document.activeElement, focused);
+        assert.equal(inboxRender.mock.calls.length, 1);
+        assert.equal(estimates.mock.calls.length, 0);
+        assert.deepEqual(navigationOrder(view.slot), all);
+
+        // A sizing change still invalidates the estimates, even with identical keys.
+        view.updateInbox({ isCompactViewport: true });
+        const gap = view.slot.container.querySelector<HTMLElement>("[data-sidebar-windowed-nav]")!;
+        const count = gap.getAttribute("data-sidebar-windowed-nav")!.split(" ").length;
+        assert.equal(gap.style.height, `${count * 44}px`);
+      } finally {
+        cleanup();
+        estimates.mockRestore();
+      }
+    });
+
+    it("keeps following rows mounted through a rapid close and reopen of a large group", () => {
       layout.viewport = 200;
       layout.rowHeight = 32;
       const host = hostState([...threads, thread("following", { projectId: "two" })]);
-      const view = mount(host);
-      fireEvent.click(view.slot.getByRole("button", { name: "One project" }));
-      assert.ok(row(view.slot, "following"));
-      // Reverse before the first transition deadline. Its old expiry must not
-      // release the following rows while the newer opening is still moving.
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
-      fireEvent.click(view.slot.getByRole("button", { name: "One project, 40 threads" }));
-      assert.ok(row(view.slot, "following"), "no empty placeholder below the unfolding group");
-      assert.ok(rowIds(view.slot).length < 25, "the whole large group is still windowed");
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
-      assert.ok(row(view.slot, "following"), "the original deadline cannot end a newer slide");
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
-      assert.equal(rowIds(view.slot).includes("following"), false, "retention ends with the slide");
+      // Enable the real disclosure start events. Reverse 100ms into a
+      // 170ms slide, regardless of how long jsdom takes to render the rows.
+      const reducedMotion = dom.window.matchMedia;
+      dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
+      jest.useFakeTimers();
+      const advance = (ms: number) =>
+        act(() => {
+          jest.advanceTimersByTime(ms);
+        });
+      try {
+        advance(300); // Start beyond the drag click guard's first 200ms.
+        const view = mount(host);
+        fireEvent.click(view.slot.getByRole("button", { name: "One project" }));
+        assert.ok(row(view.slot, "following"));
+        advance(100);
+        fireEvent.click(view.slot.getByRole("button", { name: "One project, 40 threads" }));
+        assert.ok(row(view.slot, "following"), "no empty placeholder below the unfolding group");
+        assert.ok(rowIds(view.slot).length < 25, "the whole large group is still windowed");
+        advance(100);
+        assert.ok(row(view.slot, "following"), "the original deadline cannot end a newer slide");
+        advance(100);
+        assert.equal(
+          rowIds(view.slot).includes("following"),
+          false,
+          "retention ends with the slide",
+        );
+      } finally {
+        cleanup();
+        jest.useRealTimers();
+        dom.window.matchMedia = reducedMotion;
+      }
     });
 
     it("moves with the scroll, keeping the jump-key rows and the open thread mounted", () => {

@@ -123,7 +123,6 @@ import {
 import {
   buildInboxWindow,
   encodeWindowedNav,
-  estimateInboxItemSize,
   shelfKey,
   windowSegments,
   type InboxWindowSegment,
@@ -482,12 +481,11 @@ function InboxList({
   const inboxWindow = useInboxWindow({
     layout: windowLayout,
     scrollRef,
-    estimateSize: (item) => estimateInboxItemSize(item, { isCompactViewport, isCoarsePointer }),
-    pinnedThreadIds: [
-      activeThreadId,
-      focusedRow.focusedThreadId,
-      dragSource?.kind === "thread" ? dragSource.threadId : null,
-    ],
+    isCompactViewport,
+    isCoarsePointer,
+    activeThreadId,
+    focusedThreadId: focusedRow.focusedThreadId,
+    draggedThreadId: dragSource?.kind === "thread" ? dragSource.threadId : null,
   });
 
   return (
