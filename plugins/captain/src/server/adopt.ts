@@ -1,3 +1,4 @@
+import { repoKey } from "./store/captains.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -16,12 +17,12 @@ import {
   validateRungAndRoles,
   type CrewThread,
 } from "./crew.ts";
-import { errorMessage, withDeadline } from "./deadline.ts";
+import { errorMessage, mapLimit, withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, bindCrewIssue, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
-import { TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
+import { tasksFor, TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
 
 /**
  * Thread adoption: both `bb captain dispatch --thread` and the thread menu's
@@ -303,7 +304,7 @@ async function attachAndRecordAdoption(
     );
   }
   try {
-    await deps.tasks.attachThread({
+    await tasksFor(deps.tasks, captain.threadId).attachThread({
       taskId: task.id,
       threadId,
       presetName: ROLE_SPECS[role].label,
@@ -452,11 +453,12 @@ async function permissionWarnings(
 async function liveTasks(
   deps: CommandDeps,
   threadIds: readonly string[],
+  captainId?: string,
 ): Promise<Map<string, Map<string, string>>> {
   const live = new Map<string, Map<string, string>>();
   if (threadIds.length === 0) return live;
   try {
-    for (const row of await deps.issues.read(threadIds)) {
+    for (const row of await deps.issues.read(threadIds, undefined, undefined, captainId)) {
       if (!LIVE_STATUSES.has(row.liveStatus)) continue;
       const tasks = live.get(row.threadId) ?? new Map();
       live.set(row.threadId, tasks.set(row.task.id, row.task.key));
@@ -475,7 +477,11 @@ async function pendingTaskId(
   const pending = deps.store.pendingAdoption(threadId, captainId);
   if (pending === null) return null;
   // A marker written before task IDs were stored can still resolve through a former key.
-  return pending.taskId ?? (await deps.tasks.getTaskByKey(pending.taskKey))?.id ?? null;
+  return (
+    pending.taskId ??
+    (await tasksFor(deps.tasks, captainId).getTaskByKey(pending.taskKey))?.id ??
+    null
+  );
 }
 
 /**
@@ -497,23 +503,37 @@ export async function crewOf(
     crew[id] = captain?.threadId ?? null;
     if (captain === null) unrecorded.push(id);
   }
-  const attached = await liveTasks(deps, unrecorded);
-  await Promise.all(
-    [...attached].map(async ([id, tasks]) => {
-      const parent = await deps.bb.sdk.threads
-        .get({ threadId: id })
-        .then((thread) => thread.parentThreadId ?? null)
-        .catch(() => null);
-      const captain = deps.registry.get(parent);
-      if (captain === null) return;
-      const pending = await pendingTaskId(deps, id, captain.threadId).catch((error) => {
-        if (!(error instanceof TasksError)) throw error;
-        return null;
-      });
-      if (pending !== null && tasks.size === 1 && tasks.has(pending)) return;
-      crew[id] = captain.threadId;
-    }),
-  );
+  // v1 can check attachments in one batch. Native reads need the parent Captain first.
+  const legacy = deps.tasks.forCaptain ? null : await liveTasks(deps, unrecorded);
+  const candidates = legacy ? [...legacy.keys()] : unrecorded;
+  const groups = new Map<string, string[]>();
+  await mapLimit(candidates, 8, async (id) => {
+    if (deps.registry.get(id)) return;
+    const parent = await deps.bb.sdk.threads
+      .get({ threadId: id })
+      .then((t) => t.parentThreadId ?? null)
+      .catch(() => null);
+    const captain = deps.registry.get(parent);
+    if (!captain) return;
+    const ids = groups.get(captain.threadId) ?? [];
+    ids.push(id);
+    groups.set(captain.threadId, ids);
+  });
+  await mapLimit([...groups], 4, async ([captainId, ids]) => {
+    const attached = legacy ?? (await liveTasks(deps, ids, captainId));
+    await Promise.all(
+      ids.map(async (id) => {
+        const tasks = attached.get(id);
+        if (!tasks) return;
+        const pending = await pendingTaskId(deps, id, captainId).catch((error) => {
+          if (!(error instanceof TasksError)) throw error;
+          return null;
+        });
+        if (pending !== null && tasks.size === 1 && tasks.has(pending)) return;
+        crew[id] = captainId;
+      }),
+    );
+  });
   return crew;
 }
 
@@ -536,7 +556,7 @@ async function menuBlocker(
   const parent = deps.registry.get(parentId);
   if (parent === null || parent.threadId === moveFrom) return null;
   if (deps.store.crewRole(threadId)?.captainId !== parent.threadId) {
-    const live = (await liveTasks(deps, [threadId])).get(threadId);
+    const live = (await liveTasks(deps, [threadId], parent.threadId)).get(threadId);
     if (live === undefined) return null;
     if (live.size === 1) {
       const target = await tasksOrRefuse(() =>
@@ -566,16 +586,23 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
       return fallback;
     };
   const projects = await deps.tasks.listProjects().catch(tasksRead<TasksProject[]>([]));
-  const byPrefix = new Map(projects.map((project) => [project.prefix, project]));
+
   const captains = await Promise.all(
     deps.store.liveCaptains().map(async (captain) => {
+      const projectFor = (repo: Captain["repos"][number]) =>
+        projects.find((p) =>
+          p.native
+            ? p.native.captainId === captain.threadId &&
+              p.native.repo.bbProjectId === repo.bbProjectId
+            : p.prefix === repoKey(repo),
+        );
       const [lists, crew] = await Promise.all([
         Promise.all(
           captain.repos.map((repo) => {
-            const project = byPrefix.get(repo.tasksProjectKey);
+            const project = projectFor(repo);
             return project === undefined
               ? []
-              : deps.tasks
+              : tasksFor(deps.tasks, captain.threadId)
                   .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
                   .then((page) => page.tasks)
                   .catch(tasksRead<TasksTask[]>([]));
@@ -591,11 +618,13 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
       return {
         id: captain.threadId,
         name: captain.name,
-        repos: captain.repos.map((repo) => ({
-          key: repo.tasksProjectKey,
-          name: byPrefix.get(repo.tasksProjectKey)?.name ?? repo.tasksProjectKey,
-          bbProjectId: repo.bbProjectId,
-        })),
+        repos: captain.repos
+          .filter((r) => repoKey(r) !== null)
+          .map((repo) => ({
+            key: repoKey(repo)!,
+            name: projectFor(repo)?.name ?? repoKey(repo)!,
+            bbProjectId: repo.bbProjectId,
+          })),
         tasks: lists.flat().map(({ key, title, status }) => ({
           key,
           title,
@@ -650,7 +679,7 @@ export async function adoptFromMenu(
     const leaving: ReadonlyMap<string, string> =
       from === null
         ? new Map()
-        : ((await liveTasks(deps, [thread.id])).get(thread.id) ?? new Map());
+        : ((await liveTasks(deps, [thread.id], from.threadId)).get(thread.id) ?? new Map());
     const marked = memoOnce(async () => {
       if (task.kind !== "new") throw new Error("only a new task has a marked task");
       return markedTask(deps, captain, task.projectKey, task.title, thread.id);
@@ -662,7 +691,7 @@ export async function adoptFromMenu(
       async (live) => {
         if (task.kind === "new") return (await marked()).earlier?.id ?? null;
         for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
-        return (await deps.tasks.getTaskByKey(task.key))?.id ?? null;
+        return (await tasksFor(deps.tasks, captain.threadId).getTaskByKey(task.key))?.id ?? null;
       },
       from?.threadId,
     );
@@ -681,7 +710,7 @@ export async function adoptFromMenu(
       } else {
         key = (
           await tasksOrRefuse(() =>
-            deps.tasks.createTask({
+            tasksFor(deps.tasks, captain.threadId).createTask({
               projectId: project.id,
               title: task.title,
               description: `Brought in from thread ${thread.id} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(thread.id, captain.threadId)} -->`,
@@ -701,7 +730,8 @@ export async function adoptFromMenu(
           ? {}
           : {
               moveFrom: from.threadId,
-              beforeWrite: (target: TasksTask) => detachFrom(deps, thread.id, leaving, target),
+              beforeWrite: (target: TasksTask) =>
+                detachFrom(deps, from.threadId, thread.id, leaving, target),
             }),
       }),
     );
@@ -743,14 +773,16 @@ export async function adoptFromMenu(
  */
 async function detachFrom(
   deps: CommandDeps,
+  captainId: string,
   threadId: string,
   leaving: ReadonlyMap<string, string>,
   target: TasksTask,
 ): Promise<void> {
+  const tasks = tasksFor(deps.tasks, captainId);
   for (const [taskId, key] of leaving) {
     if (taskId === target.id) continue;
     try {
-      await deps.tasks.detachThread({ taskId, threadId });
+      await tasks.detachThread({ taskId, threadId });
     } catch (error) {
       if (!(error instanceof TasksError)) throw error;
       refuseWith(
@@ -814,7 +846,8 @@ async function findEarlierMarkedTask(
   const pending =
     pendingId === null
       ? null
-      : (marked.find((task) => task.id === pendingId) ?? (await deps.tasks.getTask(pendingId)));
+      : (marked.find((task) => task.id === pendingId) ??
+        (await tasksFor(deps.tasks, captainId).getTask(pendingId)));
   const candidates =
     pending === null ? marked : [pending, ...marked.filter((task) => task.id !== pendingId)];
   const priorCaptainId = deps.store.crewRole(threadId)?.captainId ?? null;
@@ -825,7 +858,7 @@ async function findEarlierMarkedTask(
     if (!canReuseMarked(task, threadId, captainId, isPending, priorCaptainId)) continue;
     const sameTitle = task.title.trim() === title;
     if (!isPending && !sameTitle) continue;
-    const threads = await deps.tasks.taskThreads(task.id);
+    const threads = await tasksFor(deps.tasks, captainId).taskThreads(task.id);
     if (isPending && threads.some((row) => row.threadId === threadId)) return task;
     const taken = threads.some(
       (row) => row.threadId === threadId || LIVE_STATUSES.has(row.liveStatus),
@@ -847,18 +880,25 @@ async function markedTask(
   title: string,
   threadId: string,
 ): Promise<Marked> {
-  if (!captain.repos.some((repo) => repo.tasksProjectKey === projectKey)) {
+  if (deps.native) {
+    const matched = captain.repos.filter((repo) => repo.linearTeamKey === projectKey);
+    if (matched.length !== 1)
+      refuseWith("Unbound or ambiguous repo " + projectKey, "pick a uniquely bound repo");
+  }
+  if (!captain.repos.some((repo) => repoKey(repo) === projectKey)) {
     refuseWith(
       `${projectKey} is not one of the ${captain.name} Captain's repos`,
       "pick one of its repos",
     );
   }
   return await tasksOrRefuse(async () => {
-    const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
+    const project = (await tasksFor(deps.tasks, captain.threadId).listProjects()).find(
+      (each) => each.prefix === projectKey,
+    );
     if (project === undefined) {
       refuseWith(`Tasks has no ${projectKey} project`, "bb tasks list");
     }
-    const { tasks: marked } = await deps.tasks.listOpenTasks({
+    const { tasks: marked } = await tasksFor(deps.tasks, captain.threadId).listOpenTasks({
       projectId: project.id,
       limit: RESUME_CANDIDATES,
       search: adoptMarker(threadId),

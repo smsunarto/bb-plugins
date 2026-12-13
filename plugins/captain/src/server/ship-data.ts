@@ -1090,6 +1090,7 @@ export function createShipService(provider: ShipDataProvider) {
       captain: Pick<Captain, "threadId">,
       input: { task: TasksTask; head: string; verdict: ShipVerdict; reason: string | null },
     ): Promise<ShipPrepared> {
+      if (deps.tasks.forCaptain) deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId) };
       const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       const head = input.head.toLowerCase();
       try {

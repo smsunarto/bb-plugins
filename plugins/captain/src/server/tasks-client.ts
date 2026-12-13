@@ -21,7 +21,17 @@ const projectSchema = z.object({
   prefix: z.string(),
   linkedBbProjectId: z.string().nullable(),
 });
-export type TasksProject = z.infer<typeof projectSchema>;
+export type TasksProject = z.infer<typeof projectSchema> & {
+  // Keep the wire client usable by the ES2022 wrapper without importing Captain storage.
+  native?: {
+    captainId: string;
+    repo: {
+      bbProjectId: string;
+      linearOrganizationId?: string | null;
+      linearTeamId?: string | null;
+    };
+  };
+};
 
 const presetSchema = z.object({
   id: z.string(),
@@ -145,7 +155,7 @@ export type CreateTasksTaskInput = {
 };
 
 /** Tasks' own cap on `crewSnapshot` thread ids per call. */
-const SNAPSHOT_MAX_THREADS = 500;
+export const SNAPSHOT_MAX_THREADS = 500;
 
 /** Tasks did not answer, or refused: the message says which. */
 export class TasksError extends Error {
@@ -177,7 +187,17 @@ export function isStaleTasksCursor(error: unknown): boolean {
   );
 }
 
-export type TasksClient = TasksRpcClient;
+export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
+  nativeCrew?: (
+    threadIds: readonly string[],
+    signal?: AbortSignal,
+  ) => Promise<{ rows: CrewRow[]; complete: boolean }>;
+  forCaptain?: (captainId: string, bbProjectId?: string) => TasksClient;
+};
+
+export function tasksFor(tasks: TasksClient, captainId: string) {
+  return tasks.forCaptain?.(captainId) ?? tasks;
+}
 
 class TasksRpcClient {
   readonly #bb: Pick<BbPluginApi, "sdk">;

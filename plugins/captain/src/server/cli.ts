@@ -18,7 +18,12 @@ import { newCommand } from "./commands/new.ts";
 import { postClearCommand, postCommand } from "./commands/post.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
 import { milestoneCommand, reportCommand } from "./commands/report.ts";
-import { repoAddCommand, repoRemoveCommand } from "./commands/repo.ts";
+import {
+  repoListCommand,
+  repoBindCommand,
+  repoAddCommand,
+  repoRemoveCommand,
+} from "./commands/repo.ts";
 import {
   routineAddCommand,
   routineFireCommand,
@@ -52,6 +57,8 @@ export function captainCli(deps: CommandDeps) {
     new: newCommand(deps),
     "switch-model": switchModelCommand(deps),
     archive: archiveCommand(deps),
+    "repo list": repoListCommand(deps),
+    "repo bind": repoBindCommand(deps),
     "repo add": repoAddCommand(deps),
     "repo remove": repoRemoveCommand(deps),
     "drive read": driveReadCommand(deps),
@@ -111,6 +118,8 @@ export const commandPolicies = {
   new: "freeze",
   "switch-model": "freeze",
   archive: "freeze",
+  "repo list": "allow",
+  "repo bind": "freeze",
   "repo add": "freeze",
   "repo remove": "freeze",
   "drive read": "allow",

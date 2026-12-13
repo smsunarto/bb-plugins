@@ -180,6 +180,10 @@ test("getStateMap uses lowest position and rejects missing or multiple review st
   const input = parse("getStateMap", { ...bound, consistency: "fresh" });
   expect(await client.getStateMap(input)).toMatchObject({
     ok: true,
+    states: expect.arrayContaining([
+      expect.objectContaining({ name: "Triage", status: "backlog" }),
+      expect.objectContaining({ name: "Duplicate", status: "canceled" }),
+    ]),
     destinations: { backlog: uuid(101), in_review: uuid(105), canceled: uuid(107) },
   });
   const rows = fake.maps.get(bound.teamId);

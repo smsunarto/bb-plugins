@@ -1,3 +1,4 @@
+import { repoKey } from "./store/captains.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -334,15 +335,28 @@ export function checkOwnedProject(
     code,
     reason,
   });
+  if (expectedRepo.linearTeamKey !== undefined) {
+    const project = projects.find((p) => p.id === task.projectId);
+    const bound = project?.native?.repo;
+    if (
+      !expectedRepo.linearTeamId ||
+      !project ||
+      bound?.linearTeamId !== expectedRepo.linearTeamId ||
+      bound.linearOrganizationId !== expectedRepo.linearOrganizationId ||
+      bound.bbProjectId !== expectedRepo.bbProjectId
+    )
+      return fail("Unbound or wrong team");
+    return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
+  }
   const project =
     (task.projectId === undefined
       ? undefined
       : projects.find((entry) => entry.id === task.projectId)) ??
     projects.find((entry) => entry.prefix === taskPrefix(task.key));
   if (project === undefined) return fail(`Project not found for ${task.key}`);
-  if (project.prefix !== expectedRepo.tasksProjectKey) {
+  if (project.prefix !== repoKey(expectedRepo)) {
     return fail(
-      `${task.key} (project ${project.prefix}) is not in this Captain's repo ${expectedRepo.tasksProjectKey}`,
+      `${task.key} (project ${project.prefix}) is not in this Captain's repo ${repoKey(expectedRepo)}`,
     );
   }
   if (project.linkedBbProjectId === null) {
@@ -498,7 +512,7 @@ export async function attachKnownThread(
     if (signal?.aborted) throw error;
     if (!(error instanceof TasksError) || !error.timedOut) throw error;
     const rows = await deps.issues
-      .read([threadId], undefined, signal)
+      .read([threadId], undefined, signal, binding.captainId)
       .catch((snapshotError: unknown) => {
         if (signal?.aborted) throw snapshotError;
         return null;
@@ -636,6 +650,8 @@ export async function reconcileCrewMember(
   const { signal } = options;
   signal?.throwIfAborted();
   const repo = requireCaptainRepo(captain, meta.taskKey);
+  if (deps.tasks.forCaptain)
+    deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   const readProjects = () => options.listProjects?.() ?? deps.tasks.listProjects();
@@ -794,6 +810,8 @@ export async function spawnCrew(
   const { signal } = start;
   signal?.throwIfAborted();
   const repo = requireCaptainRepo(captain, start.taskKey);
+  if (deps.tasks.forCaptain)
+    deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);

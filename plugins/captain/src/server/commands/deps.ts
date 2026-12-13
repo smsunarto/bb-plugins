@@ -14,6 +14,8 @@ import type { Store } from "../store.ts";
 import type { TasksClient, TasksTask } from "../tasks-client.ts";
 
 export type CommandDeps = {
+  tasksMode?: "v1" | "v2";
+  native?: import("../native-bindings.ts").Bindings;
   bb: BbPluginApi;
   registry: Registry;
   store: Store;
@@ -71,7 +73,12 @@ export function runCaptainCommand(
 ): Promise<PluginCliResult> {
   return guard(command, options.json, async () => {
     const acting = await actingFor(deps, ctx, options);
-    if (command === "captain status" || command === "captain drive read") return run(acting);
+    if (
+      command === "captain repo list" ||
+      command === "captain status" ||
+      command === "captain drive read"
+    )
+      return run(acting);
     return deps.store.withActivity(acting.captain.threadId, () => run(acting));
   });
 }

@@ -539,5 +539,12 @@ async function converge(
   } else {
     return [];
   }
-  return finishAttachedCrew(deps, captain, unit.task, threadId, [], existing === null);
+  return finishAttachedCrew(
+    { ...deps, tasks: deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks },
+    captain,
+    unit.task,
+    threadId,
+    [],
+    existing === null,
+  );
 }

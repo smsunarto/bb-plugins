@@ -269,7 +269,7 @@ async function readPassSnapshot(
   signal: AbortSignal,
 ): Promise<CrewRow[] | null> {
   if (snapshotIds.length === 0) return [];
-  return deps.issues.read(snapshotIds, undefined, signal).catch((error: unknown) => {
+  return deps.issues.read(snapshotIds, undefined, signal, captainId).catch((error: unknown) => {
     if (signal.aborted || requiredForStalls) throw error;
     deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
     return null;

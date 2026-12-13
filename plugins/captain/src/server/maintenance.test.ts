@@ -9,9 +9,9 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
   const all = [
     [
       commandPolicies,
-      "maintenance drop-comment|role set|role import|role rollback|new|switch-model|archive|repo add|repo remove|create|claim|release|dispatch|verdict|report|milestone|task status|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
+      "maintenance drop-comment|role set|role import|role rollback|new|switch-model|archive|repo bind|repo add|repo remove|create|claim|release|dispatch|verdict|report|milestone|task status|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
       "ask resolve|routine fire",
-      "maintenance on|maintenance off|role show|maintenance status|drive read|drive write|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
+      "maintenance on|maintenance off|role show|maintenance status|repo list|drive read|drive write|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
     ],
     [
       rpcPolicies,
@@ -42,6 +42,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
     archive: [],
     "switch-model": [],
     "repo add": ["Sample"],
+    "repo bind": ["Sample", "--team", "ABC"],
     "repo remove": ["Sample"],
     tell: ["--all", "--message", "test"],
     ask: ["Test?"],

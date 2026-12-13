@@ -106,6 +106,7 @@ export type FakeComment = {
 
 export type FakeOptions = Omit<StartOptions, "captainsDir" | "now"> & {
   tasksProjects?: TasksProject[];
+  v2?: import("./tasks-v2-fake.ts").V2Fake;
   presets?: Preset[];
   pushDown?: boolean;
   metadataDown?: boolean;
@@ -1276,6 +1277,7 @@ async function resolveFakePluginRpc(state: FakeHostState, args: PluginRpcArgs): 
     case "automations":
       return state.automations.call(args.method, input);
     case "scott-tasks":
+      if (state.internal.options.v2) return state.internal.options.v2.handle(args.method, input);
       return runTasksRpc(state, args.method, input, args.signal);
     case "account-pool":
       if (state.pool.status === null) throw new Error("plugin account-pool is not loaded");

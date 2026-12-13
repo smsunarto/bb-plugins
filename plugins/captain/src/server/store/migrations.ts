@@ -349,6 +349,26 @@ export const MIGRATIONS: readonly string[] = [
     snapshot TEXT,
     CHECK ((imported_at IS NULL) = (snapshot IS NULL))
   )`,
+  // The SDK commits each migration with its hash. Copy explicit rowids including gaps.
+  `CREATE TABLE captain_repos_native (
+    captain_id TEXT NOT NULL REFERENCES captains(thread_id),
+    bb_project_id TEXT NOT NULL,
+    tasks_project_key TEXT,
+    folder_path TEXT,
+    folder_source_id TEXT,
+    linear_organization_id TEXT,
+    linear_team_id TEXT,
+    linear_team_key TEXT,
+    PRIMARY KEY (captain_id, bb_project_id),
+    CHECK ((linear_organization_id IS NULL AND linear_team_id IS NULL AND linear_team_key IS NULL)
+        OR (linear_organization_id IS NOT NULL AND linear_team_id IS NOT NULL AND linear_team_key IS NOT NULL))
+  );
+  INSERT INTO captain_repos_native (rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id)
+    SELECT rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id FROM captain_repos;
+  DROP TABLE captain_repos;
+  ALTER TABLE captain_repos_native RENAME TO captain_repos;
+  CREATE UNIQUE INDEX captain_bound_team ON captain_repos(captain_id,linear_organization_id,linear_team_id)
+    WHERE linear_team_id IS NOT NULL`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

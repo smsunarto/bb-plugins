@@ -175,12 +175,13 @@ export function taskShowCommand(deps: CommandDeps) {
         { ...input.options, crew: true, action: "read tasks" },
         async ({ captain }) => {
           const task = await requireTask(deps, captain, input.positionals.task);
+          const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
           const notes: string[] = [];
           const [comments, attachments, prs] = await tasksOrRefuse(() =>
             Promise.all([
-              deps.tasks.listComments(task.id),
-              deps.tasks.listAttachments(task.id),
-              deps.tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
+              tasks.listComments(task.id),
+              tasks.listAttachments(task.id),
+              tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
                 if (!(error instanceof TasksError)) throw error;
                 notes.push(`warning: pull requests not read: ${error.message}`);
                 return NO_PULL_REQUESTS;
@@ -188,9 +189,14 @@ export function taskShowCommand(deps: CommandDeps) {
               // Carry the attached crew's reports from Tasks first, so a bb tasks
               // comment --notify-parent report shows at once. A failed carry shows
               // the stored reports with a warning rather than refusing the read.
-              deps.tasks
+              tasks
                 .taskThreads(task.id)
-                .then((threads) => deps.issues.carryCrew(threads.map((thread) => thread.threadId)))
+                .then((threads) =>
+                  deps.issues.carryCrew(
+                    threads.map((thread) => thread.threadId),
+                    captain.threadId,
+                  ),
+                )
                 .catch((error: unknown) => {
                   if (!(error instanceof TasksError)) throw error;
                   notes.push(`warning: reports not synced: ${error.message}`);
@@ -291,7 +297,7 @@ export function taskStatusCommand(deps: CommandDeps) {
           if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
           const { task } = resolved;
           const updated = await tasksOrRefuse(() =>
-            deps.tasks.updateTaskStatus({
+            (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).updateTaskStatus({
               taskId: task.id,
               status: status as Settable,
               authorName: `${captain.name} Captain`,

@@ -549,3 +549,38 @@ describe("issue tables", () => {
     }
   });
 });
+
+test("migration 55 preserves repo order, folders and legacy keys and constrains native bindings", () => {
+  const { bb, db } = rawHost();
+  bb.storage.migrate(db, MIGRATIONS.slice(0, 55));
+  db.prepare(
+    "INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES ('thr_c','C','home',0),('thr_d','D','other',1)",
+  ).run();
+  db.prepare(
+    "INSERT INTO captain_repos(rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id) VALUES (8,'thr_c','a','BBPLUGINS','/a','src'),(3,'thr_c','z','Z',NULL,NULL)",
+  ).run();
+  const store = openStore(bb, true);
+  expect(store.allCaptains().map((c) => c.repos.map((r) => r.tasksProjectKey))).toEqual([
+    ["Z", "BBPLUGINS"],
+    [],
+  ]);
+  expect(db.prepare("SELECT rowid FROM captain_repos ORDER BY rowid").all()).toEqual([
+    { rowid: 3 },
+    { rowid: 8 },
+  ]);
+  expect(store.repoFolder("thr_c", "a")).toEqual({ path: "/a", sourceId: "src" });
+  const repo = {
+    bbProjectId: "new",
+    tasksProjectKey: null,
+    linearOrganizationId: "org",
+    linearTeamId: "team",
+    linearTeamKey: "BBP",
+  };
+  store.putRepo("thr_c", repo);
+  expect(() =>
+    store.putRepo("thr_c", { ...repo, bbProjectId: "bad", linearTeamKey: null }),
+  ).toThrow(/CHECK/u);
+  expect(() => store.putRepo("thr_c", { ...repo, bbProjectId: "bad" })).toThrow(/UNIQUE/u);
+  store.putRepo("thr_d", repo);
+  expect(store.captain("thr_d")?.repos).toEqual([repo]);
+});

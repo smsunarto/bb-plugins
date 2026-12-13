@@ -117,6 +117,7 @@ export async function runFallbacks(
       threads.map((thread) => thread.id),
       undefined,
       signal,
+      captain.threadId,
     ));
   signal?.throwIfAborted();
   const crew = joinCrew(deps, threads, rows, metaByThread);
@@ -544,13 +545,16 @@ async function resolveUnattachedTask(
   heldSeq: number | null,
 ): Promise<{ kind: "ok"; taskKey: string; projectId: string | undefined } | { kind: "stop" }> {
   const { deps, captain, signal } = pass;
-  if (findCaptainRepo(captain, binding.taskKey) === undefined) {
+  const repo = findCaptainRepo(captain, binding.taskKey);
+  if (repo === undefined) {
     refuseFallbackOwnership(pass, member, `${binding.taskKey} is not in this Captain's repos`);
     return { kind: "stop" };
   }
   let task: TasksTask | null;
   try {
-    task = await deps.tasks.getTask(binding.taskId);
+    task = await (
+      deps.tasks.forCaptain?.(captain.threadId, repo.bbProjectId) ?? deps.tasks
+    ).getTask(binding.taskId);
   } catch (error) {
     if (signal?.aborted) throw error;
     deps.bb.log.warn(

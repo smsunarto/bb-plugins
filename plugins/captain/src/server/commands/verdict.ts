@@ -128,7 +128,11 @@ async function applyVerdict(
   deps.issues.recordVerdict(task, field, value, head);
   const notes: string[] = [];
   if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
-    const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);
+    const moveNote = await moveToInReview(
+      { ...deps, tasks: deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks },
+      task,
+      `${captain.name} Captain`,
+    );
     if (moveNote !== null) notes.push(moveNote);
   }
   if (reason !== null) {
