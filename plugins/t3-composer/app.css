@@ -134,13 +134,11 @@
   gap: 4px;
 }
 
-/* BB shows one picker until the catalog supplies our model and effort pills.
-   Flex decides where to wrap before shrinking items. Start with room for
-   the narrow pills (64px model, 4px gap, 28px effort), then grow into
-   the space left beside permission, up to the usual two-pill width. */
+/* Budget from the row width, independent of the catalog and permission
+   labels. Reserve + (28), compact permission (44), mic and Send (60),
+   three 4px gaps in the left group and 8px between groups. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-  flex: 1 1 96px;
-  max-width: 13rem;
+  flex: 0 1 clamp(96px, 100cqi - 152px, 13rem);
   flex-wrap: nowrap;
 }
 
@@ -755,6 +753,7 @@
   }
 
   [data-t3-composer][data-promptbox] [data-t3-permission] button {
+    min-width: 44px;
     padding: 0 4px;
   }
 }
@@ -1156,9 +1155,9 @@
     min-width: 44px;
   }
 
-  /* Narrower touch padding saves 16px across the two pills. */
+  /* Touch has four 44px targets outside the picker and no column gaps. */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-    max-width: 12rem;
+    flex-basis: clamp(96px, 100cqi - 176px, 12rem);
   }
 
   /* The pills' padding separates them, and + from the model, as the circles' 2px inset
@@ -1246,13 +1245,16 @@
     }
   }
 
-  @container t3-composer (max-width: 340px) {
+  /* Only shorten the model pill once its provider icon is hidden. */
+  @container t3-composer (max-width: 330px) {
     [data-t3-composer][data-promptbox]
       [data-t3-composer-controls]
       button[data-t3-model-picker-trigger] {
       min-width: 48px;
     }
+  }
 
+  @container t3-composer (max-width: 340px) {
     /* Use is the only way to accept on touch, so it stays and narrows to its 44px target.
        Six 44px targets then fit a 320px phone's row, with the effort word truncated. */
     [data-t3-composer][data-promptbox]

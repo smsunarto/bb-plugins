@@ -37,7 +37,15 @@ const modelAndEffort = (width: number) =>
 const hostPicker = (width: number) =>
   `<button aria-keyshortcuts="Meta+Shift+M">${label(width)}</button>`;
 
-function actionRow({ pickers, draft }: { pickers: string; draft: boolean }) {
+function actionRow({
+  pickers,
+  draft,
+  permissionWidth = 36,
+}: {
+  pickers: string;
+  draft: boolean;
+  permissionWidth?: number;
+}) {
   const voice = `<span><button class="circle" data-t3-composer-voice data-promptbox-expanded-only></button></span>`;
   return `
     <form data-t3-composer data-promptbox>
@@ -45,7 +53,7 @@ function actionRow({ pickers, draft }: { pickers: string; draft: boolean }) {
         <div class="left" data-promptbox-expanded-only data-promptbox-standard-actions>
           <button class="circle" data-t3-composer-actions-menu aria-label="Attach files"></button>
           <div data-t3-composer-controls>${pickers}</div>
-          <span class="perm" data-t3-permission><button>${label(36)}</button></span>
+          <span class="perm" data-t3-permission><button>${label(permissionWidth)}</button></span>
         </div>
         <div class="right" data-promptbox-standard-actions>
           <span class="contents" data-t3-composer-save-action></span>
@@ -90,7 +98,7 @@ async function layOut(page: Page, row: string): Promise<Geometry> {
     const permission = box("[data-t3-permission]");
     const right = box("[data-promptbox-action-row] > .right");
     return {
-      permission: Math.round(permission.x),
+      permission: permission.x,
       permissionTop: Math.round(permission.top),
       plusTop: Math.round(box("[data-t3-composer-actions-menu]").top),
       overlap: Math.max(0, Math.round(permission.right - right.left)),
@@ -153,7 +161,25 @@ describe("the permission mode's place in the action row", () => {
   }
 
   for (const device of ["desktop", "phone"] as const) {
-    for (const width of [320, 390]) {
+    for (const width of [320, 390, 1920]) {
+      it(`anchors permission through Auto to Full and back at ${width}px on ${device}`, async () => {
+        const page = await openPage(device, width);
+        // Compact Auto is about 7px wider than Full. On wide rows both names expand.
+        const [auto, full] = width === 1920 ? [97, 70] : [29, 22];
+        for (const draft of [false, true]) {
+          const measure = (pickers: string, permissionWidth: number) =>
+            layOut(page, actionRow({ pickers, draft, permissionWidth }));
+          const loading = await measure(hostPicker(80), auto);
+          const ready = modelAndEffort(110);
+          for (const mode of [full, auto, full]) {
+            const loaded = await measure(ready, mode);
+            expect(loaded.permission).toBe(loading.permission);
+            expect(loaded.permissionTop).toBe(loaded.plusTop);
+            expect(loaded.overlap).toBe(0);
+          }
+        }
+      });
+
       it(`keeps both action groups aligned during a picker swap at ${width}px on ${device}`, async () => {
         const page = await openPage(device, width);
         const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: true }));
@@ -171,9 +197,14 @@ describe("the permission mode's place in the action row", () => {
     }
   }
 
-  it("truncates long effort names before losing the model label on wide rows", async () => {
-    const page = await openPage("desktop", 1920);
-    const pickers = `
+  it.each([
+    ["desktop", 1920, 56],
+    ["phone", 379, 36], // First width with a provider icon.
+  ] as const)(
+    "truncates long effort names before losing the model label on %s at %ipx",
+    async (device, width, minimum) => {
+      const page = await openPage(device, width);
+      const pickers = `
       <button data-t3-model-picker-trigger>
         <span style="display:flex;min-width:0;gap:4px">
           <span aria-hidden="true" style="flex:none;width:16px"></span>
@@ -183,17 +214,18 @@ describe("the permission mode's place in the action row", () => {
       <button data-t3-traits-trigger>
         <span data-t3-traits-label style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Extremely high reasoning effort</span>
       </button>`;
-    await layOut(page, actionRow({ pickers, draft: true }));
-    const modelWidth = await page
-      .locator("[data-t3-model-picker-label]")
-      .evaluate((el) => el.clientWidth);
-    expect(modelWidth).toBeGreaterThanOrEqual(56);
-    expect(
-      await page
-        .locator("[data-t3-traits-label]")
-        .evaluate((el) => el.scrollWidth > el.clientWidth),
-    ).toBe(true);
-  });
+      await layOut(page, actionRow({ pickers, draft: true }));
+      const modelWidth = await page
+        .locator("[data-t3-model-picker-label]")
+        .evaluate((el) => el.clientWidth);
+      expect(modelWidth).toBeGreaterThanOrEqual(minimum);
+      expect(
+        await page
+          .locator("[data-t3-traits-label]")
+          .evaluate((el) => el.scrollWidth > el.clientWidth),
+      ).toBe(true);
+    },
+  );
 
   it("follows the + button directly when the model slot holds nothing", async () => {
     const page = await openPage("desktop", 1440);
