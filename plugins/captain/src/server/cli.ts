@@ -1,4 +1,10 @@
 import { dropCommentCommand, maintenanceCommand, type Policy } from "./maintenance.ts";
+import {
+  roleShowCommand,
+  roleSetCommand,
+  roleImportCommand,
+  roleRollbackCommand,
+} from "./commands/role.ts";
 import { guard } from "./output.ts";
 import { switchModelCommand } from "./commands/switch-model.ts";
 import { defineCli } from "@get-bb/plugin-sdk";
@@ -39,6 +45,10 @@ export function captainCli(deps: CommandDeps) {
     "maintenance status": maintenanceCommand(deps, "status"),
     "maintenance on": maintenanceCommand(deps, "on"),
     "maintenance off": maintenanceCommand(deps, "off"),
+    "role show": roleShowCommand(deps),
+    "role set": roleSetCommand(deps),
+    "role import": roleImportCommand(deps),
+    "role rollback": roleRollbackCommand(deps),
     new: newCommand(deps),
     "switch-model": switchModelCommand(deps),
     archive: archiveCommand(deps),
@@ -94,6 +104,10 @@ export const commandPolicies = {
   "maintenance status": "allow",
   "maintenance on": "allow",
   "maintenance off": "allow",
+  "role show": "allow",
+  "role set": "freeze",
+  "role import": "freeze",
+  "role rollback": "freeze",
   new: "freeze",
   "switch-model": "freeze",
   archive: "freeze",

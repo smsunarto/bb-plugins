@@ -160,7 +160,13 @@ async function plan(
   }
   const tasksProjects = await tasksRead(() => deps.tasks.listProjects(), blockers);
   const presets =
-    tasksProjects === null ? null : await tasksRead(() => deps.tasks.listPresets(), blockers);
+    tasksProjects === null
+      ? null
+      : await tasksRead(
+          async () =>
+            deps.store.roleExecution().importedAt === null ? deps.tasks.listPresets() : [],
+          blockers,
+        );
   const bbProjects = await listProjects(deps, args.repos);
   const links = planLinks(bbProjects, args.repos, tasksProjects, blockers);
   let prompt = "";
@@ -406,6 +412,7 @@ async function createMissingPresets(deps: CommandDeps, existing: readonly TasksP
   const warnings: string[] = [];
   for (const spec of V1_PRESETS.filter((preset) => !names.has(preset.name.toLowerCase()))) {
     try {
+      if (deps.store.roleExecution().importedAt !== null) break;
       await deps.tasks.createPreset(spec);
       created.push(spec.name);
     } catch (error) {

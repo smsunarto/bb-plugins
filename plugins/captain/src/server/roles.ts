@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { TasksPreset } from "./tasks-client.ts";
 
 /**
@@ -8,8 +9,11 @@ import type { TasksPreset } from "./tasks-client.ts";
 export const ROLES = ["implement", "review"] as const;
 export type Role = (typeof ROLES)[number];
 
-export type PermissionMode = "accept-edits" | "auto" | "full";
-export type EnvironmentKind = "project-default" | "new-worktree";
+export const permissionModeSchema = z.enum(["accept-edits", "auto", "full"]);
+export const environmentKindSchema = z.enum(["project-default", "new-worktree"]);
+export type PermissionMode = z.infer<typeof permissionModeSchema>;
+export type EnvironmentKind = z.infer<typeof environmentKindSchema>;
+export type RoleSource = Omit<TasksPreset, "id"> & { localRole?: Role };
 
 /** Execution defaults a dispatchable role uses when spawning a crew thread. */
 export type PresetSpec = {
@@ -24,35 +28,19 @@ export type PresetSpec = {
 /**
  * Resolved execution settings for one role/rung spawn: permission mode,
  * workspace kind, optional pinned machine/base branch, and optional preset
- * instructions. Comes from `ROLE_SPECS` overlaid with any user-edited Tasks
- * role preset (`Implement`, `Review`) or legacy rung preset.
+ * instructions. Saved Captain settings take precedence over the v1
+ * template, legacy rung preset and built-in defaults.
  */
 export type RoleExecutionDefaults = {
   presetName: string;
+  /** Present when the operator must edit Captain settings instead of Tasks. */
+  localRole?: Role;
   permissionMode: PermissionMode;
   environmentKind: EnvironmentKind;
   baseBranch: string | null;
   machineId: string | null;
   instructions: string;
 };
-
-const PERMISSION_MODES: ReadonlySet<string> = new Set<PermissionMode>([
-  "accept-edits",
-  "auto",
-  "full",
-]);
-const ENVIRONMENT_KINDS: ReadonlySet<string> = new Set<EnvironmentKind>([
-  "project-default",
-  "new-worktree",
-]);
-
-function isPermissionMode(value: string | undefined): value is PermissionMode {
-  return value !== undefined && PERMISSION_MODES.has(value);
-}
-
-function isEnvironmentKind(value: string | undefined): value is EnvironmentKind {
-  return value !== undefined && ENVIRONMENT_KINDS.has(value);
-}
 
 function nonBlank(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
@@ -70,7 +58,7 @@ function nonBlank(value: string | null | undefined): string | null {
  */
 export function resolveRoleDefaults(
   role: Role,
-  presets: readonly TasksPreset[] | null,
+  presets: readonly RoleSource[] | null,
   rungPreset?: string,
 ): RoleExecutionDefaults {
   const spec = ROLE_SPECS[role].preset;
@@ -78,14 +66,13 @@ export function resolveRoleDefaults(
     presets?.find((preset) => preset.name.toLowerCase() === name.toLowerCase());
   const template = find(spec.name);
   const source = template ?? (rungPreset === undefined ? undefined : find(rungPreset));
-  const permissionMode = isPermissionMode(source?.permissionMode)
-    ? source.permissionMode
-    : spec.permissionMode;
-  const environmentKind = isEnvironmentKind(source?.environmentKind)
-    ? source.environmentKind
-    : spec.environmentKind;
+  const permissionMode =
+    permissionModeSchema.safeParse(source?.permissionMode).data ?? spec.permissionMode;
+  const environmentKind =
+    environmentKindSchema.safeParse(source?.environmentKind).data ?? spec.environmentKind;
   return {
     presetName: spec.name,
+    localRole: source?.localRole,
     permissionMode,
     environmentKind,
     baseBranch: nonBlank(source?.baseBranch),

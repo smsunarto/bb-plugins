@@ -341,6 +341,14 @@ export const MIGRATIONS: readonly string[] = [
   // BBP-309: when the user hid a Captain from the sidebar's main Captains list
   // into its Shelved group; null while it shows. Hiding changes nothing else.
   "ALTER TABLE captains ADD COLUMN hidden_at INTEGER",
+  // One atomic revision for both global roles and the pre-import snapshot.
+  `CREATE TABLE role_execution (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    settings TEXT NOT NULL,
+    imported_at INTEGER,
+    snapshot TEXT,
+    CHECK ((imported_at IS NULL) = (snapshot IS NULL))
+  )`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

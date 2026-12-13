@@ -1,3 +1,4 @@
+import { roleSources } from "./role-settings.ts";
 import { rungLabel, type LadderRole } from "../contract/ladder.ts";
 import type { CheckDeps } from "./check.ts";
 import {
@@ -21,7 +22,7 @@ import {
   type PoolView,
 } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
-import { resolveRoleDefaults, ROLE_SPECS } from "./roles.ts";
+import { resolveRoleDefaults, type RoleSource, ROLE_SPECS } from "./roles.ts";
 import {
   createCheckReader,
   FALLBACK_CHECK_BUDGET_MS,
@@ -40,7 +41,7 @@ import {
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import type { TasksPreset, TasksProject, TasksTask } from "./tasks-client.ts";
+import type { TasksProject, TasksTask } from "./tasks-client.ts";
 
 /**
  * The rate-limit fallback, one step of the background check. A crew thread
@@ -221,8 +222,8 @@ async function sendFallbackWakes(
 /** What one pass reads at most once, on first need, for every fallback it opens or advances. */
 type Reads = {
   pool: () => Promise<PoolView | null>;
-  /** Tasks' presets; rejects when Tasks does not answer. */
-  presets: () => Promise<TasksPreset[]>;
+  /** Role settings, including v1 presets before import. */
+  presets: () => Promise<RoleSource[]>;
   /** Tasks' projects; rejects when Tasks does not answer. */
   projects: () => Promise<TasksProject[]>;
   /** Machines, projects and provider lists, shared by every failed thread in the pass. */
@@ -231,11 +232,11 @@ type Reads = {
 
 function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions): Reads {
   let pool: Promise<PoolView | null> | undefined;
-  let presets: Promise<TasksPreset[]> | undefined;
+  let presets: Promise<RoleSource[]> | undefined;
   let projects: Promise<TasksProject[]> | undefined;
   return {
     pool: () => (pool ??= readPool(deps.bb)),
-    presets: () => (presets ??= deps.tasks.listPresets()),
+    presets: () => (presets ??= roleSources(deps)),
     projects: () => (projects ??= deps.tasks.listProjects()),
     checks: createCheckReader(deps.bb, {
       signal,
