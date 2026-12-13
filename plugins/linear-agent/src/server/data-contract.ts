@@ -23,6 +23,7 @@ const fields = z
     stateId: uuid,
     priority,
     parentId: uuid.nullable(),
+    /** Replace all labels. Prefer addedLabelIds/removedLabelIds for edits. */
     labelIds: z.array(uuid),
     dueDate: z.iso.date().nullable(),
     sortOrder: z.number(),
@@ -47,7 +48,7 @@ const issue = owned.extend({
   url: key,
 });
 const author = ref.extend({ name: text });
-const comment = ref.extend({
+export const comment = ref.extend({
   ...stamps,
   body: text,
   issueId: key,
@@ -77,6 +78,7 @@ export const failure = z.object({
     "unknown_outcome",
     "rate_limited",
     "invalid",
+    "expired_cursor",
     "rejected",
   ]),
   retryable: z.boolean(),
@@ -119,10 +121,27 @@ export const dataContract = defineRpcContract({
     issue,
   ),
   dataIssueUpdate: operation(
-    target.extend({ fields: fields.refine((v) => Object.keys(v).length > 0) }),
+    target.extend({
+      fields: fields
+        .extend({
+          addedLabelIds: z.array(uuid).optional(),
+          removedLabelIds: z.array(uuid).optional(),
+        })
+        .refine(
+          (v) =>
+            Object.keys(v).length > 0 &&
+            (v.labelIds === undefined ||
+              (v.addedLabelIds === undefined && v.removedLabelIds === undefined)),
+        ),
+    }),
     issue,
   ),
-  dataComments: operation(target, z.array(comment)),
+  /** Append nodes in order, including empty pages. Retry the same continuation
+   * on throttling. A null continuation completes the list. Restart on expired_cursor. */
+  dataComments: operation(
+    target.extend({ continuation: uuid.optional() }),
+    z.object({ nodes: z.array(comment), continuation: uuid.nullable() }),
+  ),
   dataCommentCreate: operation(
     target.extend({
       id: uuid.optional(),

@@ -1,7 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { loadPlugin, seedInstall, T0, DAY_MS } from "./fixtures.ts";
 import { BURST, STREAM_RESERVE, RateGate } from "../src/server/rate-gate.ts";
-import type { DataInput, dataContract } from "../src/server/data-contract.ts";
+import { agentLinear, createdEvent, startPlugin, waitFor } from "./session-fixtures.ts";
+import { type DataInput, dataContract } from "../src/server/data-contract.ts";
 
 const org = { organizationId: "org-1" };
 const team = { ...org, teamId: crypto.randomUUID() };
@@ -20,7 +21,7 @@ const fields = {
   parentId: null,
   stateId: id,
   labelIds: [id],
-  sortOrder: 1,
+  sortOrder: 0,
   dueDate: "2027-01-02",
 };
 const stamps = { createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
@@ -70,11 +71,12 @@ async function setup(...answers: unknown[]) {
     if (answer instanceof Error) throw answer;
     return answer instanceof Response ? answer : Response.json({ data: answer });
   });
-  const { store, harness } = await loadPlugin({ fetch });
+  const { store, harness, clock } = await loadPlugin({ fetch });
   cleanups.push(() => harness.lifecycle.dispose());
   seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
   return {
     calls,
+    clock,
     fetch,
     harness,
     call: <K extends keyof typeof dataContract>(name: K, input: DataInput<K>) =>
@@ -165,7 +167,15 @@ test("create, update and attributed comment preserve exact wire text", async () 
   for (const name of ["dataIssueCreate", "dataIssueUpdate"] as const)
     expect(await call(name, samples[name])).toMatchObject(ok({ description: body }));
   expect(await call("dataCommentCreate", samples.dataCommentCreate)).toEqual(ok(comment));
-  expect(calls[1]?.variables.input).toEqual({ ...fields, id: issue.id, teamId: team.teamId });
+  for (const index of [1, 3])
+    expect(calls[index]?.query).toMatch(/value:issue\{[^]*?\bdescription\b/);
+  expect(calls[5]?.query).toMatch(/value:comment\{[^]*?\bbody\b/);
+  expect(calls[1]?.variables.input).toEqual({
+    ...fields,
+    id: issue.id,
+    teamId: team.teamId,
+    preserveSortOrderOnCreate: true,
+  });
   expect(calls[3]?.variables.input).toEqual(fields);
   expect(calls[5]?.variables.input).toEqual({
     issueId: issue.id,
@@ -175,17 +185,55 @@ test("create, update and attributed comment preserve exact wire text", async () 
     displayIconUrl: url,
   });
 });
-test("comments ordered across pages with id tie break", async () => {
-  const a = { ...comment, id: "a" },
-    b = { ...comment, id: "b" },
-    c = { ...comment, createdAt: "2027-01-01T00:00:00Z" };
-  const { call, calls } = await setup(
-    access,
-    { ...access, result: { nodes: [c, b], pageInfo: { hasNextPage: true, endCursor: "next" } } },
-    { ...access, result: page(a) },
+test("label deltas preserve unrelated labels and cannot accompany a replacement", async () => {
+  const { call, calls } = await setup(access, write(issue));
+  const delta = { addedLabelIds: [id], removedLabelIds: [crypto.randomUUID()] };
+  expect(await call("dataIssueUpdate", { ...target, fields: delta })).toMatchObject({ ok: true });
+  expect(calls[1]?.variables.input).toEqual(delta);
+  for (const change of [{ addedLabelIds: [] }, { removedLabelIds: [id] }]) {
+    expect(
+      dataContract.dataIssueUpdate.input.safeParse({
+        ...target,
+        fields: { labelIds: [], ...change },
+      }).success,
+    ).toBe(false);
+  }
+});
+test("1901 comments resume after throttling with UUID ties across page boundaries", async () => {
+  const rows = Array.from({ length: 1901 }, (_, n) => ({
+    ...comment,
+    id: crypto.randomUUID(),
+    body: String(n),
+    createdAt: new Date(T0 + 1000 * Math.floor(n / 3)).toISOString(),
+  }));
+  const pages = Array.from({ length: 20 }, (_, n) => ({
+    ...access,
+    result: {
+      nodes: rows.slice(100 * n, 100 * n + 100).reverse(),
+      pageInfo: { hasPreviousPage: n < 19, endCursor: String(n + 1) },
+    },
+  }));
+  const { call, clock, calls } = await setup({ ...access, result: page() }, ...pages);
+  await call("dataIssues", samples.dataIssues);
+  const received = [];
+  let continuation: string | undefined;
+  for (let n = 0; n < 20; n++) {
+    const input = { ...target, continuation };
+    if (n === 19) {
+      expect(await call("dataComments", input)).toMatchObject({ code: "rate_limited" });
+      clock.now += 1000;
+    }
+    const response = dataContract.dataComments.output.parse(await call("dataComments", input));
+    if (!response.ok) throw new Error(response.code);
+    received.push(...response.value.nodes);
+    continuation = response.value.continuation ?? undefined;
+    expect(calls[n + 1]?.variables.before).toBe(n ? String(n) : undefined);
+    expect(calls[n + 1]?.query).toContain("comments(last:100,before:$before");
+  }
+  expect(continuation).toBeUndefined();
+  expect(received).toEqual(
+    rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
   );
-  expect(await call("dataComments", target)).toEqual(ok([a, b, c]));
-  expect(calls[2]?.variables.after).toBe("next");
 });
 test("issue attachments, workspace prefix, upsert and guarded deletion", async () => {
   const result = page(attachment);
@@ -337,5 +385,73 @@ test("upload uncertainty never returns an asset URL and download outages are ret
     ok: false,
     code: "offline",
     retryable: true,
+  });
+});
+test("endpoint resets do not stop unrelated data operations", async () => {
+  const { call, calls, clock } = await setup(
+    Response.json(
+      { data: { ...access, result: page() } },
+      {
+        headers: {
+          "x-ratelimit-endpoint-requests-remaining": "0",
+          "x-ratelimit-endpoint-requests-reset": String(T0 + 60000),
+        },
+      },
+    ),
+    { ...access, result: issue },
+    { ...access, result: page() },
+  );
+  expect(await call("dataIssues", samples.dataIssues)).toEqual(ok(page()));
+  expect(await call("dataIssues", samples.dataIssues)).toMatchObject({
+    code: "rate_limited",
+    retryAfterMs: 60000,
+  });
+  expect(await call("dataIssue", get)).toMatchObject({ ok: true });
+  clock.now += 60000;
+  expect(await call("dataIssues", samples.dataIssues)).toEqual(ok(page()));
+  expect(calls).toHaveLength(3);
+});
+test("a local refusal after token rotation leaves session acknowledgements available", async () => {
+  const linear = agentLinear();
+  const original = linear.fetch;
+  let refreshed = false;
+  linear.fetch = async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) {
+      refreshed = true;
+      return Response.json({
+        access_token: "rotated",
+        refresh_token: "replacement",
+        expires_in: 86400,
+      });
+    }
+    if (String(init?.body).includes("query DataRead"))
+      return Response.json(
+        {},
+        {
+          status: 401,
+          headers: {
+            "x-ratelimit-complexity-remaining": "99",
+            "x-ratelimit-complexity-reset": String(Date.now() + 60000),
+          },
+        },
+      );
+    return original(url, init);
+  };
+  const started = await startPlugin({ linear });
+  cleanups.push(started.stop);
+  const { harness, store } = started.loaded;
+  expect(await harness.behavior.callRpc("dataIssues", samples.dataIssues, caller)).toMatchObject({
+    code: "rate_limited",
+  });
+  expect(refreshed).toBe(true);
+  expect(store.meta("linear.blockedUntil:org-1")).toBeNull();
+  await started.deliver(createdEvent(Date.now()));
+  const [ack] = await waitFor(
+    () => linear.activities,
+    (rows) => rows.length > 0,
+  );
+  expect(ack).toMatchObject({
+    agentSessionId: "session-1",
+    content: { type: "thought", body: "Starting a bb thread to work on ENG-42." },
   });
 });

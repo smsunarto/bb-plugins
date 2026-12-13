@@ -35,7 +35,7 @@ export class OAuthTokenError extends Schema.TaggedError<OAuthTokenError>()("OAut
 /** Linear rate-limited the request; retry after `retryAfterMs` when known. */
 export class LinearRateLimited extends Schema.TaggedError<LinearRateLimited>()(
   "LinearRateLimited",
-  { retryAfterMs: Schema.NullOr(Schema.Number) },
+  { retryAfterMs: Schema.NullOr(Schema.Number), local: Schema.optional(Schema.Literal(true)) },
 ) {
   override get message() {
     return `Linear rate-limited the request${this.retryAfterMs === null ? "" : `; retry in ${Math.ceil(this.retryAfterMs / 1000)} s`}`;

@@ -5,7 +5,13 @@ import { z } from "zod";
 import { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
 import type { Store } from "./store.ts";
-import { dataContract, failure, type DataInput, type DataResult } from "./data-contract.ts";
+import {
+  comment,
+  dataContract,
+  failure,
+  type DataInput,
+  type DataResult,
+} from "./data-contract.ts";
 
 type Failure = z.infer<typeof failure>;
 function fail(code: Failure["code"], retryAfterMs: number | null = null): never {
@@ -52,9 +58,26 @@ export function registerDataRpc(
   fetch: Fetch,
   subscribe: (org: string, plugin: string) => void,
 ) {
+  // Linear orders by creation time only. Keep just the unfinished timestamp
+  // group until the next page establishes its boundary. Tokens cannot cross
+  // plugin, installation or issue boundaries, and retries keep their cursor.
+  type Resume = {
+    scope: string;
+    before: string;
+    tail: z.output<typeof comment>[];
+    expires: number;
+  };
+  const cursors = new Map<string, Resume>();
+  function remember(resume: Resume) {
+    const token = crypto.randomUUID();
+    for (const [id, row] of cursors)
+      if (row.expires <= Date.now() || cursors.size >= 64) cursors.delete(id);
+    cursors.set(token, resume);
+    return token;
+  }
   function method<K extends keyof typeof dataContract>(
     name: K,
-    fn: (input: DataInput<K>, api: ReturnType<typeof client>) => Promise<unknown>,
+    fn: (input: DataInput<K>, api: ReturnType<typeof client>, caller: string) => Promise<unknown>,
   ) {
     return async (
       input: DataInput<K>,
@@ -72,7 +95,7 @@ export function registerDataRpc(
         if (!installation) fail("uninstalled");
         const scopes = installation.scope.split(/[,\s]+/);
         if (!scopes.includes("read") || (write && !scopes.includes("write"))) fail("missing_grant");
-        const value = await fn(input, api);
+        const value = await fn(input, api, ctx.experimental_caller.pluginId);
         const output = dataContract[name].output.safeParse({ ok: true, value });
         if (!output.success) fail(write ? "unknown_outcome" : "rejected");
         if (name === "dataSubscribe")
@@ -100,12 +123,17 @@ export function registerDataRpc(
   ) {
     const { organizationId: org, teamId } = input;
     let sent = false;
-    async function request(query: string, variables: Record<string, unknown>, mutation = false) {
+    async function request(
+      endpoint: string,
+      query: string,
+      variables: Record<string, unknown>,
+      mutation = false,
+    ) {
       if (signal.aborted) fail("offline");
       sent = mutation;
       const r = await runtime.run(
         Linear.use((l) =>
-          l.request(org, { query, variables }, Schema.Unknown, { stream: bulk, data: true }),
+          l.request(org, { query, variables }, Schema.Unknown, { stream: bulk, data: endpoint }),
         ).pipe(Effect.result),
         signal,
       );
@@ -141,9 +169,15 @@ export function registerDataRpc(
           fail(mutation ? "unknown_outcome" : "rejected");
       }
     }
-    async function read(selection: string, defs = "", variables: Record<string, unknown> = {}) {
+    async function read(
+      endpoint: string,
+      selection: string,
+      defs = "",
+      variables: Record<string, unknown> = {},
+    ) {
       const args = [teamId ? "$teamId:String!" : "", defs].filter(Boolean).join(",");
       const data = await request(
+        endpoint,
         `query DataRead${args ? "(" + args + ")" : ""}{organization{id} ${teamId ? "team(id:$teamId){id}" : ""} ${selection}}`,
         { teamId, ...variables },
       );
@@ -155,6 +189,7 @@ export function registerDataRpc(
     async function check(issueId?: string, parentId?: string | null) {
       const data = grant.parse(
         await read(
+          issueId || parentId ? "issue" : teamId ? "team" : "organization",
           [
             issueId ? "issue(id:$issueId){id team{id}}" : "",
             parentId ? "parent:issue(id:$parentId){id team{id}}" : "",
@@ -179,6 +214,7 @@ export function registerDataRpc(
     ) {
       const data = envelope.parse(
         await request(
+          field.slice(0, field.indexOf("(")),
           `mutation DataWrite(${defs}){result:${field}{success ${selection ? "value:" + selection : ""}}}`,
           variables,
           true,
@@ -195,6 +231,7 @@ export function registerDataRpc(
       issueId?: string,
     ) {
       const data = await read(
+        issueId ? "issue" : field,
         `${issueId ? "issue(id:$issueId){id team{id}" : ""} result:${field}(first:$first,after:$after${filter ? ",filter:$filter" : ""}){nodes{${fields}} ${info}}${issueId ? "}" : ""}`,
         `$first:Int!,$after:String${filter ? ", $filter:" + filter[0] : ""}${issueId ? ", $issueId:String!" : ""}`,
         { first: p.first, after: p.after, filter: filter?.[1], issueId },
@@ -260,11 +297,11 @@ export function registerDataRpc(
         ]),
       ),
       dataIssue: method("dataIssue", async (p, a) => {
-        const row = z
-          .object({ result: owner.loose() })
-          .parse(
-            await a.read(`result:issue(id:$id){${issueFields}}`, "$id:String!", { id: p.id }),
-          ).result;
+        const row = z.object({ result: owner.loose() }).parse(
+          await a.read("issue", `result:issue(id:$id){${issueFields}}`, "$id:String!", {
+            id: p.id,
+          }),
+        ).result;
         if (row.team.id !== p.teamId) fail("missing_grant");
         return row;
       }),
@@ -300,7 +337,14 @@ export function registerDataRpc(
         const row = await a.mutate(
           "issueCreate(input:$input)",
           "$input:IssueCreateInput!",
-          { input: { ...p.fields, id: p.id, teamId: p.teamId } },
+          {
+            input: {
+              ...p.fields,
+              id: p.id,
+              teamId: p.teamId,
+              preserveSortOrderOnCreate: p.fields.sortOrder === undefined ? undefined : true,
+            },
+          },
           `issue{${issueFields}}`,
         );
         const i = owner.parse(row);
@@ -319,33 +363,63 @@ export function registerDataRpc(
         if (i.team.id !== p.teamId || i.id !== p.issueId) fail("unknown_outcome");
         return row;
       }),
-      dataComments: method("dataComments", async (p, a) => {
-        await a.check(p.issueId);
-        const rows = [];
-        let after: string | null = null;
-        for (;;) {
-          const page = z
-            .object({
-              nodes: z.array(
-                z.object({ id: z.string(), issueId: z.string(), createdAt: z.string() }).loose(),
-              ),
-              pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
-            })
-            .parse(
-              await a.page("comments", commentFields, { first: 100, after: after ?? undefined }, [
-                "CommentFilter",
-                { issue: { id: { eq: p.issueId } } },
-              ]),
-            );
-          if (page.nodes.some((c) => c.issueId !== p.issueId)) fail("missing_grant");
-          rows.push(...page.nodes);
-          if (!page.pageInfo.hasNextPage) break;
-          if (!page.pageInfo.endCursor || after === page.pageInfo.endCursor) fail("rejected");
-          after = page.pageInfo.endCursor;
-        }
-        return rows.sort(
+      dataComments: method("dataComments", async (p, a, caller) => {
+        const scope = JSON.stringify([
+          caller,
+          p.organizationId,
+          p.teamId,
+          p.issueId,
+          store.installation(p.organizationId)?.installedAt,
+        ]);
+        const resume = p.continuation ? cursors.get(p.continuation) : undefined;
+        if (p.continuation && (!resume || resume.scope !== scope || resume.expires <= Date.now()))
+          fail("expired_cursor");
+        const data = await a.read(
+          "comments",
+          `issue(id:$issueId){id team{id}} result:comments(last:100,before:$before,orderBy:createdAt,filter:$filter){nodes{${commentFields}} pageInfo{hasPreviousPage endCursor}}`,
+          "$issueId:String!,$before:String,$filter:CommentFilter!",
+          {
+            issueId: p.issueId,
+            before: resume?.before,
+            filter: { issue: { id: { eq: p.issueId } } },
+          },
+        );
+        const { issue, result } = z
+          .object({
+            issue: owner,
+            result: z.object({
+              nodes: z.array(comment),
+              pageInfo: z.object({
+                hasPreviousPage: z.boolean(),
+                endCursor: z.string().nullable(),
+              }),
+            }),
+          })
+          .parse(data);
+        if (
+          issue.id !== p.issueId ||
+          issue.team.id !== p.teamId ||
+          result.nodes.some((c) => c.issueId !== p.issueId)
+        )
+          fail("missing_grant");
+        const rows = [...(resume?.tail ?? []), ...result.nodes].sort(
           (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
         );
+        if (!result.pageInfo.hasPreviousPage) return { nodes: rows, continuation: null };
+        const before = result.pageInfo.endCursor;
+        const last = rows.at(-1);
+        if (!before || before === resume?.before || !last || !result.nodes.length) fail("rejected");
+        const split = rows.findIndex((c) => Date.parse(c.createdAt) === Date.parse(last.createdAt));
+        if (split < 0) fail("rejected");
+        return {
+          nodes: rows.slice(0, split),
+          continuation: remember({
+            scope,
+            before,
+            tail: rows.slice(split),
+            expires: Date.now() + 3600000,
+          }),
+        };
       }),
       dataCommentCreate: method(
         "dataCommentCreate",
@@ -410,7 +484,9 @@ export function registerDataRpc(
       }),
       dataAttachmentDelete: method("dataAttachmentDelete", async (p, a) => {
         const x = grant.parse(
-          await a.read("attachment(id:$id){issue{id team{id}} url}", "$id:String!", { id: p.id }),
+          await a.read("attachment", "attachment(id:$id){issue{id team{id}} url}", "$id:String!", {
+            id: p.id,
+          }),
         ).attachment;
         if (x?.issue.id !== p.issueId || x.issue.team.id !== p.teamId || x.url !== p.url)
           fail("missing_grant");

@@ -382,20 +382,22 @@ export class Linear extends Context.Service<
           admission: Admission = {},
         ): Effect.Effect<S["Type"], LinearCallError> => {
           const reservation = admission.data
-            ? gate.admitData(organizationId, now(), !!admission.stream)
+            ? gate.admitData(organizationId, now(), !!admission.stream, admission.data)
             : gate.take(organizationId, now(), admission);
           const wait = typeof reservation === "number" ? reservation : 0;
-          if (wait > 0) return Effect.fail(new LinearRateLimited({ retryAfterMs: wait }));
+          if (wait > 0)
+            return Effect.fail(new LinearRateLimited({ retryAfterMs: wait, local: true }));
           return authorized(
             organizationId,
             operation,
             schema,
             typeof reservation === "function" ? reservation : undefined,
             !!admission.stream,
+            admission.data,
           ).pipe(
             Effect.tapError((error) =>
               Effect.sync(() => {
-                if (error._tag !== "LinearRateLimited") return;
+                if (error._tag !== "LinearRateLimited" || error.local) return;
                 const at = now();
                 gate.block(organizationId, at + (error.retryAfterMs ?? DEFAULT_BLOCK_MS), at);
               }),
@@ -408,6 +410,7 @@ export class Linear extends Context.Service<
           schema: S,
           observe: ((headers: Headers) => void) | undefined,
           bulk: boolean,
+          endpoint?: string,
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
             Effect.flatMap((token) =>
@@ -419,10 +422,12 @@ export class Linear extends Context.Service<
                     Effect.flatMap((replacement) => {
                       if (replacement === token) return Effect.fail(unauthorized);
                       const retry = observe
-                        ? gate.admitData(organizationId, now(), bulk)
+                        ? gate.admitData(organizationId, now(), bulk, endpoint)
                         : undefined;
                       if (typeof retry === "number")
-                        return Effect.fail(new LinearRateLimited({ retryAfterMs: retry }));
+                        return Effect.fail(
+                          new LinearRateLimited({ retryAfterMs: retry, local: true }),
+                        );
                       return graphql(deps.fetch, replacement, operation, schema, now, retry);
                     }),
                   ),

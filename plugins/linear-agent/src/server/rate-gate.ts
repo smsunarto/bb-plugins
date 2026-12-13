@@ -34,7 +34,7 @@ export const DEFAULT_BLOCK_MS = 60_000;
 export interface Admission {
   stream?: boolean;
   /** Data-plane reads and writes share a smaller, rolling hourly allowance. */
-  data?: boolean;
+  data?: string;
   tokens?: number;
 }
 
@@ -49,6 +49,7 @@ interface Bucket {
   updatedAt: number;
   blockedUntil: number;
   dataUntil: number;
+  endpointUntil: Map<string, number>;
   usage: { at: number; points: number }[];
 }
 
@@ -67,6 +68,7 @@ export class RateGate {
       bucket = {
         tokens: BURST,
         dataUntil: 0,
+        endpointUntil: new Map(),
         usage: [],
         updatedAt: now,
         blockedUntil: this.blocks.load(organizationId) ?? 0,
@@ -94,13 +96,14 @@ export class RateGate {
 
   /** Charge the maximum query cost until Linear reports the actual cost.
    * A missing header leaves that conservative reservation in place. */
-  admitData(org: string, now: number, bulk: boolean) {
+  admitData(org: string, now: number, bulk: boolean, endpoint = "default") {
     const bucket = this.bucket(org, now);
     const usage = bucket.usage;
     while (usage[0] && usage[0].at + 3600000 <= now) usage.shift();
     const ceiling = bulk ? 1490 : 1500;
     const points = usage.reduce((sum, r) => sum + r.points, 0);
-    if (bucket.dataUntil > now) return bucket.dataUntil - now;
+    const until = Math.max(bucket.dataUntil, bucket.endpointUntil.get(endpoint) ?? 0);
+    if (until > now) return until - now;
     if (usage.length >= ceiling || points + 10000 > (bulk ? 1100000 : 1200000))
       return (usage[0]?.at ?? now) + 3600000 - now;
     const wait = this.take(org, now, { stream: bulk });
@@ -118,8 +121,13 @@ export class RateGate {
         const prefix = "x-ratelimit-" + kind;
         const remaining = headers.get(prefix + "-remaining");
         const until = Number(headers.get(prefix + "-reset"));
-        if (remaining !== null && Number(remaining) <= reserve && Number.isFinite(until))
-          bucket.dataUntil = Math.max(bucket.dataUntil, until);
+        if (remaining === null || Number(remaining) > reserve || !Number.isFinite(until)) continue;
+        if (kind === "endpoint-requests")
+          bucket.endpointUntil.set(
+            endpoint,
+            Math.max(bucket.endpointUntil.get(endpoint) ?? 0, until),
+          );
+        else bucket.dataUntil = Math.max(bucket.dataUntil, until);
       }
     };
   }
