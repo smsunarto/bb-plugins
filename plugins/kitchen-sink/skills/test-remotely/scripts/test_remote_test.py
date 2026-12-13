@@ -210,14 +210,14 @@ class RemoteTest(unittest.TestCase):
             data = r.git_source(self.root, 'scott/test', 'origin/main', 'origin')
         self.assertEqual(data['head'], head)
         self.assertEqual(data['base'], base)
-        push.assert_called_once_with(self.root, 'scott/test', 'origin', url)
+        push.assert_called_once_with(self.root, 'scott/test', 'origin', url, head)
 
     def test_main_guard_runs_before_push(self):
         with patch.object(r, 'command', side_effect=['main', 'a' * 40, 'b' * 40, 'b' * 40,
                                                     'https://github.com/other/example.git']) as calls:
             with self.assertRaises(ValueError):
                 r.git_source(self.root, 'main', 'origin/main', 'origin')
-            self.assertFalse(any(c.args[0] == 'but' for c in calls.call_args_list))
+            self.assertFalse(any('push' in c.args for c in calls.call_args_list))
 
     def test_checkout_refuses_moved_branch_and_reused_directory(self):
         source, data = self.source_file()
@@ -261,70 +261,67 @@ class RemoteTest(unittest.TestCase):
         with patch.object(r, 'command', side_effect=outputs[:5] + [f'{new}\trefs/heads/scott/test']) as calls:
             with self.assertRaisesRegex(ValueError, 'changed ownership'):
                 r.publish_fix(self.root, source)
-            self.assertFalse(any(c.args[0] == 'but' for c in calls.call_args_list))
+            self.assertFalse(any('push' in c.args for c in calls.call_args_list))
 
-    def test_sync_result_updates_once_without_overwriting_local_work(self):
+    def test_push_preflight_checks_destination_and_pins_only_one_ref(self):
+        _, data = self.source_file()
+        for destination in ['git@github.com:someone-else/example.git', data['remote'] + '\n' + data['remote']]:
+            with patch.object(r, 'command', return_value=destination) as calls:
+                with self.assertRaisesRegex(ValueError, 'push URL differs'):
+                    r.push_branch(self.root, data['branch'], 'origin', data['remote'], data['head'])
+                self.assertEqual(calls.call_count, 1)
+        with patch.object(r, 'command', return_value='git@github.com:example-owner/example.git') as calls:
+            r.push_branch(self.root, data['branch'], 'origin', data['remote'], data['head'])
+        preview, push = calls.call_args_list[-2:]
+        self.assertIn('--dry-run', preview.args)
+        self.assertEqual(push.args[-3:], ('--', 'origin', data['head'] + ':refs/heads/scott/test'))
+        self.assertNotIn('--force', push.args)
+
+    def test_fast_forward_preserves_other_work(self):
         source, data = self.source_file()
-        data['head'] = 'c' * 40
+        remote = self.root / 'remote'
+        repo = self.root / 'controller'
+        git = ('git', '-C', str(remote))
+        local = ('git', '-C', str(repo))
+        r.command('git', 'init', '-q', '-b', data['branch'], str(remote))
+        def commit(text):
+            (remote / 'app').write_text(text)
+            r.command(*git, 'add', 'app')
+            r.command(*git, '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                      '-c', 'commit.gpgSign=false', 'commit', '-qm', text)
+            return r.command(*git, 'rev-parse', 'HEAD').strip()
+        data['remote'] = str(remote)
+        data['initial_head'] = commit('start')
+        r.command('git', 'clone', '-q', str(remote), str(repo))
+        data['head'] = commit('tested')
         source.write_text(json.dumps(data))
-        with patch.object(r, 'command', side_effect=[data['remote'], 'd' * 40]) as calls:
-            with self.assertRaisesRegex(ValueError, 'Local task branch changed'):
-                r.sync_result(self.root, source)
-            self.assertFalse(any(c.args[0] == 'but' for c in calls.call_args_list))
-        with patch.object(r, 'command', side_effect=[data['remote'], data['initial_head'], '', data['head'], '',
-                                                    'app\0', json.dumps({'uncommittedChanges': [], 'stacks': []}), 'clean preview', '', data['head']]):
-            self.assertTrue(r.sync_result(self.root, source, apply=True)['updated'])
-        with patch.object(r, 'command', side_effect=[data['remote'], data['head']]):
-            self.assertFalse(r.sync_result(self.root, source)['updated'])
-
-
-    def test_sync_default_only_previews(self):
-        source, data = self.source_file()
-        data['head'] = 'c' * 40
+        self.assertIn('app', r.sync_result(repo, source)['preview'])
+        self.assertEqual(r.command(*local, 'rev-parse', 'HEAD').strip(), data['initial_head'])
+        (repo / 'app').write_text('dirty')
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            r.sync_result(repo, source, apply=True)
+        (repo / 'app').write_text('start')
+        (repo / 'other').write_text('keep')
+        self.assertTrue(r.sync_result(repo, source, apply=True)['updated'])
+        self.assertEqual((repo / 'app').read_text(), 'tested')
+        self.assertEqual((repo / 'other').read_text(), 'keep')
+        self.assertFalse(r.sync_result(repo, source, apply=True)['updated'])
+        r.command(*local, 'switch', '-qc', 'another')
+        data['initial_head'] = data['head']
+        data['head'] = commit('later')
         source.write_text(json.dumps(data))
-        with patch.object(r, 'command', side_effect=[data['remote'], data['initial_head'], '', data['head'], '',
-                                                    'app\0', json.dumps({'uncommittedChanges': [], 'stacks': []}),
-                                                    'conflict requiring review']) as calls:
-            result = r.sync_result(self.root, source)
-        self.assertFalse(result['updated'])
-        self.assertEqual(result['preview'], 'conflict requiring review')
-        self.assertIn('--dry-run', calls.call_args_list[-1].args)
-
-    def test_push_preflight_blocks_wrong_destination_and_ancestor_changes(self):
-        url = 'https://github.com/example-owner/example.git'
-        state = {'stacks': [{'branches': [{'name': 'scott/test'}]}]}
-        with patch.object(r, 'command', side_effect=[json.dumps({'push_remote': 'fork'})]) as calls:
-            with self.assertRaisesRegex(ValueError, 'push remote differs'):
-                r.push_branch(self.root, 'scott/test', 'origin', url)
-            self.assertFalse(any(c.args[:2] == ('but', 'push') for c in calls.call_args_list))
-        with patch.object(r, 'command', side_effect=[json.dumps({'push_remote': 'origin'}),
-                                                    'git@github.com:someone-else/example.git']) as calls:
-            with self.assertRaisesRegex(ValueError, 'push URL differs'):
-                r.push_branch(self.root, 'scott/test', 'origin', url)
-        state['stacks'][0]['branches'].append({'name': 'other-work'})
-        with patch.object(r, 'command', side_effect=[json.dumps({'push_remote': 'origin'}), url,
-                                                    json.dumps(state), 'a' * 40, '']) as calls:
-            with self.assertRaisesRegex(ValueError, 'ancestor branch'):
-                r.push_branch(self.root, 'scott/test', 'origin', url)
-            self.assertFalse(any(c.args[:2] == ('but', 'push') for c in calls.call_args_list))
-        state['stacks'][0]['branches'].pop()
-        with patch.object(r, 'command', side_effect=[json.dumps({'push_remote': 'origin'}),
-                                                    'git@github.com:example-owner/example.git', json.dumps(state), '', '']) as calls:
-            r.push_branch(self.root, 'scott/test', 'origin', url)
-        self.assertEqual(calls.call_args_list[-2].args, ('but', 'push', 'scott/test', '--dry-run'))
-        self.assertEqual(calls.call_args_list[-1].args, ('but', 'push', 'scott/test'))
-
-    def test_sync_result_stops_on_overlapping_uncommitted_edits(self):
-        source, data = self.source_file()
-        data['head'] = 'c' * 40
+        self.assertTrue(r.sync_result(repo, source, apply=True)['updated'])
+        self.assertEqual((repo / 'app').read_text(), 'tested')
+        self.assertEqual(r.command(*local, 'branch', '--show-current').strip(), 'another')
+        data['head'] = commit('moved')
         source.write_text(json.dumps(data))
-        state = {'uncommittedChanges': [{'filePath': 'app'}], 'stacks': []}
-        with patch.object(r, 'command', side_effect=[data['remote'], data['initial_head'], '', data['head'], '',
-                                                    'app\0', json.dumps(state)]) as calls:
-            with self.assertRaisesRegex(ValueError, 'Uncommitted local changes overlap'):
-                r.sync_result(self.root, source)
-            self.assertFalse(any(c.args[:3] == ('but', 'branch', 'update') for c in calls.call_args_list))
-
+        with self.assertRaisesRegex(ValueError, 'Local task branch changed'):
+            r.sync_result(repo, source, apply=True)
+        data['initial_head'] = r.command(*local, 'rev-parse', data['branch']).strip()
+        source.write_text(json.dumps(data))
+        commit('unexpected')
+        with self.assertRaisesRegex(ValueError, 'Remote tip'):
+            r.sync_result(repo, source, apply=True)
 
 
 if __name__ == '__main__':

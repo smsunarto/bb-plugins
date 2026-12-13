@@ -125,7 +125,7 @@ test("a checked-out branch with no commits of its own, such as main, shows no ca
       provider: "git",
       checkedOut: BRANCH,
       uncommitted: files(2),
-      stacks: [{ key: BRANCH, branches: [main], assigned: [] }],
+      stacks: [{ key: BRANCH, branches: [main] }],
     }),
   );
   const { slot } = renderThread(thread);
@@ -161,7 +161,7 @@ test("work already pushed with an open pull request offers no Ship it, whatever 
   const thread = row(
     workspace({
       uncommitted: files(5),
-      stacks: [{ key: BRANCH, branches: [pushed], assigned: [] }],
+      stacks: [{ key: BRANCH, branches: [pushed] }],
     }),
     true,
     open,
@@ -188,9 +188,7 @@ test("a pushed branch with no pull request, or commits the remote lacks, can sti
   const remote = { ref: `origin/${BRANCH}`, name: BRANCH };
   const of = (overrides: Partial<Branch>) =>
     canShip(
-      summarize(
-        row(workspace({ stacks: [{ key: BRANCH, branches: [branch(overrides)], assigned: [] }] })),
-      )!,
+      summarize(row(workspace({ stacks: [{ key: BRANCH, branches: [branch(overrides)] }] })))!,
     );
   expect(of({ remote, status: "pushed", push: "none", ahead: 0 })).toBe(true);
   expect(of({ remote, status: "ahead" })).toBe(true);

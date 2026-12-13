@@ -1,22 +1,14 @@
 /**
  * Create PR: the agent's job, not a form's. A visible child of the thread,
  * on the thread's checkout, reads the branch, writes the title and
- * description, and opens the pull request with the checkout's own driver
- * (`but pr new`, or native Git and `gh`). Ported from gitbutler
- * (`src/server/rpc/request-review.ts`, `lib/review-requests.ts`,
- * `lib/prompts.ts`), with its prompts unchanged.
+ * description, and opens the pull request with Git and gh.
  *
  * One child per branch and checkout: which child is for which branch is kept
  * in plugin KV, so a second Create PR while one runs returns that one.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
-import {
-  describeProblem,
-  findBranch,
-  type Placement,
-  type WorkspaceValue,
-} from "../core/change.ts";
+import { describeProblem, findBranch, type Placement } from "../core/change.ts";
 import { message, type HostCalls } from "./host-calls.ts";
 import { fenced, quote } from "./review-start.ts";
 import { isNotFound } from "./placement.ts";
@@ -33,55 +25,40 @@ type Entry = { branch: string; threadId: string };
 
 const kvKey = ({ hostId, path }: Placement) => `publish:${hostId}:${path}`;
 
-/** What the PR child is told: gitbutler's prompt for the checkout's driver, its commands filled in. */
-export function publishPrompt(
-  branch: string,
-  path: string,
-  provider: WorkspaceValue["provider"],
-): string {
+export function publishPrompt(branch: string, path: string): string {
   const name = quote(branch);
-  if (provider === "git")
-    return files.read("create-pr-git", {
-      show: fenced(`cd ${quote(path)}
+  return files.read("create-pr", {
+    show: fenced(`cd ${quote(path)}
 git status --short --branch
 git log --oneline --decorate -20 ${name}
 git diff HEAD`),
-      configuration: fenced(`git config --get ${quote(`branch.${branch}.pushRemote`)}
+    configuration: fenced(`git config --get ${quote(`branch.${branch}.pushRemote`)}
 git config --get 'remote.pushDefault'
-git config --get 'gitbutler.project.pushremote'
 git config --get ${quote(`branch.${branch}.remote`)}
 git config --get ${quote(`branch.${branch}.merge`)}
-git config --get 'gitbutler.project.targetref'
 git for-each-ref --format='%(refname) %(upstream)' ${quote(`refs/heads/${branch}`)}
 git remote`),
-    });
-  return files.read("create-pr", {
-    show: fenced(`cd ${quote(path)}\nbut show ${name}`),
-    prNew: fenced(`but pr new ${name} -F <file>`),
   });
 }
 
 /**
  * Before an agent publishes a branch (Create PR, Ship it, Ship all), the
  * checkout's host points an upstream naming another branch at the branch's
- * own name on its push remote, so the `but pr new` or `git push` the agent
+ * own name on its push remote, so the `git push` the agent
  * runs never publishes it onto another branch's name. It writes only
  * config, so a head that moved since the last read does not stop it. Null
  * when it is ready, else why not.
  */
 export function createTrackOwnName(deps: {
-  store: Store;
   host: Pick<HostCalls, "vcsAction">;
   actionDeadlineMs: number;
 }) {
   return async function track(placement: Placement, branch: string): Promise<string | null> {
-    const readAs = deps.store.readAs(placement.hostId, placement.path);
     try {
       const result = await deps.host.vcsAction(
         placement.hostId,
         {
           path: placement.path,
-          readAs,
           action: { kind: "track", branch },
           expected: { head: null, target: null },
         },
@@ -157,7 +134,7 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
     threadId: string,
     branchName: string,
     head: string,
-  ): { refused: string } | { refused: null; placement: Placement; workspace: WorkspaceValue } {
+  ): { refused: string } | { refused: null; placement: Placement } {
     const where = store.placement(threadId);
     if (where?.state !== "checkout") return { refused: "This thread has no checkout." };
     const workspace = store.local(where.placement.hostId, where.placement.path).read?.value;
@@ -166,17 +143,12 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
       return { refused: `${branchName} is not in this checkout any more.` };
     if (branch.head !== head)
       return { refused: "The branch changed since you looked. Review it and try again." };
-    if (workspace.provider === "git" && workspace.checkedOut !== branchName)
+    if (workspace.checkedOut !== branchName)
       return { refused: `${branchName} is no longer checked out here. Refresh and try again.` };
-    return { refused: null, placement: where.placement, workspace };
+    return { refused: null, placement: where.placement };
   }
 
-  async function spawn(
-    threadId: string,
-    placement: Placement,
-    workspace: WorkspaceValue,
-    branch: string,
-  ) {
+  async function spawn(threadId: string, placement: Placement, branch: string) {
     const parent = await bb.sdk.threads.get({ threadId });
     const child = await bb.sdk.threads.spawn({
       projectId: parent.projectId,
@@ -186,7 +158,7 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
       visibility: "visible",
       title: `Create PR for ${branch}`,
       pluginMetadata: { kind: "publish", branch, hostId: placement.hostId, path: placement.path },
-      prompt: publishPrompt(branch, placement.path, workspace.provider),
+      prompt: publishPrompt(branch, placement.path),
     });
     const entries = (await bb.storage.kv.get<Entry[]>(kvKey(placement))) ?? [];
     await bb.storage.kv.set(kvKey(placement), [
@@ -219,14 +191,14 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
             // Re-check inside the checkout lock in case the branch or head moved while queued.
             const current = locate(threadId, branch, head);
             if (current.refused !== null) return { ok: false, message: current.refused };
-            const { placement, workspace } = current;
+            const { placement } = current;
             const running = (await requestsAt(placement, { strict: true })).find(
               (request) => request.branch === branch && request.running,
             );
             if (running) return { ok: true, threadId: running.threadId };
             const refused = await deps.track(placement, branch);
             if (refused !== null) return { ok: false, message: refused };
-            return { ok: true, threadId: await spawn(threadId, placement, workspace, branch) };
+            return { ok: true, threadId: await spawn(threadId, placement, branch) };
           } catch (error) {
             return { ok: false, message: message(error) };
           }

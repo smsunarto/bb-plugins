@@ -561,7 +561,7 @@ export const COMPONENTS = {
       { name: "paths", kind: "list", optional: true },
     ],
     summary:
-      'files changed in this thread\'s checkout with +/- and diffs; target: omit for the branch\'s work incl. uncommitted, "uncommitted", or a git commit sha from `git rev-parse --short <branch>` (`but`/`jj` commit ids fail); paths filters',
+      'files changed in this thread\'s checkout with +/- and diffs; target: omit for the branch\'s work incl. uncommitted, "uncommitted", or a git commit sha from `git rev-parse --short <branch>`; paths filters',
   },
   Commits: {
     group: "Project",

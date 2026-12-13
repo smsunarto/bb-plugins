@@ -13,7 +13,7 @@
  * That carry-over is deliberate: while `gh` cannot answer, a write still
  * applies the fork rule as GitHub last answered it, rather than dropping
  * it. The rule redirects only the branches it matches: the default branch
- * that answer names, and a GitButler branch with no upstream yet. Such a
+ * that answer names. Such a
  * redirect can only add `origin`, the user's own repository, under the
  * branch's own name: never the upstream project, another remote, or another
  * branch's name. A branch the rule does not match follows ordinary routing,

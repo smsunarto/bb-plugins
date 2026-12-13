@@ -1,8 +1,4 @@
-import {
-  definePluginApp,
-  experimental_THREAD_INFO_ROW_GROUPS,
-  experimental_THREAD_INFO_SECTION_GROUPS,
-} from "@get-bb/plugin-sdk/app";
+import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { ChangesTab } from "./changes-tab.tsx";
 import { ChangeDirective } from "./chat-card.tsx";
 import { DIRECTIVE_ID } from "../core/directive.ts";
@@ -15,12 +11,7 @@ import { ReviewPanel, ReviewSidebar, useReviewBadge, useReviewTitle } from "./re
 import { ReviewTab } from "./review-tab.tsx";
 import { PatchFileOpener } from "./patch-file-opener.tsx";
 import { mountPullRequestLinks } from "./pr-links.ts";
-import {
-  BranchesInfoSection,
-  headerActionItem,
-  PullRequestInfoRow,
-  useHeaderActionData,
-} from "./thread-info.tsx";
+import { headerActionItem, useHeaderActionData } from "./thread-info.tsx";
 
 export default definePluginApp((app) => {
   // The thread's Change, in its Source Control tab. Shown for threads with an environment; the tab
@@ -61,20 +52,6 @@ export default definePluginApp((app) => {
   app.contentScripts.register({
     id: "pr-links",
     mount: ({ signal }) => mountPullRequestLinks(document, signal),
-  });
-  // The Info tab's GitButler branches, before bb's Commits (10): they name what those are on.
-  app.slots.experimental_threadInfoSection({
-    id: "branches",
-    group: experimental_THREAD_INFO_SECTION_GROUPS.changes,
-    order: 5,
-    component: BranchesInfoSection,
-  });
-  // The Info tab's Pull request row for a GitButler thread, where bb's own reads gitbutler/workspace.
-  app.slots.experimental_threadInfoRow({
-    id: "pull-request",
-    group: experimental_THREAD_INFO_ROW_GROUPS.pullRequest,
-    order: 11,
-    component: PullRequestInfoRow,
   });
   // A card above the composer of a thread whose agent watches pull requests: their checks, and
   // Unwatch. Mounted for every thread composer, so a thread with no watch reads one stored row.

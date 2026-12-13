@@ -29,7 +29,7 @@ export type Question = {
  */
 const ASK_PERMISSION = "auto";
 
-const TOOL_NAMES = { git: "Git", gh: "the GitHub CLI", but: "the GitButler CLI" } as const;
+const TOOL_NAMES = { git: "Git", gh: "the GitHub CLI" } as const;
 
 /** The question as the thread shows it: the line it was asked from, then the text. */
 export function questionText({ text, path, line, old }: Question): string {

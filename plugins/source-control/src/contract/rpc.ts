@@ -15,7 +15,6 @@ import {
 } from "../core/checkout-work.ts";
 import { MAX_FIX_CHECKS, newThreadRequestSchema } from "../core/fix-checks.ts";
 import { mergePolicySchema } from "../core/merge.ts";
-import { oplogSchema } from "../core/oplog.ts";
 import { BASE_HISTORY_MAX, baseHistorySchema, commitIdSchema } from "../core/history.ts";
 import {
   checksValueSchema,
@@ -151,14 +150,6 @@ export const sourceControlContract = defineRpcContract({
       })
       .strict(),
     output: readOf(checkoutPatchesSchema),
-  },
-  /** GitButler's recent operations on the thread's checkout, newest first. Read only. */
-  oplog: {
-    input: z.object({ threadId: threadIdSchema }).strict(),
-    output: z.discriminatedUnion("ok", [
-      z.object({ ok: z.literal(true), value: oplogSchema }).strict(),
-      z.object({ ok: z.literal(false), problem: problemSchema }).strict(),
-    ]),
   },
   /** The target's commits under the common base `from`, newest first. Immutable per base, so never tagged. */
   baseHistory: {
@@ -487,7 +478,7 @@ export const sourceControlContract = defineRpcContract({
   },
   /**
    * An old `::code-review` card's target as a Change, keyed by
-   * `pr:<owner>/<repo>#<n>` or `branch:<GitButler branch id>`.
+   * `pr:<owner>/<repo>#<n>` or `branch:<legacy branch id>`.
    */
   legacyChange: {
     input: z
@@ -531,7 +522,7 @@ export const sourceControlContract = defineRpcContract({
    */
   createPullRequest: {
     experimental_description:
-      "Create PR for `branch` of the thread's checkout, only while the branch is still at `head`: starts a visible child thread that reads the branch, writes the title and description, and opens the pull request with GitButler or native Git and gh. Returns the child already running for that branch instead of starting another.",
+      "Create PR for `branch` of the thread's checkout, only while the branch is still at `head`: starts a visible child thread that reads the branch, writes the title and description, and opens the pull request with Git and gh. Returns the child already running for that branch instead of starting another.",
     input: z
       .object({
         threadId: threadIdSchema,
@@ -662,11 +653,6 @@ export const sourceControlContract = defineRpcContract({
     input: z.object({ key: changeKeySchema }).strict(),
     output: conversationResultSchema,
     tags: (input: { key: string }) => [changeTag(input.key as ChangeKey)],
-  },
-  /** Reads a GitButler workspace as plain git, or by what it is again. Stored per checkout. */
-  setReadAs: {
-    input: z.object({ threadId: threadIdSchema, readAs: z.enum(["auto", "git"]) }).strict(),
-    output: z.object({ ok: z.literal(true) }).strict(),
   },
   fixChecksPrompt: {
     experimental_description:

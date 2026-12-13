@@ -140,37 +140,6 @@ export function createWatch(deps: {
       yield* local.withCheckoutPermit(local.readCheckout(where.placement));
       if (watching.length > 0) yield* settleWatched(watching, where.placement);
     }),
-    /** A thread's turn ended: in a GitButler checkout, its commands may have named another branch. */
-    turnEnded: Effect.fnUntraced(function* (threadId: string) {
-      const where = store.placement(threadId);
-      if (where?.state !== "checkout") return;
-      const { placement } = where;
-      if (store.local(placement.hostId, placement.path).read?.value.provider !== "gitbutler")
-        return;
-      const threads = yield* local.turnEnded(threadId, placement);
-      yield* settleWatched(threads.filter(watched), placement);
-    }),
-    /**
-     * The thread's Change as of now, for a caller that cannot wait for the
-     * turn to end: its checkout is read, then the `but` commands it ran since
-     * its branch was last worked out. A branch answer kept from before the
-     * thread's latest commit would otherwise name no branch, or an old one.
-     */
-    settleNow: Effect.fnUntraced(function* (threadId: string) {
-      yield* deps.refresh(threadId);
-      const where = store.placement(threadId);
-      if (where?.state !== "checkout") return;
-      const { placement } = where;
-      if (store.local(placement.hostId, placement.path).read?.value.provider !== "gitbutler")
-        return;
-      yield* local.turnEnded(threadId, placement).pipe(Effect.ignore);
-      yield* settleWatched([threadId], placement);
-    }),
-    /** A background recheck moved a thread's branch. */
-    branchMayHaveChanged: Effect.fnUntraced(function* (threadId: string) {
-      const where = store.placement(threadId);
-      if (!watched(threadId) || where?.state !== "checkout") return;
-      yield* settleWatched([threadId], where.placement);
-    }),
+    settleNow: deps.refresh,
   };
 }

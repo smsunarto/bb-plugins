@@ -449,7 +449,7 @@ function checkoutRow(forge: CheckoutChange["forge"], name: string | null = "scot
     uncommitted: [],
     moreUncommitted: 0,
     conflicted: [],
-    stacks: [{ key: only.name, branches: [only], assigned: [] }],
+    stacks: [{ key: only.name, branches: [only] }],
     target: { ref: "origin/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
   };
   return {
@@ -460,7 +460,7 @@ function checkoutRow(forge: CheckoutChange["forge"], name: string | null = "scot
       path: workspace.path,
       environmentId: "e",
     },
-    readAsGit: false,
+    readOnly: false,
     branch: name,
     key: name ? KEY : null,
     local: { read: { value: workspace, at: 1 }, problem: null },

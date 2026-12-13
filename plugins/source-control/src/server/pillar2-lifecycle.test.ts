@@ -17,7 +17,6 @@ import { createPublish } from "./publish.ts";
 import { createRemembered } from "./remembered.ts";
 import { createReviewStart } from "./review-start.ts";
 import { openStore } from "./store.ts";
-import { createThreadBranches } from "./thread-branches.ts";
 
 const KEY = changeKeySchema.parse("gh:acme/api:acme:feat/x");
 const PLACEMENT = {
@@ -157,7 +156,6 @@ test("local.unreachable is gated by monotonic order so slow range failure cannot
       workspace: async () => ({ ok: true, value: { state: "workspace", value: ws } }),
     } as never,
     placements,
-    branches: {} as never,
     share: (_k, work) => work,
     announce: () => {},
     now: () => 1_000,
@@ -616,9 +614,6 @@ test("fix-checks, checkout-chat, and actions return clean error unions and bound
       connected: () => Effect.succeed(true),
     } as never,
     startRefresh: () => Effect.void,
-    refresh: () => Effect.void,
-    renamed: async () => {},
-    announce: () => {},
     actionDeadlineMs: 30,
     hostDeadlineMs: 30,
   });
@@ -632,7 +627,7 @@ test("fix-checks, checkout-chat, and actions return clean error unions and bound
   expect(res).toMatchObject({ status: "failed", problem: { kind: "failed" } });
 });
 
-test("forge publisher shares freshness across readers (BBP-116) and thread-branches clears timers on dispose", async () => {
+test("forge publisher shares freshness across readers (BBP-116)", async () => {
   let clock = 1_000;
   const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
   onTestFinished(() => harness.lifecycle.dispose());
@@ -652,7 +647,5 @@ test("forge publisher shares freshness across readers (BBP-116) and thread-branc
   expect(begin.due(KEY)).toBe(false);
   expect(begin.due(KEY, "host-a")).toBe(false);
 
-  // thread-branches disposes cleanly without throwing.
-  createThreadBranches(bb, () => {});
   await harness.lifecycle.dispose();
 });

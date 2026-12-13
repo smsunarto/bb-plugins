@@ -75,15 +75,15 @@ export function makeWorkspace(
   const only = branch ?? makeBranch();
   const path = rest.path ?? "/work/bb-plugins";
   return {
-    provider: "gitbutler",
+    provider: "git",
     path,
     commonDir: `${path}/.git`,
-    checkedOut: null,
+    checkedOut: only.name,
     github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
     uncommitted: [],
     moreUncommitted: 0,
     conflicted: [],
-    stacks: [{ key: only.name, branches: [only], assigned: [] }],
+    stacks: [{ key: only.name, branches: [only] }],
     target: { ref: "origin/main", head: "a41c9e2", behind: 0, base: null, lastFetched: null },
     ...rest,
   };
@@ -131,7 +131,7 @@ export function makeCheckoutChange(
       path: value.path,
       environmentId: "env",
     },
-    readAsGit: false,
+    readOnly: false,
     branch,
     key: branch ? makeKey(branch) : null,
     local: { read: { value, at: localAt ?? now }, problem: null },

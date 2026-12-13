@@ -19,6 +19,7 @@ import {
   readAgo,
   tabView,
   changeKeyForBranch,
+  findBranch,
   uncommittedCount,
   type Branch,
   type CheckoutChange,
@@ -83,7 +84,6 @@ import {
 } from "./ui.tsx";
 import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";
-import { HistoryCard } from "./history.tsx";
 import { OtherMachinesCard } from "./other-machines.tsx";
 import { CARD, StackLane, UncommittedCard, stackHolds } from "./workspace-lane.tsx";
 import { attentionChips, summarize } from "../core/status.ts";
@@ -221,8 +221,6 @@ function ChangesBody({
   onRefetch,
   onRetry,
   retrying,
-  onReadAs,
-  switching,
 }: {
   threadId: string;
   view: TabView;
@@ -234,8 +232,6 @@ function ChangesBody({
   onRefetch: () => void;
   onRetry: () => void;
   retrying: boolean;
-  onReadAs: (mode: "auto" | "git") => void;
-  switching: boolean;
 }) {
   if (view.kind === "loading") {
     return readError ? (
@@ -260,8 +256,6 @@ function ChangesBody({
         problem={view.problem}
         onRetry={onRetry}
         retrying={retrying}
-        onReadAsGit={() => onReadAs("git")}
-        switching={switching}
       />
     );
   }
@@ -269,16 +263,12 @@ function ChangesBody({
   return (
     <>
       {view.stale ? (
-        <StaleBanner
-          problem={view.stale}
-          onRetry={onRetry}
-          retrying={retrying}
-          onReadAsGit={() => onReadAs("git")}
-          switching={switching}
-        />
+        <StaleBanner problem={view.stale} onRetry={onRetry} retrying={retrying} />
       ) : null}
-      {checkout.readAsGit ? (
-        <ReadAsGitNote onRestore={() => onReadAs("auto")} switching={switching} />
+      {checkout.readOnly ? (
+        <p className="px-3 py-2 text-xs text-muted-foreground">
+          This internal workspace branch is read-only. Use a separate Git worktree to make changes.
+        </p>
       ) : null}
       <ReadyBody threadId={threadId} row={checkout} view={view} vcs={vcs} readState={readState} />
     </>
@@ -302,18 +292,11 @@ const ChangesView = memo(function ChangesView({
   onRefetch: () => void;
 }) {
   const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshThread" });
-  const readAs = useRpcMutation({ contract: sourceControlContract, method: "setReadAs" });
   const [actionError, setActionError] = useState<string | null>(null);
   const onRetry = () => {
     setActionError(null);
     void refresh.mutate({ threadId, reprobe: true }).catch((error: unknown) => {
       setActionError(error instanceof Error ? error.message : "Couldn't refresh this checkout.");
-    });
-  };
-  const onReadAs = (mode: "auto" | "git") => {
-    setActionError(null);
-    void readAs.mutate({ threadId, readAs: mode }).catch((error: unknown) => {
-      setActionError(error instanceof Error ? error.message : "Couldn't change checkout reader.");
     });
   };
   const view = tabView(row);
@@ -334,7 +317,6 @@ const ChangesView = memo(function ChangesView({
           <PullStatus
             outcome={vcs.outcomes.get(WORKSPACE)}
             targetHead={workspace.target?.head ?? null}
-            native={workspace.provider === "git"}
             running={vcs.running.has(WORKSPACE)}
             busy={vcs.busy}
             dispatch={vcs.dispatch}
@@ -353,8 +335,6 @@ const ChangesView = memo(function ChangesView({
             onRefetch={onRefetch}
             onRetry={onRetry}
             retrying={refresh.isPending}
-            onReadAs={onReadAs}
-            switching={readAs.isPending}
           />
         </div>
       </div>
@@ -382,7 +362,7 @@ function ReadyBody({
     [],
   );
   const { workspace } = view;
-  const native = workspace.provider === "git";
+
   const hostId = row.placement.hostId;
   // The thread's own branch is the row's Change; the others are keyed as the nav keys them.
   const keyOf = useCallback(
@@ -390,16 +370,15 @@ function ReadyBody({
       branch.name === row.branch ? row.key : changeKeyForBranch(hostId, workspace, branch),
     [row.branch, row.key, hostId, workspace],
   );
-  const branches = useMemo(() => commitBranches(workspace), [workspace]);
+  const commitBranch = findBranch(workspace, workspace.checkedOut);
   const uncommittedOutcome = vcs.outcomes.get(UNCOMMITTED);
   const commitControl = useMemo(
     () =>
-      row.readAsGit ? null : (
+      row.readOnly ? null : (
         <CommitControl
           changes={workspace.uncommitted}
           more={workspace.moreUncommitted}
-          branches={branches}
-          preferred={row.branch}
+          branch={commitBranch}
           targetHead={workspace.target?.head ?? null}
           outcome={uncommittedOutcome}
           running={vcs.running}
@@ -408,12 +387,11 @@ function ReadyBody({
         />
       ),
     [
-      row.readAsGit,
-      row.branch,
+      row.readOnly,
       workspace.uncommitted,
       workspace.moreUncommitted,
       workspace.target?.head,
-      branches,
+      commitBranch,
       uncommittedOutcome,
       vcs.running,
       vcs.busy,
@@ -457,12 +435,12 @@ function ReadyBody({
             stackForges={row.stackForges}
             behind={workspace.target?.behind ?? 0}
             targetHead={workspace.target?.head ?? null}
-            native={native}
+
             outcomes={vcs.outcomes}
             running={vcs.running}
             busy={vcs.busy}
             dispatch={vcs.dispatch}
-            readOnly={row.readAsGit}
+            readOnly={row.readOnly}
             expanded={stackHolds(stack, expanded) ? expanded : null}
             onToggleCommit={toggleCommit}
           />
@@ -470,11 +448,7 @@ function ReadyBody({
         {workspace.stacks.length === 0 ? (
           <EmptyState
             messageClassName="m-0"
-            message={
-              native
-                ? "This checkout has a detached HEAD, so there is no branch to show."
-                : "No branches are applied in this GitButler workspace."
-            }
+            message={"This checkout has a detached HEAD, so there is no branch to show."}
           />
         ) : null}
         {baseTarget ? <BaseCard threadId={threadId} target={baseTarget} className={CARD} /> : null}
@@ -487,18 +461,9 @@ function ReadyBody({
             className={CARD}
           />
         ) : null}
-        {native ? null : <HistoryCard threadId={threadId} path={workspace.path} className={CARD} />}
       </div>
     </>
   );
-}
-
-/** Where a commit may go: any applied branch in GitButler, the checked-out one in plain git. */
-function commitBranches(workspace: WorkspaceValue): Branch[] {
-  const all = workspace.stacks.flatMap((stack) => stack.branches);
-  return workspace.provider === "git"
-    ? all.filter((branch) => branch.name === workspace.checkedOut)
-    : all;
 }
 
 function LoadingBody() {
@@ -544,16 +509,11 @@ function StaleBanner({
   problem,
   onRetry,
   retrying,
-  onReadAsGit,
-  switching,
 }: {
   problem: Problem;
   onRetry(): void;
   retrying: boolean;
-  onReadAsGit(): void;
-  switching: boolean;
 }) {
-  const noBut = problem.kind === "tool-missing" && problem.tool === "but";
   return (
     <output
       data-testid="sc-stale"
@@ -572,44 +532,10 @@ function StaleBanner({
       >
         {retrying ? "Trying…" : "Try again"}
       </CompactButton>
-      {noBut ? (
-        <CompactButton
-          size="sm"
-          variant="ghost"
-          className={COARSE_TARGET_CLASS}
-          onClick={onReadAsGit}
-          disabled={switching}
-        >
-          Read as plain git
-        </CompactButton>
-      ) : null}
     </output>
   );
 }
 
-function ReadAsGitNote({ onRestore, switching }: { onRestore(): void; switching: boolean }) {
-  return (
-    <div
-      data-testid="sc-read-as-git"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-hairline px-3 max-md:px-4 @md:px-4 py-2"
-    >
-      <span className="min-w-0 grow basis-40 text-xs leading-4 text-muted-foreground">
-        This GitButler workspace is read as plain git.
-      </span>
-      <CompactButton
-        size="sm"
-        variant="ghost"
-        className={COARSE_TARGET_CLASS}
-        onClick={onRestore}
-        disabled={switching}
-      >
-        Read as GitButler
-      </CompactButton>
-    </div>
-  );
-}
-
-/** "Ask agent to fix" (board C): a thread on the checkout's host to install the missing tool. */
 function AskToFix({ threadId }: { threadId: string }) {
   const navigate = useBbNavigate();
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "askToFix" });
@@ -650,18 +576,13 @@ function FailedBody({
   problem,
   onRetry,
   retrying,
-  onReadAsGit,
-  switching,
 }: {
   threadId: string;
   problem: Problem;
   onRetry(): void;
   retrying: boolean;
-  onReadAsGit(): void;
-  switching: boolean;
 }) {
   const detail = "detail" in problem ? problem.detail : null;
-  const noBut = problem.kind === "tool-missing" && problem.tool === "but";
   // A first read that ran long is not an error: the host is connected and bb reads again.
   const slow = problem.kind === "host-slow";
   return (
@@ -698,17 +619,6 @@ function FailedBody({
         >
           {retrying ? "Trying…" : "Try again"}
         </CompactButton>
-        {noBut ? (
-          <CompactButton
-            size="sm"
-            variant="outline"
-            className={COARSE_TARGET_CLASS}
-            onClick={onReadAsGit}
-            disabled={switching}
-          >
-            Read as plain git
-          </CompactButton>
-        ) : null}
       </EmptyContent>
     </Empty>
   );
@@ -975,7 +885,7 @@ function HeaderActions({
   vcs: Vcs;
 }) {
   const reviewKey = pr || (branch?.commits.length ?? 0) > 0 ? row.key : null;
-  const pulls = target !== null && (!row.readAsGit || target.behind > 0);
+  const pulls = target !== null && (!row.readOnly || target.behind > 0);
   if (!pr && !reviewKey && !pulls) return null;
   return (
     <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
@@ -993,7 +903,7 @@ function HeaderActions({
           className={COARSE_ICON_TARGET_CLASS}
         />
       ) : null}
-      <TargetPull target={target} readOnly={row.readAsGit} vcs={vcs} />
+      <TargetPull target={target} readOnly={row.readOnly} vcs={vcs} />
     </div>
   );
 }

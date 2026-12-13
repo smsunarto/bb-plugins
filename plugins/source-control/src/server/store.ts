@@ -43,7 +43,6 @@ import {
 } from "../core/items.ts";
 import { parseChangeKey, sourceRowsSchema, type SourceRows } from "../core/review.ts";
 import { revisionSummarySchema, type RevisionSummary } from "../core/stack-summary.ts";
-import type { ReadAs } from "../contract/host.ts";
 import type { ForgeHost } from "./forge-sites.ts";
 import { boundedCache } from "./bounded-cache.ts";
 
@@ -789,14 +788,6 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     `INSERT INTO local_facet (host_id, path, json) VALUES (?, ?, ?)
      ON CONFLICT (host_id, path) DO UPDATE SET json = excluded.json`,
   );
-  const getReadAs = db.prepare<[string, string], { read_as: string }>(
-    `SELECT read_as FROM checkout_read_as WHERE host_id = ? AND path = ?`,
-  );
-  const putReadAs = db.prepare(
-    `INSERT INTO checkout_read_as (host_id, path, read_as) VALUES (?, ?, ?)
-     ON CONFLICT (host_id, path) DO UPDATE SET read_as = excluded.read_as`,
-  );
-  const dropReadAs = db.prepare(`DELETE FROM checkout_read_as WHERE host_id = ? AND path = ?`);
   const getBranch = db.prepare<[string], { branch: string | null }>(
     `SELECT branch FROM thread_branch WHERE thread_id = ?`,
   );
@@ -860,8 +851,6 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     }
   };
   const branch = (threadId: string): string | null => getBranch.get(threadId)?.branch ?? null;
-  const readAs = (hostId: string, path: string): ReadAs =>
-    getReadAs.get(hostId, path)?.read_as === "git" ? "git" : "auto";
 
   return {
     /** One placement per checkout the placement table knows, by host: what the review page lists. */
@@ -981,13 +970,6 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     setBranch(threadId: string, name: string | null): boolean {
       const changed = branch(threadId) !== name;
       putBranch.run(threadId, name);
-      return changed;
-    },
-    readAs,
-    setReadAs(hostId: string, path: string, value: ReadAs): boolean {
-      const changed = readAs(hostId, path) !== value;
-      if (value === "git") putReadAs.run(hostId, path, "git");
-      else dropReadAs.run(hostId, path);
       return changed;
     },
   };

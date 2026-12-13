@@ -1,6 +1,6 @@
 # Source Control
 
-Source Control shows each thread's branch and pull request as one Change: checkout state read on the thread's own host with git or GitButler, and pull request state read from GitHub with a signed-in `gh`. It adds a **Source Control** tab beside the thread, a status button in the thread header, a one-line strip above the composer, a full-page review at **Source Control** in the navigation, a **Review** side-panel tab per Change, Change and Landed cards inside messages, a `.patch`/`.diff` **Diff view**, branch writes (commit, push, pull, land, rename, delete), pull request writes (draft toggle, close, merge, Create PR, fix checks), and agent tools plus a `bb review playbook` command.
+Source Control shows each thread's branch and pull request as one Change: checkout state read on the thread's own host with Git, and pull request state read from GitHub with a signed-in `gh`. It adds a **Source Control** tab beside the thread, a status button in the thread header, a one-line strip above the composer, a full-page review at **Source Control** in the navigation, a **Review** side-panel tab per Change, Change and Landed cards inside messages, a `.patch`/`.diff` **Diff view**, branch writes (commit, push, pull, land, rename, delete), pull request writes (draft toggle, close, merge, Create PR, fix checks), and agent tools plus a `bb review playbook` command.
 
 ## Sub-features
 
@@ -50,7 +50,7 @@ Needs a paid agent turn:
 - `sc-review-run` covers `Review with bb`, `Reviewing…`, `Run again` and `Open` in the rail, and the `Findings` card in the tab (`Select all`, `Fix N selected`, `Show all N`).
 - `sc-ask` covers the `Ask agent` panel (`Ask anything.`, `Send question`, `Open as full thread`, `Close`).
 - `sc-send-tray` covers `Review goes to` `Agent`/`GitHub`, the `Send tray` and its thread picker, `Send N to agent`, the batch pill, `Stop agent`, and agent replies under comments.
-- `sc-ask-to-fix` covers `Ask agent to fix` when `git` or `but` is missing on the checkout host.
+- `sc-ask-to-fix` covers `Ask agent to fix` when `git` is missing on the checkout host.
 - `sc-tool-share-change` covers the `source_control_share_change` tool (`Sharing the Change`/`Shared the Change`) and the directive snippets in thread instructions.
 - `sc-tool-reply` covers `source_control_reply`, available in every thread.
 - `sc-tool-report-findings` covers `source_control_report_findings`, offered only to `Review with bb` threads.
@@ -68,12 +68,6 @@ Needs GitHub: a GitHub remote plus a signed-in `gh` on the server or the checkou
 - `sc-other-machines` covers the `Other machines` card (`On <host>`, `Open checkout <path>`, `New chat in <path>`). It needs a GitHub remote and a second machine.
 - `sc-pr-watch` covers the `Watched pull requests` banner above the composer, with `Unwatch <owner/repo#N>`, `Open <key> on GitHub` and per-check `Details for <name>`.
 - `sc-slopcop` covers the SlopCop group in the rail's review section (`Run again`). It needs the `slopcop` plugin and a pull request.
-- `sc-info-pr-row` covers the Info tab's `Pull request` row for a GitButler thread.
-
-GitButler workspace (needs `but` on the checkout host):
-
-- `sc-gitbutler` covers several stacks, `Assigned changes`, the `Onto` branch select in the commit form, the folded `Operation history` card (`Copy snapshot id …`, and `Ask agent to restore snapshot …`, which is a paid turn), and the Info tab's `GitButler branches` section.
-- `sc-read-as-git` covers `Read as plain git` and `Read as GitButler`, offered only when the host reports `but` missing for a GitButler workspace.
 
 Other:
 
@@ -238,6 +232,5 @@ Preconditions:
 - Buttons inside a confirmation share words with the card's own buttons (`Commit`, `Force push`, `Delete`, `Land`). Use `--exact` or a ref from a scoped snapshot.
 - Hover-only UI: the gutter `Comment on this line` button needs a hovered line. Headless Chrome reports `(hover: none)`, so say which path you drove.
 - The header button's name changes with the Change's state (`Unpushed`, `Pushed`, `#12 · Ready to merge`, …) and disappears while detached. Read it from a snapshot before choosing it.
-- `Read as plain git` appears only when the host reports `but` missing for a GitButler workspace. `but` is installed here, so that path is unreachable without changing the host.
 - The `::code-review` and `::code-review-landed` directive ids clash with the Code Review plugin. bb fails both registrations when it is enabled.
 - The thread tab is a resizable `thread-panel`. Check it at narrow and wide widths per AGENTS.md **Resizable thread side-panel tabs**. <!-- unverified: not resized in this run -->

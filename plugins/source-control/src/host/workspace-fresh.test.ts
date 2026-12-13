@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { runGit } from "./cli.ts";
 import hostEntry from "./host.ts";
-import { providers } from "./providers.ts";
+import * as workspace from "./git-workspace.ts";
 
 const signal = new AbortController().signal;
 let repository = "";
@@ -31,25 +31,24 @@ afterAll(async () => {
 
 test("a workspace read naming `fresh` starts its own provider read beside one that hangs", async () => {
   const host = experimental_createHostEntryHarness(hostEntry);
-  const read = providers.git.read;
+  const read = workspace.readGitWorkspace;
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   // The first provider read hangs until released; every later one answers at once.
   const spy = vi
-    .spyOn(providers.git, "read")
+    .spyOn(workspace, "readGitWorkspace")
     .mockImplementationOnce(async (checkout, shared) => {
       await held;
       return read(checkout, shared);
     })
     .mockImplementation(read);
   try {
-    const hung = host.experimental_call("workspace", { path: repository, readAs: "git" });
+    const hung = host.experimental_call("workspace", { path: repository });
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
     const retry = await host.experimental_call("workspace", {
       path: repository,
-      readAs: "git",
       fresh: "retry-1",
     });
     expect(spy).toHaveBeenCalledTimes(2);

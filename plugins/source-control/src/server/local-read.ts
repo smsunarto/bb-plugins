@@ -1,14 +1,12 @@
 /**
  * The local facet: each checkout read from its own host, once for every
  * thread on it, and which of the checkout's branches is each thread's. Knows
- * the host's workspace read and GitButler's branch naming; nothing about
+ * the host's workspace read; nothing about
  * GitHub.
  */
 import { Effect, Semaphore } from "effect";
 import {
-  branchesOf,
   failed,
-  findBranch,
   succeeded,
   type Facet,
   type Placement,
@@ -28,23 +26,6 @@ import { checkoutId, type Placements } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
-/** Which branch of a shared GitButler checkout a thread works on. */
-export type ThreadBranchLookup = {
-  branchOf(
-    threadId: string,
-    place: { environmentId: string; path: string },
-  ): Promise<string | null>;
-  /** After a turn: reads the thread's new commands; returns every thread whose answer may have moved. */
-  turnEnded(threadId: string, place: { environmentId: string; path: string }): Promise<string[]>;
-  /** A rename made from the tab: the thread's branch follows it. */
-  renamed(
-    threadId: string,
-    place: { environmentId: string; path: string },
-    from: string,
-    to: string,
-  ): Promise<void>;
-};
-
 /**
  * What this server lifetime's last read of a checkout found. A stored read
  * from an earlier lifetime is not a check: the checkout may have gone since.
@@ -63,7 +44,7 @@ export function goneReason(found: CheckoutSeen | null, placement: Placement): st
 const SEEN_MAX = 1024;
 /** Shared concurrency ceiling for checkout reads across watches, retries, and host signals. */
 export const CHECKOUT_CONCURRENCY = 3;
-/** A retry issued within this window of a normal read starting joins it instead of spawning a second `but status`. */
+/** A retry issued within this window of a normal read starting joins it instead of spawning a second Git status. */
 const RECENT_READ_MS = 50;
 /** After a checkout's read turns slow, background reads wait this long before trying again… */
 export const SLOW_RETRY_MS = 60_000;
@@ -74,7 +55,6 @@ export function createLocalReads(deps: {
   store: Store;
   host: HostCalls;
   placements: Placements;
-  branches: ThreadBranchLookup;
   share: Share;
   announce: (threadIds: Iterable<string>) => void;
   /**
@@ -184,7 +164,7 @@ export function createLocalReads(deps: {
    * Read one checkout for every thread on it, unless its host is known to be
    * away. A read that moves anything tells the checkout's readers.
    * A `retry` joins a read that just started (within `RECENT_READ_MS`) or an
-   * active retry, and a normal read joins an active retry so competing `but status`
+   * active retry, and a normal read joins an active retry so competing Git status
    * calls do not pile up.
    */
   const readCheckout = (placement: Placement, options: { retry?: boolean } = {}) => {
@@ -211,11 +191,7 @@ export function createLocalReads(deps: {
           let found: CheckoutSeen = seen.get(id) ?? "read";
           const answer = (yield* placements.connected(hostId))
             ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
-                deps.host.workspace(
-                  hostId,
-                  { path, readAs: store.readAs(hostId, path), ...(fresh ? { fresh } : {}) },
-                  callOptions,
-                ),
+                deps.host.workspace(hostId, { path, ...(fresh ? { fresh } : {}) }, callOptions),
               ).pipe(Effect.result)
             : null;
           if (!land(id, order, answer?._tag === "Success" && answer.success.ok)) return;
@@ -256,37 +232,13 @@ export function createLocalReads(deps: {
     });
   };
 
-  /** The thread's branch as last read: the checked-out one, or the one a GitButler thread named. */
-  const settleBranch = Effect.fnUntraced(function* (threadId: string, placement: Placement) {
-    const workspace = store.local(placement.hostId, placement.path).read?.value;
-    if (!workspace) return;
-    let branch: string | null = workspace.checkedOut;
-    if (workspace.provider === "gitbutler") {
-      const named = yield* Effect.tryPromise(() =>
-        deps.branches.branchOf(threadId, {
-          environmentId: placement.environmentId,
-          path: placement.path,
-        }),
-      ).pipe(Effect.orElseSucceed(() => null));
-      const all = branchesOf(workspace);
-      branch =
-        named && findBranch(workspace, named)
-          ? named
-          : all.length === 1
-            ? all[0]!.branch.name
-            : null;
-    }
-    if (store.setBranch(threadId, branch)) announce([threadId]);
-  });
-
-  /** A turn ended: the threads whose GitButler branch it may have moved. */
-  const turnEnded = (threadId: string, placement: Placement) =>
-    Effect.tryPromise(() =>
-      deps.branches.turnEnded(threadId, {
-        environmentId: placement.environmentId,
-        path: placement.path,
-      }),
-    );
+  const settleBranch = (threadId: string, placement: Placement) =>
+    Effect.sync(() => {
+      const workspace = store.local(placement.hostId, placement.path).read?.value;
+      if (!workspace) return;
+      const branch = workspace.checkedOut;
+      if (store.setBranch(threadId, branch)) announce([threadId]);
+    });
 
   /**
    * Another read of the checkout's host found it gone or too slow: the
@@ -301,7 +253,7 @@ export function createLocalReads(deps: {
       const { hostId, path } = placement;
       const previous = store.local(hostId, path);
       // Only the checkout's own workspace read backs off its reads: a slow range or
-      // diff read says nothing about how long `but status` takes.
+      // diff read says nothing about how long Git status takes.
       yield* noteSlow(placement, previous, failure, "A range read of");
       if (!store.setLocal(hostId, path, failed(previous, failure.problem))) return;
       announce(store.threadsAt(hostId, path));
@@ -323,7 +275,6 @@ export function createLocalReads(deps: {
     /** What this lifetime's last read of the checkout found; null before its first read. */
     seen: (placement: Placement): CheckoutSeen | null => seen.get(checkoutId(placement)) ?? null,
     settleBranch,
-    turnEnded,
     unreachable,
   };
 }

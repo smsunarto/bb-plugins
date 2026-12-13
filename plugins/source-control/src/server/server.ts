@@ -42,7 +42,6 @@ import {
   reportFindingsTool,
 } from "./review-start.ts";
 import { openStore, type Store } from "./store.ts";
-import { createThreadBranches } from "./thread-branches.ts";
 import { createThreadChanges } from "./thread-changes.ts";
 import { worktreeHostSetting } from "./worktree-host.ts";
 import { createMoved, type Moved } from "./moved.ts";
@@ -88,7 +87,6 @@ function checkoutCalls(host: HostClient): HostCalls {
     vcsAction: (hostId, input, options) => host.call("vcsAction", input, { hostId, ...options }),
     patches: (hostId, input, options) => host.call("patches", input, { hostId, ...options }),
     range: (hostId, input, options) => host.call("range", input, { hostId, ...options }),
-    oplog: (hostId, input, options) => host.call("oplog", input, { hostId, ...options }),
     baseHistory: (hostId, input, options) =>
       host.call("baseHistory", input, { hostId, ...options }),
     checkoutStatus: (hostId, input, options) =>
@@ -186,11 +184,9 @@ function changeReadHandlers(runtime: Runtime, review: Changes["review"], dispose
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 }
 
-/** Read-only histories of the thread's checkout: GitButler's oplog and the target under the base. */
+/** Read-only histories of the thread's checkout: the target under the base. */
 function historyHandlers(runtime: Runtime, changes: Changes) {
   return {
-    oplog: ({ threadId }, context) =>
-      runtime.run(changes.oplog(threadId), context.experimental_signal),
     baseHistory: ({ threadId, from, limit }, context) =>
       runtime.run(changes.baseHistory(threadId, from, limit), context.experimental_signal),
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
@@ -337,10 +333,6 @@ function registerRpc(
       vcsAction: ({ threadId, action, expected }) =>
         runtime.run(changes.act(threadId, action, expected)),
       checksForChange: ({ keys }) => changes.checks(keys),
-      setReadAs: async ({ threadId, readAs }) => {
-        await runtime.run(changes.setReadAs(threadId, readAs));
-        return { ok: true as const };
-      },
       pageSources: (_input, context) =>
         runtime.run(changes.review.pageSources(), context.experimental_signal),
       inbox: ({ keys }) => changes.review.inbox(keys),
@@ -520,14 +512,12 @@ function listen(
       }
     }),
   );
-  // A GitButler thread names its branch in the `but` commands of its turns.
   const turnEnded = (
     threadId: string,
     failed: boolean,
     reply: string | null,
     error: string | null = null,
   ) => {
-    runtime.fork(changes.turnEnded(threadId));
     runtime.fork(changes.checkoutWork.turnEnded(threadId));
     // A review that stops without reporting ends with no findings, or failed.
     changes.review.items.runEnded(threadId, failed);
@@ -727,7 +717,6 @@ function registerShipAndSupport(
 ) {
   // Before an agent may push: Create PR, Ship it and Ship all point the branch at its own name.
   const track = createTrackOwnName({
-    store,
     host: checkoutCalls(host),
     actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,
   });
@@ -805,10 +794,6 @@ export function createSourceControl(deps: SourceControlDeps) {
       // Bound below: the guides are built from these Changes.
       // A first run only: the server never retries a guide on its own.
       pathReviewsMoved: (keys, checkout) => guides.checkoutRead(keys, checkout),
-      // A branch a background recheck changed reaches the thread's watchers.
-      branches: createThreadBranches(bb, (threadId) =>
-        runtime.fork(changes.branchMayHaveChanged(threadId)),
-      ),
     });
     const detailOf = (key: ChangeKey) => changes.review.detail([key])[key]!;
     const start = createReviewStart({

@@ -1,17 +1,14 @@
 /**
  * Which checkouts the server is looking at, and telling it when one changes.
- * Ported from `plugins/gitbutler/src/host/repository-state.ts`, with a
- * second watch on each checkout's working tree.
  *
  * A `workspace` read (or `renewWatch`) is the server's interest. It keeps
  * the checkout watched for WATCH_LEASE_MS, and the next read renews it. Two
  * watches serve it: the repository's shared Git directory (refs, HEAD, the
- * index, GitButler's state), and the checkout's working tree, whose changes
+ * index), and the checkout's working tree, whose changes
  * count only for files git does not ignore. When either changes, the host
  * says so once with `checkoutChanged`, naming the checkout as the server did.
  *
- * Reading writes too: `git status` can refresh the index and `but` keeps its
- * own database. Those writes, by the host's own processes, are never a
+ * Reading writes too: `git status` can refresh the index so our own reads must not count as a
  * change, or a read would wake the server to read again. A write of ours
  * says so itself, through {@link changed}.
  */
@@ -114,16 +111,15 @@ const treeIgnoreRetryAfter = new Map<string, number>();
 const backgroundWatches = new Set<Promise<void>>();
 
 /**
- * Written by reads as well as writes: `git status` refreshes the index and
- * `but` keeps its own database. What our own processes write here is taken
+ * Written by reads as well as writes: `git status` can refresh the index. Treat the result
  * as the new baseline, so it never wakes the server that asked for it.
  */
 function volatile(key: string): boolean {
-  return key.endsWith("\0index") || key.startsWith(`gitbutler${sep}`);
+  return key.endsWith("\0index");
 }
 
 /**
- * Where our own `git` and `but` processes run, by working directory and by
+ * Where our own Git processes run, by working directory and by
  * shared `commonDir`. One stays here after it exits until its writes are
  * taken as seen, so an event they cause always finds it.
  */
@@ -205,7 +201,7 @@ async function busyState(
 }
 
 /**
- * Marks a `git` or `but` process of ours running in `cwd`. The returned
+ * Marks a Git process of ours running in `cwd`. The returned
  * function, called once it exits, takes what it wrote as seen.
  */
 export function ownProcess(cwd: string, commonDir?: string): () => Promise<void> {
@@ -246,7 +242,7 @@ function absorb(commonDir: string, watch: Watch): Promise<void> {
     watch.absorbing = null;
     // A watch with no baseline yet takes everything from the read that armed it.
     if (watch.seen.size === 0) return;
-    for (const [key, value] of await volatileFiles(commonDir, watch.viewers)) {
+    for (const [key, value] of await volatileFiles(watch.viewers)) {
       watch.seen.set(key, value);
     }
   });
@@ -286,23 +282,13 @@ async function refDirectories(commonDir: string, into: Snapshot): Promise<void> 
 
 /** The {@link volatile} files alone: what reads write. */
 async function volatileFiles(
-  commonDir: string,
   viewers: Watch["viewers"],
   state: Snapshot = new Map(),
 ): Promise<Snapshot> {
-  const gitbutler = join(commonDir, "gitbutler");
-  const names = (await readdir(gitbutler).catch(() => [])).filter(
-    // SQLite readers write the -shm index, and lock files come and go.
-    (name) => !name.endsWith("-shm") && !name.endsWith(".lock"),
-  );
   const viewerEntries = [...viewers];
-  const [gbStates, indexStates] = await Promise.all([
-    Promise.all(names.map((name) => fileState(join(gitbutler, name)))),
-    Promise.all(viewerEntries.map(([, { gitDir }]) => fileState(join(gitDir, "index")))),
-  ]);
-  for (let i = 0; i < names.length; i++) {
-    state.set(join("gitbutler", names[i]!), gbStates[i]!);
-  }
+  const indexStates = await Promise.all(
+    viewerEntries.map(([, { gitDir }]) => fileState(join(gitDir, "index"))),
+  );
   for (let i = 0; i < viewerEntries.length; i++) {
     state.set(`${viewerEntries[i]![0]}\0index`, indexStates[i]!);
   }
@@ -321,7 +307,7 @@ async function snapshot(commonDir: string, viewers: Watch["viewers"]): Promise<S
         readFile(join(gitDir, "HEAD"), "utf8").catch(() => "-"),
       ),
     ),
-    volatileFiles(commonDir, viewers, state),
+    volatileFiles(viewers, state),
   ]);
   for (let i = 0; i < topFiles.length; i++) state.set(topFiles[i]!, topStates[i]!);
   for (let i = 0; i < viewerEntries.length; i++) {

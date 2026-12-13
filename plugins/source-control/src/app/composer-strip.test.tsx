@@ -45,7 +45,6 @@ function rowFor(threadId: string, name = `scott/${threadId}`): ThreadChange {
       stacks: [
         {
           key: "s1",
-          assigned: [],
           branches: [
             makeBranch({
               name,

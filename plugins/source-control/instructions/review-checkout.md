@@ -4,7 +4,7 @@ Review the branch {{branch}} in {{repoName}} and report every actionable finding
 - Base: {{base}}
 - Head: `{{head}}`{{pullRequest}}
 
-This checkout is someone's working copy: it may hold their uncommitted work and, in a GitButler workspace, their other branches. This is a read-only review. Do not modify files, check out, reset, stash, clean, commit, push, or run `but` commands that change anything, and do not delegate the review to another agent. Do not post or reply to anything on GitHub. The person who asked for it reads your findings and decides what to change.
+This checkout is someone's working copy: it may hold their uncommitted work. This is a read-only review. Do not modify files, check out, reset, stash, clean, commit, or push, and do not delegate the review to another agent. Do not post or reply to anything on GitHub. The person who asked for it reads your findings and decides what to change.
 
 ## Get the change
 

@@ -175,6 +175,8 @@ export function createShipThread(deps: {
         ok: false,
         message: row?.state === "none" ? row.reason : "This thread has no checkout to ship from.",
       };
+    if (row.readOnly)
+      return { ok: false, message: "Use a separate Git worktree to ship this branch." };
     // The agent may push: first make sure the branch publishes under its own name.
     const branch = summarize(row)?.branch;
     if (branch) {

@@ -12,7 +12,6 @@ import type {
   VcsAction,
   VcsResult,
 } from "../core/change.ts";
-import type { Oplog } from "../core/oplog.ts";
 import type { BaseHistory } from "../core/history.ts";
 import type {
   CheckoutFiles,
@@ -21,17 +20,12 @@ import type {
   CheckoutStatus,
   CheckoutTarget,
 } from "../core/checkout-reads.ts";
-import type {
-  HostFailure,
-  HostWorkspace,
-  RangeAnswer,
-  RangeRead,
-  ReadAs,
-} from "../contract/host.ts";
+import type { HostFailure, HostWorkspace, RangeAnswer, RangeRead } from "../contract/host.ts";
 
 export const HOST_DEADLINE_MS = 10_000;
 /**
- * A checkout's workspace read. `but status` on a large GitButler checkout
+ * A checkout's workspace read. Large checkouts can exceed the normal deadline.
+ * The previous reader on one checkout
  * (rampage-client, about 14,500 files) took 2 s warm and 7 s cold, and 13.7 s
  * when the SDK's mid-timeout resend restarted it: past `HOST_DEADLINE_MS`. A
  * read the server gives up on is abandoned, so the next starts from nothing.
@@ -45,18 +39,18 @@ export type CallOptions = { signal: AbortSignal; timeoutMs: number };
 export type HostCalls = {
   workspace(
     hostId: string,
-    input: { path: string; readAs: ReadAs; fresh?: string },
+    input: { path: string; fresh?: string },
     options: CallOptions,
   ): Promise<Outcome<HostWorkspace>>;
   renewWatch(hostId: string, path: string, options: CallOptions): Promise<unknown>;
   vcsAction(
     hostId: string,
-    input: { path: string; readAs: ReadAs; action: VcsAction; expected: Revision },
+    input: { path: string; action: VcsAction; expected: Revision },
     options: CallOptions,
   ): Promise<VcsResult>;
   patches(
     hostId: string,
-    input: { path: string; readAs: ReadAs; source: PatchSource },
+    input: { path: string; source: PatchSource },
     options: CallOptions,
   ): Promise<Outcome<Patches>>;
   range(
@@ -64,7 +58,6 @@ export type HostCalls = {
     input: { path: string; base: string; head: string; read: RangeRead },
     options: CallOptions,
   ): Promise<Outcome<RangeAnswer>>;
-  oplog(hostId: string, input: { path: string }, options: CallOptions): Promise<Outcome<Oplog>>;
   baseHistory(
     hostId: string,
     input: { path: string; from: string; limit: number },
@@ -194,10 +187,10 @@ export function callOnHost<T>(
 
 /** A failure the host reported, as a problem naming the host. */
 export function failureProblem(placement: Placement, failure: HostFailure): Problem {
-  if (failure.code === "git-missing" || failure.code === "but-missing")
+  if (failure.code === "git-missing")
     return {
       kind: "tool-missing",
-      tool: failure.code === "git-missing" ? "git" : "but",
+      tool: "git",
       host: placement.hostName,
       detail: failure.message,
     };

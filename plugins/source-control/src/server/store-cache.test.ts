@@ -10,7 +10,7 @@ import {
 } from "../core/change.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import type { ForgeSites } from "./forge-sites.ts";
-import type { LocalReads, ThreadBranchLookup } from "./local-read.ts";
+import type { LocalReads } from "./local-read.ts";
 import { localMatch } from "./review-change.ts";
 import { createReviewSources } from "./review-sources.ts";
 import { openStore } from "./store.ts";
@@ -39,7 +39,7 @@ const workspace = (path: string, branchNames: string[]): WorkspaceValue =>
     path,
     target: { ref: "origin/main", head: "0000000", behind: 0, base: null, lastFetched: null },
     checkedOut: branchNames[0] ?? null,
-    stacks: branchNames.map((name) => ({ key: name, branches: [branch(name)], assigned: [] })),
+    stacks: branchNames.map((name) => ({ key: name, branches: [branch(name)] })),
   });
 
 const pr = (number: number): PullRequest =>
@@ -304,7 +304,6 @@ test("localMatch prefers direct branch owner over a stacked review worktree hold
       {
         key: "feat/lower",
         branches: [branch("feat/review", "bbb2222"), branch("feat/lower", "aaa1111")],
-        assigned: [],
       },
     ],
   };
@@ -361,7 +360,6 @@ test("threadChanges exposes cached stackForges for lower branches without callin
           branch("feat/mid", "bbb2222"),
           branch("feat/bot", "aaa1111"),
         ],
-        assigned: [],
       },
     ],
   };
@@ -390,10 +388,6 @@ test("threadChanges exposes cached stackForges for lower branches without callin
     store,
     sites,
     host: {} as HostCalls,
-    branches: {
-      resolve: vi.fn(),
-      renamed: vi.fn(),
-    } as unknown as ThreadBranchLookup,
     share: (_k, work) => work,
     now: () => 200,
     disposed: () => false,

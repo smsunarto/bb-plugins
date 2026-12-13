@@ -62,7 +62,6 @@ function row(): ThreadChange {
       stacks: [
         {
           key: "s1",
-          assigned: [],
           branches: [
             makeBranch({
               name: BRANCH,

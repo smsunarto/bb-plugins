@@ -20,13 +20,11 @@ import {
   mapKeys,
 } from "../../test/builders.ts";
 import { installJsdomShims } from "../../test/jsdom.ts";
-import { renderSourceControl } from "../../test/review-harness.ts";
 import type { Branch, ForgeResult, ThreadChange, WorkspaceValue } from "../core/change.ts";
 import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
 import { reviewPath } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { offlineReason } from "./host-gate.ts";
-import { HistoryCard } from "./history.tsx";
 import { writeSnapshot } from "./snapshot.ts";
 import { MERGE_DEADLINE_MS, MERGED_KEPT, resetMergeRuns, startMerge } from "./merge.tsx";
 
@@ -305,27 +303,12 @@ type Rpc = Parameters<typeof renderSlot<typeof sourceControlContract>>[2] extend
 /** What each recorded method answers unless a test says otherwise. */
 const ROW_ANSWERS = {
   refreshThread: () => ({ ok: true as const }),
-  setReadAs: () => ({ ok: true as const }),
   vcsAction: () => ({ status: "done" as const }),
   patches: () => ({ ok: true as const, value: { files: [] } }),
   forgeAction: () => ({ status: "done" as const }),
   changeForgeAction: () => ({ status: "done" as const }),
   createPullRequest: () => ({ ok: true as const, threadId: "pr-child" }),
   publishRequests: () => ({ requests: [] }),
-  oplog: () => ({
-    ok: true as const,
-    value: {
-      entries: [
-        {
-          id: "22c2d57fb4e93d0fbb45aad16aea1b513b6596d5",
-          operation: "CreateCommit",
-          title: "CreateCommit",
-          body: null,
-          createdAt: iso(5),
-        },
-      ],
-    },
-  }),
   mergePolicy: () => ({ ok: true as const, policy: POLICY }),
 };
 
@@ -388,20 +371,6 @@ function readyToMerge(): ThreadChange {
 installJsdomShims({ resizeObserver: false });
 Element.prototype.hasPointerCapture ??= () => false;
 
-/** Picks `name` from a Select, as a keyboard reader does: Enter opens it, Enter on the option chooses. */
-async function choose(trigger: HTMLElement, name: string) {
-  act(() => {
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: "Enter" });
-  });
-  const option = await screen.findByRole("option", { name });
-  act(() => {
-    option.focus();
-    fireEvent.keyDown(option, { key: "Enter" });
-  });
-  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-}
-
 function stacked(): ThreadChange {
   const row = checkout("scott/forge-host", "Route gh through the checkout host");
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
@@ -443,7 +412,6 @@ function stacked(): ThreadChange {
             ],
           }),
         ],
-        assigned: [],
       },
     ],
   });
@@ -476,7 +444,6 @@ test("the tab omits the Workspace header and This thread heading, moves Pull bes
             ahead: 1,
           }),
         ],
-        assigned: [],
       },
     ],
   });
@@ -518,7 +485,7 @@ test("ThisThread omits the trailing container when there is nothing to review an
   const empty = branchOf("scott/local-only", { commits: [], ahead: 0 });
   row.local.read.value = local("scott/local-only", {
     target: null,
-    stacks: [{ key: empty.name, branches: [empty], assigned: [] }],
+    stacks: [{ key: empty.name, branches: [empty] }],
   });
   const { slot } = renderRow(row);
   await slot.findByTestId("sc-title");
@@ -652,7 +619,6 @@ test("Delete asks first, sends nothing until confirmed, then asks again about un
     (await slot.findByRole("button", { name: "Delete scott/forge-host" })).click(),
   );
   expect(await slot.findByText(/The remote branch and any PR stay/)).toBeTruthy();
-  // The branch above it moves down: scott/forge-host is the top of a two-branch stack.
   expect(of("vcsAction")).toHaveLength(0);
   await act(async () => slot.getByRole("button", { name: "Delete" }).click());
   await waitFor(() => expect(of("vcsAction")).toHaveLength(1));
@@ -1157,7 +1123,7 @@ test("Create PR on the thread's branch with no pull request names the head seen,
   expect(slot.queryByRole("button", { name: "Create PR for scott/core-schema" })).toBeNull();
 });
 
-test("Commit sends the files the reader sees, onto the chosen branch at the head seen", async () => {
+test("Commit sends the files the reader sees, onto the checked-out branch at the head seen", async () => {
   const { slot, of } = renderRow(stacked());
   await act(async () => (await slot.findByTestId("sc-commit-open")).click());
   const field = slot.getByTestId("sc-commit-message") as HTMLTextAreaElement;
@@ -1169,21 +1135,18 @@ test("Commit sends the files the reader sees, onto the chosen branch at the head
     setter.call(field, "fix: route reads");
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const select = slot.getByTestId("sc-commit-branch");
-  expect(select.textContent).toBe("scott/forge-host");
-  await choose(select, "scott/core-schema");
-  expect(select.textContent).toBe("scott/core-schema");
+  expect(slot.queryByTestId("sc-commit-branch")).toBeNull();
   await act(async () => confirm.click());
   await waitFor(() => expect(of("vcsAction")).toHaveLength(1));
   expect(of("vcsAction")[0]!.input).toEqual({
     threadId: "thread-a",
     action: {
       kind: "commit",
-      branch: "scott/core-schema",
+      branch: "scott/forge-host",
       message: "fix: route reads",
       paths: ["src/host/host.ts"],
     },
-    expected: { head: "beef001", target: "a41c9e2ffff" },
+    expected: { head: "f00d001", target: "a41c9e2ffff" },
   });
 });
 
@@ -1191,61 +1154,6 @@ test("a draft pull request has no Merge", async () => {
   const { slot } = renderRow(stacked());
   await slot.findByRole("button", { name: "Push scott/forge-host" });
   expect(slot.queryByRole("button", { name: "Merge #482" })).toBeNull();
-});
-
-test("a workspace with no GitButler CLI offers to read again or read as plain git", async () => {
-  const row: ThreadChange = {
-    state: "checkout",
-    placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env" },
-    readAsGit: false,
-    branch: null,
-    key: null,
-    local: {
-      read: null,
-      problem: { kind: "tool-missing", tool: "but", host: "dev-pc", detail: "but: not found" },
-    },
-    forge: { read: null, problem: null },
-  };
-  const { slot, of } = renderRow(row);
-  expect((await slot.findByTestId("sc-failed")).textContent).toContain("no GitButler CLI");
-  await act(async () => slot.getByRole("button", { name: "Try again" }).click());
-  await waitFor(() => expect(of("refreshThread")).toHaveLength(1));
-  expect(of("refreshThread")[0]!.input).toEqual({ threadId: "thread-a", reprobe: true });
-  await act(async () => slot.getByRole("button", { name: "Read as plain git" }).click());
-  await waitFor(() => expect(of("setReadAs")).toHaveLength(1));
-  expect(of("setReadAs")[0]!.input).toEqual({ threadId: "thread-a", readAs: "git" });
-});
-
-test("a GitButler CLI gone after a good read keeps the read and still offers plain git", async () => {
-  const row = stacked();
-  if (row.state !== "checkout") throw new Error("fixture");
-  row.local = {
-    ...row.local,
-    problem: { kind: "tool-missing", tool: "but", host: "dev-pc", detail: "but: not found" },
-  };
-  const { slot, of } = renderRow(row);
-  expect((await slot.findByTestId("sc-stale")).textContent).toContain("no GitButler CLI");
-  expect(slot.getByTestId("sc-ready")).toBeTruthy();
-  await act(async () => slot.getByRole("button", { name: "Read as plain git" }).click());
-  await waitFor(() =>
-    expect(of("setReadAs")[0]?.input).toEqual({ threadId: "thread-a", readAs: "git" }),
-  );
-});
-
-test("a workspace read as plain git can be read as GitButler again", async () => {
-  const row = stacked();
-  if (row.state !== "checkout") throw new Error("fixture");
-  row.readAsGit = true;
-  const { slot, of } = renderRow(row);
-  const restore = await slot.findByRole("button", { name: "Read as GitButler" });
-  // GitButler's own branch is not the reader's to push or land.
-  expect(slot.queryByRole("button", { name: "Push" })).toBeNull();
-  expect(slot.queryByRole("button", { name: /^Land/ })).toBeNull();
-  expect(slot.queryByRole("button", { name: /^Pull/ })).toBeNull();
-  await act(async () => restore.click());
-  await waitFor(() =>
-    expect(of("setReadAs")[0]?.input).toEqual({ threadId: "thread-a", readAs: "auto" }),
-  );
 });
 
 test("opening a commit reads that commit's files, and only then", async () => {
@@ -1369,7 +1277,6 @@ function boardB(): ThreadChange {
       {
         key: "scott/forge-host",
         branches: [branchOf("scott/forge-host", { status: "pushed", push: "none", ahead: 0 })],
-        assigned: [],
       },
     ],
   });
@@ -1724,7 +1631,6 @@ test("the chat card's chip and the composer strip say the same thing from one su
       {
         key: "scott/pushed",
         branches: [branchOf("scott/pushed", { status: "pushed", push: "none", ahead: 0 })],
-        assigned: [],
       },
     ],
   });
@@ -1736,7 +1642,6 @@ test("the chat card's chip and the composer strip say the same thing from one su
       {
         key: "scott/ahead",
         branches: [branchOf("scott/ahead", { status: "ahead", push: "push", ahead: 2 })],
-        assigned: [],
       },
     ],
   });
@@ -1793,23 +1698,6 @@ test("the chat card's chip and the composer strip say the same thing from one su
   }
 });
 
-function renderInfo(kind: "row" | "section", row: ThreadChange) {
-  const registration =
-    kind === "row"
-      ? app.threadInfoRows.find((each) => each.id === "pull-request")!
-      : app.threadInfoSections.find((each) => each.id === "branches")!;
-  return renderSlot(
-    registration as never,
-    { threadId: "thread-a", projectId: "proj", environment: { id: "env" } } as never,
-    {
-      experimental_rpcContract: sourceControlContract,
-      experimental_panel: { openTab: () => true },
-      rpc: { changeForThread: () => ({ "thread-a": row }) } as Rpc,
-    },
-  );
-}
-
-/** `stacked()` read as plain git: bb's own Branch and Pull request rows speak for it. */
 function plainGit(): ThreadChange {
   const row = stacked();
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
@@ -1817,32 +1705,6 @@ function plainGit(): ThreadChange {
   return row;
 }
 
-test("the Info tab's Pull request row shows a GitButler thread's pull request, and nothing for plain git", async () => {
-  const slot = renderInfo("row", stacked());
-  const link = await slot.findByRole("link", { name: /Pull request 482: Draft/ });
-  expect(link.textContent).toContain("#482");
-  fireEvent.click(link);
-  expect(slot.inspection.experimental_panelCalls).toMatchObject([
-    { method: "openTab", options: { params: { pr: "smsunarto/bb-plugins#482" } } },
-  ]);
-  cleanup();
-  const plain = renderInfo("row", plainGit());
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(plain.queryByRole("link")).toBeNull();
-});
-
-test("the Info tab lists a GitButler workspace's branches, top first, and nothing for plain git", async () => {
-  const slot = renderInfo("section", stacked());
-  expect(await slot.findByText("scott/forge-host")).toBeTruthy();
-  expect(slot.getByText("scott/core-schema")).toBeTruthy();
-  expect(slot.getByText("on scott/core-schema")).toBeTruthy();
-  cleanup();
-  const plain = renderInfo("section", plainGit());
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(plain.queryByText("scott/forge-host")).toBeNull();
-});
-
-/** The header action bb would draw for each thread, after `useData` has read `rows`. */
 async function headerItems(rows: Record<string, ThreadChange>) {
   const { headerActionItem, useHeaderActionData } = await import("./thread-info.tsx");
   const ids = Object.keys(rows);
@@ -1909,7 +1771,7 @@ function headerState(
   const row = checkout(name, pr ? "A change" : null);
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
   row.local.read.value = local(name, {
-    stacks: [{ key: name, branches: [branchOf(name, { status, push: "none" })], assigned: [] }],
+    stacks: [{ key: name, branches: [branchOf(name, { status, push: "none" })] }],
   });
   if (pr && row.forge.read?.value) row.forge.read.value = { ...row.forge.read.value, ...pr };
   return row;
@@ -2030,49 +1892,6 @@ test("a header switched to a thread it has shown keeps its action before bb publ
   expect(reads.flat().toSorted()).toEqual(["thread-plain", "thread-shown"]);
 });
 
-test("GitButler's operation history reads only once opened, and lists each operation", async () => {
-  const { slot, of } = renderRow(stacked());
-  const card = await slot.findByTestId("sc-history");
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(of("oplog")).toHaveLength(0);
-  await act(async () => slot.getByRole("button", { name: "Operation history" }).click());
-  expect((await slot.findByTestId("sc-oplog-row")).textContent).toContain("Create commit");
-  expect(of("oplog")[0]!.input).toEqual({ threadId: "thread-a" });
-  expect(card.textContent).toContain("22c2d57");
-  expect(slot.getByRole("button", { name: "Copy snapshot id 22c2d57" })).toBeTruthy();
-});
-
-test("copying a snapshot reports a failed retry even if an earlier write succeeds late", async () => {
-  const pending = deferred<boolean>();
-  const slot = renderSourceControl(
-    HistoryCard,
-    { threadId: "thread-a", path: "/w/repo", className: "" },
-    { oplog: ROW_ANSWERS.oplog },
-    {
-      experimental_copyToClipboard: vi
-        .fn<() => Promise<boolean>>()
-        .mockResolvedValueOnce(true)
-        .mockReturnValueOnce(pending.promise)
-        .mockResolvedValueOnce(false),
-    },
-  );
-  fireEvent.click(slot.getByRole("button", { name: "Operation history" }));
-  const button = await slot.findByRole("button", { name: "Copy snapshot id 22c2d57" });
-  fireEvent.click(button);
-  await slot.findByRole("button", { name: "Copied snapshot id 22c2d57" });
-  fireEvent.click(button);
-  expect(slot.queryByText("Copied")).toBeNull();
-  fireEvent.click(button);
-  await slot.findByText("Copy failed");
-  await act(async () => pending.resolve(true));
-  expect(slot.getByText("Copy failed")).toBeTruthy();
-  expect(slot.getByRole("button", { name: "Copy snapshot id 22c2d57" })).toBeTruthy();
-  const text = "22c2d57fb4e93d0fbb45aad16aea1b513b6596d5";
-  expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text }, { text }, { text }]);
-  expect(slot.inspection.experimental_errorToasts).toEqual([]);
-  expect(toasts).toEqual([]);
-});
-
 test("a plain git checkout has no operation history", async () => {
   const { slot } = renderRow(plainGit());
   await slot.findByRole("button", { name: "Push scott/forge-host" });
@@ -2157,7 +1976,7 @@ test("with the host offline, every host-bound control is off and says why", asyn
   await online.slot.findAllByTestId("sc-branch");
   const drawn = kinds(document);
   // Every host-bound control but Create PR, which the fixture's branches do not offer.
-  expect(new Set(drawn)).toEqual(new Set(["pull", "commit", "push", "land", "rename", "delete"]));
+  expect(new Set(drawn)).toEqual(new Set(["pull", "commit", "push", "rename", "delete"]));
   cleanup();
   const row = stacked();
   if (row.state !== "checkout") throw new Error("fixture");
@@ -2188,4 +2007,23 @@ test("with the host offline, every host-bound control is off and says why", asyn
       offlineReason(row.placement.hostName),
     );
   });
+});
+
+test("a synthetic workspace shows files without offering branch writes", async () => {
+  const row = checkout("gitbutler/workspace", null);
+  if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
+  row.readOnly = true;
+  row.local.read.value = local("gitbutler/workspace", {
+    stacks: [
+      {
+        key: "gitbutler/workspace",
+        branches: [branchOf("gitbutler/workspace", { commits: [], ahead: 0 })],
+      },
+    ],
+  });
+  const { slot } = renderRow(row);
+  expect(await slot.findByText(/internal workspace branch is read-only/)).toBeTruthy();
+  expect(slot.getByText("No commits on this branch.")).toBeTruthy();
+  expect(slot.queryByTestId("sc-commit-open")).toBeNull();
+  expect(slot.container.querySelector("[data-host-bound]")).toBeNull();
 });

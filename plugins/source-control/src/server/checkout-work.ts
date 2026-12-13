@@ -1,3 +1,11 @@
+import {
+  isInternalBranch,
+  changeKeyForBranch,
+  EMPTY_FACET,
+  findBranch,
+  type Placement,
+  type ThreadChange,
+} from "../core/change.ts";
 /**
  * Work an agent names by path or branch (`::source-control{path branch}`):
  * a checkout other than the one bb placed its thread on, such as another
@@ -9,13 +17,6 @@
  * checkouts threads are placed on.
  */
 import { Effect } from "effect";
-import {
-  changeKeyForBranch,
-  EMPTY_FACET,
-  findBranch,
-  type Placement,
-  type ThreadChange,
-} from "../core/change.ts";
 import {
   checkoutWorkTag,
   parseCheckoutWorkKey,
@@ -89,7 +90,7 @@ export function createCheckoutWork(deps: {
     const row: ThreadChange = {
       state: "checkout",
       placement,
-      readAsGit: store.readAs(placement.hostId, placement.path) === "git",
+      readOnly: isInternalBranch(workspace?.checkedOut),
       branch: branch ? name : null,
       key,
       local,

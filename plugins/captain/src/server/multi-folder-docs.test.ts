@@ -39,7 +39,7 @@ describe("multi-folder projects", () => {
   test("crew learn to list their repos and isolate work outside the main one", () => {
     const crew = read("instructions/crew.md");
     expect(crew).toContain('bb environment repos "$BB_ENVIRONMENT_ID" --json');
-    expect(crew).toContain("but worktree new <branch> -A origin/main");
+    expect(crew).toContain("git worktree add -b <branch> <path> origin/main");
     expect(read("instructions/roles/implement.md")).toMatch(/branch, PR and head for each/u);
     expect(read("README.md")).toContain('bb environment repos "$BB_ENVIRONMENT_ID" --json');
   });

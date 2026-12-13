@@ -1,14 +1,12 @@
 /**
- * Running `git` and `but` on the checkout's host. Ported from
- * `plugins/gitbutler/src/host/cli.ts`. Programs are found through the SDK's
- * host toolchain, which searches the login shell's PATH and the usual
+ * Git runs through the SDK host toolchain, which searches the login shell's PATH and the usual
  * install locations (`~/.local/bin`, Homebrew, `/usr/local/bin`), so no PATH
  * list is kept here.
  */
 import { access } from "node:fs/promises";
 import { experimental_spawnHostProcess as spawnHostProcess } from "@get-bb/plugin-sdk/process";
 import { Semaphore } from "./pool.ts";
-import { knownCommonDir, ownProcess, realPathOf } from "./repository-state.ts";
+import { knownCommonDir, ownProcess } from "./repository-state.ts";
 
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 /** How long a command may run before it is stopped, unless the call says otherwise. */
@@ -26,7 +24,6 @@ const MAX_CONCURRENT_READS = 16;
  */
 const PROCESS_GROUPS = process.platform !== "win32";
 const NETWORK_COMMANDS = new Set(["fetch", "push", "pull", "clone", "ls-remote", "lfs"]);
-const BUT_NETWORK_COMMANDS = new Set(["fetch", "push", "pull", "land"]);
 const GIT_TWO_ARG_OPTS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace"]);
 const GIT_ONE_ARG_FLAGS = new Set([
   "--literal-pathspecs",
@@ -57,39 +54,7 @@ const PURE_READ_GIT_COMMANDS = new Set([
 ]);
 
 const readPool = new Semaphore(MAX_CONCURRENT_READS);
-const butLocks = new Map<string, { gate: Semaphore; refs: number }>();
 const pendingExits = new Map<string, Set<Promise<void>>>();
-
-async function acquireButLock(cwd: string, signal: AbortSignal): Promise<() => void> {
-  let key = knownCommonDir(cwd);
-  if (key === undefined) {
-    const resolved = await realPathOf(cwd);
-    if (signal.aborted) throw aborted(signal);
-    key = (resolved !== null ? knownCommonDir(resolved) : undefined) ?? resolved ?? cwd;
-  }
-  let entry = butLocks.get(key);
-  if (!entry) {
-    entry = { gate: new Semaphore(1), refs: 0 };
-    butLocks.set(key, entry);
-  }
-  entry.refs += 1;
-  let releaseGate: () => void;
-  try {
-    releaseGate = await entry.gate.acquire(signal);
-  } catch (error) {
-    entry.refs -= 1;
-    if (entry.refs === 0 && butLocks.get(key) === entry) butLocks.delete(key);
-    throw error;
-  }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    releaseGate();
-    entry.refs -= 1;
-    if (entry.refs === 0 && butLocks.get(key) === entry) butLocks.delete(key);
-  };
-}
 
 function trackPendingExit(key: string, closed: Promise<void>): void {
   let set = pendingExits.get(key);
@@ -105,8 +70,8 @@ function trackPendingExit(key: string, closed: Promise<void>): void {
 }
 
 /**
- * Waits for any spawned `git`/`but` processes on `commonDir` (such as a
- * timed-out or aborted write holding `.git/index.lock` or `but.sqlite`) to
+ * Waits for any spawned Git processes on `commonDir` (such as a
+ * timed-out or aborted write holding `.git/index.lock`) to
  * close, bounded by `maxWaitMs`.
  */
 export async function waitForPendingExits(
@@ -125,15 +90,13 @@ export async function waitForPendingExits(
 
 /** A program the read or write needs is not installed on this host. */
 export class ToolMissingError extends Error {
-  readonly tool: "git" | "but";
-  constructor(tool: "git" | "but", message: string) {
+  readonly tool: "git";
+  constructor(tool: "git", message: string) {
     super(message);
     this.tool = tool;
   }
 }
-/** The repository is a Git worktree that GitButler has not been set up in. */
-export class ButSetupRequiredError extends Error {}
-/** `git` or `but` ran and refused: bad target, locked repository, broken project. */
+/** Git ran and refused: bad target, locked repository, broken project. */
 export class CommandFailedError extends Error {}
 
 type RunResult = {
@@ -216,7 +179,7 @@ function seconds(ms: number): string {
 }
 
 function run(
-  command: "git" | "but",
+  command: "git",
   args: readonly string[],
   cwd: string,
   signal: AbortSignal,
@@ -267,10 +230,10 @@ function run(
       stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...env,
-        // No prompts and English messages to parse for both `git` and `but`.
+        // No prompts and English messages to parse for Git.
         GIT_TERMINAL_PROMPT: "0",
         LC_ALL: "C",
-        ...(command === "git" ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
+        GIT_OPTIONAL_LOCKS: "0",
       },
     });
 
@@ -396,7 +359,7 @@ function run(
 
     const onAbort = () => stop(null);
     const timer = setTimeout(() => {
-      const name = command === "git" ? args[subcommandIndex(args)] : args[0];
+      const name = args[subcommandIndex(args)];
       stop(
         new CommandFailedError(
           `${command}${name ? ` ${name}` : ""} did not finish within ${seconds(timeoutMs)} and was stopped.`,
@@ -427,16 +390,13 @@ function run(
  * is missing. A checkout that moved away would otherwise read as a missing
  * install, which is the wrong thing to tell the reader.
  */
-async function spawnFailure(program: "git" | "but", cwd: string): Promise<Error> {
+async function spawnFailure(cwd: string): Promise<Error> {
   try {
     await access(cwd);
   } catch {
     return new CommandFailedError("The checkout directory is no longer available.");
   }
-  // No backticks: the panel renders this message as plain text.
-  return program === "but"
-    ? new ToolMissingError("but", "The GitButler CLI (but) is not installed on this host.")
-    : new ToolMissingError("git", "git is not installed on this host.");
+  return new ToolMissingError("git", "git is not installed on this host.");
 }
 
 function firstLine(text: string): string {
@@ -446,127 +406,6 @@ function firstLine(text: string): string {
       .map((line) => line.trim())
       .find((line) => line !== "") ?? ""
   );
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
-}
-
-function structuredError(payload: unknown): { error: string; message: string } | undefined {
-  if (typeof payload !== "object" || payload === null) return undefined;
-  const record = payload as Record<string, unknown>;
-  if (typeof record["error"] !== "string") return undefined;
-  const message = typeof record["message"] === "string" ? record["message"] : record["error"];
-  return { error: record["error"], message };
-}
-
-/**
- * Run `but ... --json` and return the parsed payload. `but` reports refusals
- * two ways: a structured `{ error }` object on stdout when it understood the
- * request, and plain stderr text when it did not — both exit 1.
- */
-export async function runBut(
-  cwd: string,
-  args: readonly string[],
-  signal: AbortSignal,
-  { timeoutMs }: Pick<RunOptions, "timeoutMs"> = {},
-): Promise<unknown> {
-  const env = await butNetworkEnvironment(cwd, args, signal, { ...process.env });
-  const releaseLock = await acquireButLock(cwd, signal);
-  const result = await run("but", [...args, "--json"], cwd, signal, { env, timeoutMs }).finally(
-    releaseLock,
-  );
-  if (signal.aborted) throw aborted(signal);
-  if (result.spawnFailed) throw await spawnFailure("but", cwd);
-  if (result.overflowed) {
-    throw new CommandFailedError(
-      args[0] === "diff"
-        ? "This diff is too large to show."
-        : `but ${args[0] ?? "output"} is too large to show.`,
-    );
-  }
-
-  const payload = parseJson(result.stdout);
-  const failure = structuredError(payload);
-  if (failure) {
-    if (failure.error === "setup_required") throw new ButSetupRequiredError(failure.message);
-    throw new CommandFailedError(failure.message);
-  }
-  if (result.code !== 0) {
-    throw new CommandFailedError(firstLine(result.stderr) || `but ${args[0] ?? ""} failed.`);
-  }
-  if (payload === undefined) {
-    throw new CommandFailedError(`but ${args[0] ?? ""} did not return JSON.`);
-  }
-  return payload;
-}
-
-/**
- * libgit2's own words for a checkout blocked by files that still hold
- * conflict markers, said the way the panel says it.
- */
-function plainly(message: string): string {
-  return /unresolved conflicts exist in the index/.test(message)
-    ? "Files still hold conflict markers. Resolve them in your editor or GitButler, then try again."
-    : message;
-}
-
-/**
- * `but`'s refusal as one readable line. Its stderr is `Error: <what>`, then
- * `Caused by:` and the reason, then a `Hint:` naming more CLI commands. A
- * failed fetch instead dumps git's argv and output, so only git's own
- * `fatal:` lines say what went wrong.
- */
-function refusal(stderr: string): string {
-  const lines = stderr.split("\n").map((line) => line.trim());
-  const fatal = lines.filter((line) => line.startsWith("fatal:"));
-  if (fatal.length > 0) {
-    return `Could not reach the remote. ${fatal.map((line) => line.replace(/^fatal:\s*/, "")).join(" ")}`;
-  }
-  const hint = lines.findIndex((line) => line.startsWith("Hint:"));
-  return (hint === -1 ? lines : lines.slice(0, hint))
-    .filter((line) => line !== "" && line !== "Caused by:")
-    .map((line) => line.replace(/^Error:\s*/, ""))
-    .join(" ");
-}
-
-/**
- * Run a `but` command that changes the repository. Success often prints
- * nothing at all (`land`), so only the exit status and a structured
- * `{ error }` decide the outcome.
- */
-export async function runButAction(
-  cwd: string,
-  args: readonly string[],
-  signal: AbortSignal,
-  /** Operands after `--`, so a file named like an option stays a file. */
-  operands: readonly string[] = [],
-  // Writes such as push, pull, and land may wait on the remote.
-  { timeoutMs = NETWORK_TIMEOUT_MS }: Pick<RunOptions, "timeoutMs"> = {},
-): Promise<{ payload: unknown; stderr: string }> {
-  const tail = operands.length > 0 ? ["--", ...operands] : [];
-  const env = await butNetworkEnvironment(cwd, args, signal, { ...process.env });
-  const releaseLock = await acquireButLock(cwd, signal);
-  const result = await run("but", [...args, "--json", ...tail], cwd, signal, {
-    env,
-    timeoutMs,
-  }).finally(releaseLock);
-  if (signal.aborted) throw aborted(signal);
-  if (result.spawnFailed) throw await spawnFailure("but", cwd);
-  if (result.overflowed) {
-    throw new CommandFailedError(`but ${args[0] ?? "command"} output was too large.`);
-  }
-  const payload = parseJson(result.stdout);
-  const failure = structuredError(payload);
-  if (failure) throw new CommandFailedError(plainly(failure.message));
-  if (result.code !== 0) {
-    throw new CommandFailedError(plainly(refusal(result.stderr) || `but ${args[0] ?? ""} failed.`));
-  }
-  return { payload, stderr: result.stderr };
 }
 
 /**
@@ -606,18 +445,6 @@ async function networkEnvironment(
   return environment;
 }
 
-async function butNetworkEnvironment(
-  cwd: string,
-  args: readonly string[],
-  signal: AbortSignal,
-  environment: NodeJS.ProcessEnv,
-): Promise<NodeJS.ProcessEnv> {
-  if (BUT_NETWORK_COMMANDS.has(args[0] ?? "")) {
-    return applySshFallback(cwd, [], signal, environment);
-  }
-  return environment;
-}
-
 /** Git plumbing such as diff and merge-tree uses exit 1 for a meaningful result. */
 export async function runGitCommand(
   cwd: string,
@@ -636,7 +463,7 @@ export async function runGitCommand(
     const own = options.own ?? !readOnly;
     const result = await run("git", args, cwd, signal, { ...options, own, env, timeoutMs });
     if (signal.aborted) throw aborted(signal);
-    if (result.spawnFailed) throw await spawnFailure("git", cwd);
+    if (result.spawnFailed) throw await spawnFailure(cwd);
     // History is read a page at a time, so only a diff grows this large.
     if (result.overflowed) throw new CommandFailedError("This diff is too large to show.");
     return result;

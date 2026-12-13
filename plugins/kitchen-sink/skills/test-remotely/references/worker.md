@@ -51,9 +51,9 @@ lists arguments. Preserve the run ID across capacity reservations and reports.
    turn. The parent resumes you on Astra high. Keep this checkout and failure
    context. Release capacity while waiting and reacquire it before fixing or
    retesting. Prefer fixing product or test problems here, then rerun the checks.
-   Use GitButler in this isolated clone (`but setup` if needed) to commit only
-   task fixes on the assigned feature branch. Run `publish-fix --repo <checkout>
---source <source.json>` outside the sandbox when GitButler requires it.
+   Use Git in this isolated clone to commit only
+   task fixes on the assigned feature branch. Run
+   `publish-fix --repo <checkout> --source <source.json>`.
    It permits only appended commits and stops if another writer moved the branch.
    Pushing the assigned feature branch needs no approval. The helper rejects
    `main` and `master`; publish only the assigned feature branch.

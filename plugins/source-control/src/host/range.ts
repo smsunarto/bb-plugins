@@ -1,7 +1,6 @@
 /**
  * A Change's files, patches and commits between two commits of a checkout,
- * read with plain git: a GitButler workspace's branches are ordinary commits
- * too, so one reader serves both providers. Revisions are immutable, so the
+ * read with Git. Revisions are immutable, so the
  * server reads each once.
  */
 import type { Commit, FileChange } from "../core/change.ts";

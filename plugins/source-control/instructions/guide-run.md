@@ -1,4 +1,4 @@
-Write a reading guide for the change {{change}} in {{repoName}}, so a reviewer reads its files in the order that makes it easiest to understand. Report it with `source_control_write_guide`. This is read-only: do not modify files, check out, reset, stash, commit, push, run `but` commands that change anything, or post to GitHub.
+Write a reading guide for the change {{change}} in {{repoName}}, so a reviewer reads its files in the order that makes it easiest to understand. Report it with `source_control_write_guide`. This is read-only: do not modify files, check out, reset, stash, commit, push, or post to GitHub.
 
 {{where}}
 

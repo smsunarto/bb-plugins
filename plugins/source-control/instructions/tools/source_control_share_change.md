@@ -10,7 +10,7 @@ CHOOSING BETWEEN A HAND-WRITTEN DIRECTIVE AND THIS TOOL
 
 INPUTS
 
-- With no input, the card shows this thread's Change at its current head: the branch its checkout has checked out, or in a GitButler workspace the branch this thread's `but` commands last committed to.
+- With no input, the card shows this thread's Change at its current head: the branch its checkout has checked out.
 - Pass `targets` (1–25) to name the Changes yourself. Each is `{ "branch": "<name>" }` for a branch in this thread's checkout, or `{ "pullRequest": "<URL or owner/repo#123>" }` for a GitHub pull request in any repository. One target returns a single card; two or more return one grouped card. If a branch already has a pull request, either names the same Change; name each once. Order them as they should merge, the bottom of a stack first.
 
 BEFORE CALLING
