@@ -712,9 +712,12 @@ describe("bb captain verdict", () => {
     const shipVerdict = (value: string, ...extra: string[]) =>
       verdict("BBPLUGINS-1", "review", value, "--head", head, ...extra, "--ship", "--json");
     const skipped = await shipVerdict("skipped", "--reason", "Docs only");
+    // Retitle and rerun skipped at the same head: still one open ship ask.
     host.tasks.tasks[0]!.title = "Render PR images (retitled)";
     const skippedAgain = await shipVerdict("skipped", "--reason", "Docs only");
+    // A passed review at the same head supersedes the skipped ask and opens a passed one.
     const passed = await shipVerdict("passed");
+    // Retitle again and rerun passed at the same head: reuses a2, never opens a third.
     host.tasks.tasks[0]!.title = "Render PR images (v3)";
     const passedAgain = await shipVerdict("passed");
 
@@ -750,6 +753,7 @@ describe("bb captain verdict", () => {
       "a2",
     ]);
 
+    // Downgrading passed back to skipped without --ship supersedes a2.
     await verdict("BBPLUGINS-1", "review", "skipped", "--head", head, "--reason", "Reclassified");
     expect(host.server.store.ask("a2")?.answer).toBe("Superseded");
     expect(host.server.store.asksOf(captainId, { open: true })).toEqual([]);
@@ -772,6 +776,7 @@ describe("bb captain verdict", () => {
     const opened = await reviewShip("BBPLUGINS-1", head, "--json");
     const statusText = await as(["status"]);
     const statusJson = await as(["status", "--json"]);
+    // Also exercise undelivered and past-cap health status rows for a ship ask.
     host.sendFails.add(captainId);
     await resolveAsk("a2", "Ship");
     const undeliveredStatus = await as(["status"]);

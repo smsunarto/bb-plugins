@@ -18,8 +18,10 @@ beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
 
 const NOW = Date.now();
+/** When the server takes a Test in these tests. */
 const REQUESTED = NOW + 1_000;
 let captains = 0;
+/** A fresh Captain per test: the Routines UI state is kept per Captain for the page's life. */
 const nextCaptain = () => `thr_captain${++captains}`;
 
 const routine = (overrides: Partial<RoutineRow> = {}): RoutineRow =>
@@ -57,6 +59,7 @@ const refusedSave = (reason: string, fix = "x", stale = false): SaveRoutineResul
   blockers: [{ reason, fix }],
 });
 
+/** A routine as a save returns it: the view without the list's loading flag. */
 const saved = (overrides: Partial<RoutineRow>) => {
   const { scheduleLoading: _, ...view } = routine(overrides);
   return view;
@@ -121,6 +124,7 @@ type RenderState = {
   runs?: RoutineRun[];
   testRuns?: RoutineRun[];
   save?: (input: Record<string, unknown>) => SaveRoutineResult | Promise<SaveRoutineResult>;
+  /** routineAction refuses with this message. */
   refuse?: string;
 };
 
@@ -245,6 +249,7 @@ test("an opened routine shows its instruction, when to run and last runs", async
 test("Test shows requested until its run is recorded, then that run's result", async () => {
   const { captainId, section, slot, state } = await renderRoutines({
     routines: [routine()],
+    // An older test run must not count as this one's result.
     runs: [makeRun({ at: NOW })],
   });
   const panel = await openRow(section);
@@ -476,6 +481,7 @@ test("a refused switch says why under the closed row", async () => {
 });
 
 test("editing a one-shot's name sends its stored time back to the millisecond", async () => {
+  // Off the whole minute, as `--in 90m` makes it.
   const at = NOW + 2 * 3_600_000 + 12_345;
   const { section, calls } = await renderRoutines({
     routines: [routine({ schedule: { at }, when: "Once" })],
@@ -564,6 +570,7 @@ test("typing in the form re-renders no row", async () => {
   const { section } = await renderRoutines({ routines: many });
   await within(section).findByText("Routine 20");
   const form = await openNewRoutine(section);
+  // `format` is a getter on the prototype; count each read of it.
   const proto = Intl.DateTimeFormat.prototype;
   const original = Object.getOwnPropertyDescriptor(proto, "format")!;
   let reads = 0;
@@ -576,6 +583,7 @@ test("typing in the form re-renders no row", async () => {
   });
   fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "S" } });
   await waitFor(() => expect(fieldValue(form, "Name")).toBe("S"));
+  // Each row formats its next run; none ran for a keystroke.
   Object.defineProperty(proto, "format", original);
   expect(reads).toBe(0);
 });
@@ -641,8 +649,10 @@ test("a preset fills the New routine form and saves nothing until Save", async (
   const form = await within(section).findByRole("form", { name: "New routine" });
   expect(fieldValue(form, "Name")).toBe("Unreviewed work digest");
   expect(fieldValue(form, "Instruction")).toBe("List finished work waiting on review.");
+  // Not one of the form's named schedules, so it opens as a custom cron to review.
   expect(fieldValue(form, "Cron")).toBe("0 16 * * 1-5");
   expect(calls.filter((call) => call.method === "saveRoutine")).toEqual([]);
+  // A filled form takes the presets away.
   expect(within(section).queryByTestId("captain-routine-presets")).toBeNull();
 });
 

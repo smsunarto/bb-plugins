@@ -13,6 +13,7 @@ import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
+// The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
 import { loadCaptainSlots } from "../../test/app-fixtures.ts";
 
@@ -53,6 +54,7 @@ type RenderOptions = {
   rosters?: Record<string, CrewRoster | Error>;
   panelOpen?: boolean;
   compactViewport?: boolean;
+  /** Also mount Kitchen Sink's shared strip, which renders the segments. */
   withStrip?: boolean;
 };
 
@@ -118,6 +120,7 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
   return { slot, calls, openTabs };
 }
 
+/** A Tasks `threads` menu as scott-tasks publishes it (priority 20). */
 function publishTasksThreads(threadId: string) {
   setHeaderBarSegments(threadId, TASKS_INSTANCE, "scott-tasks", [
     {
@@ -181,6 +184,7 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
   });
 
   const sibling = resolved.slots.threads?.menu?.items.find((item) => item.id === CREW_2);
+  // The state in words beside its dot, not colour alone.
   expect(sibling?.detail).toBe("Review · Working");
   act(() => sibling?.onSelect());
   expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({

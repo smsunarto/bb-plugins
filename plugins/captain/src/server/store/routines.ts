@@ -6,7 +6,7 @@ import {
   type RoutineRun,
   type Schedule,
 } from "../../contract/routines.ts";
-import { Refusal, type Blocker } from "../output.ts";
+import { Refusal, type Blocker, refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 
 /** Automations work retried each maintenance pass. */
@@ -249,7 +249,7 @@ export function routinesTables(db: Database) {
       return db.transaction(() => {
         const row = selectRoutineWithSeed.get(id);
         if (row === undefined) {
-          throw new Refusal([{ reason: `no routine ${id}`, fix: "bb captain routine list" }]);
+          refuseWith(`no routine ${id}`, "bb captain routine list");
         }
         const { defaultKey: existingKey, seededHash: existingHash, ...baseRow } = row;
         const current = toRoutine(baseRow);

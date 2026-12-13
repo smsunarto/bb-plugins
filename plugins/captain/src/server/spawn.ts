@@ -17,6 +17,7 @@ import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
 import { TasksError } from "./tasks-client.ts";
+import type { CrewRow } from "./issues.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -79,8 +80,35 @@ function markdownSection(title: string, body: string): string {
   return `## ${title}\n\n${body}`;
 }
 
-const formatList = <T>(items: readonly T[], fmt: (item: T) => string, sep = "\n"): string =>
-  items.length === 0 ? "None." : items.map(fmt).join(sep);
+function formatSubtasks(subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[]): string {
+  if (subtasks.length === 0) return "None.";
+  return subtasks
+    .map((subtask) => `- ${subtask.key} · ${subtask.title} (${subtask.status})`)
+    .join("\n");
+}
+
+function formatAttachments(attachments: readonly TasksAttachment[]): string {
+  if (attachments.length === 0) return "None.";
+  return attachments
+    .map(
+      (attachment) =>
+        `- ${attachment.fileName} · ${attachment.id}\n` +
+        `  Fetch with: bb tasks attachment get ${attachment.id} --out <path>`,
+    )
+    .join("\n");
+}
+
+function formatComments(
+  comments: readonly Pick<TasksComment, "authorName" | "kind" | "body" | "createdAt">[],
+): string {
+  if (comments.length === 0) return "None.";
+  return comments
+    .map(
+      (comment) =>
+        `### ${comment.authorName} · ${comment.kind} · ${comment.createdAt ?? ""}\n\n${comment.body}`,
+    )
+    .join("\n\n");
+}
 
 /** Build the first prompt of a crew thread. */
 export function buildSeedPrompt(input: SeedPromptInput): string {
@@ -94,34 +122,19 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
       "Project context",
       `- Name: ${input.project.name}\n- Linked bb project: ${input.project.linkedBbProjectId ?? "Not linked"}`,
     ),
-    markdownSection(
-      "Sub-tasks",
-      formatList(input.subtasks, (s) => `- ${s.key} · ${s.title} (${s.status})`),
-    ),
-    markdownSection(
-      "Attachments",
-      formatList(
-        input.attachments,
-        (a) =>
-          `- ${a.fileName} · ${a.id}\n  Fetch with: bb tasks attachment get ${a.id} --out <path>`,
-      ),
-    ),
-    markdownSection(
-      "Recent comments",
-      formatList(
-        input.recentComments,
-        (c) => `### ${c.authorName} · ${c.kind} · ${c.createdAt ?? ""}\n\n${c.body}`,
-        "\n\n",
-      ),
-    ),
+    markdownSection("Sub-tasks", formatSubtasks(input.subtasks)),
+    markdownSection("Attachments", formatAttachments(input.attachments)),
+    markdownSection("Recent comments", formatComments(input.recentComments)),
   ];
-  for (const [title, raw] of [
-    ["Report-back contract", input.reportContract],
-    ["Preset instructions", input.presetInstructions],
-    ["Additional instructions", input.extraInstructions],
-  ] as const) {
-    const trimmed = raw?.trim();
-    if (trimmed) sections.push(markdownSection(title, trimmed));
+  const reportContract = input.reportContract.trim();
+  if (reportContract) {
+    sections.push(markdownSection("Report-back contract", reportContract));
+  }
+  if (input.presetInstructions.trim()) {
+    sections.push(markdownSection("Preset instructions", input.presetInstructions.trim()));
+  }
+  if (input.extraInstructions?.trim()) {
+    sections.push(markdownSection("Additional instructions", input.extraInstructions.trim()));
   }
   return `${sections.join("\n\n")}\n`;
 }
@@ -131,9 +144,13 @@ function collectAttachments(
   comments: readonly TasksComment[],
 ): TasksAttachment[] {
   const byId = new Map<string, TasksAttachment>();
-  for (const attachment of taskAttachments) byId.set(attachment.id, attachment);
+  for (const attachment of taskAttachments) {
+    byId.set(attachment.id, attachment);
+  }
   for (const comment of comments) {
-    for (const attachment of comment.attachments ?? []) byId.set(attachment.id, attachment);
+    for (const attachment of comment.attachments ?? []) {
+      byId.set(attachment.id, attachment);
+    }
   }
   return [...byId.values()];
 }
@@ -157,6 +174,16 @@ function toSpawnSdkError(what: string, error: unknown, signal?: AbortSignal): Er
   });
 }
 
+/**
+ * A role without a pinned machine runs where the linked bb project lives: its
+ * default source, else its first source, on a connected machine. Core's
+ * `project-default` always targets the server's primary host, so off that host
+ * Captain applies core's rule itself: a worktree from the default base branch,
+ * or the source folder when it is not a git checkout.
+ *
+ * A dispatch's `baseBranchOverride` always means a new worktree from that
+ * branch, on the role's pinned machine or where the project lives.
+ */
 export type SpawnReadCache = {
   hostList(): Promise<Awaited<ReturnType<BbPluginApi["sdk"]["hosts"]["list"]>> | null>;
   project(
@@ -164,20 +191,48 @@ export type SpawnReadCache = {
   ): Promise<Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["get"]>> | null>;
 };
 
-async function readCachedSdk<T>(
-  what: string,
-  fromCache: (() => Promise<T | null>) | undefined,
-  read: (sig: AbortSignal) => Promise<T>,
+async function readProjectForSpawn(
+  bb: Pick<BbPluginApi, "sdk">,
+  bbProjectId: string,
+  cache: SpawnReadCache | undefined,
   signal: AbortSignal | undefined,
-): Promise<T> {
-  if (fromCache !== undefined) {
-    const cached = await fromCache();
+) {
+  if (cache !== undefined) {
+    const cached = await cache.project(bbProjectId);
     signal?.throwIfAborted();
-    if (cached === null) throw new SpawnError("spawn_failed", `Could not ${what}`);
+    if (cached === null) {
+      throw new SpawnError("spawn_failed", `Could not read bb project ${bbProjectId}`);
+    }
     return cached;
   }
-  return withDeadline(read, SPAWN_SDK_DEADLINE_MS, signal).catch((error: unknown) => {
-    throw toSpawnSdkError(what, error, signal);
+  return withDeadline(
+    (sig) => bb.sdk.projects.get({ projectId: bbProjectId, signal: sig }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown) => {
+    throw toSpawnSdkError(`read bb project ${bbProjectId}`, error, signal);
+  });
+}
+
+async function readHostsForSpawn(
+  bb: Pick<BbPluginApi, "sdk">,
+  cache: SpawnReadCache | undefined,
+  signal: AbortSignal | undefined,
+) {
+  if (cache !== undefined) {
+    const cached = await cache.hostList();
+    signal?.throwIfAborted();
+    if (cached === null) {
+      throw new SpawnError("spawn_failed", "Could not read machine list");
+    }
+    return cached;
+  }
+  return withDeadline(
+    (sig) => bb.sdk.hosts.list({ signal: sig }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown) => {
+    throw toSpawnSdkError("read machine list", error, signal);
   });
 }
 
@@ -187,20 +242,29 @@ async function resolveProjectDefaultOnHost(
   hostId: string,
   signal: AbortSignal | undefined,
 ): Promise<SpawnEnvironment> {
-  const config = await readCachedSdk(
-    "read bb server config",
-    undefined,
+  const config = await withDeadline(
     () => bb.sdk.system.config(),
+    SPAWN_SDK_DEADLINE_MS,
     signal,
-  );
-  if (hostId === config.primaryHostId) return { type: "project-default" };
+  ).catch((error: unknown) => {
+    throw toSpawnSdkError("read bb server config", error, signal);
+  });
+  if (hostId === config.primaryHostId) {
+    return { type: "project-default" };
+  }
   const branchTarget: SpawnEnvironment = {
     type: "host",
     hostId,
     workspace: { type: "unmanaged", path: null },
   };
   const { defaultWorktreeBaseBranch } = await withDeadline(
-    (sig) => bb.sdk.projects.branches({ projectId: bbProjectId, hostId, limit: "1", signal: sig }),
+    (sig) =>
+      bb.sdk.projects.branches({
+        projectId: bbProjectId,
+        hostId,
+        limit: "1",
+        signal: sig,
+      }),
     SPAWN_SDK_DEADLINE_MS,
     signal,
   ).catch((error: unknown) => mapSpawnTargetError(bb, error, branchTarget, signal));
@@ -220,42 +284,25 @@ export async function presetSpawnEnvironment(
   const baseBranch = baseBranchOverride ?? defaults.baseBranch;
   if (defaults.machineId !== null) return managedWorktree(defaults.machineId, baseBranch);
 
-  const cachedProject = cache ? () => cache.project(bbProjectId) : undefined;
-  const project = await readCachedSdk(
-    `read bb project ${bbProjectId}`,
-    cachedProject,
-    (sig) => bb.sdk.projects.get({ projectId: bbProjectId, signal: sig }),
-    signal,
-  );
+  const project = await readProjectForSpawn(bb, bbProjectId, cache, signal);
   const projectDefault =
     defaults.environmentKind === "project-default" && baseBranchOverride === undefined;
   if (projectDefault && project.kind === "personal") return { type: "project-default" };
-  const cachedHosts = cache ? () => cache.hostList() : undefined;
-  const hosts = await readCachedSdk(
-    "read machine list",
-    cachedHosts,
-    (sig) => bb.sdk.hosts.list({ signal: sig }),
-    signal,
-  );
+  const hosts = await readHostsForSpawn(bb, cache, signal);
   const source = findConnectedSource(project, hosts);
-  if (!source) throw missingSourceError(project, hosts);
+  if (!source) {
+    const offline = project.sources.map(
+      (candidate) => hosts.find((host) => host.id === candidate.hostId)?.name ?? candidate.hostId,
+    );
+    throw new SpawnError(
+      "spawn_target_invalid",
+      offline.length === 0
+        ? `bb project "${project.name}" has no source folder on any machine`
+        : `bb project "${project.name}" has no source folder on a connected machine; it lives on ${offline.join(", ")}`,
+    );
+  }
   if (!projectDefault) return managedWorktree(source.hostId, baseBranch);
   return resolveProjectDefaultOnHost(bb, bbProjectId, source.hostId, signal);
-}
-
-function missingSourceError(
-  project: { name: string; sources: readonly { hostId: string }[] },
-  hosts: readonly { id: string; name: string }[],
-): SpawnError {
-  const offline = project.sources.map(
-    (candidate) => hosts.find((host) => host.id === candidate.hostId)?.name ?? candidate.hostId,
-  );
-  return new SpawnError(
-    "spawn_target_invalid",
-    offline.length === 0
-      ? `bb project "${project.name}" has no source folder on any machine`
-      : `bb project "${project.name}" has no source folder on a connected machine; it lives on ${offline.join(", ")}`,
-  );
 }
 
 function isBbHttpError(error: unknown): error is Error & { code: string | null; status: number } {
@@ -368,6 +415,7 @@ export function checkOwnedProject(
   return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
 }
 
+/** Verify a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
 function verifyOwnedProject(
   expectedRepo: Repo,
   task: Pick<TasksTask, "key" | "projectId">,
@@ -375,14 +423,25 @@ function verifyOwnedProject(
 ): { project: TasksProject; linkedBbProjectId: string } {
   const result = checkOwnedProject(expectedRepo, task, projects);
   if (!result.ok) throw new SpawnError(result.code, result.reason);
-  return result;
+  return { project: result.project, linkedBbProjectId: result.linkedBbProjectId };
 }
 
 async function readSpawnContext(
   deps: Pick<SpawnDeps, "tasks">,
   expectedRepo: Repo,
-  input: { taskId: string; task?: TasksTask; listProjects?: () => Promise<TasksProject[]> },
-) {
+  input: {
+    taskId: string;
+    task?: TasksTask;
+    listProjects?: () => Promise<TasksProject[]>;
+  },
+): Promise<{
+  task: TasksTask;
+  project: TasksProject;
+  linkedBbProjectId: string;
+  subtasks: TasksTask[];
+  attachments: TasksAttachment[];
+  recentComments: TasksComment[];
+}> {
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
     input.task === undefined ? deps.tasks.getTask(input.taskId) : Promise.resolve(input.task),
     input.listProjects === undefined ? deps.tasks.listProjects() : input.listProjects(),
@@ -390,7 +449,9 @@ async function readSpawnContext(
     deps.tasks.listAttachments(input.taskId),
     deps.tasks.listComments(input.taskId),
   ]);
-  if (task === null) throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
+  if (task === null) {
+    throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
+  }
   const { project, linkedBbProjectId } = verifyOwnedProject(expectedRepo, task, projects);
   return {
     task,
@@ -604,14 +665,43 @@ async function finishAttachedCrew(
   return notes;
 }
 
-function requireCaptainRepo(captain: Captain, taskKey: string): Repo {
-  const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(taskKey));
-  if (repo === undefined) {
-    throw new SpawnError("spawn_failed", `${taskKey} is not in this Captain's repos`);
-  }
-  return repo;
+async function reconcileAttachedMember(
+  deps: SpawnDeps,
+  captain: Captain,
+  repo: Repo,
+  member: CrewThread,
+  meta: CrewMetadata,
+  attached: { row: CrewRow; task: Pick<TasksTask, "id" | "key" | "status" | "projectId"> },
+  projects: readonly TasksProject[],
+  rulesInCrewMd: number,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const { row, task: taskForStatus } = attached;
+  verifyOwnedProject(repo, taskForStatus, projects);
+  const wroteRole = recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
+  // Tasks already holds the attachment; Captain's binding names who it is for.
+  deps.issues.bind({
+    threadId: member.thread.id,
+    taskId: row.task.id,
+    taskKey: row.task.key,
+    captainId: captain.threadId,
+    role: meta.role,
+    rung: meta.rung,
+    presetName: row.presetName,
+    liveStatus: row.liveStatus,
+    source: "dispatch",
+    attachedAt: Date.parse(row.attachedAt) || deps.now(),
+    updatedAt: deps.now(),
+  });
+  return finishAttachedCrew(deps, captain, taskForStatus, member.thread.id, [], wroteRole, signal);
 }
 
+/**
+ * Idempotently complete the first attach for one never-attached child carrying
+ * this Captain's `pluginMetadata.crew`: verify `captain.repos`, attach in Tasks
+ * when missing, record `crew_roles` + `attachedAt`, advance `backlog`/`todo` to
+ * `in_progress` once (keeping `in_review`), and set push level.
+ */
 export async function reconcileCrewMember(
   deps: SpawnDeps,
   captain: Captain,
@@ -624,7 +714,10 @@ export async function reconcileCrewMember(
   }
   const { signal } = options;
   signal?.throwIfAborted();
-  const repo = requireCaptainRepo(captain, meta.taskKey);
+  const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(meta.taskKey));
+  if (repo === undefined) {
+    throw new SpawnError("spawn_failed", `${meta.taskKey} is not in this Captain's repos`);
+  }
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   const readProjects = () =>
@@ -634,35 +727,15 @@ export async function reconcileCrewMember(
     const projects = await readProjects();
     signal?.throwIfAborted();
     const taskForStatus = options.knownTasks?.get(meta.taskId) ?? attachedRow.task;
-    verifyOwnedProject(repo, taskForStatus, projects);
-    const wroteRole = recordReconciledRole(
+    return reconcileAttachedMember(
       deps,
       captain,
-      member.thread,
+      repo,
+      member,
       meta,
+      { row: attachedRow, task: taskForStatus },
+      projects,
       rulesInCrewMd,
-      signal,
-    );
-    deps.issues.bind({
-      threadId: member.thread.id,
-      taskId: attachedRow.task.id,
-      taskKey: attachedRow.task.key,
-      captainId: captain.threadId,
-      role: meta.role,
-      rung: meta.rung,
-      presetName: attachedRow.presetName,
-      liveStatus: attachedRow.liveStatus,
-      source: "dispatch",
-      attachedAt: Date.parse(attachedRow.attachedAt) || deps.now(),
-      updatedAt: deps.now(),
-    });
-    return finishAttachedCrew(
-      deps,
-      captain,
-      taskForStatus,
-      member.thread.id,
-      [],
-      wroteRole,
       signal,
     );
   }
@@ -674,7 +747,9 @@ export async function reconcileCrewMember(
     readProjects(),
   ]);
   signal?.throwIfAborted();
-  if (task === null) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
+  if (task === null) {
+    throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
+  }
   verifyOwnedProject(repo, task, projects);
 
   const presetName =
@@ -752,28 +827,42 @@ export async function reconcileCrew(
   }
 }
 
+/**
+ * Spawn one crew thread directly through bb with its binding stamped in
+ * Captain's `pluginMetadata.crew`, record its role row, attach it to its task
+ * in Tasks, move backlog/todo tasks to `in_progress`, and set its push level.
+ */
 export async function spawnCrew(
   deps: SpawnDeps,
   captain: Captain,
   start: {
     taskId: string;
     taskKey: string;
+    /** Validated task from `dispatch`, avoiding a redundant `getTask` RPC. */
     task?: TasksTask;
     role: LadderRole;
     rung: number;
     spec: Rung;
     defaults: RoleExecutionDefaults;
     baseBranch: string | undefined;
+    /** Crew thread ids before the spawn. */
     known: ReadonlySet<string>;
+    /** Failed thread id this spawn restarts, when launched by rate-limit fallback. */
     restarts?: string;
+    /** Optional memoized host/project reader shared with rung checks. */
     cache?: SpawnReadCache;
+    /** Optional memoized Tasks project list shared across units in one dispatch or pass. */
     listProjects?: () => Promise<TasksProject[]>;
+    /** Optional abort signal (from background fallback pass) checked before SDK and store writes. */
     signal?: AbortSignal;
   },
 ): Promise<{ threadId: string; notes: string[] }> {
   const { signal } = start;
   signal?.throwIfAborted();
-  const repo = requireCaptainRepo(captain, start.taskKey);
+  const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(start.taskKey));
+  if (repo === undefined) {
+    throw new SpawnError("spawn_failed", `${start.taskKey} is not in this Captain's repos`);
+  }
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);

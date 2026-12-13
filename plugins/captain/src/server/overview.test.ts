@@ -87,6 +87,7 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
   };
   const callsOf = (method: string) => host.tasks.calls.filter((c) => c.method === method);
   const tagsSince = (before: number) => invalidations().slice(before);
+  /** A task this Captain created: the Overview lists only its own tasks. */
   const own = (
     key: string,
     overrides: Parameters<typeof host.addTask>[1] & {
@@ -103,6 +104,7 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
       source: "created",
       at: 0,
     });
+    // A verdict lives in Captain's `issue_verdicts`, as `bb captain verdict` writes it.
     for (const [field, verdict] of fields ?? []) {
       host.server.store.putVerdict({ taskId: task.id, taskKey: key, field, ...verdict }, 0);
     }
@@ -673,6 +675,7 @@ describe("Drive bounds", () => {
 describe("Drive scan", () => {
   const scanned = (scanFn: () => Promise<string>) => {
     let changes = 0;
+    // A scan's baseline, kept as the registry keeps it.
     let base: string | undefined;
     const abort = new AbortController();
     const done = watchDrive({
@@ -695,6 +698,7 @@ describe("Drive scan", () => {
     return { changes: () => changes, abort, done, stop };
   };
   const scanDir = (dir: string) => scanned(async () => listDrive(dir).signature);
+  /** One scan period and a margin. */
   const oneScan = () => settle(SCAN_MS + 30);
 
   test("a file edit is picked up within one scan, and nothing else is pushed", async () => {
@@ -769,6 +773,7 @@ describe("Drive scan", () => {
     const nextScan = deferred<string>();
     let scans = 0;
     const scan = scanned(() => (++scans === 1 ? Promise.resolve("before") : nextScan.promise));
+    // Abort while a scan that will find a change is in flight.
     await vi.waitFor(() => expect(scans).toBe(2));
     scan.abort.abort();
     nextScan.resolve("after");
@@ -879,16 +884,24 @@ describe("activeTasks banner read", () => {
     own("BBPLUGINS-6", { status: "in_progress" });
 
     prAsk(1, 40, "scott/old");
+    // Another Captain's newer ask on the same task is not this Captain's change.
     prAsk(1, 99, "scott/other", HEAD, "thr_other");
+    // The newest of this Captain's asks wins, answered or not.
     host.server.store.answerAsk(prAsk(1, 41, "scott/new").id, "Hold", "user", askedAt);
     shipAsk(captainId, "BBPLUGINS-2", HEAD, shipSnapshot(HEAD, { path: "direct" }));
+    // Its only ship ask covers an older head: no link to a change review moved past.
     prAsk(3, 43, "scott/three", OLD);
+    // Ready with no ship ask, and a ship ask with no snapshot: no link.
     shipAsk(captainId, "BBPLUGINS-5", HEAD, null);
+    // Not ready: no link even with a ship ask on record.
     prAsk(6, 44, "scott/six");
+    // A review with a short or no head names no change: no link, never an ask at another head.
     prAsk(7, 45, "scott/seven");
     prAsk(8, 46, "scott/eight");
+    // A superseded ask is skipped for the newest one still standing at the head.
     prAsk(9, 47, "scott/nine-kept");
     host.server.store.answerAsk(prAsk(9, 48, "scott/nine").id, "Superseded", "captain", askedAt);
+    // Ready, but its crew is still working: not waiting on ship, so no link.
     prAsk(10, 49, "scott/ten");
     host.updateThread(await dispatch("BBPLUGINS-10"), { status: "active" });
 
@@ -907,6 +920,8 @@ describe("activeTasks banner read", () => {
       label: "main...aaaaaaa",
     });
     expect(byKey.get("BBPLUGINS-9")?.sourceControl).toMatchObject({ label: "PR #47" });
+    // The GitHub PR comes from that same snapshot: the PR at the reviewed head, never an older
+    // round's or another Captain's.
     for (const [key, num] of [
       ["BBPLUGINS-1", 41],
       ["BBPLUGINS-9", 47],
@@ -915,6 +930,7 @@ describe("activeTasks banner read", () => {
         { number: num, url: `https://github.com/smsunarto/bb-plugins/pull/${num}` },
       ]);
     }
+    // A direct ship has no PR.
     expect(byKey.get("BBPLUGINS-2")).not.toHaveProperty("pullRequests");
     expect(byKey.get("BBPLUGINS-10")?.crew?.state).toBe("working");
     for (const n of [3, 4, 5, 6, 7, 8, 10]) {

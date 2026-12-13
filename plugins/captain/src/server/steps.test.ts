@@ -279,6 +279,7 @@ async function stepsHost() {
     as(["ask", "bind", askId, "--step", String(step), ...extra]);
   const move = (input: Record<string, unknown>, askId = "a1") =>
     host.callRpc("moveSteps", { askId, ...input });
+  /** A crew thread on `task`, idle with a pending form; bb gives every thread the /repo checkout. */
   const crewOn = async (task: string) => {
     const crewId = await dispatch(task);
     host.updateThread(crewId, { status: "idle", hasPendingInteraction: true });

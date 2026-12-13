@@ -176,6 +176,8 @@ describe("crewOf", () => {
 
   test("a read at the parent-change event of dispatch --thread already names the Captain", async () => {
     const { host, captainId, rpc, dispatchSide } = await adoptHost();
+    // bb's only event for this adopt is the parent change, made before Tasks'
+    // attach: emit it there and read as the menu's refetch would.
     const calls = host.tasks.calls;
     const push = calls.push.bind(calls);
     let read: Promise<unknown> = Promise.resolve();
@@ -205,6 +207,7 @@ describe("adopt", () => {
       detail: "contract on first tell",
       warnings: [],
     });
+    // The same writes `bb captain dispatch --thread` makes.
     expect(host.harness.inspection.sdk.callsTo("threads.update")[0]?.[0]).toEqual({
       threadId: "thr_side",
       parentThreadId: captainId,
@@ -340,6 +343,8 @@ describe("a refused or retried adopt with a new task makes no extra task", () =>
 
   test("a failure after the task exists: the retry adopts onto that task", async () => {
     const { host, adopt, adoptOk } = await adoptHost();
+    // After the task exists, adopt reads the thread once, then `threads.update`
+    // reads it again: fail that second read, so the update throws.
     let readsAfterCreate = 0;
     const stopFailing = failThreadRead(
       host,
@@ -402,6 +407,7 @@ describe("a new task reuses only the task its own failed attempt left", () => {
       const stopFailing = failThreadRead(host, (reads) => reads === position);
       const first = await adopt({ task: NEW }).catch(() => null);
       stopFailing();
+      // A read late enough fails after the adopt finished; the retry then finds it crew.
       if (first?.ok !== true) expect((await adopt({ task: NEW })).ok).toBe(true);
       expect(sideRole()).toMatchObject({ captainId });
       expect(creates(host)).toHaveLength(1);
@@ -545,6 +551,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     });
     expect(host.threads.get("thr_side")).toMatchObject({ parentThreadId: captainId });
     expect(sideRole()).toBeNull();
+    // The menu still offers it, and the dialog shows no blocker.
     expect((await options()).captains[0]?.blockers).toEqual([]);
     await adoptOk({ task: EXISTING }, { task: "BBPLUGINS-1" });
     expect(host.tasks.taskThreads.map((row) => row.threadId)).toEqual(["thr_side"]);
@@ -568,6 +575,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     const { host, captainId, adoptOk, status, attachSide, failAttach, sideRole } =
       await adoptHost();
     await failAttach();
+    // Tasks did attach it: a timeout after the work was done.
     attachSide();
     const retry = await adoptOk({ task: EXISTING }, { task: "BBPLUGINS-1", created: false });
     expect(retry.ok && retry.detail).toContain("contract on first tell");
@@ -578,6 +586,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
 });
 
 describe("moving crew between Captains and the adoption goal", () => {
+  /** thr_side as live crew of Plugins on BBPLUGINS-1, with a second Captain, Other. */
   async function crewOfPlugins() {
     const setup = await adoptHost();
     const { host, captainId, adoptOk } = setup;
@@ -619,6 +628,7 @@ describe("moving crew between Captains and the adoption goal", () => {
     );
     expect(host.threads.get("thr_side")?.parentThreadId).toBe(otherId);
     expect(sideRole()?.captainId).toBe(otherId);
+    // It leaves its old task: only the new one holds it in Tasks.
     expect(
       host.tasks.taskThreads
         .filter((row) => row.threadId === "thr_side")
@@ -633,6 +643,7 @@ describe("moving crew between Captains and the adoption goal", () => {
     const { adoptOk, options, captainId, otherId, failAttach, sideRole } = await crewOfPlugins();
     await failAttach({ captainId: otherId, task: EXISTING, moveFrom: captainId });
     const read = await options();
+    // Nothing strands it: the dialog offers the Captain it was moving to, with no blocker.
     expect(read.current).toEqual({ id: otherId, name: "Other" });
     expect(read.captains.find((each) => each.id === otherId)?.blockers).toEqual([]);
     await adoptOk({ captainId: otherId, task: EXISTING });

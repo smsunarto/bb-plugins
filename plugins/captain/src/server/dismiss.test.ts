@@ -112,6 +112,7 @@ describe("Dismiss on an ask", () => {
     });
     expect(await asks()).toEqual([]);
     expect(wakes()).toEqual([WAKE]);
+    // Nothing is posted on the task.
     expect(host.tasks.comments.length).toBe(comments);
 
     const shown = await user(["ask", "show", "a1", "--json"]);
@@ -267,6 +268,8 @@ describe("Dismiss on a crew row", () => {
     await dismiss("blocked:int_1", { threadId: thread });
     expect(await crew()).toEqual([]);
     expect(host.interactions.get(thread)?.[0]).toMatchObject({ id: "int_1", status: "pending" });
+    // The fake's interactions API can only list and get: any answer, deny or cancel would throw.
+    // No wake for a crew row.
     expect(host.sent.filter((s) => s.threadId === captainId && s.text.includes("int_1"))).toEqual(
       [],
     );
@@ -279,6 +282,7 @@ describe("Dismiss on a crew row", () => {
     const dismissBlocked = (id: string) => dismiss(`blocked:${id}`, { threadId: thread });
     await dismissBlocked("int_1");
     expect(await crew()).toEqual([]);
+    // The same request, changed: nothing is compared, so it stays hidden.
     host.interactions.set(thread, [
       approvalInteraction(thread, "int_1", "Run the migration again"),
     ]);
@@ -288,6 +292,7 @@ describe("Dismiss on a crew row", () => {
       approvalInteraction(thread, "int_2", "Push the branch"),
     ]);
     expect((await crew()).map((item) => item["key"])).toEqual(["blocked:int_2"]);
+    // A request no longer pending is refused, writing nothing.
     host.interactions.set(thread, [approvalInteraction(thread, "int_2", "Push the branch")]);
     await expect(dismissBlocked("int_9")).rejects.toThrow("blocked:int_9 is no longer pending");
     expect(host.server.store.noticeDismissed("blocked:int_9")).toBe(false);
@@ -367,6 +372,7 @@ describe("Dismiss on a crew row", () => {
       await dismiss("blocked:pint_key", { threadId: captainId });
       const after = await read();
       expect(after.items.map((item) => item["key"])).not.toContain("blocked:pint_key");
+      // The step still finds its bound request.
       expect(after.secretSteps?.map((step) => step.status)).toEqual(["pending"]);
     },
   );

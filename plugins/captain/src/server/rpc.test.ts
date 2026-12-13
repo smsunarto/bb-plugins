@@ -185,6 +185,7 @@ describe("answering from the banner", () => {
         action: { kind: "retry-answer", askId: "a1" },
       }),
     ]);
+    // Retry is the same resolve; once the send lands the row leaves the queue.
     host.sendFails.delete(captainId);
     await resolve("SQLite");
     expect(await asks()).toEqual([]);
@@ -194,6 +195,7 @@ describe("answering from the banner", () => {
     const { host, captainId, resolve, cli, shownAnswer } = await bannerHost();
     const answer = longAnswer(3_000);
     expect(await resolve(answer)).toEqual({ state: "answered", warnings: [] });
+    // The wake stays one line: the first line's preview and where the rest is.
     const wake = host.sent.at(-1);
     expect(wake).toMatchObject({ threadId: captainId });
     expect(wake?.text).toBe(
@@ -214,6 +216,7 @@ describe("answering from the banner", () => {
   describe.each([
     {
       path: "the resolveAsk RPC",
+      // bb answers a schema refusal with one generic message; the schema's own is below.
       refused: (_refusal: string) => "rpc input validation failed",
       send: (s: Awaited<ReturnType<typeof bannerHost>>, raw: string) => s.resolve(raw),
     },
@@ -258,6 +261,7 @@ describe("answering from the banner", () => {
 
   test("an answer recorded past today's limit is still sent again by its ask id", async () => {
     const { host, captainId, resolve, cli, asks, shownAnswer } = await bannerHost();
+    // Before the 4,000 limit, ask resolve took a one-line answer of any length.
     const legacy = "a".repeat(ASK_ANSWER_MAX + 1);
     host.server.store.answerAsk("a1", legacy, "user", Date.now());
     host.sendFails.add(captainId);
@@ -303,6 +307,7 @@ describe("answering from the banner", () => {
     const status = await as(["status", "--all"]);
     expect(status.stdout).toContain("retry: bb captain ask resolve a1");
     expect(status.stdout).not.toContain(answer.slice(0, 200));
+    // The banner's Retry names the ask; the server sends its recorded answer.
     expect(await asks()).toEqual([
       expect.objectContaining({ kind: "health", action: { kind: "retry-answer", askId: "a1" } }),
     ]);
@@ -455,6 +460,7 @@ describe("watching", () => {
     const stop = host.harness.behavior.experimental_watchRpc("crew", { input: { captainId } });
     await delay(80);
     const before = invalidations().length;
+    // An interaction raises no thread event: only the watch sees it.
     host.updateThread(blocked, { hasPendingInteraction: true });
     await delay(80);
     expect(invalidations().slice(before)).toContain(crewTag(captainId));
@@ -702,10 +708,12 @@ describe("the Overview's routines", () => {
     const { host, list, save } = await routinesHost();
     const opened = (await save(SWEEP)).routine!.updatedAt;
     host.setNow(host.now() + 1_000);
+    // Another client changes the cron.
     expect(
       (await save({ ...SWEEP, schedule: { cron: "0 16 * * 5", timezone: "UTC" } }, "r1", opened))
         .ok,
     ).toBe(true);
+    // This client still holds the original cron and renames.
     expect(await save({ ...SWEEP, name: "Renamed" }, "r1", opened)).toMatchObject({
       ok: false,
       stale: true,
@@ -826,6 +834,7 @@ describe("the Overview's routines", () => {
 
   test("the list answers from data.db at once, then refreshes with the live schedule", async () => {
     const { host, captainId, list, invalidations } = await routinesHost();
+    // Made by the CLI: the list has read nothing from Automations for it yet.
     await host.server.routines.create(host.server.store.captain(captainId)!, SWEEP);
     const held = deferred();
     host.automations.gate = { until: held.promise };
@@ -851,6 +860,7 @@ describe("the Overview's routines", () => {
     await host.server.routines.create(captain, SWEEP);
     const slow = await host.server.routines.create(captain, { ...SWEEP, name: "Digest" });
     const held = deferred();
+    // Hold only the Digest routine's lookup.
     const call = host.automations.call;
     host.automations.call = async (method, input) => {
       if (method === "automations_get" && input["automationId"] === slow.automationId) {
@@ -888,14 +898,14 @@ describe("the Overview's routines", () => {
   });
 
   test("a write that changes the cached schedule publishes the list again", async () => {
-    const { captainId, save, act, invalidations } = await routinesHost();
+    const { host, captainId, save, act } = await routinesHost();
     await save(SWEEP);
-    const before = invalidations().length;
+    const before = host.harness.inspection.experimental_rpcInvalidations.length;
+    // The service publishes before the RPC caches its result; the cache change publishes too.
     await act("pause");
+    const tags = host.harness.inspection.experimental_rpcInvalidations.slice(before);
     expect(
-      invalidations()
-        .slice(before)
-        .filter((tag) => tag === routinesTag(captainId)).length,
+      tags.filter((each) => each?.includes(routinesTag(captainId))).length,
     ).toBeGreaterThanOrEqual(2);
   });
 

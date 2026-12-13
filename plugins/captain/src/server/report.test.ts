@@ -20,6 +20,7 @@ const taskByKey = (host: CaptainHost, key: string) => host.tasks.tasks.find((e) 
 const commentsOn = (host: CaptainHost, key: string) =>
   host.tasks.comments.filter((c) => c.taskId === taskByKey(host, key)?.id);
 
+/** Write a report body to a file the fake bb reads from disk. */
 function bodyFile(host: CaptainHost, name: string, body: string): string {
   const dir = join(host.storageRoot, "reports");
   mkdirSync(dir, { recursive: true });
@@ -104,6 +105,7 @@ describe("bb captain report", () => {
         authorName: `agent (${crew})`,
         source: "agent",
         threadId: crew,
+        // A plain comment: Tasks sends no wake of its own.
         notifyParent: false,
       }),
     ]);
@@ -207,6 +209,7 @@ describe("bb captain report", () => {
     expect(row?.note).toContain(`gave up after ${REPORT_MAX_ATTEMPTS} attempts`);
     expect(reportPushes()).toHaveLength(1);
 
+    // Settled: later passes send nothing more.
     host.sendFails.delete(captainId);
     host.sent.length = 0;
     await passAt(at + 60 * 60_000);
@@ -229,6 +232,7 @@ describe("bb captain report", () => {
     host.updateThread(captainId, { archivedAt: 30_000 });
 
     const result = await report();
+    // The registry still holds it live, so the report posts, then its wake cannot land.
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain(`wake undeliverable: parent thread ${captainId} is archived`);
     expect(result.stderr).toContain("do not re-post the report");
@@ -658,6 +662,7 @@ describe("bb captain report: files and text", () => {
           ...threads,
           send: async (args: Parameters<typeof threads.send>[0]) => {
             const sent = await threads.send(args);
+            // A reload lands just as bb takes the message.
             controller.abort();
             return sent;
           },

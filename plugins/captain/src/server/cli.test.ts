@@ -85,6 +85,7 @@ describe("bb captain new", () => {
     // An existing preset is matched case-insensitively and left alone.
     const created = host.tasks.calls.filter((call) => call.method === "createPreset");
     expect(created.map((call) => (call.input as { name: string }).name)).toEqual(["Review"]);
+    // Crew run unattended like their Captain, so their presets skip auto mode's classifier.
     for (const call of created) expect(call.input).toMatchObject({ permissionMode: "full" });
     expect(host.tasks.projects).toContainEqual(
       expect.objectContaining({ prefix: "BBPLUGINS", linkedBbProjectId: "proj_plugins" }),
@@ -605,6 +606,7 @@ describe("bb captain routine", () => {
   test("run wakes the Captain at once and records a test run", async () => {
     const { host, r, shell, addSweep } = await routineCli();
     await addSweep();
+    // The stored script: the fired automation calls the hidden command, with no thread.
     host.automations.onRun = async (row, runId) => {
       await shell([
         "fire",
@@ -709,6 +711,7 @@ describe("bb captain routine", () => {
     expect((await r(["fire", "r1", "--automation", "auto_1"], other)).stderr).toContain(
       "acts only for the Other Captain",
     );
+    // The user's terminal still works with --captain.
     expect((await shell(["pause", "r1", "--captain", captainId])).exitCode).toBe(0);
   });
 

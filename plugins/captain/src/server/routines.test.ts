@@ -508,6 +508,7 @@ describe("deletes, names and maintenance limits", () => {
       pendingDelete = routines.act(created, "delete");
       await waitFor(() => host.automations.inFlight === 1);
     }
+    // An interruption here leaves no routine to remake, only the delete to retry.
     expect(store.routine(created.id)).toBeNull();
     expect(store.cleanups()).toMatchObject([
       { kind: "delete", automationId: created.automationId, routineId: created.id },
@@ -564,6 +565,7 @@ describe("deletes, names and maintenance limits", () => {
     const renaming = routines.update(first, { name: "Digest" });
     await waitFor(() => host.automations.inFlight === 1);
     host.automations.failNext.add("automations_update");
+    // Waits for the rename: for "Digest", its reservation must not refuse this create.
     const creating = create({ name: createName });
     open();
     await expect(renaming).rejects.toThrow();
@@ -893,6 +895,7 @@ describe("default routine refresh", () => {
   const refreshLogs = (host: CaptainHost) =>
     host.logs().filter((entry) => JSON.stringify(entry).includes("moved to the current"));
 
+  /** A Captain with two unedited earlier defaults (grooming, cleanup) and two user-edited ones (sweep, rebase). */
   async function olderCaptain() {
     const { host, captainId } = await captainSession({ defaultTimezone: "UTC" });
     const { store, routines } = host.server;
@@ -936,6 +939,7 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     const { host, captainId } = await captainSession({ defaultTimezone: "UTC" });
     const { store } = host.server;
     const sweep = store.findRoutine(captainId, "Drive sweep")!;
+    // Tracked Backlog grooming stays on its seeded body; sweep is untracked on an earlier released body.
     store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
     store.setRoutineDefaultSeed(sweep.id, null, null);
 
@@ -957,6 +961,7 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     const grooming = store.findRoutine(captainId, "Backlog grooming")!;
     const sweep = store.findRoutine(captainId, "Drive sweep")!;
     const rebase = store.findRoutine(captainId, "Rebase crew work")!;
+    // Simulate pre-column DB rows: current released body, earlier released body, and custom edit.
     store.setRoutineDefaultSeed(grooming.id, null, null);
     store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
     store.setRoutineDefaultSeed(sweep.id, null, null);
@@ -964,6 +969,7 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     const callsBefore = host.automations.calls.length;
 
     expect(await host.server.routines.backfillDefaults()).toEqual(DONE);
+    // Only the stale earlier-released sweep touched Automations (1 get); grooming was adopted in SQLite only.
     expect(host.automations.calls.length).toBe(callsBefore + 1);
     const rows = store.routineSeedsOf(captainId);
     const rowOf = (id: string) => rows.find((r) => r.routine.id === id);
@@ -982,6 +988,7 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
       routine: expect.objectContaining({ instruction: "Custom rebase." }),
     });
 
+    // A one-byte edit of an earlier released body is left alone; trailing whitespace still refreshes.
     const untracked = (instruction: string) => [
       { routine: { ...sweep, instruction }, defaultKey: null, seededHash: null },
     ];

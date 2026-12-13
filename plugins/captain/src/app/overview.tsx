@@ -1,9 +1,10 @@
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Button } from "@bb-plugins/ui/button";
-import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { Item } from "@bb-plugins/ui/item";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { cn } from "@bb-plugins/ui/utils";
+/**
+ * The Overview tab beside a Captain thread: what needs you, its tasks, its
+ * routines and the Drive, as stacked sections that collapse. Asks come from the banner's own
+ * read, so an answer in either place updates both. Reads run only while the
+ * tab shows; bb keeps a hidden tab mounted.
+ */
+import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import {
   Markdown,
   experimental_Icon as Icon,
@@ -38,8 +39,6 @@ import {
 } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
-import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
-import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import {
   ActionButton,
   BANNER_KIND_LABEL,
@@ -53,14 +52,22 @@ import {
   useItemCommands,
   useNow,
 } from "./banner.tsx";
+import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { createKeyedStore, NO_INPUT, useStoredThreadState } from "./collapsed-storage.ts";
-import { ClockLive } from "./elapsed.tsx";
-import { useOtherDraft } from "./other-drafts.ts";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Item } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
+import { useOtherDraft } from "./other-drafts.ts";
 import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
+import { ClockLive } from "./elapsed.tsx";
 
+/** Shown only on a live Captain's thread: one shared, cached read of the Captain ids. */
 export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): boolean {
   const captains = useRpcQuery({ contract: captainContract, method: "captains", input: NO_INPUT });
   return captains.data?.ids.includes(threadId) ?? false;
@@ -70,21 +77,41 @@ type SectionId = "needs" | "tasks" | "routines" | "drive";
 type Collapsed = Record<SectionId, boolean>;
 const OPEN: Collapsed = { needs: false, tasks: false, routines: false, drive: false };
 
-const countBadge = (data: { total: number; truncated: boolean } | undefined) =>
-  data === undefined ? undefined : `${data.total}${data.truncated ? "+" : ""}`;
-
 export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const visible = useTabVisible();
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
-  const base = { contract: captainContract, input, enabled: visible } as const;
-  const asks = useRpcQuery({ ...base, method: "asks" });
-  const notes = useRpcQuery({ ...base, method: "notes" });
-  const crew = useRpcQuery({ ...base, method: "crew" });
-  const tasks = useRpcQuery({ ...base, method: "tasks" });
-  const routines = useRpcQuery({ ...base, method: "routines" });
-  const drive = useRpcQuery({ ...base, method: "drive" });
+  const asks = useRpcQuery({ contract: captainContract, method: "asks", input, enabled: visible });
+  const notes = useRpcQuery({
+    contract: captainContract,
+    method: "notes",
+    input,
+    enabled: visible,
+  });
+  // Only for what is snoozed: paused crew and health rows can be snoozed in the banner too.
+  const crew = useRpcQuery({ contract: captainContract, method: "crew", input, enabled: visible });
+  const tasks = useRpcQuery({
+    contract: captainContract,
+    method: "tasks",
+    input,
+    enabled: visible,
+  });
+  const routines = useRpcQuery({
+    contract: captainContract,
+    method: "routines",
+    input,
+    enabled: visible,
+  });
+  const drive = useRpcQuery({
+    contract: captainContract,
+    method: "drive",
+    input,
+    enabled: visible,
+  });
   const [collapsed, toggle] = useCollapsed(threadId);
+  const scheduled = routines.data;
   const now = useNow([asks.data?.items, notes.data?.items, crew.data?.items], visible);
+  // The banner's queue: its order, Later's hidden items left out, and of the
+  // notes only blockers, which need the user, so both count alike.
   const asked = useMemo(
     () =>
       asks.data === undefined
@@ -96,9 +123,12 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
   );
+  const listed = tasks.data;
+  const drived = drive.data;
   const stepRequests = useStepRequests(crew, asks);
 
   return (
+    // bb's tab container clips; the tab scrolls itself.
     <div
       data-bb-plugin="captain"
       data-bb-plugin-scope-captain=""
@@ -106,6 +136,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       className="h-full min-h-0 overflow-y-auto overscroll-contain"
     >
       <ClockLive value={visible}>
+        {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
         <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
           <Section
             id="needs"
@@ -116,7 +147,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           >
             <ReadState read={asks} rows={2}>
               {asked === undefined ? null : asked.length === 0 ? (
-                <EmptyState message="Nothing needs you." className="m-2" />
+                <Empty>Nothing needs you.</Empty>
               ) : (
                 <StepRequestsProvider value={stepRequests}>
                   <NeedsYouRows captainId={threadId} items={asked} now={now} />
@@ -128,7 +159,9 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           <Section
             id="tasks"
             title="Tasks"
-            count={countBadge(tasks.data)}
+            count={
+              listed === undefined ? undefined : `${listed.total}${listed.truncated ? "+" : ""}`
+            }
             collapsed={collapsed.tasks}
             onToggle={toggle}
           >
@@ -136,17 +169,15 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
               read={tasks}
               rows={3}
               line
-              partialProblem={
-                tasks.data?.crewError ? `Crew unavailable · ${tasks.data.crewError}` : null
-              }
+              partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
             >
-              {tasks.data === undefined ? null : <TasksBody listing={tasks.data} />}
+              {listed === undefined ? null : <TasksBody listing={listed} />}
             </ReadState>
           </Section>
           <Section
             id="routines"
             title="Routines"
-            count={routines.data?.routines.length}
+            count={scheduled?.routines.length}
             collapsed={collapsed.routines}
             onToggle={toggle}
             action={
@@ -157,10 +188,10 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
             }
           >
             <ReadState read={routines} rows={1}>
-              {routines.data === undefined ? null : (
+              {scheduled === undefined ? null : (
                 <RoutinesBody
                   captainId={threadId}
-                  listing={routines.data}
+                  listing={scheduled}
                   visible={visible}
                   onRetry={() => void routines.refetch()}
                 />
@@ -170,15 +201,15 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           <Section
             id="drive"
             title="Drive"
-            count={countBadge(drive.data)}
+            count={
+              drived === undefined ? undefined : `${drived.total}${drived.truncated ? "+" : ""}`
+            }
             collapsed={collapsed.drive}
             onToggle={toggle}
-            action={<OpenDrive folder={drive.data?.folder ?? null} />}
+            action={<OpenDrive folder={drived?.folder ?? null} />}
           >
             <ReadState read={drive} rows={0} cards>
-              {drive.data === undefined ? null : (
-                <DriveBody threadId={threadId} listing={drive.data} />
-              )}
+              {drived === undefined ? null : <DriveBody threadId={threadId} listing={drived} />}
             </ReadState>
           </Section>
         </div>
@@ -194,13 +225,10 @@ type DriveListing = {
   folder: { hostId: string; path: string } | null;
 };
 
-const CARD_GRID =
-  "grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] max-md:grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2";
-
+/** The Drive's cards and the link to what they leave out. */
 function DriveBody({ threadId, listing }: { threadId: string; listing: DriveListing }) {
-  if (listing.files.length === 0 && !listing.truncated) {
-    return <EmptyState message="The Drive is empty." className="m-2" />;
-  }
+  // A walk that stopped before finding a file is not an empty Drive.
+  if (listing.files.length === 0 && !listing.truncated) return <Empty>The Drive is empty.</Empty>;
   return (
     <>
       {listing.files.length === 0 ? null : (
@@ -219,6 +247,14 @@ function DriveBody({ threadId, listing }: { threadId: string; listing: DriveList
   );
 }
 
+/**
+ * Cards share a row evenly: at least 7rem each, two to a ~300px panel. A phone
+ * shows the tab full width, so cards there take 9rem: two columns, one on the
+ * narrowest phones.
+ */
+const CARD_GRID =
+  "grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] max-md:grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2";
+
 type Read = {
   data: unknown;
   error: { message: string } | null;
@@ -226,18 +262,12 @@ type Read = {
   refetch: () => Promise<void>;
 };
 
-function readProblem(
-  offline: boolean,
-  loaded: boolean,
-  error: { message: string } | null,
-  partialProblem: string | null,
-): string | null {
-  if (offline)
-    return loaded ? "Offline · showing the last loaded" : "Offline · waiting for bb to reconnect";
-  if (error === null) return partialProblem;
-  return `${loaded ? "Couldn't refresh" : "Couldn't load"} · ${error.message}`;
-}
-
+/**
+ * A section's read state around its content: a placeholder the loaded
+ * content's size while it first loads, and a labelled line with Retry when
+ * the read failed or the connection is down. Loaded rows stay visible under
+ * a failed refresh or while offline, labelled as possibly out of date.
+ */
 function ReadState({
   read,
   rows,
@@ -248,6 +278,7 @@ function ReadState({
 }: {
   read: Read;
   rows: number;
+  /** Rows of one line, as Tasks has; the others have a subline. */
   line?: boolean;
   cards?: boolean;
   partialProblem?: string | null;
@@ -256,7 +287,15 @@ function ReadState({
   const connection = useRealtimeConnectionState();
   const offline = !useBrowserOnline() || connection !== "connected";
   const loaded = read.data !== undefined;
-  const problem = readProblem(offline, loaded, read.error, partialProblem);
+  const problem = offline
+    ? loaded
+      ? "Offline · showing the last loaded"
+      : "Offline · waiting for bb to reconnect"
+    : read.error === null
+      ? partialProblem
+      : loaded
+        ? `Couldn't refresh · ${read.error.message}`
+        : `Couldn't load · ${read.error.message}`;
   return (
     <>
       {problem === null ? null : (
@@ -290,6 +329,14 @@ function ReadState({
   );
 }
 
+/**
+ * The browser's own online state. bb's socket can take seconds to notice a lost
+ * network, and reads pause while the browser is offline, so either one counts.
+ */
+function useBrowserOnline(): boolean {
+  return useSyncExternalStore(subscribeOnline, () => navigator.onLine);
+}
+
 function subscribeOnline(onChange: () => void): () => void {
   window.addEventListener("online", onChange);
   window.addEventListener("offline", onChange);
@@ -299,21 +346,7 @@ function subscribeOnline(onChange: () => void): () => void {
   };
 }
 
-function useBrowserOnline(): boolean {
-  return useSyncExternalStore(subscribeOnline, () => navigator.onLine);
-}
-
-function parseCollapsed(raw: unknown): Collapsed {
-  if (raw === null || typeof raw !== "object") return OPEN;
-  const stored = raw as Partial<Collapsed> & { threads?: unknown };
-  return {
-    needs: stored.needs === true,
-    tasks: stored.tasks === true || stored.threads === true,
-    routines: stored.routines === true,
-    drive: stored.drive === true,
-  };
-}
-
+/** Which sections are collapsed, kept per thread in this browser. */
 function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
   const [collapsed, setCollapsed] = useStoredThreadState(
     "overview",
@@ -322,15 +355,29 @@ function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
     OPEN,
   );
   const toggle = useCallback(
-    (id: SectionId) => setCollapsed((current) => ({ ...current, [id]: !current[id] })),
+    (id: SectionId) => {
+      setCollapsed((current) => ({ ...current, [id]: !current[id] }));
+    },
     [setCollapsed],
   );
-  const expandNeeds = useCallback(
-    () => setCollapsed((current) => (current.needs ? { ...current, needs: false } : current)),
-    [setCollapsed],
-  );
+  // The banner's Later chip shows the snoozed list, which sits under Needs you.
+  const expandNeeds = useCallback(() => {
+    setCollapsed((current) => (current.needs ? { ...current, needs: false } : current));
+  }, [setCollapsed]);
   useOnRevealSnoozed(threadId, expandNeeds);
   return [collapsed, toggle];
+}
+
+function parseCollapsed(raw: unknown): Collapsed {
+  if (raw === null || typeof raw !== "object") return OPEN;
+  const stored = raw as Partial<Collapsed> & { threads?: unknown };
+  return {
+    needs: stored.needs === true,
+    // Tasks took the place of Threads: a collapsed Threads stays collapsed.
+    tasks: stored.tasks === true || stored.threads === true,
+    routines: stored.routines === true,
+    drive: stored.drive === true,
+  };
 }
 
 function Section({
@@ -344,6 +391,7 @@ function Section({
 }: {
   id: SectionId;
   title: string;
+  /** Undefined while loading: the space stays reserved, so nothing shifts. */
   count: number | string | undefined;
   collapsed: boolean;
   onToggle: (id: SectionId) => void;
@@ -387,13 +435,28 @@ function Section({
   );
 }
 
+/**
+ * Which ask is open, per Captain. Kept outside the component: bb remounts a
+ * panel tab when its layout changes, such as when its width crosses a
+ * breakpoint, and an answer half-typed must not close under the user.
+ */
 const openAskStore = createKeyedStore<string | null>(null);
 const setOpenAsk = (captainId: string, key: string | null) => openAskStore.set(captainId, key);
-const useOpenAsk = (captainId: string) => openAskStore.use(captainId);
 
+/**
+ * The banner's answer controls on the Overview's 4px grid: an 8px inset around
+ * a 16px line and an 8px gap. Draw the outline inside the button so it
+ * keeps the same padding and height as the primary action.
+ */
 const OVERVIEW_ACTION = "py-2 leading-4";
 const OVERVIEW_OUTLINE_ACTION = "border-0 py-2 leading-4 inset-ring inset-ring-input";
+const OVERVIEW_OTHER = "gap-2";
+const useOpenAsk = (captainId: string) => openAskStore.use(captainId);
 
+/**
+ * The Needs you rows, past `NEEDS_YOU_CAP` folded behind `Show N more`; ship,
+ * health and blocker rows and the open ask never fold.
+ */
 function NeedsYouRows({
   captainId,
   items,
@@ -431,16 +494,18 @@ function NeedsYouRows({
   );
 }
 
+/** One ask; opening it shows the banner's answer controls in place, one ask at a time. */
 function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; now: number }) {
   const open = useOpenAsk(captainId) === item.key;
+  const setOpen = (next: boolean) => setOpenAsk(captainId, next ? item.key : null);
   const panel = useId();
   const sending = isSending(item);
   const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
-  const sub = [item.task, sending ? "Sending…" : BANNER_KIND_LABEL[bannerKind(item)]]
-    .filter(Boolean)
-    .join(" · ");
-  const { name: iconName, tone: iconTone } = bannerIcon(item);
+  const kind = BANNER_KIND_LABEL[bannerKind(item)];
+  const sub = [item.task, sending ? "Sending…" : kind].filter(Boolean).join(" · ");
   const row = useRef<HTMLLIElement>(null);
+  // An answered ask leaves the list: focus inside it moves to the section's
+  // own toggle, not the page. Runs before React removes the row.
   useLayoutEffect(() => {
     const node = row.current;
     return () => {
@@ -455,11 +520,9 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
           type="button"
           aria-expanded={open}
           aria-controls={panel}
-          onClick={() => setOpenAsk(captainId, open ? null : item.key)}
+          onClick={() => setOpen(!open)}
         >
-          <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-            <Icon name={iconName} aria-hidden className={cn("size-4", iconTone)} />
-          </span>
+          <AskIcon item={item} />
           <span className="flex min-w-0 flex-1 flex-col">
             <span
               className="truncate leading-5 font-medium text-foreground [unicode-bidi:plaintext]"
@@ -483,103 +546,25 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
   );
 }
 
+/** Whether an item takes a typed answer: asks, but not a ship or plan ask's fixed ones. */
 function offersOther(item: QueueItem): boolean {
   return item.kind === "ask" && item.askKind !== "ship" && !isPlanAsk(item);
 }
-
-function AnswerActions({
-  item,
-  sending,
-  actions,
-  otherOpen,
-  draft,
-  onOpenOther,
-  onPrefill,
-  onLater,
-}: {
-  item: QueueItem;
-  sending: boolean;
-  actions: ReturnType<typeof itemActions>;
-  otherOpen: boolean;
-  draft: string | null;
-  onOpenOther: () => void;
-  onPrefill: (text: string) => void;
-  onLater: () => void;
-}) {
-  const showOther = offersOther(item) && !sending && !otherOpen;
-  const showLater = item.kind !== "note" && !sending;
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
-      {sending && item.kind === "ask" ? (
-        <output
-          className="block max-w-full min-w-0 truncate text-muted-foreground"
-          title={sendingText(item.answer)}
-        >
-          {sendingText(item.answer)}
-        </output>
-      ) : null}
-      {actions.map((action, index) => (
-        <ActionButton
-          key={action.label}
-          action={action}
-          index={index}
-          shortcuts={false}
-          className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
-          onPrefill={onPrefill}
-        />
-      ))}
-      {showOther ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn(TAP, "text-muted-foreground")}
-          aria-description={draft === null ? undefined : "Your draft answer is kept"}
-          onClick={onOpenOther}
-        >
-          Other…
-          {draft === null ? null : (
-            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
-          )}
-        </Button>
-      ) : null}
-      {showLater ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn(TAP, "gap-1.5 text-muted-foreground")}
-          onClick={() => onLater()}
-        >
-          <Icon name="Clock" aria-hidden className="size-3.5" />
-          Remind me later
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-const itemDetail = (item: QueueItem) =>
-  item.kind === "blocked" ? (item.plan ?? null) : item.detail;
 
 function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
-  const [editing, setEditing] = useState(draft !== null);
-  const [error, setError] = useState<string | null>(null);
-  const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
-  const dismiss = useDismissNote(captainId, root, setError);
+  const [editing, setEditing] = useState(() => draft !== null);
   const other = editing ? (draft ?? "") : null;
   const setOther = (value: string | null) => {
     setDraft(value);
     setEditing(value !== null);
   };
-  const closeAndLater = (until?: number) => {
-    setOpenAsk(captainId, null);
-    later(until);
-  };
+  const [error, setError] = useState<string | null>(null);
+  const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
+  const dismiss = useDismissNote(captainId, root, setError);
   const sending = isSending(item);
   const steps = isStepsAsk(item) && !sending;
   const actions =
@@ -592,19 +577,7 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
           fail,
           requestChanges: () => setOther(draft ?? ""),
         });
-  const detail = itemDetail(item);
-  const showEditor = other !== null && item.kind === "ask" && !sending;
-
-  const sendOther = (text: string, feedback?: string) => {
-    if (item.kind !== "ask") return;
-    root?.focus();
-    setEditing(false);
-    void answer(item.id, text, feedback).then((accepted) => {
-      if (accepted) setDraft(null);
-      return accepted;
-    });
-  };
-
+  const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   return (
     <div
       id={id}
@@ -622,14 +595,21 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
         </div>
       ) : null}
       {steps ? (
-        <GuidedSteps item={item} later={closeAndLater} onError={setError} />
+        <GuidedSteps
+          item={item}
+          later={(until) => {
+            setOpenAsk(captainId, null);
+            later(until);
+          }}
+          onError={setError}
+        />
       ) : (
         <>
-          {showEditor ? (
+          {other !== null && item.kind === "ask" && !sending ? (
             <ItemAnswerEditor
               item={item}
               compact={false}
-              className="gap-2"
+              className={OVERVIEW_OTHER}
               value={other}
               pending={pending}
               onChange={setOther}
@@ -638,22 +618,69 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
                 root?.focus();
               }}
               onRefused={setError}
-              onSend={sendOther}
+              onSend={(text, feedback) => {
+                root?.focus();
+                setEditing(false);
+                void answer(item.id, text, feedback).then((accepted) => {
+                  if (accepted) setDraft(null);
+                  return accepted;
+                });
+              }}
             />
           ) : null}
           {item.kind === "note" ? (
             <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
           ) : null}
-          <AnswerActions
-            item={item}
-            sending={sending}
-            actions={actions}
-            otherOpen={other !== null}
-            draft={draft}
-            onOpenOther={() => setOther(draft ?? "")}
-            onPrefill={setOther}
-            onLater={closeAndLater}
-          />
+          <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
+            {sending && item.kind === "ask" ? (
+              <output
+                className="block max-w-full min-w-0 truncate text-muted-foreground"
+                title={sendingText(item.answer)}
+              >
+                {sendingText(item.answer)}
+              </output>
+            ) : null}
+            {actions.map((action, index) => (
+              <ActionButton
+                key={action.label}
+                action={action}
+                index={index}
+                shortcuts={false}
+                className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
+                onPrefill={(text) => setOther(text)}
+              />
+            ))}
+            {offersOther(item) && !sending && other === null ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={cn(TAP, "text-muted-foreground")}
+                aria-description={draft !== null ? "Your draft answer is kept" : undefined}
+                onClick={() => setOther(draft ?? "")}
+              >
+                Other…
+                {draft !== null ? (
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+                ) : null}
+              </Button>
+            ) : null}
+            {item.kind !== "note" && !sending ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={cn(TAP, "gap-1.5 text-muted-foreground")}
+                onClick={() => {
+                  setOpenAsk(captainId, null);
+                  later();
+                }}
+              >
+                <Icon name="Clock" aria-hidden className="size-3.5" />
+                Remind me later
+              </Button>
+            ) : null}
+          </div>
         </>
       )}
       {error ? (
@@ -665,6 +692,16 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
   );
 }
 
+/** The banner's glyph and tone for the item, so one ask reads the same in both places. */
+function AskIcon({ item }: { item: QueueItem }) {
+  const { name, tone } = bannerIcon(item);
+  return (
+    <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+      <Icon name={name} aria-hidden className={cn("size-4", tone)} />
+    </span>
+  );
+}
+
 type TaskListing = {
   tasks: CaptainTaskItem[];
   total: number;
@@ -672,28 +709,22 @@ type TaskListing = {
   unavailable: string[];
 };
 
+/** The task rows, a line for each part that could not be read alongside them, and what they leave out. */
 function TasksBody({ listing }: { listing: TaskListing }) {
   const more = listing.total - listing.tasks.length;
-  const unavailableText =
-    listing.unavailable.length === 0
-      ? null
-      : `Couldn't load ${listing.unavailable.join(", ")} · the other repos are listed`;
   return (
     <>
-      {unavailableText === null ? null : (
-        <output
-          className="block truncate px-2 py-1 text-xs leading-4 text-muted-foreground"
-          title={unavailableText}
-        >
-          {unavailableText}
-        </output>
+      {listing.unavailable.length === 0 ? null : (
+        <Notice
+          text={`Couldn't load ${listing.unavailable.join(", ")} · the other repos are listed`}
+        />
       )}
       {listing.tasks.length === 0 ? (
-        unavailableText === null ? (
-          <EmptyState
-            message="No open tasks for this Captain. Tasks it creates or hands to crew show here; ask it to take over one made elsewhere."
-            className="m-2"
-          />
+        listing.unavailable.length === 0 ? (
+          <Empty>
+            No open tasks for this Captain. Tasks it creates or hands to crew show here; ask it to
+            take over one made elsewhere.
+          </Empty>
         ) : null
       ) : (
         <ul className="m-0 flex list-none flex-col p-0">
@@ -711,6 +742,19 @@ function TasksBody({ listing }: { listing: TaskListing }) {
   );
 }
 
+/** A one-line note on part of a read, whole on hover. */
+function Notice({ text }: { text: string }) {
+  return (
+    <output
+      className="block truncate px-2 py-1 text-xs leading-4 text-muted-foreground"
+      title={text}
+    >
+      {text}
+    </output>
+  );
+}
+
+/** One Drive file as a clipped text preview; it opens the file. */
 function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }) {
   const navigate = useBbNavigate();
   const open = () =>
@@ -727,6 +771,7 @@ function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }
         className={cn(
           "flex w-full min-w-0 flex-col gap-1 rounded-lg text-start hover:bg-muted/40",
           FOCUS_OUTLINE,
+          // Outside the tile's own border; the theme would otherwise inset it.
           "focus-visible:outline-offset-2!",
         )}
       >
@@ -761,6 +806,11 @@ function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }
   );
 }
 
+/**
+ * Opening the Drive folder: in this client's external file target when it
+ * has one for the server's machine, otherwise bb's Info tab, whose Thread
+ * storage row is the Drive. Null when neither is available.
+ */
 function useOpenDrive(
   folder: { hostId: string; path: string } | null,
 ): { label: string; run: () => void } | null {
@@ -772,18 +822,18 @@ function useOpenDrive(
     [folder?.hostId, folder?.path],
   );
   const external = useCanOpenFileExternally(target) && folder !== null;
+  const info = tabs.tabs.find((tab) => tab.detail.kind === "info");
   if (external) {
     return {
       label: "Open the Drive folder",
       run: () => void navigate.experimental_openFileExternally({ target, location: null }),
     };
   }
-  const info = tabs.tabs.find((tab) => tab.detail.kind === "info");
-  return info === undefined
-    ? null
-    : { label: "Show the Drive in Info", run: () => void panel.selectTab(info.key) };
+  if (info === undefined) return null;
+  return { label: "Show the Drive in Info", run: () => void panel.selectTab(info.key) };
 }
 
+/** ↗ in the Drive header; its space stays reserved while the Drive loads. */
 function OpenDrive({ folder }: { folder: { hostId: string; path: string } | null }) {
   const open = useOpenDrive(folder);
   if (open === null) return <span aria-hidden className="size-6 shrink-0" />;
@@ -801,6 +851,7 @@ function OpenDrive({ folder }: { folder: { hostId: string; path: string } | null
   );
 }
 
+/** What the cards leave out, opening the Drive where it can. */
 function MoreInDrive({
   more,
   truncated,
@@ -812,6 +863,7 @@ function MoreInDrive({
 }) {
   const open = useOpenDrive(folder);
   if (more <= 0 && !truncated) return null;
+  // A walk that stopped before finding any file knows only that there is more.
   const label = more > 0 ? `${more}${truncated ? "+" : ""} more in the Drive` : "More in the Drive";
   return open === null ? (
     <p className="m-0 px-2 py-1 text-xs leading-4 text-muted-foreground">{label}</p>
@@ -829,6 +881,14 @@ function MoreInDrive({
   );
 }
 
+function Empty({ children }: { children: string }) {
+  return <EmptyState message={children} className="m-2" />;
+}
+
+/**
+ * Space for rows or cards while they first load, each the loaded one's height:
+ * two-line rows by default, one-line rows with `line`.
+ */
 function Placeholder({
   rows,
   line = false,
@@ -840,27 +900,26 @@ function Placeholder({
 }) {
   return (
     <div aria-busy className="flex flex-col">
-      {Array.from({ length: rows }, (_, index) => (
-        <Item
-          key={index}
-          size="xs"
-          className={cn(line && TAP, "flex-nowrap", line ? "items-center" : "items-start")}
-        >
-          <Skeleton
-            className={cn("size-4 shrink-0 rounded motion-reduce:animate-none", !line && "mt-0.5")}
-          />
-          {line ? (
+      {Array.from({ length: rows }, (_, index) =>
+        line ? (
+          // A loaded one-line row: 8 + a 20px line + 8 inside its edge, and 44px on a coarse pointer.
+          <Item key={index} size="xs" className={cn(TAP, "flex-nowrap items-center")}>
+            <Skeleton className="size-4 shrink-0 rounded motion-reduce:animate-none" />
             <span className="flex h-5 flex-1 items-center">
               <Skeleton className="h-4 w-3/4 rounded motion-reduce:animate-none" />
             </span>
-          ) : (
+          </Item>
+        ) : (
+          // A loaded two-line row: 8 + a 20px title + a 16px subline + 8 inside its edge.
+          <Item key={index} size="xs" className="flex-nowrap items-start">
+            <Skeleton className="mt-0.5 size-4 shrink-0 rounded motion-reduce:animate-none" />
             <span className="flex flex-1 flex-col gap-2">
               <Skeleton className="h-4 w-3/4 rounded motion-reduce:animate-none" />
               <Skeleton className="h-3 w-1/2 rounded motion-reduce:animate-none" />
             </span>
-          )}
-        </Item>
-      ))}
+          </Item>
+        ),
+      )}
       {cards ? (
         <div className={cn("px-2 py-1", CARD_GRID)}>
           {[0, 1, 2, 3, 4, 5].map((index) => (

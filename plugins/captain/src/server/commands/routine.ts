@@ -1,7 +1,8 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/routines.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
-import { guard, Refusal, render, type Item } from "../output.ts";
+import { guard, render, type Item, refuseWith } from "../output.ts";
+import type { RoutineOwner } from "../routines.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 /**
@@ -41,39 +42,42 @@ const SCHEDULE_OPTIONS = {
 
 const DURATION = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/u;
 
-function refuse(reason: string, fix: string): never {
-  throw new Refusal([{ reason, fix }]);
-}
-
+/** `90m`, `2h`, `1h30m`, `1d` in milliseconds, or null. */
 export function parseDuration(text: string): number | null {
   const match = DURATION.exec(text.trim());
   if (match === null || match.slice(1).every((part) => part === undefined)) return null;
-  const [days = 0, hours = 0, minutes = 0, seconds = 0] = match.slice(1).map((p) => Number(p ?? 0));
+  const [days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0)) as [
+    number,
+    number,
+    number,
+    number,
+  ];
   const ms = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
   return ms > 0 ? ms : null;
 }
 
 type ScheduleInput = { cron?: string; timezone?: string; in?: string; at?: string };
 
+/** The schedule the options name, or null when they name none. */
 function scheduleFrom(
   deps: CommandDeps,
   options: ScheduleInput,
   fallbackTimezone: string | null,
 ): Schedule | null {
-  const given = [options.cron, options.in, options.at].filter((v) => v !== undefined);
-  if (given.length > 1) refuse("--cron, --in and --at each set the schedule", "pass one of them");
+  const given = [options.cron, options.in, options.at].filter((value) => value !== undefined);
+  if (given.length > 1) {
+    refuseWith("--cron, --in and --at each set the schedule", "pass one of them");
+  }
   if (options.in !== undefined) {
     const ms = parseDuration(options.in);
-    if (ms === null) {
-      refuse(`cannot read --in ${options.in}`, "pass a duration such as 90m, 2h or 1d");
-    }
+    if (ms === null)
+      refuseWith(`cannot read --in ${options.in}`, "pass a duration such as 90m, 2h or 1d");
     return { at: deps.now() + ms };
   }
   if (options.at !== undefined) {
     const at = Date.parse(options.at);
-    if (Number.isNaN(at)) {
-      refuse(`cannot read --at ${options.at}`, "pass an ISO 8601 time with its offset");
-    }
+    if (Number.isNaN(at))
+      refuseWith(`cannot read --at ${options.at}`, "pass an ISO 8601 time with its offset");
     return { at };
   }
   if (options.cron !== undefined) {
@@ -84,11 +88,28 @@ function scheduleFrom(
     };
   }
   if (options.timezone !== undefined) {
-    refuse("--timezone sets a cron's zone", "pass --cron with it");
+    refuseWith("--timezone sets a cron's zone", "pass --cron with it");
   }
   return null;
 }
 
+/** The Captain a routine command acts for, after refusing crew. */
+async function owner(
+  deps: CommandDeps,
+  ctx: PluginCliContext,
+  captainOption: string | undefined,
+): Promise<RoutineOwner> {
+  const { captain } = await actingFor(deps, ctx, {
+    captain: captainOption,
+    action: "manage routines",
+  });
+  return { threadId: captain.threadId, name: captain.name, homeProjectId: captain.homeProjectId };
+}
+
+/**
+ * The routine a command names: by id or name within the calling Captain. From
+ * a shell with no thread and no `--captain`, a bare id still finds it.
+ */
 async function named(
   deps: CommandDeps,
   ctx: PluginCliContext,
@@ -99,13 +120,10 @@ async function named(
     const routine = deps.store.routine(address);
     if (routine !== null) return routine;
   }
-  const { captain } = await actingFor(deps, ctx, {
-    captain: captainOption,
-    action: "manage routines",
-  });
+  const captain = await owner(deps, ctx, captainOption);
   const routine = deps.store.findRoutine(captain.threadId, address);
   if (routine !== null) return routine;
-  refuse(
+  refuseWith(
     `${captain.name} Captain has no routine ${JSON.stringify(address)}`,
     "bb captain routine list",
   );
@@ -208,7 +226,9 @@ export function routineAddCommand(deps: CommandDeps) {
         { ...input.options, action: "manage routines" },
         async ({ captain }) => {
           const schedule = scheduleFrom(deps, input.options, null);
-          if (schedule === null) refuse("a routine needs a schedule", "pass --cron, --in or --at");
+          if (schedule === null) {
+            refuseWith("a routine needs a schedule", "pass --cron, --in or --at");
+          }
           const instruction = await readCallerFile(deps.bb, ctx, input.options["prompt-file"]);
           const view = await deps.routines.create(
             captain,
@@ -253,7 +273,7 @@ export function routineUpdateCommand(deps: CommandDeps) {
         const instruction =
           promptFile === undefined ? undefined : await readCallerFile(deps.bb, ctx, promptFile);
         if (input.options.name === undefined && schedule === null && instruction === undefined) {
-          refuse(
+          refuseWith(
             "nothing to change",
             "pass --name, --cron, --in, --at, --timezone or --prompt-file",
           );
@@ -421,7 +441,7 @@ export function routineFireCommand(deps: CommandDeps) {
             named !== routine.captainId &&
             named.toLowerCase() !== owner?.name.toLowerCase()
           ) {
-            refuse(
+            refuseWith(
               `${routine.id} belongs to ${owner?.name ?? routine.captainId} Captain, not ${JSON.stringify(named)}`,
               "drop --captain or pass the routine's Captain",
             );

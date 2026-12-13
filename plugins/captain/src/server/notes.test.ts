@@ -36,6 +36,7 @@ async function setup() {
   return { ...session, banner, ids, post, clear, dismiss, see, idle };
 }
 
+/** A top-level turn row and its final assistant message, as `threads.timeline` serves them. */
 const turnRows = (
   turnId: string,
   status: "completed" | "interrupted" | "error",
@@ -274,6 +275,7 @@ describe("the banner's notes", () => {
     const seenAt = start + 10_000;
     host.setNow(seenAt);
     await see("n2");
+    // A second sight keeps the first.
     host.setNow(seenAt + 5_000);
     expect((await see("n2")).seenAt).toBe(seenAt);
 

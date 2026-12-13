@@ -33,6 +33,7 @@ const blocked = (extra: Partial<QueueItem & { kind: "blocked" }> = {}): QueueIte
 
 type Entry = { item: QueueItem; read: "asks" | "crew" | "notes" };
 
+/** One item of each kind the banner shows, by name. */
 const KINDS: Record<string, Entry> = {
   decision: { item: decision, read: "asks" },
   improve: { item: { ...decision, askKind: "improve" }, read: "asks" },
@@ -126,6 +127,11 @@ const improve: QueueItem = {
 };
 const TWO_ASKS: Entry[] = [KINDS["decision"]!, { item: improve, read: "asks" }];
 
+/**
+ * The banner over a fake server holding `items` in their reads; a Dismiss
+ * takes its item off the server unless `refuse` names it, which throws that
+ * reason instead. Pass the `server` of an earlier render to come back to it.
+ */
 function render(
   items: Entry[],
   refuse: Record<string, string> = {},
@@ -152,6 +158,7 @@ function render(
       },
     },
   });
+  /** Answer it elsewhere: the server's reads no longer hold it. */
   const answerElsewhere = (key: string) => {
     server.asks = server.asks.filter((each) => each.key !== key);
   };
@@ -159,6 +166,7 @@ function render(
 }
 
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+/** Let the Undo window pass for every Dismiss made so far. */
 const passWindow = () => advance(DISMISS_UNDO_MS + 10);
 const fakeTimers = () =>
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
@@ -177,6 +185,7 @@ describe("every banner item has Dismiss", () => {
     const { slot } = render([entry]);
     const card = await slot.findByTestId("captain-needs-you");
     const dismiss = await within(card).findByRole("button", { name: "Dismiss" });
+    // The note footer's look: one shared text action with the press states.
     expect(dismiss.hasAttribute("data-captain-dismiss")).toBe(true);
     expect(dismiss.className).toContain("active:opacity-75");
     expect(dismiss.className).toContain("text-muted-foreground");
@@ -230,6 +239,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     await advance(3_000);
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
     await advance(2_100);
+    // The first window passed and sent; the second still offers Undo.
     await waitFor(() => expect(of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "ask:a1" }]));
     const undo = await slot.findByRole("status");
     expect(undo.textContent).toContain("Dismissed · Trim the logs");
@@ -243,6 +253,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     fakeTimers();
     const { slot, of } = render([KINDS["blocked approval"]!]);
     fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
+    // The last item gone, Undo still shows on the empty banner.
     await slot.findByRole("status");
     await passWindow();
     await waitFor(() =>
@@ -266,6 +277,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   test("navigating away inside the window still sends it, and the item is gone on return (round 2, finding 1)", async () => {
     const first = await renderTwoAndDismissFirst();
     await first.slot.findByRole("status");
+    // Another thread: the banner unmounts, the window keeps running.
     first.slot.unmount();
     await passWindow();
     await waitFor(() =>
@@ -341,6 +353,7 @@ describe("a refused Dismiss (finding 6)", () => {
       },
     );
     const card = await slot.findByTestId("captain-needs-you");
+    // Dismiss each one in turn, inside one window.
     for (let left = 4; left > 0; left -= 1) {
       fireEvent.click(await within(card).findByRole("button", { name: /^Dismiss$/u }));
       if (left > 1) {

@@ -79,6 +79,11 @@ export class Refusal extends Error {
   }
 }
 
+/** Throw a single-blocker refusal, caught by `guard`. */
+export function refuseWith(reason: string, fix: string): never {
+  throw new Refusal([{ reason, fix }]);
+}
+
 export async function guard(
   command: string,
   json: boolean,

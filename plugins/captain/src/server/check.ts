@@ -24,17 +24,43 @@ import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
-/** Background check: stall wakes, answer/report retries, instruction updates, fallback holds/restarts, and crew reconcile. */
+/**
+ * The background check: one pass a minute while any Captain has live crew, or
+ * an answer or report wake still being retried, otherwise idle until a Captain gains a child.
+ * A pass wakes a Captain once per stall, retries undelivered answers, tells
+ * live Captain and crew threads about edits to their instruction files, and
+ * sends the once-only pushes. Every once-only effect is claimed in `notices`
+ * before it is sent, so a reload or two overlapping passes send it at most once.
+ *
+ * Per Captain a pass costs one `threads.list` of its children, plus one crew
+ * read (`issues.ts`) over only the idle children and those with no role row; no
+ * interactions, archived children or PR reads. A failed crew thread adds the
+ * reads `fallback.ts` needs to judge and restart it, once per failure.
+ *
+ * The service's signal reaches every read and deadline, so a reload ends a
+ * pass at once instead of after its slowest read, and nothing is written
+ * after the plugin's database has closed.
+ */
 
 export const CHECK_INTERVAL_MS = 60_000;
+/** With no crew and no answer to retry, a pass runs on a thread event, or this often as a safety net. */
 export const IDLE_INTERVAL_MS = 15 * 60_000;
+/** How long a stall lasts, from the pass that first saw it, before the Captain is woken. */
 export const STALL_WAKE_AFTER_MS = 15 * 60_000;
+/** Pokes within this window share one pass, so a burst of thread events runs one pass, not one each. */
 export const POKE_DEBOUNCE_MS = 2_000;
+/**
+ * An instruction notice bb refuses with HTTP 409 (provider disabled, environment
+ * unavailable) is retried after 1, 2, 4, ... minutes, at most this many times,
+ * until the thread next turns active or `configure` runs for it.
+ */
 export const REFUSED_MAX_ATTEMPTS = 6;
 const REFUSED_BASE_MS = CHECK_INTERVAL_MS;
 const REFUSED_MAX_DELAY_MS = 60 * 60_000;
+/** One Captain's reads and sends; a slower Captain is skipped this pass, not waited for. */
 export const CAPTAIN_DEADLINE_MS = 20_000;
 const CAPTAIN_CONCURRENCY = 4;
+/** One answer retry's send, so a hung send cannot hold the pass. */
 const SEND_DEADLINE_MS = 20_000;
 
 export type CheckDeps = Pick<
@@ -42,12 +68,23 @@ export type CheckDeps = Pick<
   "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now" | "taskGuard"
 >;
 
-export type PassResult = { busy: boolean; skipped: string[] };
+export type PassResult = {
+  /** The next pass runs in a minute; otherwise only on a thread event or the idle interval. */
+  busy: boolean;
+  /** Captains whose pass was skipped because a read failed or ran past its deadline. */
+  skipped: string[];
+};
+
+/** Per thread: refused instruction sends so far, and when the next may go. In memory: a reload re-arms. */
 type Refusals = Map<string, { attempts: number; nextAt: number }>;
+
 export type Check = ReturnType<typeof createCheck>;
+
 export type CheckOptions = {
   pokeDebounceMs?: number;
+  /** Override one Captain's pass deadline; tests shorten it. */
   captainDeadlineMs?: number;
+  /** Override fallback check deadlines/budget; tests shorten them. */
   fallback?: FallbackOptions;
 };
 
@@ -221,10 +258,17 @@ async function readPassSnapshot(
   }
 }
 
+/** Per-read cap and concurrency of the hold checks. */
 export const HOLD_READ_DEADLINE_MS = 3_000;
 const HOLD_READ_CONCURRENCY = 4;
+/** Cap on all of a pass's hold checks, well inside `CAPTAIN_DEADLINE_MS`; the rest wait a pass. */
 export const HOLD_READS_BUDGET_MS = 5_000;
 
+/**
+ * Close a released blocked fallback whose wake was sent: its row and wake
+ * notice go, and the turns it answered are never judged again, so only a
+ * later quota turn opens a fallback and wakes afresh.
+ */
 function closeHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
   const closedSeq = deps.store.closeReleasedFallback(threadId);
   if (closedSeq === null) return;
@@ -232,6 +276,19 @@ function closeHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
   deps.store.setAgyFloorSeq(threadId, closedSeq);
 }
 
+/**
+ * Keep fallback holds in step with what each held thread did. One that runs
+ * again, seen running or with a `turn/started` after the held turn, is
+ * released and reads as crew again. A released blocked row closes once a
+ * later `turn/completed` exists and its Blocked wake was sent. A mark-read,
+ * pin or rename moves `updatedAt` but starts no turn, so nothing changes;
+ * events are read only after `updatedAt` moved since the last check. A row
+ * whose later `turn/completed` was read while its Blocked wake was unsent is
+ * not marked checked, so the first pass after the wake reads it again and
+ * closes it, and the next quota turn is judged. A read
+ * that fails, runs out its deadline, or falls outside the pass's budget
+ * leaves that row as it was until the next pass, and never costs the rest.
+ */
 async function releaseFallbackHolds(
   deps: CheckDeps,
   threads: readonly ListedThread[],
@@ -247,12 +304,9 @@ async function releaseFallbackHolds(
       deps.store.releaseFallbackHold(thread.id);
       continue;
     }
-    if (
-      (fallback.holdReleased && fallback.wokeAt === null) ||
-      fallback.heldCheckedAt === thread.updatedAt
-    ) {
-      continue;
-    }
+    // A released row needs a read only to close, and it closes only once its wake was sent.
+    if (fallback.holdReleased && fallback.wokeAt === null) continue;
+    if (fallback.heldCheckedAt === thread.updatedAt) continue;
     toRead.push({ thread, fallback, heldSeq: fallback.heldSeq });
   }
   if (toRead.length === 0) return;
@@ -401,6 +455,13 @@ async function checkCaptain(
   return { crew: threads.length };
 }
 
+/**
+ * One message per live thread whose instruction files changed since it was
+ * served: queued behind a running turn, or starting one on an idle thread.
+ * The new text is claimed as served before the send and given back if the
+ * send fails, so each change is sent once and a failed send is retried. A
+ * thread bb no longer has loses its served record, so it is not retried.
+ */
 async function sendInstructionChanges(
   deps: CheckDeps,
   captain: Captain,
@@ -412,6 +473,7 @@ async function sendInstructionChanges(
   try {
     const served = deps.store.servedOf([captain.threadId, ...threads.map((thread) => thread.id)]);
     const changes = pendingChanges(deps.files, served);
+    // Plain bb archival leaves the Captain row live, so ask bb, and only when there is news for it.
     const own = changes.findIndex((change) => change.threadId === captain.threadId);
     if (own !== -1) {
       const gone = await deps.bb.sdk.threads
@@ -430,6 +492,7 @@ async function sendInstructionChanges(
     }
   } catch (error) {
     if (signal.aborted) throw error;
+    // A bad file or row must not cost this pass its stall wakes.
     deps.bb.log.warn(
       `instruction notices for ${captain.threadId} skipped: ${(error as Error).message}`,
     );

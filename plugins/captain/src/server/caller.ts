@@ -4,7 +4,7 @@ import {
   type PluginCliContext,
 } from "@get-bb/plugin-sdk";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
-import { Refusal } from "./output.ts";
+import { Refusal, refuseWith } from "./output.ts";
 import type { Captain, Registry } from "./registry.ts";
 import type { Store } from "./store.ts";
 
@@ -98,40 +98,32 @@ export async function actingFor(
   const threadId = ctx.threadId ?? null;
   if (threadId === null) {
     if (options.captain === undefined) {
-      throw new Refusal([
-        {
-          reason: "not run from a bb thread",
-          fix: "run it in the Captain thread, or pass --captain <thread-id>",
-        },
-      ]);
+      refuseWith(
+        "not run from a bb thread",
+        "run it in the Captain thread, or pass --captain <thread-id>",
+      );
     }
     const captain = findCaptain(deps.registry, options.captain);
     if (captain === null) {
-      throw new Refusal([
-        {
-          reason: `no live Captain is ${JSON.stringify(options.captain)}`,
-          fix: "pass a Captain's thread id or name",
-        },
-      ]);
+      refuseWith(
+        `no live Captain is ${JSON.stringify(options.captain)}`,
+        "pass a Captain's thread id or name",
+      );
     }
     return { captain, crew: false };
   }
   const role = await threadRole(deps, threadId);
   if (role.kind === "unreadable") {
-    throw new Refusal([
-      {
-        reason: `could not read the calling thread ${threadId}: ${role.message}`,
-        fix: "run it from a bb thread bb knows, or from your terminal with --captain <thread-id>",
-      },
-    ]);
+    refuseWith(
+      `could not read the calling thread ${threadId}: ${role.message}`,
+      "run it from a bb thread bb knows, or from your terminal with --captain <thread-id>",
+    );
   }
   if (role.kind === "other") {
-    throw new Refusal([
-      {
-        reason: `${threadId} is not a Captain${options.crew === true ? " or one of its crew" : ""}`,
-        fix: "run it in the Captain thread, or from your terminal with --captain <thread-id>",
-      },
-    ]);
+    refuseWith(
+      `${threadId} is not a Captain${options.crew === true ? " or one of its crew" : ""}`,
+      "run it in the Captain thread, or from your terminal with --captain <thread-id>",
+    );
   }
   const { captain } = role;
   if (role.kind === "crew" && (options.crew !== true || !role.live)) {
@@ -141,12 +133,10 @@ export async function actingFor(
     options.captain !== undefined &&
     findCaptain(deps.registry, options.captain)?.threadId !== captain.threadId
   ) {
-    throw new Refusal([
-      {
-        reason: `${threadId} acts only for the ${captain.name} Captain, not ${JSON.stringify(options.captain)}`,
-        fix: "drop --captain, or run it from your terminal",
-      },
-    ]);
+    refuseWith(
+      `${threadId} acts only for the ${captain.name} Captain, not ${JSON.stringify(options.captain)}`,
+      "drop --captain, or run it from your terminal",
+    );
   }
   return { captain, crew: role.kind === "crew" };
 }
@@ -160,18 +150,16 @@ async function callerHostId(bb: Pick<BbPluginApi, "sdk">, ctx: PluginCliContext)
   if (ctx.threadId !== undefined) {
     const { environmentId } = await bb.sdk.threads.get({ threadId: ctx.threadId });
     if (!environmentId) {
-      throw new Refusal([
-        {
-          reason: `${ctx.threadId} has no environment, so its files cannot be read`,
-          fix: "pass the text inline instead of a file",
-        },
-      ]);
+      refuseWith(
+        `${ctx.threadId} has no environment, so its files cannot be read`,
+        "pass the text inline instead of a file",
+      );
     }
     return (await bb.sdk.environments.get({ environmentId })).hostId;
   }
   const { primaryHostId } = await bb.sdk.system.config();
   if (primaryHostId === null) {
-    throw new Refusal([{ reason: "the bb server has no local machine", fix: "bb host list" }]);
+    refuseWith("the bb server has no local machine", "bb host list");
   }
   return primaryHostId;
 }
@@ -188,32 +176,26 @@ export async function readCallerFile(
   // Resolved as the caller's machine reads paths, not the server's.
   const absolute = experimental_resolveHostPath({ rootPath: ctx.cwd ?? "", path });
   if (absolute === null) {
-    throw new Refusal([
-      {
-        reason: `${JSON.stringify(path)} does not resolve to a path on the calling machine`,
-        fix: "pass an absolute path",
-      },
-    ]);
+    refuseWith(
+      `${JSON.stringify(path)} does not resolve to a path on the calling machine`,
+      "pass an absolute path",
+    );
   }
   const hostId = await callerHostId(bb, ctx);
   let file;
   try {
     file = await bb.sdk.files.read({ hostId, path: absolute });
   } catch (error) {
-    throw new Refusal([
-      {
-        reason: `could not read ${absolute}: ${(error as Error).message}`,
-        fix: "check the path on the calling machine",
-      },
-    ]);
+    refuseWith(
+      `could not read ${absolute}: ${(error as Error).message}`,
+      "check the path on the calling machine",
+    );
   }
   if (file.contentEncoding !== "utf8") {
-    throw new Refusal([{ reason: `${absolute} is not UTF-8 text`, fix: "pass a text file" }]);
+    refuseWith(`${absolute} is not UTF-8 text`, "pass a text file");
   }
   if (Buffer.byteLength(file.content) > DRIVE_FILE_MAX_BYTES) {
-    throw new Refusal([
-      { reason: `${absolute} is over ${DRIVE_FILE_MAX_BYTES} bytes`, fix: "pass a smaller file" },
-    ]);
+    refuseWith(`${absolute} is over ${DRIVE_FILE_MAX_BYTES} bytes`, "pass a smaller file");
   }
   return file.content;
 }

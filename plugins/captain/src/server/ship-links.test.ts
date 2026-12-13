@@ -207,6 +207,7 @@ const scLink = (patch: Partial<Parameters<typeof buildSourceControlLink>[0]>) =>
     ...patch,
   });
 
+/** Start a Captain session with BBPLUGINS repo doc, an attached Implement thread, and an open ship ask. */
 async function shipAskSession(
   key: string,
   opts: {
@@ -689,6 +690,7 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
       seq: 12,
     });
 
+    // Subsequent unrelated thread.idle NEVER rescans or overwrites seq 12.
     pushRows(
       turnRow("turn_later", 20, 21, ask.askedAt + 5_000, ask.askedAt + 5_200),
       assistantRow("turn_later", 22, ask.askedAt + 5_100, "Later routine mentioning BBPLUGINS-10"),

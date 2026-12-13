@@ -1,9 +1,4 @@
-import { Badge } from "@bb-plugins/ui/badge";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
-import { Icon } from "@bb-plugins/ui/icon";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
-import { cn } from "@bb-plugins/ui/utils";
 import {
   experimental_useAppPanel as useAppPanel,
   experimental_usePluginId as usePluginId,
@@ -13,6 +8,11 @@ import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { TAP } from "./banner-tokens.ts";
 import { readStoredJson, useStoredThreadState } from "./collapsed-storage.ts";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { cn } from "@bb-plugins/ui/utils";
 import { TaskRow } from "./task-status.tsx";
 
 export const CAPTAIN_OVERVIEW_TAB = {
@@ -29,9 +29,15 @@ export type ActiveTasksNotices = {
   onRetry: () => void;
 };
 
-export type ActiveTasksDegradedCue = { label: string; title: string; destructive: boolean };
+export type ActiveTasksDegradedCue = {
+  label: string;
+  title: string;
+  destructive: boolean;
+};
+
 type NoticeItem = { text: string; title: string; retryable: boolean; destructive: boolean };
 
+/** Build concise status notices for incomplete or degraded active-task reads. */
 export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): NoticeItem[] {
   if (notices === undefined) return [];
   const items: NoticeItem[] = [];
@@ -58,6 +64,7 @@ export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): 
   return items;
 }
 
+/** Summarise any degraded notice into a compact header/toggle cue. */
 function degradedCueOf(notices: ActiveTasksNotices | undefined): ActiveTasksDegradedCue | null {
   const items = activeTaskNoticeItems(notices);
   if (items.length === 0) return null;
@@ -70,23 +77,31 @@ function degradedCueOf(notices: ActiveTasksNotices | undefined): ActiveTasksDegr
 
 type InProgressStorage = { open: boolean; lastCount: number };
 const DEFAULT_IN_PROGRESS_STORAGE: InProgressStorage = { open: true, lastCount: 0 };
+/** Max placeholder rows reserved while loading; list container caps at max-h-44 / max-sm:max-h-48. */
 const MAX_LOADING_ROWS = 6;
-const IN_PROGRESS_STORAGE_SCOPE = "banner-in-progress";
 
 function parseInProgressStorage(raw: unknown): InProgressStorage {
   if (raw === null || typeof raw !== "object") return DEFAULT_IN_PROGRESS_STORAGE;
   const stored = raw as { open?: unknown; lastCount?: unknown };
+  const open = typeof stored.open === "boolean" ? stored.open : true;
   const lastCount =
     typeof stored.lastCount === "number" &&
     Number.isInteger(stored.lastCount) &&
     stored.lastCount >= 0
       ? stored.lastCount
       : 0;
-  return { open: typeof stored.open === "boolean" ? stored.open : true, lastCount };
+  return { open, lastCount };
 }
 
-export type InProgressBannerState = { open: boolean; lastCount: number; onToggleOpen: () => void };
+export type InProgressBannerState = {
+  open: boolean;
+  lastCount: number;
+  onToggleOpen: () => void;
+};
 
+const IN_PROGRESS_STORAGE_SCOPE = "banner-in-progress";
+
+/** Read-only snapshot of persisted `{ open, lastCount }` for pre-confirmation placeholders. */
 export function useInProgressStoredSnapshot(threadId: string): InProgressStorage {
   const pluginId = usePluginId();
   return readStoredJson(
@@ -96,7 +111,11 @@ export function useInProgressStoredSnapshot(threadId: string): InProgressStorage
   );
 }
 
-/** Single owner of per-Captain `{ open, lastCount }` banner storage. */
+/**
+ * Single owner of per-Captain `{ open, lastCount }` banner storage. Only `Banner`
+ * calls this hook and passes the state down; children never read or write storage,
+ * so toggling collapse and recording a new task count cannot overwrite each other.
+ */
 export function useInProgressBannerState(
   captainId: string,
   activeCount: number | null,
@@ -119,6 +138,7 @@ export function useInProgressBannerState(
   return { open: stored.open, lastCount: stored.lastCount, onToggleOpen };
 }
 
+/** Shared button opening the Captain Overview tab from banner status rows. */
 export function OverviewButton({ className }: { className?: string }) {
   const panel = useAppPanel();
   return (
@@ -140,6 +160,11 @@ export function OverviewButton({ className }: { className?: string }) {
   );
 }
 
+/**
+ * Reserved-height loading skeleton shown while active tasks first load. Uses the
+ * Captain's saved collapse state and last known row count (capped at the list's
+ * max height) so transitioning to the loaded list avoids a visible jump.
+ */
 export function InProgressLoadingRow({
   id,
   open,
@@ -202,6 +227,12 @@ export function InProgressLoadingRow({
   );
 }
 
+/**
+ * Replaces the "All clear" row when the Captain has in-progress or in-review
+ * tasks and no open asks. Starts expanded so active work is visible at a glance,
+ * remembers its folded state per Captain thread, and keeps any degraded cue
+ * visible in the header when collapsed.
+ */
 export function InProgressBanner({
   id,
   tasks,
@@ -217,6 +248,7 @@ export function InProgressBanner({
   onToggleOpen: () => void;
   notices?: ActiveTasksNotices;
   focusReturnRef?: RefCallback<HTMLElement>;
+  /** A control beside Overview, such as the banner's `N later`. */
   extra?: ReactNode;
 }) {
   const listId = `${id}-tasks`;
@@ -252,11 +284,13 @@ export function InProgressBanner({
           {cue === null ? null : (
             <>
               <Icon name="AlertTriangle" aria-hidden className={cn("size-3.5 shrink-0", cueTone)} />
-              <span
-                className={open ? "sr-only" : cn("min-w-0 truncate text-2xs font-normal", cueTone)}
-              >
-                {cue.label}
-              </span>
+              {open ? (
+                <span className="sr-only">{cue.label}</span>
+              ) : (
+                <span className={cn("min-w-0 truncate text-2xs font-normal", cueTone)}>
+                  {cue.label}
+                </span>
+              )}
             </>
           )}
           <Icon
@@ -275,6 +309,11 @@ export function InProgressBanner({
   );
 }
 
+/**
+ * Scroll-bounded list of in-progress and in-review tasks; each row opens its
+ * task (or, waiting on ship, its change) or crew thread, and a row waiting on
+ * ship with a PR also links that PR on GitHub.
+ */
 function InProgressTaskList({
   id,
   tasks,

@@ -5,7 +5,7 @@ import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { DRIVE_FILE_MAX_BYTES, type Drive } from "../drive.ts";
 import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
-import { guard, Refusal } from "../output.ts";
+import { guard, Refusal, refuseWith } from "../output.ts";
 import type { Captain, Registry } from "../registry.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
@@ -97,22 +97,18 @@ export async function textOption(
   if (file === undefined) {
     const text = inline ?? "";
     if (Buffer.byteLength(text) > DRIVE_FILE_MAX_BYTES) {
-      throw new Refusal([
-        {
-          reason: `the text is over ${DRIVE_FILE_MAX_BYTES} bytes`,
-          fix: "shorten it; put the long part in a Drive file and name its path",
-        },
-      ]);
+      refuseWith(
+        `the text is over ${DRIVE_FILE_MAX_BYTES} bytes`,
+        "shorten it; put the long part in a Drive file and name its path",
+      );
     }
     return text;
   }
   if (file.trim() === "-") {
-    throw new Refusal([
-      {
-        reason: "a file option cannot read stdin here",
-        fix: `write the text to a file and pass its path; ${stdinFlag} takes one line only`,
-      },
-    ]);
+    refuseWith(
+      "a file option cannot read stdin here",
+      `write the text to a file and pass its path; ${stdinFlag} takes one line only`,
+    );
   }
   return readCallerFile(deps.bb, ctx, file);
 }

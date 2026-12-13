@@ -303,6 +303,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       status: "in_progress",
       parentTaskId: task.id,
     });
+    // Unrelated root task: must be excluded by parentTaskId filtering.
     host.addTask("BBPLUGINS-99", { title: "Unrelated root task", status: "todo" });
     host.tasks.attachments.set(task.id, [
       { id: "01JATT00000000000000000001", fileName: "spec.md" },

@@ -151,9 +151,11 @@ describe("rung eligibility", () => {
   });
 });
 
+/** Set a Tasks preset's permission mode, as a user editing it in Tasks would. */
 const setPermission = (host: CaptainHost, name: string, permissionMode: string) =>
   setPreset(host, name, { permissionMode });
 
+/** Take a provider off one machine's list, or off every machine's. */
 function dropProvider(host: CaptainHost, id: string, hostId?: string) {
   const list = (host.providerList.value ?? []).filter((provider) => provider.id !== id);
   if (hostId === undefined) host.providerList.value = list;
@@ -170,9 +172,11 @@ function setCatalog(
   Object.assign(entry, patch);
 }
 
+/** Disable a provider in bb's server-wide catalog (Settings -> Providers or its plugin). */
 const disableProvider = (host: CaptainHost, id: string, mode: "provider" | "plugin" = "provider") =>
   setCatalog(host, id, mode === "provider" ? { enabled: false } : { pluginEnabled: false });
 
+/** Set a provider's readiness/auth state on one machine or on every machine. */
 function setProviderState(
   host: CaptainHost,
   providerId: string,
@@ -232,6 +236,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       `rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity does not take permission mode auto`,
     );
 
+    // Forcing the rung skips the pool, not bb: it refuses before Tasks starts a thread bb rejects.
     const forced = await impl("--rung", "1", "--json");
     expect(forced.exitCode).toBe(1);
     expect(blockersOf(forced)).toEqual([
@@ -260,6 +265,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       },
     ]);
 
+    // Every rung refused by bb: --rung would refuse too, so the fix does not offer it.
     dropProvider(host, "codex");
     expect(blockersOf(await impl("--json"))).toEqual([
       {
@@ -275,6 +281,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
   test("providers are read on the machine the thread spawns on: the preset's machine, else the project's connected source", async () => {
     const { host, setLadder, impl } = await ladderHost(UNROUTED);
     await setLadder([ANTIGRAVITY]);
+    // Antigravity is missing on the server, present on the Mac where the repo lives.
     dropProvider(host, "acp-antigravity", SERVER_HOST);
     host.connectedHosts.add("host_mac");
     host.projectSources.set("proj_plugins", [
@@ -290,11 +297,13 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     const expectReason = async (reason: string) =>
       expect(blockersOf(await impl("--json"))).toEqual([expect.objectContaining({ reason })]);
 
+    // A preset pinned to a machine spawns there, wherever the project lives.
     setPreset(host, "Implement", { machineId: SERVER_HOST });
     await expectReason(
       `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not available on ${SERVER_HOST}`,
     );
 
+    // A known machine that is not connected is refused, as Tasks would refuse it.
     setPreset(host, "Implement", { machineId: "host_mac" });
     host.connectedHosts.delete("host_mac");
     await expectReason(
@@ -400,6 +409,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       },
     ]);
 
+    // A disabled provider is also skipped on a personal project whose spawn machine is unknown.
     host.projectKinds.set("proj_plugins", "personal");
     setPreset(host, "Implement", { environmentKind: "project-default" });
     const personal = await impl("--again", "--dry-run");
@@ -408,6 +418,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       "rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled",
     );
 
+    // Disabling the supplying plugin skips the provider as disabled too.
     host.projectKinds.set("proj_plugins", "standard");
     setPreset(host, "Implement", { environmentKind: "new-worktree" });
     setCatalog(host, "acp-antigravity", { enabled: true, pluginEnabled: false });
@@ -424,6 +435,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
   test("dispatch skips a signed-out or expired provider on the target host even when providers.list says available", async () => {
     const { host, setLadder, impl } = await ladderHost(UNROUTED);
     await setLadder([CODEX, OPUS]);
+    // Real bb's providers.list keeps available: true when codex/claude-code is unauthenticated on a host.
     setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" });
 
     const dryRun = await impl("--dry-run");
@@ -450,6 +462,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       },
     ]);
 
+    // An expired session is also skipped as not signed in, checked on the target host.
     host.connectedHosts.add("host_mac");
     host.projectSources.set("proj_plugins", [{ hostId: "host_mac", isDefault: true }]);
     setProviderState(host, "codex", { status: "ready" });
@@ -485,6 +498,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     disableProvider(host, "acp-antigravity");
     setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" });
 
+    // 1. All rungs refused by bb or pool (keeps each bb rung's own fix plus the pool --rung hint).
     const withPool = await impl("--json");
     expect(withPool.exitCode).toBe(1);
     expect(blockersOf(withPool)).toEqual([
@@ -495,6 +509,8 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     ]);
     expect(crewSpawns(host)).toEqual([]);
 
+    // 2. Every rung refused by bb (disabled, not signed in, not connected -> each rung's fix, no --rung hint).
+    // Remove the template row so the legacy rung preset supplies rung 3's offline machine.
     host.pool.status = UNROUTED;
     pinLegacyRungPreset(host, 3, "host_mac");
     const allBb = await impl("--json");
@@ -513,6 +529,8 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     host.addTask("BBPLUGINS-2", { title: "Check memoization" });
     await setLadder([ANTIGRAVITY, CODEX]);
 
+    // Disabled rung 1 is caught by catalog without probing providerStates for it;
+    // two tasks in one dispatch share one catalog read and one providerStates read for rung 2.
     disableProvider(host, "acp-antigravity");
     const memo = await as([
       "dispatch",
@@ -526,9 +544,11 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     expect(host.providerCatalog.reads).toBe(1);
     expect(host.providerStates.reads).toEqual([{ hostId: SERVER_HOST, providerId: "codex" }]);
 
+    // Re-enable Antigravity; unread providerStates fails open on dispatch (rung 1 picked, skipped empty).
     setCatalog(host, "acp-antigravity", { enabled: true });
     for (const states of [
       null,
+      // status: "unknown" fails open (e.g. a provider that does not report readiness).
       [
         { providerId: "acp-antigravity", status: "unknown" as const },
         { providerId: "codex", status: "ready" as const },
@@ -545,6 +565,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       });
     }
 
+    // maintenance.health: false skips the providerStates probe altogether.
     host.providerStates.reads.length = 0;
     const listed = host.providerList.value?.find((entry) => entry.id === "acp-antigravity");
     if (listed !== undefined) listed.reportsHealth = false;
@@ -552,6 +573,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     expect(host.providerStates.reads).toEqual([]);
     if (listed !== undefined) listed.reportsHealth = true;
 
+    // not_installed and unsupported_version are skipped with specific reasons and fixes.
     host.providerStates.value = [
       { providerId: "acp-antigravity", status: "not_installed" },
       { providerId: "codex", status: "unsupported_version" },
@@ -686,9 +708,11 @@ describe("bb captain dispatch on a ladder", () => {
       model: "claude-sonnet-5-5",
       reasoningLevel: "medium",
     });
+    // Tasks' own Implement preset, which other dispatches use, keeps its model.
     expect(presetNamed(host, "Implement")).toEqual(shared);
     expect(taskCalls(host, "createPreset", "updatePreset")).toEqual([]);
 
+    // A later ladder change updates the next spawn directly, still never touching Tasks presets.
     await setLadder([
       { providerId: "claude-code", model: "claude-haiku-5-5", reasoningLevel: "low" },
     ]);
@@ -900,6 +924,7 @@ describe("rate-limit fallback", () => {
       `[captain] BBPLUGINS-1 Implement ${failed} hit a provider rate limit on rung 1 (claude-code claude-opus-5-5 high); restarted on rung 2 (codex gpt-6-astra high) as ${restarted} with the same brief, and archived ${failed}.`,
     ]);
 
+    // A second pass, and a thread.failed nudge, find nothing left to do.
     await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
     expect(toCaptain(host, captainId)).toHaveLength(1);
@@ -994,12 +1019,15 @@ describe("rate-limit fallback", () => {
 
   test("fails open when providerStates throws, returns missing rows, or on an unknown spawn place, so fallback still restarts", async () => {
     for (const mutate of [
+      // 1. providerStates throws (null in test host): treated as unknown, restarts on rung 2.
       (host: CaptainHost) => {
         host.providerStates.value = null;
       },
+      // 2. providerStates returns no row for the candidate provider: treated as unknown, restarts on rung 2.
       (host: CaptainHost) => {
         host.providerStates.value = [];
       },
+      // 3. Unknown spawn place (personal project-default) stays unread: false even if catalog fails.
       (host: CaptainHost) => {
         host.projectKinds.set("proj_plugins", "personal");
         setPreset(host, "Implement", { environmentKind: "project-default" });
@@ -1044,6 +1072,7 @@ describe("rate-limit fallback", () => {
     const { host, captainId, failed: first } = setup;
     const second = await addSecondRateLimited(setup, CLAUDE_CAPPED);
 
+    // Abort the pass as soon as the first fallback claims its wake notice, before the second spawns.
     const passAbort = new AbortController();
     const originalClaim = host.server.store.claimNotice.bind(host.server.store);
     let claimedFirst: string | null = null;
@@ -1059,15 +1088,18 @@ describe("rate-limit fallback", () => {
     };
 
     await host.server.check.pass(passAbort.signal).catch(() => undefined);
+    // Let the in-flight fallback loop settle after `withDeadline` rejected on abort.
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(claimedFirst).not.toBeNull();
     const pending = claimedFirst === first ? second : first;
+    // The second fallback was stopped before spawning, and the aborted pass released its claim instead of steering.
     expect(crewSpawns(host)).toHaveLength(3);
     expect(host.server.store.fallback(pending)?.newThreadId).toBeNull();
     expect(host.server.store.fallback(String(claimedFirst))?.wokeAt).toBeNull();
     expect(toCaptain(host, captainId)).toEqual([]);
 
+    // The next pass finishes the second fallback and delivers both wakes without losing the first.
     await passN(host);
     expect(crewSpawns(host)).toHaveLength(4);
     const wakes = captainTexts(host, captainId);
@@ -1120,6 +1152,7 @@ describe("rate-limit fallback", () => {
     expect(restartedRung(used.host)).toBe(2);
     expect(used.host.providerList.reads).not.toContain("host_mac");
 
+    // After the last rung there is nothing to read: the Captain is woken as blocked.
     const last = await rateLimited(NONE_READY, { rung: "2", ladder: [OPUS, CODEX] });
     last.host.providerList.value = null;
     await passN(last.host);
@@ -1259,6 +1292,10 @@ async function agyQuotaIdle(
   return { ...setup, failed };
 }
 
+/**
+ * Two Blocked wakes, one per quota turn, and the hold now open is the second
+ * turn's own: its `held_seq` is the newest `turn/completed`, still held.
+ */
 function expectSecondBlocked(host: CaptainHost, captainId: string, failed: string) {
   const events = host.events.get(failed) ?? [];
   const secondSeq = events.findLastIndex((event) => event.type === "turn/completed");
@@ -1298,6 +1335,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
 
     await passN(host);
+    // Opening the thread marks it read: bb bumps updatedAt, but no turn runs.
     touchThread(host, failed);
     await passN(host);
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
@@ -1336,6 +1374,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
     runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
     await passN(host);
+    // The blocked fallback closed with the hold: a later quota turn is judged afresh.
     expect(host.server.store.fallback(failed)).toBeNull();
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
     await passN(host);
@@ -1347,6 +1386,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
   });
 
   test("the ACP route to agy falls back the same way (assumed: no ACP quota turn was observed)", async () => {
+    // The event shape is the first-class provider's; agy over ACP may report a JSON-RPC error instead.
     const { host, failed } = await agyQuotaIdle(ALL_READY, { providerId: "acp-antigravity" });
     await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
@@ -1355,14 +1395,21 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
   test("an idle thread that is not an agy quota turn is left to the stall check", async () => {
     for (const opts of [
+      // A normal last message.
       { lastText: "Implemented the change; reporting now." },
+      // The notice quoted inside prose, not as agy's last line.
       {
         lastText: `The crew thread printed "${AGY_QUOTA_TEXT.trim()}" and went idle; fallback should catch it.`,
       },
+      // A provider that does not run agy.
       { providerId: "claude-code" },
+      // A thread that already reported.
       { reported: true },
+      // A thread run again after the quota turn, whose last turn ended normally.
       { laterTurn: "Resumed after the reset; tests pass." },
+      // An interrupted or empty later turn, with no item of its own after the quota turn.
       { laterTurn: null },
+      // A thread waiting on a question or approval.
       { pendingInteraction: true },
     ]) {
       const { host, failed } = await agyQuotaIdle(ALL_READY, opts);
@@ -1409,6 +1456,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     host.setNow(host.now() + 1_000);
     host.events.set(second, turnEvents("db0000000-t1", "Still on it.", host.now()));
     touchThread(host, second, "idle", 0);
+    // A mark-read moves the held thread's updatedAt, so the pass reads its events, which fail.
     touchThread(host, failed, "idle", 0);
     host.eventsFail.add(failed);
     host.sent.length = 0;
@@ -1485,12 +1533,14 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
       runAgain(host, failed, "da6422a8c2-t9", AGY_QUOTA_TEXT);
       await passN(host);
 
+      // What the version before BBP-231 saved at this point: the released hold stamped checked.
       const db = host.bb.storage.database();
       db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
         host.threads.get(failed)?.updatedAt,
         failed,
       );
       if (sentBefore) {
+        // The earlier version then sent the owed wake, and kept skipping the hold.
         host.sendFails.delete(captainId);
         await passN(host);
         expect(host.server.store.fallback(failed)?.wokeAt).toEqual(expect.any(Number));
@@ -1514,6 +1564,8 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     await passN(host);
     expect(host.server.store.fallback(failed)).toBeNull();
 
+    // No live flow reads the held turn as newest after a close, since a close needs a later
+    // turn: an events read that has lost the later turn stands in for one, keeping seqs.
     host.events.set(failed, answered);
     touchThread(host, failed);
     await passN(host);
@@ -1552,6 +1604,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     host.setNow(host.now() + 1_000);
     host.events.set(stalling, turnEvents("dd17-t1", "Still on it.", host.now()));
     touchThread(host, stalling, "idle", 0);
+    // Every held thread was opened since its last check, and its events read hangs.
     for (const id of held) {
       touchThread(host, id, "idle", 0);
       host.eventsHang.add(id);
@@ -1575,6 +1628,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     await passN(host);
     expect(host.server.store.agyJudgedAt(failed)).toBe(host.now());
 
+    // Any events read now fails and is logged; an unchanged thread must not read.
     host.eventsFail.add(failed);
     await passN(host);
     expect(readFailed()).toBe(0);

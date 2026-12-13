@@ -2,7 +2,7 @@ import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
 import { readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker, tasksOrRefuse } from "../crew.ts";
-import { refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { refuse, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import { TasksError, type CreateTasksTaskInput, type TasksTask } from "../tasks-client.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
@@ -150,12 +150,10 @@ async function createOrRefuse(deps: CommandDeps, input: CreateTasksTaskInput): P
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
     if (!error.timedOut) throw new Refusal([tasksBlocker(error)]);
-    throw new Refusal([
-      {
-        reason: `${error.message}; Tasks may still have created the task`,
-        fix: `look for it first with bb tasks list --search ${JSON.stringify(input.title)}; if it is there, bb captain claim <key> instead of rerunning`,
-      },
-    ]);
+    refuseWith(
+      `${error.message}; Tasks may still have created the task`,
+      `look for it first with bb tasks list --search ${JSON.stringify(input.title)}; if it is there, bb captain claim <key> instead of rerunning`,
+    );
   }
 }
 

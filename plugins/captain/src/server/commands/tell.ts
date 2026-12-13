@@ -183,14 +183,28 @@ function skippedRuleItem(
   rule: CrewRule | null,
 ): Item | null {
   if (rule === null) return null;
-  const skip = deps.store.ruleSeen(member.thread.id, rule.id)
-    ? { state: "kept", detail: `${taskKey}  ${label}  already has this rule` }
-    : !isActive(member.thread.status)
-      ? { state: "queued", detail: `${taskKey}  ${label}  idle; gets it with its next message` }
-      : null;
-  return skip === null
-    ? null
-    : { id: member.thread.id, ok: true, ...skip, data: { task: taskKey, role: label } };
+  const data = { task: taskKey, role: label };
+  if (deps.store.ruleSeen(member.thread.id, rule.id)) {
+    return {
+      id: member.thread.id,
+      ok: true,
+      state: "kept",
+      detail: `${taskKey}  ${label}  already has this rule`,
+      data,
+    };
+  }
+  // Steering an idle thread would start a turn in every idle child;
+  // the rule tops the next message Captain sends it instead.
+  if (!isActive(member.thread.status)) {
+    return {
+      id: member.thread.id,
+      ok: true,
+      state: "queued",
+      detail: `${taskKey}  ${label}  idle; gets it with its next message`,
+      data,
+    };
+  }
+  return null;
 }
 
 function disabledTellItem(
@@ -248,38 +262,6 @@ function selectorBlockers(
   return blockers;
 }
 
-function pickTarget(
-  crew: readonly CrewThread[],
-  raw: string,
-  role: Role | null,
-  chosen: Map<string, CrewThread>,
-  blockers: Blocker[],
-): void {
-  const target = raw.trim();
-  if (THREAD_ID.test(target)) {
-    const member = crew.find((entry) => entry.thread.id === target);
-    if (member === undefined) {
-      blockers.push({
-        reason: `${target} is not live crew of this Captain`,
-        fix: "bb captain status --all",
-      });
-    } else {
-      chosen.set(member.thread.id, member);
-    }
-    return;
-  }
-  const key = target.toUpperCase();
-  const members = crewOnTask(crew, key, role ?? undefined, { includeErrored: true });
-  if (members.length === 0) {
-    const roleLabel = role === null ? null : ROLE_SPECS[role].label;
-    blockers.push({
-      reason: `${key} has no live ${roleLabel === null ? "" : `${roleLabel} `}crew thread`,
-      fix: `bb captain dispatch ${key} --role ${roleLabel ?? "<role>"}`,
-    });
-  }
-  for (const member of members) chosen.set(member.thread.id, member);
-}
-
 /** The crew threads a tell reaches, deduplicated; unresolved targets become blockers. */
 function pick(
   crew: readonly CrewThread[],
@@ -289,12 +271,31 @@ function pick(
   blockers: Blocker[],
 ): CrewThread[] {
   const chosen = new Map<string, CrewThread>();
-  if (all) {
-    for (const member of crew) {
-      if (role === null || member.role === role) chosen.set(member.thread.id, member);
+  const withRole = (member: CrewThread) => role === null || member.role === role;
+  if (all) for (const member of crew.filter(withRole)) chosen.set(member.thread.id, member);
+  for (const raw of targets) {
+    const target = raw.trim();
+    if (THREAD_ID.test(target)) {
+      const member = crew.find((entry) => entry.thread.id === target);
+      if (member === undefined) {
+        blockers.push({
+          reason: `${target} is not live crew of this Captain`,
+          fix: "bb captain status --all",
+        });
+      } else chosen.set(member.thread.id, member);
+      continue;
     }
+    const key = target.toUpperCase();
+    const members = crewOnTask(crew, key, role ?? undefined, { includeErrored: true });
+    if (members.length === 0) {
+      const label = role === null ? "" : `${ROLE_SPECS[role].label} `;
+      blockers.push({
+        reason: `${key} has no live ${label}crew thread`,
+        fix: `bb captain dispatch ${key} --role ${role === null ? "<role>" : ROLE_SPECS[role].label}`,
+      });
+    }
+    for (const member of members) chosen.set(member.thread.id, member);
   }
-  for (const raw of targets) pickTarget(crew, raw, role, chosen, blockers);
   return [...chosen.values()];
 }
 

@@ -42,22 +42,41 @@ import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import type { TasksPreset, TasksProject, TasksTask } from "./tasks-client.ts";
 
-/** Rate-limit fallback: restarts failed/quota-hit crew threads on the next eligible ladder rung. */
+/**
+ * The rate-limit fallback, one step of the background check. A crew thread
+ * that hit a provider rate limit before it reported is restarted on the next
+ * eligible rung of its role's ladder: a new thread on the same task and role,
+ * so the same brief, then the old one archived, then one wake line. A hit is
+ * either an errored thread whose `provider/error` is a rate limit, or an idle
+ * agy thread whose last turn ended on agy's quota notice, which bb records as
+ * a normal turn. Each such thread gets one `fallbacks` row, and every pass
+ * advances the open rows from what they record, so a pass cut off at its
+ * deadline is finished by the next. Rungs only climb, so it cannot loop: after
+ * the last rung the Captain is woken as blocked and nothing restarts. An idle
+ * agy thread kept that way stays held as failed until it runs again.
+ */
 
+/**
+ * With no answer from bb's provider-retry on the failed request, wait this
+ * long after the error before restarting: provider-retry decides within
+ * seconds, and a retry it queues must not race a restart.
+ */
 export const RETRY_GRACE_MS = 2 * 60_000;
+/** A provider-retry decision observed this long before the error event still belongs to it. */
 const DECISION_SLACK_MS = 5_000;
+
+/** Per-probe cap during a background fallback pass; `FALLBACK_CHECK_BUDGET_MS` caps the pass total. */
 export const FALLBACK_HEALTH_DEADLINE_MS = 3_000;
 
 export type FallbackOptions = Pick<
   CheckReaderOptions,
   "deadlineMs" | "healthDeadlineMs" | "totalBudgetMs"
 > & {
+  /** Per-read cap of a fallback hold check; `HOLD_READ_DEADLINE_MS` by default. */
   holdReadDeadlineMs?: number;
+  /** Cap on all of a pass's hold checks; `HOLD_READS_BUDGET_MS` by default. */
   holdReadsBudgetMs?: number;
 };
-
-const sdkTimeout = <T>(run: (sig: AbortSignal) => Promise<T>, signal?: AbortSignal) =>
-  withDeadline(run, SPAWN_SDK_DEADLINE_MS, signal);
 
 /** True when this Captain has a failed candidate or an open fallback to advance. */
 export function hasFallbackCandidates(
@@ -185,8 +204,9 @@ async function sendFallbackWakes(
     signal.throwIfAborted();
   }
   try {
-    await sdkTimeout(
+    await withDeadline(
       () => steer(deps.bb, captain.threadId, lines.map((entry) => entry.line).join("\n"), null),
+      SPAWN_SDK_DEADLINE_MS,
       signal,
     );
     signal?.throwIfAborted();
@@ -198,10 +218,14 @@ async function sendFallbackWakes(
   }
 }
 
+/** What one pass reads at most once, on first need, for every fallback it opens or advances. */
 type Reads = {
   pool: () => Promise<PoolView | null>;
+  /** Tasks' presets; rejects when Tasks does not answer. */
   presets: () => Promise<TasksPreset[]>;
+  /** Tasks' projects; rejects when Tasks does not answer. */
   projects: () => Promise<TasksProject[]>;
+  /** Machines, projects and provider lists, shared by every failed thread in the pass. */
   checks: CheckReader;
 };
 
@@ -222,17 +246,31 @@ function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOpti
   };
 }
 
+/**
+ * Providers that run the Antigravity CLI (`agy`). When its account quota is
+ * spent, agy ends the turn normally with its notice as the last assistant
+ * text: bb records no `provider/error` and leaves the thread idle. Observed on
+ * `antigravity`, the first-class provider. `acp-antigravity` is an assumption:
+ * the same agy over ACP, never seen hitting its quota, and it may report a
+ * JSON-RPC error instead, which reaches the errored-thread path.
+ */
 const AGY_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "acp-antigravity"]);
 
+/** A thread that ended in a failure fallback may answer: an error, or an idle agy thread. */
 function mayHaveHitLimit(thread: ListedThread): boolean {
+  if (thread.status === "error") return true;
   return (
-    thread.status === "error" ||
-    (thread.status === "idle" &&
-      !thread.hasPendingInteraction &&
-      AGY_PROVIDERS.has(thread.providerId))
+    thread.status === "idle" &&
+    !thread.hasPendingInteraction &&
+    AGY_PROVIDERS.has(thread.providerId)
   );
 }
 
+/**
+ * A crew thread of a laddered role that owes a report and may have hit a
+ * rate limit, not judged yet: an errored thread once per `updatedAt`, an idle
+ * agy thread again only after its `updatedAt` moved.
+ */
 function isCandidate(
   deps: CheckDeps,
   captain: Captain,
@@ -250,10 +288,17 @@ function isCandidate(
     return false;
   }
   const role = deps.store.crewRole(thread.id);
-  if (role !== null) return role.captainId === captain.threadId && role.reportDueSince !== null;
+  if (role !== null) {
+    return role.captainId === captain.threadId && role.reportDueSince !== null;
+  }
   return !deps.store.hasCrewRow(thread.id) && meta !== null && meta.captainId === captain.threadId;
 }
 
+/**
+ * `turnSeq` is the idle agy thread's last `turn/completed` seq, read for its
+ * verdict: the turn a fallback holds. Null for an errored thread or when no
+ * turn was read.
+ */
 type Verdict = { kind: "fallback" | "no" | "wait"; turnSeq: number | null };
 
 const verdict = (kind: Verdict["kind"], turnSeq: number | null = null): Verdict => ({
@@ -261,6 +306,13 @@ const verdict = (kind: Verdict["kind"], turnSeq: number | null = null): Verdict 
   turnSeq,
 });
 
+/**
+ * `fallback` for a rate limit bb will not retry itself, or for an idle agy
+ * thread whose last turn ended on agy's quota notice; `no` for anything else,
+ * judged once per thread update; `wait` while
+ * provider-retry may still decide or while an unattached legacy thread waits
+ * for its attach.
+ */
 async function judge(
   deps: CheckDeps,
   member: CrewThread,
@@ -273,8 +325,9 @@ async function judge(
   if (member.rows[0] !== undefined && reportedSince(member, due)) return verdict("no");
   // Never poison an unattached thread with `noFallback`: wait for reconcile when metadata is absent.
   if (member.rows[0] === undefined && member.meta === null) return verdict("wait");
+  // No failed request, so nothing for provider-retry to decide: an agy quota turn falls back now.
   if (member.thread.status !== "error") return judgeAgyTurn(deps, member.thread.id, signal);
-  const [event] = await sdkTimeout(
+  const [event] = await withDeadline(
     (sig) =>
       deps.bb.sdk.threads.events.list({
         threadId: member.thread.id,
@@ -283,19 +336,37 @@ async function judge(
         limit: "1",
         signal: sig,
       }),
+    SPAWN_SDK_DEADLINE_MS,
     signal,
   );
   if (event === undefined || !isRateLimit(event.data)) return verdict("no");
-  const decision = await sdkTimeout(() => readRetryDecision(deps.bb, member.thread.id), signal);
-  if (decision != null && decision.observedAt >= event.createdAt - DECISION_SLACK_MS) {
+  const decision = await withDeadline(
+    () => readRetryDecision(deps.bb, member.thread.id),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  );
+  if (
+    decision !== undefined &&
+    decision !== null &&
+    decision.observedAt >= event.createdAt - DECISION_SLACK_MS
+  ) {
+    // A queued retry is bb's to run; if it fails again the thread updates and is judged anew.
     return verdict(decision.decision.kind === "retry" ? "no" : "fallback");
   }
   return verdict(now - event.createdAt >= RETRY_GRACE_MS ? "fallback" : "wait");
 }
 
+/**
+ * Quota and rate-limit wording an agent puts in its error text. ACP agents
+ * such as Antigravity report errors as text only: bb records them as
+ * `{ message: "Provider error", detail }` with no `errorInfo`. The phrases are
+ * the Antigravity CLI's (`agy`) own quota messages and Google API statuses, not
+ * a bare "quota": a crash's detail carries agy's stderr, which logs `/quota`.
+ */
 const QUOTA_TEXT =
   /RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|exhausted your (?:quota|capacity)|out of quota|quota (?:exceeded|reached)|rate.?limit|Too Many Requests/iu;
 
+/** A provider error that is a rate limit or an exhausted Account Pooler. */
 export function isRateLimit(data: unknown): boolean {
   const error = data as {
     detail?: unknown;
@@ -306,22 +377,52 @@ export function isRateLimit(data: unknown): boolean {
   if (info?.category === "rate-limit" || info?.httpStatusCode === 429) return true;
   const text = `${String(error.detail ?? "")} ${String(error.message ?? "")}`;
   if (/No Account Pooler account is currently eligible|\b429\b/u.test(text)) return true;
+  // A provider that classified its error said what it was; only unclassified text is read for quota.
   return info === null && QUOTA_TEXT.test(text);
 }
 
+/**
+ * agy's notice when the account's quota is spent, as bb recorded it on
+ * 2026-11-28/29 on every Antigravity quota turn: "⚠ Individual quota reached.
+ * Please upgrade your subscription to increase your limits. Resets in 3h13m19s."
+ */
 const AGY_QUOTA_NOTICE = /^⚠ Individual quota reached\./u;
 
+/**
+ * Whether an assistant message ends on agy's quota notice. agy appends the
+ * notice to whatever the agent streamed in that message, so only the last
+ * line counts; the same words quoted inside prose do not.
+ */
 export function endsOnAgyQuotaNotice(text: string): boolean {
-  const last = text.split("\n").findLast((line) => line.trim() !== "");
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  const last = lines.at(-1);
   return last !== undefined && AGY_QUOTA_NOTICE.test(last.trim());
 }
 
+/** An idle agy thread's verdict: `fallback` when its last turn ended on the quota notice. */
 async function judgeAgyTurn(
   deps: CheckDeps,
   threadId: string,
   signal?: AbortSignal,
 ): Promise<Verdict> {
-  const [turn, item] = await sdkTimeout(
+  const last = await lastAgyTurn(deps, threadId, signal);
+  const floor = deps.store.agyFloorSeq(threadId);
+  // A turn a closed fallback already answered is never judged again.
+  const fresh = last.seq !== null && (floor === null || last.seq > floor);
+  return verdict(last.quota && fresh ? "fallback" : "no", last.seq);
+}
+
+/**
+ * The thread's last `turn/completed` seq, and whether that turn ended on
+ * agy's quota notice as its final item: read newest first, the item must come
+ * right before the turn's end, with no other turn's end between them.
+ */
+async function lastAgyTurn(
+  deps: CheckDeps,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<{ seq: number | null; quota: boolean }> {
+  const [turn, item] = await withDeadline(
     (sig) =>
       deps.bb.sdk.threads.events.list({
         threadId,
@@ -330,20 +431,19 @@ async function judgeAgyTurn(
         limit: "2",
         signal: sig,
       }),
+    SPAWN_SDK_DEADLINE_MS,
     signal,
   );
-  const seq = turn?.type === "turn/completed" ? turn.seq : null;
-  const completed =
-    seq !== null && item?.type === "item/completed"
-      ? (item.data as { item?: { type?: unknown; text?: unknown } }).item
-      : undefined;
+  if (turn?.type !== "turn/completed") return { seq: null, quota: false };
+  const seq = turn.seq;
+  // An interrupted or empty last turn has no item: the second event read is the turn before's end.
+  if (item?.type !== "item/completed") return { seq, quota: false };
+  const completed = (item.data as { item?: { type?: unknown; text?: unknown } }).item;
   const quota =
     completed?.type === "agentMessage" &&
     typeof completed.text === "string" &&
     endsOnAgyQuotaNotice(completed.text);
-  const floor = deps.store.agyFloorSeq(threadId);
-  const fresh = seq !== null && (floor === null || seq > floor);
-  return verdict(quota && fresh ? "fallback" : "no", seq);
+  return { seq, quota };
 }
 
 type OwnershipCheck = { kind: "ok"; bbProjectId: string } | { kind: "wait" } | { kind: "refused" };
@@ -715,8 +815,9 @@ async function advance(
       deps.store.setFallbackThread(fallback.failedThreadId, threadId);
     }
     if (!fallback.archived) {
-      await sdkTimeout(
+      await withDeadline(
         (sig) => deps.bb.sdk.threads.archive({ threadId: fallback.failedThreadId, signal: sig }),
+        SPAWN_SDK_DEADLINE_MS,
         signal,
       );
       signal?.throwIfAborted();

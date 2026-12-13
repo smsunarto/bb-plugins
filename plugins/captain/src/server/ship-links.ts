@@ -112,18 +112,18 @@ function asVisibleAssistantMessage(row: TimelineRowLike): TimelineTerminalMessag
 }
 
 function applySystemRow(group: TurnAcc, rec: RowRecord): void {
-  const status =
-    rec.systemKind === "error" || rec.status === "error"
-      ? "error"
-      : rec.status === "interrupted" ||
-          (rec.systemKind === "operation" && rec.operationKind === "thread-interrupted")
-        ? "interrupted"
-        : rec.status === "pending"
-          ? "pending"
-          : null;
-  if (status !== null) {
+  if (rec.systemKind === "error" || rec.status === "error") {
     group.hasAgentActivity = true;
-    group.status = status;
+    group.status = "error";
+  } else if (
+    rec.status === "interrupted" ||
+    (rec.systemKind === "operation" && rec.operationKind === "thread-interrupted")
+  ) {
+    group.hasAgentActivity = true;
+    group.status = "interrupted";
+  } else if (rec.status === "pending") {
+    group.hasAgentActivity = true;
+    group.status = "pending";
   }
 }
 
@@ -160,66 +160,48 @@ function applyRowToTurn(group: TurnAcc, row: TimelineRowLike): void {
   }
 }
 
-function addRowToGroups(
-  row: TimelineRowLike,
-  groups: TurnAcc[],
-  byTurnId: Map<string, TurnAcc>,
-): void {
-  if (isSubagentTimelineRow(row) || isSuppressedTimelineRow(row)) return;
-  if (row.turnId === null || row.turnId === "") {
-    const message = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
-    if (message !== null) {
-      groups.push({
-        turnId: row.id,
-        hasAgentActivity: true,
-        hasSummaryTurnRow: false,
-        status: "completed",
-        startedAt: row.startedAt,
-        completedAt: row.createdAt,
-        latestCreatedAt: row.createdAt,
-        terminalMessage: message,
-      });
-    }
-    return;
-  }
-  let group = byTurnId.get(row.turnId);
-  if (group === undefined) {
-    group = {
-      turnId: row.turnId,
-      hasAgentActivity: false,
-      hasSummaryTurnRow: false,
-      status: "completed",
-      startedAt: Number.POSITIVE_INFINITY,
-      completedAt: null,
-      latestCreatedAt: Number.NEGATIVE_INFINITY,
-      terminalMessage: null,
-    };
-    byTurnId.set(row.turnId, group);
-    groups.push(group);
-  }
-  applyRowToTurn(group, row);
-}
-
-function toTimelineTurn(group: TurnAcc, activeTurnIds: ReadonlySet<string>): TimelineTurn | null {
-  if (!group.hasAgentActivity) return null;
-  const completedAt = group.completedAt ?? group.latestCreatedAt;
-  if (!Number.isFinite(completedAt) || !Number.isFinite(group.startedAt)) return null;
-  return {
-    turnId: group.turnId,
-    status: activeTurnIds.has(group.turnId) ? "pending" : group.status,
-    startedAt: group.startedAt,
-    completedAt,
-    terminalMessage: group.terminalMessage,
-  };
-}
-
 export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTurn[] {
   const ordered = timeline.rows
     .map((row, index) => ({ row, index }))
     .sort((a, b) => a.row.sourceSeqStart - b.row.sourceSeqStart || a.index - b.index);
   const groups: TurnAcc[] = [];
   const byTurnId = new Map<string, TurnAcc>();
-  for (const { row } of ordered) addRowToGroups(row, groups, byTurnId);
+
+  for (const { row } of ordered) {
+    if (isSubagentTimelineRow(row) || isSuppressedTimelineRow(row)) continue;
+    if (row.turnId === null || row.turnId === "") {
+      const message = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
+      if (message !== null) {
+        groups.push({
+          turnId: row.id,
+          hasAgentActivity: true,
+          hasSummaryTurnRow: false,
+          status: "completed",
+          startedAt: row.startedAt,
+          completedAt: row.createdAt,
+          latestCreatedAt: row.createdAt,
+          terminalMessage: message,
+        });
+      }
+      continue;
+    }
+    let group = byTurnId.get(row.turnId);
+    if (group === undefined) {
+      group = {
+        turnId: row.turnId,
+        hasAgentActivity: false,
+        hasSummaryTurnRow: false,
+        status: "completed",
+        startedAt: Number.POSITIVE_INFINITY,
+        completedAt: null,
+        latestCreatedAt: Number.NEGATIVE_INFINITY,
+        terminalMessage: null,
+      };
+      byTurnId.set(row.turnId, group);
+      groups.push(group);
+    }
+    applyRowToTurn(group, row);
+  }
 
   if (timeline.activeThinking != null) {
     const last = groups.at(-1);
@@ -230,9 +212,20 @@ export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTu
       .map((item) => item.turnId)
       .filter((id): id is string => typeof id === "string" && id !== ""),
   );
-  return groups
-    .map((group) => toTimelineTurn(group, activeTurnIds))
-    .filter((turn): turn is TimelineTurn => turn !== null);
+  return groups.flatMap((group): TimelineTurn[] => {
+    if (!group.hasAgentActivity) return [];
+    const completedAt = group.completedAt ?? group.latestCreatedAt;
+    if (!Number.isFinite(completedAt) || !Number.isFinite(group.startedAt)) return [];
+    return [
+      {
+        turnId: group.turnId,
+        status: activeTurnIds.has(group.turnId) ? "pending" : group.status,
+        startedAt: group.startedAt,
+        completedAt,
+        terminalMessage: group.terminalMessage,
+      },
+    ];
+  });
 }
 
 export function extractCompletedTimelineTurns(

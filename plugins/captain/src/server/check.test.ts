@@ -22,11 +22,13 @@ async function checkHost() {
   });
   const { host, captainId, as, asJson, dispatch } = session;
   host.pushes.length = 0;
+  /** Dispatch one role, then let its first turn end: the thread is idle and owes a report. */
   async function idleCrew(key: string, role = "Implement"): Promise<string> {
     const thread = await dispatch(key, role);
     host.updateThread(thread, { status: "idle" });
     return thread;
   }
+  /** Run one pass at `at` ms after the start, and return the messages the Captain got from it. */
   async function passAt(at: number) {
     host.setNow(1_000 + at);
     const before = host.sent.length;
@@ -363,6 +365,7 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     host.threadHolds.list = hold.promise;
 
     const service = host.harness.behavior.runService("check");
+    // Wait a microtask so `threads.list` is in flight.
     await delay(20);
     const startedAbort = Date.now();
     service.controller.abort();
@@ -393,6 +396,7 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     await passAt(MINUTE);
     expect(host.server.store.servedOf([captainId, crewId])).toEqual([]);
 
+    // Next pass sends nothing and logs no further errors for them.
     const logsBefore = host.logs().length;
     host.threadFaults.send = null;
     expect((await passAt(2 * MINUTE)).woke).toEqual([]);
@@ -419,14 +423,20 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
       host.logs().filter((e) => e.message.includes(`instruction change for ${crewId} refused`));
 
     for (const [atMs, count] of [
+      // Attempt 1 at t=0 -> nextAt = 1m
       [0, 1],
+      // Before 1m: suppressed.
       [30_000, 1],
+      // Attempt 2 at t=1m -> nextAt = 1m + 2m = 3m
       [1 * MINUTE, 2],
+      // At t=2m: still suppressed.
       [2 * MINUTE, 2],
+      // Drive through remaining attempts up to cap (3m, 7m, 15m, 31m -> attempts 3,4,5,6).
       [3 * MINUTE, 3],
       [7 * MINUTE, 4],
       [15 * MINUTE, 5],
       [31 * MINUTE, REFUSED_MAX_ATTEMPTS],
+      // Well after backoff, still capped.
       [200 * MINUTE, REFUSED_MAX_ATTEMPTS],
     ] as const) {
       await passAt(atMs);
@@ -459,14 +469,17 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     const { host, captainId } = await captainSession({ pokeDebounceMs: 40 });
     const service = host.harness.behavior.runService("check");
     try {
+      // Wait for initial pass to settle into idle sleep.
       await delay(40);
       const readsAfterStart = host.threadLists.length;
 
+      // Unrelated thread event does not poke.
       const unrelated = host.addThread({ id: "thr_other", parentThreadId: null });
       await host.harness.behavior.emitThreadEvent("thread.created", { thread: unrelated as never });
       await delay(70);
       expect(host.threadLists.length).toBe(readsAfterStart);
 
+      // Burst of 3 events for this Captain's crew coalesces into a single pass.
       const child = host.addThread({ id: "thr_child", parentThreadId: captainId });
       for (const [event, payload] of [
         ["thread.created", { thread: child }],

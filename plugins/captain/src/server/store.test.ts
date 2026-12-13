@@ -65,6 +65,7 @@ test("migrations apply once, a second open changes nothing, and rows survive a r
   });
   expect(again.crewRole("thr_crew")).toEqual({ ...role, attachedAt: null });
 
+  // The reloaded plugin rebuilt its registry from data.db: the crew still gets its role.
   const resolved = await reloaded.harness.behavior.resolveAgentConfiguration(
     makePluginAgentConfigurationContext({ thread: { id: "thr_crew", parentThreadId: captainId } }),
   );
@@ -81,6 +82,7 @@ describe("Captain storage migration histories", () => {
    CREATE INDEX routine_runs_by_routine ON routine_runs (routine_id, at DESC, id DESC)`;
   const taskOwners = MIGRATIONS[firstDivergentSlot + 3] ?? "";
   const askBackfill = MIGRATIONS[firstDivergentSlot + 6] ?? "";
+  // `issue_threads`, `issue_verdicts`, `crew_reports` and their indexes, after message_seq.
   const firstIssueSlot = MIGRATIONS.findIndex((sql) =>
     sql.startsWith("CREATE TABLE issue_threads"),
   );
@@ -221,6 +223,7 @@ describe("Captain storage migration histories", () => {
 
   test("backfills head and verdict only for legacy ship asks with a full 40-hex Review passed/skipped prefix", () => {
     const { bb, db } = rawHost();
+    // Migrate up to `task_owners`, right before the head/verdict/backfill/ship migrations.
     bb.storage.migrate(
       db,
       MIGRATIONS.slice(0, MIGRATIONS.indexOf("ALTER TABLE asks ADD COLUMN head TEXT")),
@@ -452,6 +455,7 @@ describe("issue tables", () => {
 
   test("a data.db at the schema before them upgrades in place, keeps its rows, and reads the new tables", () => {
     const { bb, db } = rawHost();
+    // Today's schema on main: every migration before the issue tables.
     bb.storage.migrate(
       db,
       MIGRATIONS.slice(

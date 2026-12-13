@@ -6,7 +6,7 @@ import {
   tasksOrRefuse,
   type CrewThread,
 } from "../crew.ts";
-import { Refusal } from "../output.ts";
+import { refuseWith } from "../output.ts";
 import { countsLine, decodeCursor, deriveStatus, rowLine } from "../status.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
@@ -30,12 +30,10 @@ export function statusCommand(deps: CommandDeps) {
         if (input.options.since !== undefined) {
           since = decodeCursor(input.options.since);
           if (since === null) {
-            throw new Refusal([
-              {
-                reason: `${JSON.stringify(input.options.since)} is not a status cursor`,
-                fix: "pass the cursor a previous bb captain status printed, such as c_815",
-              },
-            ]);
+            refuseWith(
+              `${JSON.stringify(input.options.since)} is not a status cursor`,
+              "pass the cursor a previous bb captain status printed, such as c_815",
+            );
           }
         }
         const all = input.options.all;

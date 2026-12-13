@@ -145,6 +145,7 @@ const clickBtn = (slot: Slot, name: string | RegExp) => act(() => btn(slot, name
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A bb pending form in a composer: collapsed, with its field already in the DOM, as bb keeps it. */
 function pendingForm(composer: Element, testId: string, requestKind?: string) {
   const form = document.createElement("section");
   form.setAttribute("data-test-form", "");
@@ -161,6 +162,7 @@ function pendingForm(composer: Element, testId: string, requestKind?: string) {
   return { form, toggle, input };
 }
 
+/** A split pane holding a thread's composer, as bb renders one. */
 function pane(paneId: string) {
   const root = document.createElement("div");
   root.setAttribute("data-test-form", "");
@@ -185,6 +187,7 @@ const listed = (
   expiresAt: NOW + 30 * 60_000,
 });
 
+/** An SDK whose browser-automation `list` and `preview` answer as given. */
 function browserSdk(
   sessions: () => unknown[],
   extra: Record<string, unknown> = {},
@@ -213,6 +216,7 @@ function browserSdk(
   return { sdk, reads };
 }
 
+/** An SDK whose `list` and `preview` answer at once, counting the preview reads. */
 const countingSdk = (preview: () => unknown, sessions: () => unknown[] = () => [listed("local")]) =>
   browserSdk(sessions, {}, preview, 0);
 
@@ -365,6 +369,7 @@ test("a crew's secret request names its variables and purpose, and focuses its f
   expect(card.textContent).toContain("Implement needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
   expect(card.textContent).toContain("Linear API access for the sync");
   expect(card.textContent).toContain("Captain never sees the value");
+  // Named apart from the form's own "Add secrets" submit button.
   clickBtn(slot, "Go to secret form");
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "toThread", threadId: "thr_crew", options: { split: true } },
@@ -376,6 +381,7 @@ test("a crew's secret request names its variables and purpose, and focuses its f
 test("the Captain's own collapsed secret form opens by its toggle and takes focus", async () => {
   const { slot, card } = await renderCard({ crew: [secretRow(CAPTAIN, "Captain")] });
   expect(card.textContent).toContain("Captain needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
+  // The banner sits in its thread's composer, beside bb's form.
   const composer = card.parentElement!;
   composer.setAttribute("data-app-composer", "");
   const { toggle, input } = pendingForm(
@@ -391,6 +397,7 @@ test("the Captain's own collapsed secret form opens by its toggle and takes focu
 });
 
 test("outside a composer the Captain's own secret request opens its thread, never another form", async () => {
+  // Another thread's form on the page must not take the secret.
   const { input } = pendingForm(
     pane("pane-9"),
     "plugin-request-banner",
@@ -491,6 +498,7 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
   );
   await waitFor(() => expect(card.textContent).toContain("The browser session ended"));
   expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
+  // Said once, under the item: no preview, no live-view toggle, no pulsing box.
   expect(card.textContent?.match(/session ended/gu)).toHaveLength(1);
   expect(slot.queryByRole("figure")).toBeNull();
   expect(slot.queryByRole("button", { name: /live view/u })).toBeNull();
@@ -500,6 +508,7 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
       { captainId: CAPTAIN, threadId: "thr_crew", sessionId: SESSION },
     ]),
   );
+  // The outcome is a note, not an error, and the button says it was done.
   const sent = await slot.findByText("Asked the crew thread to open a new browser session.");
   expect(sent.closest("[data-slot=alert]")?.getAttribute("data-variant")).toBe("default");
   expect((btn(slot, "Asked crew to reopen") as HTMLButtonElement).disabled).toBe(true);
@@ -530,22 +539,24 @@ test("a desktop session reveals only the one tab tied to it", async () => {
   ]);
 });
 
-const UNTIED_CASES: [string, () => unknown[], number][] = [
+const UNTIED_CASES: [string, Parameters<typeof render>[0], () => unknown[], number][] = [
   [
     "a desktop tab that cannot be tied to the session is not guessed; the banner says so",
+    { notes: [blockerNote({ browser: browserRef("desktop") })] },
     () => [listed("desktop")],
     2,
   ],
   [
     "two open desktop sessions in one thread leave the tab unguessed",
+    { asks: [localAsk("desktop")] },
     () => [listed("desktop"), listed("desktop", "ready", "1f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f")],
     1,
   ],
 ];
 
-test.each(UNTIED_CASES)("%s", async (_name, sessions, controlledTabs) => {
+test.each(UNTIED_CASES)("%s", async (_name, items, sessions, controlledTabs) => {
   const { sdk, revealTab } = desktopSdk(sessions, controlledTabs);
-  const { slot, card } = await renderCard({ asks: [localAsk("desktop")] }, { sdk });
+  const { slot, card } = await renderCard(items, { sdk });
   clickBtn(slot, "Open browser");
   await waitFor(() => expect(card.textContent).toContain("could not be tied to this session"));
   expect(revealTab).not.toHaveBeenCalled();
@@ -627,6 +638,7 @@ test("Open browser waits for one recheck at a time, showing it is opening", asyn
   };
   const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
   const open = await slot.findByRole("button", { name: "Open browser" });
+  // Two clicks before the button can re-render as disabled.
   act(() => {
     open.click();
     open.click();

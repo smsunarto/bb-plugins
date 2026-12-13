@@ -366,6 +366,7 @@ const SURFACES: Surface[] = [
         { ...improve, key: "ask:a9", id: "a9", snoozedUntil: NOW + DAY },
       ],
     },
+    // Each option's name truncates, with or without an explanation; an explanation is a sentence and wraps.
     [ASK, LEGACY_OPTION, LEGACY_PLAIN],
     async (slot) => {
       fireEvent.click((await slot.findAllByText(ASK))[0]!);
@@ -392,6 +393,7 @@ const SURFACES: Surface[] = [
     {},
     ["Test failed: the Captain thread was busy"],
     async (slot) => {
+      // The row stays open from the surface before: Routines keeps its state per Captain.
       await slot.findByText(ROUTINES[0]!.name);
       if (slot.queryByRole("button", { name: "Test run · starts agent" }) === null) {
         fireEvent.click(slot.getByText(ROUTINES[0]!.name));
@@ -422,6 +424,7 @@ const SURFACES: Surface[] = [
     [`Answered "${TASK_TITLE.slice(0, 20)}`],
     async (slot) => {
       await slot.findAllByText(ASK);
+      // The row may stay open from the surface before: the Overview keeps it per ask.
       if (slot.queryByTestId("captain-overview-answer") === null) {
         fireEvent.click(slot.getAllByText(ASK)[0]!);
       }
@@ -434,6 +437,7 @@ const SURFACES: Surface[] = [
     {},
     ["When to run · Every weekday"],
     async (slot) => {
+      // The row stays open from the surface before: Routines keeps its state per Captain.
       await slot.findByText(ROUTINES[0]!.name);
       if (slot.queryByRole("button", { name: "Edit" }) === null) {
         fireEvent.click(slot.getByText(ROUTINES[0]!.name));
@@ -555,6 +559,7 @@ async function compileCss(html: string): Promise<string> {
 }
 
 const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
+/** bb's touch type scale (14px body text, 11px small labels), as a phone computes it. */
 const TOUCH_TYPE = `@media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-2xs: 0.6875rem; } }`;
 
 async function withRenderedPage<T>(
@@ -634,6 +639,7 @@ afterAll(async () => {
   await browser?.close();
 });
 
+/** A touch page at phone width holding `body`, with the compiled CSS, handed to `use`. */
 const onPhone = <T,>(body: string, width: number, use: (page: Page) => Promise<T>): Promise<T> =>
   withRenderedPage(
     {

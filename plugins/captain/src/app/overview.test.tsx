@@ -54,16 +54,23 @@ const file = (path: string, excerpt: string | null = `# ${path}\n\nBody`): Drive
 type State = {
   asks: QueueItem[];
   tasks: CaptainTaskItem[];
+  /** More open tasks than were read. */
   tasksTruncated?: boolean;
+  /** Every open task read, when more than the rows. */
   tasksTotal?: number;
   crewError?: string | null;
+  /** Repos whose tasks could not be read. */
   unavailable?: string[];
   files: DriveFileItem[];
+  /** Every file in the Drive, when more than the cards. */
   total?: number;
   truncated?: boolean;
+  /** Reads that fail while set. */
   failing?: Set<string>;
   routines?: RoutineView[];
+  /** The crew read's rows: paused crew and health. */
   crew?: QueueItem[];
+  /** Inputs the defer RPC was called with. */
   deferred?: unknown[];
   resolveAsk?: (input: unknown) => unknown;
 };
@@ -178,6 +185,7 @@ async function openAsk(slot: Slot, name: RegExp) {
   return slot.findByTestId("captain-overview-answer");
 }
 
+/** A tab whose asks and answer replies a test controls. */
 function answering(rpc: { asks: () => QueueItem[]; resolveAsk: (input: unknown) => unknown }) {
   const state: State = {
     ...EMPTY_STATE,
@@ -189,6 +197,7 @@ function answering(rpc: { asks: () => QueueItem[]; resolveAsk: (input: unknown) 
   return render(state, { pluginId: null }).slot;
 }
 
+/** Leave no ask open for the next test: the open ask outlives a remount on purpose. */
 async function closeOpenAsk() {
   cleanup();
   const slot = answering({ asks: () => [decision], resolveAsk: () => undefined });
@@ -225,6 +234,7 @@ test("Needs you, Tasks and Drive list their items with counts and sublines", asy
   const tasks = await section(slot, "Tasks");
   await within(tasks).findByText("Fix the sidebar");
   expect(tasks.textContent).toContain("Tasks3");
+  // One line a task: the status and crew state are in the row's tooltip, not under it.
   const rowTitle = (key: string) =>
     within(tasks)
       .getByRole("link", { name: new RegExp(`^${key} `, "u") })
@@ -246,6 +256,7 @@ test("a task opens in Tasks, and its crew thread from the row's link", async () 
   const { slot } = render(seeded);
   const row = await slot.findByRole("link", { name: /BBP-44 Fix the sidebar/u });
   expect(row.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-44");
+  // A task without crew has no thread link.
   expect(slot.queryByRole("button", { name: /BBP-43's/u })).toBeNull();
 });
 
@@ -354,6 +365,7 @@ test("sections collapse and stay collapsed for that thread", async () => {
   await within(await section(again.slot, "Needs you")).findByText("Pick the cache backend");
   cleanup();
 
+  // Another Captain's Overview keeps its own state.
   const other = render(seeded, { threadId: "thr_other" });
   expect(
     within(await section(other.slot, "Tasks"))
@@ -403,6 +415,7 @@ test("a crew change refreshes the tasks: their order and their crew's state", as
       .map((row) => row.textContent?.slice(0, 6));
   expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
 
+  // The server orders ready to ship first, then in review.
   state.tasks = [
     { ...work, ready: true, crew: { threadId: "thr_crew1", role: "Implement", state: "working" } },
     review,
@@ -448,6 +461,7 @@ test("a task's status is the link's description and the crew button's tooltip, n
   const link = await slot.findByRole("link", { name: "BBP-50 Verify Unity builds" });
   expect(link.getAttribute("title")).toBe(tooltip);
   const button = slot.getByRole("button", { name: "Open BBP-50's Review thread, errored" });
+  // Button takes no title; hovering it shows the nearest ancestor's.
   expect(button.closest("[title]")?.getAttribute("title")).toBe(tooltip);
   const row = link.closest("li")!;
   expect(row.hasAttribute("title")).toBe(false);
@@ -489,8 +503,9 @@ const TASK_COUNT_CASES: [string, Partial<State>, string, string][] = [
 test.each(TASK_COUNT_CASES)("%s", async (_name, patch, countText, moreText) => {
   const { slot } = render({ ...seeded, ...patch });
   const tasks = await section(slot, "Tasks");
-  await within(tasks).findByText(moreText);
+  await within(tasks).findByText("Fix the sidebar");
   expect(tasks.textContent).toContain(countText);
+  expect(within(tasks).getByText(moreText)).not.toBeNull();
 });
 
 test("a repo that could not be read is named above the others' tasks", async () => {
@@ -539,6 +554,7 @@ test("the browser going offline labels loaded rows before bb's socket notices", 
     await within(needs).findByText("Offline · showing the last loaded");
     expect(within(needs).getByText("Pick the cache backend")).not.toBeNull();
   } finally {
+    // The prototype keeps the real getter; dropping the own property restores it.
     delete (navigator as { onLine?: boolean }).onLine;
     act(() => window.dispatchEvent(new Event("online")));
   }
@@ -577,9 +593,12 @@ test("answering: no number shortcuts, Other… sends once, and focus stays in th
   fireEvent.submit(box.closest("form")!);
   fireEvent.submit(box.closest("form") ?? document.createElement("form"));
   await waitFor(() => expect(sent).toEqual([{ askId: "a1", answer: "Valkey" }]));
+  // The form is gone and focus is on the panel, not the page.
   expect(within(answer).queryByRole("textbox")).toBeNull();
   expect(document.activeElement).toBe(answer);
 
+  // The server takes it and delivers it: the ask leaves the list, and focus
+  // moves to the section's toggle rather than falling to the page.
   asks = [];
   release();
   await slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
@@ -605,6 +624,7 @@ test("a refused Other… answer keeps its draft for the next try", async () => {
   fireEvent.click(await within(answer).findByRole("button", { name: "Other…" }));
   const again = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
   expect(again.value).toBe("Valkey");
+  // Escape drops the draft, so no other test starts with it.
   fireEvent.keyDown(again, { key: "Escape" });
   await closeOpenAsk();
 });
@@ -666,6 +686,7 @@ test("an open ask stays open when bb remounts the tab", async () => {
   const again = render(seeded);
   const answer = await again.slot.findByTestId("captain-overview-answer");
   expect(answer.closest("li")?.textContent).toContain("Ship the sidebar fix");
+  // Close it, so no other test starts with it open.
   fireEvent.click(again.slot.getByRole("button", { name: /Ship the sidebar fix/u }));
   await waitFor(() => expect(again.slot.queryByTestId("captain-overview-answer")).toBeNull());
 });
@@ -697,6 +718,7 @@ test("snoozed asks and crew fold under Snoozed, each with its wake time and Unsn
   expect(within(needs).queryByText("Pick the cache backend")).toBeNull();
   act(() => toggle.click());
   const rows = within(needs).getAllByRole("listitem");
+  // The soonest back first, each saying until when.
   expect(rows.map((row) => row.textContent)).toEqual([
     expect.stringMatching(/Pick the cache backend.*BBP-43 · until/u),
     expect.stringMatching(/Implement needs you: Approve the deploy.*BBP-9 · until/u),
@@ -755,6 +777,7 @@ test("Unsnooze all brings every snoozed item back", async () => {
   });
   const needs = await section(slot, "Needs you");
   const toggle = await within(needs).findByRole("button", { name: /Snoozed\s*2/u });
+  // Snoozed's open state is kept per Captain across remounts, so an earlier test may have opened it.
   if (toggle.getAttribute("aria-expanded") === "false") act(() => toggle.click());
   act(() => within(needs).getByRole("button", { name: "Unsnooze all" }).click());
   await waitFor(() =>
@@ -774,6 +797,7 @@ test("the banner's Other… draft shows in the Overview's Other…, live", async
   });
   const slot = answering({ asks: () => [decision], resolveAsk: () => undefined });
   const answer = await openAsk(slot, /Pick the cache backend/u);
+  // A draft opens Other… in place, on the banner's words.
   const box = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
   expect(box.value).toBe("Redis, but");
   fireEvent.change(box, { target: { value: "Redis, but shared" } });
