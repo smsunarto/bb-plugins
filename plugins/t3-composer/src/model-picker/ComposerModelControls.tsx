@@ -4,7 +4,6 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
-  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -15,7 +14,6 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { observePickerWidth } from "./picker-width";
 import {
   listedModelName,
   findCatalogModel,
@@ -205,16 +203,6 @@ function ModelControls(props: { hasFallback: boolean }) {
     return () => root.removeEventListener("keydown", listener, true);
   }, [ownPickers]);
 
-  const reserve = usePickerReservation(
-    controlsRef,
-    selection,
-    provider,
-    model,
-    entry?.status,
-    ownPickers,
-    error,
-  );
-
   const errorNote = error ? (
     <span role="alert" className="ml-1 max-w-48 truncate text-xs text-destructive" title={error}>
       {error}
@@ -224,7 +212,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   if (!providerId || !selection || !model || !ownPickers) {
     return (
       <>
-        {reserve}
+        {pickerReservation(selection, provider, entry, error)}
         <HostControl />
         {errorNote}
       </>
@@ -264,48 +252,30 @@ function ModelControls(props: { hasFallback: boolean }) {
   );
 }
 
-function usePickerReservation(
-  controlsRef: React.RefObject<HTMLDivElement | null>,
+// Reserve the expected labels without guessing the visible selection. BB's
+// picker remains authoritative until the catalog supplies the actual names.
+function pickerReservation(
   selection: ComposerSelection | null,
   provider: CatalogProvider | undefined,
-  model: CatalogModel | undefined,
-  status: ProviderCatalog["status"] | undefined,
-  ownPickers: boolean,
+  entry: ProviderCatalog | undefined,
   error: string | null,
 ) {
-  const loading = status === "loading" && !ownPickers;
-  const enabled = !error && (loading || ownPickers);
-  const placeholder = useRef<HTMLSpanElement>(null);
-  const providerId = selection?.providerId;
-  const modelId = selection?.model;
-  const level = selection?.reasoningLevel;
-  const tier = selection?.serviceTier;
-  const name =
-    model?.displayName ??
-    (providerId && modelId ? listedModelName(providerId, modelId) : undefined);
-  const effort =
-    model?.supportedReasoningEfforts.find((item) => item.reasoningEffort === level)?.label ??
-    provider?.reasoningLevels?.find((item) => item.id === level)?.label;
-
-  const target = loading ? placeholder : controlsRef;
-  useLayoutEffect(() => {
-    const slot = target.current?.parentElement;
-    if (!slot || !providerId || !modelId || !enabled) return;
-    return observePickerWidth(slot, { providerId, modelId, level, tier, name, effort }, loading);
-  }, [target, providerId, modelId, level, tier, name, effort, loading, enabled]);
-
-  if (!loading || !enabled || !modelId) return null;
+  if (entry?.status !== "loading" || error || !selection?.model || !selection.providerId)
+    return null;
+  const { model, providerId, reasoningLevel } = selection;
   const label =
-    name ??
-    modelId.replace(
+    listedModelName(providerId, model) ??
+    model.replace(
       /^claude-(\w+)-(\d+)-(\d+)$/,
       (_, family, major, minor) =>
         family[0].toUpperCase() + family.slice(1) + " " + major + "." + minor,
     );
-  const word = effort ?? level?.replace(/^./, (letter) => letter.toUpperCase());
+  const word =
+    provider?.reasoningLevels?.find((item) => item.id === reasoningLevel)?.label ??
+    reasoningLevel?.replace(/^./, (letter) => letter.toUpperCase());
   return (
     <>
-      <span ref={placeholder} data-t3-reserve="model" aria-hidden="true">
+      <span data-t3-reserve="model" aria-hidden="true">
         {label}
       </span>
       {word && (

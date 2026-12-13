@@ -5,7 +5,6 @@
  * PromptBoxActionRow's markup; `.row`, `.left`, `.right` and `.submit` stand in for its
  * Tailwind classes at the same one-class specificity, so app.css wins where it would in bb.
  */
-import { observePickerWidth } from "./model-picker/picker-width";
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -82,17 +81,9 @@ async function openPage(device: "phone" | "desktop", width: number) {
       : { viewport: { width, height: 900 } },
   );
   const page = await context.newPage();
-  // Give sessionStorage a real origin for the measurement cache.
-  await page.route("https://composer.test/", (route) =>
-    route.fulfill({ contentType: "text/html", body: "<main></main>" }),
-  );
-  await page.goto("https://composer.test/");
   await page.setContent(
     `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${TAILWIND_STAND_INS}</style><style>${APP_CSS}</style><main></main>`,
   );
-  await page.addScriptTag({
-    content: `window.observePickerWidth = ${observePickerWidth.toString()}`,
-  });
   return page;
 }
 
@@ -131,40 +122,21 @@ describe("the permission mode's place in the action row", () => {
   for (const [device, width] of [
     ["phone", 390],
     ["phone", 440],
-    ["desktop", 1440],
+    ["desktop", 1920],
+    ["desktop", 1000],
     ["desktop", 480],
   ] as const) {
-    it(`holds permission on first load and measured reload on a ${width}px ${device}`, async () => {
+    it(`holds permission while Opus 5.5 High loads on a ${width}px ${device}`, async () => {
       const page = await openPage(device, width);
       const loading =
         '<span data-t3-reserve="model">Opus 5.5</span><span data-t3-reserve="effort">High</span>' +
         hostPicker(150);
       const loaded =
         '<button data-t3-model-picker-trigger><span style="padding-left:20px">Opus 5.5</span></button><button data-t3-traits-trigger>High</button>';
-      const measure = async (pickers: string, pending: boolean) => {
-        await layOut(page, actionRow({ pickers, draft: false }));
-        return page.evaluate(async (isLoading) => {
-          const slot = document.querySelector<HTMLElement>("[data-t3-composer-controls]")!;
-          const observe = (window as Window & { observePickerWidth?: typeof observePickerWidth })
-            .observePickerWidth!;
-          const stop = observe(
-            slot,
-            { providerId: "claude-code", modelId: "opus", level: "high" },
-            isLoading,
-          );
-          await new Promise((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(resolve)),
-          );
-          const x = document.querySelector("[data-t3-permission]")!.getBoundingClientRect().left;
-          stop?.();
-          return x;
-        }, pending);
-      };
-      const cold = await measure(loading, true);
-      expect(await measure(loaded, false)).toBe(cold);
-      // A measured name supersedes a wrong estimate on the next load.
-      const actual = await measure(modelAndEffort(110), false);
-      expect(await measure(loading, true)).toBe(actual);
+      const before = await layOut(page, actionRow({ pickers: loading, draft: false }));
+      const after = await layOut(page, actionRow({ pickers: loaded, draft: false }));
+      expect(after).toEqual(before);
+      expect(after.overlap).toBe(0);
     });
 
     it(`keeps short pickers content-sized within the reserved slot on a ${width}px ${device}`, async () => {
@@ -227,10 +199,10 @@ describe("the permission mode's place in the action row", () => {
           const measure = (pickers: string, permissionWidth: number) =>
             layOut(page, actionRow({ pickers, draft, permissionWidth }));
           const ready = modelAndEffort(110);
-          const loading = await measure(ready, auto);
+          const initial = await measure(ready, auto);
           for (const mode of [full, auto, full]) {
             const loaded = await measure(ready, mode);
-            expect(loaded.permission).toBe(loading.permission);
+            expect(loaded.permission).toBe(initial.permission);
             expect(loaded.permissionTop).toBe(loaded.plusTop);
             expect(loaded.overlap).toBe(0);
           }

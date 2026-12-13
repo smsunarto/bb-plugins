@@ -134,16 +134,14 @@
   gap: 4px;
 }
 
-/* Size loaded pills to their content. While the catalog loads, hold their
-   last measured width. Leave room for +, permission, mic, Send and gaps. */
+/* Size the pills to their content, leaving room for +, permission, mic, Send and gaps. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-  flex: 0 1 var(--t3-picker-width, auto);
+  flex: 0 1 auto;
   max-width: clamp(96px, 100cqi - 152px, 13rem);
   flex-wrap: nowrap;
 }
 
-/* The browser sizes the known labels on the first layout, before an
-   observer can return a measurement. Only the host picker is interactive. */
+/* While loading, size the slot from the labels beneath the interactive host picker. */
 [data-t3-composer-controls]:has(> [data-t3-reserve]) {
   position: relative;
 }
