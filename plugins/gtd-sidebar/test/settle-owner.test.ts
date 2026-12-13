@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { SettleOwner } from "../lib/settle-owner.ts";
-
-function thread(id: string): PluginSidebarThread {
-  return { id, displayTitle: id, isArchived: false } as PluginSidebarThread;
-}
+import { makeSidebarThread as thread } from "./helpers.ts";
 
 interface Call {
   call: string;

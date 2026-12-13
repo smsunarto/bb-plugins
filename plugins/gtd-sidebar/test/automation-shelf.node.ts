@@ -1,33 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import plugin from "../server.ts";
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { type GtdPluginHost, withGtdPlugin } from "./helpers.ts";
 
-async function withPlugin(
-  run: (harness: ReturnType<typeof createFakePluginHost>["harness"]) => Promise<void>,
-) {
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "gtd-sidebar",
-    sdk: {
-      subscribe: () => () => {},
-      threads: {
-        list: async () => [],
-        get: async ({ threadId }: { threadId: string }) => {
-          if (threadId === "thr_missing") throw new Error("thread not found");
-          return makeThreadResponse({ id: threadId, title: "Intake converter" });
+type Harness = GtdPluginHost["harness"];
+
+const withPlugin = (run: (harness: Harness) => Promise<void>) =>
+  withGtdPlugin(
+    {
+      sdk: {
+        threads: {
+          list: async () => [],
+          get: async ({ threadId }: { threadId: string }) => {
+            if (threadId === "thr_missing") throw new Error("thread not found");
+            return makeThreadResponse({ id: threadId, title: "Intake converter" });
+          },
         },
       },
     },
-  });
-  await plugin(bb);
-  try {
-    await run(harness);
-  } finally {
-    await harness.lifecycle.dispose();
-  }
-}
+    ({ harness }) => run(harness),
+  );
 
-type Harness = Parameters<Parameters<typeof withPlugin>[0]>[0];
 const shelved = (harness: Harness) => harness.behavior.callRpc("listAutomationThreads", {});
 const shelve = (harness: Harness, threadId: string, shelf: string) =>
   harness.behavior.runCli(["shelve", threadId, "--shelf", shelf]);

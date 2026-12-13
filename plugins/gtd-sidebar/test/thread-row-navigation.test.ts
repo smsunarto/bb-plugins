@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, it, jest, mock, spyOn } from "bun:test";
 import type {
   BbNavigate,
@@ -19,117 +16,28 @@ import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import { archiveCascade } from "../lib/optimistic-settles.ts";
 import { estimateInboxItemSize } from "../lib/inbox-window.ts";
 import { ROW_HOVER_FILL } from "../components/inbox/row-motion.ts";
+import {
+  CAPTAIN_RUNNING_PLUGINS,
+  deferred,
+  installFakeNativeBridge,
+  installInboxDomShims,
+  makeLifecycleApi,
+  makeNavItem,
+  makeSettledThread,
+  makeSidebarProjects,
+  makeSidebarThread,
+  runIsolatedBunSuite,
+  withElementAnimate,
+} from "./helpers.ts";
 
 if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
-  it("thread row navigation passes the isolated React suite", () => {
-    const child = spawnSync(
-      process.execPath,
-      ["test", "--timeout=30000", fileURLToPath(import.meta.url)],
-      {
-        cwd: fileURLToPath(new URL("..", import.meta.url)),
-        env: { ...process.env, GTD_ROW_NAVIGATION_TEST_CHILD: "1" },
-        encoding: "utf8",
-      },
-    );
-    assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
-  }, 60_000);
+  it(
+    "thread row navigation passes the isolated React suite",
+    () => runIsolatedBunSuite(import.meta.url, "GTD_ROW_NAVIGATION_TEST_CHILD"),
+    60_000,
+  );
 } else {
-  const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
-    JSDOM: new (
-      html: string,
-      options: { url: string },
-    ) => {
-      window: Window & typeof globalThis;
-    };
-  };
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-    url: "http://localhost/",
-  });
-  for (const name of Object.getOwnPropertyNames(dom.window)) {
-    if (name in globalThis && name !== "Event" && name !== "CustomEvent") continue;
-    Object.defineProperty(globalThis, name, {
-      configurable: true,
-      value: Reflect.get(dom.window, name),
-      writable: true,
-    });
-  }
-  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
-  dom.window.Element.prototype.getAnimations = () => [];
-  Object.defineProperty(dom.window.Element.prototype, "animate", {
-    configurable: true,
-    value: () => ({ finished: Promise.resolve(), cancel() {} }),
-  });
-  // jsdom only paints frames when it pretends to be visual; the rename
-  // editor focuses on the next one.
-  globalThis.requestAnimationFrame = (callback) =>
-    setTimeout(() => callback(performance.now()), 0) as unknown as number;
-  globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
-  // The registry's phone sheet asks the window for its frames.
-  dom.window.requestAnimationFrame = globalThis.requestAnimationFrame;
-  dom.window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  // jsdom has no SVG geometry or compositor. Keep motion reduced here;
-  // real-browser checks exercise the transitions and OS preference changes.
-  Object.defineProperty(globalThis, "SVGGeometryElement", {
-    configurable: true,
-    value: class extends dom.window.SVGElement {},
-  });
-  dom.window.matchMedia = (query) => ({
-    matches: query === "(prefers-reduced-motion: reduce)",
-    media: query,
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent() {
-      return true;
-    },
-  });
-  // Animate UI's Fade observes visibility even for immediate entrances.
-  // These tests assert navigation; browser checks cover animation frames.
-  globalThis.IntersectionObserver = class implements IntersectionObserver {
-    readonly root = null;
-    readonly rootMargin = "0px";
-    readonly scrollMargin = "0px";
-    readonly thresholds = [0];
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): IntersectionObserverEntry[] {
-      return [];
-    }
-  };
-  // jsdom lays nothing out. The list window reads its viewport from the
-  // scroll container's offsetHeight and each mounted row's height from its
-  // bounding box. By default the viewport is tall and rows are 0px, so every
-  // row mounts; the windowing tests shrink the viewport and give rows height.
-  const layout = { viewport: 10_000, rowHeight: 0 };
-  Object.defineProperty(dom.window.HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.hasAttribute("data-gtd-thread-scroll") ? layout.viewport : 0;
-    },
-  });
-  const jsdomRect = dom.window.Element.prototype.getBoundingClientRect;
-  dom.window.Element.prototype.getBoundingClientRect = function (this: Element) {
-    if (layout.rowHeight === 0 || !this.hasAttribute("data-gtd-row")) return jsdomRect.call(this);
-    const height = layout.rowHeight;
-    return {
-      x: 0,
-      y: 0,
-      top: 0,
-      left: 0,
-      width: 240,
-      height,
-      right: 240,
-      bottom: height,
-    } as DOMRect;
-  };
+  const { window: domWindow, layout, setCoarsePointer, setReducedMotion } = installInboxDomShims();
   const { act, cleanup, configure, fireEvent, screen, waitFor, within } =
     await import("@testing-library/react");
   const { installTestPluginRuntime, loadPluginApp, renderSlot } =
@@ -352,65 +260,22 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     return createElement(Suspense, { fallback: "Suspended" }, createElement(EventProbe, props));
   }
 
-  function thread(id: string, overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
-    return {
-      id,
-      projectId: "one",
-      title: id,
-      titleFallback: null,
-      parentNotifications: "auto",
-      parentThreadId: null,
-      sectionId: null,
-      originKind: null,
-      originPluginId: null,
-      providerId: "codex",
-      hasPendingInteraction: false,
-      activity: { workflows: 0, backgroundAgents: 0, backgroundCommands: 0, planMode: 0 },
-      indicator: "none",
-      indicatorLabel: null,
-      isUnread: false,
-      isPinned: false,
-      isArchived: false,
-      environment: null,
-      host: null,
-      displayTitle: overrides.title ?? id,
-      lifecycleOwnerThreadId: null,
-      sourceThreadId: null,
-      status: "idle",
-      runtimeStatus: "idle",
-      queuedWork: "none",
-      pinnedAt: null,
-      pinSortKey: null,
-      archivedAt: null,
-      href: "",
-      isHidden: false,
-      createdAt: 100,
-      updatedAt: 100,
-      lastReadAt: 100,
-      latestAttentionAt: 100,
-      experimental_statusChangedAt: 100,
-      experimental_workEnvironmentIds: [],
-      ...overrides,
-    };
-  }
+  const thread = (id: string, overrides: Partial<PluginSidebarThread> = {}) =>
+    makeSidebarThread(id, { displayTitle: overrides.title ?? id, ...overrides });
 
   // Settled a minute ago: inside the shelf's window on the inbox's own clock.
-  function settledThread(id: string) {
-    return thread(id, { isArchived: true, archivedAt: Date.now() - 60_000 });
-  }
+  const settledThread = (id: string) => makeSettledThread(id);
 
   const wakeAt = Date.now() + 3_600_000;
   function lifecycle(snoozedIds: readonly string[] = []) {
-    return {
-      shelvesReady: true,
-      shelfFor: (row: PluginSidebarThread) => (snoozedIds.includes(row.id) ? "snoozed" : "active"),
-      canPark: () => true,
-      wakeAtFor: () => wakeAt,
-      snoozedAtFor: (row: PluginSidebarThread) =>
-        snoozedIds.includes(row.id) ? wakeAt - 3_600_000 : null,
-      snooze: mock<LifecycleApi["snooze"]>(() => {}),
-      unsnooze: mock<LifecycleApi["unsnooze"]>(() => {}),
-    } satisfies LifecycleApi;
+    return makeLifecycleApi(
+      snoozedIds,
+      {
+        snooze: mock<LifecycleApi["snooze"]>(() => {}),
+        unsnooze: mock<LifecycleApi["unsnooze"]>(() => {}),
+      },
+      wakeAt,
+    );
   }
 
   /**
@@ -539,10 +404,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         threads,
         experimental_archived: null,
         sections: [],
-        projects: [
-          { id: "one", name: "One", isPersonal: false, href: "", settingsHref: "" },
-          { id: "two", name: "Two", isPersonal: false, href: "", settingsHref: "" },
-        ],
+        projects: makeSidebarProjects(),
       },
       actions: actions(),
       navigate: {},
@@ -707,6 +569,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   beforeEach(() => {
     layout.viewport = 10_000;
     layout.rowHeight = 0;
+    setCoarsePointer(false);
+    setReducedMotion(true);
     configure({ reactStrictMode: false });
     localStorage.clear();
     inboxRender.mockClear();
@@ -716,7 +580,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   afterEach(() => cleanup());
   afterAll(() => {
     rowBodyRender.mockRestore();
-    dom.window.close();
+    domWindow.close();
   });
 
   it("tracks clipped pixels on compact list layout, scroll jumps, resize and row changes", async () => {
@@ -1102,18 +966,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
   it("unmounts live rows before a disclosure exits and ignores an obsolete exit after reopening", async () => {
     const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
-    const previousAnimate = Object.getOwnPropertyDescriptor(
-      dom.window.Element.prototype,
-      "animate",
-    );
     let completeAnimation = () => {};
     // A reduced-motion fold is instant and keeps no exit copy; this test is
     // about the copy, so it runs with motion. The fade's end finishes a fold.
-    const reducedMotion = dom.window.matchMedia;
-    dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
-    Object.defineProperty(dom.window.Element.prototype, "animate", {
-      configurable: true,
-      value: (keyframes: { opacity?: unknown }[]) => ({
+    setReducedMotion(false);
+    await withElementAnimate(
+      (keyframes: { opacity?: unknown }[]) => ({
         finished:
           keyframes[0]?.opacity === undefined
             ? new Promise<void>(() => {})
@@ -1122,109 +980,100 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
               }),
         cancel() {},
       }),
-    });
-    const measure = mock((_element: HTMLButtonElement | null) => {});
-    function Content({ open }: { open: boolean }) {
-      return createElement(
-        SlidingDisclosure,
-        { id: "panel", open },
-        createElement(
-          "button",
-          {
-            ref: measure,
-            id: "live-row",
-            "data-sidebar-thread-shortcut-target": "",
-            "data-sidebar-thread-id": "thread",
-            "data-index": "3",
-            "data-gtd-row": "thread",
-          },
-          "Thread",
-        ),
-      );
-    }
-    const slot = renderSlot({ component: Content }, { open: true });
-    try {
-      const original = slot.container.querySelector("button");
-      const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]");
-      assert.ok(original && panel);
-      slot.lifecycle.rerender(createElement(Content, { open: false }));
-      assert.equal(original.isConnected, false);
-      assert.equal(measure.mock.calls.at(-1)?.[0], null);
-      assert.ok(panel.hasAttribute("inert"));
-      assert.equal(panel.getAttribute("aria-hidden"), "true");
-      assert.equal(panel.textContent, "Thread", "the exit still has a visual copy");
-      assert.equal(
-        panel.querySelector(
-          "[data-index], [data-gtd-row], [data-sidebar-thread-shortcut-target], [id]",
-        ),
-        null,
-      );
-      const completeExit = completeAnimation;
-      slot.lifecycle.rerender(createElement(Content, { open: true }));
-      await act(async () => completeExit());
-      assert.equal(panel.querySelectorAll("button").length, 1);
-      assert.ok(panel.querySelector("#live-row"));
-      assert.equal(panel.hasAttribute("inert"), false);
-      fireEvent.focus(panel.querySelector("button")!);
-      assert.equal(
-        panel.style.overflow,
-        "visible",
-        "keyboard focus cannot land behind the opening clip",
-      );
-      slot.lifecycle.rerender(createElement(Content, { open: false }));
-      await act(async () => completeAnimation());
-      assert.equal(panel.childElementCount, 0, "the completed exit releases its copy");
-    } finally {
-      slot.lifecycle.unmount();
-      dom.window.matchMedia = reducedMotion;
-      if (previousAnimate)
-        Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
-    }
+      async () => {
+        const measure = mock((_element: HTMLButtonElement | null) => {});
+        function Content({ open }: { open: boolean }) {
+          return createElement(
+            SlidingDisclosure,
+            { id: "panel", open },
+            createElement(
+              "button",
+              {
+                ref: measure,
+                id: "live-row",
+                "data-sidebar-thread-shortcut-target": "",
+                "data-sidebar-thread-id": "thread",
+                "data-index": "3",
+                "data-gtd-row": "thread",
+              },
+              "Thread",
+            ),
+          );
+        }
+        const slot = renderSlot({ component: Content }, { open: true });
+        try {
+          const original = slot.container.querySelector("button");
+          const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]");
+          assert.ok(original && panel);
+          slot.lifecycle.rerender(createElement(Content, { open: false }));
+          assert.equal(original.isConnected, false);
+          assert.equal(measure.mock.calls.at(-1)?.[0], null);
+          assert.ok(panel.hasAttribute("inert"));
+          assert.equal(panel.getAttribute("aria-hidden"), "true");
+          assert.equal(panel.textContent, "Thread", "the exit still has a visual copy");
+          assert.equal(
+            panel.querySelector(
+              "[data-index], [data-gtd-row], [data-sidebar-thread-shortcut-target], [id]",
+            ),
+            null,
+          );
+          const completeExit = completeAnimation;
+          slot.lifecycle.rerender(createElement(Content, { open: true }));
+          await act(async () => completeExit());
+          assert.equal(panel.querySelectorAll("button").length, 1);
+          assert.ok(panel.querySelector("#live-row"));
+          assert.equal(panel.hasAttribute("inert"), false);
+          fireEvent.focus(panel.querySelector("button")!);
+          assert.equal(
+            panel.style.overflow,
+            "visible",
+            "keyboard focus cannot land behind the opening clip",
+          );
+          slot.lifecycle.rerender(createElement(Content, { open: false }));
+          await act(async () => completeAnimation());
+          assert.equal(panel.childElementCount, 0, "the completed exit releases its copy");
+        } finally {
+          slot.lifecycle.unmount();
+        }
+      },
+    );
   });
 
   it("folds at once under reduced motion: no fade, slide, mask or exit copy", async () => {
     const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
-    const previousAnimate = Object.getOwnPropertyDescriptor(
-      dom.window.Element.prototype,
-      "animate",
-    );
     const animate = mock(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
-    Object.defineProperty(dom.window.Element.prototype, "animate", {
-      configurable: true,
-      value: animate,
+    await withElementAnimate(animate, () => {
+      function Content({ open }: { open: boolean }) {
+        return createElement(
+          SlidingDisclosure,
+          { id: "panel", open },
+          createElement("button", null, "Thread"),
+        );
+      }
+      // The suite already reduces motion.
+      const slot = renderSlot({ component: Content }, { open: true });
+      try {
+        const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
+        const cloneNode = spyOn(panel, "cloneNode");
+        slot.lifecycle.rerender(createElement(Content, { open: false }));
+        assert.equal(cloneNode.mock.calls.length, 0, "no exit snapshot is taken");
+        assert.equal(panel.childElementCount, 0, "no exit copy");
+        assert.equal(panel.style.maskImage, "none");
+        slot.lifecycle.rerender(createElement(Content, { open: true }));
+        assert.equal(panel.textContent, "Thread");
+        assert.equal(panel.style.maskImage, "none");
+        assert.equal(animate.mock.calls.length, 0, "nothing animates");
+      } finally {
+        slot.lifecycle.unmount();
+      }
     });
-    function Content({ open }: { open: boolean }) {
-      return createElement(
-        SlidingDisclosure,
-        { id: "panel", open },
-        createElement("button", null, "Thread"),
-      );
-    }
-    // The suite already reduces motion.
-    const slot = renderSlot({ component: Content }, { open: true });
-    try {
-      const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
-      const cloneNode = spyOn(panel, "cloneNode");
-      slot.lifecycle.rerender(createElement(Content, { open: false }));
-      assert.equal(cloneNode.mock.calls.length, 0, "no exit snapshot is taken");
-      assert.equal(panel.childElementCount, 0, "no exit copy");
-      assert.equal(panel.style.maskImage, "none");
-      slot.lifecycle.rerender(createElement(Content, { open: true }));
-      assert.equal(panel.textContent, "Thread");
-      assert.equal(panel.style.maskImage, "none");
-      assert.equal(animate.mock.calls.length, 0, "nothing animates");
-    } finally {
-      slot.lifecycle.unmount();
-      if (previousAnimate)
-        Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
-    }
   });
 
   it("takes the fold's duration and curve from the theme, with Linear's as the fallback", async () => {
     const { disclosureTiming, DEFAULT_DISCLOSURE_TIMING } =
       await import("../lib/disclosure-motion");
-    const host = dom.window.document.createElement("div");
-    dom.window.document.body.append(host);
+    const host = document.createElement("div");
+    document.body.append(host);
     try {
       assert.deepEqual(disclosureTiming(host), DEFAULT_DISCLOSURE_TIMING);
       host.style.setProperty("--monokai-disclosure-duration", "0.25s");
@@ -1240,52 +1089,45 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   it("falls back to the default fold when Web Animations rejects the theme's easing", async () => {
     const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
     const { DEFAULT_DISCLOSURE_TIMING } = await import("../lib/disclosure-motion");
-    const previousAnimate = Object.getOwnPropertyDescriptor(
-      dom.window.Element.prototype,
-      "animate",
-    );
     const runs: { easing: string; duration: number }[] = [];
+    setReducedMotion(false);
     // Like Chrome: a list such as `ease, ease-out` is valid CSS but no WAAPI easing.
-    Object.defineProperty(dom.window.Element.prototype, "animate", {
-      configurable: true,
-      value: (_frames: unknown, timing: { easing: string; duration: number }) => {
+    await withElementAnimate(
+      (_frames: unknown, timing: { easing: string; duration: number }) => {
         if (timing.easing === "ease, ease-out") {
           throw new TypeError(`Invalid easing ${timing.easing}`);
         }
         runs.push(timing);
         return { finished: new Promise<void>(() => {}), cancel() {} };
       },
-    });
-    const reducedMotion = dom.window.matchMedia;
-    dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
-    function Content({ open }: { open: boolean }) {
-      return createElement(
-        SlidingDisclosure,
-        { id: "panel", open },
-        createElement("button", null, "Thread"),
-      );
-    }
-    const slot = renderSlot({ component: Content }, { open: true });
-    try {
-      const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
-      panel.style.setProperty("--monokai-disclosure-ease", "ease, ease-out");
-      runs.length = 0;
-      slot.lifecycle.rerender(createElement(Content, { open: false }));
-      assert.ok(slot.container.querySelector("[data-gtd-disclosure]"), "the list stays up");
-      assert.deepEqual(
-        runs.map((run) => [run.duration, run.easing]),
-        [
-          [DEFAULT_DISCLOSURE_TIMING.duration, DEFAULT_DISCLOSURE_TIMING.easing],
-          [DEFAULT_DISCLOSURE_TIMING.duration, DEFAULT_DISCLOSURE_TIMING.easing],
-        ],
-        "the fade and the slide both run on the default fold",
-      );
-    } finally {
-      slot.lifecycle.unmount();
-      dom.window.matchMedia = reducedMotion;
-      if (previousAnimate)
-        Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
-    }
+      () => {
+        function Content({ open }: { open: boolean }) {
+          return createElement(
+            SlidingDisclosure,
+            { id: "panel", open },
+            createElement("button", null, "Thread"),
+          );
+        }
+        const slot = renderSlot({ component: Content }, { open: true });
+        try {
+          const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
+          panel.style.setProperty("--monokai-disclosure-ease", "ease, ease-out");
+          runs.length = 0;
+          slot.lifecycle.rerender(createElement(Content, { open: false }));
+          assert.ok(slot.container.querySelector("[data-gtd-disclosure]"), "the list stays up");
+          assert.deepEqual(
+            runs.map((run) => [run.duration, run.easing]),
+            [
+              [DEFAULT_DISCLOSURE_TIMING.duration, DEFAULT_DISCLOSURE_TIMING.easing],
+              [DEFAULT_DISCLOSURE_TIMING.duration, DEFAULT_DISCLOSURE_TIMING.easing],
+            ],
+            "the fade and the slide both run on the default fold",
+          );
+        } finally {
+          slot.lifecycle.unmount();
+        }
+      },
+    );
   });
 
   describe("a tall group's slide", () => {
@@ -1293,7 +1135,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     async function slideHarness() {
       const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
       const previousAnimate = Object.getOwnPropertyDescriptor(
-        dom.window.Element.prototype,
+        domWindow.Element.prototype,
         "animate",
       );
       // Each fold runs a fade, then a height slide; `slides` keeps the slides.
@@ -1301,19 +1143,22 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const fades: Run[] = [];
       const slides: Run[] = [];
       // The suite reduces motion everywhere; these tests are about the motion.
-      const reducedMotion = dom.window.matchMedia;
-      dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
-      Object.defineProperty(dom.window.Element.prototype, "animate", {
+      setReducedMotion(false);
+      Object.defineProperty(domWindow.Element.prototype, "animate", {
         configurable: true,
         value: (keyframes: Frame[], options: { duration: number }) => {
           const heights = keyframes.map((frame) => frame.height ?? "");
-          let end = () => {};
-          const finished = new Promise<void>((resolve) => (end = resolve));
-          const slide: Run = { heights, duration: options.duration, canceled: false, end };
+          const done = deferred();
+          const slide: Run = {
+            heights,
+            duration: options.duration,
+            canceled: false,
+            end: () => done.resolve(),
+          };
           if (heights[0]) slides.push(slide);
           else fades.push(slide);
           return {
-            finished,
+            finished: done.promise,
             cancel() {
               slide.canceled = true;
             },
@@ -1364,9 +1209,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         fold: (open: boolean) => slot.lifecycle.rerender(createElement(Content, { open })),
         dispose() {
           slot.lifecycle.unmount();
-          dom.window.matchMedia = reducedMotion;
+          setReducedMotion(true);
           if (previousAnimate)
-            Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
+            Object.defineProperty(domWindow.Element.prototype, "animate", previousAnimate);
         },
       };
     }
@@ -1437,7 +1282,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         list.place(432, 0);
         list.fold(true);
         assert.equal(list.panel.style.overflow, "clip");
-        list.scroller.dispatchEvent(new dom.window.Event("scroll"));
+        list.scroller.dispatchEvent(new domWindow.Event("scroll"));
         assert.equal(list.slides.at(-1)?.canceled, true);
         assert.equal(list.panel.style.overflow, "visible", "every row shows as the list scrolls");
         assert.equal(list.fades.at(-1)?.canceled, false, "the rows still fade in");
@@ -1457,7 +1302,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           "visible",
           "rows past the edge are no longer clipped",
         );
-        list.scroller.dispatchEvent(new dom.window.Event("scroll"));
+        list.scroller.dispatchEvent(new domWindow.Event("scroll"));
         assert.equal(list.fades.at(-1)?.canceled, false, "a later scroll leaves the fade running");
         await act(async () => list.fades.at(-1)?.end());
         assert.equal(list.panel.style.maskImage, "none");
@@ -1491,7 +1336,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         list.fold(false);
         const exit = list.panel.firstElementChild;
         assert.ok(exit);
-        list.scroller.dispatchEvent(new dom.window.Event("scroll"));
+        list.scroller.dispatchEvent(new domWindow.Event("scroll"));
         assert.equal(list.panel.firstElementChild, exit, "the close's scroll leaves its copy");
         await act(async () => list.fades.at(-1)?.end());
         assert.equal(list.panel.childElementCount, 0);
@@ -1675,25 +1520,17 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("paints nothing on a held project header before its sheet opens", async () => {
-      const base = dom.window.matchMedia;
-      dom.window.matchMedia = (query) => ({
-        ...base(query),
-        matches: query === "(pointer: coarse)" ? true : base(query).matches,
+      setCoarsePointer(true);
+      const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
+        isCompactViewport: true,
       });
-      try {
-        const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
-          isCompactViewport: true,
-        });
-        const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
-        assert.ok(header);
-        const rest = header.className;
-        fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
-        await restShortOfMenu();
-        assert.equal(header.className, rest);
-        fireEvent.touchEnd(header);
-      } finally {
-        dom.window.matchMedia = base;
-      }
+      const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
+      assert.ok(header);
+      const rest = header.className;
+      fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
+      await restShortOfMenu();
+      assert.equal(header.className, rest);
+      fireEvent.touchEnd(header);
     });
 
     it("lifts a copy of the pressed row: its line, padding, chevron and restore glyph", async () => {
@@ -2928,14 +2765,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     it.each([false, true])(
       "plays a native selection haptic on mobile menu tap only when mobileHaptics is enabled, mobileHaptics=%s",
       async (mobileHaptics) => {
-        const posted: unknown[] = [];
-        (window as { bb?: unknown }).bb = {
-          native: {
-            bridgeVersion: 5,
-            capabilities: ["haptic"],
-            post: (message: unknown) => posted.push(message),
-          },
-        };
+        const bridge = installFakeNativeBridge();
         try {
           const view = mount(hostState([thread("a")]), { isCompactViewport: true }, "", {
             settings: { mobileHaptics },
@@ -2944,12 +2774,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           const menu = screen.getByRole("menu", { name: "Thread actions" });
           const items = within(menu).getAllByRole("menuitem");
           assert.equal(items.length, 4);
-          posted.length = 0;
+          bridge.posted.length = 0;
           fireEvent.click(items[0]!);
-          assert.deepEqual(posted, mobileHaptics ? [{ type: "haptic", kind: "selection" }] : []);
+          assert.deepEqual(
+            bridge.posted,
+            mobileHaptics ? [{ type: "haptic", kind: "selection" }] : [],
+          );
         } finally {
           cleanup();
-          Reflect.deleteProperty(window as { bb?: unknown }, "bb");
+          bridge.uninstall();
         }
       },
     );
@@ -3447,32 +3280,24 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     it("sizes unmounted compact rows for the pointer: 44px under a finger, 40px under a mouse", () => {
       layout.viewport = 200;
       layout.rowHeight = 44;
-      const base = dom.window.matchMedia;
-      try {
-        for (const [coarse, size] of [
-          [true, 48],
-          [false, 44],
-        ] as const) {
-          dom.window.matchMedia = (query) => ({
-            ...base(query),
-            matches: query === "(pointer: coarse)" ? coarse : base(query).matches,
-          });
-          const view = mount(hostState(threads), { isCompactViewport: true });
-          const mounted = rowIds(view.slot);
-          assert.ok(mounted.length < 20, `mounted ${mounted.length} rows`);
-          const placeholder = view.slot.container.querySelector<HTMLElement>(
-            "[data-sidebar-windowed-nav]",
-          )!;
-          // Each unmounted row stands in at its estimate plus the 4px gap.
-          assert.equal(
-            placeholder.style.height,
-            `${(40 - mounted.length) * size}px`,
-            `coarse ${coarse}`,
-          );
-          cleanup();
-        }
-      } finally {
-        dom.window.matchMedia = base;
+      for (const [coarse, size] of [
+        [true, 48],
+        [false, 44],
+      ] as const) {
+        setCoarsePointer(coarse);
+        const view = mount(hostState(threads), { isCompactViewport: true });
+        const mounted = rowIds(view.slot);
+        assert.ok(mounted.length < 20, `mounted ${mounted.length} rows`);
+        const placeholder = view.slot.container.querySelector<HTMLElement>(
+          "[data-sidebar-windowed-nav]",
+        )!;
+        // Each unmounted row stands in at its estimate plus the 4px gap.
+        assert.equal(
+          placeholder.style.height,
+          `${(40 - mounted.length) * size}px`,
+          `coarse ${coarse}`,
+        );
+        cleanup();
       }
     });
 
@@ -3521,8 +3346,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const host = hostState([...threads, thread("following", { projectId: "two" })]);
       // Enable the real disclosure start events. Reverse 100ms into a
       // 170ms slide, regardless of how long jsdom takes to render the rows.
-      const reducedMotion = dom.window.matchMedia;
-      dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
+      setReducedMotion(false);
       jest.useFakeTimers();
       const advance = (ms: number) =>
         act(() => {
@@ -3548,7 +3372,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       } finally {
         cleanup();
         jest.useRealTimers();
-        dom.window.matchMedia = reducedMotion;
       }
     });
 
@@ -4129,7 +3952,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   });
 
   describe("Captain entry points", () => {
-    const CAPTAIN_RUNNING = [{ id: "captain", enabled: true, status: "running" }];
+    const CAPTAIN_RUNNING = CAPTAIN_RUNNING_PLUGINS;
 
     function captainThreads() {
       return [
@@ -4567,18 +4390,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         {
           sidebarNavigation: {
             items: [
-              {
-                id: "__bb__/new-thread",
-                label: "New thread",
-                icon: { kind: "host", name: "new-thread" },
-                action: { kind: "new-thread" },
-                isDisabled: false,
-                isVisible: true,
-                isLoading: false,
-                pluginId: null,
-                shortcut: null,
-                badge: null,
-              },
+              makeNavItem("__bb__/new-thread", "New thread", { kind: "new-thread" }, "new-thread"),
             ],
             activeItemId: null,
           },
@@ -4602,13 +4414,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       await first.findByRole("button", { name: "New Captain" });
       first.lifecycle.unmount();
 
-      function deferDiscovery() {
-        let confirm!: () => void;
-        const promise = new Promise<{ plugins: typeof CAPTAIN_RUNNING }>((resolve) => {
-          confirm = () => resolve({ plugins: CAPTAIN_RUNNING });
-        });
-        return { promise, confirm };
-      }
+      const deferDiscovery = () => {
+        const d = deferred<{ plugins: typeof CAPTAIN_RUNNING }>();
+        return { promise: d.promise, confirm: () => d.resolve({ plugins: CAPTAIN_RUNNING }) };
+      };
       const pending = deferDiscovery();
       const slot = mountCaptainNavigation(
         { ...hostState([thread("t1")]), listPlugins: () => pending.promise },

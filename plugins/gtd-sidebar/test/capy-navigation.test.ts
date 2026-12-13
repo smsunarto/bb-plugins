@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, spyOn } from "bun:test";
 import type { ExperimentalSidebarNavigationItem } from "@get-bb/plugin-sdk/app";
-import { installDom } from "@bb-plugins/testing";
+import { installReactDom, makeNavItem as item, setWindowMatchMedia } from "./helpers.ts";
 
-installDom();
+installReactDom();
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { installTestPluginRuntime, loadPluginApp, mountPluginContentScripts, renderSlot } =
   await import("@get-bb/plugin-sdk/testing/app");
@@ -17,26 +17,6 @@ const { disposeCaptainAvailability } = await import("../hooks/use-captain.ts");
 const SEARCH = "__bb__/search-threads";
 const originalMatchMedia = window.matchMedia;
 
-const item = (
-  id: string,
-  label: string,
-  action: ExperimentalSidebarNavigationItem["action"],
-  icon: "new-thread" | "search" | "extensions",
-  overrides: Partial<ExperimentalSidebarNavigationItem> = {},
-): ExperimentalSidebarNavigationItem => ({
-  id,
-  label,
-  icon: { kind: "host", name: icon },
-  action,
-  isDisabled: false,
-  isVisible: true,
-  isLoading: false,
-  pluginId: null,
-  shortcut: null,
-  badge: null,
-  ...overrides,
-});
-
 /** bb's order: Search sits between New thread and Plugins. */
 function items(
   search: Partial<ExperimentalSidebarNavigationItem> = {},
@@ -49,18 +29,7 @@ function items(
   ];
 }
 
-function setMedia(matches: (query: string) => boolean) {
-  window.matchMedia = (query) => ({
-    media: query,
-    matches: matches(query),
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent: () => true,
-  });
-}
+const setMedia = setWindowMatchMedia;
 
 function mount(
   list = items(),

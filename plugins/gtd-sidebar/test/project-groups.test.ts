@@ -21,48 +21,10 @@ import {
   SHELVED_GROUP_ID,
   shouldGroupByProject,
 } from "../lib/project-groups.ts";
+import { makeSidebarThread } from "./helpers.ts";
 
-function thread(id: string, overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
-  return {
-    id,
-    projectId: "one",
-    title: id,
-    titleFallback: null,
-    parentNotifications: "auto",
-    parentThreadId: null,
-    sectionId: null,
-    originKind: null,
-    originPluginId: null,
-    providerId: "codex",
-    hasPendingInteraction: false,
-    activity: { workflows: 0, backgroundAgents: 0, backgroundCommands: 0, planMode: 0 },
-    indicator: "none",
-    indicatorLabel: null,
-    isUnread: false,
-    isPinned: false,
-    isArchived: false,
-    environment: null,
-    host: null,
-    displayTitle: "",
-    lifecycleOwnerThreadId: null,
-    sourceThreadId: null,
-    status: "idle",
-    runtimeStatus: "idle",
-    queuedWork: "none",
-    pinnedAt: null,
-    pinSortKey: null,
-    archivedAt: null,
-    href: "",
-    isHidden: false,
-    createdAt: 100,
-    updatedAt: 100,
-    lastReadAt: 100,
-    latestAttentionAt: 100,
-    experimental_statusChangedAt: 100,
-    experimental_workEnvironmentIds: [],
-    ...overrides,
-  };
-}
+const thread = (id: string, overrides: Partial<PluginSidebarThread> = {}) =>
+  makeSidebarThread(id, { displayTitle: "", ...overrides });
 
 function rows(
   threads: PluginSidebarThread[],
