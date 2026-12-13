@@ -53,22 +53,24 @@ const toRoutine = (row: RawRoutine): Routine => ({
   schedule: JSON.parse(row.schedule) as Schedule,
 });
 
-const toCleanup = (row: RawCleanup): Cleanup =>
-  row.kind === "delete"
+const toCleanup = ({
+  key,
+  kind,
+  projectId,
+  automationId,
+  routineId,
+  lastError,
+}: RawCleanup): Cleanup =>
+  kind === "delete"
     ? {
-        key: row.key,
-        kind: "delete",
-        projectId: row.projectId ?? "",
-        automationId: row.automationId ?? "",
-        routineId: row.routineId,
-        lastError: row.lastError,
+        key,
+        kind,
+        projectId: projectId ?? "",
+        automationId: automationId ?? "",
+        routineId,
+        lastError,
       }
-    : {
-        key: row.key,
-        kind: "repair",
-        routineId: row.routineId ?? "",
-        lastError: row.lastError,
-      };
+    : { key, kind, routineId: routineId ?? "", lastError };
 
 const toRoutineRun = ({ automationRunId, ...rest }: RawRun): RoutineRun => ({
   ...rest,
@@ -104,14 +106,11 @@ function deleteRoutineRows(db: Database, id: string): void {
   })();
 }
 
-function addCleanupRow(
-  db: Database,
-  cleanup:
-    | { kind: "delete"; projectId: string; automationId: string; routineId: string }
-    | { kind: "repair"; routineId: string },
-  error: string,
-  at: number,
-): string {
+type CleanupInput =
+  | { kind: "delete"; projectId: string; automationId: string; routineId: string }
+  | { kind: "repair"; routineId: string };
+
+function addCleanupRow(db: Database, cleanup: CleanupInput, error: string, at: number): string {
   const key =
     cleanup.kind === "delete" ? `delete:${cleanup.automationId}` : `repair:${cleanup.routineId}`;
   db.prepare(
@@ -145,37 +144,31 @@ export function routinesTables(db: Database) {
     },
     findRoutine(captainId: string, address: string): Routine | null {
       const wanted = address.trim();
-      const row =
+      const by = (col: string, val: string) =>
         db
           .prepare<[string, string], RawRoutine>(
-            `SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? AND id = ?`,
+            `SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? AND ${col}`,
           )
-          .get(captainId, wanted.toLowerCase()) ??
-        db
-          .prepare<[string, string], RawRoutine>(
-            `SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? AND name = ? COLLATE NOCASE`,
-          )
-          .get(captainId, wanted);
+          .get(captainId, val);
+      const row = by("id = ?", wanted.toLowerCase()) ?? by("name = ? COLLATE NOCASE", wanted);
       return row === undefined ? null : toRoutine(row);
     },
-    routinesOf(captainId: string): Routine[] {
-      return db
+    routinesOf: (captainId: string): Routine[] =>
+      db
         .prepare<[string], RawRoutine>(
           `SELECT ${ROUTINE_COLS} FROM routines WHERE captain_id = ? ORDER BY seq`,
         )
         .all(captainId)
-        .map(toRoutine);
-    },
-    allRoutines(): Routine[] {
-      return db
+        .map(toRoutine),
+    allRoutines: (): Routine[] =>
+      db
         .prepare<[], RawRoutine>(`SELECT ${ROUTINE_COLS} FROM routines ORDER BY seq`)
         .all()
-        .map(toRoutine);
-    },
-    routineSeedsOf(
+        .map(toRoutine),
+    routineSeedsOf: (
       captainId: string,
-    ): { routine: Routine; defaultKey: string | null; seededHash: string | null }[] {
-      return db
+    ): { routine: Routine; defaultKey: string | null; seededHash: string | null }[] =>
+      db
         .prepare<[string], RawRoutineWithSeed>(
           `SELECT ${ROUTINE_SEED_COLS} FROM routines WHERE captain_id = ? ORDER BY seq`,
         )
@@ -184,8 +177,7 @@ export function routinesTables(db: Database) {
           routine: toRoutine(row),
           defaultKey,
           seededHash,
-        }));
-    },
+        })),
     setRoutineDefaultSeed(id: string, defaultKey: string | null, seededHash: string | null): void {
       db.prepare("UPDATE routines SET default_key = ?, seeded_hash = ? WHERE id = ?").run(
         defaultKey,
@@ -283,9 +275,7 @@ export function routinesTables(db: Database) {
         return toRoutine(selectRoutine.get(id) as RawRoutine);
       })();
     },
-    deleteRoutine(id: string): void {
-      deleteRoutineRows(db, id);
-    },
+    deleteRoutine: (id: string): void => deleteRoutineRows(db, id),
     recordRoutineRun(run: Omit<RoutineRun, "id">, trackSchedule = true): RoutineRun {
       return db.transaction(() => {
         const { lastInsertRowid } = db
@@ -316,14 +306,13 @@ export function routinesTables(db: Database) {
         return { ...run, id: Number(lastInsertRowid) };
       })();
     },
-    routineRuns(routineId: string, limit: number = ROUTINE_RUNS_KEPT): RoutineRun[] {
-      return db
+    routineRuns: (routineId: string, limit: number = ROUTINE_RUNS_KEPT): RoutineRun[] =>
+      db
         .prepare<[string, number], RawRun>(
           `SELECT ${RUN_COLS} FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT ?`,
         )
         .all(routineId, limit)
-        .map(toRoutineRun);
-    },
+        .map(toRoutineRun),
     routineTestResult(routineId: string, runId: string): RoutineRun | null {
       const row = db
         .prepare<[string, string], RawRun>(
@@ -338,53 +327,40 @@ export function routinesTables(db: Database) {
         "INSERT INTO routine_tests (run_id, routine_id, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
       ).run(runId, routineId, at);
     },
-    takeTestRun(runId: string, staleBefore: number): boolean {
-      return db.transaction(() => {
+    takeTestRun: (runId: string, staleBefore: number): boolean =>
+      db.transaction(() => {
         const taken = db.prepare("DELETE FROM routine_tests WHERE run_id = ?").run(runId).changes;
         db.prepare("DELETE FROM routine_tests WHERE at < ?").run(staleBefore);
         return taken === 1;
-      })();
-    },
-    addCleanup(
-      cleanup:
-        | { kind: "delete"; projectId: string; automationId: string; routineId: string }
-        | { kind: "repair"; routineId: string },
-      error: string,
-      at: number,
-    ): string {
-      return addCleanupRow(db, cleanup, error, at);
-    },
-    retireRoutine(
+      })(),
+    addCleanup: (cleanup: CleanupInput, error: string, at: number): string =>
+      addCleanupRow(db, cleanup, error, at),
+    retireRoutine: (
       routineId: string,
       deletion: { projectId: string; automationId: string } | null,
       at: number,
-    ): string | null {
-      return db.transaction(() => {
+    ): string | null =>
+      db.transaction(() => {
         const key =
           deletion === null
             ? null
             : addCleanupRow(db, { kind: "delete", ...deletion, routineId }, "pending", at);
         deleteRoutineRows(db, routineId);
         return key;
-      })();
-    },
-    deletePending(routineId: string, automationId: string): boolean {
-      return (
-        db
-          .prepare<[string, string], { n: number }>(
-            "SELECT COUNT(*) AS n FROM routine_cleanup WHERE kind = 'delete' AND routine_id = ? AND automation_id = ?",
-          )
-          .get(routineId, automationId)?.n !== 0
-      );
-    },
-    cleanups(): Cleanup[] {
-      return db
+      })(),
+    deletePending: (routineId: string, automationId: string): boolean =>
+      db
+        .prepare<[string, string], { n: number }>(
+          "SELECT COUNT(*) AS n FROM routine_cleanup WHERE kind = 'delete' AND routine_id = ? AND automation_id = ?",
+        )
+        .get(routineId, automationId)?.n !== 0,
+    cleanups: (): Cleanup[] =>
+      db
         .prepare<[], RawCleanup>(
           `SELECT ${CLEANUP_COLS} FROM routine_cleanup ORDER BY created_at, key`,
         )
         .all()
-        .map(toCleanup);
-    },
+        .map(toCleanup),
     removeCleanup(key: string): void {
       db.prepare("DELETE FROM routine_cleanup WHERE key = ?").run(key);
     },

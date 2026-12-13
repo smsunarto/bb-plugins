@@ -20,6 +20,8 @@ import {
   loadCaptainSlots,
   makeAsk,
   makeNote,
+  mockMatchMedia,
+  mockResizeObserver,
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 
@@ -79,40 +81,29 @@ function effectiveReservedHeight(el: HTMLElement): number {
 }
 
 function installResizeObserver(heightFor: (target: Element) => number) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      readonly #cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) {
-        this.#cb = cb;
-      }
-      observe(target: Element) {
-        const h = heightFor(target);
-        const entry = {
-          target,
-          borderBoxSize: [{ blockSize: h, inlineSize: 728 }],
-          contentRect: { height: h, width: 728 },
-        };
-        this.#cb([entry as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
-      }
-      unobserve() {}
-      disconnect() {}
+  mockResizeObserver({
+    onObserve: (target, cb, observer) => {
+      const h = heightFor(target);
+      cb(
+        [
+          {
+            target,
+            borderBoxSize: [{ blockSize: h, inlineSize: 728 }],
+            contentRect: { height: h, width: 728 },
+          } as unknown as ResizeObserverEntry,
+        ],
+        observer,
+      );
     },
-  );
+  });
 }
 
 function mockLayout(
   cardHeight: number,
   options: { reduced?: boolean; loadingHeight?: number; anyNonLoading?: boolean } = {},
 ) {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((media: string) => ({
-      matches: media === "(prefers-reduced-motion: reduce)" && (options.reduced ?? false),
-      media,
-      addEventListener: noop,
-      removeEventListener: noop,
-    })),
+  mockMatchMedia(
+    (media) => media === "(prefers-reduced-motion: reduce)" && (options.reduced ?? false),
   );
   const loadingOf = (el: Element) =>
     options.loadingHeight ?? effectiveReservedHeight(el as HTMLElement);

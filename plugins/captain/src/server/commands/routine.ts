@@ -1,8 +1,7 @@
-import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
+import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
 import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/routines.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
 import { guard, render, type Item, refuseWith } from "../output.ts";
-import type { RoutineOwner } from "../routines.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 /**
@@ -46,13 +45,8 @@ const DURATION = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/u;
 export function parseDuration(text: string): number | null {
   const match = DURATION.exec(text.trim());
   if (match === null || match.slice(1).every((part) => part === undefined)) return null;
-  const [days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0)) as [
-    number,
-    number,
-    number,
-    number,
-  ];
-  const ms = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  const [d = 0, h = 0, m = 0, s = 0] = match.slice(1).map((part) => Number(part ?? 0));
+  const ms = (((d * 24 + h) * 60 + m) * 60 + s) * 1000;
   return ms > 0 ? ms : null;
 }
 
@@ -93,19 +87,6 @@ function scheduleFrom(
   return null;
 }
 
-/** The Captain a routine command acts for, after refusing crew. */
-async function owner(
-  deps: CommandDeps,
-  ctx: PluginCliContext,
-  captainOption: string | undefined,
-): Promise<RoutineOwner> {
-  const { captain } = await actingFor(deps, ctx, {
-    captain: captainOption,
-    action: "manage routines",
-  });
-  return { threadId: captain.threadId, name: captain.name, homeProjectId: captain.homeProjectId };
-}
-
 /**
  * The routine a command names: by id or name within the calling Captain. From
  * a shell with no thread and no `--captain`, a bare id still finds it.
@@ -120,12 +101,27 @@ async function named(
     const routine = deps.store.routine(address);
     if (routine !== null) return routine;
   }
-  const captain = await owner(deps, ctx, captainOption);
+  const { captain } = await actingFor(deps, ctx, {
+    captain: captainOption,
+    action: "manage routines",
+  });
   const routine = deps.store.findRoutine(captain.threadId, address);
   if (routine !== null) return routine;
   refuseWith(
     `${captain.name} Captain has no routine ${JSON.stringify(address)}`,
     "bb captain routine list",
+  );
+}
+
+function runNamedRoutine(
+  deps: CommandDeps,
+  command: string,
+  ctx: PluginCliContext,
+  input: { positionals: { routine: string }; options: { captain?: string; json: boolean } },
+  run: (routine: Routine) => Promise<PluginCliResult>,
+) {
+  return guard(command, input.options.json, async () =>
+    run(await named(deps, ctx, input.positionals.routine, input.options.captain)),
   );
 }
 
@@ -142,9 +138,8 @@ export function formatAt(at: number, timezone: string | undefined): string {
   }).format(new Date(at));
 }
 
-function zoneOf(view: RoutineView): string | undefined {
-  return "timezone" in view.schedule ? view.schedule.timezone : undefined;
-}
+const zoneOf = (view: RoutineView): string | undefined =>
+  "timezone" in view.schedule ? view.schedule.timezone : undefined;
 
 /** A one-shot whose time came: Automations disables it after its run. */
 function state(view: RoutineView): string {
@@ -165,15 +160,13 @@ function next(view: RoutineView): string {
     : `next ${formatAt(view.automation.nextRunAt, zoneOf(view))}`;
 }
 
-function when(view: RoutineView): string {
+const when = (view: RoutineView): string => {
   const zone = zoneOf(view);
   return zone === undefined ? view.when : `${view.when} (${zone})`;
-}
+};
 
-function runLine(run: RoutineRun, timezone: string | undefined): string {
-  const reason = run.reason === null ? "" : `: ${run.reason}`;
-  return `${formatAt(run.at, timezone)}  ${run.trigger}  ${run.status}${reason}`;
-}
+const runLine = (run: RoutineRun, timezone: string | undefined): string =>
+  `${formatAt(run.at, timezone)}  ${run.trigger}  ${run.status}${run.reason === null ? "" : `: ${run.reason}`}`;
 
 function viewItem(view: RoutineView, itemState: string, ok = true): Item {
   return {
@@ -218,7 +211,6 @@ export function routineAddCommand(deps: CommandDeps) {
       ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
-      const json = input.options.json;
       return runCaptainCommand(
         deps,
         "captain routine add",
@@ -235,7 +227,7 @@ export function routineAddCommand(deps: CommandDeps) {
             { name: input.options.name, instruction, schedule },
             { paused: input.options.paused === true },
           );
-          return render([viewItem(view, "added")], json);
+          return render([viewItem(view, "added")], input.options.json);
         },
       );
     },
@@ -257,9 +249,7 @@ export function routineUpdateCommand(deps: CommandDeps) {
       ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain routine update", json, async () => {
-        const routine = await named(deps, ctx, input.positionals.routine, input.options.captain);
+      return runNamedRoutine(deps, "captain routine update", ctx, input, async (routine) => {
         const current = "timezone" in routine.schedule ? routine.schedule : null;
         // A new --timezone alone moves the current cron to that zone.
         const scheduleInput =
@@ -283,7 +273,7 @@ export function routineUpdateCommand(deps: CommandDeps) {
           ...(schedule === null ? {} : { schedule }),
           ...(instruction === undefined ? {} : { instruction }),
         });
-        return render([viewItem(view, "updated")], json);
+        return render([viewItem(view, "updated")], input.options.json);
       });
     },
   });
@@ -294,7 +284,6 @@ export function routineListCommand(deps: CommandDeps) {
     summary: "List the Captain's routines with their schedule and next run",
     options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
-      const json = input.options.json;
       return runCaptainCommand(
         deps,
         "captain routine list",
@@ -302,12 +291,12 @@ export function routineListCommand(deps: CommandDeps) {
         { ...input.options, action: "manage routines" },
         async ({ captain }) => {
           const views = await deps.routines.list(captain.threadId);
-          if (views.length === 0 && !json) {
+          if (views.length === 0 && !input.options.json) {
             return { exitCode: 0, stdout: `${captain.name} Captain has no routines\n` };
           }
           return render(
             views.map((view) => viewItem(view, state(view))),
-            json,
+            input.options.json,
           );
         },
       );
@@ -324,16 +313,14 @@ export function routineShowCommand(deps: CommandDeps) {
       ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain routine show", json, async () => {
-        const routine = await named(deps, ctx, input.positionals.routine, input.options.captain);
+      return runNamedRoutine(deps, "captain routine show", ctx, input, async (routine) => {
         const view = await deps.routines.view(routine);
         const runs = input.options.runs === true ? deps.store.routineRuns(routine.id) : [];
-        if (json) {
+        if (input.options.json) {
           const item = viewItem(view, state(view));
           return render(
             [{ ...item, data: { ...item.data, instruction: view.instruction, runs } }],
-            json,
+            true,
           );
         }
         const lines = [
@@ -367,30 +354,30 @@ function actionCommand(
     positionals: [ROUTINE],
     options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
-      const json = input.options.json;
-      return guard(`captain routine ${action}`, json, async () => {
-        const routine = await named(deps, ctx, input.positionals.routine, input.options.captain);
+      return runNamedRoutine(deps, `captain routine ${action}`, ctx, input, async (routine) => {
         const result = await deps.routines.act(routine, action === "remove" ? "delete" : action);
         if (result.view === null) {
           return render(
             [{ id: routine.id, ok: true, state: "removed", detail: JSON.stringify(routine.name) }],
-            json,
+            input.options.json,
           );
         }
-        if (action === "run") {
-          const item = viewItem(result.view, "running");
-          return render(
-            [
-              {
-                ...item,
-                detail: `${JSON.stringify(routine.name)}  test run ${result.runId ?? ""} started; the Captain gets it in a few seconds`,
-                data: { ...item.data, runId: result.runId },
-              },
-            ],
-            json,
-          );
-        }
-        return render([viewItem(result.view, action === "pause" ? "paused" : "active")], json);
+        const item = viewItem(
+          result.view,
+          action === "run" ? "running" : action === "pause" ? "paused" : "active",
+        );
+        return render(
+          [
+            action === "run"
+              ? {
+                  ...item,
+                  detail: `${JSON.stringify(routine.name)}  test run ${result.runId ?? ""} started; the Captain gets it in a few seconds`,
+                  data: { ...item.data, runId: result.runId },
+                }
+              : item,
+          ],
+          input.options.json,
+        );
       });
     },
   });
@@ -449,16 +436,16 @@ export function routineFireCommand(deps: CommandDeps) {
         }
         const result = await deps.routines.fire(input.positionals.routine, {
           automationId: input.options.automation,
-          runId:
-            input.options.run === undefined || input.options.run === "" ? null : input.options.run,
+          runId: input.options.run || null,
         });
+        const detail = `${result.run.trigger}${result.run.reason === null ? "" : `  ${result.run.reason}`}`;
         return render(
           [
             {
               id: input.positionals.routine,
               ok: true,
               state: result.state,
-              detail: `${result.run.trigger}${result.run.reason === null ? "" : `  ${result.run.reason}`}`,
+              detail,
               data: { run: result.run },
             },
           ],

@@ -6,9 +6,10 @@ import { stripUnsafeText } from "../contract/link.ts";
 import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { withDeadline } from "./deadline.ts";
+import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { parseRole, roleOfPreset, type Role } from "./roles.ts";
+import { parseDispatchRoles, parseRole, ROLE_SPECS, roleOfPreset, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError, type TasksTask } from "./tasks-client.ts";
@@ -65,10 +66,22 @@ export function parseCrewMetadata(meta: Record<string, unknown> | undefined): Cr
 }
 
 /** Build the `pluginMetadata` payload written on crew spawn or adoption. */
-export function crewMetadataPayload(meta: CrewMetadata): { crew: CrewMetadata } {
-  const { restarts, ...rest } = meta;
-  return { crew: { ...rest, ...(restarts === undefined ? {} : { restarts }) } };
+export const crewMetadataPayload = ({
+  restarts,
+  ...rest
+}: CrewMetadata): { crew: CrewMetadata } => ({
+  crew: { ...rest, ...(restarts === undefined ? {} : { restarts }) },
+});
+
+/** Run `read` at most once and share its promise with every caller. */
+export function memoOnce<T>(read: () => Promise<T>): () => Promise<T> {
+  let once: Promise<T> | undefined;
+  return () => (once ??= read());
 }
+
+/** Find the Captain repo whose Tasks project prefix matches `taskKey`. */
+export const findCaptainRepo = (captain: Pick<Captain, "repos">, taskKey: string) =>
+  captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(taskKey));
 
 export type CrewThread = {
   thread: ListedThread;
@@ -185,9 +198,9 @@ export function joinCrew(
   const seen = deps.store.noticeTimes(commands);
   const byThread = new Map<string, CrewRow[]>();
   for (const row of rows) {
-    const list = byThread.get(row.threadId) ?? [];
-    list.push(row);
-    byThread.set(row.threadId, list);
+    const list = byThread.get(row.threadId);
+    if (list) list.push(row);
+    else byThread.set(row.threadId, [row]);
   }
   return threads.map((thread) => {
     const own = (byThread.get(thread.id) ?? []).sort((a, b) =>
@@ -259,9 +272,10 @@ export function crewOnTask(
 export const TASKS_FIX = "bb plugin list; enable it with bb plugin enable scott-tasks";
 
 /** A Tasks failure as a blocker, for commands that refuse rather than half-act. */
-export function tasksBlocker(error: TasksError): Blocker {
-  return { reason: error.message, fix: TASKS_FIX };
-}
+export const tasksBlocker = (error: TasksError): Blocker => ({
+  reason: error.message,
+  fix: TASKS_FIX,
+});
 
 /** Run a Tasks read; a Tasks failure becomes a whole-command refusal. */
 export async function tasksOrRefuse<T>(read: () => Promise<T>): Promise<T> {
@@ -333,6 +347,74 @@ export async function resolveTask(
     };
   }
   return { task };
+}
+
+/** Validate `--rung`, `--role`, ladder bounds, and optional `--thread` adoption constraints. */
+export function validateRungAndRoles(
+  store: CommandDeps["store"],
+  roleNames: readonly string[],
+  rung: number | null | undefined,
+  thread?: { keys: readonly string[]; expectedKeys: number; baseBranch: string | undefined },
+): { roles: Role[]; forced: number | undefined; uniqueKeys: string[]; blockers: Blocker[] } {
+  const blockers: Blocker[] = [];
+  if (rung === null) {
+    blockers.push({ reason: "--rung takes a whole number from 1", fix: "pass --rung 1, 2, ..." });
+  }
+  if (thread !== undefined && rung !== undefined) {
+    blockers.push({
+      reason: "--rung picks a new thread's model; a thread brought in with --thread keeps its own",
+      fix: "drop --rung",
+    });
+  }
+  const { roles, blockers: roleBlockers } = parseDispatchRoles(roleNames);
+  blockers.push(...roleBlockers);
+  const uniqueKeys =
+    thread === undefined ? [] : [...new Set(thread.keys.map((key) => key.trim().toUpperCase()))];
+  if (thread !== undefined) {
+    if (uniqueKeys.length !== thread.expectedKeys || roles.length > 1) {
+      blockers.push({
+        reason: "--thread brings one thread in for one task and one role",
+        fix: "pass one task key and one --role with --thread",
+      });
+    }
+    if (thread.baseBranch !== undefined) {
+      blockers.push({
+        reason: "--base-branch applies to a new thread, not one brought in with --thread",
+        fix: "drop --base-branch",
+      });
+    }
+  }
+  const forced = rung ?? undefined;
+  for (const role of roles) {
+    const { rungs } = roleLadder(store, role);
+    if (forced !== undefined && forced > rungs.length) {
+      blockers.push({
+        reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
+        fix: `pass --rung 1 to ${rungs.length}, or add a rung in Captain settings`,
+      });
+    }
+  }
+  return { roles, forced, uniqueKeys, blockers };
+}
+
+/** Read a Captain's crew and resolve every task key in parallel, turning `TasksError` into a blocker. */
+export async function readCrewAndTasks(
+  deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
+  captain: Captain,
+  uniqueKeys: readonly string[],
+): Promise<{ crew: CrewThread[]; tasks: TasksTask[] } | { blockers: Blocker[] }> {
+  try {
+    const [crew, resolved] = await Promise.all([
+      readCrew(deps, captain.threadId),
+      Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
+    ]);
+    const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
+    if (keyBlockers.length > 0) return { blockers: keyBlockers };
+    return { crew, tasks: resolved.flatMap((entry) => ("task" in entry ? [entry.task] : [])) };
+  } catch (error) {
+    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
+    throw error;
+  }
 }
 
 /**
@@ -539,6 +621,22 @@ function oneLine(value: unknown, max: number): string | null {
 /** How long one thread's pending-interaction list may take before the read moves on without it. */
 export const INTERACTIONS_READ_MS = 4_000;
 
+function toPendingInteraction(interaction: Interaction): Pending {
+  const pending: Pending = {
+    id: interaction.id,
+    kind: (interaction.payload as { kind: string }).kind,
+    note: describeInteraction(interaction),
+    createdAt: interaction.createdAt,
+  };
+  const secret = secretRequestOf(interaction);
+  if (secret !== null) pending.secret = secret;
+  const sudo = sudoRequestOf(interaction);
+  if (sudo !== null) pending.sudo = sudo;
+  const plan = planReviewOf(interaction);
+  if (plan !== null) pending.plan = plan;
+  return pending;
+}
+
 /**
  * Pending interactions of the blocked threads, one call each, in parallel.
  * Each call ends within `INTERACTIONS_READ_MS` or when `signal` aborts, so a
@@ -559,23 +657,7 @@ export async function readInteractions(
         );
         return [
           threadId,
-          list
-            .filter((interaction) => interaction.status === "pending")
-            .map((interaction) => {
-              const pending: Pending = {
-                id: interaction.id,
-                kind: (interaction.payload as { kind: string }).kind,
-                note: describeInteraction(interaction),
-                createdAt: interaction.createdAt,
-              };
-              const secret = secretRequestOf(interaction);
-              if (secret !== null) pending.secret = secret;
-              const sudo = sudoRequestOf(interaction);
-              if (sudo !== null) pending.sudo = sudo;
-              const plan = planReviewOf(interaction);
-              if (plan !== null) pending.plan = plan;
-              return pending;
-            }),
+          list.filter((interaction) => interaction.status === "pending").map(toPendingInteraction),
         ];
       } catch (error) {
         return [

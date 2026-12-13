@@ -12,11 +12,14 @@ import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import { shipAskTitle } from "./ship-ask.tsx";
 import {
   CAPTAIN,
+  fileChange,
   SHIP_HEAD as HEAD,
   loadCaptainSlots,
   makeShipAsk,
+  makeShipChecks,
   makeShipSummary,
   makeTaskItem,
+  mockResizeObserver,
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 
@@ -29,13 +32,9 @@ const FULL_MERGE = `Merge ${TASK}: ${LONG_TITLE}`;
 const LINK_IDS = ["ship-source-control-link", "ship-jump-to-review"] as const;
 const clip = (verb = "Ship") => `${verb} ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
 const DIRECT: Partial<ShipSummary> = { path: "direct", pr: null };
-const BASE_FILE = makeShipSummary().files[0]!;
-const FILES = Array.from({ length: 8 }, (_, i) => ({
-  ...BASE_FILE,
-  path: `plugins/captain/src/app/file-${i}.tsx`,
-  additions: 10 + i,
-  deletions: i,
-}));
+const FILES = Array.from({ length: 8 }, (_, i) =>
+  fileChange(`plugins/captain/src/app/file-${i}.tsx`, 10 + i, i),
+);
 const summary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
   makeShipSummary({ files: FILES, totalAdditions: 2953, totalDeletions: 78, ...overrides });
 
@@ -140,13 +139,12 @@ const LAYOUT_CASES: [string, ShipSummary, (() => ShipReviewResult | Promise<Ship
     ["PR, CI passing", summary()],
     [
       "direct, no CI checks",
-      summary({ ...DIRECT, checks: { ...summary().checks, status: "none", total: 0, items: [] } }),
+      summary({ ...DIRECT, checks: makeShipChecks({ status: "none", total: 0, items: [] }) }),
     ],
     [
       "CI failing, head moved",
       summary({
-        checks: {
-          ...summary().checks,
+        checks: makeShipChecks({
           status: "failed",
           passed: 1,
           failed: 2,
@@ -154,7 +152,7 @@ const LAYOUT_CASES: [string, ShipSummary, (() => ShipReviewResult | Promise<Ship
             { name: "lint", state: "failed", url: null },
             { name: "test", state: "failed", url: null },
           ],
-        },
+        }),
         headMoved: { currentHead: "e".repeat(40), source: "pr" },
       }),
     ],
@@ -166,7 +164,6 @@ async function withMockTitleWidth(
   getSizes: () => { scrollWidth: number; clientWidth: number },
   run: (notify: () => void) => Promise<void>,
 ) {
-  const subs = new Map<ResizeObserverCallback, Element[]>();
   const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
   const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
   for (const prop of ["scrollWidth", "clientWidth"] as const) {
@@ -177,34 +174,11 @@ async function withMockTitleWidth(
       },
     });
   }
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      readonly #cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) {
-        subs.set((this.#cb = cb), []);
-      }
-      observe(target: Element) {
-        subs.get(this.#cb)?.push(target);
-        this.#cb([{ target } as ResizeObserverEntry], this as never);
-      }
-      unobserve() {}
-      disconnect() {
-        subs.delete(this.#cb);
-      }
-    },
-  );
-  const notify = () =>
-    act(() => {
-      for (const [cb, targets] of subs) {
-        cb(
-          targets.map((target) => ({ target }) as ResizeObserverEntry),
-          {} as ResizeObserver,
-        );
-      }
-    });
+  const { notify } = mockResizeObserver({
+    onObserve: (target, cb, observer) => cb([{ target } as ResizeObserverEntry], observer),
+  });
   try {
-    await run(notify);
+    await run(() => notify());
   } finally {
     delete proto.scrollWidth;
     delete proto.clientWidth;

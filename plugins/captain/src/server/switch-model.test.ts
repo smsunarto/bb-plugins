@@ -9,6 +9,8 @@ import {
   captainSession,
   deferred,
   queuedRow,
+  type CaptainHost,
+  type FakeOptions,
 } from "../../test/test-host.ts";
 
 const args = [
@@ -71,17 +73,37 @@ test("a queued user message refuses the switch before spawning or changing owner
   expect(host.server.registry.byName("Plugins")?.threadId).toBe(id);
 });
 
-test("dry run, transactional rollback and retry across a failed archive", async () => {
-  const host = await captainHost();
+async function moveSession(options: FakeOptions = {}) {
+  const host = await captainHost(options);
   const id = await newCaptain(host);
-  const { store, registry } = host.server;
+  const move = (target = id, ...extra: string[]) => host.runCli([...args, target, ...extra]);
+  const abort = () => host.runCli(["switch-model", "--captain", id, "--abort"]);
+  const addMember = (threadId: string, extra: Record<string, unknown> = {}) =>
+    host.addThread({
+      id: threadId,
+      parentThreadId: id,
+      parentNotifications: "stuck",
+      status: "idle",
+      ...extra,
+    });
+  return {
+    host,
+    id,
+    move,
+    abort,
+    addMember,
+    store: host.server.store,
+    registry: host.server.registry,
+  };
+}
+
+const releasedFor = (host: CaptainHost, threadId: string) =>
+  host.released.filter((r) => r.threadId === threadId);
+
+test("dry run, transactional rollback and retry across a failed archive", async () => {
+  const { host, id, move, addMember, store, registry } = await moveSession();
   const db = host.bb.storage.database();
-  host.addThread({
-    id: "thr_member",
-    parentThreadId: id,
-    parentNotifications: "stuck",
-    status: "idle",
-  });
+  addMember("thr_member");
   await host.bb.sdk.threads.updatePluginMetadata({
     threadId: "thr_member",
     set: { crew: { captainId: id, taskKey: "P-1" } },
@@ -105,21 +127,19 @@ test("dry run, transactional rollback and retry across a failed archive", async 
  INSERT INTO notices(key,first_seen) VALUES('health:${id}:123',1);
  CREATE TRIGGER fail_move BEFORE UPDATE ON asks BEGIN SELECT RAISE(ABORT,'reject move'); END;
  `);
-  const preview = await host.runCli([...args, "Plugins", "--dry-run"]);
+  const preview = await move("Plugins", "--dry-run");
   expect(preview.stdout).toContain("thr_member");
   expect(preview.stdout).toContain("section");
   expect(preview.stdout).toContain("Remove old captain metadata");
   expect(host.threads.size).toBe(2);
   expect(store.modelMove(id)).toBeNull();
   expect(host.threads.get("thr_member")?.parentThreadId).toBe(id);
-  const failed = await host.runCli([...args, id]);
-  expect(failed.stderr).toContain("reject move");
+  expect((await move()).stderr).toContain("reject move");
   expect(store.captain(id)).toBeTruthy();
   expect(host.threads.get(id)?.archivedAt).toBeNull();
   db.exec("DROP TRIGGER fail_move");
   host.archiveFails.add(id);
-  const retry = await host.runCli([...args, id]);
-  expect(retry.stderr).toContain("archive");
+  expect((await move()).stderr).toContain("archive");
   const next = store.modelMove(id)!.successor;
   expect(registry.get(next)?.name).toBe("Plugins");
   expect(store.hiddenCaptainIds()).toEqual([next]);
@@ -156,7 +176,7 @@ test("dry run, transactional rollback and retry across a failed archive", async 
   const file = join(host.storageRoot, next, "binary");
   expect(readFileSync(file)).toEqual(bytes);
   writeFileSync(file, "new");
-  const remaining = await host.runCli([...args, id, "--dry-run"]);
+  const remaining = await move(id, "--dry-run");
   expect(remaining.stdout).toContain("Archive " + id);
   expect(remaining.stdout).not.toMatch(/Spawn|Copy|Rebind|Remove old captain metadata/);
   expect(db.prepare("SELECT * FROM last_seen").get()).toEqual({
@@ -165,11 +185,11 @@ test("dry run, transactional rollback and retry across a failed archive", async 
     at: 1,
   });
   host.archiveFails.clear();
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
+  expect((await move()).exitCode).toBe(0);
   expect(readFileSync(file, "utf8")).toBe("new");
   expect(host.threads.get(id)?.archivedAt).toBeTruthy();
-  expect(host.released.filter((r) => r.threadId === next)).toHaveLength(1);
-  expect(host.harness.inspection.sdk.callsTo("threads.spawn")[1]?.[0]).toMatchObject({
+  expect(releasedFor(host, next)).toHaveLength(1);
+  expect(host.sdkCalls("threads.spawn")[1]).toMatchObject({
     environment: { type: "reuse", environmentId: "env_mac" },
     providerId: "codex",
     model: "gpt-6.3-astra",
@@ -180,13 +200,12 @@ test("dry run, transactional rollback and retry across a failed archive", async 
 
 test("a busy Captain is never moved, and a failed release retries only the recorded message", async () => {
   const options = { queueSendDown: true };
-  const host = await captainHost(options);
-  const id = await newCaptain(host);
-  expect((await host.runCli([...args, id])).stderr).toContain("idle");
+  const { host, id, move, store } = await moveSession(options);
+  expect((await move()).stderr).toContain("idle");
   expect(host.threads.size).toBe(1);
   host.queued.delete(id);
-  expect((await host.runCli([...args, id])).stderr).toContain("claimed");
-  const next = host.server.store.pendingDelivery(id)!.successor;
+  expect((await move()).stderr).toContain("claimed");
+  const next = store.pendingDelivery(id)!.successor;
   expect(host.threads.get(id)?.archivedAt).toBeTruthy();
   expect(
     (await host.runCli([...args.map((a) => (a === "medium" ? "high" : a)), "Plugins"])).stderr,
@@ -199,8 +218,8 @@ test("a busy Captain is never moved, and a failed release retries only the recor
     "already committed",
   );
   options.queueSendDown = false;
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
-  expect(host.server.store.pendingDelivery(next)).toBeNull();
+  expect((await move()).exitCode).toBe(0);
+  expect(store.pendingDelivery(next)).toBeNull();
   expect(host.threads.size).toBe(2);
   expect(host.released).toEqual([
     expect.objectContaining({ threadId: next, registered: true, marked: true }),
@@ -264,30 +283,24 @@ test("continuation starts after commit ahead of assignment notices and genuine m
 });
 
 test("a failed reparent resumes from the remaining children without a second spawn", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
-  host.addThread({
-    id: "thr_live",
-    parentThreadId: id,
-    status: "idle",
-    parentNotifications: "stuck",
-  });
+  const { host, id, move, addMember, store } = await moveSession();
+  addMember("thr_live");
   host.addThread({ id: "thr_archived", parentThreadId: id, archivedAt: 123 });
   host.sdkFailing.add("threads.update");
-  expect((await host.runCli([...args, id])).stderr).toContain("threads.update timed out");
-  const next = host.server.store.modelMove(id)!.successor;
+  expect((await move()).stderr).toContain("threads.update timed out");
+  const next = store.modelMove(id)!.successor;
   expect(host.threads.get(id)?.archivedAt).toBeNull();
-  expect(host.released.filter((row) => row.threadId === next)).toHaveLength(0);
+  expect(releasedFor(host, next)).toHaveLength(0);
   host.sdkFailing.delete("threads.update");
-  expect((await host.runCli([...args, "Plugins"])).exitCode).toBe(0);
-  expect(host.released.filter((row) => row.threadId === next)).toHaveLength(1);
+  expect((await move("Plugins")).exitCode).toBe(0);
+  expect(releasedFor(host, next)).toHaveLength(1);
   expect(host.threads.get("thr_live")).toMatchObject({
     parentThreadId: next,
     parentNotifications: "stuck",
     status: "idle",
   });
   expect(host.threads.get("thr_archived")).toMatchObject({ parentThreadId: next, archivedAt: 123 });
-  expect(host.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(2);
+  expect(host.sdkCalls("threads.spawn")).toHaveLength(2);
 });
 
 async function withCrew() {
@@ -296,39 +309,38 @@ async function withCrew() {
   });
   const crew = await session.dispatch("BBPLUGINS-1");
   session.host.updateThread(crew, { status: "idle" });
-  return { ...session, crew };
+  const move = (...extra: string[]) => session.host.runCli([...args, session.captainId, ...extra]);
+  return { ...session, crew, move };
 }
 
 test("Drive writes and tells cannot race the snapshot", async () => {
-  const { host, captainId, crew, run } = await withCrew();
-  const copying = deferred(),
-    resume = deferred();
+  const { host, captainId, crew, run, move } = await withCrew();
+  const [copying, resume] = [deferred(), deferred()];
   host.projectRead.wait = async () => {
     copying.resolve();
     await resume.promise;
   };
-  const move = host.runCli([...args, captainId]);
+  const moving = move();
   await copying.promise;
   host.projectRead.wait = undefined;
   const write = await run(["drive", "write", "crew/test", "--content", "test"], crew);
   const tell = await run(["tell", "BBPLUGINS-1", "--message", "hello"], captainId);
   resume.resolve();
-  await move;
+  await moving;
   expect(write.stderr).toContain("Captain is moving");
   expect(tell.stderr).toContain("Captain is moving");
 });
 
 test("an in-flight report prevents the switch", async () => {
-  const { host, captainId, crew, run } = await withCrew();
-  const posting = deferred(),
-    resume = deferred();
+  const { host, captainId, crew, run, move } = await withCrew();
+  const [posting, resume] = [deferred(), deferred()];
   host.tasks.onComment = async () => {
     posting.resolve();
     await resume.promise;
   };
   const report = run(["report", "BBPLUGINS-1", "--body", "Final: ok"], crew);
   await posting.promise;
-  const result = await host.runCli([...args, captainId]);
+  const result = await move();
   resume.resolve();
   await report;
   expect(result.stderr).toContain("in flight");
@@ -336,51 +348,49 @@ test("an in-flight report prevents the switch", async () => {
 });
 
 test("a pre-bind retry discards the previous Drive snapshot", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
+  const { host, id, move, store } = await moveSession();
   const db = host.bb.storage.database();
   const dir = join(host.storageRoot, id);
   writeFileSync(join(dir, "old"), "obsolete");
   db.exec(
     "CREATE TRIGGER fail_move BEFORE UPDATE ON captains BEGIN SELECT RAISE(ABORT,'reject move'); END;",
   );
-  expect((await host.runCli([...args, id])).exitCode).toBe(1);
-  const next = host.server.store.modelMove(id)!.successor;
+  expect((await move()).exitCode).toBe(1);
+  const next = store.modelMove(id)!.successor;
   db.exec("DROP TRIGGER fail_move");
   renameSync(join(dir, "old"), join(dir, "new"));
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
+  expect((await move()).exitCode).toBe(0);
   expect(existsSync(join(host.storageRoot, next, "old"))).toBe(false);
   expect(readFileSync(join(host.storageRoot, next, "new"), "utf8")).toBe("obsolete");
 });
 
 test("a lost queue row does not count as delivered", async () => {
   const options = { queueSendDown: true };
-  const host = await captainHost(options);
-  const id = await newCaptain(host);
+  const { host, id, move, store } = await moveSession(options);
   host.queued.delete(id);
-  await host.runCli([...args, id]);
-  const next = host.server.store.pendingDelivery(id)!.successor;
+  await move();
+  const next = store.pendingDelivery(id)!.successor;
   host.queued.delete(next);
   host.sendFails.add(next);
   options.queueSendDown = false;
-  expect((await host.runCli([...args, id])).exitCode).toBe(1);
+  expect((await move()).exitCode).toBe(1);
   expect(host.threads.get(id)?.archivedAt).toBeTruthy();
   host.sendFails.clear();
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
-  expect(host.released.filter((r) => r.threadId === next)).toHaveLength(1);
+  expect((await move()).exitCode).toBe(0);
+  expect(releasedFor(host, next)).toHaveLength(1);
 });
 
 test("a failed cutover holds routine fires and crew reports until retry", async () => {
-  const { host, captainId, crew, run } = await withCrew();
+  const { host, captainId, crew, run, move } = await withCrew();
   const { store, routines } = host.server;
   const [r, off] = store.routinesOf(captainId);
   const enabled = host.automations.rows.get(r!.automationId!)!;
   const disabled = host.automations.rows.get(off!.automationId!)!;
   disabled.enabled = false;
   host.sdkFailing.add("threads.update");
-  await host.runCli([...args, captainId]);
+  await move();
   expect(enabled.enabled).toBe(false);
-  const plan = await host.runCli([...args, captainId, "--dry-run"]);
+  const plan = await move("--dry-run");
   expect(plan.stdout).toContain("Resume routine " + r!.id);
   expect(plan.stdout).not.toContain("Resume routine " + off!.id);
   expect(plan.stdout).not.toContain("Pause routine");
@@ -391,72 +401,64 @@ test("a failed cutover holds routine fires and crew reports until retry", async 
     "Captain is moving",
   );
   host.sdkFailing.clear();
-  expect((await host.runCli([...args, captainId])).exitCode).toBe(0);
+  expect((await move()).exitCode).toBe(0);
   expect(enabled.enabled).toBe(true);
   expect(disabled.enabled).toBe(false);
 });
 
 test("active and background-only sources with empty queues are refused", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
+  const { host, id, move } = await moveSession();
   host.updateThread(id, { status: "active" });
-  expect((await host.runCli([...args, id])).stderr).toContain("idle");
+  expect((await move()).stderr).toContain("idle");
   host.updateThread(id, { status: "idle", activeBackgroundAgentCount: 1 });
-  expect((await host.runCli([...args, id])).stderr).toContain("idle");
+  expect((await move()).stderr).toContain("idle");
   expect(host.threads.size).toBe(1);
 });
 
 test("busy crew, queued crew and pending report deliveries block a switch", async () => {
-  const { host, captainId, crew, run } = await withCrew();
+  const { host, captainId, crew, run, move } = await withCrew();
   host.updateThread(crew, { status: "active" });
-  expect((await host.runCli([...args, captainId])).stderr).toContain(crew);
+  expect((await move()).stderr).toContain(crew);
   host.updateThread(crew, { status: "idle", queuedWork: "waiting" });
-  expect((await host.runCli([...args, captainId])).stderr).toContain(crew);
+  expect((await move()).stderr).toContain(crew);
   host.updateThread(crew, { queuedWork: "none" });
   host.sendFails.add(captainId);
   await run(["report", "BBPLUGINS-1", "--body", "Final: ok"], crew);
-  expect((await host.runCli([...args, captainId])).stderr).toContain("in flight");
+  expect((await move()).stderr).toContain("in flight");
   expect(host.threads.size).toBe(2);
 });
 
 test("metadata pages have deadlines and retain unknown fields on archived crew", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
+  const { host, id, move } = await moveSession();
   for (let i = 0; i < 201; i++)
     host.addThread({ id: "thr_m" + i, archivedAt: 1, parentThreadId: id, status: "idle" });
   await host.bb.sdk.threads.updatePluginMetadata({
     threadId: "thr_m200",
     set: { crew: { captainId: id, extra: "retained" } },
   });
-  const calls = () =>
-    host.harness.inspection.sdk.callsTo("threads.experimental_listPluginMetadata");
-  const before = calls().length;
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
-  const pages = calls().slice(before);
+  const before = host.sdkCalls("threads.experimental_listPluginMetadata").length;
+  expect((await move()).exitCode).toBe(0);
+  const pages = host.sdkCalls("threads.experimental_listPluginMetadata").slice(before);
   expect(pages).toHaveLength(2);
-  for (const [page] of pages) expect(page).toMatchObject({ signal: expect.any(AbortSignal) });
+  for (const page of pages) expect(page).toMatchObject({ signal: expect.any(AbortSignal) });
   expect(await host.bb.sdk.threads.getPluginMetadata({ threadId: "thr_m200" })).toMatchObject({
     crew: { captainId: host.server.registry.byName("Plugins")?.threadId, extra: "retained" },
   });
 });
 
 async function beforeBinding() {
-  const host = await captainHost();
-  const id = await newCaptain(host);
-  host.sdkFailing.add("projects.get");
-  expect((await host.runCli([...args, id])).exitCode).toBe(1);
-  host.sdkFailing.clear();
-  const next = host.server.store.modelMove(id)!.successor;
-  return { host, id, next };
+  const s = await moveSession();
+  s.host.sdkFailing.add("projects.get");
+  expect((await s.move()).exitCode).toBe(1);
+  s.host.sdkFailing.clear();
+  return { ...s, next: s.store.modelMove(s.id)!.successor };
 }
 
 test("missing automation refuses before spawn and leaves source writable", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
-  const routine = host.server.store.routinesOf(id)[0]!;
-  host.automations.rows.delete(routine.automationId!);
-  expect((await host.runCli([...args, id])).exitCode).toBe(1);
-  expect(host.server.store.modelMove(id)).toBeNull();
+  const { host, id, move, store } = await moveSession();
+  host.automations.rows.delete(store.routinesOf(id)[0]!.automationId!);
+  expect((await move()).exitCode).toBe(1);
+  expect(store.modelMove(id)).toBeNull();
   expect(host.threads.size).toBe(1);
   expect(
     (
@@ -474,66 +476,62 @@ test("missing automation refuses before spawn and leaves source writable", async
 });
 
 test("retry repairs an automation deleted during the move", async () => {
-  const { host, id, next } = await beforeBinding();
-  const routine = host.server.store.routinesOf(id)[0]!;
+  const { host, id, next, move, store } = await beforeBinding();
+  const routine = store.routinesOf(id)[0]!;
   host.automations.rows.delete(routine.automationId!);
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
-  const saved = host.server.store.routine(routine.id)!;
+  expect((await move()).exitCode).toBe(0);
+  const saved = store.routine(routine.id)!;
   expect(saved.captainId).toBe(next);
   expect(host.automations.rows.get(saved.automationId!)?.enabled).toBe(true);
 });
 
 test("missing pre-bind row is recreated and verified before release", async () => {
-  const { host, id, next } = await beforeBinding();
+  const { host, next, move } = await beforeBinding();
   host.queued.delete(next);
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
-  expect(host.harness.inspection.sdk.callsTo("threads.send").at(-1)?.[0]).toMatchObject({
+  expect((await move()).exitCode).toBe(0);
+  expect(host.sdkCalls("threads.send").at(-1)).toMatchObject({
     model: "gpt-6.3-astra",
     reasoningLevel: "medium",
     sendAt: expect.any(Number),
   });
-  expect(host.released.filter((row) => row.threadId === next)).toHaveLength(1);
+  expect(releasedFor(host, next)).toHaveLength(1);
 });
 
 test.each(["prebind", "edited", "replaced"] as const)(
   "rejects a %s continuation mismatch",
   async (stage) => {
     const options = { queueSendDown: false };
-    const host = await captainHost(options);
-    const id = await newCaptain(host);
+    const { host, id, move, store } = await moveSession(options);
     host.addThread({ id: "thr_child", parentThreadId: id, status: "idle" });
     if (stage === "prebind") host.sdkFailing.add("projects.get");
     else options.queueSendDown = true;
-    expect((await host.runCli([...args, id])).exitCode).toBe(1);
+    expect((await move()).exitCode).toBe(1);
     const next =
-      stage === "prebind"
-        ? host.server.store.modelMove(id)!.successor
-        : host.server.store.pendingDelivery(id)!.successor;
+      stage === "prebind" ? store.modelMove(id)!.successor : store.pendingDelivery(id)!.successor;
     const row = host.queued.get(next)![0]!;
     options.queueSendDown = false;
     if (stage === "replaced") row.id = "qm_other";
     else row.content[0]!.text = "unrelated message";
     host.sdkFailing.clear();
-    expect((await host.runCli([...args, id])).exitCode).toBe(1);
+    expect((await move()).exitCode).toBe(1);
     expect(host.threads.get(id)?.archivedAt === null).toBe(stage === "prebind");
     expect(host.released.some((r) => r.threadId === next)).toBe(false);
   },
 );
 
 test("preview skips an expired paused one-shot", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
-  const owner = host.server.store.captain(id)!;
+  const { host, id, move, store } = await moveSession();
+  const owner = store.captain(id)!;
   const at = host.now() + 3600000;
   const routine = await host.server.routines.create(
     { threadId: id, name: owner.name, homeProjectId: owner.homeProjectId },
     { name: "Once", instruction: "Check", schedule: { at } },
   );
   host.sdkFailing.add("projects.get");
-  await host.runCli([...args, id]);
+  await move();
   host.sdkFailing.clear();
   host.setNow(at + 1);
-  const plan = await host.runCli([...args, id, "--dry-run"]);
+  const plan = await move(id, "--dry-run");
   expect(plan.stdout).toContain("Skip expired one-shot " + routine.id);
   expect(plan.stdout).not.toContain("Resume routine " + routine.id);
 });
@@ -542,9 +540,7 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
   "abort at %s restores the original Captain",
   async (stage) => {
     const options = { queueSendDown: false };
-    const host = await captainHost(options);
-    const id = await newCaptain(host);
-    const { store, registry } = host.server;
+    const { host, id, move, abort, addMember, store, registry } = await moveSession(options);
     const initial = store.routinesOf(id);
     const disabled = host.automations.rows.get(initial[0]!.automationId!)!;
     disabled.enabled = false;
@@ -552,12 +548,7 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
     db.exec(
       `INSERT INTO asks(id,captain_id,kind,text,detail,asked_at,message_seq) VALUES('a','${id}','decision','q','d',1,31)`,
     );
-    host.addThread({
-      id: "thr_crew",
-      parentThreadId: id,
-      parentNotifications: "stuck",
-      status: "idle",
-    });
+    addMember("thr_crew");
     await host.bb.sdk.threads.updatePluginMetadata({
       threadId: "thr_crew",
       set: { crew: { captainId: id, extra: 8 } },
@@ -567,13 +558,12 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
     if (stage === "reparent") host.sdkFailing.add("threads.update");
     if (stage === "archive") host.archiveFails.add(id);
     if (stage === "resume") host.automations.failNext.add("automations_resume");
-    const failed = await host.runCli([...args, id]);
-    expect(failed.exitCode).toBe(1);
+    expect((await move()).exitCode).toBe(1);
     const next = store.modelMove(id)!.successor;
     host.sdkFailing.clear();
-    const abort = await host.runCli(["switch-model", "--captain", id, "--abort"]);
-    expect(abort.stderr).toBe("");
-    expect(abort.exitCode).toBe(0);
+    const res = await abort();
+    expect(res.stderr).toBe("");
+    expect(res.exitCode).toBe(0);
     expect(store.modelMove(id)).toBeNull();
     expect(store.isMoving(id)).toBe(false);
     expect(registry.byName("Plugins")?.threadId).toBe(id);
@@ -593,12 +583,9 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
       captain_id: id,
       message_seq: 31,
     });
-    expect(host.projectFolders.get("proj_cap_plugins")?.map((f) => f.path)).toContain(
-      join(host.storageRoot, id),
-    );
-    expect(host.projectFolders.get("proj_cap_plugins")?.map((f) => f.path)).not.toContain(
-      join(host.storageRoot, next),
-    );
+    const folders = host.projectFolders.get("proj_cap_plugins")?.map((f) => f.path);
+    expect(folders).toContain(join(host.storageRoot, id));
+    expect(folders).not.toContain(join(host.storageRoot, next));
     expect(disabled.enabled).toBe(false);
     for (const r of initial.slice(1))
       expect(host.automations.rows.get(r.automationId!)?.enabled).toBe(true);
@@ -610,41 +597,39 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
 );
 
 test("interrupted abort is resumable and cannot resume a forward cutover", async () => {
-  const { host, id, next } = await beforeBinding();
+  const { host, next, move, abort, store } = await beforeBinding();
   host.archiveFails.add(next);
-  const abort = ["switch-model", "--captain", id, "--abort"];
-  expect((await host.runCli(abort)).exitCode).toBe(1);
-  expect((await host.runCli([...args, id])).stderr).toContain("Repeat --abort");
+  expect((await abort()).exitCode).toBe(1);
+  expect((await move()).stderr).toContain("Repeat --abort");
   host.archiveFails.clear();
-  expect((await host.runCli(abort)).exitCode).toBe(0);
-  expect(host.server.store.modelMove(id)).toBeNull();
+  expect((await abort()).exitCode).toBe(0);
+  expect(store.modelMove(next)).toBeNull();
   expect(host.threads.get(next)?.archivedAt).toBeTruthy();
 });
 
 test("post-archive retry replaces a missing target and keeps its previous pause state", async () => {
-  const host = await captainHost();
-  const id = await newCaptain(host);
-  const [enabled, disabled] = host.server.store.routinesOf(id);
+  const { host, id, move, store } = await moveSession();
+  const [enabled, disabled] = store.routinesOf(id);
   host.automations.rows.get(disabled!.automationId!)!.enabled = false;
   host.automations.failNext.add("automations_resume");
-  expect((await host.runCli([...args, id])).exitCode).toBe(1);
+  expect((await move()).exitCode).toBe(1);
   expect(host.threads.get(id)?.archivedAt).toBeTruthy();
   for (const row of [enabled!, disabled!]) host.automations.rows.delete(row.automationId!);
-  expect((await host.runCli([...args, id])).exitCode).toBe(0);
+  expect((await move()).exitCode).toBe(0);
   for (const row of [enabled!, disabled!]) {
-    const saved = host.server.store.routine(row.id)!;
+    const saved = store.routine(row.id)!;
     expect(host.automations.rows.get(saved.automationId!)?.enabled).toBe(row === enabled);
   }
 });
 
 test("an unrepairable target cannot trap the source during abort", async () => {
-  const { host, id } = await beforeBinding();
-  const [lost, other] = host.server.store.routinesOf(id);
+  const { host, id, abort, store } = await beforeBinding();
+  const [lost, other] = store.routinesOf(id);
   host.automations.rows.delete(lost!.automationId!);
   host.automations.refuseCreate = "schedule service refused";
-  const result = await host.runCli(["switch-model", "--captain", id, "--abort"]);
+  const result = await abort();
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toContain(lost!.id);
-  expect(host.server.store.isMoving(id)).toBe(false);
+  expect(store.isMoving(id)).toBe(false);
   expect(host.automations.rows.get(other!.automationId!)?.enabled).toBe(true);
 });

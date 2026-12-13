@@ -45,39 +45,37 @@ export const BANNER_REVEAL_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 function parseBannerLayout(raw: unknown): CachedBannerLayout | null {
   if (raw === null || typeof raw !== "object") return null;
-  const stored = raw as {
-    askCount?: unknown;
-    height?: unknown;
-    hasHeader?: unknown;
-    inProgressOpen?: unknown;
-  };
-  const askCount =
-    typeof stored.askCount === "number" && Number.isInteger(stored.askCount) && stored.askCount >= 0
-      ? stored.askCount
-      : null;
-  if (askCount === null) return null;
+  const stored = raw as Record<string, unknown>;
+  if (
+    typeof stored.askCount !== "number" ||
+    !Number.isInteger(stored.askCount) ||
+    stored.askCount < 0
+  ) {
+    return null;
+  }
   const height =
     typeof stored.height === "number" && Number.isFinite(stored.height) && stored.height >= 0
       ? Math.round(stored.height)
       : 0;
   const hasHeader = typeof stored.hasHeader === "boolean" ? stored.hasHeader : true;
-  const inProgressOpen =
-    typeof stored.inProgressOpen === "boolean" ? stored.inProgressOpen : undefined;
-  return inProgressOpen === undefined
-    ? { askCount, height, hasHeader }
-    : { askCount, height, hasHeader, inProgressOpen };
+  return {
+    askCount: stored.askCount,
+    height,
+    hasHeader,
+    ...(typeof stored.inProgressOpen === "boolean"
+      ? { inProgressOpen: stored.inProgressOpen }
+      : {}),
+  };
 }
 
-function sameLayout(a: CachedBannerLayout | null, b: CachedBannerLayout | null): boolean {
-  if (a === b) return true;
-  if (a === null || b === null) return false;
-  return (
+const sameLayout = (a: CachedBannerLayout | null, b: CachedBannerLayout | null): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
     a.askCount === b.askCount &&
     a.height === b.height &&
     a.hasHeader === b.hasHeader &&
-    a.inProgressOpen === b.inProgressOpen
-  );
-}
+    a.inProgressOpen === b.inProgressOpen);
 
 /**
  * Checks whether this exact thread has a saved layout entry in localStorage
@@ -119,16 +117,6 @@ function matchesMedia(query: string): boolean {
     typeof window.matchMedia === "function" &&
     window.matchMedia(query).matches
   );
-}
-
-function defaultIdleHeight(): number {
-  return matchesMedia("(pointer: coarse)")
-    ? DEFAULT_TOUCH_IDLE_HEIGHT
-    : DEFAULT_DESKTOP_IDLE_HEIGHT;
-}
-
-function prefersReducedMotion(): boolean {
-  return matchesMedia("(prefers-reduced-motion: reduce)");
 }
 
 function observeBlockHeight(node: HTMLElement, onHeight: (height: number) => void): () => void {
@@ -284,7 +272,13 @@ export function useBannerRevealAnimation(
     fromHeightRef.current = null;
     if (record.threadId !== threadId) return;
     const from = record.height;
-    if (from <= 0 || prefersReducedMotion() || typeof root.animate !== "function") return;
+    if (
+      from <= 0 ||
+      matchesMedia("(prefers-reduced-motion: reduce)") ||
+      typeof root.animate !== "function"
+    ) {
+      return;
+    }
     const to = Math.round(root.getBoundingClientRect().height);
     if (to <= 0 || Math.abs(to - from) <= 1) return;
     const animation = root.animate([{ height: `${from}px` }, { height: `${to}px` }], {
@@ -293,31 +287,6 @@ export function useBannerRevealAnimation(
     });
     return () => animation.cancel();
   }, [fromHeightRef, ready, root, threadId]);
-}
-
-/** Tracks the loading placeholder's rendered height for the owning thread. */
-function useTrackPlaceholderHeight(
-  node: HTMLElement | null,
-  threadId: string,
-  heightRef?: RefObject<PlaceholderHeightRecord>,
-): void {
-  useEffect(() => {
-    if (node === null || heightRef === undefined || typeof ResizeObserver === "undefined") return;
-    return observeBlockHeight(node, (height) => {
-      heightRef.current = { threadId, height };
-    });
-  }, [heightRef, node, threadId]);
-
-  useLayoutEffect(() => {
-    if (node === null || heightRef === undefined) return;
-    return () => {
-      const current = heightRef.current;
-      if (current === null || current.threadId !== threadId || current.height <= 0) {
-        const measured = Math.round(node.getBoundingClientRect().height);
-        if (measured > 0) heightRef.current = { threadId, height: measured };
-      }
-    };
-  }, [heightRef, node, threadId]);
 }
 
 type PreConfirmationProps = {
@@ -379,76 +348,86 @@ export function BannerLoadingPlaceholder({
   heightRef?: RefObject<PlaceholderHeightRecord>;
 }) {
   const [node, setNode] = useState<HTMLElement | null>(null);
-  useTrackPlaceholderHeight(node, threadId, heightRef);
+  // Tracks the loading placeholder's rendered height for the owning thread.
+  useEffect(() => {
+    if (node === null || heightRef === undefined || typeof ResizeObserver === "undefined") return;
+    return observeBlockHeight(node, (height) => {
+      heightRef.current = { threadId, height };
+    });
+  }, [heightRef, node, threadId]);
+  useLayoutEffect(() => {
+    if (node === null || heightRef === undefined) return;
+    return () => {
+      const current = heightRef.current;
+      if (current === null || current.threadId !== threadId || current.height <= 0) {
+        const measured = Math.round(node.getBoundingClientRect().height);
+        if (measured > 0) heightRef.current = { threadId, height: measured };
+      }
+    };
+  }, [heightRef, node, threadId]);
 
-  if (layout !== null && layout.askCount > 0) {
-    const height = reservedAskHeight(layout);
-    return (
-      <div
-        ref={setNode}
-        data-bb-plugin="captain"
-        data-bb-plugin-scope-captain=""
-        data-testid="captain-banner-loading"
-        data-reserved-asks={String(layout.askCount)}
-        aria-busy="true"
-        aria-describedby={id}
-        className={className}
-        style={{ minHeight: `${height}px` }}
-      >
-        <span id={id} className="sr-only">
-          Loading asks
-        </span>
-        {layout.hasHeader ? (
-          <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs max-sm:px-2.5">
-            <Icon
-              name={DEFAULT_ICON_GLYPH}
-              aria-hidden
-              className="size-3.5 shrink-0 text-foreground"
-            />
-            <PulseBar ariaHidden className="h-3 w-20 rounded" />
-          </div>
-        ) : null}
-        <div
-          aria-hidden
-          className={cn(
-            layout.hasHeader && surface.divider,
-            "flex min-w-0 flex-1 flex-col justify-between gap-2 bg-popover px-3 py-2.5 max-sm:gap-1 max-sm:px-2.5 max-sm:py-1.5",
-          )}
-        >
-          <div className="grid min-w-0 grid-cols-[14px_minmax(0,1fr)] items-center gap-x-1.5 gap-y-2 max-sm:gap-y-1">
-            <PulseBar className="size-3.5 shrink-0 rounded-full" />
-            <PulseBar className="h-3.5 w-2/5 rounded" />
-            {height >= 110 ? (
-              <PulseBar className="col-start-2 h-3 w-3/5 rounded max-sm:col-span-2 max-sm:col-start-1" />
-            ) : null}
-          </div>
-          <div className="flex items-center gap-1.5 pl-5 max-sm:pl-0">
-            <PulseBar className="h-7 w-16 rounded-md" />
-            <PulseBar className="h-7 w-20 rounded-md" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-  const idleHeight = reservedIdleHeight(layout, inProgress.open) ?? defaultIdleHeight();
+  const isAsk = layout !== null && layout.askCount > 0;
+  const height = isAsk
+    ? reservedAskHeight(layout)
+    : (reservedIdleHeight(layout, inProgress.open) ??
+      (matchesMedia("(pointer: coarse)")
+        ? DEFAULT_TOUCH_IDLE_HEIGHT
+        : DEFAULT_DESKTOP_IDLE_HEIGHT));
   return (
     <div
       ref={setNode}
       data-bb-plugin="captain"
       data-bb-plugin-scope-captain=""
       data-testid="captain-banner-loading"
-      data-reserved-asks="0"
+      data-reserved-asks={String(isAsk ? layout.askCount : 0)}
       aria-busy="true"
       aria-describedby={id}
-      className={cn(className, "min-h-8 pointer-coarse:min-h-11")}
-      style={{ minHeight: `${idleHeight}px` }}
+      className={isAsk ? className : cn(className, "min-h-8 pointer-coarse:min-h-11")}
+      style={{ minHeight: `${height}px` }}
     >
-      <InProgressLoadingRow
-        id={id}
-        open={inProgress.open}
-        lastCount={inProgress.lastCount}
-        showOverview={false}
-      />
+      {isAsk ? (
+        <>
+          <span id={id} className="sr-only">
+            Loading asks
+          </span>
+          {layout.hasHeader ? (
+            <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs max-sm:px-2.5">
+              <Icon
+                name={DEFAULT_ICON_GLYPH}
+                aria-hidden
+                className="size-3.5 shrink-0 text-foreground"
+              />
+              <PulseBar ariaHidden className="h-3 w-20 rounded" />
+            </div>
+          ) : null}
+          <div
+            aria-hidden
+            className={cn(
+              layout.hasHeader && surface.divider,
+              "flex min-w-0 flex-1 flex-col justify-between gap-2 bg-popover px-3 py-2.5 max-sm:gap-1 max-sm:px-2.5 max-sm:py-1.5",
+            )}
+          >
+            <div className="grid min-w-0 grid-cols-[14px_minmax(0,1fr)] items-center gap-x-1.5 gap-y-2 max-sm:gap-y-1">
+              <PulseBar className="size-3.5 shrink-0 rounded-full" />
+              <PulseBar className="h-3.5 w-2/5 rounded" />
+              {height >= 110 ? (
+                <PulseBar className="col-start-2 h-3 w-3/5 rounded max-sm:col-span-2 max-sm:col-start-1" />
+              ) : null}
+            </div>
+            <div className="flex items-center gap-1.5 pl-5 max-sm:pl-0">
+              <PulseBar className="h-7 w-16 rounded-md" />
+              <PulseBar className="h-7 w-20 rounded-md" />
+            </div>
+          </div>
+        </>
+      ) : (
+        <InProgressLoadingRow
+          id={id}
+          open={inProgress.open}
+          lastCount={inProgress.lastCount}
+          showOverview={false}
+        />
+      )}
     </div>
   );
 }

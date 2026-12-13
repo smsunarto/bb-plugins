@@ -5,6 +5,28 @@ import { dismissNote, noteCliItem, postNote } from "../notes.ts";
 import { render } from "../output.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, textOption, type CommandDeps } from "./deps.ts";
 
+export const detailOptions = (description: string) =>
+  ({
+    detail: { type: "string", stdin: true, placeholder: "text", description },
+    "detail-file": {
+      type: "string",
+      placeholder: "path",
+      description: "Read the detail from this UTF-8 file on the invoking machine",
+    },
+  }) as const;
+
+export function parseScopedAction(
+  deps: CommandDeps,
+  captainId: string,
+  options: Parameters<typeof actionFlags>[0],
+  kind: string,
+  allowed: Parameters<typeof refuseActionOn>[2],
+) {
+  const flags = actionFlags(options);
+  refuseActionOn(flags, kind, allowed);
+  return parseAction(deps.bb, captainId, flags, deps.now());
+}
+
 export function postCommand(deps: CommandDeps) {
   return cliCommand({
     summary:
@@ -29,27 +51,22 @@ export function postCommand(deps: CommandDeps) {
         placeholder: "key",
         description: "The task it is about, shown on the note; optional",
       },
-      detail: {
-        type: "string",
-        stdin: true,
-        placeholder: "text",
-        description: "The full note, in Markdown; the banner shows it under the line, expandable",
-      },
-      "detail-file": {
-        type: "string",
-        placeholder: "path",
-        description: "Read the detail from this UTF-8 file on the invoking machine",
-      },
+      ...detailOptions(
+        "The full note, in Markdown; the banner shows it under the line, expandable",
+      ),
       ...ACTION_OPTIONS,
       ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "at-most-one", options: ["detail", "detail-file"] }],
     run(input, ctx) {
-      const json = input.options.json;
       return runCaptainCommand(deps, "captain post", ctx, input.options, async ({ captain }) => {
-        const flags = actionFlags(input.options);
-        refuseActionOn(flags, input.options.kind, { kind: "blocker", noun: "a blocker note" });
-        const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
+        const action = await parseScopedAction(
+          deps,
+          captain.threadId,
+          input.options,
+          input.options.kind,
+          { kind: "blocker", noun: "a blocker note" },
+        );
         const detail = await textOption(
           deps,
           ctx,
@@ -64,7 +81,7 @@ export function postCommand(deps: CommandDeps) {
           detail,
           ...action,
         });
-        return render([noteCliItem(note, state)], json);
+        return render([noteCliItem(note, state)], input.options.json);
       });
     },
   });

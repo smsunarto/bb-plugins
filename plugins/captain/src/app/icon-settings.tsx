@@ -5,11 +5,7 @@
  * back which icon bb drew. A picture, SVG included, is re-encoded here as the
  * small PNG Captain stores; see `icon-image.ts`. Every edit saves at once.
  */
-import {
-  experimental_Icon as Icon,
-  experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { useLayoutEffect, useRef, useState, type ChangeEvent, type SyntheticEvent } from "react";
 import {
   DEFAULT_ICON_GLYPH,
@@ -17,7 +13,6 @@ import {
   type CaptainIcon,
   type IconChoice,
 } from "../contract/icon.ts";
-import { captainContract } from "../contract/rpc.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
@@ -27,7 +22,7 @@ import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { iconImage } from "./icon-image.ts";
-import { cn } from "@bb-plugins/ui/utils";
+import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 /** A phone or touch screen gets 44px targets, Apple's minimum. */
 const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
@@ -36,11 +31,15 @@ const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
 const UNKNOWN_ICON = "CircleQuestion";
 
 export function CaptainIconSettings() {
-  const list = useRpcQuery({ contract: captainContract, method: "captainIcons", input: NO_INPUT });
-  if (list.data === undefined) {
-    return (
-      <div className="flex flex-col gap-2" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
-        {list.error === null ? (
+  const list = useCaptainQuery("captainIcons", NO_INPUT);
+  return (
+    <div
+      className={list.data === undefined ? "flex flex-col gap-2" : "flex flex-col gap-3"}
+      data-bb-plugin="captain"
+      data-bb-plugin-scope-captain=""
+    >
+      {list.data === undefined ? (
+        list.error === null ? (
           <Skeleton className="h-12 motion-reduce:animate-none" />
         ) : (
           <div className="flex flex-wrap items-center gap-2">
@@ -58,24 +57,23 @@ export function CaptainIconSettings() {
               Retry
             </Button>
           </div>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
-      <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
-        Type a name from bb's icon set, such as Star, Target or Brain; a question mark means bb has
-        no icon by that name. Or upload a picture.
-      </p>
-      {list.data.captains.length === 0 ? (
-        <EmptyState message="No live Captains yet." />
+        )
       ) : (
-        <ItemGroup variant="divided">
-          {list.data.captains.map((captain) => (
-            <CaptainIconRow key={captain.threadId} {...captain} />
-          ))}
-        </ItemGroup>
+        <>
+          <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
+            Type a name from bb's icon set, such as Star, Target or Brain; a question mark means bb
+            has no icon by that name. Or upload a picture.
+          </p>
+          {list.data.captains.length === 0 ? (
+            <EmptyState message="No live Captains yet." />
+          ) : (
+            <ItemGroup variant="divided">
+              {list.data.captains.map((captain) => (
+                <CaptainIconRow key={captain.threadId} {...captain} />
+              ))}
+            </ItemGroup>
+          )}
+        </>
       )}
     </div>
   );
@@ -90,16 +88,12 @@ function CaptainIconRow({
   name: string;
   icon: CaptainIcon;
 }) {
-  const save = useRpcMutation({
-    contract: captainContract,
-    method: "setIcon",
-    optimistic({ captainId, icon: choice }, cache) {
-      cache.update("captainIcons", NO_INPUT, (current) => ({
-        captains: current.captains.map((entry) =>
-          entry.threadId === captainId ? { ...entry, icon: choice ?? { kind: "default" } } : entry,
-        ),
-      }));
-    },
+  const save = useCaptainMutation("setIcon", ({ captainId, icon: choice }, cache) => {
+    cache.update("captainIcons", NO_INPUT, (current) => ({
+      captains: current.captains.map((entry) =>
+        entry.threadId === captainId ? { ...entry, icon: choice ?? { kind: "default" } } : entry,
+      ),
+    }));
   });
   // What the user is typing; null shows the stored name, so a change made
   // elsewhere, such as `bb captain icon`, shows here and is never written back.
@@ -149,16 +143,13 @@ function CaptainIconRow({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (file === undefined) return;
-    edits.current += 1;
-    const edit = edits.current;
-    let src: string;
+    const edit = ++edits.current;
     try {
-      src = await iconImage(file);
+      const src = await iconImage(file);
+      if (edits.current === edit) write({ kind: "image", src });
     } catch (error) {
       if (edits.current === edit) setProblem((error as Error).message);
-      return;
     }
-    if (edits.current === edit) write({ kind: "image", src });
   };
   const error = problem ?? (save.error === null ? null : `Not saved: ${save.error.message}`);
   const typedName = normalizeIconName(value);
@@ -172,7 +163,7 @@ function CaptainIconRow({
         <span className="flex min-w-0 flex-1 basis-48 items-center gap-2" title={name}>
           <StoredIcon icon={icon} />
           <span className="truncate text-sm font-medium">{name}</span>
-          <Badge variant="outline">{iconLabel(icon)}</Badge>
+          <Badge variant="outline">{icon.kind === "icon" ? icon.name : icon.kind}</Badge>
         </span>
         <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={submit}>
           <span className="flex min-w-0 items-center gap-2">
@@ -192,7 +183,7 @@ function CaptainIconRow({
               onChange={(event) => setDraft(event.target.value)}
               placeholder="Star"
               aria-label={`Icon name for ${name}`}
-              className={cn("h-8 w-36 min-w-0", TOUCH_ROW)}
+              className={`h-8 w-36 min-w-0 ${TOUCH_ROW}`}
             />
             <Button type="submit" variant="outline" size="sm" className={TOUCH_ROW}>
               Set icon
@@ -245,19 +236,11 @@ function CaptainIconRow({
   );
 }
 
-function iconLabel(icon: CaptainIcon): string {
-  if (icon.kind === "icon") return icon.name;
-  return icon.kind;
-}
-
 /** The row's stored icon at settings size; a name bb lacks draws the default glyph, as in the sidebar. */
 function StoredIcon({ icon }: { icon: CaptainIcon }) {
-  if (icon.kind === "image") {
-    return (
-      <img src={icon.src} alt="" aria-hidden className="size-4 shrink-0 rounded-sm object-cover" />
-    );
-  }
-  return (
+  return icon.kind === "image" ? (
+    <img src={icon.src} alt="" aria-hidden className="size-4 shrink-0 rounded-sm object-cover" />
+  ) : (
     <Icon
       name={icon.kind === "icon" ? icon.name : DEFAULT_ICON_GLYPH}
       fallback={DEFAULT_ICON_GLYPH}

@@ -3,7 +3,7 @@
  */
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { errorMessage } from "./deadline.ts";
+import { createKeyedPass, errorMessage } from "./deadline.ts";
 import { resolveNoteMessageFromTimeline } from "./notes.ts";
 import { MESSAGE_SEQ_NONE, type Ask } from "./store.ts";
 
@@ -112,18 +112,18 @@ function asVisibleAssistantMessage(row: TimelineRowLike): TimelineTerminalMessag
 }
 
 function applySystemRow(group: TurnAcc, rec: RowRecord): void {
-  if (rec.systemKind === "error" || rec.status === "error") {
+  const status =
+    rec.systemKind === "error" || rec.status === "error"
+      ? "error"
+      : rec.status === "interrupted" ||
+          (rec.systemKind === "operation" && rec.operationKind === "thread-interrupted")
+        ? "interrupted"
+        : rec.status === "pending"
+          ? "pending"
+          : null;
+  if (status !== null) {
     group.hasAgentActivity = true;
-    group.status = "error";
-  } else if (
-    rec.status === "interrupted" ||
-    (rec.systemKind === "operation" && rec.operationKind === "thread-interrupted")
-  ) {
-    group.hasAgentActivity = true;
-    group.status = "interrupted";
-  } else if (rec.status === "pending") {
-    group.hasAgentActivity = true;
-    group.status = "pending";
+    group.status = status;
   }
 }
 
@@ -160,48 +160,57 @@ function applyRowToTurn(group: TurnAcc, row: TimelineRowLike): void {
   }
 }
 
+function makeTurn(turnId: string, init: Partial<TurnAcc> = {}): TurnAcc {
+  return {
+    turnId,
+    hasAgentActivity: false,
+    hasSummaryTurnRow: false,
+    status: "completed",
+    startedAt: Number.POSITIVE_INFINITY,
+    completedAt: null,
+    latestCreatedAt: Number.NEGATIVE_INFINITY,
+    terminalMessage: null,
+    ...init,
+  };
+}
+
+function addRowToGroups(
+  groups: TurnAcc[],
+  byTurnId: Map<string, TurnAcc>,
+  row: TimelineRowLike,
+): void {
+  if (isSubagentTimelineRow(row) || isSuppressedTimelineRow(row)) return;
+  if (row.turnId === null || row.turnId === "") {
+    const message = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
+    if (message !== null) {
+      groups.push(
+        makeTurn(row.id, {
+          hasAgentActivity: true,
+          startedAt: row.startedAt,
+          completedAt: row.createdAt,
+          latestCreatedAt: row.createdAt,
+          terminalMessage: message,
+        }),
+      );
+    }
+    return;
+  }
+  let group = byTurnId.get(row.turnId);
+  if (group === undefined) {
+    group = makeTurn(row.turnId);
+    byTurnId.set(row.turnId, group);
+    groups.push(group);
+  }
+  applyRowToTurn(group, row);
+}
+
 export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTurn[] {
   const ordered = timeline.rows
     .map((row, index) => ({ row, index }))
     .sort((a, b) => a.row.sourceSeqStart - b.row.sourceSeqStart || a.index - b.index);
   const groups: TurnAcc[] = [];
   const byTurnId = new Map<string, TurnAcc>();
-
-  for (const { row } of ordered) {
-    if (isSubagentTimelineRow(row) || isSuppressedTimelineRow(row)) continue;
-    if (row.turnId === null || row.turnId === "") {
-      const message = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
-      if (message !== null) {
-        groups.push({
-          turnId: row.id,
-          hasAgentActivity: true,
-          hasSummaryTurnRow: false,
-          status: "completed",
-          startedAt: row.startedAt,
-          completedAt: row.createdAt,
-          latestCreatedAt: row.createdAt,
-          terminalMessage: message,
-        });
-      }
-      continue;
-    }
-    let group = byTurnId.get(row.turnId);
-    if (group === undefined) {
-      group = {
-        turnId: row.turnId,
-        hasAgentActivity: false,
-        hasSummaryTurnRow: false,
-        status: "completed",
-        startedAt: Number.POSITIVE_INFINITY,
-        completedAt: null,
-        latestCreatedAt: Number.NEGATIVE_INFINITY,
-        terminalMessage: null,
-      };
-      byTurnId.set(row.turnId, group);
-      groups.push(group);
-    }
-    applyRowToTurn(group, row);
-  }
+  for (const { row } of ordered) addRowToGroups(groups, byTurnId, row);
 
   if (timeline.activeThinking != null) {
     const last = groups.at(-1);
@@ -213,9 +222,14 @@ export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTu
       .filter((id): id is string => typeof id === "string" && id !== ""),
   );
   return groups.flatMap((group): TimelineTurn[] => {
-    if (!group.hasAgentActivity) return [];
     const completedAt = group.completedAt ?? group.latestCreatedAt;
-    if (!Number.isFinite(completedAt) || !Number.isFinite(group.startedAt)) return [];
+    if (
+      !group.hasAgentActivity ||
+      !Number.isFinite(completedAt) ||
+      !Number.isFinite(group.startedAt)
+    ) {
+      return [];
+    }
     return [
       {
         turnId: group.turnId,
@@ -258,7 +272,6 @@ type IdleLinkDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "ship" | "now">
 
 /** Link a Captain's open ship asks and banner notes to their Captain messages on `thread.idle`. */
 export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
-  const passes = new Map<string, { again: boolean; promise: Promise<void> }>();
   const guard = (captainId: string, what: string, run: () => void) => {
     try {
       run();
@@ -266,72 +279,48 @@ export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
       deps.bb.log.warn(`linking ${what} for ${captainId}: ${errorMessage(error)}`);
     }
   };
-  const once = async (captainId: string): Promise<void> => {
-    const shipAsks = deps.store
-      .pendingAsksOf(captainId)
-      .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
-    const notes = deps.notes.unlinkedOf(captainId, deps.now());
-    if (shipAsks.length === 0 && notes.length === 0) return;
-    let timeline: TimelineSnapshotLike;
-    try {
-      timeline = await deps.bb.sdk.threads.timeline({
-        threadId: captainId,
-        includeNestedRows: "false",
-        signal,
+  return createKeyedPass(
+    async (captainId) => {
+      const shipAsks = deps.store
+        .pendingAsksOf(captainId)
+        .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
+      const notes = deps.notes.unlinkedOf(captainId, deps.now());
+      if (shipAsks.length === 0 && notes.length === 0) return;
+      const timeline = await deps.bb.sdk.threads
+        .timeline({ threadId: captainId, includeNestedRows: "false", signal })
+        .catch(() => null);
+      if (timeline === null || signal.aborted) return;
+      const turns = extractTimelineTurns(timeline);
+      const completed = extractCompletedTimelineTurns(timeline, turns);
+      const linkedAsks: string[] = [];
+      guard(captainId, "ship asks", () => {
+        for (const ask of shipAsks) {
+          const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
+          if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
+            linkedAsks.push(ask.id);
+          }
+        }
       });
-    } catch {
-      return;
-    }
-    if (signal.aborted) return;
-    const turns = extractTimelineTurns(timeline);
-    const completed = extractCompletedTimelineTurns(timeline, turns);
-    const linkedAsks: string[] = [];
-    guard(captainId, "ship asks", () => {
-      for (const ask of shipAsks) {
-        const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
-        if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
-          linkedAsks.push(ask.id);
+      let linkedNote = false;
+      guard(captainId, "notes", () => {
+        for (const note of notes) {
+          const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
+          if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) {
+            linkedNote = true;
+          }
         }
-      }
-    });
-    let linkedNote = false;
-    guard(captainId, "notes", () => {
-      for (const note of notes) {
-        const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
-        if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) {
-          linkedNote = true;
-        }
-      }
-    });
-    for (const askId of linkedAsks) deps.ship.evict(askId);
-    const tags = [
-      ...(linkedAsks.length > 0 ? [asksTag(captainId)] : []),
-      ...(linkedNote ? [notesTag(captainId)] : []),
-    ];
-    if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
-  };
-
-  return (captainId: string): Promise<void> => {
-    if (signal.aborted) return Promise.resolve();
-    const running = passes.get(captainId);
-    if (running !== undefined) {
-      running.again = true;
-      return running.promise;
-    }
-    const pass = { again: false, promise: Promise.resolve() };
-    pass.promise = (async () => {
-      try {
-        do {
-          pass.again = false;
-          await once(captainId).catch((error: unknown) => {
-            deps.bb.log.warn(`linking for ${captainId}: ${errorMessage(error)}`);
-          });
-        } while (pass.again && !signal.aborted);
-      } finally {
-        if (passes.get(captainId) === pass) passes.delete(captainId);
-      }
-    })();
-    passes.set(captainId, pass);
-    return pass.promise;
-  };
+      });
+      for (const askId of linkedAsks) deps.ship.evict(askId);
+      const tags = [
+        ...(linkedAsks.length > 0 ? [asksTag(captainId)] : []),
+        ...(linkedNote ? [notesTag(captainId)] : []),
+      ];
+      if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
+    },
+    {
+      signal,
+      onError: (captainId, error) =>
+        deps.bb.log.warn(`linking for ${captainId}: ${errorMessage(error)}`),
+    },
+  );
 }

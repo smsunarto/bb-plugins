@@ -8,9 +8,6 @@ import {
   type RefObject,
 } from "react";
 import {
-  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
-  experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
   type PluginThreadAction,
   type PluginThreadActionDataInput,
   type PluginThreadActionItemInput,
@@ -19,7 +16,6 @@ import {
 import {
   ADOPT_GOAL_MAX,
   ADOPT_TITLE_MAX,
-  captainContract,
   type AdoptInput,
   type AdoptOptions,
   type AdoptResult,
@@ -49,6 +45,12 @@ import {
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { pruneHeaders, useHeaderHintsKey } from "./header-hints.ts";
 import { createValueStore, NO_INPUT } from "./collapsed-storage.ts";
+import {
+  useCaptainKeyedQuery,
+  useCaptainMutation,
+  useCaptainQuery,
+  useIdSet,
+} from "./rpc-hooks.ts";
 
 /**
  * Adopt into Captain: a thread-menu action that opens a dialog picking the
@@ -76,19 +78,8 @@ const NO_CREW: Readonly<Record<string, string | null>> = {};
 
 /** One shared `captains` read, and one batched `crewOf` read over the rows on screen. */
 export function useAdoptData({ threadIds }: PluginThreadActionDataInput): AdoptData | null {
-  const read = useRpcQuery({ contract: captainContract, method: "captains", input: NO_INPUT });
-  // Keyed by content, so a refetch with the same Captains keeps every row's item stable.
-  const shape = read.data?.ids.join(",");
-  const captains = useMemo(
-    () => (shape === undefined ? null : new Set(shape === "" ? [] : shape.split(","))),
-    [shape],
-  );
-  const crew = useRpcKeyedQuery({
-    contract: captainContract,
-    method: "crewOf",
-    keys: threadIds,
-    enabled: captains !== null && captains.size > 0,
-  });
+  const captains = useIdSet(useCaptainQuery("captains", NO_INPUT).data?.ids);
+  const crew = useCaptainKeyedQuery("crewOf", threadIds, captains !== null && captains.size > 0);
   const crewOf = crew.data ?? NO_CREW;
   const key = useHeaderHintsKey();
   useLayoutEffect(() => {
@@ -126,15 +117,12 @@ export function adoptItem({
     parent !== null && data.captains.has(parent) && data.crewOf[thread.id] === parent;
   if (crewOfParent && data.captains.size === 1) return disabledItem("Already a Captain's crew");
   if (thread.archivedAt !== null) return disabledItem("Archived");
-  if (crewOfParent) {
-    return {
-      label: ADOPT_LABEL,
-      detail: "Move to another Captain",
-      icon: ADOPT_ICON,
-      run: () => openAdopt(thread.id),
-    };
-  }
-  return { label: ADOPT_LABEL, icon: ADOPT_ICON, run: () => openAdopt(thread.id) };
+  return {
+    label: ADOPT_LABEL,
+    ...(crewOfParent ? { detail: "Move to another Captain" } : {}),
+    icon: ADOPT_ICON,
+    run: () => openAdopt(thread.id),
+  };
 }
 
 // The dialog outlives the menu that opened it, so it mounts in an app overlay
@@ -164,11 +152,7 @@ export function AdoptOverlay() {
 
 function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
   // Keyed by the open, so the form always seeds from a read made for this open.
-  const options = useRpcQuery({
-    contract: captainContract,
-    method: "adoptOptions",
-    input: { threadId, open },
-  });
+  const options = useCaptainQuery("adoptOptions", { threadId, open });
   const data = options.data;
   // With one Captain there is no picker, so the description names it.
   const only = data?.captains.length === 1 ? data.captains[0]?.name : undefined;
@@ -185,45 +169,33 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
         {data !== undefined ? (
           <AdoptForm options={data} />
         ) : options.error !== null ? (
-          <LoadError message={options.error.message} retry={() => void options.refetch()} />
+          <>
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{options.error.message}</AlertDescription>
+            </Alert>
+            <DialogFooter>
+              <Button variant="outline" className={TOUCH} onClick={() => void options.refetch()}>
+                Retry
+              </Button>
+            </DialogFooter>
+          </>
         ) : (
-          <FormSkeleton />
+          // The form's own shape (Task, Title, Role, buttons), so the dialog keeps its height when it loads.
+          <div className="flex flex-col gap-4" aria-busy aria-label="Loading">
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="flex flex-col gap-1.5">
+                <Skeleton className="h-[1lh] w-16 rounded text-sm leading-snug motion-reduce:animate-none" />
+                <Skeleton className={`h-9 rounded-md motion-reduce:animate-none ${TOUCH}`} />
+              </div>
+            ))}
+            <div className="flex justify-end gap-2">
+              <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
+              <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
+            </div>
+          </div>
         )}
       </DialogContent>
     </Dialog>
-  );
-}
-
-function LoadError({ message, retry }: { message: string; retry: () => void }) {
-  return (
-    <>
-      <Alert variant="destructive" role="alert">
-        <AlertDescription>{message}</AlertDescription>
-      </Alert>
-      <DialogFooter>
-        <Button variant="outline" className={TOUCH} onClick={retry}>
-          Retry
-        </Button>
-      </DialogFooter>
-    </>
-  );
-}
-
-/** The form's own shape (Task, Title, Role, buttons), so the dialog keeps its height when it loads. */
-function FormSkeleton() {
-  return (
-    <div className="flex flex-col gap-4" aria-busy aria-label="Loading">
-      {[0, 1, 2].map((index) => (
-        <div key={index} className="flex flex-col gap-1.5">
-          <Skeleton className="h-[1lh] w-16 rounded text-sm leading-snug motion-reduce:animate-none" />
-          <Skeleton className={`h-9 rounded-md motion-reduce:animate-none ${TOUCH}`} />
-        </div>
-      ))}
-      <div className="flex justify-end gap-2">
-        <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
-        <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
-      </div>
-    </div>
   );
 }
 
@@ -257,21 +229,17 @@ type Submitted = {
   result: AdoptResult;
 };
 
-type Fields = {
-  captain: CaptainOption;
-  threadId: string;
-  task: string;
-  title: string;
-  repo: string;
-  role: Role;
-  goal: string;
-  /** The Captain the thread is crew of now, when the picked one is another: Adopt moves it. */
-  moveFrom: string | null;
-};
-
 /** What Adopt sends for the fields, and whether it may: the Captain can take it and the task is free. */
-function adoptInput(fields: Fields): { input: AdoptInput; valid: boolean } {
-  const { captain, task, title, repo, role, goal, moveFrom } = fields;
+function adoptInput(
+  captain: CaptainOption,
+  threadId: string,
+  task: string,
+  title: string,
+  repo: string,
+  role: Role,
+  goal: string,
+  moveFrom: string | null,
+): { input: AdoptInput; valid: boolean } {
   const creating = task === NEW_TASK;
   const picked = captain.tasks.find((each) => each.key === task);
   const free = creating
@@ -280,7 +248,7 @@ function adoptInput(fields: Fields): { input: AdoptInput; valid: boolean } {
   return {
     input: {
       captainId: captain.id,
-      threadId: fields.threadId,
+      threadId,
       role,
       task: creating
         ? { kind: "new", projectKey: repo, title: title.trim() }
@@ -302,7 +270,7 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
   const [repo, setRepo] = useState(() => defaultRepo(captain, options.thread.projectId));
   const [role, setRole] = useState<Role>("implement");
   const [goal, setGoal] = useState("");
-  const adopt = useRpcMutation({ contract: captainContract, method: "adopt" });
+  const adopt = useCaptainMutation("adopt");
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => first.current?.focus(), []);
@@ -325,17 +293,16 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
   };
   const current = options.current;
   const moving = current !== null && current.id !== captain.id ? current : null;
-  const fields = {
+  const { input, valid } = adoptInput(
     captain,
-    threadId: options.thread.id,
+    options.thread.id,
     task,
     title,
     repo,
     role,
     goal,
-    moveFrom: moving?.id ?? null,
-  };
-  const { input, valid } = adoptInput(fields);
+    moving?.id ?? null,
+  );
   const ready = valid && !adopt.isPending;
   const creating = task === NEW_TASK;
   const submit = async () => {

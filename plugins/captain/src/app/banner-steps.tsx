@@ -39,8 +39,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type FormEvent,
-  type RefObject,
 } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
@@ -105,33 +105,8 @@ export function useStepRequests(
   );
 }
 
-/**
- * What a secret step shows: no binding yet, a cancelled one, or a live one
- * with the server's last word on it. A live binding the read has not
- * covered yet is `checking`, never `sent`.
- */
-type SecretView =
-  | { kind: "unbound" }
-  | { kind: "cancelled" }
-  | { kind: "bound"; binding: StepBinding; status: SecretStepStatus };
-
-function useSecretView(ask: StepsAsk, index: number): SecretView & { refetch: () => void } {
-  const { secretSteps, refetch } = useContext(StepRequestsContext);
-  const binding = stepBinding(ask.stepProgress ?? null, index);
-  if (binding === null) return { kind: "unbound", refetch };
-  if (binding.cancelled === true) return { kind: "cancelled", refetch };
-  const read = secretSteps?.find(
-    (each) =>
-      each.askId === ask.id && each.step === index && each.interaction === binding.interaction,
-  );
-  return { kind: "bound", binding, status: read?.status ?? "checking", refetch };
-}
-
 /** A path's tail, so a long one still shows where the value goes on a phone. */
-function pathTail(path: string): string {
-  const MAX = 48;
-  return path.length <= MAX ? path : `…${path.slice(-(MAX - 1))}`;
-}
+const pathTail = (path: string) => (path.length <= 48 ? path : `…${path.slice(-47)}`);
 
 /** The value rules the secrets plugin applies, checked first: a bad value would spend the request. */
 const SECRET_VALUE_MAX = 16 * 1024;
@@ -165,20 +140,50 @@ function useProgress(item: StepsAsk) {
   };
 }
 
-type Move = { at: number; mark?: { index: number; outcome: StepOutcome } };
-
-/** `progress` after `move`, as the server will save it, for the banner to show at once. */
-function applyMove(steps: readonly Step[], progress: StepProgress, move: Move): StepProgress {
-  const outcomes = steps.map((_, index) =>
-    move.mark?.index === index ? move.mark.outcome : (progress.outcomes[index] ?? null),
-  );
-  return { ...progress, at: move.at, outcomes };
-}
-
 const STEP_ROW = "col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1";
 const BUTTON = cn(TAP, surface.bannerHover, "max-sm:justify-center");
 const PRIMARY =
   "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
+function nextNavMeta(
+  last: boolean,
+  busy: "move" | "finish" | null,
+  ready: boolean,
+  complete: boolean,
+) {
+  return {
+    label: last ? (busy === "finish" ? "Finishing…" : "Finish") : "Next",
+    icon: last ? "Check" : "ChevronRight",
+    disabled: !(last ? complete : ready) || busy !== null,
+    locked: ready ? undefined : `Unlocks once ${last ? "every" : "this"} step is done`,
+  };
+}
+
+const SEGMENT = { current: "bg-foreground", done: "bg-foreground/45", todo: "bg-border" } as const;
+
+function StepButton({
+  primary,
+  icon,
+  endIcon,
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof CompactButton> & {
+  primary?: boolean;
+  icon?: string;
+  endIcon?: string;
+}) {
+  return (
+    <CompactButton size="sm" className={cn(BUTTON, primary && PRIMARY, className)} {...props}>
+      {icon ? (
+        <Icon name={icon} aria-hidden data-icon="inline-start" className="size-3.5!" />
+      ) : null}
+      {children}
+      {endIcon ? (
+        <Icon name={endIcon} aria-hidden data-icon="inline-end" className="size-3.5!" />
+      ) : null}
+    </CompactButton>
+  );
+}
 
 /**
  * The stepper for one steps ask. `later` is the banner's Remind me later and
@@ -218,8 +223,15 @@ export function GuidedSteps({
 
   const root = useRef<HTMLElement>(null);
   const nextButton = useRef<HTMLButtonElement>(null);
-  const save = async (next: Move) => {
-    setLocal(applyMove(steps, progress, next));
+  const save = async (next: { at: number; mark?: { index: number; outcome: StepOutcome } }) => {
+    // Show `progress` after `next` at once, as the server will save it.
+    setLocal({
+      ...progress,
+      at: next.at,
+      outcomes: steps.map((_, index) =>
+        next.mark?.index === index ? next.mark.outcome : (progress.outcomes[index] ?? null),
+      ),
+    });
     onError(null);
     try {
       const reply = await move.mutate({ askId: item.id, ...next });
@@ -254,7 +266,6 @@ export function GuidedSteps({
     setBusy("move");
     void save({ at: to }).finally(() => setBusy(null));
   };
-  const done = (from: StepProgress) => stepsComplete(steps, from);
   const onFinish = async () => {
     setBusy("finish");
     onError(null);
@@ -282,6 +293,8 @@ export function GuidedSteps({
     if (dropped || stuck) nextButton.current?.focus();
   }, [ready]);
 
+  const doneCount = progress.outcomes.filter((each) => each != null).length;
+  const next = nextNavMeta(last, busy, ready, stepsComplete(steps, progress));
   return (
     <section
       ref={root}
@@ -289,7 +302,30 @@ export function GuidedSteps({
       data-captain-steps=""
       className={cn(STEP_ROW, "gap-2.5")}
     >
-      <StepMeter steps={steps} progress={progress} at={at} />
+      {/* "Step 2 of 4" and one segment per step: the current one solid, done ones dimmer. */}
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums">
+          Step {at + 1} of {steps.length}
+          <span className="sr-only">, {doneCount} done</span>
+        </span>
+        <div aria-hidden className="flex min-w-0 flex-1 items-center gap-0.5">
+          {Array.from(steps.entries(), ([index, each]) => {
+            const state =
+              index === at ? "current" : progress.outcomes[index] != null ? "done" : "todo";
+            return (
+              <span
+                key={`step-${index}`}
+                title={each.title}
+                data-step-segment={state}
+                className={cn(
+                  "h-1 min-w-1 flex-1 rounded-full transition-colors duration-200 motion-reduce:transition-none",
+                  SEGMENT[state],
+                )}
+              />
+            );
+          })}
+        </div>
+      </div>
       <div
         key={at}
         data-step-direction={direction}
@@ -320,7 +356,6 @@ export function GuidedSteps({
           </div>
         ) : null}
         <StepControl
-          key={at}
           ask={item}
           index={at}
           action={step.action}
@@ -334,159 +369,56 @@ export function GuidedSteps({
           }}
         />
       </div>
-      <StepNav
-        nextRef={nextButton}
-        canBack={at > 0 && busy === null}
-        next={
-          last
-            ? {
-                label: busy === "finish" ? "Finishing…" : "Finish",
-                icon: "Check",
-                lit: ready,
-                enabled: done(progress) && busy === null,
-                locked: "Unlocks once every step is done",
-                run: () => void onFinish(),
-              }
-            : {
-                label: "Next",
-                icon: "ChevronRight",
-                lit: ready,
-                enabled: ready && busy === null,
-                locked: "Unlocks once this step is done",
-                run: () => go(at + 1),
-              }
-        }
-        onBack={() => go(at - 1)}
-        later={later}
-        onDismiss={onDismiss}
-      />
-    </section>
-  );
-}
-
-/** "Step 2 of 4" and one segment per step: the current one solid, done ones dimmer. */
-function StepMeter({
-  steps,
-  progress,
-  at,
-}: {
-  steps: readonly Step[];
-  progress: StepProgress;
-  at: number;
-}) {
-  const doneCount = progress.outcomes.filter((each) => each != null).length;
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <span className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums">
-        Step {at + 1} of {steps.length}
-        <span className="sr-only">, {doneCount} done</span>
-      </span>
-      <div aria-hidden className="flex min-w-0 flex-1 items-center gap-0.5">
-        {steps
-          .map((each, index) => ({ each, index, id: `step-${index}` }))
-          .map(({ each, index, id }) => {
-            const state =
-              index === at ? "current" : progress.outcomes[index] != null ? "done" : "todo";
-            return (
-              <span
-                key={id}
-                title={each.title}
-                data-step-segment={state}
-                className={cn(
-                  "h-1 min-w-1 flex-1 rounded-full transition-colors duration-200 motion-reduce:transition-none",
-                  SEGMENT[state],
-                )}
-              />
-            );
-          })}
+      {/* Back, Next or Finish, then Remind me later and Dismiss. */}
+      <div
+        data-captain-step-nav=""
+        className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-2"
+      >
+        <StepButton
+          variant="outline"
+          icon="ChevronLeft"
+          className={TEXT_ACTION_PRESS}
+          disabled={at === 0 || busy !== null}
+          onClick={() => go(at - 1)}
+        >
+          Back
+        </StepButton>
+        <StepButton
+          ref={nextButton}
+          variant={ready ? "default" : "outline"}
+          primary={ready}
+          endIcon={next.icon}
+          disabled={next.disabled}
+          aria-description={next.locked}
+          onClick={() => (last ? void onFinish() : go(at + 1))}
+        >
+          {next.label}
+        </StepButton>
+        <SnoozeMenu
+          onSnooze={later}
+          trigger={
+            <CompactButton
+              size="sm"
+              variant="ghost"
+              tone="muted"
+              className={cn(
+                BUTTON,
+                TEXT_ACTION_PRESS,
+                "ml-auto shrink-0 whitespace-nowrap max-sm:ml-0",
+                onDismiss === undefined && "max-sm:col-span-full",
+              )}
+              aria-keyshortcuts="L"
+              title="Remind me later — pick when it comes back (L: in 1 hour)"
+              data-captain-snooze=""
+            >
+              <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+              <span>Remind me later</span>
+            </CompactButton>
+          }
+        />
+        {onDismiss === undefined ? null : <DismissButton onDismiss={onDismiss} />}
       </div>
-    </div>
-  );
-}
-
-const SEGMENT = { current: "bg-foreground", done: "bg-foreground/45", todo: "bg-border" } as const;
-
-type NavAction = {
-  label: string;
-  icon: string;
-  /** The step is done, so Next or Finish is the primary button. */
-  lit: boolean;
-  enabled: boolean;
-  /** Why it is locked, read to a screen reader. */
-  locked: string;
-  run: () => void;
-};
-
-/** Back, Next or Finish, then Remind me later and Dismiss. */
-function StepNav({
-  nextRef,
-  canBack,
-  next,
-  onBack,
-  later,
-  onDismiss,
-}: {
-  nextRef: RefObject<HTMLButtonElement | null>;
-  canBack: boolean;
-  next: NavAction;
-  onBack: () => void;
-  later: (until?: number) => void;
-  onDismiss: (() => void) | undefined;
-}) {
-  return (
-    <div
-      data-captain-step-nav=""
-      className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-2"
-    >
-      <CompactButton
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(BUTTON, TEXT_ACTION_PRESS)}
-        disabled={!canBack}
-        onClick={onBack}
-      >
-        <Icon name="ChevronLeft" aria-hidden data-icon="inline-start" className="size-3.5!" />
-        Back
-      </CompactButton>
-      <CompactButton
-        ref={nextRef}
-        type="button"
-        size="sm"
-        variant={next.lit ? "default" : "outline"}
-        className={cn(BUTTON, next.lit && PRIMARY)}
-        disabled={!next.enabled}
-        aria-description={next.lit ? undefined : next.locked}
-        onClick={next.run}
-      >
-        {next.label}
-        <Icon name={next.icon} aria-hidden data-icon="inline-end" className="size-3.5!" />
-      </CompactButton>
-      <SnoozeMenu
-        onSnooze={later}
-        trigger={
-          <CompactButton
-            type="button"
-            size="sm"
-            variant="ghost"
-            tone="muted"
-            className={cn(
-              BUTTON,
-              TEXT_ACTION_PRESS,
-              "ml-auto shrink-0 whitespace-nowrap max-sm:ml-0",
-              onDismiss === undefined && "max-sm:col-span-full",
-            )}
-            aria-keyshortcuts="L"
-            title="Remind me later — pick when it comes back (L: in 1 hour)"
-            data-captain-snooze=""
-          >
-            <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-            <span>Remind me later</span>
-          </CompactButton>
-        }
-      />
-      {onDismiss === undefined ? null : <DismissButton onDismiss={onDismiss} />}
-    </div>
+    </section>
   );
 }
 
@@ -506,7 +438,6 @@ function StepControl({
   outcome: StepOutcome | null;
   onMark: (outcome: StepOutcome) => Promise<boolean>;
   onError: (message: string | null) => void;
-  /** A value was handed over; `hadFocus` says the form held focus when the user sent it. */
   onSubmitted: (hadFocus: boolean) => void;
 }) {
   switch (action.kind) {
@@ -516,17 +447,16 @@ function StepControl({
       const label = action.label ?? "Done";
       return outcome === null ? (
         <div className="flex min-w-0 max-sm:grid max-sm:grid-cols-1">
-          <CompactButton
-            type="button"
-            size="sm"
-            className={cn(BUTTON, PRIMARY, "max-w-full min-w-0")}
+          <StepButton
+            primary
+            icon="Check"
+            className="max-w-full min-w-0"
             onClick={() => onMark({ kind: "done" })}
           >
-            <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
             <span className="min-w-0 truncate" title={label}>
               {label}
             </span>
-          </CompactButton>
+          </StepButton>
         </div>
       ) : (
         <StepNote icon="CircleCheck" done>
@@ -543,26 +473,19 @@ function StepControl({
           {action.options.map((option) => {
             const chosen = outcome?.kind === "chose" && outcome.option === option;
             return (
-              <CompactButton
+              <StepButton
                 key={option}
-                type="button"
-                size="sm"
                 aria-pressed={chosen}
                 variant={chosen ? "default" : "outline"}
-                className={cn(
-                  BUTTON,
-                  chosen && PRIMARY,
-                  "h-auto min-h-7 max-w-full min-w-0 py-1 text-left max-sm:grow",
-                )}
+                primary={chosen}
+                icon={chosen ? "Check" : undefined}
+                className="h-auto min-h-7 max-w-full min-w-0 py-1 text-left max-sm:grow"
                 onClick={() => onMark({ kind: "chose", option })}
               >
-                {chosen ? (
-                  <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-                ) : null}
                 <span className="min-w-0 truncate" title={option}>
                   {option}
                 </span>
-              </CompactButton>
+              </StepButton>
             );
           })}
         </fieldset>
@@ -617,48 +540,53 @@ function LinkControl({
   };
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-1">
-      <CompactButton
-        type="button"
-        size="sm"
+      <StepButton
         variant={outcome === null ? "default" : "outline"}
-        className={cn(BUTTON, outcome === null && PRIMARY, "max-w-full min-w-0")}
+        primary={outcome === null}
+        icon={action.bbBrowser ? "Globe" : "ExternalLink"}
+        className="max-w-full min-w-0"
         aria-description={`Opens ${host}`}
         title={`Opens ${host}${action.bbBrowser ? " through bb" : ""}`}
         onClick={open}
       >
-        <Icon
-          name={action.bbBrowser ? "Globe" : "ExternalLink"}
-          aria-hidden
-          data-icon="inline-start"
-          className="size-3.5!"
-        />
         {/* The host gives way first, so a narrow panel keeps the label whole; the
             label truncates only past the button, less its icon and gap. */}
         <span className="max-w-[calc(100%-1.25rem)] shrink-0 truncate">{label}</span>
         <span className="min-w-0 truncate font-normal opacity-60">{host}</span>
-      </CompactButton>
+      </StepButton>
       {outcome !== null ? (
         <StepNote icon="CircleCheck" done>
           {outcome.kind === "opened" ? "Opened" : "Done"}
         </StepNote>
       ) : unconfirmed !== null && check.ok ? (
-        <ConfirmOpen
-          why={unconfirmed}
-          url={check.url}
-          host={host}
-          onDone={() => void onMark({ kind: "done" })}
-        />
+        // The page may not have opened: offer it as a plain link, and Done for the user to confirm.
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground max-sm:grid max-sm:grid-cols-1">
+          <output>{UNCONFIRMED_TEXT[unconfirmed]}</output>
+          <a
+            href={check.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(TAP, "min-w-0 truncate text-foreground underline underline-offset-2")}
+          >
+            {`Open ${host}`}
+          </a>
+          <StepButton
+            variant="outline"
+            className={TEXT_ACTION_PRESS}
+            onClick={() => void onMark({ kind: "done" })}
+          >
+            Done
+          </StepButton>
+        </div>
       ) : (
-        <CompactButton
-          type="button"
-          size="sm"
+        <StepButton
           variant="ghost"
           tone="muted"
-          className={cn(BUTTON, TEXT_ACTION_PRESS)}
+          className={TEXT_ACTION_PRESS}
           onClick={() => void onMark({ kind: "done" })}
         >
           Already done
-        </CompactButton>
+        </StepButton>
       )}
     </div>
   );
@@ -694,51 +622,6 @@ function openStepPage(
   return "opened";
 }
 
-/** The page may not have opened: offer it as a plain link, and Done for the user to confirm. */
-function ConfirmOpen({
-  why,
-  url,
-  host,
-  onDone,
-}: {
-  why: Unconfirmed;
-  url: string;
-  host: string;
-  onDone: () => void;
-}) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground max-sm:grid max-sm:grid-cols-1">
-      <output>{UNCONFIRMED_TEXT[why]}</output>
-      <a
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className={cn(TAP, "min-w-0 truncate text-foreground underline underline-offset-2")}
-      >
-        {`Open ${host}`}
-      </a>
-      <CompactButton
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(BUTTON, TEXT_ACTION_PRESS)}
-        onClick={onDone}
-      >
-        Done
-      </CompactButton>
-    </div>
-  );
-}
-
-/** What a secret step says when it has no box to show. */
-const SECRET_NOTE = {
-  unbound: (action: SecretAction) =>
-    `Waiting for the request. Captain or the task's crew runs bb secret request for ${action.name} into ${pathTail(action.env)}, then binds it to this step.`,
-  cancelled: (action: SecretAction) =>
-    `Request cancelled. Captain or the task's crew runs a new bb secret request for ${action.name} and binds it to this step.`,
-  checking: () => "Checking the secret request…",
-} as const;
-
 /** A muted status under a step, with its glyph: sentences, so they wrap. */
 function StepNote({
   icon,
@@ -771,6 +654,7 @@ function StepNote({
  * A secret step's state from the server, and the masked box while its bound
  * request is pending. The box is keyed by the bound request, so a new
  * binding starts empty; a value is only ever handed to that request.
+ * A live binding the read has not covered yet is `checking`, never `sent`.
  */
 function SecretBox({
   ask,
@@ -783,28 +667,38 @@ function SecretBox({
   index: number;
   action: SecretAction;
   onError: (message: string | null) => void;
-  /** This box handed its value over; the stepper moves focus on once the step is sent. */
   /** A value was handed over; `hadFocus` says the form held focus when the user sent it. */
   onSubmitted: (hadFocus: boolean) => void;
 }) {
-  const view = useSecretView(ask, index);
+  const { secretSteps, refetch } = useContext(StepRequestsContext);
+  const binding = stepBinding(ask.stepProgress ?? null, index);
+  const live = binding !== null && binding.cancelled !== true ? binding : null;
+  const status: SecretStepStatus =
+    live === null
+      ? "checking"
+      : (secretSteps?.find(
+          (each) =>
+            each.askId === ask.id && each.step === index && each.interaction === live.interaction,
+        )?.status ?? "checking");
   // The request this box handed a value to; until the server reads it, the step says checking.
   const [handed, setHanded] = useState<string | null>(null);
-  const bound = view.kind === "bound" ? view : null;
-  const checking =
-    bound !== null && (bound.status === "checking" || handed === bound.binding.interaction);
-  const retry = useRecheck(
-    checking,
-    `${bound?.binding.interaction}:${bound?.status}:${handed}`,
-    view.refetch,
-  );
-  if (view.kind === "unbound")
-    return <StepNote icon="Lock">{SECRET_NOTE.unbound(action)}</StepNote>;
-  if (view.kind === "cancelled" || bound?.status === "cancelled") {
-    return <StepNote icon="CircleX">{SECRET_NOTE.cancelled(action)}</StepNote>;
+  const checking = live !== null && (status === "checking" || handed === live.interaction);
+  const retry = useRecheck(checking, `${live?.interaction}:${status}:${handed}`, refetch);
+  if (binding === null) {
+    return (
+      <StepNote icon="Lock">
+        {`Waiting for the request. Captain or the task's crew runs bb secret request for ${action.name} into ${pathTail(action.env)}, then binds it to this step.`}
+      </StepNote>
+    );
   }
-  if (bound === null) return null;
-  if (bound.status === "sent")
+  if (live === null || status === "cancelled") {
+    return (
+      <StepNote icon="CircleX">
+        {`Request cancelled. Captain or the task's crew runs a new bb secret request for ${action.name} and binds it to this step.`}
+      </StepNote>
+    );
+  }
+  if (status === "sent")
     return (
       <StepNote icon="CircleCheck" done>
         {SENT_TEXT(action)}
@@ -813,16 +707,16 @@ function SecretBox({
   // Checking keeps the same form, disabled, so the card holds its height and Back and Finish stay put.
   return (
     <SecretForm
-      key={`${index}:${bound.binding.threadId}:${bound.binding.interaction}`}
+      key={`${index}:${live.threadId}:${live.interaction}`}
       action={action}
-      binding={bound.binding}
+      binding={live}
       checking={checking}
       onRetry={retry}
       onHanded={(hadFocus) => {
-        setHanded(bound.binding.interaction);
+        setHanded(live.interaction);
         onSubmitted(hadFocus);
         // The server reads the request by id and records sent; read it now.
-        view.refetch();
+        refetch();
       }}
       onError={onError}
     />
@@ -891,21 +785,6 @@ function SecretForm({
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const send = async (hadFocus: boolean) => {
-    try {
-      await sdk.threads.interactions.respond({
-        threadId: binding.threadId,
-        interactionId: binding.interaction,
-        value: { values: { [action.name]: value } },
-      });
-    } catch {
-      // The error may echo the request; say only that it failed.
-      return "The secret request did not take it. It may have expired; ask Captain to run a new one and bind it.";
-    }
-    setValue("");
-    onHanded(hadFocus);
-    return null;
-  };
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // Read before Send goes disabled: Chrome then drops focus to the page.
@@ -916,7 +795,19 @@ function SecretForm({
     setSending(true);
     onError(null);
     try {
-      setProblem(await send(hadFocus));
+      await sdk.threads.interactions.respond({
+        threadId: binding.threadId,
+        interactionId: binding.interaction,
+        value: { values: { [action.name]: value } },
+      });
+      setValue("");
+      onHanded(hadFocus);
+      setProblem(null);
+    } catch {
+      // The error may echo the request; say only that it failed.
+      setProblem(
+        "The secret request did not take it. It may have expired; ask Captain to run a new one and bind it.",
+      );
     } finally {
       setSending(false);
     }
@@ -977,30 +868,22 @@ function SecretForm({
         data-captain-secret-actions=""
         className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto]"
       >
-        <CompactButton
-          type="submit"
-          size="sm"
-          className={cn(BUTTON, PRIMARY, "min-w-0")}
-          disabled={disabled}
-        >
-          <Icon name="Lock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+        <StepButton type="submit" primary icon="Lock" className="min-w-0" disabled={disabled}>
           <span className="min-w-0 truncate">
             {sending ? "Sending…" : checking ? "Checking…" : "Send to secret request"}
           </span>
-        </CompactButton>
+        </StepButton>
         {checking ? (
           <>
-            <output className="sr-only">{SECRET_NOTE.checking()}</output>
-            <CompactButton
-              type="button"
-              size="sm"
+            <output className="sr-only">Checking the secret request…</output>
+            <StepButton
               variant="ghost"
               tone="muted"
-              className={cn(BUTTON, TEXT_ACTION_PRESS)}
+              className={TEXT_ACTION_PRESS}
               onClick={onRetry}
             >
               Retry
-            </CompactButton>
+            </StepButton>
           </>
         ) : problem === null ? null : (
           <span className="min-w-0 text-2xs text-destructive max-sm:col-span-2">{problem}</span>

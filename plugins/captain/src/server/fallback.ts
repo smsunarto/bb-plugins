@@ -3,15 +3,16 @@ import { rungLabel, type LadderRole } from "../contract/ladder.ts";
 import type { CheckDeps } from "./check.ts";
 import {
   crewOnTask,
+  findCaptainRepo,
   joinCrew,
+  memoOnce,
   readCrew,
   steer,
-  taskPrefix,
   type CrewMetadata,
   type CrewThread,
   type ListedThread,
 } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
+import { errorMessage, withDeadline } from "./deadline.ts";
 import {
   pickRung,
   readPool,
@@ -119,7 +120,13 @@ export async function runFallbacks(
     ));
   signal?.throwIfAborted();
   const crew = joinCrew(deps, threads, rows, metaByThread);
-  const reads = passReads(deps, signal, options);
+  const pass: FallbackPass = {
+    deps,
+    captain,
+    reads: passReads(deps, signal, options),
+    now,
+    signal,
+  };
   for (const member of crew.filter((entry) => failed.includes(entry.thread))) {
     signal?.throwIfAborted();
     const verdict = await judge(deps, member, now, signal);
@@ -136,18 +143,26 @@ export async function runFallbacks(
       }
       continue;
     }
-    await open(deps, captain, member, reads, now, verdict.turnSeq, signal);
+    await open(pass, member, verdict.turnSeq);
   }
 
   signal?.throwIfAborted();
-  const lines = await advanceOpenFallbacks(deps, captain, crew, reads, now, signal);
+  const lines = await advanceOpenFallbacks(pass, crew);
   if (lines.length === 0) {
     signal?.throwIfAborted();
     return;
   }
-  await sendFallbackWakes(deps, captain, lines, now, signal);
+  await sendFallbackWakes(pass, lines);
   signal?.throwIfAborted();
 }
+
+type FallbackPass = {
+  deps: CheckDeps;
+  captain: Captain;
+  reads: Reads;
+  now: number;
+  signal?: AbortSignal;
+};
 
 type WakeEntry = { key: string; failedThreadId: string; line: string };
 
@@ -162,19 +177,16 @@ function releaseClaimedNotices(deps: CheckDeps, lines: readonly WakeEntry[], now
 }
 
 async function advanceOpenFallbacks(
-  deps: CheckDeps,
-  captain: Captain,
+  pass: FallbackPass,
   passCrew: readonly CrewThread[],
-  reads: Reads,
-  now: number,
-  signal?: AbortSignal,
 ): Promise<WakeEntry[]> {
+  const { deps, captain, now, signal } = pass;
   const lines: WakeEntry[] = [];
   try {
     for (const fallback of deps.store.openFallbacks(captain.threadId)) {
       signal?.throwIfAborted();
       await deps.taskGuard(fallback.taskKey, (waited) =>
-        advance(deps, captain, fallback, waited ? null : passCrew, reads, signal),
+        advance(pass, fallback, waited ? null : passCrew),
       );
       signal?.throwIfAborted();
       const after = deps.store.fallback(fallback.failedThreadId);
@@ -193,13 +205,8 @@ async function advanceOpenFallbacks(
   }
 }
 
-async function sendFallbackWakes(
-  deps: CheckDeps,
-  captain: Captain,
-  lines: readonly WakeEntry[],
-  now: number,
-  signal?: AbortSignal,
-): Promise<void> {
+async function sendFallbackWakes(pass: FallbackPass, lines: readonly WakeEntry[]): Promise<void> {
+  const { deps, captain, now, signal } = pass;
   if (signal?.aborted) {
     releaseClaimedNotices(deps, lines, now);
     signal.throwIfAborted();
@@ -215,7 +222,7 @@ async function sendFallbackWakes(
   } catch (error) {
     releaseClaimedNotices(deps, lines, now);
     if (signal?.aborted) throw error;
-    deps.bb.log.warn(`fallback wake for ${captain.threadId} not sent: ${(error as Error).message}`);
+    deps.bb.log.warn(`fallback wake for ${captain.threadId} not sent: ${errorMessage(error)}`);
   }
 }
 
@@ -231,13 +238,10 @@ type Reads = {
 };
 
 function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions): Reads {
-  let pool: Promise<PoolView | null> | undefined;
-  let presets: Promise<RoleSource[]> | undefined;
-  let projects: Promise<TasksProject[]> | undefined;
   return {
-    pool: () => (pool ??= readPool(deps.bb)),
-    presets: () => (presets ??= roleSources(deps)),
-    projects: () => (projects ??= deps.tasks.listProjects()),
+    pool: memoOnce(() => readPool(deps.bb)),
+    presets: memoOnce(() => roleSources(deps)),
+    projects: memoOnce(() => deps.tasks.listProjects()),
     checks: createCheckReader(deps.bb, {
       signal,
       totalBudgetMs: options?.totalBudgetMs ?? FALLBACK_CHECK_BUDGET_MS,
@@ -400,29 +404,16 @@ export function endsOnAgyQuotaNotice(text: string): boolean {
   return last !== undefined && AGY_QUOTA_NOTICE.test(last.trim());
 }
 
-/** An idle agy thread's verdict: `fallback` when its last turn ended on the quota notice. */
+/**
+ * An idle agy thread's verdict: `fallback` when its last `turn/completed`
+ * ended on agy's quota notice as its final item (read newest first, with no
+ * other turn's end between them) and no closed fallback already answered it.
+ */
 async function judgeAgyTurn(
   deps: CheckDeps,
   threadId: string,
   signal?: AbortSignal,
 ): Promise<Verdict> {
-  const last = await lastAgyTurn(deps, threadId, signal);
-  const floor = deps.store.agyFloorSeq(threadId);
-  // A turn a closed fallback already answered is never judged again.
-  const fresh = last.seq !== null && (floor === null || last.seq > floor);
-  return verdict(last.quota && fresh ? "fallback" : "no", last.seq);
-}
-
-/**
- * The thread's last `turn/completed` seq, and whether that turn ended on
- * agy's quota notice as its final item: read newest first, the item must come
- * right before the turn's end, with no other turn's end between them.
- */
-async function lastAgyTurn(
-  deps: CheckDeps,
-  threadId: string,
-  signal?: AbortSignal,
-): Promise<{ seq: number | null; quota: boolean }> {
   const [turn, item] = await withDeadline(
     (sig) =>
       deps.bb.sdk.threads.events.list({
@@ -435,26 +426,26 @@ async function lastAgyTurn(
     SPAWN_SDK_DEADLINE_MS,
     signal,
   );
-  if (turn?.type !== "turn/completed") return { seq: null, quota: false };
+  if (turn?.type !== "turn/completed") return verdict("no");
   const seq = turn.seq;
   // An interrupted or empty last turn has no item: the second event read is the turn before's end.
-  if (item?.type !== "item/completed") return { seq, quota: false };
+  if (item?.type !== "item/completed") return verdict("no", seq);
   const completed = (item.data as { item?: { type?: unknown; text?: unknown } }).item;
   const quota =
     completed?.type === "agentMessage" &&
     typeof completed.text === "string" &&
     endsOnAgyQuotaNotice(completed.text);
-  return { seq, quota };
+  const floor = deps.store.agyFloorSeq(threadId);
+  // A turn a closed fallback already answered is never judged again.
+  return verdict(quota && (floor === null || seq > floor) ? "fallback" : "no", seq);
 }
 
 type OwnershipCheck = { kind: "ok"; bbProjectId: string } | { kind: "wait" } | { kind: "refused" };
 
 function refuseFallbackOwnership(
-  deps: CheckDeps,
+  { deps, now, signal }: FallbackPass,
   member: CrewThread,
   reason: string,
-  now: number,
-  signal?: AbortSignal,
 ): OwnershipCheck {
   deps.bb.log.warn(`fallback for ${member.thread.id} refused: ${reason}`);
   signal?.throwIfAborted();
@@ -462,17 +453,11 @@ function refuseFallbackOwnership(
   return { kind: "refused" };
 }
 
-function findCaptainRepo(captain: Captain, taskKey: string) {
-  return captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(taskKey));
-}
-
 function recordFallbackRow(
-  deps: CheckDeps,
-  captain: Captain,
+  { deps, captain, now }: FallbackPass,
   member: CrewThread,
   binding: CandidateBinding,
   taskKey: string,
-  now: number,
   heldSeq: number | null,
   target: { toRung: number | null; toLabel: string | null; skipped: string[] },
 ): void {
@@ -493,37 +478,27 @@ function recordFallbackRow(
 }
 
 async function ownedBbProjectId(
-  deps: CheckDeps,
-  captain: Captain,
+  pass: FallbackPass,
   member: CrewThread,
   task: { key: string; projectId?: string },
-  reads: Reads,
-  now: number,
-  signal?: AbortSignal,
 ): Promise<OwnershipCheck> {
+  const { deps, captain, reads, signal } = pass;
   const repo = findCaptainRepo(captain, task.key);
   if (repo === undefined) {
-    return refuseFallbackOwnership(
-      deps,
-      member,
-      `${task.key} is not in this Captain's repos`,
-      now,
-      signal,
-    );
+    return refuseFallbackOwnership(pass, member, `${task.key} is not in this Captain's repos`);
   }
   const projects = await reads.projects().catch((error: unknown) => {
     if (signal?.aborted) throw error;
     deps.bb.log.warn(
-      `fallback for ${member.thread.id} waits for the next pass: Tasks projects not read (${(error as Error).message})`,
+      `fallback for ${member.thread.id} waits for the next pass: Tasks projects not read (${errorMessage(error)})`,
     );
     return null;
   });
   if (projects === null) return { kind: "wait" };
   const check = checkOwnedProject(repo, task, projects);
-  if (!check.ok) {
-    return refuseFallbackOwnership(deps, member, check.reason, now, signal);
-  }
-  return { kind: "ok", bbProjectId: check.linkedBbProjectId };
+  return check.ok
+    ? { kind: "ok", bbProjectId: check.linkedBbProjectId }
+    : refuseFallbackOwnership(pass, member, check.reason);
 }
 
 type CandidateBinding = {
@@ -563,22 +538,14 @@ function candidateBinding(member: CrewThread): CandidateBinding | null {
 }
 
 async function resolveUnattachedTask(
-  deps: CheckDeps,
-  captain: Captain,
+  pass: FallbackPass,
   member: CrewThread,
   binding: CandidateBinding,
-  now: number,
   heldSeq: number | null,
-  signal?: AbortSignal,
 ): Promise<{ kind: "ok"; taskKey: string; projectId: string | undefined } | { kind: "stop" }> {
+  const { deps, captain, signal } = pass;
   if (findCaptainRepo(captain, binding.taskKey) === undefined) {
-    refuseFallbackOwnership(
-      deps,
-      member,
-      `${binding.taskKey} is not in this Captain's repos`,
-      now,
-      signal,
-    );
+    refuseFallbackOwnership(pass, member, `${binding.taskKey} is not in this Captain's repos`);
     return { kind: "stop" };
   }
   let task: TasksTask | null;
@@ -587,13 +554,13 @@ async function resolveUnattachedTask(
   } catch (error) {
     if (signal?.aborted) throw error;
     deps.bb.log.warn(
-      `fallback for ${member.thread.id} waits for the next pass: task not read (${(error as Error).message})`,
+      `fallback for ${member.thread.id} waits for the next pass: task not read (${errorMessage(error)})`,
     );
     return { kind: "stop" };
   }
   signal?.throwIfAborted();
   if (task === null) {
-    recordFallbackRow(deps, captain, member, binding, binding.taskKey, now, heldSeq, {
+    recordFallbackRow(pass, member, binding, binding.taskKey, heldSeq, {
       toRung: null,
       toLabel: null,
       skipped: ["task not found"],
@@ -612,42 +579,17 @@ async function resolveUnattachedTask(
  * past the one picked, are never read. `heldSeq`, set for an idle agy quota
  * turn, holds the thread as failed until it runs again.
  */
-async function open(
-  deps: CheckDeps,
-  captain: Captain,
-  member: CrewThread,
-  reads: Reads,
-  now: number,
-  heldSeq: number | null,
-  signal?: AbortSignal,
-): Promise<void> {
+async function open(pass: FallbackPass, member: CrewThread, heldSeq: number | null): Promise<void> {
+  const { deps, reads, now, signal } = pass;
   const binding = candidateBinding(member);
   if (binding === null) return;
-  let taskKey = binding.taskKey;
-  let projectId = binding.projectId;
+  let { taskKey, projectId } = binding;
   if (member.rows[0] === undefined) {
-    const resolved = await resolveUnattachedTask(
-      deps,
-      captain,
-      member,
-      binding,
-      now,
-      heldSeq,
-      signal,
-    );
+    const resolved = await resolveUnattachedTask(pass, member, binding, heldSeq);
     if (resolved.kind !== "ok") return;
-    taskKey = resolved.taskKey;
-    projectId = resolved.projectId;
+    ({ taskKey, projectId } = resolved);
   }
-  const ownership = await ownedBbProjectId(
-    deps,
-    captain,
-    member,
-    { key: taskKey, projectId },
-    reads,
-    now,
-    signal,
-  );
+  const ownership = await ownedBbProjectId(pass, member, { key: taskKey, projectId });
   if (ownership.kind !== "ok") return;
   const { role, from } = binding;
   const ladder = roleLadder(deps.store, role).rungs;
@@ -673,7 +615,7 @@ async function open(
     return;
   }
   signal?.throwIfAborted();
-  recordFallbackRow(deps, captain, member, binding, taskKey, now, heldSeq, {
+  recordFallbackRow(pass, member, binding, taskKey, heldSeq, {
     toRung: choice.rung,
     toLabel: choice.rung === null ? null : rungLabel(choice.spec),
     skipped: choice.skipped,
@@ -724,44 +666,32 @@ function findExistingFallbackRestart(
   );
 }
 
-async function reconcileExistingRestart(
-  deps: CheckDeps,
-  captain: Captain,
-  existing: CrewThread,
-  reads: Reads,
-  signal?: AbortSignal,
-): Promise<string> {
-  if (existing.meta === null) {
-    const pushNote = await applyPushLevel(deps.bb, existing.thread.id, signal);
-    if (pushNote !== null) deps.bb.log.info(pushNote);
-    return existing.thread.id;
-  }
-  if (isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)) {
-    const notes = await reconcileCrewMember(deps, captain, existing, {
-      listProjects: reads.projects,
-      signal,
-    });
-    for (const note of notes) deps.bb.log.info(note);
-  }
-  return existing.thread.id;
-}
-
 async function restartOrRetryFallback(
-  deps: CheckDeps,
-  captain: Captain,
+  pass: FallbackPass,
   fallback: Fallback,
   role: LadderRole,
   passCrew: readonly CrewThread[] | null,
-  reads: Reads,
-  signal?: AbortSignal,
 ): Promise<string> {
+  const { deps, captain, reads, signal } = pass;
   if (findCaptainRepo(captain, fallback.taskKey) === undefined) {
     throw new Error(`${fallback.taskKey} is not in this Captain's repos`);
   }
   const crew = passCrew ?? (await readCrew(deps, captain.threadId, signal));
   const existing = findExistingFallbackRestart(deps, captain.threadId, crew, fallback, role);
   if (existing !== undefined) {
-    return reconcileExistingRestart(deps, captain, existing, reads, signal);
+    const notes =
+      existing.meta === null
+        ? [await applyPushLevel(deps.bb, existing.thread.id, signal)].filter(
+            (n): n is string => n !== null,
+          )
+        : isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)
+          ? await reconcileCrewMember(deps, captain, existing, {
+              listProjects: reads.projects,
+              signal,
+            })
+          : [];
+    for (const note of notes) deps.bb.log.info(note);
+    return existing.thread.id;
   }
   const toRung = fallback.toRung;
   if (toRung === null) throw new Error("fallback without a target rung");
@@ -792,26 +722,16 @@ async function restartOrRetryFallback(
  * created by an earlier pass), then archive the failed one.
  */
 async function advance(
-  deps: CheckDeps,
-  captain: Captain,
+  pass: FallbackPass,
   fallback: Fallback,
   passCrew: readonly CrewThread[] | null,
-  reads: Reads,
-  signal?: AbortSignal,
 ): Promise<void> {
+  const { deps, signal } = pass;
   if (fallback.toRung === null) return;
   const role = fallback.role as LadderRole;
   try {
     if (fallback.newThreadId === null) {
-      const threadId = await restartOrRetryFallback(
-        deps,
-        captain,
-        fallback,
-        role,
-        passCrew,
-        reads,
-        signal,
-      );
+      const threadId = await restartOrRetryFallback(pass, fallback, role, passCrew);
       signal?.throwIfAborted();
       deps.store.setFallbackThread(fallback.failedThreadId, threadId);
     }
@@ -832,7 +752,7 @@ async function advance(
     }
     // Tasks or bb paused this fallback; keep what is done so earlier claimed wakes still send.
     deps.bb.log.warn(
-      `fallback for ${fallback.failedThreadId} paused, next pass retries: ${(error as Error).message}`,
+      `fallback for ${fallback.failedThreadId} paused, next pass retries: ${errorMessage(error)}`,
     );
   }
 }

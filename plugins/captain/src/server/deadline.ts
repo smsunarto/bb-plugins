@@ -113,6 +113,40 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Run at most one async pass per key; calls arriving mid-pass coalesce into one trailing pass. */
+export function createKeyedPass(
+  run: (key: string) => Promise<void>,
+  options: { signal?: AbortSignal; onError?: (key: string, error: unknown) => void } = {},
+): (key: string) => Promise<void> {
+  const passes = new Map<string, { again: boolean; promise: Promise<void> }>();
+  return (key: string): Promise<void> => {
+    if (options.signal?.aborted) return Promise.resolve();
+    const running = passes.get(key);
+    if (running !== undefined) {
+      running.again = true;
+      return running.promise;
+    }
+    const pass = { again: false, promise: Promise.resolve() };
+    pass.promise = (async () => {
+      try {
+        do {
+          pass.again = false;
+          try {
+            await run(key);
+          } catch (error) {
+            if (options.onError) options.onError(key, error);
+            else throw error;
+          }
+        } while (pass.again && !options.signal?.aborted);
+      } finally {
+        if (passes.get(key) === pass) passes.delete(key);
+      }
+    })();
+    passes.set(key, pass);
+    return pass.promise;
+  };
+}
+
 /**
  * Poll `read` every `ms` until `signal` aborts, calling `onChange` whenever the
  * non-null signature differs from the previous one (the first non-null read

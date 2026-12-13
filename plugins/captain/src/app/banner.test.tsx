@@ -21,14 +21,19 @@ import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import {
   CAPTAIN,
+  EMPTY_TASKS,
   cleanupBannerTest,
   deferred,
+  fileChange,
   loadCaptainSlots,
   makeAsk,
   makeBlocked,
+  makeHealth,
   makeShipAsk,
+  makeShipChecks,
   makeShipSummary,
   makeTaskItem,
+  mockMatchMedia,
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 
@@ -122,20 +127,7 @@ const access: QueueItem = {
   options: ["Grant read-only", "Grant read-write"],
 };
 
-type ActiveTasksListing = {
-  tasks: CaptainTaskItem[];
-  total: number;
-  truncated: boolean;
-  crewError: string | null;
-  unavailable: string[];
-};
-
-const fileChange = (
-  path: string,
-  additions: number,
-  deletions: number,
-  status: "added" | "modified" = "modified",
-) => ({ path, previousPath: null, status, additions, deletions, binary: false });
+type ActiveTasksListing = typeof EMPTY_TASKS;
 
 function mockScrollTop(el: HTMLElement) {
   let value = 0;
@@ -173,11 +165,7 @@ const expectBrowserLink = (el: HTMLElement, url: string) => {
 };
 
 const activeListing = (overrides: Partial<ActiveTasksListing> = {}): ActiveTasksListing => ({
-  tasks: [],
-  total: 0,
-  truncated: false,
-  crewError: null,
-  unavailable: [],
+  ...EMPTY_TASKS,
   ...overrides,
 });
 
@@ -241,21 +229,6 @@ function directShipSummary(overrides: Parameters<typeof makeShipSummary>[0] = {}
   });
 }
 
-function makeHealth(overrides: Partial<Extract<QueueItem, { kind: "health" }>>): QueueItem {
-  return {
-    kind: "health",
-    key: `health:${CAPTAIN}:7000`,
-    title: "Captain thread errored",
-    detail: null,
-    task: null,
-    since: NOW,
-    action: { kind: "retry-thread", threadId: CAPTAIN },
-    snoozedUntil: null,
-    skipOrder: null,
-    ...overrides,
-  };
-}
-
 function render(
   threadId: string,
   asks: QueueItem[] | (() => QueueItem[]),
@@ -278,7 +251,7 @@ function render(
     }) => ShipReviewResult | Promise<ShipReviewResult>;
   } = {},
 ) {
-  const { slot, calls, of } = renderCaptainBanner(banner, {
+  return renderCaptainBanner(banner, {
     threadId,
     captains: options.captains,
     asks,
@@ -290,26 +263,39 @@ function render(
         if (options.crewFails) throw new Error("bb did not answer");
         return { items: options.crew ?? [] };
       },
-      activeTasks: () => {
-        if (options.tasksListing) return options.tasksListing();
-        const fails =
-          typeof options.tasksFails === "function" ? options.tasksFails() : options.tasksFails;
-        if (fails) throw new Error("Tasks did not answer");
-        const list = typeof options.tasks === "function" ? options.tasks() : (options.tasks ?? []);
-        return {
-          tasks: list,
-          total: list.length,
-          truncated: false,
-          crewError: null,
-          unavailable: [],
-        };
-      },
-      ...(options.resolve === undefined ? {} : { resolveAsk: options.resolve }),
-      ...(options.shipReview === undefined ? {} : { shipReview: options.shipReview }),
+      ...(options.tasksListing || options.tasksFails
+        ? {
+            activeTasks: () => {
+              if (options.tasksListing) return options.tasksListing();
+              if (
+                typeof options.tasksFails === "function" ? options.tasksFails() : options.tasksFails
+              ) {
+                throw new Error("Tasks did not answer");
+              }
+              const list =
+                typeof options.tasks === "function" ? options.tasks() : (options.tasks ?? []);
+              return activeListing({ tasks: list, total: list.length });
+            },
+          }
+        : {}),
+      ...(options.resolve && { resolveAsk: options.resolve }),
+      ...(options.shipReview && { shipReview: options.shipReview }),
     },
   });
-  return { slot, calls, of };
 }
+
+const renderShipAsk = (
+  summary: Parameters<typeof makeShipAsk>[0],
+  shipReview?: NonNullable<Parameters<typeof render>[2]>["shipReview"],
+) =>
+  render(CAPTAIN, [makeShipAsk(summary, { task: "PLUG-8", since: decision.since })], {
+    shipReview: shipReview ?? (() => ({ summary, unavailableReason: null })),
+  });
+
+const expectShipDemoted = (slot: RenderResult["slot"]) => {
+  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
+  expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+};
 
 async function renderCard(
   items: Parameters<typeof render>[1] = [decision],
@@ -1338,7 +1324,7 @@ test.each([
   async ({ status, expectedText, variantStatus }) => {
     const summary = directShipSummary({
       reviewRounds: status === "passed" ? 2 : null,
-      checks: {
+      checks: makeShipChecks({
         status,
         passed: status === "passed" ? 3 : 2,
         pending: status === "pending" ? 1 : 0,
@@ -1349,13 +1335,10 @@ test.each([
           { name: "Build", state: "passed", url: null },
           { name: "Test", state: status, url: null },
         ],
-      },
+      }),
       checksCapturedAt: NOW - 30_000,
     });
-    const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
-    const { slot } = render(CAPTAIN, [shipItem], {
-      shipReview: () => ({ summary, unavailableReason: null }),
-    });
+    const { slot } = renderShipAsk(summary);
     await slot.findByTestId("ship-work-summary");
     const badge = slot.queryByTestId("ship-checks-badge");
     if (expectedText === null) {
@@ -1375,8 +1358,7 @@ test.each([
     } else if (status === "failed") {
       expect(shipText).toContain("Review passed");
       expect(shipText).not.toContain("rounds");
-      expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
-      expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+      expectShipDemoted(slot);
     }
   },
 );
@@ -1390,32 +1372,18 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
     files: [fileChange("src/reviewed.ts", 12, 0, "added")],
     totalAdditions: 12,
     totalDeletions: 0,
-    checks: {
-      status: "passed",
-      passed: 2,
-      pending: 0,
-      failed: 0,
-      total: 2,
-      items: [{ name: "Test", state: "passed", url: null }],
-    },
+    checks: makeShipChecks({ passed: 2 }),
     checksStale: true,
     headMoved: { currentHead: "9".repeat(40), source: "branch" },
   });
-  const { slot } = render(
-    CAPTAIN,
-    [makeShipAsk(summary, { task: "PLUG-8", since: decision.since })],
-    {
-      shipReview: () => ({ summary, unavailableReason: null }),
-    },
-  );
+  const { slot } = renderShipAsk(summary);
   const card = await slot.findByTestId("captain-ship-ask");
   expect(card.textContent).toContain("Branch moved to 9999999");
   expect(card.textContent).toContain("showing reviewed 1111111 only");
   const checksBadge = await slot.findByTestId("ship-checks-badge");
   expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
   expect(checksBadge.textContent).toContain("stale");
-  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
-  expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+  expectShipDemoted(slot);
 });
 
 test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, hides free-text note, and View diff opens direct-ship compare", async () => {
@@ -1432,21 +1400,10 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
     files: [fileChange("src/a.ts", 5, 1), fileChange("src/b.ts", 10, 0, "added")],
     totalAdditions: 15,
     totalDeletions: 1,
-    checks: {
-      status: "passed",
-      passed: 6,
-      pending: 0,
-      failed: 0,
-      total: 6,
-      items: [{ name: "Test", state: "passed", url: null }],
-    },
+    checks: makeShipChecks({ passed: 6 }),
   });
   const pending = deferred<ShipReviewResult>();
-  const { slot } = render(
-    CAPTAIN,
-    [makeShipAsk(summary, { task: "PLUG-8", since: decision.since })],
-    { shipReview: () => pending.promise },
-  );
+  const { slot } = renderShipAsk(summary, () => pending.promise);
   await slot.findByTestId("ship-work-summary");
 
   pending.reject(new Error("gh auth expired"));
@@ -1455,8 +1412,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
   expect(checksBadge.textContent).toContain("stale");
   expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
-  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
-  expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
+  expectShipDemoted(slot);
   expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("PR #999");
 
   // Direct-ship View diff compares the captured mergeBase against the reviewed head, never the moving target branch.
@@ -1479,13 +1435,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
     totalAdditions: 5,
     totalDeletions: 1,
   });
-  const unpinnedSlot = render(
-    CAPTAIN,
-    [makeShipAsk(withoutMergeBase, { task: "PLUG-8", since: decision.since })],
-    {
-      shipReview: () => ({ summary: withoutMergeBase, unavailableReason: null }),
-    },
-  ).slot;
+  const unpinnedSlot = renderShipAsk(withoutMergeBase).slot;
   await unpinnedSlot.findByTestId("ship-work-summary");
   expect(unpinnedSlot.queryByRole("button", { name: "View diff" })).toBeNull();
 });
@@ -1500,16 +1450,10 @@ test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retr
     files: [fileChange("src/no-ci.ts", 3, 1)],
     totalAdditions: 3,
     totalDeletions: 1,
-    checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
+    checks: makeShipChecks({ status: "none", total: 0, items: [] }),
     checksStale: true,
   });
-  const { slot } = render(
-    CAPTAIN,
-    [makeShipAsk(summary, { task: "PLUG-8", since: decision.since })],
-    {
-      shipReview: () => ({ summary, unavailableReason: null }),
-    },
-  );
+  const { slot } = renderShipAsk(summary);
   const checksBadge = await slot.findByTestId("ship-checks-badge");
   expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
   expect(checksBadge.textContent).toContain("No CI checks (stale");
@@ -1696,17 +1640,7 @@ describe("Other… applies the answer rule", () => {
 });
 
 test("exactly 4,000 characters sends; on a touch keyboard Return is a new line", async () => {
-  const realMatchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("coarse"),
-    media: query,
-    onchange: null,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-    addListener: () => undefined,
-    removeListener: () => undefined,
-    dispatchEvent: () => false,
-  })) as unknown as typeof window.matchMedia;
+  const restore = mockMatchMedia((query) => query.includes("coarse"));
   try {
     const { slot, of } = render(CAPTAIN, [decision]);
     const box = await openOther(slot);
@@ -1719,7 +1653,7 @@ test("exactly 4,000 characters sends; on a touch keyboard Return is a new line",
     fireEvent.click(slot.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
   } finally {
-    window.matchMedia = realMatchMedia;
+    restore();
   }
 });
 
@@ -1897,38 +1831,29 @@ test("useNow gates its 30s interval on document.visibilityState and active flag"
   try {
     const view = rtlRender(<Clock active={true} />);
     const shown = () => Number(view.getByTestId("now").textContent);
+    const advance = (ms: number, nextVis?: DocumentVisibilityState) =>
+      act(() => {
+        if (nextVis) {
+          visibility = nextVis;
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+        if (ms) vi.advanceTimersByTime(ms);
+      });
     expect(shown()).toBe(1_000_000);
-
     // Visible + active: ticks every 30s.
-    act(() => {
-      vi.advanceTimersByTime(30_000);
-    });
+    advance(30_000);
     expect(shown()).toBe(1_030_000);
-
     // Hidden: stops ticking while hidden.
-    visibility = "hidden";
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-      vi.advanceTimersByTime(120_000);
-    });
+    advance(120_000, "hidden");
     expect(shown()).toBe(1_030_000);
-
     // Becoming visible again refreshes immediately and resumes 30s interval.
-    visibility = "visible";
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    advance(0, "visible");
     expect(shown()).toBe(1_150_000);
-    act(() => {
-      vi.advanceTimersByTime(30_000);
-    });
+    advance(30_000);
     expect(shown()).toBe(1_180_000);
-
     // Inactive surface: stops ticking even when document is visible.
     view.rerender(<Clock active={false} />);
-    act(() => {
-      vi.advanceTimersByTime(120_000);
-    });
+    advance(120_000);
     expect(shown()).toBe(1_180_000);
     view.unmount();
   } finally {
@@ -2305,39 +2230,31 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
 
 test("active tasks preserve server order and label errored, needs-input, ship, and working states", async () => {
   const orderedFromServer: CaptainTaskItem[] = [
+    [
+      "BBP-205",
+      "Errored crew run",
+      { crew: { threadId: "thr_err", role: "Implement", state: "errored" } },
+    ],
+    [
+      "BBP-204",
+      "Needs user input",
+      { crew: { threadId: "thr_ni", role: "Implement", state: "needs-input" } },
+    ],
+    ["BBP-203", "Ready to ship", { status: "in_review", ready: true, crew: null }],
+    [
+      "BBP-202",
+      "Implement running",
+      { crew: { threadId: "thr_w", role: "Implement", state: "working" } },
+    ],
+    ["BBP-201", "Plain in progress", { crew: null }],
+  ].map(([key, title, extra], i) =>
     makeTaskItem({
-      key: "BBP-205",
-      title: "Errored crew run",
-      crew: { threadId: "thr_err", role: "Implement", state: "errored" },
-      updatedAt: NOW - 5_000,
+      key: key as string,
+      title: title as string,
+      updatedAt: NOW - (5 - i) * 1_000,
+      ...(extra as Partial<CaptainTaskItem>),
     }),
-    makeTaskItem({
-      key: "BBP-204",
-      title: "Needs user input",
-      crew: { threadId: "thr_ni", role: "Implement", state: "needs-input" },
-      updatedAt: NOW - 4_000,
-    }),
-    makeTaskItem({
-      key: "BBP-203",
-      title: "Ready to ship",
-      status: "in_review",
-      ready: true,
-      crew: null,
-      updatedAt: NOW - 3_000,
-    }),
-    makeTaskItem({
-      key: "BBP-202",
-      title: "Implement running",
-      crew: { threadId: "thr_w", role: "Implement", state: "working" },
-      updatedAt: NOW - 2_000,
-    }),
-    makeTaskItem({
-      key: "BBP-201",
-      title: "Plain in progress",
-      crew: null,
-      updatedAt: NOW - 1_000,
-    }),
-  ];
+  );
   const { slot } = render(CAPTAIN, [], { tasks: orderedFromServer });
   const list = await slot.findByTestId("captain-in-progress-list");
   const links = Array.from(list.querySelectorAll("a"));

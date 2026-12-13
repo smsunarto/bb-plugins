@@ -11,7 +11,7 @@ import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, isActive, joinCrew, taskPrefix } from "./crew.ts";
-import { sleep } from "./deadline.ts";
+import { errorMessage, sleep } from "./deadline.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
@@ -65,33 +65,32 @@ export type CaptainTasks = {
   unavailable: string[];
 };
 
+type TasksReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">;
+type SignatureDeps = Pick<CommandDeps, "registry" | "store" | "tasks">;
+
 /**
  * The open tasks the Captain owns in its repos (done and canceled left out),
  * with the crew thread on each. Ready to ship, then in review, in progress,
  * todo and backlog; the most recently updated first within each.
  */
-export function captainTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
+export const captainTasks = (
+  deps: TasksReadDeps,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
-): Promise<CaptainTasks> {
-  return readCaptainTasks(deps, readCrew, captainId, "open");
-}
+): Promise<CaptainTasks> => readCaptainTasks(deps, readCrew, captainId, "open");
 
 /**
  * The banner's narrow tasks read: only `in_progress` and `in_review` tasks
  * owned by this Captain, ranked with errored and needs-input rows first.
  */
-export function captainActiveTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
+export const captainActiveTasks = (
+  deps: TasksReadDeps,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
-): Promise<CaptainTasks> {
-  return readCaptainTasks(deps, readCrew, captainId, "active");
-}
+): Promise<CaptainTasks> => readCaptainTasks(deps, readCrew, captainId, "active");
 
 async function readCaptainTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
+  deps: TasksReadDeps,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
   scope: TaskScope,
@@ -100,7 +99,7 @@ async function readCaptainTasks(
   // The crew is read while Tasks answers; its failure is labelled, not fatal.
   const crew = Promise.all([crewRead.threads, crewRead.rows, crewRead.rowsError]).then(
     ([threads, rows, error]) => ({ crew: joinCrew(deps, threads, rows), error }),
-    (error: unknown) => ({ crew: [] as CrewThread[], error: (error as Error).message }),
+    (error: unknown) => ({ crew: [] as CrewThread[], error: errorMessage(error) }),
   );
   const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
   const mine = ownedOf(deps, captainId, read.tasks);
@@ -108,13 +107,14 @@ async function readCaptainTasks(
   const joined = await crew;
   const crewOf = crewByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
-  const readyReviews = new Map<string, TaskFieldValue>();
-  for (const task of mine) {
-    const review = (fields.get(task.id) ?? []).find(
-      (field) => field.key === "review" && SHIP_READY_REVIEWS.has(field.value),
-    );
-    if (review !== undefined) readyReviews.set(task.key, review);
-  }
+  const readyReviews = new Map(
+    mine.flatMap((task) => {
+      const review = (fields.get(task.id) ?? []).find(
+        (field) => field.key === "review" && SHIP_READY_REVIEWS.has(field.value),
+      );
+      return review === undefined ? [] : [[task.key, review] as const];
+    }),
+  );
   const ranked = mine
     .map((task): CaptainTaskItem => ({
       key: task.key,
@@ -209,14 +209,14 @@ export async function ownedTasks(
 }
 
 /** The tasks of a read the Captain owns, in the read's order. */
-function ownedOf(
+const ownedOf = (
   deps: Pick<CommandDeps, "store">,
   captainId: string,
   tasks: readonly TasksTask[],
-): TasksTask[] {
+): TasksTask[] => {
   const owned = deps.store.ownedTaskIds(captainId);
   return tasks.filter((task) => owned.has(task.id));
-}
+};
 
 type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: string[] };
 
@@ -231,14 +231,10 @@ async function readScopedTasks(
   captainId: string,
   statuses: readonly string[],
 ): Promise<OpenTasksRead> {
-  const captain = deps.registry.get(captainId);
-  const byPrefix = new Map(
-    (await deps.tasks.listProjects()).map((project) => [project.prefix, project]),
+  const byPrefix = new Map((await deps.tasks.listProjects()).map((p) => [p.prefix, p]));
+  const projects = (deps.registry.get(captainId)?.repos ?? []).flatMap(
+    (repo) => byPrefix.get(repo.tasksProjectKey) ?? [],
   );
-  const projects = (captain?.repos ?? []).flatMap((repo) => {
-    const project = byPrefix.get(repo.tasksProjectKey);
-    return project === undefined ? [] : [project];
-  });
   const settled = await Promise.allSettled(
     projects.map((project) => readProjectTasks(deps, project.id, statuses)),
   );
@@ -263,35 +259,29 @@ export async function readProjectTasks(
   projectId: string,
   statuses: readonly string[] = OPEN_STATUSES,
 ): Promise<{ tasks: TasksTask[]; truncated: boolean }> {
+  const readPages = async () => {
+    const tasks: TasksTask[] = [];
+    let cursor: string | undefined;
+    while (tasks.length < TASKS_READ_MAX) {
+      const page = await deps.tasks.listOpenTasks({
+        projectId,
+        limit: Math.min(TASKS_PAGE, TASKS_READ_MAX - tasks.length),
+        ...(cursor === undefined ? {} : { cursor }),
+        statuses,
+      });
+      tasks.push(...page.tasks);
+      if (page.nextCursor === null || page.tasks.length === 0) return { tasks, truncated: false };
+      cursor = page.nextCursor;
+    }
+    return { tasks, truncated: true };
+  };
   try {
-    return await readProjectPages(deps, projectId, statuses);
+    return await readPages();
   } catch (error) {
     if (!isStaleTasksCursor(error)) throw error;
     // The earlier pages belong to an old Tasks revision. Start a fresh read once.
-    return readProjectPages(deps, projectId, statuses);
+    return readPages();
   }
-}
-
-async function readProjectPages(
-  deps: Pick<CommandDeps, "tasks">,
-  projectId: string,
-  statuses: readonly string[],
-): Promise<{ tasks: TasksTask[]; truncated: boolean }> {
-  const tasks: TasksTask[] = [];
-  let cursor: string | undefined;
-  while (tasks.length < TASKS_READ_MAX) {
-    const limit = Math.min(TASKS_PAGE, TASKS_READ_MAX - tasks.length);
-    const page = await deps.tasks.listOpenTasks({
-      projectId,
-      limit,
-      ...(cursor === undefined ? {} : { cursor }),
-      statuses,
-    });
-    tasks.push(...page.tasks);
-    if (page.nextCursor === null || page.tasks.length === 0) return { tasks, truncated: false };
-    cursor = page.nextCursor;
-  }
-  return { tasks, truncated: true };
 }
 
 /**
@@ -301,23 +291,15 @@ async function readProjectPages(
  * becoming unreadable or readable again. Only the Captain's own tasks count,
  * so a newly owned task changes it and another Captain's edits do not.
  */
-export function openTasksSignature(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
-  captainId: string,
-): Promise<string> {
-  return scopedTasksSignature(deps, captainId, "open");
-}
+export const openTasksSignature = (deps: SignatureDeps, captainId: string): Promise<string> =>
+  scopedTasksSignature(deps, captainId, "open");
 
 /** Signature of only `in_progress` and `in_review` tasks owned by this Captain, for the banner watch. */
-export function activeTasksSignature(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
-  captainId: string,
-): Promise<string> {
-  return scopedTasksSignature(deps, captainId, "active");
-}
+export const activeTasksSignature = (deps: SignatureDeps, captainId: string): Promise<string> =>
+  scopedTasksSignature(deps, captainId, "active");
 
 async function scopedTasksSignature(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
+  deps: SignatureDeps,
   captainId: string,
   scope: TaskScope,
 ): Promise<string> {
@@ -374,10 +356,9 @@ function crewByTask(
 
 /** When a crew thread last posted a report on any of its tasks; null when never. */
 function lastReportAt(member: CrewThread): number | null {
-  const times = member.rows.flatMap((row) => {
-    const at = Date.parse(row.lastNotifyingComment?.createdAt ?? "");
-    return Number.isNaN(at) ? [] : [at];
-  });
+  const times = member.rows
+    .map((row) => Date.parse(row.lastNotifyingComment?.createdAt ?? ""))
+    .filter((at) => !Number.isNaN(at));
   return times.length === 0 ? null : Math.max(...times);
 }
 
@@ -444,8 +425,7 @@ async function validDriveDir(
   const dir = root === null ? null : deps.registry.driveDir(captainId);
   if (root === null || dir === null) return null;
   try {
-    const stat = lstatSync(dir, { throwIfNoEntry: false });
-    if (stat === undefined || !stat.isDirectory()) return null;
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
     const real = realpathSync(dir);
     return isInside(realpathSync(root), real) ? { dir, real } : null;
   } catch {
@@ -491,15 +471,12 @@ const NO_DRIVE = "";
  * which binds its checks to the descriptor it reads.
  */
 export function listDrive(dir: string): { files: Listed[]; truncated: boolean; signature: string } {
-  let root: string;
   try {
-    if (lstatSync(dir).isSymbolicLink())
-      return { files: [], truncated: false, signature: NO_DRIVE };
-    root = realpathSync(dir);
+    if (!lstatSync(dir).isSymbolicLink()) return walkDrive(realpathSync(dir));
   } catch {
-    return { files: [], truncated: false, signature: NO_DRIVE };
+    // Missing or unreadable Drive reads as empty.
   }
-  return walkDrive(root);
+  return { files: [], truncated: false, signature: NO_DRIVE };
 }
 
 function walkDrive(root: string): { files: Listed[]; truncated: boolean; signature: string } {
@@ -548,8 +525,7 @@ function readFolder(walk: Walk, folder: string): boolean {
   }
   try {
     for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-      if (walk.budget === 0) return false;
-      walk.budget -= 1;
+      if (walk.budget-- === 0) return false;
       if (!entry.name.startsWith(".")) addEntry(walk, folder, entry);
     }
   } catch {

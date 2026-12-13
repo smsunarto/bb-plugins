@@ -43,18 +43,14 @@ async function bannerHost() {
     ],
   });
   const { host, captainId, as, rpc } = session;
-  const ask = await as([
-    "ask",
+  const openAsk = (title: string, opts: string[], detail: string, task = "BBPLUGINS-2") =>
+    as(["ask", title, "--task", task, ...opts.flatMap((o) => ["--option", o]), "--detail", detail]);
+  const ask = await openAsk(
     "Pick the cache backend",
-    "--task",
-    "BBPLUGINS-1",
-    "--option",
-    "Redis",
-    "--option",
-    "SQLite",
-    "--detail",
+    ["Redis", "SQLite"],
     "Builds re-download deps.",
-  ]);
+    "BBPLUGINS-1",
+  );
   if (ask.exitCode !== 0) throw new Error(ask.stderr);
   const asks = async () => (await rpc<Items>("asks", { captainId })).items;
   const crew = async () => (await rpc<Items>("crew", { captainId })).items;
@@ -74,19 +70,33 @@ async function bannerHost() {
     host.interactions.set(thread, [pendingInteraction(thread, id, title)]);
     return thread;
   };
-  return { ...session, asks, crew, cli, resolve, defer, shownAnswer, blockCrew };
+  return { ...session, openAsk, asks, crew, cli, resolve, defer, shownAnswer, blockCrew };
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function expectInvalidated<T>(
+  invalidations: () => (string | null)[],
+  tag: string,
+  fn: () => Promise<T>,
+  wait = false,
+): Promise<T> {
+  const before = invalidations().length;
+  const result = await fn();
+  const check = () => expect(invalidations().slice(before)).toContain(tag);
+  if (wait) await vi.waitFor(check);
+  else check();
+  return result;
+}
+
 describe("the banner's reads", () => {
   test("captains lists the live Captains, and new and archive refresh it", async () => {
-    const { host, captainId, rpc, invalidations } = await bannerHost();
+    const { captainId, cli, rpc, invalidations } = await bannerHost();
     expect(await rpc("captains", {})).toEqual({ ids: [captainId] });
     expect(invalidations()).toContain(CAPTAINS_TAG);
-    const before = invalidations().length;
-    await host.harness.behavior.runCli(["archive", "--captain", captainId]);
-    expect(invalidations().slice(before)).toContain(CAPTAINS_TAG);
+    await expectInvalidated(invalidations, CAPTAINS_TAG, () =>
+      cli(["archive", "--captain", captainId]),
+    );
     expect(await rpc("captains", {})).toEqual({ ids: [] });
   });
 
@@ -157,13 +167,12 @@ describe("the banner's reads", () => {
 describe("answering from the banner", () => {
   test("resolveAsk takes the CLI's path: the answer is posted on the task and sent to the Captain", async () => {
     const { host, captainId, resolve, asks, invalidations } = await bannerHost();
-    const before = invalidations().length;
-    expect(await resolve("SQLite")).toEqual({ state: "answered", warnings: [] });
+    const res = await expectInvalidated(invalidations, asksTag(captainId), () => resolve("SQLite"));
+    expect(res).toEqual({ state: "answered", warnings: [] });
     expect(host.sent.at(-1)).toMatchObject({ threadId: captainId });
     expect(host.sent.at(-1)?.text).toContain('a1 answered "SQLite"');
     expect(host.tasks.comments.at(-1)?.body).toBe("Answered: SQLite (a1)");
     expect(await asks()).toEqual([]);
-    expect(invalidations().slice(before)).toContain(asksTag(captainId));
   });
 
   test("a second, different answer is refused with the CLI's reason", async () => {
@@ -284,19 +293,18 @@ describe("answering from the banner", () => {
   });
 
   test("short answers keep their one-line wake, and trailing newlines stay stored as typed", async () => {
-    const trailing = await bannerHost();
-    await trailing.resolve("Redis\n");
-    expect(trailing.host.sent.at(-1)?.text).toBe(
-      '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
-    );
-    expect(await trailing.shownAnswer()).toBe("Redis\n");
-
-    const option = await bannerHost();
-    await option.resolve("Redis");
-    expect(option.host.sent.at(-1)?.text).toBe(
-      '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
-    );
-    expect(option.host.tasks.comments.at(-1)?.body).toBe("Answered: Redis (a1)");
+    for (const [raw, comment] of [
+      ["Redis\n", null],
+      ["Redis", "Answered: Redis (a1)"],
+    ] as const) {
+      const s = await bannerHost();
+      await s.resolve(raw);
+      expect(s.host.sent.at(-1)?.text).toBe(
+        '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
+      );
+      if (comment === null) expect(await s.shownAnswer()).toBe(raw);
+      else expect(s.host.tasks.comments.at(-1)?.body).toBe(comment);
+    }
   });
 
   test("a long answer's undelivered health row previews it, and Retry sends it whole by id", async () => {
@@ -320,19 +328,12 @@ describe("answering from the banner", () => {
 
 describe("option details and ask advice", () => {
   test("--option 'Label | detail' keeps the label as the answer and serves the detail", async () => {
-    const { host, as, asks } = await bannerHost();
-    const result = await as([
-      "ask",
+    const { host, openAsk, asks } = await bannerHost();
+    const result = await openAsk(
       "Pick the Unity seat",
-      "--task",
-      "BBPLUGINS-2",
-      "--option",
-      "Studio | Uses a team seat, billed monthly",
-      "--option",
-      "Personal",
-      "--detail",
+      ["Studio | Uses a team seat, billed monthly", "Personal"],
       "Cloud crew needs a license.",
-    ]);
+    );
     expect(result.exitCode, result.stderr).toBe(0);
     expect((await asks()).find((item) => (item as { id?: string }).id === "a2")).toEqual(
       expect.objectContaining({
@@ -347,37 +348,19 @@ describe("option details and ask advice", () => {
   });
 
   test("a detail of more than one line or 120 characters is refused", async () => {
-    const { as } = await bannerHost();
-    const result = await as([
-      "ask",
+    const { openAsk } = await bannerHost();
+    const result = await openAsk(
       "Pick the Unity seat",
-      "--task",
-      "BBPLUGINS-2",
-      "--option",
-      `Studio | ${"x".repeat(121)}`,
-      "--option",
-      "Personal",
-      "--detail",
+      [`Studio | ${"x".repeat(121)}`, "Personal"],
       "Why.",
-    ]);
+    );
     expect(result.exitCode).not.toBe(0);
     expect(result.stdout + result.stderr).toContain("option 1's detail");
   });
 
   test("a new ask that reads poorly still opens, with one tip", async () => {
-    const { as, asks } = await bannerHost();
-    const result = await as([
-      "ask",
-      "Retry thr_a4jv5rae68 on main",
-      "--task",
-      "BBPLUGINS-2",
-      "--option",
-      "Retry",
-      "--option",
-      "Drop",
-      "--detail",
-      "It failed.",
-    ]);
+    const { openAsk, asks } = await bannerHost();
+    const result = await openAsk("Retry thr_a4jv5rae68 on main", ["Retry", "Drop"], "It failed.");
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stderr).toMatch(/^tip: the ask line names a raw ID/mu);
     expect((await asks()).map((item) => (item as { text?: string }).text)).toContain(
@@ -422,9 +405,9 @@ describe("Later and Skip", () => {
   test("a blocked row keeps Later in notices, refreshes crew, and unsnoozes with null", async () => {
     const { host, captainId, defer, crew, blockCrew, invalidations } = await bannerHost();
     await blockCrew("BBPLUGINS-2", "int_9");
-    const before = invalidations().length;
-    await defer("blocked:int_9", "later");
-    expect(invalidations().slice(before)).toContain(crewTag(captainId));
+    await expectInvalidated(invalidations, crewTag(captainId), () =>
+      defer("blocked:int_9", "later"),
+    );
     expect(await crew()).toEqual([
       expect.objectContaining({ key: "blocked:int_9", snoozedUntil: host.now() + 60 * 60_000 }),
     ]);
@@ -459,11 +442,11 @@ describe("watching", () => {
     const blocked = await dispatch("BBPLUGINS-2");
     const stop = host.harness.behavior.experimental_watchRpc("crew", { input: { captainId } });
     await delay(80);
-    const before = invalidations().length;
     // An interaction raises no thread event: only the watch sees it.
-    host.updateThread(blocked, { hasPendingInteraction: true });
-    await delay(80);
-    expect(invalidations().slice(before)).toContain(crewTag(captainId));
+    await expectInvalidated(invalidations, crewTag(captainId), async () => {
+      host.updateThread(blocked, { hasPendingInteraction: true });
+      await delay(80);
+    });
     stop();
     await delay(80);
     const after = invalidations().length;
@@ -508,109 +491,125 @@ describe("the sidebar's Needs you count", () => {
   test("a crew thread's new interaction refreshes its Captain's crew read", async () => {
     const { host, captainId, dispatch, invalidations } = await bannerHost();
     const blocked = await dispatch("BBPLUGINS-2");
-    const before = invalidations().length;
-    await host.harness.behavior.emitThreadEvent("interaction.pending", {
-      thread: makeThreadResponse({ id: blocked, parentThreadId: captainId }),
-      interaction: {} as never,
-    });
-    expect(invalidations().slice(before)).toContain(crewTag(captainId));
+    await expectInvalidated(invalidations, crewTag(captainId), () =>
+      host.harness.behavior.emitThreadEvent("interaction.pending", {
+        thread: makeThreadResponse({ id: blocked, parentThreadId: captainId }),
+        interaction: {} as never,
+      }),
+    );
   });
 });
 
 describe("New Captain from the app", () => {
   test("newCaptain starts a Captain as `bb captain new` does and lists it", async () => {
     const host = await captainHost();
-    const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-    const started = (await rpc("newCaptain", { name: " Plugins ", repos: ["proj_plugins"] })) as {
-      ok: true;
-      threadId: string;
-      state: string;
-    };
+    const started = (await host.callRpc("newCaptain", {
+      name: " Plugins ",
+      repos: ["proj_plugins"],
+    })) as { ok: true; threadId: string; state: string };
     expect(started).toMatchObject({ ok: true, state: "started", warnings: [] });
-    expect(await rpc("captains", {})).toEqual({ ids: [started.threadId] });
+    expect(await host.callRpc("captains", {})).toEqual({ ids: [started.threadId] });
     expect(host.threads.get(started.threadId)?.title).toBe("Plugins");
     // The same name converges on the live Captain rather than starting a second.
-    expect(await rpc("newCaptain", { name: "plugins", repos: ["rampage"] })).toMatchObject({
-      ok: true,
-      threadId: started.threadId,
-      state: "exists",
-    });
+    expect(await host.callRpc("newCaptain", { name: "plugins", repos: ["rampage"] })).toMatchObject(
+      { ok: true, threadId: started.threadId, state: "exists" },
+    );
   });
 
   test("a refusal names every blocker and starts nothing", async () => {
     const host = await captainHost();
-    const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-    expect(await rpc("newCaptain", { name: "  ", repos: [] })).toEqual({
+    expect(await host.callRpc("newCaptain", { name: "  ", repos: [] })).toEqual({
       ok: false,
       blockers: [
         expect.objectContaining({ reason: "a Captain name is one line of 1 to 80 characters" }),
         expect.objectContaining({ reason: "a Captain directs at least one repo" }),
       ],
     });
-    expect(await rpc("newCaptain", { name: "Plugins", repos: ["proj_gone"] })).toEqual({
+    expect(await host.callRpc("newCaptain", { name: "Plugins", repos: ["proj_gone"] })).toEqual({
       ok: false,
       blockers: [expect.objectContaining({ reason: 'no bb project is "proj_gone"' })],
     });
-    expect(await rpc("captains", {})).toEqual({ ids: [] });
+    expect(await host.callRpc("captains", {})).toEqual({ ids: [] });
   });
 });
 
-describe("the Overview's routines", () => {
-  const SWEEP = {
-    name: "Stalled crew sweep",
-    instruction: "Nudge stalled crew.",
-    schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
+const SWEEP = {
+  name: "Stalled crew sweep",
+  instruction: "Nudge stalled crew.",
+  schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
+};
+const firstAuto = (host: CaptainHost) => [...host.automations.rows.values()][0];
+const createDirect = (host: CaptainHost, captainId: string, patch: Partial<typeof SWEEP> = {}) =>
+  host.server.routines.create(host.server.store.captain(captainId)!, { ...SWEEP, ...patch });
+const gate = (host: CaptainHost, methods?: string[]) => {
+  const held = deferred();
+  host.automations.gate = methods
+    ? { until: held.promise, methods: new Set(methods) }
+    : { until: held.promise };
+  return () => ((host.automations.gate = null), held.resolve());
+};
+
+type SaveRes = {
+  ok: boolean;
+  stale?: boolean;
+  routine?: { id: string; updatedAt: number; name?: string };
+  blockers?: { reason: string }[];
+};
+
+async function routinesHost() {
+  const session = await captainSession({ clearRoutines: true });
+  const { captainId, rpc } = session;
+  const list = async () =>
+    (await rpc<{ routines: RoutineRow[] }>("routines", { captainId })).routines;
+  const listFirst = async () => (await list())[0];
+  const save = (routine: unknown, routineId?: string, updatedAt?: number) =>
+    rpc<SaveRes>("saveRoutine", {
+      captainId,
+      routine,
+      ...(routineId === undefined ? {} : { routineId }),
+      ...(updatedAt === undefined ? {} : { updatedAt }),
+    });
+  const saveOk = async (routine: unknown = SWEEP, routineId?: string, updatedAt?: number) => {
+    const res = await save(routine, routineId, updatedAt);
+    expect(res.ok).toBe(true);
+    return res.routine!;
   };
-  async function routinesHost() {
-    const session = await captainSession({ clearRoutines: true });
-    const { captainId, rpc } = session;
-    const list = async () =>
-      (await rpc<{ routines: RoutineRow[]; serverTimezone: string }>("routines", { captainId }))
-        .routines;
-    const save = (routine: unknown, routineId?: string, updatedAt?: number) =>
-      rpc<{
-        ok: boolean;
-        stale?: boolean;
-        routine?: { id: string; updatedAt: number; name?: string };
-        blockers?: { reason: string }[];
-      }>("saveRoutine", {
-        captainId,
-        routine,
-        ...(routineId === undefined ? {} : { routineId }),
-        ...(updatedAt === undefined ? {} : { updatedAt }),
-      });
-    const act = (
-      action: "pause" | "resume" | "run" | "delete",
-      routineId = "r1",
-      cap = captainId,
-    ) =>
-      rpc<{ runId: string | null; requestedAt: number }>("routineAction", {
-        captainId: cap,
-        routineId,
-        action,
-      });
-    return { ...session, list, save, act };
-  }
+  const act = (action: "pause" | "resume" | "run" | "delete", routineId = "r1", cap = captainId) =>
+    rpc<{ runId: string | null; requestedAt: number }>("routineAction", {
+      captainId: cap,
+      routineId,
+      action,
+    });
+  return { ...session, list, listFirst, save, saveOk, act };
+}
 
-  function holdAutomationsGet(host: CaptainHost) {
-    const old = deferred();
-    const followup = deferred();
-    let reads = 0;
-    const call = host.automations.call;
-    host.automations.call = async (method, input) => {
-      const read = method === "automations_get" ? ++reads : 0;
-      const result = await call(method, input);
-      if (read === 1) await old.promise;
-      if (read >= 3) await followup.promise;
-      return result;
-    };
-    return { old, followup, reads: () => reads };
+async function withHeldGets(
+  host: CaptainHost,
+  fn: (old: () => void, followup: () => void, reads: () => number) => Promise<void>,
+) {
+  const old = deferred();
+  const followup = deferred();
+  let reads = 0;
+  const call = host.automations.call;
+  host.automations.call = async (method, input) => {
+    const read = method === "automations_get" ? ++reads : 0;
+    const result = await call(method, input);
+    if (read === 1) await old.promise;
+    if (read >= 3) await followup.promise;
+    return result;
+  };
+  try {
+    await fn(old.resolve, followup.resolve, () => reads);
+  } finally {
+    old.resolve();
+    followup.resolve();
   }
+}
 
+describe("the Overview's routines", () => {
   test("saveRoutine creates, then lists it with its schedule in words and live state", async () => {
-    const { list, save, host } = await routinesHost();
-    const saved = await save(SWEEP);
-    expect(saved).toMatchObject({ ok: true, routine: { id: "r1", name: SWEEP.name } });
+    const { list, saveOk, host } = await routinesHost();
+    expect(await saveOk()).toMatchObject({ id: "r1", name: SWEEP.name });
     expect(await list()).toEqual([
       expect.objectContaining({
         id: "r1",
@@ -622,56 +621,55 @@ describe("the Overview's routines", () => {
   });
 
   test("a refused save lists the reasons in words and stores nothing", async () => {
-    const { list, save } = await routinesHost();
-    await save(SWEEP);
-    const duplicate = await save({ ...SWEEP, name: "stalled crew SWEEP" });
-    expect(duplicate.ok).toBe(false);
-    expect(duplicate.blockers?.[0]?.reason).toMatch(/r1 is already named/);
-    const frequent = await save({
-      ...SWEEP,
-      name: "Too often",
-      schedule: { cron: "*/5 * * * *", timezone: "UTC" },
-    });
-    expect(frequent.blockers?.[0]?.reason).toMatch(/at most every 15 minutes/);
-    const zone = await save({
-      ...SWEEP,
-      name: "Bad zone",
-      schedule: { cron: "0 9 * * *", timezone: "Mars/Olympus" },
-    });
-    expect(zone.blockers?.[0]?.reason).toMatch(/unknown time zone/);
+    const { list, save, saveOk } = await routinesHost();
+    await saveOk();
+    for (const [patch, expected] of [
+      [{ name: "stalled crew SWEEP" }, /r1 is already named/],
+      [
+        { name: "Too often", schedule: { cron: "*/5 * * * *", timezone: "UTC" } },
+        /at most every 15 minutes/,
+      ],
+      [
+        { name: "Bad zone", schedule: { cron: "0 9 * * *", timezone: "Mars/Olympus" } },
+        /unknown time zone/,
+      ],
+    ] as const) {
+      const res = await save({ ...SWEEP, ...patch });
+      expect(res.ok).toBe(false);
+      expect(res.blockers?.[0]?.reason).toMatch(expected);
+    }
     expect((await list()).map((routine) => routine.id)).toEqual(["r1"]);
   });
 
   test("an edit sends only what changed, so a spent one-shot stays renameable", async () => {
-    const { host, list, save } = await routinesHost();
+    const { host, listFirst, save, saveOk } = await routinesHost();
     const at = host.now() + 60_000;
-    await save({ ...SWEEP, schedule: { at } });
+    await saveOk({ ...SWEEP, schedule: { at } });
     host.setNow(host.now() + 120_000);
-    const renamed = await save({ ...SWEEP, name: "Renamed", schedule: { at } }, "r1");
-    expect(renamed.ok).toBe(true);
-    expect((await list())[0]?.name).toBe("Renamed");
+    await saveOk({ ...SWEEP, name: "Renamed", schedule: { at } }, "r1");
+    expect((await listFirst())?.name).toBe("Renamed");
     // A changed schedule in the past is still refused.
     const past = await save({ ...SWEEP, schedule: { at: at - 1 } }, "r1");
     expect(past.blockers?.[0]?.reason).toMatch(/time has passed/);
   });
 
   test("an update moves the cron and the time zone together", async () => {
-    const { host, save } = await routinesHost();
-    await save(SWEEP);
-    await save({ ...SWEEP, schedule: { cron: "0 16 * * 5", timezone: "Europe/Berlin" } }, "r1");
-    expect([...host.automations.rows.values()][0]?.trigger).toMatchObject({
+    const { host, saveOk } = await routinesHost();
+    await saveOk();
+    await saveOk({ ...SWEEP, schedule: { cron: "0 16 * * 5", timezone: "Europe/Berlin" } }, "r1");
+    expect(firstAuto(host)?.trigger).toMatchObject({
       cron: "0 16 * * 5",
       timezone: "Europe/Berlin",
     });
   });
 
   test("routineAction pauses, resumes, tests and deletes; routineRuns returns the test run", async () => {
-    const { host, captainId, rpc, list, save, act } = await routinesHost();
-    await save(SWEEP);
+    const { host, captainId, rpc, list, listFirst, saveOk, act } = await routinesHost();
+    await saveOk();
     await act("pause");
-    expect((await list())[0]?.automation).toMatchObject({ enabled: false });
+    expect((await listFirst())?.automation).toMatchObject({ enabled: false });
     await act("resume");
-    expect((await list())[0]?.automation).toMatchObject({ enabled: true });
+    expect((await listFirst())?.automation).toMatchObject({ enabled: true });
     host.automations.onRun = async (row, runId) => {
       await host.server.routines.fire(row.execution.env?.[ROUTINE_ENV] as string, {
         automationId: row.id,
@@ -705,50 +703,41 @@ describe("the Overview's routines", () => {
   });
 
   test("a save from a stale revision is refused and changes nothing", async () => {
-    const { host, list, save } = await routinesHost();
-    const opened = (await save(SWEEP)).routine!.updatedAt;
+    const { host, listFirst, save, saveOk } = await routinesHost();
+    const opened = (await saveOk()).updatedAt;
     host.setNow(host.now() + 1_000);
     // Another client changes the cron.
-    expect(
-      (await save({ ...SWEEP, schedule: { cron: "0 16 * * 5", timezone: "UTC" } }, "r1", opened))
-        .ok,
-    ).toBe(true);
+    await saveOk({ ...SWEEP, schedule: { cron: "0 16 * * 5", timezone: "UTC" } }, "r1", opened);
     // This client still holds the original cron and renames.
     expect(await save({ ...SWEEP, name: "Renamed" }, "r1", opened)).toMatchObject({
       ok: false,
       stale: true,
     });
-    expect((await list())[0]).toMatchObject({
+    expect(await listFirst()).toMatchObject({
       name: SWEEP.name,
       schedule: { cron: "0 16 * * 5", timezone: "UTC" },
     });
   });
 
   test("overlapping cron saves at the same revision cannot both succeed", async () => {
-    const { host, save } = await routinesHost();
-    const updatedAt = (await save(SWEEP)).routine!.updatedAt;
-    const firstUpdate = deferred();
-    host.automations.gate = {
-      until: firstUpdate.promise,
-      methods: new Set(["automations_update"]),
-    };
+    const { host, save, saveOk } = await routinesHost();
+    const updatedAt = (await saveOk()).updatedAt;
+    const release = gate(host, ["automations_update"]);
     const edit = (cron: string) =>
       save({ ...SWEEP, schedule: { cron, timezone: "UTC" } }, "r1", updatedAt);
     const first = edit("0 16 * * 5");
     await vi.waitFor(() => expect(host.automations.inFlight).toBe(1));
     const second = edit("0 18 * * 5");
-    host.automations.gate = null;
-    firstUpdate.resolve();
+    release();
     await expect(first).resolves.toMatchObject({ ok: true });
     await expect(second).resolves.toMatchObject({ ok: false, stale: true });
-    expect([...host.automations.rows.values()][0]?.trigger).toMatchObject({ cron: "0 16 * * 5" });
+    expect(firstAuto(host)?.trigger).toMatchObject({ cron: "0 16 * * 5" });
   });
 
   test("a queued rename uses the committed name after a failed reservation rolls back", async () => {
-    const { host, save } = await routinesHost();
-    const updatedAt = (await save(SWEEP)).routine!.updatedAt;
-    const held = deferred();
-    host.automations.gate = { until: held.promise, methods: new Set(["automations_update"]) };
+    const { host, save, saveOk } = await routinesHost();
+    const updatedAt = (await saveOk()).updatedAt;
+    const release = gate(host, ["automations_update"]);
     host.automations.failNext.add("automations_update");
     const rename = () => save({ ...SWEEP, name: "Renamed" }, "r1", updatedAt);
     const first = rename();
@@ -756,62 +745,50 @@ describe("the Overview's routines", () => {
     expect(host.server.store.routine("r1")?.name).toBe("Renamed");
     const second = rename();
     await new Promise<void>((resolve) => setImmediate(resolve));
-    host.automations.gate = null;
-    held.resolve();
+    release();
     await expect(first).resolves.toMatchObject({ ok: false, stale: false });
     await expect(second).resolves.toMatchObject({ ok: true, routine: { name: "Renamed" } });
-    expect([...host.automations.rows.values()][0]?.name).toContain("Renamed");
+    expect(firstAuto(host)?.name).toContain("Renamed");
   });
 
   test("a cold Active sample cannot publish after a successful CLI pause", async () => {
-    const { host, captainId, as, list } = await routinesHost();
-    await host.server.routines.create(host.server.store.captain(captainId)!, SWEEP);
-    const { old, followup, reads } = holdAutomationsGet(host);
-    try {
-      expect((await list())[0]?.scheduleLoading).toBe(true);
+    const { host, captainId, as, listFirst } = await routinesHost();
+    await createDirect(host, captainId);
+    await withHeldGets(host, async (old, followup, reads) => {
+      expect((await listFirst())?.scheduleLoading).toBe(true);
       expect((await as(["routine", "pause", "r1"])).exitCode).toBe(0);
-      expect([...host.automations.rows.values()][0]?.enabled).toBe(false);
-      await list();
-      old.resolve();
+      expect(firstAuto(host)?.enabled).toBe(false);
+      await listFirst();
+      old();
       await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
-      expect((await list())[0]?.automation?.enabled).not.toBe(true);
-      followup.resolve();
-      await vi.waitFor(async () => expect((await list())[0]?.automation?.enabled).toBe(false));
-    } finally {
-      old.resolve();
-      followup.resolve();
-    }
+      expect((await listFirst())?.automation?.enabled).not.toBe(true);
+      followup();
+      await vi.waitFor(async () => expect((await listFirst())?.automation?.enabled).toBe(false));
+    });
   });
 
   test("a delayed Active read cannot overwrite a newer pause", async () => {
-    const { host, list, save, act } = await routinesHost();
-    await save(SWEEP);
-    const { old, followup, reads } = holdAutomationsGet(host);
-    await list();
-    await vi.waitFor(() => expect(reads()).toBe(1));
-    try {
+    const { host, listFirst, saveOk, act } = await routinesHost();
+    await saveOk();
+    await withHeldGets(host, async (old, _followup, reads) => {
+      await listFirst();
+      await vi.waitFor(() => expect(reads()).toBe(1));
       await act("pause");
-      expect((await list())[0]?.automation?.enabled).toBe(false);
-      old.resolve();
+      expect((await listFirst())?.automation?.enabled).toBe(false);
+      old();
       await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
-      expect((await list())[0]?.automation?.enabled).toBe(false);
-    } finally {
-      old.resolve();
-      followup.resolve();
-    }
+      expect((await listFirst())?.automation?.enabled).toBe(false);
+    });
   });
 
   test("a cold load of twenty schedules publishes one routines tag", async () => {
     const { host, captainId, list, invalidations } = await routinesHost();
-    const owner = host.server.store.captain(captainId)!;
     for (let index = 0; index < 20; index += 1)
-      await host.server.routines.create(owner, { ...SWEEP, name: `Sweep ${index}` });
-    const held = deferred();
-    host.automations.gate = { until: held.promise };
+      await createDirect(host, captainId, { name: `Sweep ${index}` });
+    const release = gate(host);
     const before = invalidations().length;
     expect((await list()).every((row) => row.scheduleLoading)).toBe(true);
-    host.automations.gate = null;
-    held.resolve();
+    release();
     await vi.waitFor(() => expect(invalidations().length).toBeGreaterThan(before));
     expect(
       invalidations()
@@ -822,8 +799,8 @@ describe("the Overview's routines", () => {
   });
 
   test("a routine of another Captain is refused", async () => {
-    const { host, captainId, rpc, save, act } = await routinesHost();
-    await save(SWEEP);
+    const { host, captainId, rpc, saveOk, act } = await routinesHost();
+    await saveOk();
     const other = await newCaptain(host, ["--name", "Rampage", "--repo", "rampage"]);
     await expect(act("delete", "r1", other)).rejects.toThrow(/has no routine r1/);
     await expect(rpc("routineRuns", { captainId: other, routineId: "r1" })).rejects.toThrow(
@@ -833,22 +810,20 @@ describe("the Overview's routines", () => {
   });
 
   test("the list answers from data.db at once, then refreshes with the live schedule", async () => {
-    const { host, captainId, list, invalidations } = await routinesHost();
+    const { host, captainId, listFirst, invalidations } = await routinesHost();
     // Made by the CLI: the list has read nothing from Automations for it yet.
-    await host.server.routines.create(host.server.store.captain(captainId)!, SWEEP);
-    const held = deferred();
-    host.automations.gate = { until: held.promise };
+    await createDirect(host, captainId);
+    const release = gate(host);
     const before = invalidations().length;
-    expect((await list())[0]).toMatchObject({
+    expect(await listFirst()).toMatchObject({
       name: SWEEP.name,
       when: "Every weekday at 9:00 AM",
       automation: null,
       scheduleLoading: true,
     });
-    host.automations.gate = null;
-    held.resolve();
+    release();
     await vi.waitFor(() => expect(invalidations().slice(before)).toContain(routinesTag(captainId)));
-    expect((await list())[0]).toMatchObject({
+    expect(await listFirst()).toMatchObject({
       scheduleLoading: false,
       automation: expect.objectContaining({ enabled: true }),
     });
@@ -856,9 +831,8 @@ describe("the Overview's routines", () => {
 
   test("each row's live schedule is published as it arrives; a slow one holds back none", async () => {
     const { host, captainId, list, invalidations } = await routinesHost();
-    const captain = host.server.store.captain(captainId)!;
-    await host.server.routines.create(captain, SWEEP);
-    const slow = await host.server.routines.create(captain, { ...SWEEP, name: "Digest" });
+    await createDirect(host, captainId);
+    const slow = await createDirect(host, captainId, { name: "Digest" });
     const held = deferred();
     // Hold only the Digest routine's lookup.
     const call = host.automations.call;
@@ -868,9 +842,7 @@ describe("the Overview's routines", () => {
       }
       return call(method, input);
     };
-    const before = invalidations().length;
-    await list();
-    await vi.waitFor(() => expect(invalidations().slice(before)).toContain(routinesTag(captainId)));
+    await expectInvalidated(invalidations, routinesTag(captainId), () => list(), true);
     await vi.waitFor(async () =>
       expect((await list()).map((row) => [row.name, row.scheduleLoading])).toEqual([
         [SWEEP.name, false],
@@ -884,9 +856,8 @@ describe("the Overview's routines", () => {
   });
 
   test("an unchanged schedule refresh performs no per-routine revision lookups", async () => {
-    const { host, save, list } = await routinesHost();
-    for (let index = 0; index < 20; index += 1)
-      expect((await save({ ...SWEEP, name: `Sweep ${index}` })).ok).toBe(true);
+    const { host, saveOk, list } = await routinesHost();
+    for (let index = 0; index < 20; index += 1) await saveOk({ ...SWEEP, name: `Sweep ${index}` });
     const lookups = vi.spyOn(host.server.store, "routine");
     const before = host.automations.calls.length;
     expect((await list()).every((row) => !row.scheduleLoading)).toBe(true);
@@ -898,25 +869,25 @@ describe("the Overview's routines", () => {
   });
 
   test("a write that changes the cached schedule publishes the list again", async () => {
-    const { host, captainId, save, act } = await routinesHost();
-    await save(SWEEP);
-    const before = host.harness.inspection.experimental_rpcInvalidations.length;
+    const { host, captainId, saveOk, act } = await routinesHost();
+    await saveOk();
+    const before = host.rpcInvalidations().length;
     // The service publishes before the RPC caches its result; the cache change publishes too.
     await act("pause");
-    const tags = host.harness.inspection.experimental_rpcInvalidations.slice(before);
+    const tags = host.rpcInvalidations().slice(before);
     expect(
       tags.filter((each) => each?.includes(routinesTag(captainId))).length,
     ).toBeGreaterThanOrEqual(2);
   });
 
   test("with Automations down, a row says its schedule is unavailable", async () => {
-    const { host, list, save, act } = await routinesHost();
-    await save(SWEEP);
+    const { host, listFirst, saveOk, act } = await routinesHost();
+    await saveOk();
     host.automations.down = true;
     await act("pause").catch(() => null);
-    await list();
+    await listFirst();
     await vi.waitFor(async () =>
-      expect((await list())[0]).toMatchObject({
+      expect(await listFirst()).toMatchObject({
         name: SWEEP.name,
         automation: null,
         automationError: expect.stringMatching(/^Schedule unavailable/u),
@@ -925,6 +896,11 @@ describe("the Overview's routines", () => {
     );
   });
 });
+
+type Roster = {
+  captain: { threadId: string; name: string; icon: unknown };
+  members: { threadId: string; role: string | null; task: string | null; state: string }[];
+};
 
 describe("crewRoster", () => {
   test("the menu and roster read a whole crew without per-thread SQLite queries", async () => {
@@ -962,48 +938,35 @@ describe("crewRoster", () => {
 
   test("returns Captain identity and live crew sorted by attention priority, excluding archived crew", async () => {
     const { host, captainId, dispatch, rpc } = await bannerHost();
-    host.addTask("BBPLUGINS-3", { title: "Audit permissions" });
-    host.addTask("BBPLUGINS-4", { title: "Clean up logs" });
-    host.addTask("BBPLUGINS-5", { title: "Old archived task" });
-
-    const idleCrew = await dispatch("BBPLUGINS-1");
-    const workingCrew = await dispatch("BBPLUGINS-2");
-    const erroredCrew = await dispatch("BBPLUGINS-3");
-    const blockedCrew = await dispatch("BBPLUGINS-4");
-    const archivedCrew = await dispatch("BBPLUGINS-5");
-
-    host.updateThread(idleCrew, { status: "idle", updatedAt: 5_000 });
-    host.updateThread(workingCrew, { status: "active", updatedAt: 4_000 });
-    host.updateThread(erroredCrew, { status: "error", updatedAt: 3_000 });
-    host.updateThread(blockedCrew, {
-      status: "idle",
-      hasPendingInteraction: true,
-      updatedAt: 2_000,
-    });
-    host.updateThread(archivedCrew, { status: "idle", archivedAt: 6_000, updatedAt: 6_000 });
-
+    const specs: [string, string | null, Parameters<CaptainHost["updateThread"]>[1]][] = [
+      ["BBPLUGINS-1", null, { status: "idle", updatedAt: 5_000 }],
+      ["BBPLUGINS-2", null, { status: "active", updatedAt: 4_000 }],
+      ["BBPLUGINS-3", "Audit permissions", { status: "error", updatedAt: 3_000 }],
+      [
+        "BBPLUGINS-4",
+        "Clean up logs",
+        { status: "idle", hasPendingInteraction: true, updatedAt: 2_000 },
+      ],
+      ["BBPLUGINS-5", "Old archived task", { status: "idle", archivedAt: 6_000, updatedAt: 6_000 }],
+    ];
+    const [idleCrew, workingCrew, erroredCrew, blockedCrew] = await Promise.all(
+      specs.map(async ([key, title, patch]) => {
+        if (title !== null) host.addTask(key, { title });
+        const id = await dispatch(key);
+        host.updateThread(id, patch);
+        return id;
+      }),
+    );
     await rpc("setIcon", { captainId, icon: { kind: "icon", name: "Star" } });
 
-    const roster = (await rpc("crewRoster", { captainId })) as {
-      captain: { threadId: string; name: string; icon: unknown };
-      members: {
-        threadId: string;
-        title: string;
-        role: string | null;
-        task: string | null;
-        taskTitle: string | null;
-        state: string;
-      }[];
-    };
+    const roster = await rpc<Roster>("crewRoster", { captainId });
 
     expect(roster.captain).toEqual({
       threadId: captainId,
       name: "Plugins",
       icon: { kind: "icon", name: "Star" },
     });
-    expect(
-      roster.members.map((member) => [member.threadId, member.state, member.task, member.role]),
-    ).toEqual([
+    expect(roster.members.map((m) => [m.threadId, m.state, m.task, m.role])).toEqual([
       [blockedCrew, "needs-input", "BBPLUGINS-4", "Implement"],
       [erroredCrew, "errored", "BBPLUGINS-3", "Implement"],
       [workingCrew, "working", "BBPLUGINS-2", "Implement"],
@@ -1017,9 +980,7 @@ describe("crewRoster", () => {
     host.updateThread(crewId, { status: "active", updatedAt: 5_000 });
     host.tasks.down = true;
 
-    const roster = (await rpc("crewRoster", { captainId })) as {
-      members: { threadId: string; role: string | null; task: string | null; state: string }[];
-    };
+    const roster = await rpc<Roster>("crewRoster", { captainId });
     expect(roster.members).toEqual([
       expect.objectContaining({
         threadId: crewId,
@@ -1037,7 +998,9 @@ describe("crewRoster", () => {
     const child = await blockCrew("BBPLUGINS-1", "int_1");
     const hold = deferred();
     host.threadHolds.list = hold.promise;
-    const before = host.threadLists.length;
+    const listParents = () =>
+      host.sdkCalls<{ parentThreadId?: string }>("threads.list").map((a) => a.parentThreadId);
+    const before = listParents().length;
     const count = () => rpc("needsYou", { keys: [captainId] });
     const pending = Promise.all([
       rpc("crew", { captainId }),
@@ -1045,13 +1008,13 @@ describe("crewRoster", () => {
       count(),
     ]);
     try {
-      await vi.waitFor(() => expect(host.threadLists.slice(before)).toEqual([captainId]));
+      await vi.waitFor(() => expect(listParents().slice(before)).toEqual([captainId]));
       host.threadHolds.list = null;
       await host.harness.behavior.emitThreadEvent("thread.active", {
         thread: makeThreadResponse({ id: child, parentThreadId: captainId, status: "active" }),
       });
       expect(await count()).toEqual({ [captainId]: 2 });
-      expect(host.threadLists.slice(before)).toEqual([captainId, captainId]);
+      expect(listParents().slice(before)).toEqual([captainId, captainId]);
     } finally {
       hold.resolve();
       await pending;
@@ -1077,31 +1040,29 @@ describe("zero-arg RPC inputs", () => {
 });
 
 describe("crewWatch disposal and stale context", () => {
-  test("stops polling cleanly on plugin dispose without logging stale warnings", async () => {
+  test.each([
+    ["stops polling cleanly on plugin dispose without logging stale warnings", "dispose"],
+    [
+      "breaks out of poll immediately on PluginContextStaleError instead of looping every tick",
+      "stale",
+    ],
+  ] as const)("%s", async (_label, mode) => {
     const { host, captainId } = await bannerHost();
+    if (mode === "stale") host.threadFaults.list = new PluginContextStaleError("captain");
+    const readsBefore = host.sdkCalls("threads.list").length;
+    let logsBefore = host.logs().length;
     const stop = host.harness.behavior.experimental_watchRpc("crew", { input: { captainId } });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const logsBefore = host.logs().length;
-
-    await host.harness.lifecycle.dispose();
-    const readsAtDispose = host.threadLists.length;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
-    expect(host.threadLists.length).toBe(readsAtDispose);
-    expect(host.logs().slice(logsBefore)).toEqual([]);
-    stop();
-  });
-
-  test("breaks out of poll immediately on PluginContextStaleError instead of looping every tick", async () => {
-    const { host, captainId } = await bannerHost();
-    host.threadFaults.list = new PluginContextStaleError("captain");
-    const readsBefore = host.threadLists.length;
-    const logsBefore = host.logs().length;
-
-    const stop = host.harness.behavior.experimental_watchRpc("crew", { input: { captainId } });
-    await new Promise((resolve) => setTimeout(resolve, 120));
-
-    expect(host.threadLists.length - readsBefore).toBe(1);
+    if (mode === "dispose") {
+      await delay(60);
+      logsBefore = host.logs().length;
+      await host.harness.lifecycle.dispose();
+      const readsAtDispose = host.sdkCalls("threads.list").length;
+      await delay(100);
+      expect(host.sdkCalls("threads.list").length).toBe(readsAtDispose);
+    } else {
+      await delay(120);
+      expect(host.sdkCalls("threads.list").length - readsBefore).toBe(1);
+    }
     expect(host.logs().slice(logsBefore)).toEqual([]);
     stop();
   });

@@ -13,16 +13,15 @@
  * - A refused Dismiss brings the item back (or leaves it gone if it was
  *   answered meanwhile) and shows each item with the server's reason.
  */
-import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { useMemo } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
+import { useCaptainMutation } from "./rpc-hooks.ts";
 
 /** How long a refused Dismiss's reason stays under the banner. */
 const DISMISS_FAILURE_MS = 10_000;
@@ -189,34 +188,17 @@ export function useDismiss(
     refetch: (read: ItemRead) => void;
   },
 ) {
-  const remove = (key: string, cache: RemoveCache) => {
-    const drop = <T extends QueueItem>(list: T[]) => list.filter((item) => item.key !== key);
+  const dismissItem = useCaptainMutation("dismiss", ({ key }, cache) => {
+    const drop = <T extends QueueItem, C extends { items: T[] }>(c: C) => ({
+      ...c,
+      items: c.items.filter((item) => item.key !== key),
+    });
     const read = readOf(key);
-    if (read === "asks")
-      cache.update("asks", { captainId }, (c) => ({ ...c, items: drop(c.items) }));
-    else if (read === "crew") {
-      cache.update("crew", { captainId }, (c) => ({ ...c, items: drop(c.items) }));
-    } else cache.update("notes", { captainId }, (c) => ({ ...c, items: drop(c.items) }));
-  };
-  const dismissItem = useRpcMutation({
-    contract: captainContract,
-    method: "dismiss",
-    optimistic: ({ key }, cache) => remove(key, cache),
+    if (read === "asks") cache.update("asks", { captainId }, drop);
+    else if (read === "crew") cache.update("crew", { captainId }, drop);
+    else cache.update("notes", { captainId }, drop);
   });
   const state = dismissStore.use(captainId);
-  // The calls are taken at the press, so they still send once the banner is gone.
-  const send = (item: QueueItem) =>
-    dismissItem.mutate({
-      captainId,
-      key: item.key,
-      ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
-    });
-  const dismiss = (list: readonly QueueItem[]) =>
-    dismissItems(captainId, list, {
-      send,
-      refused: (item) => refetch(readOf(item.key)),
-      labelOf,
-    });
   const shown = useMemo(() => {
     if (state.pending.length === 0 && state.sending.size === 0) return items;
     const hidden = new Set([...state.pending.map((item) => item.key), ...state.sending]);
@@ -231,7 +213,18 @@ export function useDismiss(
           label: state.pending.length === 1 ? labelOf(first) : `${state.pending.length} items`,
         };
   return {
-    dismiss,
+    dismiss: (list: readonly QueueItem[]) =>
+      // The calls are taken at the press, so they still send once the banner is gone.
+      dismissItems(captainId, list, {
+        send: (item) =>
+          dismissItem.mutate({
+            captainId,
+            key: item.key,
+            ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
+          }),
+        refused: (item) => refetch(readOf(item.key)),
+        labelOf,
+      }),
     undo: () => undoDismissals(captainId),
     dismissed,
     refused: state.refused,
@@ -239,10 +232,6 @@ export function useDismiss(
     showing: dismissed !== null || state.refused.length > 0,
   };
 }
-
-type RemoveCache = Parameters<
-  NonNullable<Parameters<typeof useRpcMutation<typeof captainContract, "dismiss">>[0]["optimistic"]>
->[1];
 
 /**
  * `Dismissed · Undo` while any Dismiss is inside its window, and the reason
@@ -260,11 +249,30 @@ export function UndoBar({
   onUndo: () => void;
 }) {
   if (dismissed === null && refused.length === 0) return null;
+  // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
+  // naming every item refused for it.
+  const byReason = new Map<string, string[]>();
+  for (const { label, reason } of refused)
+    byReason.set(reason, [...(byReason.get(reason) ?? []), label]);
   return (
     <>
-      {groupRefusals(refused).map((line) => (
-        <FailureLine key={line} text={line} />
-      ))}
+      {[...byReason].map(([reason, labels]) => {
+        const text = `Couldn't dismiss ${labels.join(", ")}: ${reason}`;
+        return (
+          // A refusal line. A message, so it wraps: the reason is what the user needs on a phone too.
+          <output
+            key={text}
+            data-captain-dismiss-failed=""
+            className={cn(
+              surface.divider,
+              "flex min-h-8 min-w-0 items-start gap-1.5 bg-popover px-3 py-2 text-xs text-destructive max-sm:px-2.5",
+            )}
+          >
+            <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">{text}</span>
+          </output>
+        );
+      })}
       {dismissed === null ? null : (
         <output
           data-captain-undo=""
@@ -298,34 +306,5 @@ export function UndoBar({
         </output>
       )}
     </>
-  );
-}
-
-/**
- * One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
- * naming every item refused for it.
- */
-function groupRefusals(refused: readonly DismissRefusal[]): string[] {
-  const byReason = new Map<string, string[]>();
-  for (const { label, reason } of refused)
-    byReason.set(reason, [...(byReason.get(reason) ?? []), label]);
-  return [...byReason].map(
-    ([reason, labels]) => `Couldn't dismiss ${labels.join(", ")}: ${reason}`,
-  );
-}
-
-/** A refusal line. A message, so it wraps: the reason is what the user needs on a phone too. */
-function FailureLine({ text }: { text: string }) {
-  return (
-    <output
-      data-captain-dismiss-failed=""
-      className={cn(
-        surface.divider,
-        "flex min-h-8 min-w-0 items-start gap-1.5 bg-popover px-3 py-2 text-xs text-destructive max-sm:px-2.5",
-      )}
-    >
-      <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1 break-words">{text}</span>
-    </output>
   );
 }

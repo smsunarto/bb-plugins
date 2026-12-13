@@ -13,19 +13,19 @@ export const stamp = {
   freshness: "current",
   complete: true,
 };
-
 export const version = {
   ok: true,
   major: 2,
   minor: 0,
   capabilities: ["issue-id", "comment-id", "team-map", "snapshot-watch", "thread-pr", "files"],
 };
-export function refusal(
+export const refusal = (
   code: Failure["error"]["code"],
   retryAfterMs: number | null = null,
-): Failure {
-  return { ok: false, error: { code, message: code, retryAfterMs, outcome: "no_write" } };
-}
+): Failure => ({
+  ok: false,
+  error: { code, message: code, retryAfterMs, outcome: "no_write" },
+});
 
 const types = {
   triage: "backlog",
@@ -45,6 +45,7 @@ const workflow = [
   ["canceled", "Canceled", 7],
   ["canceled", "Duplicate", 8],
 ] satisfies [keyof typeof types, string, number][];
+
 function stateMap(rows: typeof workflow) {
   const states = rows
     .map(([type, name, position]) => ({
@@ -59,50 +60,67 @@ function stateMap(rows: typeof workflow) {
   if (
     Object.keys(destinations).length !== 6 ||
     states.filter((s) => s.status === "in_review").length !== 1
-  )
+  ) {
     return refusal("invalid_state_map");
+  }
   return { ok: true, states, destinations, mapRevision: JSON.stringify(rows) };
 }
 
 export const initialRevision = JSON.stringify(workflow);
-function task(n: number, parentId: string | null = null) {
-  return {
-    ...bound,
-    id: uuid(n),
-    key: "BBP-" + n,
-    url: "https://linear.app/team/issue/BBP-" + n,
-    title: "Task " + n,
-    description: "",
-    priority: "none",
-    stateId: uuid(101),
-    status: "backlog",
-    parentId,
-    updatedAt: now,
-    statusChangedAt: null,
-  };
-}
-function comment(n: number, parentId: string | null = null) {
-  return {
-    id: uuid(n),
-    taskId: target.taskId,
-    parentId,
-    body: "Comment " + n,
-    createdAt: now,
-    updatedAt: now,
-    authorName: "Crew",
-    actorId: uuid(42),
-    actorKind: "bot",
-    source: { kind: "external", threadId: null },
-  };
-}
+const task = (n: number, parentId: string | null = null) => ({
+  ...bound,
+  id: uuid(n),
+  key: "BBP-" + n,
+  url: "https://linear.app/team/issue/BBP-" + n,
+  title: "Task " + n,
+  description: "",
+  priority: "none",
+  stateId: uuid(101),
+  status: "backlog",
+  parentId,
+  updatedAt: now,
+  statusChangedAt: null,
+});
+const comment = (n: number, parentId: string | null = null) => ({
+  id: uuid(n),
+  taskId: target.taskId,
+  parentId,
+  body: "Comment " + n,
+  createdAt: now,
+  updatedAt: now,
+  authorName: "Crew",
+  actorId: uuid(42),
+  actorKind: "bot",
+  source: { kind: "external", threadId: null },
+});
 const link = {
   taskId: target.taskId,
   id: uuid(12),
   threadId: "thr_a",
-  presetName: null,
+  presetName: null as string | null,
   liveStatus: "unknown",
   attachedAt: now,
   updatedAt: now,
+};
+
+const CONTRACT_KEY: Record<string, keyof typeof contract> = {
+  v2ListTeams: "listTeams",
+  v2GetStateMap: "getStateMap",
+  v2WatchChanges: "watchChanges",
+  v2GetTaskByKey: "getTaskByKey",
+  v2GetTask: "getTask",
+  v2ListTasks: "listTasks",
+  v2ListAttachments: "listAttachments",
+  v2ListTaskThreads: "listTaskThreads",
+  v2ListTaskPullRequests: "listTaskPullRequests",
+  v2CrewSnapshot: "crewSnapshot",
+  v2ListComments: "listComments",
+  v2GetComment: "getComment",
+  v2CreateTask: "createTask",
+  v2UpdateTask: "updateTask",
+  v2CreateComment: "createComment",
+  v2TaskThreadsAttach: "taskThreadsAttach",
+  v2TaskThreadsDetach: "taskThreadsDetach",
 };
 
 export class V2Fake {
@@ -117,12 +135,11 @@ export class V2Fake {
   projectMap: unknown = { kind: "mapped", teamId: bound.teamId };
   tasks = [task(3), task(4, target.taskId), task(5, target.taskId)];
   comments = [comment(6), comment(7, uuid(6))];
-  links: Array<Omit<typeof link, "presetName"> & { presetName: string | null }> = [
-    structuredClone(link),
-  ];
+  links = [structuredClone(link)];
   loseReply = false;
   overrides = new Map<string, () => unknown>();
   cursors = new Map<string, { offset: number; args: string }>();
+
   page(input: { limit: number; cursor?: string }, items: unknown[]) {
     const { limit, cursor, ...rest } = input;
     const args = JSON.stringify([
@@ -144,195 +161,199 @@ export class V2Fake {
     if (this.loseReply) throw new Error("lost reply");
     return value;
   }
+  currentMap(teamId: string, revision: string) {
+    const map = stateMap(this.maps.get(teamId) ?? []);
+    return !("destinations" in map)
+      ? map
+      : map.mapRevision === revision
+        ? map
+        : refusal("conflict");
+  }
+  private readonly handlers: Record<string, (args: never) => unknown> = {
+    v2ListTeams: (args: ReturnType<typeof contract.listTeams.input.parse>) => ({
+      ...this.page(args, [{ ...bound, key: "BBP", name: "Plugins" }]),
+      projectMap: this.projectMap,
+    }),
+    v2GetStateMap: (args: ReturnType<typeof contract.getStateMap.input.parse>) => ({
+      ...this.success,
+      ...stateMap(this.maps.get(args.teamId) ?? []),
+    }),
+    v2WatchChanges: (args: ReturnType<typeof contract.watchChanges.input.parse>) => ({
+      ...this.success,
+      kind: args.since === this.success.snapshot.revision ? "unchanged" : "reset",
+    }),
+    v2GetTaskByKey: ({ taskKey }: ReturnType<typeof contract.getTaskByKey.input.parse>) => {
+      const found = this.tasks.find((t) => t.key === taskKey);
+      return found ? { ...this.success, task: found } : refusal("not_found");
+    },
+    v2GetTask: ({ taskId, teamId }: ReturnType<typeof contract.getTask.input.parse>) => {
+      const found = this.tasks.find((t) => t.id === taskId);
+      return !found
+        ? refusal("not_found")
+        : found.teamId === teamId
+          ? { ...this.success, task: found }
+          : refusal("wrong_team");
+    },
+    v2ListTasks: (args: ReturnType<typeof contract.listTasks.input.parse>) => {
+      const f = args.filter;
+      return this.page(
+        args,
+        this.tasks.filter((t) =>
+          f.kind === "children"
+            ? t.parentId === f.parentTaskId
+            : f.statuses.some((s) => s === t.status) &&
+              (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
+        ),
+      );
+    },
+    v2ListAttachments: (args: ReturnType<typeof contract.listAttachments.input.parse>) =>
+      this.page(args, [
+        { id: uuid(8), fileName: "direct", commentId: null },
+        { id: uuid(9), fileName: "reply", commentId: uuid(7) },
+      ]),
+    v2ListTaskThreads: (args: ReturnType<typeof contract.listTaskThreads.input.parse>) =>
+      this.page(
+        args,
+        this.links.flatMap(({ taskId, ...item }) => (taskId === args.taskId ? [item] : [])),
+      ),
+    v2ListTaskPullRequests: () => ({
+      ...this.success,
+      pullRequests: [
+        {
+          url: "https://github.com/org/project/pull/1",
+          number: 1,
+          title: "Changes",
+          state: "open",
+          threadIds: ["thr_a"],
+        },
+      ],
+      unavailableThreadIds: ["thr_b"],
+    }),
+    v2CrewSnapshot: (args: ReturnType<typeof contract.crewSnapshot.input.parse>) => {
+      const requested = new Set<string>(args.threadIds);
+      const tasks = new Map(
+        this.tasks
+          .filter((t) => t.teamId === args.teamId && t.organizationId === args.organizationId)
+          .map((t) => [t.id, t]),
+      );
+      const rows = this.links
+        .flatMap(({ taskId, ...item }) => {
+          const found = tasks.get(taskId);
+          if (!found || !requested.has(item.threadId)) return [];
+          return [
+            {
+              ...item,
+              task: found,
+              parentTask: found.parentId ? (tasks.get(found.parentId) ?? null) : null,
+              lastNotifyingComment: null,
+            },
+          ];
+        })
+        .sort(
+          (a, b) =>
+            a.threadId.localeCompare(b.threadId) ||
+            a.task.id.localeCompare(b.task.id) ||
+            a.id.localeCompare(b.id),
+        );
+      return this.page(args, rows);
+    },
+    v2ListComments: (args: ReturnType<typeof contract.listComments.input.parse>) =>
+      this.page(
+        args,
+        this.comments.filter((c) => c.taskId === args.taskId),
+      ),
+    v2GetComment: ({ commentId }: ReturnType<typeof contract.getComment.input.parse>) => {
+      const found = this.comments.find((c) => c.id === commentId);
+      return found ? { ...this.success, comment: found } : refusal("not_found");
+    },
+    v2CreateTask: ({
+      id,
+      title,
+      status,
+      description,
+      priority,
+      teamId,
+      organizationId,
+      mapRevision,
+    }: ReturnType<typeof contract.createTask.input.parse>) => {
+      const map = this.currentMap(teamId, mapRevision);
+      if (!("destinations" in map)) return map;
+      const created = {
+        ...task(30),
+        id,
+        title,
+        status,
+        description,
+        priority,
+        teamId,
+        organizationId,
+        stateId: map.destinations[status]!,
+      };
+      this.tasks.push(created);
+      return this.reply({ ok: true, task: created });
+    },
+    v2UpdateTask: ({
+      taskId,
+      teamId,
+      status,
+      expectedStateId,
+      mapRevision,
+    }: ReturnType<typeof contract.updateTask.input.parse>) => {
+      const found = this.tasks.find((t) => t.id === taskId);
+      const map = this.currentMap(teamId, mapRevision);
+      if (!("destinations" in map)) return map;
+      if (!found || found.stateId !== expectedStateId) return refusal("conflict");
+      Object.assign(found, {
+        status,
+        stateId: map.destinations[status],
+        statusChangedAt: ["done", "canceled", "in_progress"].includes(status) ? now : null,
+      });
+      return this.reply({ ok: true, task: found });
+    },
+    v2CreateComment: ({
+      id,
+      body,
+      taskId,
+    }: ReturnType<typeof contract.createComment.input.parse>) => {
+      const created = { ...comment(31), id, body, taskId };
+      this.comments.push(created);
+      return this.reply({ ok: true, comment: created });
+    },
+    v2TaskThreadsAttach: ({
+      threadId,
+      taskId,
+      presetName,
+    }: ReturnType<typeof contract.taskThreadsAttach.input.parse>) => {
+      const existing = this.links.find((l) => l.taskId === taskId && l.threadId === threadId);
+      const id = existing?.id ?? uuid(this.nextLink++);
+      if (existing) existing.presetName = presetName;
+      else this.links.push({ ...link, id, threadId, presetName, taskId });
+      return this.reply({ ok: true, threadId, attachmentId: id });
+    },
+    v2TaskThreadsDetach: ({
+      taskId,
+      threadId,
+      attachmentId,
+    }: ReturnType<typeof contract.taskThreadsDetach.input.parse>) => {
+      const index = this.links.findIndex(
+        (l) => l.taskId === taskId && l.threadId === threadId && l.id === attachmentId,
+      );
+      if (index < 0) return refusal("not_found");
+      this.links.splice(index, 1);
+      return this.reply({ ok: true, threadId });
+    },
+  };
   handle(method: string, input: unknown): unknown {
     this.calls.push(method);
     const override = this.overrides.get(method);
     if (override) return override();
-    switch (method) {
-      case "version":
-        return version;
-      case "v2ListTeams":
-        return {
-          ...this.page(contract.listTeams.input.parse(input), [
-            { ...bound, key: "BBP", name: "Plugins" },
-          ]),
-          projectMap: this.projectMap,
-        };
-      case "v2GetStateMap":
-        return {
-          ...this.success,
-          ...stateMap(this.maps.get(contract.getStateMap.input.parse(input).teamId) ?? []),
-        };
-      case "v2WatchChanges":
-        return {
-          ...this.success,
-          kind:
-            contract.watchChanges.input.parse(input).since === this.success.snapshot.revision
-              ? "unchanged"
-              : "reset",
-        };
-      default:
-        return this.read(method, input);
-    }
-  }
-  read(method: string, input: unknown): unknown {
-    switch (method) {
-      case "v2GetTaskByKey": {
-        const { taskKey } = contract.getTaskByKey.input.parse(input);
-        const found = this.tasks.find((t) => t.key === taskKey);
-        return found ? { ...this.success, task: found } : refusal("not_found");
-      }
-      case "v2GetTask": {
-        const { taskId, teamId } = contract.getTask.input.parse(input);
-        const found = this.tasks.find((t) => t.id === taskId);
-        if (!found) return refusal("not_found");
-        return found.teamId === teamId ? { ...this.success, task: found } : refusal("wrong_team");
-      }
-      case "v2ListTasks": {
-        const args = contract.listTasks.input.parse(input);
-        const f = args.filter;
-        return this.page(
-          args,
-          this.tasks.filter((t) =>
-            f.kind === "children"
-              ? t.parentId === f.parentTaskId
-              : f.statuses.some((s) => s === t.status) &&
-                (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
-          ),
-        );
-      }
-      case "v2ListAttachments":
-        return this.page(contract.listAttachments.input.parse(input), [
-          { id: uuid(8), fileName: "direct", commentId: null },
-          { id: uuid(9), fileName: "reply", commentId: uuid(7) },
-        ]);
-      case "v2ListTaskThreads": {
-        const args = contract.listTaskThreads.input.parse(input);
-        return this.page(
-          args,
-          this.links.flatMap(({ taskId, ...item }) => (taskId === args.taskId ? [item] : [])),
-        );
-      }
-      case "v2ListTaskPullRequests":
-        return {
-          ...this.success,
-          pullRequests: [
-            {
-              url: "https://github.com/org/project/pull/1",
-              number: 1,
-              title: "Changes",
-              state: "open",
-              threadIds: ["thr_a"],
-            },
-          ],
-          unavailableThreadIds: ["thr_b"],
-        };
-      case "v2CrewSnapshot":
-        return this.crew(input);
-      case "v2ListComments": {
-        const args = contract.listComments.input.parse(input);
-        return this.page(
-          args,
-          this.comments.filter((c) => c.taskId === args.taskId),
-        );
-      }
-      case "v2GetComment": {
-        const { commentId } = contract.getComment.input.parse(input);
-        const found = this.comments.find((c) => c.id === commentId);
-        return found ? { ...this.success, comment: found } : refusal("not_found");
-      }
-      default:
-        return this.write(method, input);
-    }
-  }
-  crew(input: unknown) {
-    const args = contract.crewSnapshot.input.parse(input);
-    const requested = new Set<string>(args.threadIds);
-    const tasks = new Map(
-      this.tasks
-        .filter((t) => t.teamId === args.teamId && t.organizationId === args.organizationId)
-        .map((t) => [t.id, t]),
+    if (method === "version") return version;
+    const handler = this.handlers[method];
+    const key = CONTRACT_KEY[method];
+    if (!handler || !key) throw new Error("Missing RPC " + method);
+    return handler(
+      (method === "v2ListTaskPullRequests" ? input : contract[key].input.parse(input)) as never,
     );
-    const rows = this.links.flatMap(({ taskId, ...item }) => {
-      const task = tasks.get(taskId);
-      if (!task || !requested.has(item.threadId)) return [];
-      const parentTask = task.parentId ? (tasks.get(task.parentId) ?? null) : null;
-      return [{ ...item, task, parentTask, lastNotifyingComment: null }];
-    });
-    rows.sort(
-      (a, b) =>
-        a.threadId.localeCompare(b.threadId) ||
-        a.task.id.localeCompare(b.task.id) ||
-        a.id.localeCompare(b.id),
-    );
-    return this.page(args, rows);
-  }
-  currentMap(teamId: string, revision: string) {
-    const map = stateMap(this.maps.get(teamId) ?? []);
-    if (!("destinations" in map)) return map;
-    return map.mapRevision === revision ? map : refusal("conflict");
-  }
-  write(method: string, input: unknown) {
-    switch (method) {
-      case "v2CreateTask": {
-        const { id, title, status, description, priority, teamId, organizationId, mapRevision } =
-          contract.createTask.input.parse(input);
-        const map = this.currentMap(teamId, mapRevision);
-        if (!("destinations" in map)) return map;
-        const created = {
-          ...task(30),
-          id,
-          title,
-          status,
-          description,
-          priority,
-          teamId,
-          organizationId,
-          stateId: map.destinations[status]!,
-        };
-        this.tasks.push(created);
-        return this.reply({ ok: true, task: created });
-      }
-      case "v2UpdateTask": {
-        const { taskId, teamId, status, expectedStateId, mapRevision } =
-          contract.updateTask.input.parse(input);
-        const found = this.tasks.find((t) => t.id === taskId);
-        const map = this.currentMap(teamId, mapRevision);
-        if (!("destinations" in map)) return map;
-        if (!found || found.stateId !== expectedStateId) return refusal("conflict");
-        Object.assign(found, {
-          status,
-          stateId: map.destinations[status],
-          statusChangedAt: ["done", "canceled", "in_progress"].includes(status) ? now : null,
-        });
-        return this.reply({ ok: true, task: found });
-      }
-      case "v2CreateComment": {
-        const { id, body, taskId } = contract.createComment.input.parse(input);
-        const created = { ...comment(31), id, body, taskId };
-        this.comments.push(created);
-        return this.reply({ ok: true, comment: created });
-      }
-      case "v2TaskThreadsAttach": {
-        const { threadId, taskId, presetName } = contract.taskThreadsAttach.input.parse(input);
-        const existing = this.links.find((l) => l.taskId === taskId && l.threadId === threadId);
-        const id = existing?.id ?? uuid(this.nextLink++);
-        if (existing) existing.presetName = presetName;
-        else this.links.push({ ...link, id, threadId, presetName, taskId });
-        return this.reply({ ok: true, threadId, attachmentId: id });
-      }
-      case "v2TaskThreadsDetach": {
-        const { taskId, threadId, attachmentId } = contract.taskThreadsDetach.input.parse(input);
-        const index = this.links.findIndex(
-          (l) => l.taskId === taskId && l.threadId === threadId && l.id === attachmentId,
-        );
-        if (index < 0) return refusal("not_found");
-        this.links.splice(index, 1);
-        return this.reply({ ok: true, threadId });
-      }
-      default:
-        throw new Error("Missing RPC " + method);
-    }
   }
   host() {
     return createFakePluginHost({

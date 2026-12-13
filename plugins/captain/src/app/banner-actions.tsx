@@ -58,14 +58,12 @@ export type DirectAction = {
 export function openLink(link: ItemLink, navigate: Pick<Navigate, "openUrl">): boolean {
   const check = checkLinkUrl(link.url);
   if (!check.ok) return false;
-  if (link.bbBrowser && navigate.openUrl(check.url)) return true;
-  window.open(check.url, "_blank", "noopener,noreferrer");
+  if (!link.bbBrowser || !navigate.openUrl(check.url))
+    window.open(check.url, "_blank", "noopener,noreferrer");
   return true;
 }
 
 /** The plugin renderers whose forms take secret values or a sudo password, matched exactly. */
-const SECRET_RENDERERS = ["scott-secrets/secret-request", "secrets/secret-request"] as const;
-const SUDO_RENDERERS = ["scott-secrets/sudo-request", "secrets/sudo-request"] as const;
 const requestKinds = (kinds: readonly string[]) =>
   kinds
     .map((kind) => `[data-testid="plugin-request-banner"][data-request-kind="${kind}"]`)
@@ -73,8 +71,8 @@ const requestKinds = (kinds: readonly string[]) =>
 
 /** bb's pending-form surfaces in a thread's composer, by the interaction they show. */
 const FORM_SELECTORS = {
-  secret: requestKinds(SECRET_RENDERERS),
-  sudo: requestKinds(SUDO_RENDERERS),
+  secret: requestKinds(["scott-secrets/secret-request", "secrets/secret-request"]),
+  sudo: requestKinds(["scott-secrets/sudo-request", "secrets/sudo-request"]),
   approval: '[data-testid="approval-banner"]',
   question: '[data-testid="user-question-banner"]',
   plan: '[data-testid="plan-review-banner"]',
@@ -147,15 +145,6 @@ export function focusPendingForm(composer: Element, target: FormTarget): boolean
     target.focus({ preventScroll: true });
   });
   return true;
-}
-
-/**
- * The banner's own thread's composer, which holds the Captain's own pending
- * forms. Null when the banner is not inside one: the caller then opens the
- * thread instead, rather than looking anywhere else on the page.
- */
-function ownComposer(root: HTMLElement | null): Element | null {
-  return root?.closest("[data-app-composer]") ?? null;
 }
 
 /** How long to look for a thread's form after asking bb to show the thread. */
@@ -233,6 +222,7 @@ export function openThreadForm(
 
 /** The window's split layout as bb last reported it: one per window, read after a navigation. */
 let latestLayout: SplitLayout = null;
+const readLatestLayout = (): SplitLayout => latestLayout;
 
 /**
  * A reader of the split layout that sees updates made after it was handed
@@ -244,10 +234,6 @@ export function useSplitLayoutReader(): () => SplitLayout {
     latestLayout = layout;
   }, [layout]);
   return readLatestLayout;
-}
-
-function readLatestLayout(): SplitLayout {
-  return latestLayout;
 }
 
 /**
@@ -270,9 +256,8 @@ const noteSession = (sessionId: string, patch: SessionNote) =>
 /** Forget every session note; for tests. */
 export const clearSessionNotes = () => sessionNoteStore.clear();
 
-export function useSessionNote(sessionId: string | null): SessionNote {
-  return sessionNoteStore.useSelect((get) => (sessionId === null ? NO_NOTE : get(sessionId)));
-}
+export const useSessionNote = (sessionId: string | null): SessionNote =>
+  sessionNoteStore.useSelect((get) => (sessionId === null ? NO_NOTE : get(sessionId)));
 
 /** A session as the banner last read it: open, ended, or not yet known (or unreadable). */
 export type SessionState = "checking" | "open" | "ended" | "unknown";
@@ -283,31 +268,17 @@ export type SessionRead = { state: SessionState; sessions: BrowserSession[] | nu
 const SESSION_READ_MS = 5_000;
 const SESSION_RECHECK_MS = 60_000;
 
-/**
- * A signal that aborts when `outer` does or `ms` pass (`AbortSignal.any` is
- * missing on some clients), and its disposer, which unhooks it from `outer`.
- */
-function boundedSignal(ms: number, outer?: AbortSignal): { signal: AbortSignal; done: () => void } {
-  const bounded = new AbortController();
-  const abort = () => bounded.abort();
-  const timer = window.setTimeout(abort, ms);
-  if (outer?.aborted) bounded.abort();
-  outer?.addEventListener("abort", abort, { once: true });
-  return {
-    signal: bounded.signal,
-    done: () => {
-      window.clearTimeout(timer);
-      outer?.removeEventListener("abort", abort);
-    },
-  };
-}
-
 async function readSession(
   sdk: Sdk,
   ref: Pick<BrowserSessionRef, "sessionId" | "threadId">,
   signal?: AbortSignal,
 ): Promise<SessionRead> {
-  const bounded = boundedSignal(SESSION_READ_MS, signal);
+  // Abort when `signal` does or `SESSION_READ_MS` passes (`AbortSignal.any` is missing on some clients).
+  const bounded = new AbortController();
+  const abort = () => bounded.abort();
+  const timer = window.setTimeout(abort, SESSION_READ_MS);
+  if (signal?.aborted) bounded.abort();
+  signal?.addEventListener("abort", abort, { once: true });
   try {
     const listed = await sdk.plugins.callRpc({
       pluginId: BROWSER_PLUGIN_ID,
@@ -325,7 +296,8 @@ async function readSession(
     // A failed read is no proof the session ended: keep its button.
     return { state: "unknown", sessions: null };
   } finally {
-    bounded.done();
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -335,9 +307,8 @@ function subscribeVisibility(onChange: () => void): () => void {
 }
 
 /** Whether this page is visible; reads pause while it is hidden. */
-export function usePageVisible(): boolean {
-  return useSyncExternalStore(subscribeVisibility, () => document.visibilityState !== "hidden");
-}
+export const usePageVisible = (): boolean =>
+  useSyncExternalStore(subscribeVisibility, () => document.visibilityState !== "hidden");
 
 /**
  * Whether the item's browser session can still be acted in: read from
@@ -435,9 +406,8 @@ async function revealDesktopTab(
 }
 
 /** The line a secret request's row shows: who asks, and for which variables. */
-export function secretTitle(who: string, secret: SecretRequestRef): string {
-  return `${who} needs secrets: ${secret.names.join(", ")}`;
-}
+export const secretTitle = (who: string, secret: SecretRequestRef): string =>
+  `${who} needs secrets: ${secret.names.join(", ")}`;
 
 /** The context the direct actions read: navigation, the SDK, and where the banner sits. */
 export type DirectContext = {
@@ -459,12 +429,15 @@ export type DirectContext = {
   tell?: (message: string) => void;
 };
 
-const noLayout = () => null;
-
 /** Where a blocked row's form is found: its kind, and its place among the thread's forms. */
-export function formTarget(item: BlockedItem): FormTarget {
-  return { selector: formSelector(item), index: item.formIndex };
-}
+export const formTarget = (item: BlockedItem): FormTarget => ({
+  selector: formSelector(item),
+  index: item.formIndex,
+});
+
+const direct = (
+  action: Omit<DirectAction, "direct" | "primary"> & { primary?: boolean },
+): DirectAction => ({ direct: true, primary: true, ...action });
 
 /**
  * The jump to a pending secret or sudo form: focus it under this banner when
@@ -476,36 +449,20 @@ function formAction(item: BlockedItem, ctx: DirectContext): DirectAction | null 
   if (kind === null) return null;
   const own = ctx.captainId !== undefined && item.threadId === ctx.captainId;
   const target = formTarget(item);
-  const label = kind === "secret" ? "Go to secret form" : "Go to sudo request";
-  return {
-    label,
-    primary: true,
-    direct: true,
+  return direct({
+    label: kind === "secret" ? "Go to secret form" : "Go to sudo request",
     icon: kind === "secret" ? "Lock" : "ShieldCheck",
     tooltip: own
-      ? `Focus the secure form under this banner (O)`
-      : `Open the thread's secure form beside this one (O)`,
+      ? "Focus the secure form under this banner (O)"
+      : "Open the thread's secure form beside this one (O)",
     run: () => {
-      const composer = own ? ownComposer(ctx.root ?? null) : null;
+      // The banner's own thread's composer holds the Captain's own pending forms;
+      // null outside one, so the thread opens instead of looking elsewhere on the page.
+      const composer = own ? (ctx.root?.closest("[data-app-composer]") ?? null) : null;
       if (composer !== null && focusPendingForm(composer, target)) return;
-      openThreadForm(item.threadId, target, ctx.navigate, ctx.layout ?? noLayout);
+      openThreadForm(item.threadId, target, ctx.navigate, ctx.layout ?? (() => null));
     },
-  };
-}
-
-function linkAction(link: ItemLink, ctx: DirectContext): DirectAction | null {
-  const check = checkLinkUrl(link.url);
-  if (!check.ok) return null;
-  const where = link.bbBrowser ? " through bb" : "";
-  return {
-    label: link.label,
-    primary: true,
-    direct: true,
-    host: check.host,
-    icon: link.bbBrowser ? "Globe" : "ExternalLink",
-    tooltip: `Opens ${check.host}${where} (O)`,
-    run: () => void openLink(link, ctx.navigate),
-  };
+  });
 }
 
 const UNTIED_TAB =
@@ -544,27 +501,24 @@ function browserAction(
   primary: boolean,
   ctx: DirectContext,
 ): DirectAction | null {
-  const state = ctx.session?.state ?? "unknown";
   const note = ctx.session?.note ?? NO_NOTE;
-  if (state === "ended") {
+  if (ctx.session?.state === "ended") {
     if (ctx.reopen === undefined) return null;
     const asked = note.reopen !== undefined;
-    return {
+    return direct({
       label: note.reopen === "sent" ? "Asked crew to reopen" : "Ask crew to reopen",
       primary,
-      direct: true,
       disabled: asked,
       icon: "RotateCcw",
       tooltip: asked
         ? "Its crew thread was asked to open a new session"
         : "The browser session ended: ask its crew thread to open a new one (O)",
       run: ctx.reopen,
-    };
+    });
   }
-  return {
+  return direct({
     label: note.opening ? "Opening browser…" : "Open browser",
     primary,
-    direct: true,
     disabled: note.opening === true,
     icon: "AppWindow",
     tooltip:
@@ -572,17 +526,14 @@ function browserAction(
         ? "Open the crew thread beside this one, on its Browser tab (O)"
         : "Open the thread running this browser beside this one (O)",
     run: () => void openBrowser(browser, ctx),
-  };
+  });
 }
 
 /** The browser session an item offers: its own, or one its crew's thread holds. */
-export function itemBrowser(item: QueueItem | undefined): BrowserSessionRef | null {
-  if (item === undefined) return null;
-  if (item.kind === "ask" || item.kind === "note" || item.kind === "blocked") {
-    return item.browser ?? null;
-  }
-  return null;
-}
+export const itemBrowser = (item: QueueItem | undefined): BrowserSessionRef | null =>
+  item?.kind === "ask" || item?.kind === "note" || item?.kind === "blocked"
+    ? (item.browser ?? null)
+    : null;
 
 /**
  * The item's direct actions, primary first: its link, then its browser
@@ -591,15 +542,26 @@ export function itemBrowser(item: QueueItem | undefined): BrowserSessionRef | nu
  */
 export function directActions(item: QueueItem, ctx: DirectContext): DirectAction[] {
   const actions: DirectAction[] = [];
-  const push = (action: DirectAction | null) => {
-    if (action !== null) actions.push(action);
-  };
-  if (item.kind === "blocked") push(formAction(item, ctx));
-  if (item.kind === "ask" || item.kind === "note") {
-    if (item.link != null) push(linkAction(item.link, ctx));
+  const form = item.kind === "blocked" ? formAction(item, ctx) : null;
+  if (form !== null) actions.push(form);
+  if ((item.kind === "ask" || item.kind === "note") && item.link != null) {
+    const link = item.link;
+    const check = checkLinkUrl(link.url);
+    if (check.ok) {
+      actions.push(
+        direct({
+          label: link.label,
+          host: check.host,
+          icon: link.bbBrowser ? "Globe" : "ExternalLink",
+          tooltip: `Opens ${check.host}${link.bbBrowser ? " through bb" : ""} (O)`,
+          run: () => void openLink(link, ctx.navigate),
+        }),
+      );
+    }
   }
   const browser = itemBrowser(item);
-  if (browser !== null) push(browserAction(browser, actions.length === 0, ctx));
+  const browserAct = browser !== null ? browserAction(browser, actions.length === 0, ctx) : null;
+  if (browserAct !== null) actions.push(browserAct);
   return actions;
 }
 
@@ -657,21 +619,54 @@ export const PREVIEW_MIN_INTERVAL_MS = 400;
 export const PREVIEW_MAX_BACKOFF_MS = 15_000;
 export const PREVIEW_MAX_FAILURES = 5;
 
+const STATUS_TEXT: Record<PreviewStatus, string> = {
+  live: "Live",
+  connecting: "Connecting…",
+  reconnecting: "Reconnecting…",
+  unavailable: "Preview unavailable",
+};
+const PREVIEW_BUTTON = cn(
+  TAP,
+  surface.bannerHover,
+  TEXT_ACTION_PRESS,
+  "rounded-sm px-1 hover:text-foreground",
+);
+
 /**
- * A headless session's frames, read from browser-automation's `preview` RPC
- * for the thread that owns it, the way its `::browser-preview` directive reads
- * them: one read at a time, each held on the server until a newer frame, at
- * least 400 ms apart, backing off after a failure and stopping after five.
- * Reads only while `enabled` (visible, connected, expanded); `retry` starts
- * again after it stopped. A session found ended is noted for the whole
- * window, which ends its preview and its buttons together.
+ * A headless session's live view, collapsible, and collapsed on a compact
+ * layout (following resizes until the user toggles it) so the banner keeps
+ * its header in view. The view only shows the page: the user acts in the
+ * session from its thread. An ended session shows none: the banner says it
+ * ended once, under it.
+ *
+ * Frames are read from browser-automation's `preview` RPC for the thread that
+ * owns the session, the way its `::browser-preview` directive reads them: one
+ * read at a time, each held on the server until a newer frame, at least 400 ms
+ * apart, backing off after a failure and stopping after five. Reads only while
+ * visible, connected and expanded; Retry starts again after it stopped. A
+ * session found ended is noted for the whole window, which ends its preview
+ * and its buttons together.
  */
-function usePreviewFrames(session: BrowserSessionRef, enabled: boolean) {
+export function BrowserPreview({
+  session,
+  ended,
+  compact,
+}: {
+  session: BrowserSessionRef;
+  /** The banner's own read says the session ended. */
+  ended: boolean;
+  compact: boolean;
+}) {
   const sdk = useSdk();
+  const [chosen, setChosen] = useState<boolean | null>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
   const [status, setStatus] = useState<PreviewStatus>("connecting");
   // Frames newer than this one; the component is keyed by session, so it starts at 0.
   const sequence = useRef(0);
+  const open = chosen ?? !compact;
+  const visible = usePageVisible();
+  const connected = useRealtimeConnectionState() === "connected";
+  const enabled = open && visible && connected && !ended;
   const stopped = status === "unavailable";
   useEffect(() => {
     if (session.backend !== "local" || !enabled || stopped) return;
@@ -726,61 +721,27 @@ function usePreviewFrames(session: BrowserSessionRef, enabled: boolean) {
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [sdk, session.backend, session.threadId, session.sessionId, enabled, stopped]);
-  // Leaving the stopped state starts reading again.
-  const retry = useCallback(() => setStatus("connecting"), []);
-  return { frame, status, retry };
-}
-
-const STATUS_TEXT: Record<PreviewStatus, string> = {
-  live: "Live",
-  connecting: "Connecting…",
-  reconnecting: "Reconnecting…",
-  unavailable: "Preview unavailable",
-};
-
-/**
- * A headless session's live view, collapsible, and collapsed on a compact
- * layout (following resizes until the user toggles it) so the banner keeps
- * its header in view. The view only shows the page: the user acts in the
- * session from its thread. An ended session shows none: the banner says it
- * ended once, under it.
- */
-export function BrowserPreview({
-  session,
-  ended,
-  compact,
-}: {
-  session: BrowserSessionRef;
-  /** The banner's own read says the session ended. */
-  ended: boolean;
-  compact: boolean;
-}) {
-  const [chosen, setChosen] = useState<boolean | null>(null);
-  const open = chosen ?? !compact;
-  const visible = usePageVisible();
-  const connected = useRealtimeConnectionState() === "connected";
-  const { frame, status, retry } = usePreviewFrames(
-    session,
-    open && visible && connected && !ended,
-  );
   if (session.backend !== "local" || ended) return null;
   const label = frame?.title.trim() || "Headless browser";
   const live = status === "live";
+  const imgAlt = live ? `Live view of ${label}` : `Last view of ${label}`;
+  const imgClass = cn("size-full object-contain", !live && "opacity-60");
+  const showViewport = open && (frame !== null || status === "connecting");
   return (
     <figure
       data-captain-browser-preview=""
       aria-label={`Browser preview: ${label}`}
       className="m-0 flex min-w-0 flex-col gap-1"
     >
-      {open && (frame !== null || status === "connecting") ? (
+      {showViewport ? (
         <div className="relative w-full max-w-md overflow-hidden rounded-md border border-border bg-muted aspect-video">
           {frame ? (
             <img
-              alt={live ? `Live view of ${label}` : `Last view of ${label}`}
+              alt={imgAlt}
               src={`data:${frame.mimeType};base64,${frame.data}`}
               width={frame.width}
               height={frame.height}
-              className={live ? "size-full object-contain" : "size-full object-contain opacity-60"}
+              className={imgClass}
             />
           ) : (
             <Skeleton aria-hidden className="size-full rounded-none motion-reduce:animate-none" />
@@ -792,12 +753,7 @@ export function BrowserPreview({
           type="button"
           aria-expanded={open}
           onClick={() => setChosen(!open)}
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            TEXT_ACTION_PRESS,
-            "flex min-h-6 min-w-0 items-center gap-1 rounded-sm px-1 text-left hover:text-foreground",
-          )}
+          className={cn(PREVIEW_BUTTON, "flex min-h-6 min-w-0 items-center gap-1 text-left")}
         >
           <span className="min-w-0 truncate" title={frame?.url}>
             {open ? label : `Show live view · ${label}`}
@@ -811,13 +767,9 @@ export function BrowserPreview({
         {open && status === "unavailable" ? (
           <button
             type="button"
-            onClick={retry}
-            className={cn(
-              TAP,
-              surface.bannerHover,
-              TEXT_ACTION_PRESS,
-              "shrink-0 rounded-sm px-1 underline underline-offset-2 hover:text-foreground",
-            )}
+            // Leaving the stopped state starts reading again.
+            onClick={() => setStatus("connecting")}
+            className={cn(PREVIEW_BUTTON, "shrink-0 underline underline-offset-2")}
           >
             Retry
           </button>

@@ -1,12 +1,11 @@
 import { useMemo } from "react";
-import {
-  experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
-  type PluginThreadAction,
-  type PluginThreadActionDataInput,
-  type PluginThreadActionItemInput,
+import type {
+  PluginThreadAction,
+  PluginThreadActionDataInput,
+  PluginThreadActionItemInput,
 } from "@get-bb/plugin-sdk/app";
-import { captainContract } from "../contract/rpc.ts";
+import { NO_INPUT } from "./collapsed-storage.ts";
+import { useCaptainMutation, useCaptainQuery, useIdSet } from "./rpc-hooks.ts";
 import { useShelvedSidebar } from "./shelved-sidebar.ts";
 
 /**
@@ -23,7 +22,6 @@ export const HIDE_LABEL = "Hide";
 export const UNHIDE_LABEL = "Unhide";
 export const HIDE_ICON = "EyeOff";
 export const UNHIDE_ICON = "Eye";
-const NO_INPUT = {};
 
 /** What every thread menu row reads: the live Captains, which are hidden, and the write. */
 export type HideData = {
@@ -32,33 +30,13 @@ export type HideData = {
   setHidden: (captainId: string, hidden: boolean) => Promise<unknown>;
 };
 
-/** Content-keyed, so a refetch with the same ids keeps the set, and every row's item, stable. */
-function useIdSet(ids: readonly string[] | undefined): ReadonlySet<string> | null {
-  const shape = ids?.join(",");
-  return useMemo(
-    () => (shape === undefined ? null : new Set(shape === "" ? [] : shape.split(","))),
-    [shape],
-  );
-}
-
 /** Two shared reads, refreshed by a hide anywhere; nothing while the sidebar has no Shelved group. */
 export function useHideData({ threadIds }: PluginThreadActionDataInput): HideData | null {
   // A menu opening adds its thread here, which retries a failed plugin-list read.
   const shelvedSidebar = useShelvedSidebar(threadIds.join(","));
-  const captainsRead = useRpcQuery({
-    contract: captainContract,
-    method: "captains",
-    input: NO_INPUT,
-  });
-  const hiddenRead = useRpcQuery({
-    contract: captainContract,
-    method: "hiddenCaptains",
-    input: NO_INPUT,
-    enabled: shelvedSidebar,
-  });
-  const captains = useIdSet(captainsRead.data?.ids);
-  const hidden = useIdSet(hiddenRead.data?.ids);
-  const { mutate } = useRpcMutation({ contract: captainContract, method: "setHidden" });
+  const captains = useIdSet(useCaptainQuery("captains", NO_INPUT).data?.ids);
+  const hidden = useIdSet(useCaptainQuery("hiddenCaptains", NO_INPUT, shelvedSidebar).data?.ids);
+  const { mutate } = useCaptainMutation("setHidden");
   return useMemo(
     () =>
       !shelvedSidebar || captains === null || hidden === null

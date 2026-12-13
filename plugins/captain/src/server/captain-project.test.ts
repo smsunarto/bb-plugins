@@ -227,10 +227,13 @@ describe("each Captain in its own project", () => {
   // Finding 17: one project list per command, and the Drive syncs without it.
   test("repo add reads the project list once and no project", async () => {
     const s = await projectSession();
-    const [lists, gets] = [s.host.projectLists.count, s.host.sdkReads.projectsGet];
+    const [lists, gets] = [
+      s.host.sdkCalls("projects.list").length,
+      s.host.sdkCalls("projects.get").length,
+    ];
     expectOk(await s.addRampage());
-    expect(s.host.projectLists.count - lists).toBe(1);
-    expect(s.host.sdkReads.projectsGet - gets).toBe(0);
+    expect(s.host.sdkCalls("projects.list").length - lists).toBe(1);
+    expect(s.host.sdkCalls("projects.get").length - gets).toBe(0);
   });
 
   test("the Drive folder is added when the project list fails", async () => {

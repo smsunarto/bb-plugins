@@ -39,7 +39,6 @@ import {
   orderQueue,
   type AskItem,
   type BlockedItem,
-  type HealthItem,
   type QueueItem,
   type TaskSession,
 } from "../contract/queue.ts";
@@ -55,7 +54,7 @@ import {
   PLAN_FEEDBACK_MAX,
   PLAN_HOLD,
 } from "../contract/ask-answer.ts";
-import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
+import { captainContract } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { foldClaimedSecrets } from "../contract/steps.ts";
 import { surface } from "@bb-plugins/ui/surface";
@@ -124,16 +123,21 @@ import { activeWorkTasks } from "./task-status.tsx";
 const NO_UNAVAILABLE: readonly string[] = [];
 /** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
 const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
-/** `editing`: Other… is open here; its text is the item's shared draft (see other-drafts.ts). */
-type ItemUi = {
-  key: string | null;
-  editing: boolean;
-  error: string | null;
-  /** A neutral note on a direct action's outcome, such as a sent reopen request. */
-  note: string | null;
-  planOpen: boolean;
+/** `editing`: Other… is open here; its text is the item's shared draft (see other-drafts.ts).
+ * `note`: A neutral note on a direct action's outcome, such as a sent reopen request. */
+const CLOSED_UI = {
+  editing: false,
+  error: null as string | null,
+  note: null as string | null,
+  planOpen: false,
 };
-const CLOSED_UI = { editing: false, error: null, note: null, planOpen: false };
+type PlanControl = { id: string; open: boolean; toggle: () => void };
+type LayoutCache = {
+  layout: CachedBannerLayout | null;
+  save: (next: CachedBannerLayout) => void;
+  heightRef: RefObject<PlaceholderHeightRecord>;
+};
+type QueueReads = ReturnType<typeof useBannerReads>["reads"];
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
@@ -141,6 +145,34 @@ const TICK_MS = 30_000;
 const MOBILE_ANSWER = "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
+
+// External contract harnesses (e.g. prompt-banner-contract) mount this banner with only
+// captains/asks/crew mocked; real server unknown_method errors still show the failed state.
+const isUnmockedRpc = (error: { code: string; message: string } | null | undefined): boolean =>
+  error?.code === "unknown_method" && error.message.includes("renderSlot options.rpc");
+
+const realRpcError = (error: { code: string; message: string } | null | undefined) =>
+  isUnmockedRpc(error) ? undefined : error?.message;
+
+const keepFocusIn = (root: HTMLElement | null): void => {
+  if (root?.contains(document.activeElement)) root.focus();
+};
+
+const renderLoading = (
+  id: string,
+  threadId: string,
+  cache: LayoutCache,
+  inProgress: InProgressBannerState,
+) => (
+  <BannerLoadingPlaceholder
+    id={id}
+    threadId={threadId}
+    layout={cache.layout}
+    inProgress={inProgress}
+    className={FRAME_CLASS_NAME}
+    heightRef={cache.heightRef}
+  />
+);
 
 export function NeedsYouBanner() {
   const { scope } = useComposer();
@@ -152,15 +184,10 @@ function CaptainGate({ threadId }: { threadId: string }) {
   const captainsLoading = captains.data === undefined && captains.error === null;
   const isCaptain = captains.data === undefined ? null : captains.data.ids.includes(threadId);
   const { layout, save, clear } = useBannerLayoutCache(threadId, isCaptain !== false);
-  const placeholderHeightRef = useRef<PlaceholderHeightRecord>(null);
+  const heightRef = useRef<PlaceholderHeightRecord>(null);
   const loadingId = useId();
   useEffect(() => {
-    if (
-      placeholderHeightRef.current !== null &&
-      placeholderHeightRef.current.threadId !== threadId
-    ) {
-      placeholderHeightRef.current = null;
-    }
+    if (heightRef.current?.threadId !== threadId) heightRef.current = null;
   }, [threadId]);
   useEffect(() => {
     if (isCaptain === false && layout !== null) clear();
@@ -177,20 +204,14 @@ function CaptainGate({ threadId }: { threadId: string }) {
       )}
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
       {isCaptain === true ? (
-        <Banner
-          key={threadId}
-          captainId={threadId}
-          bannerLayout={layout}
-          onSaveBannerLayout={save}
-          placeholderHeightRef={placeholderHeightRef}
-        />
+        <Banner key={threadId} captainId={threadId} layoutCache={{ layout, save, heightRef }} />
       ) : captainsLoading && layout !== null ? (
         <PreConfirmationPlaceholder
           threadId={threadId}
           id={loadingId}
           layout={layout}
           className={FRAME_CLASS_NAME}
-          heightRef={placeholderHeightRef}
+          heightRef={heightRef}
         />
       ) : null}
     </>
@@ -232,120 +253,81 @@ export type Action = {
   restoresFocus?: boolean;
 };
 
-type ActiveTasksRead = {
-  tasks: readonly CaptainTaskItem[];
-  loading: boolean;
-  initialError: string | null;
-  ready: boolean;
-  notices: ActiveTasksNotices | undefined;
-};
-
-function buildActiveTasksRead(
-  tasks: ReturnType<typeof useRpcQuery<typeof captainContract, "activeTasks">>,
-  activeTasks: readonly CaptainTaskItem[],
-): ActiveTasksRead {
-  // External contract harnesses (e.g. prompt-banner-contract) mount this banner with only
-  // captains/asks/crew mocked; real server unknown_method errors still show the failed state.
-  const unmockedInHarness =
-    tasks.error?.code === "unknown_method" &&
-    tasks.error.message.includes("renderSlot options.rpc");
-  const error = unmockedInHarness ? null : tasks.error;
-  const data = tasks.data;
-  const initialError = data === undefined && error !== null ? error.message : null;
-  const notices: ActiveTasksNotices | undefined =
-    data === undefined && error === null
-      ? undefined
-      : {
-          refreshError: data !== undefined && error !== null ? error.message : null,
-          crewError: data?.crewError ?? null,
-          unavailable: data?.unavailable ?? NO_UNAVAILABLE,
-          isFetching: tasks.isFetching,
-          onRetry: () => void tasks.refetch(),
-        };
-  return {
-    tasks: activeTasks,
-    loading: !unmockedInHarness && data === undefined && error === null,
-    initialError,
-    ready: data !== undefined || unmockedInHarness,
-    notices,
-  };
-}
-
-function Banner({
-  captainId,
-  bannerLayout,
-  onSaveBannerLayout,
-  placeholderHeightRef,
-}: {
-  captainId: string;
-  bannerLayout: CachedBannerLayout | null;
-  onSaveBannerLayout: (next: CachedBannerLayout) => void;
-  placeholderHeightRef: RefObject<PlaceholderHeightRecord>;
-}) {
-  const loadingId = useId();
+function useBannerReads(captainId: string) {
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useRpcQuery({ contract: captainContract, method: "asks", input });
   const crew = useRpcQuery({ contract: captainContract, method: "crew", input });
   const notes = useRpcQuery({ contract: captainContract, method: "notes", input });
   const tasks = useRpcQuery({ contract: captainContract, method: "activeTasks", input });
   const now = useNow([asks.data?.items, crew.data?.items, notes.data?.items]);
-  const allItems = useMemo(() => {
-    const sessions = crew.data?.sessions;
-    return foldClaimedSecrets(
-      [
-        ...withTaskSessions(asks.data?.items ?? NO_ITEMS, sessions),
-        ...(crew.data?.items ?? NO_ITEMS),
-        ...withTaskSessions(notes.data?.items ?? NO_ITEMS, sessions),
-      ],
-      now,
-    );
-  }, [asks.data, crew.data, notes.data, now]);
+  const allItems = useMemo(
+    () =>
+      foldClaimedSecrets(
+        [
+          ...withTaskSessions(asks.data?.items ?? NO_ITEMS, crew.data?.sessions),
+          ...(crew.data?.items ?? NO_ITEMS),
+          ...withTaskSessions(notes.data?.items ?? NO_ITEMS, crew.data?.sessions),
+        ],
+        now,
+      ),
+    [asks.data, crew.data, notes.data, now],
+  );
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const stepRequests = useStepRequests(crew, asks);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
-  const inProgress = useInProgressBannerState(
-    captainId,
-    tasks.data !== undefined ? activeTasks.length : null,
-  );
-  if (asks.data === undefined && asks.error === null) {
-    return (
-      <BannerLoadingPlaceholder
-        id={loadingId}
-        threadId={captainId}
-        layout={bannerLayout}
-        inProgress={inProgress}
-        className={FRAME_CLASS_NAME}
-        heightRef={placeholderHeightRef}
-      />
-    );
-  }
-  const tasksRead = buildActiveTasksRead(tasks, activeTasks);
-  const notesUnmocked =
-    notes.error?.code === "unknown_method" &&
-    notes.error.message.includes("renderSlot options.rpc");
-  const notesError = notesUnmocked ? undefined : notes.error?.message;
-  const notesReady = notes.data !== undefined || notesUnmocked || notesError !== undefined;
-  const laterCount = allItems.filter(
-    (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
-  ).length;
+  const hasTasks = tasks.data !== undefined;
+  const inProgress = useInProgressBannerState(captainId, hasTasks ? activeTasks.length : null);
+  const tasksUnmocked = isUnmockedRpc(tasks.error);
+  const errMsg = realRpcError(tasks.error) ?? null;
+  const notesError = realRpcError(notes.error);
+  const notices: ActiveTasksNotices | undefined =
+    hasTasks || errMsg !== null
+      ? {
+          refreshError: hasTasks ? errMsg : null,
+          crewError: tasks.data?.crewError ?? null,
+          unavailable: tasks.data?.unavailable ?? NO_UNAVAILABLE,
+          isFetching: tasks.isFetching,
+          onRetry: () => void tasks.refetch(),
+        }
+      : undefined;
+  return {
+    loading: asks.data === undefined && asks.error === null,
+    items,
+    now,
+    stepRequests,
+    reads: {
+      tasksRead: {
+        tasks: activeTasks,
+        loading: !tasksUnmocked && notices === undefined,
+        initialError: hasTasks ? null : errMsg,
+        ready: hasTasks || tasksUnmocked,
+        notices,
+      },
+      inProgress,
+      crewReady: crew.data !== undefined,
+      notesReady: notes.data !== undefined || notes.error !== null,
+      asksError: asks.error?.message,
+      crewError: crew.error?.message,
+      notesError,
+      laterCount: allItems.filter((item) => item.snoozedUntil !== null && item.snoozedUntil > now)
+        .length,
+      refetch: (read: ItemRead) => void { asks, crew, notes }[read].refetch(),
+    },
+  };
+}
+
+function Banner({ captainId, layoutCache }: { captainId: string; layoutCache: LayoutCache }) {
+  const loadingId = useId();
+  const { loading, items, now, stepRequests, reads } = useBannerReads(captainId);
+  if (loading) return renderLoading(loadingId, captainId, layoutCache, reads.inProgress);
   return (
     <StepRequestsProvider value={stepRequests}>
       <Queue
         captainId={captainId}
         items={items}
-        tasksRead={tasksRead}
-        inProgress={inProgress}
-        bannerLayout={bannerLayout}
-        onSaveBannerLayout={onSaveBannerLayout}
-        placeholderHeightRef={placeholderHeightRef}
-        laterCount={laterCount}
+        reads={reads}
+        layoutCache={layoutCache}
         now={now}
-        crewReady={crew.data !== undefined}
-        notesReady={notesReady}
-        refetch={(read) => void { asks, crew, notes }[read].refetch()}
-        asksError={asks.error?.message}
-        crewError={crew.error?.message}
-        notesError={notesError}
       />
     </StepRequestsProvider>
   );
@@ -361,69 +343,23 @@ function withTaskSessions<T extends QueueItem>(
   items: readonly T[],
   sessions: readonly TaskSession[] | undefined,
 ): readonly T[] {
-  if (sessions === undefined || sessions.length === 0) return items;
+  if (!sessions?.length) return items;
   const byTask = new Map(sessions.map((each) => [each.task, each]));
   return items.map((item) => {
-    if (item.kind !== "ask" && item.kind !== "note") return item;
-    if (item.kind === "ask" && (item.askKind !== "access" || isStepsAsk(item))) return item;
-    if (item.kind === "note" && item.noteKind !== "blocker") return item;
-    const held = item.task === null ? undefined : byTask.get(item.task);
+    if (
+      item.task === null ||
+      !(
+        (item.kind === "ask" && item.askKind === "access" && !isStepsAsk(item)) ||
+        (item.kind === "note" && item.noteKind === "blocker")
+      )
+    )
+      return item;
+    const held = byTask.get(item.task);
     if (held === undefined) return item;
     // An attached session that has ended counts as none: the crew's new one shows.
     const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;
     return item.browser == null || stale ? { ...item, browser: held.browser } : item;
   });
-}
-
-function QueueStatus({
-  id,
-  label,
-  title,
-  degraded,
-  onRetry,
-  retrying = false,
-  extra,
-}: {
-  id: string;
-  label: string;
-  title?: string;
-  degraded: boolean;
-  onRetry?: () => void;
-  retrying?: boolean;
-  /** A control beside Overview, such as `N later`. */
-  extra?: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
-      <Icon
-        name={degraded ? "AlertTriangle" : DEFAULT_ICON_GLYPH}
-        aria-hidden
-        className={cn("size-3.5 shrink-0", degraded ? "text-warning-text" : "text-foreground")}
-      />
-      <span id={id} title={title} className="min-w-0 flex-1 truncate font-medium text-foreground">
-        {label}
-      </span>
-      {onRetry === undefined ? null : (
-        <CompactButton
-          type="button"
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
-          )}
-          disabled={retrying}
-          onClick={onRetry}
-        >
-          {retrying ? "Retrying…" : "Retry"}
-        </CompactButton>
-      )}
-      {extra}
-      <OverviewButton className="-mr-1.5" />
-    </div>
-  );
 }
 
 function useShipAskReview(captainId: string, item: QueueItem | undefined) {
@@ -443,6 +379,7 @@ function useShipAskReview(captainId: string, item: QueueItem | undefined) {
 
 /** The collapsed plan's clamp, on its Markdown text. */
 const PLAN_CLAMP = "line-clamp-5";
+const PLAN_CLAMP_CLASS = `${PLAN_CLAMP} sm:line-clamp-6`;
 /** Lines the collapsed plan shows from the `sm` width, and the open plan's box before it scrolls. */
 const PLAN_CLAMP_LINES_SM = 6;
 const PLAN_OPEN_LINES = 12;
@@ -487,17 +424,8 @@ export function planReserve(content: string, lines: number): PlanReserveLine[] {
   return shown;
 }
 
-function PlanPreview({
-  id,
-  content,
-  open,
-  onOpen,
-}: {
-  id: string;
-  content: string;
-  open: boolean;
-  onOpen: () => void;
-}) {
+function PlanPreview(props: { id: string; content: string; open: boolean; onOpen: () => void }) {
+  const { id, content, open, onOpen } = props;
   const box = useRef<HTMLDivElement>(null);
   const revealing = useRef(false);
   const reserve = useMemo(
@@ -532,19 +460,15 @@ function PlanPreview({
       // scrolling sideways inside it does not.
       onScrollCapture={(event) => {
         const clamp = event.target;
-        if (open || !(clamp instanceof HTMLElement) || !clamp.classList.contains(PLAN_CLAMP)) {
-          return;
+        if (!open && clamp instanceof HTMLElement && clamp.classList.contains(PLAN_CLAMP)) {
+          revealFocusedDetail(clamp, () => {
+            revealing.current = true;
+            onOpen();
+          });
         }
-        revealFocusedDetail(clamp, () => {
-          revealing.current = true;
-          onOpen();
-        });
       }}
     >
-      <Markdown
-        content={content}
-        className={cn(DETAIL_TEXT, !open && `${PLAN_CLAMP} sm:line-clamp-6`)}
-      />
+      <Markdown content={content} className={cn(DETAIL_TEXT, !open && PLAN_CLAMP_CLASS)} />
       {/* Holds the plan's height only while bb's Markdown before it is still loading.
           The clamp sets its own display, so the show/hide sits on this wrapper. */}
       <div aria-hidden data-plan-reserve="" className="invisible hidden [[aria-busy=true]+&]:block">
@@ -552,7 +476,7 @@ function PlanPreview({
           className={cn(
             DETAIL_TEXT,
             "break-words whitespace-pre-wrap",
-            open ? "line-clamp-12" : `${PLAN_CLAMP} sm:line-clamp-6`,
+            open ? "line-clamp-12" : PLAN_CLAMP_CLASS,
           )}
         >
           {reserve.map((line) => (
@@ -570,61 +494,8 @@ function PlanPreview({
   );
 }
 
-function QueueBody({
-  captainId,
-  id,
-  item,
-  model,
-  onToggleGone,
-}: {
-  captainId: string;
-  id: string;
-  item: QueueItem;
-  model: AskCardModel;
-  onToggleGone: () => void;
-}) {
-  if (model.kind === "ship" && item.kind === "ask") {
-    return (
-      <ShipAskBody key={item.key} captainId={captainId} item={item} review={model.shipReview} />
-    );
-  }
-  const preview = <SessionView item={item} model={model} />;
-  if (item.kind === "blocked" && (item.secret || item.sudo)) return <FormRequestBody item={item} />;
-  if (!model.detail) {
-    return itemBrowser(item) !== null ? (
-      <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">{preview}</div>
-    ) : null;
-  }
-  return (
-    <div className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1">
-      {model.plan ? (
-        <PlanPreview
-          key={item.key}
-          id={`${id}-plan`}
-          content={model.detail}
-          open={model.planOpen}
-          onOpen={model.onOpenPlan}
-        />
-      ) : (
-        <Detail
-          key={item.key}
-          content={model.detail}
-          onToggleGone={onToggleGone}
-          onExpand={() => model.see(item)}
-        />
-      )}
-      {item.kind === "blocked" && item.plan ? (
-        <p data-captain-prose="" className="m-0 text-2xs leading-4 text-muted-foreground">
-          Approve or revise it in the thread’s own plan form; Captain never answers it.
-        </p>
-      ) : null}
-      {preview}
-    </div>
-  );
-}
-
 /** A pending secret or sudo request's purpose, and where its value goes: never to Captain. */
-function FormRequestBody({ item }: { item: BlockedItem }) {
+function renderFormRequestBody(item: BlockedItem) {
   const purpose = item.secret?.purpose ?? item.sudo?.purpose ?? null;
   return (
     <div
@@ -655,8 +526,7 @@ function FormRequestBody({ item }: { item: BlockedItem }) {
  * The item's browser session: a headless one's live view, and a line once
  * the session has ended, so a dead session never looks actionable.
  */
-function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) {
-  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
+function renderSessionView(item: QueueItem, model: AskCardModel, isPhone: boolean) {
   const browser = itemBrowser(item);
   if (browser === null) return null;
   const ended = model.sessionState === "ended";
@@ -675,6 +545,54 @@ function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) 
   );
 }
 
+function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone: () => void }) {
+  const { item } = model;
+  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
+  if (model.kind === "ship" && item.kind === "ask") {
+    return (
+      <ShipAskBody
+        key={item.key}
+        captainId={model.captainId}
+        item={item}
+        review={model.shipReview}
+      />
+    );
+  }
+  if (item.kind === "blocked" && (item.secret || item.sudo)) return renderFormRequestBody(item);
+  const preview = renderSessionView(item, model, isPhone);
+  if (!model.detail) {
+    return preview ? (
+      <div className="col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">{preview}</div>
+    ) : null;
+  }
+  return (
+    <div className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1">
+      {model.plan ? (
+        <PlanPreview
+          key={item.key}
+          id={model.plan.id}
+          content={model.detail}
+          open={model.plan.open}
+          onOpen={() => model.patchUi({ planOpen: true })}
+        />
+      ) : (
+        <Detail
+          key={item.key}
+          content={model.detail}
+          onToggleGone={onToggleGone}
+          onExpand={() => model.see(item)}
+        />
+      )}
+      {item.kind === "blocked" && item.plan ? (
+        <p data-captain-prose="" className="m-0 text-2xs leading-4 text-muted-foreground">
+          Approve or revise it in the thread’s own plan form; Captain never answers it.
+        </p>
+      ) : null}
+      {preview}
+    </div>
+  );
+}
+
 /**
  * The final editor can hand focus to the same frame after All clear mounts.
  * workaround:captain/composer-banner-clip
@@ -685,123 +603,171 @@ function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) 
 // A size container, so the counts row stacks by the banner's width (`@max-lg`).
 const FRAME_CLASS_NAME = `@container flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground ${FOCUS_OUTLINE}`;
 
-function QueueEmptyContent({
-  id,
-  tasksRead,
-  inProgress,
-  crewReady,
-  notesReady,
-  asksError,
-  crewError,
-  focusReturnRef,
-  later,
-}: {
-  id: string;
-  tasksRead: ActiveTasksRead;
-  inProgress: InProgressBannerState;
-  crewReady: boolean;
-  notesReady: boolean;
-  asksError: string | undefined;
-  crewError: string | undefined;
-  focusReturnRef: RefCallback<HTMLElement>;
-  /** `N later`, when anything is snoozed. */
-  later: ReactNode;
-}) {
-  if (asksError !== undefined) return <QueueStatus id={id} label={ASKS_UNAVAILABLE} degraded />;
-  if (crewError !== undefined) {
-    return <QueueStatus id={id} label="Crew status unavailable" degraded extra={later} />;
-  }
-  if (!crewReady || !notesReady) return null;
-  if (tasksRead.loading) {
-    return <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />;
-  }
+function queueEmptyStatus(reads: QueueReads) {
+  const { tasksRead, asksError, crewError } = reads;
+  if (asksError !== undefined) return { label: ASKS_UNAVAILABLE, degraded: true, hideLater: true };
+  if (crewError !== undefined) return { label: "Crew status unavailable", degraded: true };
+  const retrying = tasksRead.notices?.isFetching;
   if (tasksRead.initialError !== null) {
-    return (
-      <QueueStatus
-        id={id}
-        label="Couldn’t load tasks"
-        title={tasksRead.initialError}
-        degraded
-        onRetry={tasksRead.notices?.onRetry}
-        retrying={tasksRead.notices?.isFetching}
-        extra={later}
-      />
-    );
-  }
-  if (tasksRead.tasks.length > 0) {
-    return (
-      <InProgressBanner
-        id={id}
-        tasks={tasksRead.tasks}
-        open={inProgress.open}
-        onToggleOpen={inProgress.onToggleOpen}
-        notices={tasksRead.notices}
-        focusReturnRef={focusReturnRef}
-        extra={later}
-      />
-    );
+    return {
+      label: "Couldn’t load tasks",
+      title: tasksRead.initialError,
+      degraded: true,
+      onRetry: tasksRead.notices?.onRetry,
+      retrying,
+    };
   }
   const incomplete = activeTaskNoticeItems(tasksRead.notices);
   if (incomplete.length > 0) {
     const first = incomplete[0]!;
-    return (
-      <QueueStatus
-        id={id}
-        label={first.text}
-        title={incomplete.map((entry) => entry.title).join(" · ")}
-        degraded={first.retryable}
-        onRetry={first.retryable ? tasksRead.notices?.onRetry : undefined}
-        retrying={tasksRead.notices?.isFetching}
-        extra={later}
-      />
-    );
+    return {
+      label: first.text,
+      title: incomplete.map((entry) => entry.title).join(" · "),
+      degraded: first.retryable,
+      onRetry: first.retryable ? tasksRead.notices?.onRetry : undefined,
+      retrying,
+    };
   }
-  if (!tasksRead.ready) return null;
-  return <QueueStatus id={id} label="All clear" degraded={false} extra={later} />;
+  return tasksRead.ready ? { label: "All clear", degraded: false } : null;
 }
 
-function useAskCardModel({
-  captainId,
-  id,
-  tabs,
-  item,
-  laterCount,
-  hiddenNotes,
-  root,
-  consumeShortcutEvent,
-  onClearSelected,
-  onSee,
-  dismiss,
-}: {
-  captainId: string;
-  id: string;
-  tabs: readonly QueueItem[];
-  item: QueueItem | undefined;
-  laterCount: number;
-  hiddenNotes: number;
-  root: HTMLElement | null;
-  consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
-  onClearSelected: () => void;
-  onSee: (item: QueueItem | undefined) => void;
-  dismiss: (items?: readonly QueueItem[]) => void;
-}) {
+function renderQueueEmpty(
+  id: string,
+  reads: QueueReads,
+  focusReturnRef: RefCallback<HTMLElement>,
+  later: ReactNode,
+) {
+  const { tasksRead, inProgress, crewReady, notesReady, asksError, crewError } = reads;
+  if (asksError === undefined && crewError === undefined) {
+    if (!crewReady || !notesReady) return null;
+    if (tasksRead.loading) {
+      return (
+        <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />
+      );
+    }
+    if (tasksRead.tasks.length > 0 && tasksRead.initialError === null) {
+      return (
+        <InProgressBanner
+          id={id}
+          tasks={tasksRead.tasks}
+          open={inProgress.open}
+          onToggleOpen={inProgress.onToggleOpen}
+          notices={tasksRead.notices}
+          focusReturnRef={focusReturnRef}
+          extra={later}
+        />
+      );
+    }
+  }
+  const status = queueEmptyStatus(reads);
+  if (status === null) return null;
+  return (
+    <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:py-0 max-sm:px-2.5">
+      <Icon
+        name={status.degraded ? "AlertTriangle" : DEFAULT_ICON_GLYPH}
+        aria-hidden
+        className={cn(
+          "size-3.5 shrink-0",
+          status.degraded ? "text-warning-text" : "text-foreground",
+        )}
+      />
+      <span
+        id={id}
+        title={status.title}
+        className="min-w-0 flex-1 truncate font-medium text-foreground"
+      >
+        {status.label}
+      </span>
+      {status.onRetry !== undefined ? (
+        <CompactButton
+          type="button"
+          size="xs"
+          variant="ghost"
+          tone="muted"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
+          )}
+          disabled={status.retrying ?? false}
+          onClick={status.onRetry}
+        >
+          {status.retrying ? "Retrying…" : "Retry"}
+        </CompactButton>
+      ) : null}
+      {status.hideLater ? null : later}
+      <OverviewButton className="-mr-1.5" />
+    </div>
+  );
+}
+
+function runBannerShortcut(
+  event: KeyboardEvent<HTMLElement>,
+  consume: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run",
+  item: QueueItem,
+  actions: Action[],
+  disabled: boolean,
+  later: () => void,
+  skip: () => void,
+  clearSelected: () => void,
+) {
+  const verdict = consume(event);
+  if (verdict !== "run") {
+    if (verdict === "swallow") event.preventDefault();
+    return;
+  }
+  const defer =
+    disabled || item.kind === "note"
+      ? null
+      : {
+          later,
+          skip: () => {
+            clearSelected();
+            skip();
+          },
+        };
+  const run = shortcut(event, actions, defer, bannerKind(item) !== "ship" && !isPlanAsk(item));
+  if (run === undefined) return;
+  event.preventDefault();
+  run();
+}
+
+const makePlanControl = (
+  id: string,
+  planOpen: boolean,
+  patchUi: (patch: Partial<typeof CLOSED_UI>) => void,
+): PlanControl => ({
+  id: `${id}-plan`,
+  open: planOpen,
+  toggle: () => {
+    const content = document.getElementById(`${id}-plan`);
+    if (planOpen && content) content.scrollTop = 0;
+    patchUi({ planOpen: !planOpen });
+  },
+});
+
+function useAskCardModel(
+  captainId: string,
+  id: string,
+  item: QueueItem | undefined,
+  root: HTMLElement | null,
+  consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run",
+  onClearSelected: () => void,
+  see: (item: QueueItem | undefined) => void,
+  dismiss: (items?: readonly QueueItem[]) => void,
+) {
+  const itemKey = item?.key ?? null;
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const sending = item !== undefined && isSending(item);
-  const { editing, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
-  const [draft, setDraft] = useOtherDraft(captainId, item?.key ?? null);
-  const other = editing ? (draft ?? "") : null;
+  const ui = useItemUi(itemKey);
+  const [draft, setDraft] = useOtherDraft(captainId, itemKey);
+  const other = ui.editing ? (draft ?? "") : null;
   const setOther = (value: string | null) => {
     setDraft(value);
-    patchUi({ editing: value !== null });
+    ui.patchUi({ editing: value !== null });
   };
-  const { answer, later, skip, fail, pending } = useItemCommands(
-    captainId,
-    item?.key ?? null,
-    root,
-    (value) => patchUi({ error: value }),
-    other !== null,
-  );
+  const commands = useItemCommands(captainId, itemKey, root, ui.setError, other !== null);
   const restoreOtherFocus = useRef(false);
   const focusOther = useCallback((node: HTMLButtonElement | null) => {
     if (node && restoreOtherFocus.current) {
@@ -810,136 +776,101 @@ function useAskCardModel({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
-  const disabled = sending || pending;
+  const disabled = sending || commands.pending;
   const browser = itemBrowser(item);
-  const tell = (message: string) => patchUi({ note: message, error: null });
-  const failNote = (message: string) => patchUi({ error: message, note: null });
   const session = useSessionState(browser);
-  const reopen = useReopen(captainId, browser, tell, failNote);
+  const reopen = useReopen(captainId, browser, ui.tell, ui.failNote);
   const layout = useSplitLayoutReader();
   useFormPollOwner();
   const actions =
     item === undefined || disabled
       ? []
       : itemActions(item, {
-          answer,
+          ...commands,
           navigate,
           sdk,
-          fail,
           shipCaution,
           requestChanges: () => setOther(draft ?? ""),
           captainId,
           root,
           layout,
           session,
-          tell,
-          ...(reopen === undefined ? {} : { reopen }),
+          tell: ui.tell,
+          reopen,
         });
-  const kind = item === undefined ? undefined : bannerKind(item);
-  const showTabStrip = tabs.length > 1;
-  const showHeader = showTabStrip || laterCount > 0 || hiddenNotes > 0;
+  const kind = item ? bannerKind(item) : undefined;
   const detail = item?.kind === "blocked" ? (item.plan ?? null) : item?.detail;
-  const plan = kind === "plan" && detail;
   const onKeyDown =
-    kind === undefined
-      ? undefined
-      : (event: KeyboardEvent<HTMLElement>) => {
-          if (other !== null) return;
-          const verdict = consumeShortcutEvent(event);
-          if (verdict === "skip") return;
-          if (verdict === "swallow") {
-            event.preventDefault();
-            return;
-          }
-          const defer =
-            disabled || item?.kind === "note"
-              ? null
-              : {
-                  later: () => later(),
-                  skip: () => {
-                    onClearSelected();
-                    skip();
-                  },
-                };
-          const run = shortcut(event, actions, defer, kind !== "ship" && !isPlanAsk(item));
-          if (run === undefined) return;
-          event.preventDefault();
-          run();
-        };
-  const onTogglePlan = () => {
-    const content = document.getElementById(`${id}-plan`);
-    if (planOpen && content) content.scrollTop = 0;
-    patchUi({ planOpen: !planOpen });
-  };
+    item && kind && other === null
+      ? (event: KeyboardEvent<HTMLElement>) =>
+          runBannerShortcut(
+            event,
+            consumeShortcutEvent,
+            item,
+            actions,
+            disabled,
+            commands.later,
+            commands.skip,
+            onClearSelected,
+          )
+      : undefined;
   return {
+    ...ui,
+    ...commands,
     sending,
     other,
     draft,
-    error,
-    note,
-    setError: (value: string | null) => patchUi({ error: value }),
-    planOpen,
     setOther,
-    sent: () => {
-      setDraft(null);
-      patchUi({ editing: false });
-    },
-    onOpenPlan: () => patchUi({ planOpen: true }),
-    answer,
-    later,
     dismiss,
-    see: onSee,
-    pending,
+    see,
     focusOther,
     markRestoreOtherFocus: () => {
       restoreOtherFocus.current = true;
     },
     shipReview,
-    shipCaution,
-    disabled,
     actions,
     kind,
-    showTabStrip,
-    showHeader,
     detail,
-    plan,
+    plan: kind === "plan" && detail ? makePlanControl(id, ui.planOpen, ui.patchUi) : null,
     onKeyDown,
-    onTogglePlan,
     captainId,
     sessionState: session.state as SessionState,
   };
 }
 
-type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & { kind: BannerKind };
+type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & {
+  item: QueueItem;
+  kind: BannerKind;
+};
 
 function useBannerFocusHandlers(root: HTMLElement | null) {
-  const toggleGone = useRef(false);
-  const keyboardFocus = useRef(false);
+  const focus = useRef({ toggleGone: false, keyboard: false });
   const frameHandlers = {
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
     onFocus: (event: FocusEvent<HTMLElement>) => {
-      if (!event.currentTarget.contains(event.target as Node)) return;
-      keyboardFocus.current = event.target.matches(":focus-visible");
+      if (event.currentTarget.contains(event.target as Node)) {
+        focus.current.keyboard = event.target.matches(":focus-visible");
+      }
     },
     onPointerDownCapture: () => {
-      keyboardFocus.current = false;
+      focus.current.keyboard = false;
     },
     onBlur: () => {
-      keyboardFocus.current = false;
-      toggleGone.current = false;
+      focus.current.keyboard = focus.current.toggleGone = false;
     },
   };
   const onToggleGone = useCallback(() => {
     root?.focus();
-    toggleGone.current = true;
+    focus.current.toggleGone = true;
   }, [root]);
   const consumeShortcutEvent = useCallback(
     (event: KeyboardEvent<HTMLElement>): "skip" | "swallow" | "run" => {
-      if (!event.currentTarget.contains(event.target as Node)) return "skip";
-      if (!keyboardFocus.current) return "skip";
-      const swallow = toggleGone.current && event.key === "Enter";
-      toggleGone.current = false;
+      if (!event.currentTarget.contains(event.target as Node) || !focus.current.keyboard) {
+        return "skip";
+      }
+      const swallow = focus.current.toggleGone && event.key === "Enter";
+      focus.current.toggleGone = false;
       return swallow ? "swallow" : "run";
     },
     [],
@@ -947,53 +878,36 @@ function useBannerFocusHandlers(root: HTMLElement | null) {
   return { frameHandlers, onToggleGone, consumeShortcutEvent };
 }
 
-function Queue({
-  captainId,
-  items,
-  tasksRead,
-  inProgress,
-  bannerLayout,
-  onSaveBannerLayout,
-  placeholderHeightRef,
-  laterCount,
-  now,
-  crewReady,
-  notesReady,
+const isQueueEmptyReady = ({
   asksError,
   crewError,
-  notesError,
-  refetch,
-}: {
+  crewReady,
+  notesReady,
+  tasksRead,
+}: QueueReads) =>
+  asksError !== undefined ||
+  crewError !== undefined ||
+  (crewReady && notesReady && !tasksRead.loading);
+
+function Queue(props: {
   captainId: string;
   items: readonly QueueItem[];
-  tasksRead: ActiveTasksRead;
-  inProgress: InProgressBannerState;
-  bannerLayout: CachedBannerLayout | null;
-  onSaveBannerLayout: (next: CachedBannerLayout) => void;
-  placeholderHeightRef: RefObject<PlaceholderHeightRecord>;
-  laterCount: number;
+  reads: QueueReads;
+  layoutCache: LayoutCache;
   now: number;
-  crewReady: boolean;
-  notesReady: boolean;
-  asksError: string | undefined;
-  crewError: string | undefined;
-  notesError: string | undefined;
-  refetch: (read: ItemRead) => void;
 }) {
+  const { captainId, items, reads, layoutCache, now } = props;
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
-  const dismissal = useDismiss(captainId, items, { labelOf: title, refetch });
+  const dismissal = useDismiss(captainId, items, { labelOf: title, refetch: reads.refetch });
   const queue = useQueueTabs(dismissal.shown, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
-  const keepFocus = () => {
-    if (root?.contains(document.activeElement)) root.focus();
-  };
-  const dismiss = (goneItems: readonly QueueItem[] = item === undefined ? [] : [item]) => {
+  const dismiss = (goneItems: readonly QueueItem[] = item ? [item] : []) => {
     if (goneItems.length === 0) return;
     for (const gone of goneItems) {
       const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
@@ -1001,96 +915,67 @@ function Queue({
       const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
       if (shown !== undefined) scrollTo(shown);
     }
-    keepFocus();
+    keepFocusIn(root);
     dismissal.dismiss(goneItems);
   };
   const undo = () => {
-    keepFocus();
+    keepFocusIn(root);
     const first = dismissal.undo()[0];
-    if (first === undefined) return;
+    if (!first) return;
     setSelected(first.key);
     scrollTo(first.key);
   };
-  const model = useAskCardModel({
+  const model = useAskCardModel(
     captainId,
     id,
-    tabs,
     item,
-    laterCount,
-    hiddenNotes: queue.hiddenNotes,
     root,
     consumeShortcutEvent,
-    onClearSelected: () => setSelected(null),
-    onSee: see,
+    () => setSelected(null),
+    see,
     dismiss,
-  });
+  );
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
   const undoBar = (
     <UndoBar dismissed={dismissal.dismissed} refused={dismissal.refused} onUndo={undo} />
   );
   const hasItem = item !== undefined && model.kind !== undefined;
-  const emptyReady =
-    asksError !== undefined ||
-    crewError !== undefined ||
-    (crewReady && notesReady && !tasksRead.loading);
+  const showTabStrip = tabs.length > 1;
+  const showHeader = showTabStrip || reads.laterCount > 0 || queue.hiddenNotes > 0;
+  const emptyReady = isQueueEmptyReady(reads);
   useRecordBannerLayout({
     root,
     hasItem,
     waitingCount: waiting.length,
-    showHeader: model.showHeader,
-    inProgressOpen: inProgress.open,
-    asksError,
-    crewError,
-    notesError,
-    crewReady,
-    notesReady,
-    tasksReady: tasksRead.ready,
-    layout: bannerLayout,
-    save: onSaveBannerLayout,
+    showHeader,
+    inProgressOpen: reads.inProgress.open,
+    tasksReady: reads.tasksRead.ready,
+    ...reads,
+    ...layoutCache,
     // The Undo bar lasts seconds; a loading placeholder never reserves its row.
     paused: dismissal.showing,
   });
-  useBannerRevealAnimation(root, captainId, hasItem || emptyReady, placeholderHeightRef);
-  if (item === undefined || model.kind === undefined) {
-    if (!emptyReady && !root) {
-      return (
-        <BannerLoadingPlaceholder
-          id={id}
-          threadId={captainId}
-          layout={bannerLayout}
-          inProgress={inProgress}
-          className={FRAME_CLASS_NAME}
-          heightRef={placeholderHeightRef}
-        />
-      );
-    }
-    const describedBy = emptyReady ? id : undefined;
+  useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
+  const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
+  if (!hasItem && !emptyReady && !root) {
+    return renderLoading(id, captainId, layoutCache, reads.inProgress);
+  }
+  if (!hasItem) {
     return (
       <div
         ref={setRoot}
         {...frameHandlers}
         tabIndex={-1}
-        aria-describedby={describedBy}
+        aria-describedby={emptyReady ? id : undefined}
         className={cn(FRAME_CLASS_NAME, "empty:hidden")}
       >
-        <QueueEmptyContent
-          id={id}
-          tasksRead={tasksRead}
-          inProgress={inProgress}
-          crewReady={crewReady}
-          notesReady={notesReady}
-          asksError={asksError}
-          crewError={crewError}
-          focusReturnRef={focusReturnRef}
-          later={<LaterChip captainId={captainId} count={laterCount} />}
-        />
+        {renderQueueEmpty(id, reads, focusReturnRef, laterChip)}
         {undoBar}
       </div>
     );
   }
-  const activeModel: AskCardModel = { ...model, kind: model.kind };
-  const itemLabel = queueLabel(queue.needsCount, queue.updatesCount);
-  const shortcuts = queueShortcuts(item, activeModel.kind);
+  const activeModel: AskCardModel = { ...model, item, kind: model.kind! };
+  const isShip = activeModel.kind === "ship";
   return (
     <div
       ref={setRoot}
@@ -1098,38 +983,24 @@ function Queue({
       className={FRAME_CLASS_NAME}
       role="toolbar"
       tabIndex={0}
-      aria-label={`Needs you, ${itemLabel}`}
-      aria-keyshortcuts={shortcuts}
+      aria-label={`Needs you, ${queueLabel(queue.needsCount, queue.updatesCount)}`}
+      aria-keyshortcuts={queueShortcuts(item, activeModel.kind)}
       data-testid="captain-needs-you"
       onKeyDown={activeModel.onKeyDown}
     >
-      {activeModel.showHeader ? (
-        <QueueTabs
-          captainId={captainId}
-          id={id}
-          tabs={tabs}
-          showTabStrip={activeModel.showTabStrip}
-          hiddenNotes={queue.hiddenNotes}
-          notesExpanded={queue.notesExpanded}
-          onToggleNotes={queue.toggleNotes}
-          selected={item}
-          laterCount={laterCount}
-          now={now}
-          onSelect={(entry) => {
+      {showHeader
+        ? renderQueueTabs(id, queue, item, laterChip, now, focusReturnRef, (entry) => {
             see(entry);
             if (entry.key !== item.key) setSelected(entry.key);
-          }}
-          tabRef={focusReturnRef}
-        />
-      ) : null}
+          })
+        : null}
       <div
         id={`${id}-panel`}
-        role={activeModel.showTabStrip ? "tabpanel" : undefined}
-        aria-labelledby={activeModel.showTabStrip ? `${id}-${item.key}` : undefined}
+        {...(showTabStrip ? { role: "tabpanel", "aria-labelledby": `${id}-${item.key}` } : {})}
         className={cn(
-          activeModel.showHeader && surface.divider,
+          showHeader && surface.divider,
           "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
-          activeModel.kind === "ship" && "max-sm:gap-y-0",
+          isShip && "max-sm:gap-y-0",
         )}
       >
         <Icon
@@ -1138,34 +1009,12 @@ function Queue({
           className={cn(
             "mt-px size-3.5 shrink-0",
             bannerIcon(item).tone,
-            activeModel.kind === "ship" && "max-sm:hidden",
+            isShip && "max-sm:hidden",
           )}
         />
-        <Heading
-          item={item}
-          asksError={asksError}
-          crewError={crewError}
-          ship={
-            activeModel.kind === "ship"
-              ? {
-                  captainId,
-                  activeTitle: tasksRead.tasks.find((task) => task.key === item.task)?.title,
-                  onToggleGone,
-                }
-              : undefined
-          }
-        />
-        <QueueBody
-          captainId={captainId}
-          id={id}
-          item={item}
-          model={activeModel}
-          onToggleGone={onToggleGone}
-        />
+        <Heading model={activeModel} reads={reads} onToggleGone={onToggleGone} />
+        <QueueBody model={activeModel} onToggleGone={onToggleGone} />
         <QueueAskFooter
-          captainId={captainId}
-          id={id}
-          item={item}
           model={activeModel}
           recordAnswer={recordAnswer}
           focusReturnRef={focusReturnRef}
@@ -1180,9 +1029,11 @@ function Queue({
  * The tabs the banner walks: answers still sending go behind the rest, and
  * notes past `NOTE_TAB_LIMIT` collapse into `+N more` until expanded.
  */
-const readSelected = (captainId: string): string | null => {
+const selectedStorageKey = (captainId: string) => `captain.banner.selected.${captainId}`;
+
+const readSelected = (captainId: string) => {
   try {
-    return window.sessionStorage.getItem(`captain.banner.selected.${captainId}`);
+    return window.sessionStorage.getItem(selectedStorageKey(captainId));
   } catch {
     return null;
   }
@@ -1190,26 +1041,43 @@ const readSelected = (captainId: string): string | null => {
 
 function useSelectedKey(captainId: string): [string | null, (key: string | null) => void] {
   const [state, setState] = useState(() => ({ captainId, key: readSelected(captainId) }));
-  if (state.captainId !== captainId) setState({ captainId, key: readSelected(captainId) });
+  const current = state.captainId === captainId ? state.key : readSelected(captainId);
+  if (state.captainId !== captainId) setState({ captainId, key: current });
   const select = useCallback(
     (key: string | null) => {
       setState({ captainId, key });
       try {
-        const storageKey = `captain.banner.selected.${captainId}`;
-        if (key === null) window.sessionStorage.removeItem(storageKey);
-        else window.sessionStorage.setItem(storageKey, key);
+        const storage = window.sessionStorage;
+        const storageKey = selectedStorageKey(captainId);
+        if (key === null) storage.removeItem(storageKey);
+        else storage.setItem(storageKey, key);
       } catch {
         // Storage off or full: the selection lasts as long as this pane.
       }
     },
     [captainId],
   );
-  return [state.captainId === captainId ? state.key : readSelected(captainId), select];
+  return [current, select];
 }
 
 function useQueueTabs(items: readonly QueueItem[], selected: string | null) {
   const [notesExpanded, setNotesExpanded] = useState(false);
-  const { queueItems, recordAnswer } = useRecordedAnswers(items);
+  // An acknowledgement can arrive before the refreshed asks list.
+  const [recorded, setRecorded] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const recordAnswer = (id: string, answer: string) =>
+    setRecorded((previous) => new Map(previous).set(id, answer));
+  let queueItems = items;
+  if (recorded.size > 0) {
+    const current = new Map<string, string>();
+    queueItems = items.map((entry) => {
+      if (entry.kind !== "ask" || entry.answer !== null) return entry;
+      const ans = recorded.get(entry.id);
+      if (ans === undefined) return entry;
+      current.set(entry.id, ans);
+      return { ...entry, answer: ans };
+    });
+    if (current.size < recorded.size) setRecorded(current);
+  }
   const waiting = queueItems.filter((entry) => !isSending(entry));
   const collapsed = collapseNotes(waiting.length > 0 ? waiting : queueItems, {
     expanded: notesExpanded,
@@ -1247,11 +1115,12 @@ function noteAfterDismiss(waiting: readonly QueueItem[], noteId: string): string
 function useScrollTabIntoView(id: string, shown: string | null) {
   const pending = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (pending.current === null || pending.current !== shown) return;
-    pending.current = null;
-    document
-      .getElementById(`${id}-${shown}`)
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (pending.current !== null && pending.current === shown) {
+      pending.current = null;
+      document
+        .getElementById(`${id}-${shown}`)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
   }, [id, shown]);
   return (key: string) => {
     pending.current = key;
@@ -1280,182 +1149,260 @@ export function isPlanAsk(item: QueueItem | undefined): item is AskItem & { askK
 }
 
 /** The open answer box shared by Banner and Overview: PlanFeedback for plan asks, else OtherAnswer. */
-export function ItemAnswerEditor({
-  item,
-  value,
-  pending,
-  compact = true,
-  className,
-  plan = null,
-  onChange,
-  onCancel,
-  onRefused,
-  onSend,
-}: {
-  item: AskItem;
-  value: string;
-  pending: boolean;
-  compact?: boolean;
-  className?: string;
-  plan?: { id: string; open: boolean; toggle: () => void } | null;
-  onChange: (value: string) => void;
-  onCancel: () => void;
-  onRefused: (reason: string) => void;
-  onSend: (text: string, feedback?: string) => void;
-}) {
-  if (isPlanAsk(item)) {
+export function ItemAnswerEditor(
+  props: AnswerEditorBaseProps & {
+    item: AskItem;
+    pending: boolean;
+    compact?: boolean;
+    plan?: PlanControl | null;
+    onRefused: (reason: string) => void;
+    onSend: (text: string, feedback?: string) => void;
+  },
+) {
+  const { item, compact = true, plan = null, onRefused, onSend, ...base } = props;
+  const { value, onChange, onCancel, pending, className } = base;
+  const hintId = useId();
+  const [refused, setRefused] = useState(false);
+  if (!isPlanAsk(item)) {
     return (
-      <PlanFeedback
-        value={value}
-        pending={pending}
-        compact={compact}
-        className={className}
-        onChange={onChange}
-        onCancel={onCancel}
-        onSubmit={(feedback) => onSend(PLAN_CHANGES, feedback)}
-        plan={plan}
+      <OtherAnswer
+        {...base}
+        showCancel={compact}
+        onSubmit={(text) => {
+          const problem = typedAnswerProblem(item, text);
+          if (problem === null) onSend(text);
+          else onRefused(problem);
+        }}
       />
     );
   }
+  const Control = compact ? CompactButton : Button;
+  const submit = () => {
+    if (pending) return;
+    const text = value.trim();
+    if (text === "") setRefused(true);
+    else onSend(PLAN_CHANGES, text);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) =>
+    editorKeyDown(
+      event,
+      pending ? null : onCancel,
+      event.metaKey || event.ctrlKey ? submit : null,
+      true,
+    );
+  const modifier = sendModifier();
   return (
-    <OtherAnswer
-      value={value}
-      pending={pending}
-      showCancel={compact}
-      className={className}
-      onChange={onChange}
-      onCancel={onCancel}
-      onSubmit={(text) => {
-        const refused = typedAnswerProblem(item, text);
-        if (refused === null) onSend(text);
-        else onRefused(refused);
+    <form
+      data-captain-plan-feedback=""
+      aria-busy={pending}
+      className={cn("flex min-w-0 flex-1 flex-col gap-1.5", className)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
       }}
-    />
+    >
+      <Textarea
+        ref={focusOnMount}
+        aria-label="What should change in the plan"
+        aria-describedby={hintId}
+        aria-invalid={refused || undefined}
+        placeholder="What should change? The Captain gets this with your answer."
+        rows={3}
+        maxLength={PLAN_FEEDBACK_MAX}
+        value={value}
+        readOnly={pending}
+        onKeyDown={onKeyDown}
+        className={cn("max-h-[8lh] min-h-[3lh] w-full min-w-0 resize-y text-xs leading-snug", TAP)}
+        onChange={(event) => {
+          if (refused) setRefused(false);
+          onChange(event.target.value);
+        }}
+      />
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-sm:grid max-sm:grid-cols-2">
+        <p
+          id={hintId}
+          role={refused ? "alert" : undefined}
+          className={cn(
+            "m-0 me-auto min-w-0 text-2xs leading-4 max-sm:col-span-2",
+            refused ? "text-destructive" : "text-muted-foreground pointer-coarse:hidden",
+          )}
+        >
+          {refused ? (
+            "Say what should change before sending."
+          ) : (
+            <>
+              <Kbd className="h-4 min-w-4 text-2xs">{modifier}</Kbd>
+              <Kbd className="ms-0.5 h-4 min-w-4 text-2xs">↵</Kbd> to send ·{" "}
+              <Kbd className="h-4 min-w-4 text-2xs">Esc</Kbd> to cancel
+            </>
+          )}
+        </p>
+        {plan ? (
+          <PlanToggleButton plan={plan} compact={compact} ghost onKeyDown={onKeyDown} />
+        ) : null}
+        <Control
+          type="button"
+          size="sm"
+          variant="ghost"
+          tone="muted"
+          className={PLAN_GHOST_CLASS}
+          disabled={pending}
+          onClick={onCancel}
+          onKeyDown={onKeyDown}
+        >
+          Cancel
+        </Control>
+        <Control
+          type="submit"
+          size="sm"
+          className={cn(TAP, "max-sm:w-full max-sm:justify-center")}
+          disabled={pending || value.trim() === ""}
+          aria-keyshortcuts={modifier === "⌘" ? "Meta+Enter" : "Control+Enter"}
+          onKeyDown={onKeyDown}
+        >
+          {pending ? "Sending…" : "Send changes"}
+        </Control>
+      </div>
+    </form>
   );
 }
 
-function QueueAskFooter({
-  captainId,
-  id,
-  item,
-  model,
-  recordAnswer,
-  focusReturnRef,
-}: {
-  captainId: string;
-  id: string;
-  item: QueueItem;
+function PlanToggleButton(props: {
+  plan: PlanControl;
+  compact?: boolean;
+  ghost?: boolean;
+  spanFull?: boolean;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+}) {
+  const { plan, compact = true, ghost = false, spanFull = false, onKeyDown } = props;
+  const Control = compact ? CompactButton : Button;
+  return (
+    <Control
+      type="button"
+      size="sm"
+      variant={ghost ? "ghost" : "outline"}
+      tone={ghost ? "muted" : undefined}
+      className={
+        ghost
+          ? cn(PLAN_GHOST_CLASS, "max-sm:col-span-2")
+          : cn(
+              TAP,
+              MOBILE_ANSWER,
+              surface.bannerHover,
+              "max-sm:w-full max-sm:justify-center",
+              spanFull && "max-sm:col-span-full",
+            )
+      }
+      aria-expanded={plan.open}
+      aria-controls={plan.id}
+      onClick={plan.toggle}
+      onKeyDown={onKeyDown}
+    >
+      <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
+      {plan.open ? "Close plan" : "Read plan"}
+    </Control>
+  );
+}
+
+function QueueAskFooter(props: {
   model: AskCardModel;
   recordAnswer: (askId: string, answer: string) => void;
   focusReturnRef: RefCallback<HTMLElement>;
 }) {
+  const { model, recordAnswer, focusReturnRef } = props;
+  const { item } = model;
   const editing = model.other !== null && item.kind === "ask" && !model.sending;
-  const planControl = model.plan
-    ? { id: `${id}-plan`, open: model.planOpen, toggle: model.onTogglePlan }
-    : null;
-  const answerContent = editing ? (
-    <div
-      key={item.key}
-      ref={focusReturnRef}
-      data-captain-answer-row=""
-      className={cn(ANSWER_ROW, "basis-full")}
-    >
-      <ItemAnswerEditor
+  let body: ReactNode;
+  if (item.kind === "note") {
+    body = (
+      <NoteFooter
+        captainId={model.captainId}
         item={item}
-        value={model.other ?? ""}
-        pending={model.pending}
-        plan={planControl}
-        onChange={model.setOther}
-        onCancel={() => {
-          model.markRestoreOtherFocus();
-          model.setOther(null);
-        }}
-        onRefused={model.setError}
-        onSend={(text, feedback) => {
-          void model.answer(item.id, text, feedback).then((accepted) => {
-            if (accepted) {
-              recordAnswer(item.id, text);
-              model.sent();
-            }
-            return accepted;
-          });
-        }}
+        onDismiss={() => model.dismiss()}
+        onJump={() => model.see(item)}
+        leading={model.actions.map((action, index) => (
+          <ActionButton
+            key={`${action.direct ? "direct" : "answer"}:${action.label}`}
+            action={action}
+            index={index}
+            bannerKind={model.kind}
+            className={action.direct ? DIRECT_OWN_ROW : "max-sm:col-span-full"}
+          />
+        ))}
       />
-    </div>
-  ) : (
-    <AnswerRow item={item} model={model} plan={planControl} />
-  );
-  return (
-    <>
-      {item.kind === "note" ? (
-        <NoteFooter
-          captainId={captainId}
+    );
+  } else if (isStepsAsk(item) && item.answer === null && !model.pending && !editing) {
+    body = (
+      <GuidedSteps
+        key={item.key}
+        item={item}
+        later={model.later}
+        onDismiss={() => model.dismiss()}
+        onError={model.setError}
+      />
+    );
+  } else {
+    const answerContent = editing ? (
+      <div
+        key={item.key}
+        ref={focusReturnRef}
+        data-captain-answer-row=""
+        className={cn(ANSWER_ROW, "basis-full")}
+      >
+        <ItemAnswerEditor
           item={item}
-          onDismiss={() => model.dismiss()}
-          onJump={() => model.see(item)}
-          leading={model.actions.map((action, index) => (
-            <ActionButton
-              key={`${action.direct ? "direct" : "answer"}:${action.label}`}
-              action={action}
-              index={index}
-              bannerKind={model.kind}
-              className={action.direct ? DIRECT_OWN_ROW : "max-sm:col-span-full"}
-            />
-          ))}
+          value={model.other ?? ""}
+          pending={model.pending}
+          plan={model.plan}
+          onChange={model.setOther}
+          onCancel={() => {
+            model.markRestoreOtherFocus();
+            model.setOther(null);
+          }}
+          onRefused={model.setError}
+          onSend={(text, fb) => {
+            void model.answer(item.id, text, fb).then((accepted) => {
+              if (accepted) {
+                recordAnswer(item.id, text);
+                model.setOther(null);
+              }
+              return accepted;
+            });
+          }}
         />
-      ) : isStepsAsk(item) && item.answer === null && !model.pending && !editing ? (
-        <GuidedSteps
-          key={item.key}
-          item={item}
-          later={model.later}
-          onDismiss={() => model.dismiss()}
-          onError={model.setError}
-        />
-      ) : model.kind === "ship" && item.kind === "ask" ? (
+      </div>
+    ) : (
+      <AnswerRow model={model} />
+    );
+    body =
+      model.kind === "ship" && item.kind === "ask" ? (
         <div
           data-captain-ship-footer=""
           className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1 max-sm:gap-1"
         >
           {answerContent}
           <ShipLinkGroup
-            captainId={captainId}
+            captainId={model.captainId}
             item={item}
             preview={model.shipReview.data?.summary ?? item.ship ?? null}
           />
         </div>
       ) : (
         answerContent
-      )}
-      {model.error ? (
-        <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
-          <AlertDescription className="break-words">{model.error}</AlertDescription>
-        </Alert>
-      ) : model.note ? (
-        <Alert role="none" className="col-start-2 min-w-0">
-          <AlertDescription className="break-words">{model.note}</AlertDescription>
+      );
+  }
+  const feedback = model.error ?? model.note;
+  const variant = model.error ? "destructive" : undefined;
+  return (
+    <>
+      {body}
+      {feedback ? (
+        <Alert variant={variant} role="none" className="col-start-2 min-w-0">
+          <AlertDescription className="break-words">{feedback}</AlertDescription>
         </Alert>
       ) : null}
     </>
   );
-}
-
-/** An acknowledgement can arrive before the refreshed asks list. */
-function useRecordedAnswers(items: readonly QueueItem[]) {
-  const [recorded, setRecorded] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const recordAnswer = (id: string, answer: string) =>
-    setRecorded((previous) => new Map(previous).set(id, answer));
-  if (recorded.size === 0) return { queueItems: items, recordAnswer };
-
-  const current = new Map<string, string>();
-  const queueItems = items.map((item) => {
-    if (item.kind !== "ask" || item.answer !== null) return item;
-    const answer = recorded.get(item.id);
-    if (answer === undefined) return item;
-    current.set(item.id, answer);
-    return { ...item, answer };
-  });
-  if (current.size < recorded.size) setRecorded(current);
-  return { queueItems, recordAnswer };
 }
 
 const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
@@ -1463,16 +1410,94 @@ const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:
 const ANSWERS_MOBILE_GRID =
   "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
 
-function AnswerRow({
-  item,
-  model,
-  plan,
-}: {
-  item: QueueItem;
-  model: AskCardModel;
-  plan: { id: string; open: boolean; toggle: () => void } | null;
-}) {
-  if (item.kind === "ask" && (item.answer !== null || model.pending)) {
+const renderSnoozeTrigger = (ship: boolean) => (
+  <CompactButton
+    type="button"
+    size="sm"
+    variant={ship ? "ghost" : "outline"}
+    tone={ship ? "muted" : undefined}
+    className={cn(
+      TAP,
+      surface.bannerHover,
+      TEXT_ACTION_PRESS,
+      "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
+      !ship && "max-sm:w-full max-sm:justify-center",
+    )}
+    aria-label={ship ? "Remind me later" : undefined}
+    aria-keyshortcuts="L"
+    aria-description="Hide without answering until a time you pick; L hides it for an hour"
+    title="Remind me later — pick when it comes back (L: in 1 hour)"
+    data-captain-snooze=""
+  >
+    <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+    <span>{ship ? "Later" : "Remind me later"}</span>
+  </CompactButton>
+);
+
+const renderOtherButton = (
+  focusOther: (node: HTMLButtonElement | null) => void,
+  hasDraft: boolean,
+  onOpen: () => void,
+) => (
+  <CompactButton
+    ref={focusOther}
+    type="button"
+    size="sm"
+    variant="ghost"
+    tone="muted"
+    aria-label="Other…"
+    aria-description={hasDraft ? "Your draft answer is kept" : undefined}
+    data-captain-other-draft={hasDraft ? "" : undefined}
+    className={cn(
+      TAP,
+      surface.bannerHover,
+      "px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
+    )}
+    onClick={onOpen}
+  >
+    <svg
+      data-icon="inline-start"
+      aria-hidden="true"
+      className="size-3.5!"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+    </svg>
+    <span>Other…</span>
+    {hasDraft ? (
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+    ) : null}
+  </CompactButton>
+);
+
+function answersGrid(
+  ship: boolean,
+  actions: readonly Action[],
+  hasPlan: boolean,
+  showOther: boolean,
+) {
+  const directCount = actions.filter((each) => each.direct).length;
+  const single = !ship && !hasPlan && !showOther && actions.length === 1;
+  const wrap = ship
+    ? "max-sm:contents"
+    : single
+      ? "flex-wrap max-sm:contents"
+      : `flex-wrap ${ANSWERS_MOBILE_GRID}`;
+  return {
+    directCount,
+    oddLast: !ship && !hasPlan && !single && (actions.length - directCount) % 2 === 1,
+    gridClass: `${ANSWERS_BASE} min-w-0 ${wrap}`,
+  };
+}
+
+function AnswerRow({ model }: { model: AskCardModel }) {
+  const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending, plan } = model;
+  if (item.kind === "ask" && (item.answer !== null || pending)) {
     const status = sendingText(item.answer);
     return (
       <output className="col-start-2 block min-w-0 truncate text-muted-foreground" title={status}>
@@ -1480,26 +1505,16 @@ function AnswerRow({
       </output>
     );
   }
-  const { kind, actions, later, focusOther } = model;
-  const openOther = (prefill?: string) => model.setOther(prefill ?? model.draft ?? "");
-  const hasDraft = model.draft !== null;
-  const showOther = item.kind === "ask" && kind !== "ship" && !isPlanAsk(item);
-  const compactShipRow = kind === "ship";
-  const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
-  const directCount = actions.filter((each) => each.direct).length;
-  const oddLastAction =
-    !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
-  const layoutClass = compactShipRow
-    ? `${ANSWERS_BASE} min-w-0 max-sm:contents`
-    : singleInlineRow
-      ? `${ANSWERS_BASE} min-w-0 flex-wrap max-sm:contents`
-      : `${ANSWERS_BASE} min-w-0 flex-wrap ${ANSWERS_MOBILE_GRID}`;
+  const openOther = (prefill?: string) => setOther(prefill ?? draft ?? "");
+  const ship = kind === "ship";
+  const showOther = item.kind === "ask" && !ship && !isPlanAsk(item);
+  const { directCount, oddLast, gridClass } = answersGrid(ship, actions, plan !== null, showOther);
   return (
     <div
       data-captain-answer-row=""
       className={cn(
         ANSWER_ROW,
-        compactShipRow
+        ship
           ? "flex-wrap items-center gap-y-1 max-sm:contents"
           : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1",
         directCount > 0 && "sm:@max-2xl:flex-wrap",
@@ -1508,7 +1523,7 @@ function AnswerRow({
       {actions.length > 0 || plan ? (
         <div
           data-captain-answers=""
-          className={cn(layoutClass, directCount > 0 && "sm:@max-2xl:basis-full")}
+          className={cn(gridClass, directCount > 0 && "sm:@max-2xl:basis-full")}
         >
           {actions.map((action, index) => (
             <ActionButton
@@ -1521,109 +1536,30 @@ function AnswerRow({
               className={
                 action.direct
                   ? DIRECT_OWN_ROW
-                  : oddLastAction && index === actions.length - 1
+                  : oddLast && index === actions.length - 1
                     ? "max-sm:col-span-full"
                     : undefined
               }
             />
           ))}
-          {plan ? (
-            <CompactButton
-              type="button"
-              size="sm"
-              variant="outline"
-              className={cn(
-                TAP,
-                MOBILE_ANSWER,
-                surface.bannerHover,
-                "max-sm:w-full max-sm:justify-center",
-                actions.length % 2 === 0 && "max-sm:col-span-full",
-              )}
-              aria-expanded={plan.open}
-              aria-controls={plan.id}
-              onClick={plan.toggle}
-            >
-              <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
-              {plan.open ? "Close plan" : "Read plan"}
-            </CompactButton>
-          ) : null}
+          {plan ? <PlanToggleButton plan={plan} spanFull={actions.length % 2 === 0} /> : null}
         </div>
       ) : null}
       <div
         data-captain-secondary-actions=""
         className={
-          compactShipRow
+          ship
             ? "ml-auto flex shrink-0 items-center gap-1 max-sm:contents"
             : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
         }
       >
-        <SnoozeMenu
-          onSnooze={later}
-          trigger={
-            <CompactButton
-              type="button"
-              size="sm"
-              variant={compactShipRow ? "ghost" : "outline"}
-              tone={compactShipRow ? "muted" : undefined}
-              className={cn(
-                TAP,
-                surface.bannerHover,
-                TEXT_ACTION_PRESS,
-                "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
-                !compactShipRow && "max-sm:w-full max-sm:justify-center",
-              )}
-              aria-label={compactShipRow ? "Remind me later" : undefined}
-              aria-keyshortcuts="L"
-              aria-description="Hide without answering until a time you pick; L hides it for an hour"
-              title="Remind me later — pick when it comes back (L: in 1 hour)"
-              data-captain-snooze=""
-            >
-              <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-              <span>{compactShipRow ? "Later" : "Remind me later"}</span>
-            </CompactButton>
-          }
-        />
+        <SnoozeMenu onSnooze={later} trigger={renderSnoozeTrigger(ship)} />
         <DismissButton
-          onDismiss={() => model.dismiss()}
-          quiet={compactShipRow}
-          className={cn("max-sm:px-2", compactShipRow && "max-sm:w-auto")}
+          onDismiss={() => dismiss()}
+          quiet={ship}
+          className={cn("max-sm:px-2", ship && "max-sm:w-auto")}
         />
-        {!compactShipRow && showOther ? (
-          <CompactButton
-            ref={focusOther}
-            type="button"
-            size="sm"
-            variant="ghost"
-            tone="muted"
-            aria-label="Other…"
-            aria-description={hasDraft ? "Your draft answer is kept" : undefined}
-            data-captain-other-draft={hasDraft ? "" : undefined}
-            className={cn(
-              TAP,
-              surface.bannerHover,
-              "px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
-            )}
-            onClick={() => openOther()}
-          >
-            <svg
-              data-icon="inline-start"
-              aria-hidden="true"
-              className="size-3.5!"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
-            </svg>
-            <span>Other…</span>
-            {hasDraft ? (
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
-            ) : null}
-          </CompactButton>
-        ) : null}
+        {showOther ? renderOtherButton(focusOther, draft !== null, () => openOther()) : null}
       </div>
     </div>
   );
@@ -1643,21 +1579,28 @@ function useQueueFocusReturn(root: HTMLElement | null, preferSelectedTab: boolea
     lostFocus.current = false;
     // Cancel can already have focused Other. A reply must never steal focus.
     if (document.activeElement !== document.body || !root) return;
-    const selectedTab = preferSelectedTab
-      ? root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      : null;
-    (selectedTab ?? root).focus({ preventScroll: true });
+    (
+      (preferSelectedTab &&
+        root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')) ||
+      root
+    ).focus({ preventScroll: true });
   });
   return focusReturnRef;
 }
 
 /** Key local UI to the item so async updates from previous items are ignored. */
 function useItemUi(key: string | null) {
-  const [ui, setUi] = useState<ItemUi>(() => ({ key, ...CLOSED_UI }));
+  const [ui, setUi] = useState(() => ({ key, ...CLOSED_UI }));
   if (ui.key !== key) setUi({ key, ...CLOSED_UI });
-  const patchUi = (patch: Partial<Omit<ItemUi, "key">>) =>
+  const patchUi = (patch: Partial<typeof CLOSED_UI>) =>
     setUi((current) => (current.key === key ? { ...current, ...patch } : current));
-  return { ...ui, patchUi };
+  return {
+    ...ui,
+    patchUi,
+    setError: (error: string | null) => patchUi({ error }),
+    tell: (note: string) => patchUi({ note, error: null }),
+    failNote: (error: string) => patchUi({ error, note: null }),
+  };
 }
 
 /**
@@ -1671,70 +1614,12 @@ export function useItemCommands(
   setError: (value: string | null) => void,
   editInPlace = false,
 ) {
-  const resolve = useResolveMutation(captainId, editInPlace);
-  const defer = useDefer(captainId);
-  const keepFocus = () => {
-    if (root?.contains(document.activeElement)) root.focus();
-  };
-  const fail = (failure: unknown) => setError((failure as Error).message);
-  /** True once the server holds the answer, even if sending it on failed. */
-  const deliver = async (
-    askId: string,
-    text: string | undefined,
-    feedback?: string,
-  ): Promise<boolean> => {
-    try {
-      const input =
-        text === undefined
-          ? { askId }
-          : feedback === undefined
-            ? { askId, answer: text }
-            : { askId, answer: text, feedback };
-      const result = await resolve.mutate(input);
-      if (result.state === "undelivered") setError(result.warnings.join("; "));
-      return true;
-    } catch (failure) {
-      fail(failure);
-      return false;
-    }
-  };
-  /**
-   * Answer an ask; without `text`, send its recorded answer again. A plan
-   * ask's Request changes carries `feedback`.
-   */
-  const answer = (askId: string, text?: string, feedback?: string): Promise<boolean> => {
-    if (!editInPlace) keepFocus();
-    setError(null);
-    return deliver(askId, text, feedback);
-  };
-  return {
-    answer,
-    /** Snooze the item on show until `until`; an hour when omitted. */
-    later: (until?: number) => {
-      if (key === null) return;
-      keepFocus();
-      void defer.later(key, until).catch(fail);
-    },
-    skip: () => {
-      if (key === null) return;
-      keepFocus();
-      void defer.skip(key).catch(fail);
-    },
-    fail,
-    /** An answer is on its way to the server. */
-    pending: resolve.pendingInputs.some(({ askId }) => key === `ask:${askId}`),
-  };
-}
-
-/** The answer mutation, marking the cached ask answered before the server replies. */
-function useResolveMutation(captainId: string, editInPlace: boolean) {
-  return useRpcMutation({
+  // Mark the cached ask answered before the server replies, except when typing
+  // in place (so a rejected send keeps the input and draft) or retrying.
+  const resolve = useRpcMutation({
     contract: captainContract,
     method: "resolveAsk",
     optimistic({ askId, answer }, cache) {
-      // Keep a typed answer in its row until the server accepts it, so a
-      // rejected send leaves both the input and the draft in place.
-      // A retry sends the recorded answer by id; there is nothing new to show.
       if (editInPlace || answer === undefined) return;
       cache.update("asks", { captainId }, (current) => ({
         items: current.items.map((item) =>
@@ -1743,6 +1628,43 @@ function useResolveMutation(captainId: string, editInPlace: boolean) {
       }));
     },
   });
+  const defer = useDefer(captainId);
+  const fail = (failure: unknown) => setError((failure as Error).message);
+  /**
+   * Answer an ask; without `text`, send its recorded answer again. A plan
+   * ask's Request changes carries `feedback`. Returns true once the server
+   * holds the answer, even if sending it on failed.
+   */
+  const answer = async (askId: string, text?: string, feedback?: string): Promise<boolean> => {
+    if (!editInPlace) keepFocusIn(root);
+    setError(null);
+    try {
+      const result = await resolve.mutate(
+        text === undefined
+          ? { askId }
+          : { askId, answer: text, ...(feedback === undefined ? {} : { feedback }) },
+      );
+      if (result.state === "undelivered") setError(result.warnings.join("; "));
+      return true;
+    } catch (failure) {
+      fail(failure);
+      return false;
+    }
+  };
+  const runDefer = (op: (itemKey: string) => Promise<unknown>) => {
+    if (key === null) return;
+    keepFocusIn(root);
+    void op(key).catch(fail);
+  };
+  return {
+    answer,
+    /** Snooze the item on show until `until`; an hour when omitted. */
+    later: (until?: number) => runDefer((itemKey) => defer.later(itemKey, until)),
+    skip: () => runDefer(defer.skip),
+    fail,
+    /** An answer is on its way to the server. */
+    pending: resolve.pendingInputs.some(({ askId }) => key === `ask:${askId}`),
+  };
 }
 
 /** What a key on the banner runs, if anything; typing in a field is never a shortcut. */
@@ -1752,11 +1674,17 @@ function shortcut(
   defer: { later: () => void; skip: () => void } | null,
   enterAnswers: boolean,
 ): (() => void) | undefined {
-  if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
   const target = event.target as HTMLElement;
-  if (!event.currentTarget.contains(target)) return undefined;
-  if (document.activeElement !== target) return undefined;
-  if (target.matches("input, textarea, select, [contenteditable]")) return undefined;
+  if (
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    document.activeElement !== target ||
+    !event.currentTarget.contains(target) ||
+    target.matches("input, textarea, select, [contenteditable]")
+  ) {
+    return undefined;
+  }
   const key = event.key.toLowerCase();
   // Numbers answer; a direct action (a link, a browser, a form) opens with O.
   if (/^[1-9]$/u.test(key)) return actions.filter((each) => !each.direct)[Number(key) - 1]?.run;
@@ -1768,9 +1696,7 @@ function shortcut(
       ? actions[0]?.run
       : undefined;
   }
-  if (key === "l") return defer?.later;
-  if (key === "s") return defer?.skip;
-  return undefined;
+  return key === "l" ? defer?.later : key === "s" ? defer?.skip : undefined;
 }
 
 const BANNER_ICONS = {
@@ -1847,33 +1773,33 @@ function tabTitle(item: QueueItem): string {
   return text;
 }
 
-function QueueTabs({
-  captainId,
-  id,
-  tabs,
-  showTabStrip,
-  hiddenNotes,
-  notesExpanded,
-  onToggleNotes,
-  selected,
-  laterCount,
-  now,
-  onSelect,
-  tabRef,
-}: {
-  captainId: string;
-  id: string;
-  tabs: readonly QueueItem[];
-  showTabStrip: boolean;
-  hiddenNotes: number;
-  notesExpanded: boolean;
-  onToggleNotes: () => void;
-  selected: QueueItem;
-  laterCount: number;
-  now: number;
-  onSelect: (item: QueueItem) => void;
-  tabRef: RefCallback<HTMLButtonElement>;
-}) {
+const previewKind = (item: QueueItem) =>
+  item.kind === "ask"
+    ? item.askKind === "ship"
+      ? "ship"
+      : `${item.askKind} ask`
+    : item.kind === "blocked"
+      ? "paused crew"
+      : item.kind === "health"
+        ? "health"
+        : item.noteKind;
+
+const previewMeta = (item: QueueItem, now: number) =>
+  [item.task, previewKind(item), item.since === null ? null : `${age(now, item.since)} ago`]
+    .filter(Boolean)
+    .join(" · ");
+
+function renderQueueTabs(
+  id: string,
+  queue: ReturnType<typeof useQueueTabs>,
+  selected: QueueItem,
+  laterChip: ReactNode,
+  now: number,
+  tabRef: RefCallback<HTMLButtonElement>,
+  onSelect: (item: QueueItem) => void,
+) {
+  const { tabs, hiddenNotes, notesExpanded, toggleNotes } = queue;
+  const showTabStrip = tabs.length > 1;
   return (
     <div
       className={cn(
@@ -1883,13 +1809,28 @@ function QueueTabs({
           : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
       )}
     >
-      <MoreNotes hidden={hiddenNotes} expanded={notesExpanded} onToggle={onToggleNotes} />
-      {!showTabStrip && selected.since !== null ? (
-        <span className="shrink-0 text-muted-foreground tabular-nums">
-          {age(now, selected.since)}
-        </span>
+      {/* The notes past the tab limit, as one chip beside the counts, outside the
+          scrolling strip so it is always in view: `+N more` shows them, Show less
+          collapses them again. */}
+      {hiddenNotes > 0 || notesExpanded ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          tone="muted"
+          data-testid="captain-more-notes"
+          className={cn(TAP, surface.bannerHover, "shrink-0 tabular-nums")}
+          aria-expanded={notesExpanded}
+          aria-label={
+            notesExpanded
+              ? "Show fewer updates"
+              : `Show ${hiddenNotes} more ${hiddenNotes === 1 ? "update" : "updates"}`
+          }
+          onClick={toggleNotes}
+        >
+          {notesExpanded ? "Show less" : `+${hiddenNotes} more`}
+        </Button>
       ) : null}
-      {!showTabStrip ? <LaterChip captainId={captainId} count={laterCount} /> : null}
       {showTabStrip ? (
         <TooltipProvider delayDuration={500}>
           <div
@@ -1902,9 +1843,9 @@ function QueueTabs({
               "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1",
             )}
             onKeyDown={(event) => {
-              const index = tabs.indexOf(selected);
               const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-              if (step === 0 || index === -1) return;
+              const index = step === 0 ? -1 : tabs.indexOf(selected);
+              if (index === -1) return;
               event.preventDefault();
               const next = tabs[(index + step + tabs.length) % tabs.length]!;
               onSelect(next);
@@ -1913,51 +1854,75 @@ function QueueTabs({
           >
             {tabs.map((entry) => {
               const active = entry.key === selected.key;
-              const title = tabTitle(entry);
+              const label = tabTitle(entry);
               return (
-                <TabPreview key={entry.key} item={entry} now={now}>
-                  <Button
-                    ref={tabRef}
-                    id={`${id}-${entry.key}`}
-                    role="tab"
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    tone={active ? "default" : "muted"}
-                    aria-controls={`${id}-panel`}
-                    aria-selected={active}
-                    tabIndex={active ? 0 : -1}
-                    className={cn(
-                      TAP,
-                      !active && surface.bannerHover,
-                      "max-w-42 gap-1.5 @3xl:max-w-64 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
-                      active && "bg-(--surface-selected) text-foreground",
-                    )}
-                    onClick={() => onSelect(entry)}
-                  >
-                    <Icon
-                      name={BANNER_ICONS[bannerKind(entry)]}
-                      aria-hidden
-                      data-icon="inline-start"
-                    />
-                    <span
-                      data-tab-title=""
-                      title={title}
-                      className="min-w-0 truncate [unicode-bidi:plaintext]"
+                <Tooltip key={entry.key}>
+                  <TooltipTrigger asChild>
+                    <Button
+                      ref={tabRef}
+                      id={`${id}-${entry.key}`}
+                      role="tab"
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      tone={active ? "default" : "muted"}
+                      aria-controls={`${id}-panel`}
+                      aria-selected={active}
+                      tabIndex={active ? 0 : -1}
+                      className={cn(
+                        TAP,
+                        !active && surface.bannerHover,
+                        "max-w-42 gap-1.5 @3xl:max-w-64 max-sm:h-auto max-sm:max-w-52 max-sm:py-1.5 max-sm:leading-4",
+                        active && "bg-(--surface-selected) text-foreground",
+                      )}
+                      onClick={() => onSelect(entry)}
                     >
-                      {title}
+                      <Icon
+                        name={BANNER_ICONS[bannerKind(entry)]}
+                        aria-hidden
+                        data-icon="inline-start"
+                      />
+                      <span
+                        data-tab-title=""
+                        title={label}
+                        className="min-w-0 truncate [unicode-bidi:plaintext]"
+                      >
+                        {label}
+                      </span>
+                      {entry.since === null ? null : (
+                        <span className="shrink-0 font-normal">{age(now, entry.since)}</span>
+                      )}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent
+                    side="bottom"
+                    align="start"
+                    data-testid="captain-tab-preview"
+                    className="max-w-[min(24rem,var(--radix-tooltip-content-available-width))] flex-col items-start gap-0.5"
+                  >
+                    <span className="text-xs leading-4 font-medium [unicode-bidi:plaintext]">
+                      {title(entry)}
                     </span>
-                    {entry.since === null ? null : (
-                      <span className="shrink-0 font-normal">{age(now, entry.since)}</span>
-                    )}
-                  </Button>
-                </TabPreview>
+                    <span className="text-2xs leading-3.5 opacity-75 tabular-nums">
+                      {previewMeta(entry, now)}
+                    </span>
+                  </TooltipContent>
+                </Tooltip>
               );
             })}
-            <LaterChip captainId={captainId} count={laterCount} />
+            {laterChip}
           </div>
         </TooltipProvider>
-      ) : null}
+      ) : (
+        <>
+          {selected.since !== null ? (
+            <span className="shrink-0 text-muted-foreground tabular-nums">
+              {age(now, selected.since)}
+            </span>
+          ) : null}
+          {laterChip}
+        </>
+      )}
     </div>
   );
 }
@@ -1989,99 +1954,12 @@ function LaterChip({ captainId, count }: { captainId: string; count: number }) {
   );
 }
 
-function TabPreview({
-  item,
-  now,
-  children,
-}: {
-  item: QueueItem;
-  now: number;
-  children: ReactNode;
-}) {
-  const kind =
-    item.kind === "ask"
-      ? item.askKind === "ship"
-        ? "ship"
-        : `${item.askKind} ask`
-      : item.kind === "blocked"
-        ? "paused crew"
-        : item.kind === "health"
-          ? "health"
-          : item.noteKind;
-  const meta = [item.task, kind, item.since === null ? null : `${age(now, item.since)} ago`]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent
-        side="bottom"
-        align="start"
-        data-testid="captain-tab-preview"
-        className="max-w-[min(24rem,var(--radix-tooltip-content-available-width))] flex-col items-start gap-0.5"
-      >
-        <span className="text-xs leading-4 font-medium [unicode-bidi:plaintext]">
-          {title(item)}
-        </span>
-        <span className="text-2xs leading-3.5 opacity-75 tabular-nums">{meta}</span>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/**
- * The notes past the tab limit, as one chip beside the counts, outside the
- * scrolling strip so it is always in view: `+N more` shows them, Show less
- * collapses them again.
- */
-function MoreNotes({
-  hidden,
-  expanded,
-  onToggle,
-}: {
-  hidden: number;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  if (hidden === 0 && !expanded) return null;
-  return (
-    <Button
-      type="button"
-      size="xs"
-      variant="ghost"
-      tone="muted"
-      data-testid="captain-more-notes"
-      className={cn(TAP, surface.bannerHover, "shrink-0 tabular-nums")}
-      aria-expanded={expanded}
-      aria-label={
-        expanded
-          ? "Show fewer updates"
-          : `Show ${hidden} more ${hidden === 1 ? "update" : "updates"}`
-      }
-      onClick={onToggle}
-    >
-      {expanded ? "Show less" : `+${hidden} more`}
-    </Button>
-  );
-}
-
-function Heading({
-  item,
-  asksError,
-  crewError,
-  ship,
-}: {
-  item: QueueItem;
-  asksError: string | undefined;
-  crewError: string | undefined;
-  /** A ship ask's title is one line with More to read it whole (see `ShipTitle`). */
-  ship?:
-    | { captainId: string; activeTitle: string | undefined; onToggleGone: () => void }
-    | undefined;
-}) {
+function Heading(props: { model: AskCardModel; reads: QueueReads; onToggleGone: () => void }) {
+  const { model, reads, onToggleGone } = props;
+  const { item, captainId, kind } = model;
   const text = title(item);
   const taskKey = item.task && !text.includes(item.task) ? item.task : null;
-  const isShip = ship !== undefined && item.kind === "ask";
+  const shipAsk = kind === "ship" && item.kind === "ask";
   const headingText = (
     <p
       dir="auto"
@@ -2096,17 +1974,21 @@ function Heading({
   );
   return (
     <div
-      className={cn("flex min-w-0 flex-col gap-0.5 max-sm:gap-0", isShip && "max-sm:col-span-2")}
+      className={cn("flex min-w-0 flex-col gap-0.5 max-sm:gap-0", shipAsk && "max-sm:col-span-2")}
     >
-      {isShip ? (
+      {shipAsk ? (
+        // A ship ask's title is one line with More to read it whole (see `ShipTitle`).
         <ShipTitle
           key={item.key}
-          captainId={ship.captainId}
+          captainId={captainId}
           askId={item.id}
           text={item.text}
           taskKey={item.task}
-          activeTitle={ship.activeTitle ?? item.ship?.taskTitle}
-          onToggleGone={ship.onToggleGone}
+          activeTitle={
+            reads.tasksRead.tasks.find((task) => task.key === item.task)?.title ??
+            item.ship?.taskTitle
+          }
+          onToggleGone={onToggleGone}
           keyAfter={taskKey}
         />
       ) : taskKey === null ? (
@@ -2125,13 +2007,13 @@ function Heading({
           </span>
         </div>
       )}
-      {asksError !== undefined ? (
-        <span className="text-muted-foreground" title={asksError}>
+      {reads.asksError !== undefined ? (
+        <span className="text-muted-foreground" title={reads.asksError}>
           {ASKS_UNAVAILABLE}
         </span>
       ) : null}
-      {crewError ? (
-        <span className="text-destructive" title={crewError}>
+      {reads.crewError ? (
+        <span className="text-destructive" title={reads.crewError}>
           crew not read
         </span>
       ) : null}
@@ -2146,36 +2028,46 @@ export function sendingText(answer: string | null): string {
     : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
 }
 
-/** An answer button's classes: a banner's, or the Overview's plain ones. */
-function actionButtonClass(
+const PREFILL_HINT = "Alt- or Shift-click to add a note first";
+
+/** An answer button's classes (a banner's, or the Overview's plain ones) and tooltip/shortcut metadata. */
+function actionButtonMeta(
   action: Action,
+  index: number,
   bannerKind: BannerKind | undefined,
+  prefill: string | undefined,
   className: string | undefined,
-): string {
-  if (!bannerKind) {
-    return cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start", className);
-  }
-  return cn(
-    TAP,
-    MOBILE_ANSWER,
-    surface.bannerHover,
-    bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
-    action.primary &&
-      "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
-    action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
-    className,
-  );
+) {
+  const tooltip =
+    action.tooltip && prefill !== undefined
+      ? `${action.tooltip} · ${PREFILL_HINT}`
+      : action.tooltip;
+  const description =
+    [action.host && `Opens ${action.host}`, action.detail, prefill !== undefined && PREFILL_HINT]
+      .filter(Boolean)
+      .join(". ") || undefined;
+  const classes = bannerKind
+    ? cn(
+        TAP,
+        MOBILE_ANSWER,
+        surface.bannerHover,
+        bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
+        action.primary &&
+          "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
+        action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
+        className,
+      )
+    : cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start", className);
+  return {
+    classes,
+    title: bannerKind ? tooltip : undefined,
+    labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
+    keyShortcut: action.direct ? "O" : index < 9 ? String(index + 1) : undefined,
+    description,
+  };
 }
 
-export function ActionButton({
-  action,
-  index,
-  shortcuts = true,
-  bannerKind,
-  className,
-  onPrefill,
-  controlRef,
-}: {
+export function ActionButton(props: {
   action: Action;
   index: number;
   shortcuts?: boolean;
@@ -2184,42 +2076,29 @@ export function ActionButton({
   onPrefill?: (text: string) => void;
   controlRef?: (node: HTMLButtonElement | null) => void;
 }) {
+  const { action, index, shortcuts = true, bannerKind, className, onPrefill, controlRef } = props;
   const Control = bannerKind ? CompactButton : Button;
   const prefill = onPrefill === undefined ? undefined : action.prefill;
-  const tooltip =
-    action.tooltip === undefined || prefill === undefined
-      ? action.tooltip
-      : `${action.tooltip} · Alt- or Shift-click to add a note first`;
-  const labelTitle = bannerKind && tooltip !== undefined ? undefined : action.label;
-  const keyShortcut = action.direct ? "O" : index < 9 ? String(index + 1) : undefined;
+  const meta = actionButtonMeta(action, index, bannerKind, prefill, className);
+  const showDetail = !bannerKind && action.detail !== undefined;
   return (
     <Control
       ref={controlRef}
       type="button"
       size="sm"
       variant={action.primary ? "default" : "outline"}
-      className={actionButtonClass(action, bannerKind, className)}
-      aria-keyshortcuts={shortcuts ? keyShortcut : undefined}
-      {...(bannerKind && tooltip !== undefined ? { title: tooltip } : {})}
-      aria-description={
-        [
-          action.host === undefined ? null : `Opens ${action.host}`,
-          action.detail,
-          prefill === undefined ? null : "Alt- or Shift-click to add a note first",
-        ]
-          .filter(Boolean)
-          .join(". ") || undefined
-      }
+      className={meta.classes}
+      aria-keyshortcuts={shortcuts ? meta.keyShortcut : undefined}
+      title={meta.title}
+      aria-description={meta.description}
       disabled={action.disabled}
-      onClick={(event) => {
-        if (prefill !== undefined && (event.altKey || event.shiftKey)) {
-          onPrefill?.(prefillText(prefill));
-          return;
-        }
-        action.run();
-      }}
+      onClick={(event) =>
+        prefill !== undefined && (event.altKey || event.shiftKey)
+          ? onPrefill?.(prefillText(prefill))
+          : action.run()
+      }
     >
-      {action.icon === undefined ? null : (
+      {action.icon !== undefined ? (
         <Icon
           name={action.icon}
           className="size-3.5!"
@@ -2227,7 +2106,7 @@ export function ActionButton({
           data-icon="inline-start"
           fallback="ExternalLink"
         />
-      )}
+      ) : null}
       {action.recommended ? (
         <Icon
           name={bannerKind === "ship" ? "GitMerge" : "Star"}
@@ -2236,9 +2115,9 @@ export function ActionButton({
           data-icon="inline-start"
         />
       ) : null}
-      {!bannerKind && action.detail !== undefined ? (
+      {showDetail ? (
         <span className="flex min-w-0 flex-col text-start [unicode-bidi:plaintext]">
-          <span className="truncate" title={labelTitle}>
+          <span className="truncate" title={meta.labelTitle}>
             {action.label}
           </span>
           <span
@@ -2251,7 +2130,7 @@ export function ActionButton({
         </span>
       ) : (
         <span
-          title={labelTitle}
+          title={meta.labelTitle}
           className={cn(
             "min-w-0 truncate text-start [unicode-bidi:plaintext]",
             action.host !== undefined && "shrink",
@@ -2260,7 +2139,7 @@ export function ActionButton({
           {action.label}
         </span>
       )}
-      {action.host === undefined ? null : (
+      {action.host !== undefined ? (
         <span
           data-captain-link-host=""
           title={action.host}
@@ -2268,7 +2147,7 @@ export function ActionButton({
         >
           <bdi dir="ltr">{action.host}</bdi>
         </span>
-      )}
+      ) : null}
       {action.recommended ? (
         <span
           className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}
@@ -2314,16 +2193,13 @@ const PREVIEW =
 const SUMMARISED = "button, table, img";
 
 /** The fade stays inside the preview. The disclosure has a separate hit area. */
-function Detail({
-  content,
-  onToggleGone,
-  onExpand,
-}: {
+function Detail(props: {
   content: string;
   onToggleGone: () => void;
   /** The user opened the detail. */
   onExpand?: () => void;
 }) {
+  const { content, onToggleGone, onExpand } = props;
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const toggle = useDisclosureToggle(
@@ -2378,10 +2254,7 @@ function Detail({
         aria-controls={id}
         aria-expanded={open}
         onClick={() => {
-          if (open && box.current !== null) {
-            box.current.scrollTop = 0;
-            box.current.scrollLeft = 0;
-          }
+          if (open && box.current) box.current.scrollTop = box.current.scrollLeft = 0;
           if (!open) onExpand?.();
           setOpen(!open);
         }}
@@ -2413,149 +2286,27 @@ function title(item: QueueItem): string {
   return item.kind === "ask" || item.kind === "note" ? item.text : item.title;
 }
 
-export function itemActions(
-  item: QueueItem,
-  ctx: {
-    /** Answer an ask; without `text`, send its recorded answer again. */
-    answer: (askId: string, text?: string) => void;
-    navigate: ReturnType<typeof useBbNavigate>;
-    sdk: ReturnType<typeof useSdk>;
-    fail: (error: unknown) => void;
-    shipCaution?: boolean;
-    /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
-    requestChanges?: () => void;
-  } & Omit<DirectContext, "navigate" | "sdk">,
-): Action[] {
+type ActionContext = {
+  /** Answer an ask; without `text`, send its recorded answer again. */
+  answer: (askId: string, text?: string) => void;
+  navigate: ReturnType<typeof useBbNavigate>;
+  sdk: ReturnType<typeof useSdk>;
+  fail: (error: unknown) => void;
+  shipCaution?: boolean;
+  /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
+  requestChanges?: () => void;
+} & Omit<DirectContext, "navigate" | "sdk">;
+
+export function itemActions(item: QueueItem, ctx: ActionContext): Action[] {
   // A link, browser session or secret form comes first and is the primary
   // button; an item without one keeps exactly its old buttons.
   const direct: Action[] = directActions(item, ctx);
   const leads = direct.length > 0;
-  switch (item.kind) {
-    case "ask":
-      return [...direct, ...askActions(item, ctx, leads)];
-    case "blocked":
-      // A secret or sudo form's own jump replaces Open thread.
-      return item.secret || item.sudo ? direct : [...direct, openThreadAction(item, ctx, leads)];
-    case "health":
-      return healthActions(item, ctx);
-    case "note":
-      return direct;
-  }
-}
-
-/**
- * Open a crew thread waiting on an approval, a question or a form: beside the
- * Captain, with its pending form scrolled to and focused.
- */
-function openThreadAction(
-  item: BlockedItem,
-  ctx: Parameters<typeof itemActions>[1],
-  leads: boolean,
-): Action {
-  return {
-    label: item.plan ? "Review in thread" : "Open thread",
-    primary: !leads,
-    tooltip: item.plan
-      ? "Open the thread beside this one, at its plan form; approve or revise it there (1)"
-      : "Open the thread beside this one, at its waiting form (1)",
-    run: () =>
-      openThreadForm(item.threadId, formTarget(item), ctx.navigate, ctx.layout ?? (() => null)),
-  };
-}
-
-function shipOptionHint(item: AskItem): string {
-  if (item.ship?.path === "direct" || item.shipPath === "direct") {
-    return `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`;
-  }
-  return item.ship?.pr != null
-    ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
-    : "ship this reviewed head";
-}
-
-function askActions(
-  item: AskItem,
-  ctx: Parameters<typeof itemActions>[1],
-  /** A direct action leads, so no option is the primary button. */
-  leads: boolean,
-): Action[] {
-  if (item.askKind === "plan") return planActions(item, ctx, leads);
-  return item.options.map((option, index) => {
-    const keyHint = index < 9 ? ` (${index + 1})` : "";
-    const first = index === 0;
-    if (item.askKind === "ship" && isShipApproval(option)) {
-      const caution = ctx.shipCaution ?? isShipCaution(item.ship);
-      return {
-        label: SHIP_ANSWER,
-        run: () => ctx.answer(item.id, SHIP_ANSWER),
-        primary: first && !caution && !leads,
-        recommended: first && !caution,
-        tooltip: `Ship — ${shipOptionHint(item)}${keyHint}`,
-      };
-    }
-    if (item.askKind === "ship" && option === HOLD_ANSWER) {
-      return {
-        label: "Don’t ship",
-        run: () => ctx.answer(item.id, option),
-        primary: first && !leads,
-        recommended: first,
-        tooltip: `Don’t ship — keep open without shipping${keyHint}`,
-        prefill: option,
-      };
-    }
-    const detail = item.optionDetails?.[index] ?? null;
-    return {
-      label: option,
-      run: () => ctx.answer(item.id, option),
-      primary: first && !leads,
-      // A Captain lists its recommendation first.
-      recommended: first,
-      tooltip: `${option}${detail === null ? "" : ` — ${detail}`}${keyHint}`,
-      prefill: option,
-      ...(detail === null ? {} : { detail }),
-    };
-  });
-}
-
-/**
- * A plan ask's fixed answers: Approve sends at once, Request changes opens the
- * feedback box, Hold keeps the plan waiting. None is marked recommended: the
- * Captain wrote the plan, so approving it is the user's call alone.
- */
-function planActions(
-  item: AskItem,
-  ctx: Parameters<typeof itemActions>[1],
-  leads: boolean,
-): Action[] {
-  const approve: Action = {
-    label: PLAN_APPROVE,
-    run: () => ctx.answer(item.id, PLAN_APPROVE),
-    primary: !leads,
-    tooltip: "Approve — the Captain goes ahead with this plan (1)",
-  };
-  const hold: Action = {
-    label: PLAN_HOLD,
-    run: () => ctx.answer(item.id, PLAN_HOLD),
-    tooltip: `Hold — the plan waits; nothing starts (${ctx.requestChanges ? 3 : 2})`,
-  };
-  if (ctx.requestChanges === undefined) return [approve, hold];
-  const requestChanges = ctx.requestChanges;
-  return [
-    approve,
-    {
-      label: PLAN_CHANGES,
-      run: requestChanges,
-      tooltip: "Request changes — say what should change (2)",
-      restoresFocus: true,
-    },
-    hold,
-  ];
-}
-
-function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1]): Action[] {
-  const action = item.action;
-  if (action === null) return [];
-  switch (action.kind) {
-    case "retry-thread":
+  if (item.kind === "ask") return [...direct, ...askActions(item, ctx, leads)];
+  if (item.kind === "health") {
+    const { action } = item;
+    if (action === null) return [];
+    if (action.kind === "retry-thread") {
       return [
         {
           label: "Retry",
@@ -2563,19 +2314,110 @@ function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1])
           run: () => void ctx.sdk.threads.retry({ threadId: action.threadId }).catch(ctx.fail),
         },
       ];
-    case "retry-answer":
-      return [
-        {
-          label: "Retry",
-          primary: true,
-          run: () => ctx.answer(action.askId),
-        },
-      ];
-    case "open-thread":
-      return [
-        { label: "Open thread", primary: true, run: () => ctx.navigate.toThread(action.threadId) },
-      ];
+    }
+    return action.kind === "retry-answer"
+      ? [{ label: "Retry", primary: true, run: () => ctx.answer(action.askId) }]
+      : [
+          {
+            label: "Open thread",
+            primary: true,
+            run: () => ctx.navigate.toThread(action.threadId),
+          },
+        ];
   }
+  // A secret or sudo form's own jump replaces Open thread.
+  if (item.kind === "note" || item.secret || item.sudo) return direct;
+  // Open a crew thread waiting on an approval, a question or a form: beside the
+  // Captain, with its pending form scrolled to and focused.
+  return [
+    ...direct,
+    {
+      label: item.plan ? "Review in thread" : "Open thread",
+      primary: !leads,
+      tooltip: item.plan
+        ? "Open the thread beside this one, at its plan form; approve or revise it there (1)"
+        : "Open the thread beside this one, at its waiting form (1)",
+      run: () =>
+        openThreadForm(item.threadId, formTarget(item), ctx.navigate, ctx.layout ?? (() => null)),
+    },
+  ];
+}
+
+function askActions(
+  item: AskItem,
+  ctx: ActionContext,
+  /** A direct action leads, so no option is the primary button. */
+  leads: boolean,
+): Action[] {
+  if (item.askKind === "plan") {
+    // A plan ask's fixed answers: Approve sends at once, Request changes opens the
+    // feedback box, Hold keeps the plan waiting. None is marked recommended: the
+    // Captain wrote the plan, so approving it is the user's call alone.
+    const actions: Action[] = [
+      {
+        label: PLAN_APPROVE,
+        run: () => ctx.answer(item.id, PLAN_APPROVE),
+        primary: !leads,
+        tooltip: "Approve — the Captain goes ahead with this plan (1)",
+      },
+    ];
+    if (ctx.requestChanges !== undefined) {
+      actions.push({
+        label: PLAN_CHANGES,
+        run: ctx.requestChanges,
+        tooltip: "Request changes — say what should change (2)",
+        restoresFocus: true,
+      });
+    }
+    actions.push({
+      label: PLAN_HOLD,
+      run: () => ctx.answer(item.id, PLAN_HOLD),
+      tooltip: `Hold — the plan waits; nothing starts (${actions.length + 1})`,
+    });
+    return actions;
+  }
+  return item.options.map((option, index) => {
+    const keyHint = index < 9 ? ` (${index + 1})` : "";
+    const first = index === 0;
+    const base = {
+      run: () => ctx.answer(item.id, option),
+      primary: first && !leads,
+      recommended: first,
+    };
+    if (item.askKind === "ship" && isShipApproval(option)) {
+      const caution = ctx.shipCaution ?? isShipCaution(item.ship);
+      const hint =
+        item.ship?.path === "direct" || item.shipPath === "direct"
+          ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
+          : item.ship?.pr != null
+            ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
+            : "ship this reviewed head";
+      return {
+        label: SHIP_ANSWER,
+        run: () => ctx.answer(item.id, SHIP_ANSWER),
+        primary: first && !caution && !leads,
+        recommended: first && !caution,
+        tooltip: `Ship — ${hint}${keyHint}`,
+      };
+    }
+    if (item.askKind === "ship" && option === HOLD_ANSWER) {
+      return {
+        ...base,
+        label: "Don’t ship",
+        tooltip: `Don’t ship — keep open without shipping${keyHint}`,
+        prefill: option,
+      };
+    }
+    const detail = item.optionDetails?.[index] ?? null;
+    // A Captain lists its recommendation first.
+    return {
+      ...base,
+      label: option,
+      tooltip: `${option}${detail === null ? "" : ` — ${detail}`}${keyHint}`,
+      prefill: option,
+      ...(detail === null ? {} : { detail }),
+    };
+  });
 }
 
 const COUNT_FROM = ASK_ANSWER_MAX / 2;
@@ -2589,44 +2431,63 @@ const sendModifier = () =>
     ? "⌘"
     : "Ctrl";
 
-export function OtherAnswer({
-  value,
-  onChange,
-  onCancel,
-  onSubmit,
-  pending = false,
-  showCancel = false,
-  className,
-}: {
+type AnswerEditorBaseProps = {
   value: string;
   onChange: (value: string) => void;
   onCancel: () => void;
-  onSubmit: (text: string) => void;
   pending?: boolean;
-  showCancel?: boolean;
   className?: string;
-}) {
+};
+
+const PLAN_GHOST_CLASS = cn(
+  TAP,
+  surface.bannerHover,
+  TEXT_ACTION_PRESS,
+  "px-2 max-sm:w-full max-sm:justify-center",
+);
+
+function editorKeyDown(
+  event: KeyboardEvent<HTMLElement>,
+  onCancel: (() => void) | null,
+  onSubmit: (() => void) | null,
+  stopEscape = false,
+) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    if (stopEscape) event.stopPropagation();
+    onCancel?.();
+  } else if (event.key === "Enter" && !event.nativeEvent.isComposing && onSubmit) {
+    event.preventDefault();
+    onSubmit();
+  }
+}
+
+export function OtherAnswer(
+  props: AnswerEditorBaseProps & { onSubmit: (text: string) => void; showCancel?: boolean },
+) {
+  const {
+    value,
+    onChange,
+    onCancel,
+    onSubmit,
+    pending = false,
+    showCancel = false,
+    className,
+  } = props;
   const countId = useId();
   const touch = useMediaQuery("(pointer: coarse)");
   const length = answerLength(normalizeAnswer(value));
   const problem = answerProblem(value);
   const over = problem?.kind === "too-long" ? problem.over : 0;
   const blocked = problem !== null || pending;
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (!showCancel || !pending) onCancel();
-    } else if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !touch &&
-      !event.nativeEvent.isComposing &&
-      event.target instanceof HTMLTextAreaElement
-    ) {
-      event.preventDefault();
-      event.target.form?.requestSubmit();
-    }
-  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) =>
+    editorKeyDown(
+      event,
+      showCancel && pending ? null : onCancel,
+      !event.shiftKey && !touch && event.target instanceof HTMLTextAreaElement
+        ? () => (event.target as HTMLTextAreaElement).form?.requestSubmit()
+        : null,
+    );
   const SendButton = showCancel ? CompactButton : Button;
   return (
     <form
@@ -2635,14 +2496,12 @@ export function OtherAnswer({
       onSubmit={(event) => {
         event.preventDefault();
         if (blocked) return;
-        if (showCancel) {
-          const active = document.activeElement;
-          if (
-            active === document.body ||
-            (active instanceof HTMLButtonElement && active.form === event.currentTarget)
-          ) {
-            event.currentTarget.querySelector("textarea")?.focus({ preventScroll: true });
-          }
+        const active = document.activeElement;
+        const focusInput =
+          active === document.body ||
+          (active instanceof HTMLButtonElement && active.form === event.currentTarget);
+        if (showCancel && focusInput) {
+          event.currentTarget.querySelector("textarea")?.focus({ preventScroll: true });
         }
         onSubmit(value);
       }}
@@ -2705,147 +2564,6 @@ export function OtherAnswer({
   );
 }
 
-function PlanFeedback({
-  value,
-  onChange,
-  onCancel,
-  onSubmit,
-  pending = false,
-  compact = true,
-  plan = null,
-  className,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  onCancel: () => void;
-  onSubmit: (feedback: string) => void;
-  pending?: boolean;
-  compact?: boolean;
-  plan?: { id: string; open: boolean; toggle: () => void } | null;
-  className?: string;
-}) {
-  const hintId = useId();
-  const [refused, setRefused] = useState(false);
-  const Control = compact ? CompactButton : Button;
-  const submit = () => {
-    if (pending) return;
-    const text = value.trim();
-    if (text === "") {
-      setRefused(true);
-      return;
-    }
-    onSubmit(text);
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!pending) onCancel();
-    } else if (
-      event.key === "Enter" &&
-      (event.metaKey || event.ctrlKey) &&
-      !event.nativeEvent.isComposing
-    ) {
-      event.preventDefault();
-      submit();
-    }
-  };
-  const modifier = sendModifier();
-  const ghostClass = cn(
-    TAP,
-    surface.bannerHover,
-    TEXT_ACTION_PRESS,
-    "px-2 max-sm:w-full max-sm:justify-center",
-  );
-  return (
-    <form
-      data-captain-plan-feedback=""
-      aria-busy={pending}
-      className={cn("flex min-w-0 flex-1 flex-col gap-1.5", className)}
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      <Textarea
-        ref={focusOnMount}
-        aria-label="What should change in the plan"
-        aria-describedby={hintId}
-        aria-invalid={refused || undefined}
-        placeholder="What should change? The Captain gets this with your answer."
-        rows={3}
-        maxLength={PLAN_FEEDBACK_MAX}
-        value={value}
-        readOnly={pending}
-        onKeyDown={onKeyDown}
-        className={cn("max-h-[8lh] min-h-[3lh] w-full min-w-0 resize-y text-xs leading-snug", TAP)}
-        onChange={(event) => {
-          if (refused) setRefused(false);
-          onChange(event.target.value);
-        }}
-      />
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-sm:grid max-sm:grid-cols-2">
-        <p
-          id={hintId}
-          role={refused ? "alert" : undefined}
-          className={cn(
-            "m-0 me-auto min-w-0 text-2xs leading-4 max-sm:col-span-2",
-            refused ? "text-destructive" : "text-muted-foreground pointer-coarse:hidden",
-          )}
-        >
-          {refused ? (
-            "Say what should change before sending."
-          ) : (
-            <>
-              <Kbd className="h-4 min-w-4 text-2xs">{modifier}</Kbd>
-              <Kbd className="ms-0.5 h-4 min-w-4 text-2xs">↵</Kbd> to send ·{" "}
-              <Kbd className="h-4 min-w-4 text-2xs">Esc</Kbd> to cancel
-            </>
-          )}
-        </p>
-        {plan ? (
-          <Control
-            type="button"
-            size="sm"
-            variant="ghost"
-            tone="muted"
-            className={cn(ghostClass, "max-sm:col-span-2")}
-            aria-expanded={plan.open}
-            aria-controls={plan.id}
-            onClick={plan.toggle}
-            onKeyDown={onKeyDown}
-          >
-            <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
-            {plan.open ? "Close plan" : "Read plan"}
-          </Control>
-        ) : null}
-        <Control
-          type="button"
-          size="sm"
-          variant="ghost"
-          tone="muted"
-          className={ghostClass}
-          disabled={pending}
-          onClick={onCancel}
-          onKeyDown={onKeyDown}
-        >
-          Cancel
-        </Control>
-        <Control
-          type="submit"
-          size="sm"
-          className={cn(TAP, "max-sm:w-full max-sm:justify-center")}
-          disabled={pending || value.trim() === ""}
-          aria-keyshortcuts={modifier === "⌘" ? "Meta+Enter" : "Control+Enter"}
-          onKeyDown={onKeyDown}
-        >
-          {pending ? "Sending…" : "Send changes"}
-        </Control>
-      </div>
-    </form>
-  );
-}
-
 /** The answer box opens on request, so it takes focus as it mounts. */
 function focusOnMount(node: HTMLTextAreaElement | null): void {
   if (node === null) return;
@@ -2876,27 +2594,22 @@ export function useNow(
   const tick = useCallback(() => setNow(Date.now()), []);
   useEffect(() => {
     if (!active) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stop = () => {
-      if (timer === null) return;
-      clearInterval(timer);
-      timer = null;
-    };
-    const start = () => {
-      if (timer === null) timer = setInterval(tick, TICK_MS);
-    };
-    const sync = () => {
-      if (document.visibilityState === "hidden") stop();
-      else {
-        tick();
-        start();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = (runTick: boolean) => {
+      if (document.visibilityState === "hidden") {
+        clearInterval(timer);
+        timer = undefined;
+      } else {
+        if (runTick) tick();
+        timer ??= setInterval(tick, TICK_MS);
       }
     };
-    if (document.visibilityState !== "hidden") start();
-    document.addEventListener("visibilitychange", sync);
+    sync(false);
+    const onVisibility = () => sync(true);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      stop();
-      document.removeEventListener("visibilitychange", sync);
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [active, tick]);
   useEffect(() => {

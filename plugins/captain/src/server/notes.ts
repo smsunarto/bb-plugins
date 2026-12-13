@@ -30,6 +30,7 @@ import {
   type TimelineTurn,
 } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
+import { nextPrefixedId } from "./store/asks.ts";
 
 /**
  * Notes: what the Captain tells the user on the Needs you banner that needs no
@@ -131,9 +132,6 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     `SELECT COUNT(*) AS count FROM notes
      WHERE captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
   );
-  const last = db.prepare<[], { last: number | null }>(
-    "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
-  );
   const insert = db.prepare(
     `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at,
        link_url, link_label, link_bb_browser, browser_session)
@@ -159,15 +157,11 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
       const row = select.get(id.trim().toLowerCase());
       return row === undefined ? null : toNote(row);
     },
-    onBannerOf(captainId: string, now: number): Note[] {
-      return onBanner.all(captainId, ...windows(now)).map(toNote);
-    },
-    openBlockerCount(captainId: string): number {
-      return openBlockers.get(captainId)?.count ?? 0;
-    },
-    unlinkedOf(captainId: string, now: number): Note[] {
-      return unlinked.all(captainId, ...windows(now)).map(toNote);
-    },
+    onBannerOf: (captainId: string, now: number): Note[] =>
+      onBanner.all(captainId, ...windows(now)).map(toNote),
+    openBlockerCount: (captainId: string): number => openBlockers.get(captainId)?.count ?? 0,
+    unlinkedOf: (captainId: string, now: number): Note[] =>
+      unlinked.all(captainId, ...windows(now)).map(toNote),
     findOnBanner(
       captainId: string,
       kind: NoteKind,
@@ -183,7 +177,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
         Partial<Action>,
     ): Note {
       return db.transaction(() => {
-        const id = `n${(last.get()?.last ?? 0) + 1}`;
+        const id = nextPrefixedId(db, "notes", "n");
         insert.run(
           id,
           note.captainId,
@@ -198,18 +192,14 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
         return toNote(select.get(id) as RawNote);
       })();
     },
-    setDetail(id: string, detail: string, action: Action = NO_ACTION): void {
+    setDetail: (id: string, detail: string, action: Action = NO_ACTION): void => {
       setDetailStmt.run(detail, ...actionColumns(action), id);
     },
-    dismiss(id: string, by: NoteDismisser, at: number): boolean {
-      return dismissStmt.run(at, by, id).changes === 1;
-    },
-    see(id: string, at: number): boolean {
-      return seeStmt.run(at, id).changes === 1;
-    },
-    setMessageSeqOnce(id: string, messageSeq: number): boolean {
-      return setSeqStmt.run(messageSeq, id).changes === 1;
-    },
+    dismiss: (id: string, by: NoteDismisser, at: number): boolean =>
+      dismissStmt.run(at, by, id).changes === 1,
+    see: (id: string, at: number): boolean => seeStmt.run(at, id).changes === 1,
+    setMessageSeqOnce: (id: string, messageSeq: number): boolean =>
+      setSeqStmt.run(messageSeq, id).changes === 1,
   };
 }
 
@@ -363,15 +353,12 @@ export function toNoteItem(note: Note, captainProjectId: string | null): NoteIte
 }
 
 /** The banner's notes: undismissed and unexpired, oldest first. */
-export function noteItems(
+export const noteItems = (
   deps: Pick<NoteDeps, "notes" | "now">,
   captainId: string,
   captainProjectId: string | null,
-): NoteItem[] {
-  return deps.notes
-    .onBannerOf(captainId, deps.now())
-    .map((note) => toNoteItem(note, captainProjectId));
-}
+): NoteItem[] =>
+  deps.notes.onBannerOf(captainId, deps.now()).map((note) => toNoteItem(note, captainProjectId));
 
 export function noteCliItem(note: Note, state: string): Item {
   return {

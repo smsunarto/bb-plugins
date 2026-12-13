@@ -106,7 +106,6 @@ export const onceScheduleSchema = z.object({ at: z.number().int().positive() }).
 
 export const scheduleSchema = z.union([cronScheduleSchema, onceScheduleSchema]);
 export type Schedule = z.infer<typeof scheduleSchema>;
-export type CronSchedule = z.infer<typeof cronScheduleSchema>;
 
 export const routineNameSchema = z.string().trim().min(1).max(ROUTINE_NAME_MAX);
 export const routineInstructionSchema = z.string().trim().min(1).max(ROUTINE_INSTRUCTION_MAX);
@@ -174,7 +173,6 @@ export const routineRunSchema = z
   .strict();
 export type RoutineRun = z.infer<typeof routineRunSchema>;
 export type RoutineRunTrigger = RoutineRun["trigger"];
-export type RoutineRunStatus = RoutineRun["status"];
 
 export const ROUTINE_ACTIONS = ["pause", "resume", "run", "delete"] as const;
 export type RoutineAction = (typeof ROUTINE_ACTIONS)[number];

@@ -6,21 +6,21 @@ import {
   crewOnTask,
   isActive,
   LIVE_STATUSES,
+  memoOnce,
   readCrew,
+  readCrewAndTasks,
   recordDispatched,
-  resolveTask,
   steer,
   steerCrew,
-  tasksBlocker,
   tasksOrRefuse,
+  validateRungAndRoles,
   type CrewThread,
 } from "./crew.ts";
 import { errorMessage, withDeadline } from "./deadline.ts";
-import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
-import { applyPushLevel, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
+import { ROLE_SPECS, type Role } from "./roles.ts";
+import { applyPushLevel, bindCrewIssue, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
 import { TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
 
 /**
@@ -157,54 +157,12 @@ export function crewResultItem(
   };
 }
 
-const adoptItem = crewResultItem;
-
-function validateAdoptionInputs(
-  deps: CommandDeps,
-  keys: readonly string[],
-  roleNames: readonly string[],
-  flags: AdoptFlags,
-  pendingTask: boolean,
-): { uniqueKeys: string[]; role: Role; blockers: Blocker[] } {
-  const blockers: Blocker[] = [];
-  if (flags.rung === null) {
-    blockers.push({ reason: "--rung takes a whole number from 1", fix: "pass --rung 1, 2, ..." });
-  }
-  if (flags.rung !== undefined) {
-    blockers.push({
-      reason: "--rung picks a new thread's model; a thread brought in with --thread keeps its own",
-      fix: "drop --rung",
-    });
-  }
-  const { roles, blockers: roleBlockers } = parseDispatchRoles(roleNames);
-  blockers.push(...roleBlockers);
-
-  const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
-  const taskCount = pendingTask ? 0 : 1;
-  if (uniqueKeys.length !== taskCount || roles.length > 1) {
-    blockers.push({
-      reason: "--thread brings one thread in for one task and one role",
-      fix: "pass one task key and one --role with --thread",
-    });
-  }
-  if (flags.baseBranch !== undefined) {
-    blockers.push({
-      reason: "--base-branch applies to a new thread, not one brought in with --thread",
-      fix: "drop --base-branch",
-    });
-  }
-  const forced = flags.rung ?? undefined;
-  for (const role of roles) {
-    const { rungs } = roleLadder(deps.store, role);
-    if (forced !== undefined && forced > rungs.length) {
-      blockers.push({
-        reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
-        fix: `pass --rung 1 to ${rungs.length}, or add a rung in Captain settings`,
-      });
-    }
-  }
-  return { uniqueKeys, role: roles[0] as Role, blockers };
-}
+const DEFAULT_ADOPT_FLAGS: AdoptFlags = {
+  again: false,
+  dryRun: false,
+  baseBranch: undefined,
+  rung: undefined,
+};
 
 async function validateAdoption(
   deps: CommandDeps,
@@ -216,30 +174,15 @@ async function validateAdoption(
 ): Promise<
   { crew: CrewThread[]; task: TasksTask | undefined; role: Role } | { blockers: Blocker[] }
 > {
-  const { uniqueKeys, role, blockers } = validateAdoptionInputs(
-    deps,
+  const { roles, uniqueKeys, blockers } = validateRungAndRoles(deps.store, roleNames, flags.rung, {
     keys,
-    roleNames,
-    flags,
-    pendingTask,
-  );
+    expectedKeys: pendingTask ? 0 : 1,
+    baseBranch: flags.baseBranch,
+  });
   if (blockers.length > 0) return { blockers };
-
-  let crew: CrewThread[];
-  let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
-  try {
-    [crew, resolved] = await Promise.all([
-      readCrew(deps, captain.threadId),
-      Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
-    ]);
-  } catch (error) {
-    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
-    throw error;
-  }
-  const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
-  if (keyBlockers.length > 0) return { blockers: keyBlockers };
-  const first = resolved[0];
-  return { crew, task: first !== undefined && "task" in first ? first.task : undefined, role };
+  const loaded = await readCrewAndTasks(deps, captain, uniqueKeys);
+  if ("blockers" in loaded) return loaded;
+  return { crew: loaded.crew, task: loaded.tasks[0], role: roles[0] as Role };
 }
 
 /**
@@ -276,13 +219,7 @@ export async function checkAdoption(
   /** The Captain the user chose to move the thread from. */
   moveFrom?: string,
 ): Promise<Blocker[]> {
-  const flags: AdoptFlags = {
-    again: false,
-    dryRun: false,
-    baseBranch: undefined,
-    rung: undefined,
-  };
-  const plan = await validateAdoption(deps, captain, [], [roleName], flags, true);
+  const plan = await validateAdoption(deps, captain, [], [roleName], DEFAULT_ADOPT_FLAGS, true);
   if ("blockers" in plan) return plan.blockers;
   return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null, moveFrom);
 }
@@ -302,20 +239,16 @@ async function writeAdoptionMetadata(
     const existing = Object.hasOwn(current, "crew") ? current["crew"] : undefined;
     const previous: PreviousCrew =
       existing === undefined ? { present: false } : { present: true, value: existing };
+    const set = crewMetadataPayload({
+      captainId,
+      taskId: task.id,
+      taskKey: task.key,
+      role,
+      rung: null,
+      baseBranch: null,
+    });
     await withDeadline(
-      (sig) =>
-        deps.bb.sdk.threads.updatePluginMetadata({
-          threadId,
-          set: crewMetadataPayload({
-            captainId,
-            taskId: task.id,
-            taskKey: task.key,
-            role,
-            rung: null,
-            baseBranch: null,
-          }),
-          signal: sig,
-        }),
+      (sig) => deps.bb.sdk.threads.updatePluginMetadata({ threadId, set, signal: sig }),
       SPAWN_SDK_DEADLINE_MS,
     );
     return { ok: true, previous };
@@ -324,12 +257,8 @@ async function writeAdoptionMetadata(
   }
 }
 
-async function restoreAdoptionMetadata(
-  deps: CommandDeps,
-  threadId: string,
-  previous: PreviousCrew,
-): Promise<void> {
-  await withDeadline(
+const restoreAdoptionMetadata = (deps: CommandDeps, threadId: string, previous: PreviousCrew) =>
+  withDeadline(
     (sig) =>
       deps.bb.sdk.threads.updatePluginMetadata({
         threadId,
@@ -340,24 +269,21 @@ async function restoreAdoptionMetadata(
   ).catch((error: unknown) => {
     deps.bb.log.warn(`adopt metadata rollback for ${threadId} failed: ${errorMessage(error)}`);
   });
-}
 
-function failedAdoption(
+const failedAdoption = (
   taskKey: string,
   role: Role,
   threadId: string,
   detail: string,
   fix: string,
-) {
-  return {
-    item: adoptItem(taskKey, role, "failed", {
-      thread: threadId,
-      detail,
-      blockers: [{ reason: detail, fix }],
-    }),
-    notes: [],
-  };
-}
+) => ({
+  item: crewResultItem(taskKey, role, "failed", {
+    thread: threadId,
+    detail,
+    blockers: [{ reason: detail, fix }],
+  }),
+  notes: [] as string[],
+});
 
 async function attachAndRecordAdoption(
   deps: CommandDeps,
@@ -393,19 +319,13 @@ async function attachAndRecordAdoption(
       `rerun bb captain dispatch ${task.key} --thread ${threadId}`,
     );
   }
-  const attachedAt = deps.now();
-  deps.issues.bind({
+  const attachedAt = bindCrewIssue(deps, {
     threadId,
-    taskId: task.id,
-    taskKey: task.key,
+    task,
     captainId: captain.threadId,
     role,
     rung: null,
     presetName: ROLE_SPECS[role].label,
-    liveStatus: null,
-    source: "dispatch",
-    attachedAt,
-    updatedAt: attachedAt,
   });
   recordDispatched(deps, captain, task);
   const prior = deps.store.crewRole(threadId);
@@ -456,18 +376,22 @@ async function adopt(
   if (blockers.length > 0) throw new Refusal(blockers);
   const other = crewOnTask(crew, task.key, role).find((member) => member.thread.id !== threadId);
   if (other !== undefined && !flags.again) {
-    const item = adoptItem(task.key, role, "exists", {
-      thread: other.thread.id,
-      detail: `already has a live ${ROLE_SPECS[role].label} thread; pass --again to add ${threadId}`,
-    });
-    return { item, notes: [] };
+    return {
+      item: crewResultItem(task.key, role, "exists", {
+        thread: other.thread.id,
+        detail: `already has a live ${ROLE_SPECS[role].label} thread; pass --again to add ${threadId}`,
+      }),
+      notes: [],
+    };
   }
   if (flags.dryRun) {
-    const item = adoptItem(task.key, role, "planned", {
-      thread: threadId,
-      detail: "bring in: parent, stuck, attach",
-    });
-    return { item, notes: [] };
+    return {
+      item: crewResultItem(task.key, role, "planned", {
+        thread: threadId,
+        detail: "bring in: parent, stuck, attach",
+      }),
+      notes: [],
+    };
   }
 
   await flags.beforeWrite?.(task);
@@ -495,14 +419,12 @@ async function adopt(
   }
   const warning = await applyPushLevel(deps.bb, threadId);
   if (warning !== null) notes.push(warning.replace(/^warning:\s*/u, ""));
-  const item = adoptItem(task.key, role, "adopted", {
+  const item = crewResultItem(task.key, role, "adopted", {
     thread: threadId,
     detail: [`contract ${contract}`, ...notes].join("; "),
+    data: { contractSent: contract === "sent" },
   });
-  return {
-    item: { ...item, data: { ...item.data, contractSent: contract === "sent" } },
-    notes: await permissionWarnings(deps, threadId),
-  };
+  return { item, notes: await permissionWarnings(deps, threadId) };
 }
 
 /**
@@ -651,11 +573,12 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
         Promise.all(
           captain.repos.map((repo) => {
             const project = byPrefix.get(repo.tasksProjectKey);
-            if (project === undefined) return [];
-            return deps.tasks
-              .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
-              .then((page) => page.tasks)
-              .catch(tasksRead<TasksTask[]>([]));
+            return project === undefined
+              ? []
+              : deps.tasks
+                  .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
+                  .then((page) => page.tasks)
+                  .catch(tasksRead<TasksTask[]>([]));
           }),
         ),
         readCrew(deps, captain.threadId).catch(tasksRead<CrewThread[]>([])),
@@ -693,14 +616,18 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
 }
 
 /** The roles live threads other than this one hold on the task. */
-function heldRoles(crew: readonly CrewThread[], taskKey: string, threadId: string): LadderRole[] {
+const heldRoles = (
+  crew: readonly CrewThread[],
+  taskKey: string,
+  threadId: string,
+): LadderRole[] => {
   const held = new Set(
     crewOnTask(crew, taskKey)
       .filter((member) => member.thread.id !== threadId)
       .map((member) => member.role),
   );
   return LADDER_ROLES.filter((role) => held.has(role));
-}
+};
 
 /**
  * Adopt from the dialog. Every refusal check runs before anything is written,
@@ -724,9 +651,9 @@ export async function adoptFromMenu(
       from === null
         ? new Map()
         : ((await liveTasks(deps, [thread.id])).get(thread.id) ?? new Map());
-    const marked = memo(async () => {
+    const marked = memoOnce(async () => {
       if (task.kind !== "new") throw new Error("only a new task has a marked task");
-      return await markedTask(deps, captain, task.projectKey, task.title, thread.id);
+      return markedTask(deps, captain, task.projectKey, task.title, thread.id);
     });
     const menu = await menuBlocker(
       deps,
@@ -748,22 +675,28 @@ export async function adoptFromMenu(
     } else {
       const blockers = await checkAdoption(deps, captain, role, thread.id, from?.threadId);
       if (blockers.length > 0) throw new Refusal(dedupe(blockers));
-      ({ key, created } = await taskFromTitle(
-        deps,
-        await marked(),
-        task.title,
-        thread.id,
-        captain.threadId,
-      ));
+      const { project, earlier } = await marked();
+      if (earlier !== null) {
+        key = earlier.key;
+      } else {
+        key = (
+          await tasksOrRefuse(() =>
+            deps.tasks.createTask({
+              projectId: project.id,
+              title: task.title,
+              description: `Brought in from thread ${thread.id} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(thread.id, captain.threadId)} -->`,
+              status: "todo",
+            }),
+          )
+        ).key;
+        created = true;
+      }
     }
     // One start per task at a time, with dispatch: a second adopt onto the
     // same task and role then sees the first one's thread and is refused.
     const { item, notes } = await deps.taskGuard(key.toUpperCase(), () =>
       adoptThread(deps, captain, [key], [role], thread.id, {
-        again: false,
-        dryRun: false,
-        baseBranch: undefined,
-        rung: undefined,
+        ...DEFAULT_ADOPT_FLAGS,
         ...(from === null
           ? {}
           : {
@@ -859,17 +792,16 @@ const hasAdoptMarker = (task: TasksTask, marker: string) =>
 
 type Marked = { project: TasksProject; earlier: TasksTask | null };
 
-function canReuseMarkedCandidate(
+const canReuseMarked = (
   task: TasksTask,
   threadId: string,
   captainId: string,
   isPending: boolean,
   priorCaptainId: string | null,
-): boolean {
-  if (hasAdoptMarker(task, ownedAdoptMarker(threadId, captainId))) return true;
-  if (!hasAdoptMarker(task, adoptMarker(threadId))) return false;
-  return isPending || priorCaptainId === null || priorCaptainId === captainId;
-}
+) =>
+  hasAdoptMarker(task, ownedAdoptMarker(threadId, captainId)) ||
+  (hasAdoptMarker(task, adoptMarker(threadId)) &&
+    (isPending || priorCaptainId === null || priorCaptainId === captainId));
 
 async function findEarlierMarkedTask(
   deps: CommandDeps,
@@ -890,7 +822,7 @@ async function findEarlierMarkedTask(
 
   for (const task of candidates) {
     const isPending = task.id === pendingId;
-    if (!canReuseMarkedCandidate(task, threadId, captainId, isPending, priorCaptainId)) continue;
+    if (!canReuseMarked(task, threadId, captainId, isPending, priorCaptainId)) continue;
     const sameTitle = task.title.trim() === title;
     if (!isPending && !sameTitle) continue;
     const threads = await deps.tasks.taskThreads(task.id);
@@ -931,12 +863,11 @@ async function markedTask(
       limit: RESUME_CANDIDATES,
       search: adoptMarker(threadId),
     });
-    const pendingId = await pendingTaskId(deps, threadId, captain.threadId);
     const earlier = await findEarlierMarkedTask(
       deps,
       captain.threadId,
       marked,
-      pendingId,
+      await pendingTaskId(deps, threadId, captain.threadId),
       title,
       threadId,
     );
@@ -944,34 +875,8 @@ async function markedTask(
   });
 }
 
-/** The task for "New task": the earlier attempt's, else a new one. `created` says which. */
-async function taskFromTitle(
-  deps: CommandDeps,
-  { project, earlier }: Marked,
-  title: string,
-  threadId: string,
-  captainId: string,
-): Promise<{ key: string; created: boolean }> {
-  if (earlier !== null) return { key: earlier.key, created: false };
-  const task = await tasksOrRefuse(() =>
-    deps.tasks.createTask({
-      projectId: project.id,
-      title,
-      description: `Brought in from thread ${threadId} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(threadId, captainId)} -->`,
-      status: "todo",
-    }),
-  );
-  return { key: task.key, created: true };
-}
-
 /** How many marked tasks a retry looks through for the one its failed attempt left. */
 const RESUME_CANDIDATES = 10;
-
-/** One run of `read`, however often it is called. */
-function memo<T>(read: () => Promise<T>): () => Promise<T> {
-  let once: Promise<T> | undefined;
-  return () => (once ??= read());
-}
 
 function dedupe(blockers: readonly Blocker[]): Blocker[] {
   const seen = new Set<string>();
@@ -996,21 +901,25 @@ async function tellCaptains(
   },
 ): Promise<string[]> {
   const warnings: string[] = [];
-  const { captain, from, thread, task, role, goal } = sent;
+  const { task, from, thread, role, goal } = sent;
   if (from !== null) {
     const left = sent.leaving.filter((key) => key !== task.toUpperCase()).join(", ");
     // A child that was never crew left no task behind: say so, not "detached".
     const text =
       left === ""
-        ? deps.files.read("moved-away-child", { thread, target: captain.name, task })
-        : deps.files.read("moved-away", { thread, target: captain.name, task, from: left });
+        ? deps.files.read("moved-away-child", { thread, target: sent.captain.name, task })
+        : deps.files.read("moved-away", { thread, target: sent.captain.name, task, from: left });
     await steer(deps.bb, from.threadId, text, null).catch((error: unknown) =>
       warnings.push(`the ${from.name} Captain was not told: ${errorMessage(error)}`),
     );
   }
   if (goal !== null) {
-    const text = deps.files.read("adopted-goal", { thread, task, role, goal });
-    await steer(deps.bb, captain.threadId, text, null).catch((error: unknown) =>
+    await steer(
+      deps.bb,
+      sent.captain.threadId,
+      deps.files.read("adopted-goal", { thread, task, role, goal }),
+      null,
+    ).catch((error: unknown) =>
       warnings.push(`your goal did not reach the Captain: ${errorMessage(error)}`),
     );
   }
