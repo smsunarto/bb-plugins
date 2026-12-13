@@ -687,6 +687,12 @@ test("on a phone with no Change chosen, the page renders the Changes list with f
     const slot = render({
       inbox: () => ({ smsunarto: read([row("scott/long", { title })]) }),
     });
+    // The picker grows to the left of Select, leaving Select at the trailing edge.
+    await waitFor(() =>
+      expect(slot.getByTestId("sc-account-picker").nextElementSibling).toBe(
+        slot.getByTestId("sc-select-toggle"),
+      ),
+    );
     // The phone page's list only: the sidebar drawer leaves the list to the page.
     await waitFor(() => expect(navRows(slot)).toHaveLength(1));
     for (const each of slot.getAllByTestId("sc-nav-row")) {
@@ -774,6 +780,19 @@ test("resizing to a phone shows one list, the page's, from the resize's first re
   } finally {
     viewport.restore();
   }
+});
+
+test("the desktop account row keeps its height when no accounts load", async () => {
+  const sources = deferred<PageSources>();
+  const slot = render({ pageSources: () => sources.promise });
+  const row = (await slot.findByTestId("sc-select-toggle")).parentElement!;
+  expect(row.classList.contains("min-h-6")).toBe(true);
+  await act(async () => {
+    sources.resolve({ accounts: [], hosts: [] });
+  });
+  await waitFor(() => expect(row.childElementCount).toBe(1));
+  expect(slot.getByTestId("sc-select-toggle").parentElement).toBe(row);
+  expect(slot.queryByTestId("sc-account-picker")).toBeNull();
 });
 
 test("filters count every source's rows once and show only their own", async () => {
