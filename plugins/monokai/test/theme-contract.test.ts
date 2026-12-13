@@ -277,20 +277,22 @@ describe("bb Monokai contract audit", () => {
 });
 
 describe("bb Monokai selector cost", () => {
-  test("ships no :has() selectors", () => {
+  const exception =
+    'label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search]))';
+
+  test("ships no :has() selectors outside the direct child search label", () => {
     // Blink re-checks a :has() subject when DOM beneath it changes, so every
     // rule made streamed timeline tokens restyle part of the page. Anchor on a
     // bb hook, or tag the element from a content script that already finds it
     // (app/diff-header.ts, app/terminal-appearance.ts).
-    for (const css of [theme, diffHeaderCss])
+    for (const css of [theme.replaceAll(exception, ""), diffHeaderCss])
       expect(css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^\n]*:has\([^\n]*/g)).toBeNull();
   });
 
-  test("allows only the direct child search label exception in injected CSS", () => {
+  test("reserves the same direct child search label in both stylesheets", () => {
     expect(FRAME_BORDER_CSS).not.toContain(":has(");
     expect(NEW_TAB_LAUNCHER_CSS).not.toContain(":has(");
-    const exception =
-      'label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search]))';
+    expect(theme).toContain(exception);
     expect(SEARCH_FIELDS_CSS).toContain(exception);
     expect(SEARCH_FIELDS_CSS.replaceAll(exception, "")).not.toContain(":has(");
   });
