@@ -712,6 +712,7 @@ export async function deliverAnswer(
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
 ): Promise<string | null> {
+  if (deps.store.isMoving(ask.captainId)) return "Captain is moving; retry";
   const inFlight = sending.get(deps.store) ?? new Set<string>();
   sending.set(deps.store, inFlight);
   const attempt = ask.deliveryAttempts + 1;

@@ -36,7 +36,7 @@ export type ProjectDeps = {
   captainsDir: string;
 };
 
-function foldersArea(bb: Pick<BbPluginApi, "sdk">): FoldersArea | null {
+export function foldersArea(bb: Pick<BbPluginApi, "sdk">): FoldersArea | null {
   const sources = bb.sdk.projects.sources as unknown as { experimental_folders?: FoldersArea };
   return sources.experimental_folders ?? null;
 }

@@ -18,7 +18,7 @@ export type Acting = { captain: Captain; crew: boolean };
 type CallerDeps = {
   bb: Pick<BbPluginApi, "sdk">;
   registry: Registry;
-  store: Pick<Store, "captain" | "crewRole">;
+  store: Pick<Store, "captain" | "crewRole" | "requireAvailable">;
 };
 
 /**
@@ -42,6 +42,7 @@ async function threadRole(deps: CallerDeps, threadId: string): Promise<ThreadRol
     return { kind: "unreadable", message: (error as Error).message };
   }
   if (parentId === null) return { kind: "other" };
+  deps.store.requireAvailable(parentId);
   const live = deps.registry.get(parentId);
   if (live !== null) return { kind: "crew", captain: live, live: true };
   const archived = deps.store.captain(parentId);
@@ -92,7 +93,7 @@ export async function refuseCrew(
 export async function actingFor(
   deps: CallerDeps,
   ctx: PluginCliContext,
-  options: { captain?: string; crew?: boolean; action?: string },
+  options: { captain?: string; crew?: boolean; switching?: boolean; action?: string },
 ): Promise<Acting> {
   const action = options.action ?? "run this command";
   const threadId = ctx.threadId ?? null;
@@ -103,6 +104,7 @@ export async function actingFor(
         "run it in the Captain thread, or pass --captain <thread-id>",
       );
     }
+    if (!options.switching) deps.store.requireAvailable(options.captain);
     const captain = findCaptain(deps.registry, options.captain);
     if (captain === null) {
       refuseWith(

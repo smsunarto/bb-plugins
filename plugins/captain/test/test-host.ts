@@ -48,6 +48,7 @@ function manifestSkillIds(): string[] {
 type TasksProject = { id: string; name: string; prefix: string; linkedBbProjectId: string | null };
 type Preset = { id: string; name: string } & Record<string, unknown>;
 const defaultListFields = () => ({
+  queuedWork: "none" as "none" | "waiting" | "failed",
   hasPendingInteraction: false,
   environmentIsWorktree: null as boolean | null,
   environmentBranchName: null as string | null,
@@ -460,6 +461,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     projectKinds: new Map<string, "standard" | "personal">(),
     projectBranches: new Map<string, string | null>(),
     connectedHosts: new Set<string>([SERVER_HOST]),
+    projectRead: { wait: undefined as (() => Promise<void>) | undefined },
     sdkFailing: new Set<string>(),
     sdkReads: { hostsList: 0, projectsGet: 0 },
     projectLists: { count: 0 },
@@ -977,6 +979,7 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
       },
       get: async ({ projectId }: { projectId: string }) => {
         state.sdkReads.projectsGet += 1;
+        await state.projectRead.wait?.();
         failIf(state, "projects.get");
         const created = [...state.createdProjects.entries()].find(([, p]) => p.id === projectId);
         if (created !== undefined) return createdProject(created[0], created[1]) as never;
@@ -1100,6 +1103,12 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         );
       }
       const text = args.input[0]?.type === "text" ? args.input[0].text : "";
+      if (args.sendAt !== undefined)
+        return {
+          ok: true,
+          delivery: "queued",
+          queuedMessage: enqueue(args.threadId, text, { kind: "time" }),
+        } as never;
       state.sent.push({
         threadId: args.threadId,
         text,
@@ -1114,6 +1123,10 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         } as never;
       }
       return { ok: true, delivery: "sent" } as never;
+    },
+    unarchive: async ({ threadId }: ThreadArg) => {
+      patchThread(state, threadId, { archivedAt: null });
+      return { ok: true } as never;
     },
     archive: async ({ threadId }: ThreadArg) => {
       if (state.archiveFails.has(threadId)) throw new Error(`archive of ${threadId} failed`);
@@ -1155,18 +1168,27 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         serviceTier: "default",
         source: "client/thread/start",
       }) as never,
-    list: async (args: { parentThreadId?: string; archived?: boolean } = {}) => {
+    list: async (
+      args: { parentThreadId?: string; archived?: boolean; offset?: number; limit?: number } = {},
+    ) => {
       state.threadLists.push(args.parentThreadId ?? undefined);
       await state.threadHolds.list;
       if (state.threadFaults.list !== null) throw state.threadFaults.list;
-      return [...state.threads.values()].filter(
-        (thread) =>
-          (args.parentThreadId === undefined || thread.parentThreadId === args.parentThreadId) &&
-          (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
-      ) as never;
+      return [...state.threads.values()]
+        .filter(
+          (thread) =>
+            (args.parentThreadId === undefined || thread.parentThreadId === args.parentThreadId) &&
+            (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
+        )
+        .slice(
+          args.offset ?? 0,
+          args.limit === undefined ? undefined : (args.offset ?? 0) + args.limit,
+        ) as never;
     },
-    update: async ({ threadId, ...patch }: ThreadArg & Partial<Thread>) =>
-      patchThread(state, threadId, patch) as never,
+    update: async ({ threadId, ...patch }: ThreadArg & Partial<Thread>) => {
+      failIf(state, "threads.update");
+      return patchThread(state, threadId, patch) as never;
+    },
     getPluginMetadata: async ({ threadId, pluginId }: PluginMetaArg) => {
       requireThread(state, threadId);
       return structuredClone(state.metadata.get(metaKey(threadId, pluginId)) ?? {}) as never;

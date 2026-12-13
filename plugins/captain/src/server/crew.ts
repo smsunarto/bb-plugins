@@ -132,6 +132,19 @@ export async function listCrewMetadata(
   signal?: AbortSignal,
 ): Promise<Map<string, CrewMetadata>> {
   const byThread = new Map<string, CrewMetadata>();
+  for (const row of await rawCrewMetadata(bb, threadIds, signal)) {
+    const parsed = parseCrewMetadata(row.metadata);
+    if (parsed !== null && parsed.captainId === captainId) byThread.set(row.threadId, parsed);
+  }
+  return byThread;
+}
+
+export async function rawCrewMetadata(
+  bb: Pick<BbPluginApi, "sdk">,
+  threadIds: readonly string[],
+  signal?: AbortSignal,
+) {
+  const rows = [];
   for (let start = 0; start < threadIds.length; start += PAGE) {
     signal?.throwIfAborted();
     const slice = threadIds.slice(start, start + PAGE);
@@ -144,12 +157,9 @@ export async function listCrewMetadata(
       CREW_READ_DEADLINE_MS,
       signal,
     );
-    for (const row of threads) {
-      const parsed = parseCrewMetadata(row.metadata);
-      if (parsed !== null && parsed.captainId === captainId) byThread.set(row.threadId, parsed);
-    }
+    rows.push(...threads);
   }
-  return byThread;
+  return rows;
 }
 
 /** Join threads with their task rows, Captain metadata, and role. Threads on no task keep empty `rows`. */
