@@ -1,3 +1,5 @@
+import { projectId } from "../native-bindings.ts";
+import { repoKey } from "../store/captains.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
 import { readCallerFile } from "../caller.ts";
@@ -74,7 +76,25 @@ export function createCommand(deps: CommandDeps) {
           const blockers: Blocker[] = [];
           if (title === "")
             blockers.push({ reason: "the title is empty", fix: 'pass --title "<title>"' });
-          const repoBlocker = outsideRepos(captain, prefix);
+          const address = input.options.project.trim();
+          const matches = captain.repos.filter(
+            (r) =>
+              r.bbProjectId === address ||
+              repoKey(r) === address ||
+              (!r.linearTeamId && r.tasksProjectKey === address),
+          );
+          const [repo] = matches;
+          if (deps.native && repo && !repo.linearTeamId)
+            refuseWith(
+              repo.bbProjectId + " is unbound",
+              "bb captain repo bind " +
+                repo.bbProjectId +
+                " --team <KEY-or-UUID> --captain " +
+                captain.threadId,
+            );
+          if (deps.native && matches.length !== 1)
+            refuseWith("unknown or ambiguous repo " + address, "bb captain repo list");
+          const repoBlocker = deps.native ? null : outsideRepos(captain, prefix);
           if (repoBlocker !== null) blockers.push(repoBlocker);
           if (blockers.length > 0) return refuse("captain create", blockers, json);
           const path = input.options["description-file"];
@@ -82,9 +102,12 @@ export function createCommand(deps: CommandDeps) {
             path === undefined
               ? (input.options.description ?? "")
               : await readCallerFile(deps.bb, ctx, path);
-          const project = (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
-            (entry) => entry.prefix.toUpperCase() === prefix,
-          );
+          const project =
+            deps.native && repo
+              ? { id: projectId({ captainId: captain.threadId, repo }) }
+              : (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
+                  (entry) => entry.prefix.toUpperCase() === prefix,
+                );
           if (project === undefined) {
             return refuse(
               "captain create",
@@ -132,7 +155,7 @@ export function createCommand(deps: CommandDeps) {
 
 /** The repo blocker `resolveTask` gives a key outside the Captain's repos, for a project prefix. */
 function outsideRepos(captain: Captain, prefix: string): Blocker | null {
-  const keys = captain.repos.map((repo) => repo.tasksProjectKey);
+  const keys = captain.repos.map((repo) => repoKey(repo));
   if (keys.includes(prefix)) return null;
   return {
     reason: `${prefix} is not in this Captain's repos (${keys.join(", ")})`,

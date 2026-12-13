@@ -4,7 +4,16 @@ import type { Database } from "./migrations.ts";
 export const TASK_OWNER_SOURCES = ["created", "dispatched", "claimed", "inferred"] as const;
 export type TaskOwnerSource = (typeof TASK_OWNER_SOURCES)[number];
 
-export type Repo = { bbProjectId: string; tasksProjectKey: string };
+export type Repo = {
+  bbProjectId: string;
+  tasksProjectKey: string | null;
+  linearOrganizationId?: string | null;
+  linearTeamId?: string | null;
+  linearTeamKey?: string | null;
+};
+export function repoKey(repo: Repo) {
+  return repo.linearTeamKey === undefined ? repo.tasksProjectKey : repo.linearTeamKey;
+}
 
 /** A repo's folder on its Captain's project: the path, and the project source it was added to. */
 export type RepoFolder = { path: string; sourceId: string | null };
@@ -30,15 +39,30 @@ const CAPTAIN_COLS = `thread_id AS threadId, name, home_project_id AS homeProjec
 type RawCaptain = Omit<CaptainRow, "repos" | "ownProject"> & { ownProject: number };
 
 function putRepoRow(db: Database, captainId: string, repo: Repo): void {
+  if (repo.linearTeamKey !== undefined) {
+    db.prepare(`INSERT INTO captain_repos (captain_id,bb_project_id,tasks_project_key,linear_organization_id,linear_team_id,linear_team_key)
+    VALUES (?,?,?,?,?,?) ON CONFLICT (captain_id,bb_project_id) DO UPDATE SET
+    linear_organization_id=excluded.linear_organization_id,linear_team_id=excluded.linear_team_id,linear_team_key=excluded.linear_team_key`).run(
+      captainId,
+      repo.bbProjectId,
+      repo.tasksProjectKey,
+      repo.linearOrganizationId ?? null,
+      repo.linearTeamId ?? null,
+      repo.linearTeamKey,
+    );
+    return;
+  }
   db.prepare(
     `INSERT INTO captain_repos (captain_id, bb_project_id, tasks_project_key) VALUES (?, ?, ?)
      ON CONFLICT (captain_id, bb_project_id) DO UPDATE SET tasks_project_key = excluded.tasks_project_key`,
   ).run(captainId, repo.bbProjectId, repo.tasksProjectKey);
 }
 
-export function captainsTables(db: Database) {
+export function captainsTables(db: Database, native = false) {
   const reposOf = db.prepare<[string], Repo>(
-    "SELECT bb_project_id AS bbProjectId, tasks_project_key AS tasksProjectKey FROM captain_repos WHERE captain_id = ? ORDER BY rowid",
+    `SELECT bb_project_id AS bbProjectId, tasks_project_key AS tasksProjectKey
+    ${native ? ", linear_organization_id AS linearOrganizationId, linear_team_id AS linearTeamId, linear_team_key AS linearTeamKey" : ""}
+    FROM captain_repos WHERE captain_id = ? ORDER BY rowid`,
   );
   const live = db.prepare<[], RawCaptain>(
     `SELECT ${CAPTAIN_COLS} FROM captains WHERE archived_at IS NULL ORDER BY created_at, thread_id`,

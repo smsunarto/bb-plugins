@@ -1,3 +1,4 @@
+import { repoKey } from "./store/captains.ts";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
@@ -80,8 +81,10 @@ export function memoOnce<T>(read: () => Promise<T>): () => Promise<T> {
 }
 
 /** Find the Captain repo whose Tasks project prefix matches `taskKey`. */
-export const findCaptainRepo = (captain: Pick<Captain, "repos">, taskKey: string) =>
-  captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(taskKey));
+export const findCaptainRepo = (captain: Pick<Captain, "repos">, taskKey: string) => {
+  const matches = captain.repos.filter((entry) => repoKey(entry) === taskPrefix(taskKey));
+  return matches.length > 1 && matches[0]?.linearTeamId ? undefined : matches[0];
+};
 
 export type CrewThread = {
   thread: ListedThread;
@@ -234,7 +237,7 @@ export async function readCrew(
   const threads = await listChildren(deps.bb, captainId, false, signal);
   const ids = threads.map((thread) => thread.id);
   const [rows, metaByThread] = await Promise.all([
-    deps.issues.read(ids, undefined, signal),
+    deps.issues.read(ids, undefined, signal, captainId),
     listCrewMetadata(deps.bb, captainId, ids, signal),
   ]);
   return joinCrew(deps, threads, rows, metaByThread);
@@ -333,11 +336,11 @@ export async function resolveTask(
   address: string,
 ): Promise<{ task: TasksTask } | { blocker: Blocker }> {
   const key = address.trim().toUpperCase();
-  const task = await deps.tasks.getTaskByKey(key);
+  const task = await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).getTaskByKey(key);
   if (task === null) {
     return { blocker: { reason: `no task ${key}`, fix: "bb tasks list" } };
   }
-  const keys = captain.repos.map((repo) => repo.tasksProjectKey);
+  const keys = captain.repos.map((repo) => repoKey(repo));
   if (!keys.includes(taskPrefix(task.key))) {
     return {
       blocker: {

@@ -1,3 +1,4 @@
+import { bindingOptions } from "./repo.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
 import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
@@ -30,6 +31,8 @@ import type { Captain } from "../registry.ts";
 
 /** What starting a Captain asks for; without `promptFile` the first message is `first-turn`. */
 export type CaptainRequest = {
+  team?: string;
+  unbound?: boolean;
   name: string;
   repos: readonly string[];
   promptFile?: { path: string; read: () => Promise<string> };
@@ -67,6 +70,7 @@ type Plan = {
   hostId: string;
   storageRoot: string;
   prompt: string;
+  nativeRepos: Repo[];
   links: { project: BbProject; plan: LinkPlan }[];
   presets: TasksPreset[];
   /** `projects.list` as the plan read it, reused for the folder sync. */
@@ -77,6 +81,7 @@ export function newCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Start a Captain thread on the bb server's machine, with its Drive and presets",
     options: {
+      ...bindingOptions,
       name: {
         type: "string",
         required: true,
@@ -109,6 +114,8 @@ export function newCommand(deps: CommandDeps) {
         const started = await startCaptain(deps, {
           name: input.options.name,
           repos: input.options.repo,
+          team: input.options.team,
+          unbound: input.options.unbound,
           ...(path === undefined
             ? {}
             : { promptFile: { path, read: () => readCallerFile(deps.bb, ctx, path) } }),
@@ -158,17 +165,23 @@ async function plan(
       fix: "bb host list",
     });
   }
-  const tasksProjects = await tasksRead(() => deps.tasks.listProjects(), blockers);
+  const tasksProjects = deps.native
+    ? []
+    : await tasksRead(() => deps.tasks.listProjects(), blockers);
   const presets =
     tasksProjects === null
       ? null
       : await tasksRead(
           async () =>
-            deps.store.roleExecution().importedAt === null ? deps.tasks.listPresets() : [],
+            !deps.native && deps.store.roleExecution().importedAt === null
+              ? deps.tasks.listPresets()
+              : [],
           blockers,
         );
   const bbProjects = await listProjects(deps, args.repos);
-  const links = planLinks(bbProjects, args.repos, tasksProjects, blockers);
+  const nativeRepos: Repo[] = [];
+  const links = deps.native ? [] : planLinks(bbProjects, args.repos, tasksProjects, blockers);
+  await planNative(deps, args, bbProjects, blockers, nativeRepos);
   let prompt = "";
   try {
     prompt =
@@ -194,6 +207,7 @@ async function plan(
     storageRoot,
     prompt,
     links,
+    nativeRepos,
     presets,
     projects: bbProjects as ProjectWithSources[],
   };
@@ -265,6 +279,8 @@ async function applyTo(
   const warnings: string[] = [];
   const { home, ownProject, source } = await homeOf(deps, plan, existing);
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
+  for (const repo of plan.nativeRepos)
+    if (!repos.has(repo.bbProjectId)) repos.set(repo.bbProjectId, repo);
   for (const { project, plan: link } of plan.links) {
     const { repo, note } = await applyLink(deps.tasks, project, link);
     repos.set(repo.bbProjectId, repo);
@@ -309,7 +325,9 @@ async function applyTo(
     homeProjectId: home.id,
   });
   warnings.push(...seededRoutines.warnings);
-  const presets = await createMissingPresets(deps, plan.presets);
+  const presets = deps.native
+    ? { created: [], warnings: [] }
+    : await createMissingPresets(deps, plan.presets);
   warnings.push(...presets.warnings);
   if (presets.created.length > 0) notes.push(`created presets ${presets.created.join(", ")}`);
   notes.push(...warnings.map((warning) => `warning: ${warning}`));
@@ -420,4 +438,45 @@ async function createMissingPresets(deps: CommandDeps, existing: readonly TasksP
     }
   }
   return { created, warnings };
+}
+
+async function planNative(
+  deps: CommandDeps,
+  args: CaptainRequest,
+  bbProjects: readonly BbProject[],
+  blockers: Blocker[],
+  nativeRepos: Repo[],
+) {
+  if (deps.native) {
+    const native = deps.native;
+    const existing = deps.registry.byName(args.name.trim())?.repos ?? [];
+    if (args.team !== undefined && args.repos.length !== 1)
+      blockers.push({
+        reason: "--team selects a single repo",
+        fix: "add others with bb captain repo add",
+      });
+    for (const address of args.repos) {
+      const resolved = resolveBbProject(address, bbProjects);
+      if ("blocker" in resolved) {
+        blockers.push(resolved.blocker);
+        continue;
+      }
+      const id = resolved.project.id;
+      if (existing.some((r) => r.bbProjectId === id)) {
+        if (args.team !== undefined || args.unbound)
+          blockers.push({
+            reason: "repo already registered",
+            fix: "bb captain repo bind " + id + " --team <uuid>",
+          });
+        continue;
+      }
+      if (nativeRepos.some((r) => r.bbProjectId === id)) continue;
+      const repo = await tasksRead(
+        () => native.plan(id, args, [...existing, ...nativeRepos]),
+        blockers,
+      );
+      if (repo) nativeRepos.push(repo);
+    }
+  } else if (args.team !== undefined || args.unbound)
+    blockers.push({ reason: "native options require v2", fix: "omit --team and --unbound" });
 }

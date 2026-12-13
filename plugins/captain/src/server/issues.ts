@@ -64,7 +64,7 @@ type TaskRef = { id: string; key: string };
 export type IssuesDeps = {
   bb: Pick<BbPluginApi, "log" | "rpc" | "onDispose">;
   store: Store;
-  tasks: Pick<TasksClient, "crewSnapshot">;
+  tasks: Pick<TasksClient, "crewSnapshot" | "nativeCrew" | "forCaptain">;
   now: () => number;
 };
 
@@ -359,17 +359,20 @@ export function createIssues(deps: IssuesDeps) {
     threadIds: readonly string[],
     changedSince?: string,
     signal?: AbortSignal,
+    captainId?: string,
   ): Promise<Synced> {
     if (threadIds.length === 0) return { rows: [], bindings: [] };
     const began = binds;
-    const rows = await deps.tasks.crewSnapshot(threadIds, changedSince, signal);
+    const tasks = (captainId && deps.tasks.forCaptain?.(captainId)) || deps.tasks;
+    const native = await tasks.nativeCrew?.(threadIds, signal);
+    const rows = native?.rows ?? (await tasks.crewSnapshot(threadIds, changedSince, signal));
     signal?.throwIfAborted();
     const bindings = carry(
       deps.store,
       rows,
       {
         source: "tasks",
-        full: changedSince === undefined ? threadIds : [],
+        full: changedSince === undefined && native?.complete !== false ? threadIds : [],
         boundSince: (key) => (boundAt.get(key) ?? 0) > began,
       },
       deps.now(),
@@ -396,8 +399,9 @@ export function createIssues(deps: IssuesDeps) {
       threadIds: readonly string[],
       changedSince?: string,
       signal?: AbortSignal,
+      captainId?: string,
     ): Promise<CrewRow[]> {
-      const read = await sync(threadIds, changedSince, signal);
+      const read = await sync(threadIds, changedSince, signal, captainId);
       const { rows, bindings } =
         changedSince === undefined
           ? read

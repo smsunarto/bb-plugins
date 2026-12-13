@@ -1,3 +1,4 @@
+import { repoKey } from "./store/captains.ts";
 import { createHash, type Hash } from "node:crypto";
 import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -187,7 +188,7 @@ export async function ownedTasks(
   statuses: readonly string[],
 ): Promise<OwnedTasks> {
   const prefixes = new Set(
-    (deps.registry.get(captainId)?.repos ?? []).map((repo) => repo.tasksProjectKey),
+    (deps.registry.get(captainId)?.repos ?? []).map((repo) => repoKey(repo)),
   );
   const ids = [...deps.store.ownedTaskIds(captainId)];
   const tasks: TasksTask[] = [];
@@ -195,7 +196,7 @@ export async function ownedTasks(
     const taskIds = ids.slice(start, start + TASK_IDS_MAX);
     let cursor: string | undefined;
     do {
-      const page = await deps.tasks.listOpenTasks({
+      const page = await (deps.tasks.forCaptain?.(captainId) ?? deps.tasks).listOpenTasks({
         taskIds,
         statuses,
         limit: TASK_IDS_MAX,
@@ -231,10 +232,15 @@ async function readScopedTasks(
   captainId: string,
   statuses: readonly string[],
 ): Promise<OpenTasksRead> {
-  const byPrefix = new Map((await deps.tasks.listProjects()).map((p) => [p.prefix, p]));
-  const projects = (deps.registry.get(captainId)?.repos ?? []).flatMap(
-    (repo) => byPrefix.get(repo.tasksProjectKey) ?? [],
+  const native = deps.tasks.forCaptain?.(captainId);
+  const byPrefix = new Map(
+    (native ? [] : await deps.tasks.listProjects()).map((p) => [p.prefix, p]),
   );
+  const projects = native
+    ? await native.listProjects()
+    : (deps.registry.get(captainId)?.repos ?? []).flatMap(
+        (repo) => byPrefix.get(repoKey(repo) ?? "") ?? [],
+      );
   const settled = await Promise.allSettled(
     projects.map((project) => readProjectTasks(deps, project.id, statuses)),
   );

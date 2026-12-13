@@ -21,7 +21,9 @@ const projectSchema = z.object({
   prefix: z.string(),
   linkedBbProjectId: z.string().nullable(),
 });
-export type TasksProject = z.infer<typeof projectSchema>;
+export type TasksProject = z.infer<typeof projectSchema> & {
+  native?: import("./native-bindings.ts").Scope;
+};
 
 const presetSchema = z.object({
   id: z.string(),
@@ -177,7 +179,13 @@ export function isStaleTasksCursor(error: unknown): boolean {
   );
 }
 
-export type TasksClient = TasksRpcClient;
+export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
+  nativeCrew?: (
+    threadIds: readonly string[],
+    signal?: AbortSignal,
+  ) => Promise<{ rows: CrewRow[]; complete: boolean }>;
+  forCaptain?: (captainId: string, bbProjectId?: string) => TasksClient;
+};
 
 class TasksRpcClient {
   readonly #bb: Pick<BbPluginApi, "sdk">;

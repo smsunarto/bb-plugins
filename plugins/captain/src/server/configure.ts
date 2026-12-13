@@ -1,3 +1,4 @@
+import { repoKey } from "./store/captains.ts";
 import type { PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { PLUGIN_INSTRUCTIONS_MAX_CHARS, type InstructionFiles } from "@bb-plugins/instructions";
 import { join } from "node:path";
@@ -131,8 +132,8 @@ function crewConfiguration(
   if (captain !== null && dir !== null) {
     sections.push(driveFile(drive, dir, "CREW.md"));
     const repo = captain.repos.find((entry) => entry.bbProjectId === projectId);
-    if (repo !== undefined)
-      sections.push(driveFile(drive, dir, `repos/${repo.tasksProjectKey}.md`));
+    const key = repo && repoKey(repo);
+    if (key) sections.push(driveFile(drive, dir, `repos/${key}.md`));
   }
   return {
     tools: [],

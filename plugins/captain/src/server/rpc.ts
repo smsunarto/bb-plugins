@@ -317,7 +317,9 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       live(captainId);
       const ask = ownedAsk(captainId, askId);
       if (ask === null || ask.kind !== "ship" || ask.taskKey === null) return { title: null };
-      const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
+      const task = await (deps.tasks.forCaptain?.(captainId) ?? deps.tasks)
+        .getTaskByKey(ask.taskKey)
+        .catch(() => null);
       return { title: task?.title ?? null };
     },
   } satisfies CaptainHandlers;

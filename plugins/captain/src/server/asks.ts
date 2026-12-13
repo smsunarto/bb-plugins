@@ -641,7 +641,7 @@ export async function captainComment(
   body: string,
 ): Promise<string | null> {
   try {
-    await deps.tasks.createComment({
+    await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).createComment({
       taskId,
       body,
       author: `${captain.name} Captain`,
@@ -898,7 +898,9 @@ export async function postAnsweredComment(
   replay = false,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
-  const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
+  const task = await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks)
+    .getTaskByKey(ask.taskKey)
+    .catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
   const answered = answerLine(answer).full
     ? `Answered: ${answer} (${ask.id})`

@@ -1,3 +1,4 @@
+import { repoKey } from "./store/captains.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -566,13 +567,20 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
       return fallback;
     };
   const projects = await deps.tasks.listProjects().catch(tasksRead<TasksProject[]>([]));
-  const byPrefix = new Map(projects.map((project) => [project.prefix, project]));
+
   const captains = await Promise.all(
     deps.store.liveCaptains().map(async (captain) => {
+      const projectFor = (repo: Captain["repos"][number]) =>
+        projects.find((p) =>
+          p.native
+            ? p.native.captainId === captain.threadId &&
+              p.native.repo.bbProjectId === repo.bbProjectId
+            : p.prefix === repoKey(repo),
+        );
       const [lists, crew] = await Promise.all([
         Promise.all(
           captain.repos.map((repo) => {
-            const project = byPrefix.get(repo.tasksProjectKey);
+            const project = projectFor(repo);
             return project === undefined
               ? []
               : deps.tasks
@@ -591,11 +599,13 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
       return {
         id: captain.threadId,
         name: captain.name,
-        repos: captain.repos.map((repo) => ({
-          key: repo.tasksProjectKey,
-          name: byPrefix.get(repo.tasksProjectKey)?.name ?? repo.tasksProjectKey,
-          bbProjectId: repo.bbProjectId,
-        })),
+        repos: captain.repos
+          .filter((r) => repoKey(r) !== null)
+          .map((repo) => ({
+            key: repoKey(repo)!,
+            name: projectFor(repo)?.name ?? repoKey(repo)!,
+            bbProjectId: repo.bbProjectId,
+          })),
         tasks: lists.flat().map(({ key, title, status }) => ({
           key,
           title,
@@ -662,7 +672,10 @@ export async function adoptFromMenu(
       async (live) => {
         if (task.kind === "new") return (await marked()).earlier?.id ?? null;
         for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
-        return (await deps.tasks.getTaskByKey(task.key))?.id ?? null;
+        return (
+          (await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).getTaskByKey(task.key))
+            ?.id ?? null
+        );
       },
       from?.threadId,
     );
@@ -847,14 +860,21 @@ async function markedTask(
   title: string,
   threadId: string,
 ): Promise<Marked> {
-  if (!captain.repos.some((repo) => repo.tasksProjectKey === projectKey)) {
+  if (deps.native) {
+    const matched = captain.repos.filter((repo) => repo.linearTeamKey === projectKey);
+    if (matched.length !== 1)
+      refuseWith("Unbound or ambiguous repo " + projectKey, "pick a uniquely bound repo");
+  }
+  if (!captain.repos.some((repo) => repoKey(repo) === projectKey)) {
     refuseWith(
       `${projectKey} is not one of the ${captain.name} Captain's repos`,
       "pick one of its repos",
     );
   }
   return await tasksOrRefuse(async () => {
-    const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
+    const project = (
+      await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).listProjects()
+    ).find((each) => each.prefix === projectKey);
     if (project === undefined) {
       refuseWith(`Tasks has no ${projectKey} project`, "bb tasks list");
     }

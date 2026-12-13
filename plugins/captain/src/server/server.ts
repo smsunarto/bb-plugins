@@ -16,9 +16,12 @@ import { createShipDataProvider, createShipService, type ShipDataProvider } from
 import { createTaskGuard } from "./spawn.ts";
 import { openNotes } from "./notes.ts";
 import { openStore } from "./store.ts";
-import { createTasksClient } from "./tasks-client.ts";
+import { selectTasksClient } from "./tasks-v2.ts";
+import { bindings } from "./native-bindings.ts";
+import { nativeTasks } from "./native-tasks.ts";
 
 export type StartOptions = {
+  tasksMode?: "v1" | "v2";
   captainsDir?: string;
   now?: () => number;
   /** The server machine's time zone for default routines and one-shots; tests override it. */
@@ -80,7 +83,8 @@ function buildCheckOptions(options: StartOptions): CheckOptions {
 
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
-  const store = openStore(bb);
+  const tasksMode = options.tasksMode ?? "v1";
+  const store = openStore(bb, tasksMode === "v2");
   // BB queues assignment notices even for muted children. Hold ordinary dispatch
   // through delivery. Explicit Send-now of the verified continuation bypasses hooks.
   bb.experimental_hooks.on("message.dispatch", ({ thread }) =>
@@ -92,11 +96,18 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const registry = createRegistry(store);
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);
-  const tasks = createTasksClient(bb, options.tasksDeadlineMs);
+  const client = tasksMode === "v2" ? selectTasksClient(bb, "v2") : null;
+  const native = client && bindings(client, store, registry, (message) => bb.log.warn(message));
+  const tasks =
+    client && native
+      ? nativeTasks(client, native, store)
+      : selectTasksClient(bb, "v1", options.tasksDeadlineMs);
   const now = options.now ?? Date.now;
   const issues = createIssues({ bb, store, tasks, now });
   const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
+    tasksMode,
+    ...(native ? { native } : {}),
     bb,
     registry,
     store,

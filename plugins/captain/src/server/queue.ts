@@ -78,14 +78,21 @@ export function readCrewSnapshot(
   const read = threads.then((listed) =>
     listed.length === 0
       ? { rows: [] as CrewRow[], error: null }
-      : deps.issues.read(listed.map((thread) => thread.id)).then(
-          (rows) => ({ rows, error: null }),
-          (error: unknown) => {
-            if (!(error instanceof TasksError)) throw error;
-            deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
-            return { rows: [] as CrewRow[], error: error.message };
-          },
-        ),
+      : deps.issues
+          .read(
+            listed.map((thread) => thread.id),
+            undefined,
+            undefined,
+            captainId,
+          )
+          .then(
+            (rows) => ({ rows, error: null }),
+            (error: unknown) => {
+              if (!(error instanceof TasksError)) throw error;
+              deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
+              return { rows: [] as CrewRow[], error: error.message };
+            },
+          ),
   );
   const rows = read.then((result) => result.rows);
   const rowsError = read.then((result) => result.error);

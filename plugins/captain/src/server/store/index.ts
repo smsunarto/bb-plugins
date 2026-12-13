@@ -50,14 +50,14 @@ export { type Cleanup, type RoutineDefaultSeed } from "./routines.ts";
 
 export type Store = ReturnType<typeof openStore>;
 
-export function openStore(bb: Pick<BbPluginApi, "storage">) {
+export function openStore(bb: Pick<BbPluginApi, "storage">, native = false) {
   const db: Database = bb.storage.database();
   bb.storage.migrate(db, migrationsFor(db));
   ensureUnnumberedTables(db);
 
   return {
     ...maintenanceTables(db),
-    ...captainsTables(db),
+    ...captainsTables(db, native),
     ...switchTables(db),
     ...taskOwnersTables(db),
     ...crewTables(db),

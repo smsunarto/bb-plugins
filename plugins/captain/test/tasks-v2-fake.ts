@@ -132,6 +132,8 @@ export class V2Fake {
   calls: string[] = [];
   lastSignal?: AbortSignal;
   maps = new Map([[bound.teamId, structuredClone(workflow)]]);
+  teams = [{ ...bound, key: "BBP", name: "Plugins" }];
+  projectMaps = new Map<string, unknown>();
   projectMap: unknown = { kind: "mapped", teamId: bound.teamId };
   tasks = [task(3), task(4, target.taskId), task(5, target.taskId)];
   comments = [comment(6), comment(7, uuid(6))];
@@ -171,8 +173,10 @@ export class V2Fake {
   }
   private readonly handlers: Record<string, (args: never) => unknown> = {
     v2ListTeams: (args: ReturnType<typeof contract.listTeams.input.parse>) => ({
-      ...this.page(args, [{ ...bound, key: "BBP", name: "Plugins" }]),
-      projectMap: this.projectMap,
+      ...this.page(args, this.teams),
+      projectMap: this.projectMaps.has(args.bbProjectId)
+        ? this.projectMaps.get(args.bbProjectId)
+        : this.projectMap,
     }),
     v2GetStateMap: (args: ReturnType<typeof contract.getStateMap.input.parse>) => ({
       ...this.success,
@@ -182,8 +186,14 @@ export class V2Fake {
       ...this.success,
       kind: args.since === this.success.snapshot.revision ? "unchanged" : "reset",
     }),
-    v2GetTaskByKey: ({ taskKey }: ReturnType<typeof contract.getTaskByKey.input.parse>) => {
-      const found = this.tasks.find((t) => t.key === taskKey);
+    v2GetTaskByKey: ({
+      taskKey,
+      teamId,
+      organizationId,
+    }: ReturnType<typeof contract.getTaskByKey.input.parse>) => {
+      const found = this.tasks.find(
+        (t) => t.key === taskKey && t.teamId === teamId && t.organizationId === organizationId,
+      );
       return found ? { ...this.success, task: found } : refusal("not_found");
     },
     v2GetTask: ({ taskId, teamId }: ReturnType<typeof contract.getTask.input.parse>) => {
@@ -198,12 +208,14 @@ export class V2Fake {
       const f = args.filter;
       return this.page(
         args,
-        this.tasks.filter((t) =>
-          f.kind === "children"
-            ? t.parentId === f.parentTaskId
-            : f.statuses.some((s) => s === t.status) &&
-              (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
-        ),
+        this.tasks
+          .filter((t) => t.teamId === args.teamId && t.organizationId === args.organizationId)
+          .filter((t) =>
+            f.kind === "children"
+              ? t.parentId === f.parentTaskId
+              : f.statuses.some((s) => s === t.status) &&
+                (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
+          ),
       );
     },
     v2ListAttachments: (args: ReturnType<typeof contract.listAttachments.input.parse>) =>
@@ -280,6 +292,7 @@ export class V2Fake {
       if (!("destinations" in map)) return map;
       const created = {
         ...task(30),
+        key: (this.teams.find((t) => t.teamId === teamId)?.key ?? "BBP") + "-30",
         id,
         title,
         status,
