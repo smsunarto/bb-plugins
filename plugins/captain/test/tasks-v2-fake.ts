@@ -117,7 +117,9 @@ export class V2Fake {
   projectMap: unknown = { kind: "mapped", teamId: bound.teamId };
   tasks = [task(3), task(4, target.taskId), task(5, target.taskId)];
   comments = [comment(6), comment(7, uuid(6))];
-  links: Array<Omit<typeof link, "presetName"> & { presetName: string | null }> = [link];
+  links: Array<Omit<typeof link, "presetName"> & { presetName: string | null }> = [
+    structuredClone(link),
+  ];
   loseReply = false;
   overrides = new Map<string, () => unknown>();
   cursors = new Map<string, { offset: number; args: string }>();

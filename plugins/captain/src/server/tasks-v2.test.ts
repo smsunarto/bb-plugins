@@ -513,3 +513,18 @@ test("backlog team and ID filters select different nonempty sets", async () => {
     items: [{ id: uuid(4) }, { id: uuid(5) }],
   });
 });
+
+test("upserting a seed link leaves a second fake unchanged", async () => {
+  const other = new V2Fake();
+  const attach = contract.taskThreadsAttach.input.parse({
+    ...target,
+    threadId: "thr_a",
+    presetName: "review",
+  });
+  expect(await client.taskThreadsAttach(attach)).toMatchObject({ attachmentId: uuid(12) });
+  const query = { ...get, limit: 1 };
+  expect(await client.listTaskThreads(query)).toMatchObject({ items: [{ presetName: "review" }] });
+  expect(other.handle("v2ListTaskThreads", query)).toMatchObject({
+    items: [{ id: uuid(12), presetName: null }],
+  });
+});
