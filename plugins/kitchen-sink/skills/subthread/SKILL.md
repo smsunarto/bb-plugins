@@ -46,10 +46,9 @@ Explicitly include this coordination contract in the child prompt:
   blocker when you cannot proceed. Do not end turns just to acknowledge messages
   or announce that you are starting.
 - Send concise, actionable mid-turn handoffs to the coordinator or permitted
-  peers with `bb thread tell`: interface decisions, findings that change another
-  worker's work, or blockers requiring coordination. Use `--mode queue` for
-  non-urgent handoffs and `--mode steer` for urgent corrections or blockers.
-  Either can wake an idle coordinator, so avoid courtesy acknowledgments and
+  peers with `bb thread tell <id> --mode steer`. Send interface decisions, findings
+  that change another worker's work, and blockers requiring coordination.
+  A message can wake an idle coordinator, so avoid courtesy acknowledgments and
   periodic status messages.
   Continue independent work after a handoff without repeating your full context.
 - Your final reply reaches the coordinator automatically. Do not also `tell`
@@ -76,10 +75,8 @@ version-control mutations.
   deny using the interaction's command, within the user's existing authorization.
   Ask the user only for a decision or authority you lack. A `tell` is queued
   behind an unresolved interaction and cannot settle it.
-- Use `bb thread tell <id> --mode steer` for urgent corrections that must reach an
-  active turn. Use `--mode queue` for non-urgent handoffs or follow-up assignments
-  that should wait behind the recipient's current work. Either mode can start a
-  turn when the recipient is idle. Queue mode is not a silent mailbox.
+- Use `bb thread tell <id> --mode steer` for agent-to-agent messages. If delivery
+  is reported as queued, do not resend. A message can start an idle turn.
 - Send follow-ups only when they change the work or unblock it. Batch related
   feedback. Do not acknowledge every update, ask repeatedly for progress, or send
   idle workers courtesy replies that produce acknowledgment loops. Reuse the

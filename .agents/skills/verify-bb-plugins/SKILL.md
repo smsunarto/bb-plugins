@@ -12,11 +12,12 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
 1. Start or update the instance from the repository root, on a Linux host. The script refuses on macOS, where the instance would share the login Keychain; for iOS-app checks, run it on Linux and connect the Dev Mac to that server. On the first verification in a thread, run:
 
    ```bash
-   bun scripts/test-instance.ts up
+   bun scripts/test-instance.ts up --hours 1
    ```
 
    - The server runs as the systemd user service `bb-test-<thread>-<hash>`, outside bb's own service, so a bb restart does not stop it. The script refuses where `systemctl --user` is unavailable.
-   - Before each later verification, run `bun scripts/test-instance.ts sync` instead. `sync` relaunches nothing.
+   - Before a heavy run, check `bun scripts/test-instance.ts status` and available host capacity. Stagger browser and build work when busy. Keep each thread isolated. Choose a longer lifetime up front for a continuous check that needs it.
+   - Before later verification run `bun scripts/test-instance.ts sync`. If the service has expired, repeat the launch command on the retained data.
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
    - Note every `exceptions` line for the handoff.
@@ -144,7 +145,7 @@ At the end of the thread's work, once it has shipped or been dropped, run `bun s
 ## Gotchas
 
 - A bb restart stops this agent's background shells and subagents, but not the test server, which runs in its own unit. If the doctor fails `instance … is not running`, run `up` again; it relaunches on the kept data in about two minutes, and fixtures survive.
-- The test server stops by itself after four hours. `up` relaunches it.
+- The test server stops after the lifetime chosen at launch. Repeat the launch command to resume on kept data.
 - After live upgrades bb, `sync` exits 1 with `test runs bb <old>, live <new>`. Run `up`, which relaunches the server at live's version on the kept data.
 - The server, its providers, and its plugins run with an allowlisted environment: HOME, XDG, temp, and caches under `$INST/home`, and no provider directories, tokens, pooled login, or proxy settings (set `BB_TEST_PROXY`, without credentials, when a test needs a proxy). No DISPLAY or session bus either. Provider logins on the host (`~/.codex`, `~/.claude`, `~/.pi`) are invisible there, so a real-provider turn reports it is not logged in. Use the fake agent below.
 - After the script changes its layout, `up`, `sync`, and `down` refuse the old instance, keep its data, and print its directory and the units it may have used (`systemctl --user status 'bb-test-<thread>*'`). Stop it yourself, delete the directory once it has stopped, then run `up`. Fixtures and test threads in the old instance are lost, and `gc` never collects an old-layout instance.

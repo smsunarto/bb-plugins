@@ -12,7 +12,7 @@ Loading a plugin inside a compiled host does not compile that plugin's component
 
 The earlier investigation found that React Compiler skipped `ThreadDetailViewInternal`. Removing unsupported patterns and avoiding whole mutation objects in dependencies allowed it to compile. One demonstrated blocker was a `throw` inside `try`. Treat individual syntax examples as diagnostics for the installed compiler, not universal rules for every version.
 
-The [compiler guard test](../../../../../bb/apps/app/src/views/thread-detail/ThreadDetailView.compiler.test.ts) collects `CompileError`, `PipelineError`, and `CompileSuccess` events. It requires success for `ThreadDetailViewInternal`. A generic successful build or a memo-cache marker elsewhere in the module would not prove that function compiled.
+To check [ThreadDetailViewInternal](../../../../../bb/apps/app/src/views/thread-detail/ThreadDetailView.tsx), inspect compiler events for that function. A build success or a memo-cache marker elsewhere in the module cannot establish whether it compiled.
 
 ## Panel query updates had a broad subscription owner
 
@@ -54,16 +54,7 @@ The prior investigation observed thread-open requests for last-turn diffs, annot
 
 The host's [plugin SDK hooks](../../../../../bb/apps/app/src/lib/plugin-sdk-hooks.ts) send RPC calls through HTTP POST and deliver public `useRealtime` events through the shared WebSocket manager. Inspect request initiators, the browser's negotiated protocol, queueing, and server duration before proposing a transport change. Count the current enabled plugins' requests rather than treating the previous set as fixed.
 
-For event-driven reads, [useLifecycleChannelList](../../../../plugins/gtd-sidebar/hooks/use-lifecycle-channel-list.ts) provides a local reference:
-
-- A fixed 50 ms batch coalesces lifecycle signals without restarting its deadline
-- Invalidation advances a revision before the delayed read starts
-- Only responses from the current revision apply
-- Mount and reconnect reads start immediately
-- Failed reads retain visible data and follow the existing retry policy
-- Cleanup prevents disposed work from applying
-
-Its reads can overlap. Replacing that behavior with an unlimited single-flight wait could prevent recovery when a call never settles. Preserve the feature's failure behavior when changing request scheduling.
+For event-driven reads, [hidden worker activity](../../../../plugins/gtd-sidebar/hooks/use-hidden-worker-activity.ts) coalesces bursts with a quiet period and a maximum wait. When changing scheduling, test a continuous stream, reconnect, stale responses and a read that never settles. Check that unmount cancels pending work.
 
 ## Sidebar costs extend beyond React render counts
 
@@ -73,7 +64,7 @@ Its reads can overlap. Replacing that behavior with an unlimited single-flight w
 
 [useInboxWindow](../../../../plugins/gtd-sidebar/hooks/use-inbox-window.ts) limits mounted rows using the existing virtualizer. It retains pinned rows, uses measured margins, and avoids a second scroll correction on top of browser scroll anchoring. Reuse those behaviors when evaluating large-list work.
 
-The [Monokai template](../../../../plugins/monokai/scripts/bb-monokai.template.css) contains explicit state tags replacing broad relational selectors. [BB's utility scoper](../../../../../bb/packages/plugin-build/src/scope-plugin-utilities.ts) confines plugin styles with `:where()` selector roots. Measure style recalculation and layout during resize or streaming even when React render counts fall.
+The [Monokai theme](../../../../plugins/monokai/themes/bb-monokai.css) uses explicit data attributes to target component states. [BB's utility scoper](../../../../../bb/packages/plugin-build/src/scope-plugin-utilities.ts) confines plugin styles with `:where()` selector roots. Measure style recalculation and layout during resize or streaming even when React render counts fall.
 
 ## Owned-root scoping narrows plugin CSS
 

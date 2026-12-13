@@ -9,8 +9,7 @@ disable-model-invocation: true
 Write `.agents/GTD_NAMING.md` in the active project workspace. Run this setup
 only on the user's request. Automatic naming is off by default. Writing rules does
 not enable it. The user can opt in through Settings → Plugins → GTD Sidebar, or
-request one title with `bb gtd-sidebar rename [<threadId>]`. See the plugin
-[feature catalog](../../README.md#configuration) for all settings and defaults.
+request one title with `bb gtd-sidebar rename [<threadId>]`. Check Settings → Plugins → GTD Sidebar for current values.
 
 1. Read the existing `.agents/GTD_NAMING.md`. Inspect the project README,
    manifests, and top-level source directories. Stop once each proposed naming

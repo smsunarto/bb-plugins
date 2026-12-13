@@ -18,13 +18,13 @@ Pick the lenses the change needs, run one background subagent per lens, and merg
 | Performance | [performance.md](performance.md) | Plugin app or server code changed                |
 | Security    | [security.md](security.md)       | Auth, secrets, user input or shell paths changed |
 
-- A change of a few lines gets Brief and Bugs only.
+- Apply every matching row, even for a one-line change. Size controls only the Code lens and the depth of each check. For a recheck, select lenses against the delta and any unresolved findings.
 - A `Lenses:` line in the brief adds or drops lenses, such as `Lenses: +visual -code`. It wins over the table.
 - **If the brief or `CREW.md` names a Drive lens:** read it with `bb captain drive read lenses/<name>.md` and run it like the others.
 
 ## Run them
 
-1. Start one background subagent per lens. Give each the lens file's text, the brief, the worktree path, and the scoped diff: on a first round, `git diff <target>...HEAD`; on a re-verify round, the delta from the prior reviewed head (`git diff <prior-head>..HEAD`, or `git range-diff "$(git merge-base <target> <prior-head>)..<prior-head>" "<target>..HEAD"` when rebased onto a moved target) plus the prior round's named findings.
+1. Start one background subagent per selected lens. Stagger launches under host pressure. Let one owner drive each browser session. Give each the lens file's text, the brief, the worktree path, and the scoped diff: on a first round, `git diff <target>...HEAD`; on a re-verify round, the delta from the prior reviewed head (`git diff <prior-head>..HEAD`, or `git range-diff "$(git merge-base <target> <prior-head>)..<prior-head>" "<target>..HEAD"` when rebased onto a moved target) plus the prior round's named findings.
 2. Keep lenses blind: never pass the implementer's report, implementer claims, or another lens's findings.
 3. Wait for every subagent's result before you merge.
 

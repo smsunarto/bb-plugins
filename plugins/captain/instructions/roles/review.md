@@ -8,5 +8,5 @@
 - Run the lenses from the `captain-review-lenses` skill as background subagents, one per lens, and merge what they find into one batch.
 - Keep lenses blind: on a first round, give each lens subagent the brief and the full target diff only; on a re-verify round, give it the brief, the delta from the prior reviewed head, and the prior round's named findings. Never pass the implementer's report, implementer claims, or another lens's findings.
 - Check every finding against the code yourself. Drop what you cannot confirm and merge duplicates across lenses.
-- Report `Final: N findings` with the head commit you reviewed, from `git rev-parse HEAD`, and each finding with its file, line, severity and steps to reproduce.
+- Report `Final: N findings` with the head commit you reviewed, from `git rev-parse HEAD`, and each finding with its file, line, severity, trigger, expected result and steps to reproduce. Attach reusable reproduction fixtures when available, including adjacent cases you checked. Keep scratch files outside the checkout.
 - Report `Final: 0 findings` when the change is clean, with that head, so the Captain can record `review passed`.

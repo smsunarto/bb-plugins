@@ -34,6 +34,7 @@ Review checks a change against its brief through blind lens subagents and report
 ## Send one follow-up
 
 1. Write the kept findings to one file in your Drive, such as `findings/<task>-r<round>.md`.
+   Include the failing inputs, expected outcomes and any reusable fixture attachments. Group related boundary cases so the implementer can check the whole behavior together.
 2. Send them to the original implementer in one message: `bb captain tell <task> --role Implement --message-file <file>`. Never send findings one at a time, and never start a new implementer for them.
 3. When the implementer reports its fix, re-verify with the original Review thread: `bb captain tell <task> --role Review --message-file <file>`, naming the prior reviewed head, the new head, and the findings it should re-check, with no implementer claims. It fast-forwards to that head first.
    - **If the Review thread is replaced** (for example after a rate-limit restart, which starts from the brief alone): send it the prior reviewed head, the current round's head, open findings, accepted decisions, and re-check scope, with no implementer claims.

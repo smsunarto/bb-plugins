@@ -53,7 +53,7 @@ Preconditions:
 
   The list prints `enabled: true`, `status: "running"`, and a `path:` source under `$INST/src/plugins/traces`. Run the fixture step below before any other Traces call or page: installing registers no service and `overview` reads only bb's host list, but the first `status`, `sessions`, or page load starts a scan of the default (real) sources, while a first `configureSources` does not. Run the doctor with `--plugin traces` after the fixture step.
 
-- **Fixture source.** Write a disposable Claude Code session file, then point Traces at its folder alone. Record the host id:
+- **Fixture source.** Write a disposable Claude Code session file, then point Traces at its folder alone. Record the host id. The fixture cwd is synthetic JSON metadata of fixed length. Never create or write that path. The session files live under `$FX`.
 
   ```bash
   FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"; mkdir -p "$FX/claude" "$FX/rpc"
