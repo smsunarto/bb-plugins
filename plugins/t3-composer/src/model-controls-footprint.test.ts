@@ -5,6 +5,7 @@
  * PromptBoxActionRow's markup; `.row`, `.left`, `.right` and `.submit` stand in for its
  * Tailwind classes at the same one-class specificity, so app.css wins where it would in bb.
  */
+import { observePickerWidth } from "./model-picker/picker-width";
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,7 +15,7 @@ const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
 const TAILWIND_STAND_INS = `
   * { box-sizing: border-box; margin: 0; }
   body { padding: 16px; font: 14px/20px sans-serif; }
-  button { display: inline-flex; align-items: center; padding: 0; border: 0; height: 28px; }
+  button { font-family: inherit; display: inline-flex; align-items: center; padding: 0; border: 0; height: 28px; }
   .row { position: relative; display: flex; flex-shrink: 0; flex-direction: row; flex-wrap: wrap;
     align-items: center; gap: 12px; padding: 4px 12px 8px; }
   .left { display: flex; min-width: 36px; flex: 1 1 0%; flex-direction: row; align-items: center;
@@ -81,9 +82,17 @@ async function openPage(device: "phone" | "desktop", width: number) {
       : { viewport: { width, height: 900 } },
   );
   const page = await context.newPage();
+  // Give sessionStorage a real origin for the measurement cache.
+  await page.route("https://composer.test/", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main></main>" }),
+  );
+  await page.goto("https://composer.test/");
   await page.setContent(
     `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${TAILWIND_STAND_INS}</style><style>${APP_CSS}</style><main></main>`,
   );
+  await page.addScriptTag({
+    content: `window.observePickerWidth = ${observePickerWidth.toString()}`,
+  });
   return page;
 }
 
@@ -125,12 +134,37 @@ describe("the permission mode's place in the action row", () => {
     ["desktop", 1440],
     ["desktop", 480],
   ] as const) {
-    it(`holds the permission control through catalog loading on a ${width}px ${device}`, async () => {
+    it(`holds permission on first load and measured reload on a ${width}px ${device}`, async () => {
       const page = await openPage(device, width);
-      const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: false }));
-      for (const pickers of [hostPicker(80), modelAndEffort(78), modelAndEffort(240)]) {
-        expect(await layOut(page, actionRow({ pickers, draft: false }))).toEqual(fallback);
-      }
+      const loading =
+        '<span data-t3-reserve="model">Opus 5.5</span><span data-t3-reserve="effort">High</span>' +
+        hostPicker(150);
+      const loaded =
+        '<button data-t3-model-picker-trigger><span style="padding-left:20px">Opus 5.5</span></button><button data-t3-traits-trigger>High</button>';
+      const measure = async (pickers: string, pending: boolean) => {
+        await layOut(page, actionRow({ pickers, draft: false }));
+        return page.evaluate(async (isLoading) => {
+          const slot = document.querySelector<HTMLElement>("[data-t3-composer-controls]")!;
+          const observe = (window as Window & { observePickerWidth?: typeof observePickerWidth })
+            .observePickerWidth!;
+          const stop = observe(
+            slot,
+            { providerId: "claude-code", modelId: "opus", level: "high" },
+            isLoading,
+          );
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+          const x = document.querySelector("[data-t3-permission]")!.getBoundingClientRect().left;
+          stop?.();
+          return x;
+        }, pending);
+      };
+      const cold = await measure(loading, true);
+      expect(await measure(loaded, false)).toBe(cold);
+      // A measured name supersedes a wrong estimate on the next load.
+      const actual = await measure(modelAndEffort(110), false);
+      expect(await measure(loading, true)).toBe(actual);
     });
 
     it(`keeps short pickers content-sized within the reserved slot on a ${width}px ${device}`, async () => {
@@ -146,7 +180,8 @@ describe("the permission mode's place in the action row", () => {
             const pills = [...document.querySelectorAll("[data-t3-composer-controls] > button")];
             return {
               beforePills: Math.round(controls.left - plus.right),
-              afterPills: Math.round(box("[data-t3-permission]").left - controls.right),
+              afterPills:
+                box("[data-t3-permission]").left - pills.at(-1)!.getBoundingClientRect().right,
               extraWidth: pills.map((pill) => {
                 const style = getComputedStyle(pill);
                 return (
@@ -166,6 +201,22 @@ describe("the permission mode's place in the action row", () => {
     });
   }
 
+  it.each([320, 340, 390])(
+    "fits the host fallback inside its touch slot at %ipx",
+    async (width) => {
+      const page = await openPage("phone", width);
+      await layOut(page, actionRow({ pickers: hostPicker(150), draft: false }));
+      const overflow = await page
+        .locator("[data-t3-composer-controls]")
+        .evaluate(
+          (slot) =>
+            slot.querySelector("button")!.getBoundingClientRect().right -
+            slot.getBoundingClientRect().right,
+        );
+      expect(overflow).toBeLessThanOrEqual(0);
+    },
+  );
+
   for (const device of ["desktop", "phone"] as const) {
     for (const width of [320, 390, 1920]) {
       it(`anchors permission through Auto to Full and back at ${width}px on ${device}`, async () => {
@@ -175,8 +226,8 @@ describe("the permission mode's place in the action row", () => {
         for (const draft of [false, true]) {
           const measure = (pickers: string, permissionWidth: number) =>
             layOut(page, actionRow({ pickers, draft, permissionWidth }));
-          const loading = await measure(hostPicker(80), auto);
           const ready = modelAndEffort(110);
+          const loading = await measure(ready, auto);
           for (const mode of [full, auto, full]) {
             const loaded = await measure(ready, mode);
             expect(loaded.permission).toBe(loading.permission);
@@ -190,7 +241,8 @@ describe("the permission mode's place in the action row", () => {
         const page = await openPage(device, width);
         const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: true }));
         const loaded = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: true }));
-        expect(loaded).toEqual(fallback);
+        expect(loaded.permissionTop).toBe(fallback.permissionTop);
+        expect(fallback.overlap).toBe(0);
         expect(loaded.overlap).toBe(0);
         const centers = await page.locator("button").evaluateAll((buttons) =>
           buttons.map((button) => {

@@ -4,6 +4,7 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -14,7 +15,16 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import { findCatalogModel, useModelCatalog, type CatalogModel, type ModelCatalog } from "./catalog";
+import { observePickerWidth } from "./picker-width";
+import {
+  listedModelName,
+  findCatalogModel,
+  useModelCatalog,
+  type CatalogProvider,
+  type ProviderCatalog,
+  type CatalogModel,
+  type ModelCatalog,
+} from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
 import {
@@ -124,7 +134,8 @@ function ModelControls(props: { hasFallback: boolean }) {
   const selection = composer.selection;
   const providerId = props.hasFallback && editable ? selection?.providerId : undefined;
   const provider = catalog.describe(providerId);
-  const models = providerId ? catalog.catalogFor(providerId).models : [];
+  const entry = providerId ? catalog.catalogFor(providerId) : undefined;
+  const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
@@ -194,6 +205,16 @@ function ModelControls(props: { hasFallback: boolean }) {
     return () => root.removeEventListener("keydown", listener, true);
   }, [ownPickers]);
 
+  const reserve = usePickerReservation(
+    controlsRef,
+    selection,
+    provider,
+    model,
+    entry?.status,
+    ownPickers,
+    error,
+  );
+
   const errorNote = error ? (
     <span role="alert" className="ml-1 max-w-48 truncate text-xs text-destructive" title={error}>
       {error}
@@ -203,6 +224,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   if (!providerId || !selection || !model || !ownPickers) {
     return (
       <>
+        {reserve}
         <HostControl />
         {errorNote}
       </>
@@ -239,5 +261,58 @@ function ModelControls(props: { hasFallback: boolean }) {
         {errorNote}
       </div>
     </TooltipProvider>
+  );
+}
+
+function usePickerReservation(
+  controlsRef: React.RefObject<HTMLDivElement | null>,
+  selection: ComposerSelection | null,
+  provider: CatalogProvider | undefined,
+  model: CatalogModel | undefined,
+  status: ProviderCatalog["status"] | undefined,
+  ownPickers: boolean,
+  error: string | null,
+) {
+  const loading = status === "loading" && !ownPickers;
+  const enabled = !error && (loading || ownPickers);
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const providerId = selection?.providerId;
+  const modelId = selection?.model;
+  const level = selection?.reasoningLevel;
+  const tier = selection?.serviceTier;
+  const name =
+    model?.displayName ??
+    (providerId && modelId ? listedModelName(providerId, modelId) : undefined);
+  const effort =
+    model?.supportedReasoningEfforts.find((item) => item.reasoningEffort === level)?.label ??
+    provider?.reasoningLevels?.find((item) => item.id === level)?.label;
+
+  const target = loading ? placeholder : controlsRef;
+  useLayoutEffect(() => {
+    const slot = target.current?.parentElement;
+    if (!slot || !providerId || !modelId || !enabled) return;
+    return observePickerWidth(slot, { providerId, modelId, level, tier, name, effort }, loading);
+  }, [target, providerId, modelId, level, tier, name, effort, loading, enabled]);
+
+  if (!loading || !enabled || !modelId) return null;
+  const label =
+    name ??
+    modelId.replace(
+      /^claude-(\w+)-(\d+)-(\d+)$/,
+      (_, family, major, minor) =>
+        family[0].toUpperCase() + family.slice(1) + " " + major + "." + minor,
+    );
+  const word = effort ?? level?.replace(/^./, (letter) => letter.toUpperCase());
+  return (
+    <>
+      <span ref={placeholder} data-t3-reserve="model" aria-hidden="true">
+        {label}
+      </span>
+      {word && (
+        <span data-t3-reserve="effort" aria-hidden="true">
+          {word}
+        </span>
+      )}
+    </>
   );
 }

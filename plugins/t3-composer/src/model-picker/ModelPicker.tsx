@@ -197,9 +197,11 @@ export function ModelPicker(props: {
   if (isSheet) {
     return (
       <>
-        <MobileTrigger asChild open={open} onOpenChange={setOpenUnlessDisabled} haspopup="dialog">
-          {trigger}
-        </MobileTrigger>
+        <TooltipHint label={triggerLabel} header={{ title: "Model", description: triggerLabel }}>
+          <MobileTrigger asChild open={open} onOpenChange={setOpenUnlessDisabled} haspopup="dialog">
+            {trigger}
+          </MobileTrigger>
+        </TooltipHint>
         <ResponsiveDrawerShell open={open} onOpenChange={setOpen} srLabel="Model">
           {content}
         </ResponsiveDrawerShell>
