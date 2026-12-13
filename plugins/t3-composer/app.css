@@ -134,12 +134,21 @@
   gap: 4px;
 }
 
-/* The model and effort pills take only the width they hold, so the permission mode sits
-   4px after them. They stay on one line: past the row's room the model name truncates in
-   its pill. A slot with nothing in it takes no room. */
+/* BB shows one picker until the catalog supplies our model and effort pills.
+   Budget for both from the start (the usual 121px model, 4px gap and 80px
+   effort). The slot can still shrink beside Send on a narrow row. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-  flex: 0 1 auto;
+  flex: 0 1 13rem;
   flex-wrap: nowrap;
+}
+
+/* Keep the effort pill beside permission. The model or BB's single picker
+   takes the rest of the slot, including when the selected name is short. */
+[data-t3-composer][data-promptbox]
+  [data-t3-composer-controls]
+  button:not([data-t3-traits-trigger]) {
+  flex-grow: 1;
+  max-width: 100%;
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-controls]:empty {
@@ -1147,6 +1156,11 @@
 
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button[data-t3-traits-trigger] {
     min-width: 44px;
+  }
+
+  /* Narrower touch padding saves 16px across the two pills. */
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
+    flex-basis: 12rem;
   }
 
   /* The pills' padding separates them, and + from the model, as the circles' 2px inset

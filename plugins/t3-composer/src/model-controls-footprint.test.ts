@@ -31,9 +31,11 @@ const TAILWIND_STAND_INS = `
 const label = (width: number) => `<span style="display:inline-block;width:${width}px"></span>`;
 
 /** This plugin's model and effort pills, Opus 5.5 and Medium. */
-const T3_PICKERS = `<button data-t3-model-picker-trigger>${label(78)}</button><button data-t3-traits-trigger>${label(58)}</button>`;
+const modelAndEffort = (width: number) =>
+  `<button data-t3-model-picker-trigger>${label(width)}</button><button data-t3-traits-trigger>${label(58)}</button>`;
 /** BB's own picker, shown until the machine lists its models. */
-const BB_PICKER = `<button aria-keyshortcuts="Meta+Shift+M">${label(150)}</button>`;
+const hostPicker = (width: number) =>
+  `<button aria-keyshortcuts="Meta+Shift+M">${label(width)}</button>`;
 
 function actionRow({ pickers, draft }: { pickers: string; draft: boolean }) {
   const voice = `<span><button class="circle" data-t3-composer-voice data-promptbox-expanded-only></button></span>`;
@@ -99,9 +101,9 @@ async function layOut(page: Page, row: string): Promise<Geometry> {
 describe("the permission mode's place in the action row", () => {
   it("stays put on a phone while a draft is typed and cleared", async () => {
     const page = await openPage("phone", 390);
-    const empty = await layOut(page, actionRow({ pickers: T3_PICKERS, draft: false }));
-    const typing = await layOut(page, actionRow({ pickers: T3_PICKERS, draft: true }));
-    const cleared = await layOut(page, actionRow({ pickers: T3_PICKERS, draft: false }));
+    const empty = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: false }));
+    const typing = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: true }));
+    const cleared = await layOut(page, actionRow({ pickers: modelAndEffort(78), draft: false }));
 
     expect(typing).toEqual(empty);
     expect(cleared).toEqual(empty);
@@ -115,9 +117,17 @@ describe("the permission mode's place in the action row", () => {
     ["desktop", 1440],
     ["desktop", 480],
   ] as const) {
+    it(`holds the permission control through catalog loading on a ${width}px ${device}`, async () => {
+      const page = await openPage(device, width);
+      const fallback = await layOut(page, actionRow({ pickers: hostPicker(150), draft: false }));
+      for (const pickers of [hostPicker(80), modelAndEffort(78), modelAndEffort(240)]) {
+        expect(await layOut(page, actionRow({ pickers, draft: false }))).toEqual(fallback);
+      }
+    });
+
     it(`follows the pills with no reserved room on a ${width}px ${device}`, async () => {
       const page = await openPage(device, width);
-      for (const pickers of [BB_PICKER, T3_PICKERS]) {
+      for (const pickers of [hostPicker(150), modelAndEffort(78)]) {
         for (const draft of [false, true]) {
           const { overlap } = await layOut(page, actionRow({ pickers, draft }));
           const spacing = await page.evaluate(() => {
