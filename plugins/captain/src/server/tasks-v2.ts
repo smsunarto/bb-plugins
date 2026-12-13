@@ -202,10 +202,11 @@ function nativeClient(bb: Host): TasksClientV2 {
       invalidate();
       return version;
     }
+    const advertised = new Set("capabilities" in version ? version.capabilities : []);
     if (
       !("major" in version) ||
       version.major !== 2 ||
-      !capabilities.every((c) => version.capabilities.includes(c))
+      !capabilities.every((c) => advertised.has(c))
     ) {
       invalidate();
       return failed(
