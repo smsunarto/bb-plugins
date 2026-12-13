@@ -61,7 +61,6 @@ const Destination = memo(function Destination({
           }}
         >
           <NavigationIcon icon={item.icon} className="size-3.5" />
-          {item.badge && <span className="gtd-dot" data-tone={item.badge.tone} aria-hidden />}
         </button>
       </TooltipTrigger>
       <TooltipContent side="right">
@@ -131,7 +130,7 @@ const More = memo(function More({
   const { available: captain } = useCaptainAvailability();
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
-  const { title, tone } = moreSummary(items);
+  const { title } = moreSummary(items);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -143,7 +142,6 @@ const More = memo(function More({
           aria-label={title}
         >
           <Icon name="MoreHorizontal" className="size-3.5" />
-          {tone && <span className="gtd-dot" data-tone={tone} aria-hidden />}
         </button>
       </DropdownMenuTrigger>
       <RailMenuContent
@@ -218,7 +216,6 @@ function Home({ actions, isHomeActive }: { actions: Actions; isHomeActive: boole
             {home}
           </span>
           <Icon name="Home" className="size-3.5" />
-          {count > 0 && <span className="gtd-dot" />}
         </button>
       </TooltipTrigger>
       <TooltipContent side="right">{home}</TooltipContent>

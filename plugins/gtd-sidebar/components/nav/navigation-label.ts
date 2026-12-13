@@ -7,7 +7,7 @@ export function navigationLabel(item: Item) {
   return [item.label, item.badge?.label, item.shortcut?.label].filter(Boolean).join(" · ");
 }
 
-// Announce every hidden badge even though the trigger has room for only one dot.
+// Both More buttons announce hidden badges. Only Capy List draws the strongest tone.
 const urgency = { neutral: 0, warning: 1, critical: 2 };
 
 export function moreSummary(items: readonly Item[]) {

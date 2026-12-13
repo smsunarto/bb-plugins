@@ -1038,15 +1038,6 @@
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--sidebar-border);
 }
-.gtd-dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--primary);
-}
 .gtd-rail-scroll {
   height: 100%;
   overflow-y: auto;
@@ -1097,11 +1088,9 @@
 .gtd-tile:disabled {
   opacity: 0.6;
 }
-.gtd-dot[data-tone="warning"],
 .gtd-menu-dot[data-tone="warning"] {
   background: var(--attention);
 }
-.gtd-dot[data-tone="critical"],
 .gtd-menu-dot[data-tone="critical"] {
   background: var(--destructive);
 }

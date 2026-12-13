@@ -714,18 +714,18 @@ describe("Linear rail", () => {
         },
         sidebarNavigation: {
           items: items(
-            { isLoading: true },
+            { isLoading: true, badge: { label: "3 results", count: 3 } },
             { isDisabled: true, badge: { label: "Update", tone: "warning" } },
           ),
           activeItemId: "__bb__/extensions",
         },
       },
     );
-    const search = slot.getByRole("button", { name: "Search threads", busy: true });
+    const search = slot.getByRole("button", { name: "Search threads · 3 results", busy: true });
     fireEvent.click(search);
     assert.equal(slot.inspection.sidebarNavigationCalls.length, 1);
     const more = slot.getByRole("button", { name: "More, Plugins: Update", current: "page" });
-    assert.ok(more.querySelector('[data-tone="warning"]'));
+    assert.equal(slot.getByRole("navigation").querySelector(".gtd-dot"), null);
     fireEvent.keyDown(more, { key: "Enter" });
     assert.equal(
       slot.getByRole("menuitem", { name: "Plugins · Update" }).getAttribute("aria-disabled"),
