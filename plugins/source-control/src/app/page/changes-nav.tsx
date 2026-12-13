@@ -416,7 +416,6 @@ function AccountPicker({
 }) {
   const choice = useAccountChoice();
   const phone = variant === "phone";
-  // Reserve the picker's row while pageSources loads so Filters does not jump down.
   if (sources === undefined) {
     return phone ? null : <Skeleton className="h-6 w-28 self-start rounded-md" aria-hidden />;
   }
@@ -434,10 +433,10 @@ function AccountPicker({
           disabled={accounts.length < 2}
           data-testid="sc-account-picker"
           className={cx(
-            "shrink-0 gap-2 font-normal text-muted-foreground",
+            "min-w-0 gap-2 font-normal text-muted-foreground",
             phone
-              ? "h-8 px-1 text-[14px] leading-5 max-md:pointer-coarse:h-11"
-              : "h-6 self-start px-2 text-xs leading-4 max-md:pointer-coarse:h-11",
+              ? "h-8 min-w-11 shrink px-1 text-[14px] leading-5 max-md:pointer-coarse:h-11"
+              : "h-6 shrink-0 self-start px-2 text-xs leading-4 max-md:pointer-coarse:h-11",
           )}
         >
           {phone ? null : (
@@ -770,7 +769,7 @@ function EmptyText({ children }: { children: string }) {
   return (
     // EmptyState takes no testid: the wrapper carries it.
     <div data-testid="sc-nav-empty">
-      <EmptyState className="mx-4 my-6" messageClassName="m-0" message={children} />
+      <EmptyState className="mx-4 py-6" messageClassName="m-0" message={children} />
     </div>
   );
 }
@@ -1062,17 +1061,18 @@ export function ChangesList({
         )}
       >
         {phone ? (
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="m-0 text-[28px] leading-8.5 font-bold tracking-[-0.02em] text-foreground">
               Changes
             </h2>
-            <div className="flex shrink-0 items-center gap-1">
-              <SelectToggle selection={selection} variant={variant} />
+            <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
               <AccountPicker sources={sources.sources} variant={variant} />
+              <SelectToggle selection={selection} variant={variant} />
             </div>
           </div>
         ) : (
-          <div className="flex min-w-0 items-center justify-between gap-2">
+          // The picker can disappear while Select is hidden on fine pointers.
+          <div className="flex min-h-6 min-w-0 items-center justify-between gap-2">
             <AccountPicker sources={sources.sources} variant={variant} />
             <SelectToggle selection={selection} variant={variant} />
           </div>

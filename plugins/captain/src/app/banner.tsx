@@ -1121,12 +1121,17 @@ function Queue({
         className={cn(
           activeModel.showHeader && surface.divider,
           "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
+          activeModel.kind === "ship" && "max-sm:gap-y-0",
         )}
       >
         <Icon
           name={BANNER_ICONS[activeModel.kind]}
           aria-hidden
-          className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
+          className={cn(
+            "mt-px size-3.5 shrink-0",
+            bannerIcon(item).tone,
+            activeModel.kind === "ship" && "max-sm:hidden",
+          )}
         />
         <Heading
           item={item}
@@ -1401,7 +1406,7 @@ function QueueAskFooter({
       ) : model.kind === "ship" && item.kind === "ask" ? (
         <div
           data-captain-ship-footer=""
-          className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1"
+          className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1 max-sm:gap-1"
         >
           {answerContent}
           <ShipLinkGroup
@@ -1477,7 +1482,7 @@ function AnswerRow({
   const oddLastAction =
     !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
   const layoutClass = compactShipRow
-    ? `${ANSWERS_BASE} min-w-0`
+    ? `${ANSWERS_BASE} min-w-0 max-sm:contents`
     : singleInlineRow
       ? `${ANSWERS_BASE} min-w-0 flex-wrap max-sm:contents`
       : `${ANSWERS_BASE} min-w-0 flex-wrap ${ANSWERS_MOBILE_GRID}`;
@@ -1487,7 +1492,7 @@ function AnswerRow({
       className={cn(
         ANSWER_ROW,
         compactShipRow
-          ? "flex-wrap items-center gap-y-1"
+          ? "flex-wrap items-center gap-y-1 max-sm:contents"
           : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1",
         directCount > 0 && "sm:@max-2xl:flex-wrap",
       )}
@@ -1540,7 +1545,7 @@ function AnswerRow({
         data-captain-secondary-actions=""
         className={
           compactShipRow
-            ? "ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
+            ? "ml-auto flex shrink-0 items-center gap-1 max-sm:contents"
             : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
         }
       >
@@ -1556,7 +1561,8 @@ function AnswerRow({
                 TAP,
                 surface.bannerHover,
                 TEXT_ACTION_PRESS,
-                "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center max-sm:px-2",
+                "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
+                !compactShipRow && "max-sm:w-full max-sm:justify-center",
               )}
               aria-label={compactShipRow ? "Remind me later" : undefined}
               aria-keyshortcuts="L"
@@ -1572,7 +1578,7 @@ function AnswerRow({
         <DismissButton
           onDismiss={() => model.dismiss()}
           quiet={compactShipRow}
-          className="max-sm:px-2"
+          className={cn("max-sm:px-2", compactShipRow && "max-sm:w-auto")}
         />
         {!compactShipRow && showOther ? (
           <CompactButton
@@ -2081,7 +2087,9 @@ function Heading({
     </p>
   );
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
+    <div
+      className={cn("flex min-w-0 flex-col gap-0.5 max-sm:gap-0", isShip && "max-sm:col-span-2")}
+    >
       {isShip ? (
         <ShipTitle
           key={item.key}

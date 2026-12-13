@@ -4,6 +4,7 @@ import { installDom } from "@bb-plugins/testing";
 import { chromium, type Browser } from "playwright";
 import { mountBbDomStyles } from "../app/bb-dom-styles.ts";
 import { FRAME_BORDER_CSS } from "../app/frame-border.ts";
+import { SEARCH_FIELDS_CSS } from "../app/search-fields.ts";
 
 installDom();
 
@@ -338,3 +339,32 @@ test("collapses empty sidebar top reserve row only on phones while preserving he
     backDisplay: "inline-block",
   });
 });
+
+for (const [width, height] of [
+  [1920, 36],
+  [390, 44],
+] as const) {
+  test(`search fields reserve their final height at ${width}px`, async () => {
+    const page = await browser.newPage({
+      viewport: { width, height: 844 },
+      hasTouch: width === 390,
+    });
+    try {
+      await page.setContent(`<style>input,label {display:block;height:28px;box-sizing:border-box}</style>
+        <label><input aria-label="Search settings"></label>
+        <input aria-label="Search keyboard shortcuts">
+        <input aria-label="Search models" data-t3-model-search>
+        <input aria-label="Search" data-bb-control>`);
+      await page.addStyleTag({ content: themeCss });
+      const heights = () =>
+        page
+          .locator("label, body > input")
+          .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().height));
+      expect(await heights()).toEqual([height, height, 28, 28]);
+      await page.addStyleTag({ content: SEARCH_FIELDS_CSS });
+      expect(await heights()).toEqual([height, height, 28, 28]);
+    } finally {
+      await page.close();
+    }
+  });
+}

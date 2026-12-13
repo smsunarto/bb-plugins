@@ -134,12 +134,21 @@
   gap: 4px;
 }
 
-/* The model and effort pills take only the width they hold, so the permission mode sits
-   4px after them. They stay on one line: past the row's room the model name truncates in
-   its pill. A slot with nothing in it takes no room. */
+/* Budget from the row width, independent of the catalog and permission
+   labels. Reserve + (28), compact permission (44), mic and Send (60),
+   three 4px gaps in the left group and 8px between groups. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
-  flex: 0 1 auto;
+  flex: 0 1 clamp(96px, 100cqi - 152px, 13rem);
   flex-wrap: nowrap;
+}
+
+/* Keep the effort pill beside permission. The model or BB's single picker
+   takes the rest of the slot, including when the selected name is short. */
+[data-t3-composer][data-promptbox]
+  [data-t3-composer-controls]
+  button:not([data-t3-traits-trigger]) {
+  flex-grow: 1;
+  max-width: 100%;
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-controls]:empty {
@@ -727,10 +736,16 @@
   row-gap: 4px;
 }
 
-/* A narrow composer wraps other actions to a second row before it shortens the
-   model name, and keeps about "Opus 5.5" of it beside even "Extra High". */
+/* Leave 3.5rem of model name beside the provider icon, its gap and
+   the pill padding, even when the provider supplies a long effort name. */
+[data-t3-composer][data-promptbox]
+  [data-t3-composer-controls]
+  button[data-t3-model-picker-trigger] {
+  min-width: calc(3.5rem + 36px);
+  flex-shrink: 100000;
+}
+
 @container t3-composer (max-width: 520px) {
-  /* 3.5rem of name, the provider icon and its gap, and the pill's padding. */
   [data-t3-composer][data-promptbox]
     [data-t3-composer-controls]
     button[data-t3-model-picker-trigger] {
@@ -738,6 +753,7 @@
   }
 
   [data-t3-composer][data-promptbox] [data-t3-permission] button {
+    min-width: 44px;
     padding: 0 4px;
   }
 }
@@ -806,19 +822,9 @@
   }
 }
 
-/* Once the model name is at its floor, the effort word truncates rather than running
-   into the permission pill. The model's far larger shrink factor makes it give way first,
-   leaving effort under 1/64px of the shortfall, so no stray ellipsis; at 1000 it lost
-   enough to show one. Effort keeps 1, since below 1 flexbox would apply only that share
-   of the overflow to it once it is the last item still shrinking. */
-[data-t3-composer][data-promptbox]
-  [data-t3-composer-controls]
-  button[data-t3-model-picker-trigger] {
-  flex-shrink: 100000;
-}
-
-/* Its floor is the glyph-only pill's own width, so no pill grows; touch screens raise it
-   to their 44px target. */
+/* The model's much larger shrink factor lets it give way first without
+   a stray ellipsis on effort. At the model's floor truncate the effort
+   word; its tooltip carries the full label. */
 [data-t3-composer][data-promptbox] [data-t3-composer-controls] button[data-t3-traits-trigger] {
   min-width: 28px;
   flex-shrink: 1;
@@ -1149,6 +1155,11 @@
     min-width: 44px;
   }
 
+  /* Touch has four 44px targets outside the picker and no column gaps. */
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] {
+    flex-basis: clamp(96px, 100cqi - 176px, 12rem);
+  }
+
   /* The pills' padding separates them, and + from the model, as the circles' 2px inset
      in their 44px boxes separates the circles. */
   [data-t3-composer][data-promptbox] [data-t3-composer-controls],
@@ -1234,13 +1245,16 @@
     }
   }
 
-  @container t3-composer (max-width: 340px) {
+  /* Only shorten the model pill once its provider icon is hidden. */
+  @container t3-composer (max-width: 330px) {
     [data-t3-composer][data-promptbox]
       [data-t3-composer-controls]
       button[data-t3-model-picker-trigger] {
       min-width: 48px;
     }
+  }
 
+  @container t3-composer (max-width: 340px) {
     /* Use is the only way to accept on touch, so it stays and narrows to its 44px target.
        Six 44px targets then fit a 320px phone's row, with the effort word truncated. */
     [data-t3-composer][data-promptbox]
