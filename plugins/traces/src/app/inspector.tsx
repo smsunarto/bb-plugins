@@ -104,10 +104,10 @@ function ViewSwitcher({
         if (value) onRaw(value === "raw");
       }}
     >
-      <ToggleGroupItem value="formatted" className="h-6 text-xs pointer-coarse:h-11">
+      <ToggleGroupItem value="formatted" className="h-6 text-xs max-md:h-11 pointer-coarse:h-11">
         Formatted
       </ToggleGroupItem>
-      <ToggleGroupItem value="raw" className="h-6 text-xs pointer-coarse:h-11">
+      <ToggleGroupItem value="raw" className="h-6 text-xs max-md:h-11 pointer-coarse:h-11">
         Raw
         <ShortcutHint className="tr-shortcut" shortcut={{ label: "r", ariaKeyshortcuts: "R" }} />
       </ToggleGroupItem>
@@ -251,7 +251,7 @@ export const Inspector = memo(function Inspector({
             <Button
               variant="ghost"
               size="xs"
-              className="group max-w-full min-w-0 pointer-coarse:h-11"
+              className="group max-w-full min-w-0 max-md:h-11 pointer-coarse:h-11"
             >
               <Icon name="ChevronRight" aria-hidden className="group-data-[state=open]:rotate-90" />
               Source · line {event.provenance.line}

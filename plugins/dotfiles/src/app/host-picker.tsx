@@ -102,7 +102,7 @@ export function HostPicker(): ReactElement {
   });
   if (hosts.data === undefined) {
     // Holds the trigger's place so the repo path beside it does not jump when hosts load.
-    return <Skeleton aria-hidden="true" className="h-6 w-24 shrink-0 max-md:pointer-coarse:h-11" />;
+    return <Skeleton aria-hidden="true" className="h-6 w-24 shrink-0 max-md:h-11" />;
   }
   const { selectedHostId } = hosts.data;
   return (
@@ -113,7 +113,7 @@ export function HostPicker(): ReactElement {
     >
       <SelectTrigger
         aria-label="Machine"
-        className="h-6 w-auto max-w-40 shrink-0 gap-1 px-1 py-0 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-2"
+        className="h-6 w-auto max-w-40 shrink-0 gap-1 px-1 py-0 text-xs max-md:h-11 max-md:pointer-coarse:px-2"
       >
         <SelectValue placeholder="Choose a machine" />
       </SelectTrigger>

@@ -86,7 +86,7 @@ function StatusLine({
             type="button"
             variant="link"
             size="sm"
-            className="h-auto p-0 text-xs"
+            className="h-auto p-0 text-xs max-md:min-h-11"
             disabled={publish.isPending || listing.blocked !== undefined}
             aria-describedby={listing.blocked === undefined ? undefined : blockedId}
             onClick={() => publish.mutate(null)}
@@ -107,7 +107,7 @@ function StatusLine({
       )}
       {compactHome && (
         <details className="min-w-0">
-          <summary className="pe-meta cursor-pointer">Source folder</summary>
+          <summary className={`pe-meta ${BLOCK_SUMMARY_CLASS}`}>Source folder</summary>
           <p className="pe-meta pe-wrap mt-1 min-w-0">
             <code className="pe-mono">{listing.sourcePath}</code>
           </p>

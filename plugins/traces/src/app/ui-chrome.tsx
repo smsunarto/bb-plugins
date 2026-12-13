@@ -47,7 +47,7 @@ export const DEFAULT_PROVIDERS: readonly { id: string; label: string }[] = [
   { id: "codex", label: "Codex" },
 ];
 // Phones get 44px targets; the desktop keeps the dense toolbar.
-const TOUCH = "pointer-coarse:h-11";
+const TOUCH = "max-md:h-11 pointer-coarse:h-11";
 // Radix Select and ToggleGroup reserve "" for "nothing chosen", so "All" needs its own value.
 const ALL = "all";
 const EVERYTHING = "everything";
@@ -105,7 +105,7 @@ export function TraceToolbar({
         <Input
           ref={sessionSearchRef}
           type="search"
-          className="min-w-0 pointer-coarse:h-11"
+          className={`min-w-0 ${TOUCH}`}
           aria-label="Search sessions"
           placeholder="Search sessions…"
           value={sessionSearch}
@@ -142,7 +142,7 @@ export function TraceToolbar({
           <Input
             ref={searchRef}
             type="search"
-            className="min-w-0 pointer-coarse:h-11"
+            className={`min-w-0 ${TOUCH}`}
             aria-label="Search events"
             placeholder="Search this session…"
             value={eventSearch}

@@ -107,7 +107,7 @@ function ReadyFileView({
   return (
     <div
       role="presentation"
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 flex-1 flex-col max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11"
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key === "s") {
           event.preventDefault();

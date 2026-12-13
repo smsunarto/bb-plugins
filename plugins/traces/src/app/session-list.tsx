@@ -164,7 +164,7 @@ function EmptySessions({
         <Button
           variant="outline"
           size="sm"
-          className="mt-3 pointer-coarse:h-11"
+          className="mt-3 max-md:h-11 pointer-coarse:h-11"
           onClick={onShowAll}
         >
           Show all sessions
@@ -182,6 +182,7 @@ function EmptySessions({
 }
 
 const SessionContent = memo(function SessionContent({ session }: { session: TraceSession }) {
+  const updatedAt = shortDate(session.updatedAt);
   return (
     <ItemContent>
       <ItemTitle>{session.title}</ItemTitle>
@@ -190,7 +191,9 @@ const SessionContent = memo(function SessionContent({ session }: { session: Trac
         <span>{session.cwd?.split("/").findLast(Boolean) ?? "No workspace"}</span>
       </span>
       <span className="tr-row-meta">
-        <time>{shortDate(session.updatedAt)}</time>
+        <time className="truncate" title={updatedAt}>
+          {updatedAt}
+        </time>
         <span className="tr-event-count">{session.eventCount.toLocaleString()} events</span>
       </span>
       {session.errorCount > 0 && (

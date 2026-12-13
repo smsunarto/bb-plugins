@@ -354,7 +354,7 @@ export function BackButton({ label, onBack }: { label: string; onBack: () => voi
         <Button
           variant="ghost"
           size="icon"
-          className="shrink-0 pointer-coarse:size-11"
+          className="shrink-0 max-md:size-11 pointer-coarse:size-11"
           aria-label={label}
           onClick={onBack}
         >
@@ -388,7 +388,7 @@ export function Pages({
       <Button
         variant="outline"
         size="sm"
-        className="pointer-coarse:h-11"
+        className="max-md:h-11 pointer-coarse:h-11"
         disabled={page === 0 || loading}
         onClick={onPrevious}
         aria-label="Previous page"
@@ -399,7 +399,7 @@ export function Pages({
       <Button
         variant="outline"
         size="sm"
-        className="pointer-coarse:h-11"
+        className="max-md:h-11 pointer-coarse:h-11"
         disabled={!hasNext || loading}
         onClick={onNext}
         aria-label="Next page"

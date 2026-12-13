@@ -33,7 +33,7 @@ export function GitStatusBadge({
   return (
     <Popover>
       <PopoverTrigger
-        className={`relative rounded-md max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-3 max-md:pointer-coarse:after:content-[''] ${className ?? ""}`}
+        className={`relative rounded-md max-md:min-h-11 max-md:min-w-11 ${className ?? ""}`}
         aria-label={`${entries.length} uncommitted ${entries.length === 1 ? "change" : "changes"}: show paths`}
       >
         <Badge variant="count">{entries.length} dirty</Badge>

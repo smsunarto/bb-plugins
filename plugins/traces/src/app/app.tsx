@@ -589,7 +589,7 @@ function TracesPanel({
     <Select value={hostId} onValueChange={setChosen}>
       <SelectTrigger
         aria-label="Trace host"
-        className="tr-host-picker h-8 text-xs pointer-coarse:h-11"
+        className="tr-host-picker h-8 text-xs max-md:h-11 pointer-coarse:h-11"
       >
         <SelectValue />
       </SelectTrigger>

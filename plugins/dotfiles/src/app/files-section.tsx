@@ -236,7 +236,7 @@ const FileRow = memo(function FileRow({
           asChild
           size="row"
           aria-current={selected ? "true" : undefined}
-          className="min-w-0 flex-1"
+          className="min-w-0 flex-1 max-md:min-h-11"
         >
           <UrlLink
             href={instructionHref}
@@ -247,7 +247,7 @@ const FileRow = memo(function FileRow({
           </UrlLink>
         </Item>
       ) : (
-        <Item asChild size="row" className="min-w-0 flex-1">
+        <Item asChild size="row" className="min-w-0 flex-1 max-md:min-h-11">
           <button
             type="button"
             disabled={!item.exists}
@@ -268,7 +268,7 @@ const FileRow = memo(function FileRow({
               size="icon-xs"
               aria-label={`Remove skill ${item.title}`}
               onClick={() => onRemove({ host, name: removeSkillName, path: item.path })}
-              className="shrink-0 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 max-md:pointer-coarse:size-11 max-md:pointer-coarse:opacity-100"
+              className="shrink-0 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 max-md:size-11 max-md:pointer-coarse:opacity-100"
             >
               <Icon name="X" className="size-3.5" />
             </Button>
