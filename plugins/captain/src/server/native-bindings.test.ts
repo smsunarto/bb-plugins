@@ -45,9 +45,9 @@ test("same prefix across orgs needs UUID and distinct project IDs, duplicate bin
     "duplicate",
   );
   expect((await as(["repo", "add", "rampage", "--unbound"])).exitCode).toBe(0);
-  expect(
-    (await asJson(["repo", "bind", "proj_rampage", "--team", other.teamId])).result.exitCode,
-  ).toBe(0);
+  expect((await asJson(["repo", "bind", "rampage", "--team", other.teamId])).result.exitCode).toBe(
+    0,
+  );
   expect((await as(create())).exitCode).not.toBe(0);
   expect((await as(create("proj_rampage"))).exitCode).toBe(0);
   expect(v2.tasks.at(-1)).toMatchObject({
@@ -205,4 +205,22 @@ test("UUID lookup refreshes a key and duplicate attachments pause before detach"
     /ambiguous thread attachment/u,
   );
   expect(v2.calls).not.toContain("v2TaskThreadsDetach");
+});
+
+test("native project pages respect the requested limit and cursor", async () => {
+  const v2 = new V2Fake();
+  const { host, captainId } = await captainSession({ tasksMode: "v2", v2 });
+  const client = selectTasksClient(host.bb, "v2");
+  const { store, registry } = host.server;
+  const tasks = nativeTasks(
+    client,
+    bindings(client, store, registry, () => {}),
+    store,
+  ).forCaptain!(captainId);
+  const projectId = (await tasks.listProjects())[0]!.id;
+  const first = await tasks.listOpenTasks({ projectId, limit: 1 });
+  expect(first.tasks.map((t) => t.key)).toEqual(["BBP-3"]);
+  expect(first.nextCursor).toBeTruthy();
+  const second = await tasks.listOpenTasks({ projectId, limit: 1, cursor: first.nextCursor! });
+  expect(second.tasks.map((t) => t.key)).toEqual(["BBP-4"]);
 });

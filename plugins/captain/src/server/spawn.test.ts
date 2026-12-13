@@ -1,3 +1,4 @@
+import { V2Fake } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
 import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
@@ -1129,4 +1130,16 @@ describe("BBP-168 review round 3 regressions", () => {
     expect(wake).toContain("BBPLUGINS-1");
     expect(wake).not.toContain("evil");
   });
+});
+
+test("native fallback skips a removed binding after a rate-limit error", async () => {
+  const v2 = new V2Fake();
+  const s = await fallbackSession(TWO_RUNGS, { tasksMode: "v2", v2, tasks: [] });
+  const failed = await s.startFailed("BBP-3");
+  expect((await s.as(["repo", "remove", "proj_plugins"])).exitCode).toBe(0);
+  v2.calls = [];
+  await s.pass();
+  expect(crewSpawns(s.host)).toHaveLength(1);
+  expect(s.store.fallback(failed)).toBeNull();
+  expect(v2.calls).not.toContain("v2TaskThreadsAttach");
 });

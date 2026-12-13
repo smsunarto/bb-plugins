@@ -65,11 +65,16 @@ export function repoBindCommand(deps: CommandDeps) {
       return runLockedRepo(deps, "captain repo bind", ctx, input.options, async (captain) => {
         const native = deps.native;
         if (!native) refuseWith("Binding requires native mode", "bb captain repo list");
-        const current = captain.repos.find((r) => r.bbProjectId === input.positionals.project);
+        const address = input.positionals.project.trim();
+        let current = captain.repos.find((r) => r.bbProjectId === address);
+        if (!current) {
+          const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
+          if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
+          current = captain.repos.find((r) => r.bbProjectId === resolved.project.id);
+        }
         if (!current) refuseWith("Unknown bb project ID", "bb captain repo list");
-        const repo = await tasksOrRefuse(() =>
-          native.plan(current.bbProjectId, input.options, captain.repos),
-        );
+        const id = current.bbProjectId;
+        const repo = await tasksOrRefuse(() => native.plan(id, input.options, captain.repos));
         const bound = { ...repo, tasksProjectKey: current.tasksProjectKey };
         deps.store.putRepo(captain.threadId, bound);
         deps.registry.setRepos(

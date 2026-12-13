@@ -115,6 +115,22 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
         const selected = q.projectId
           ? [one(scopes().filter((s) => projectId(s) === q.projectId))]
           : scopes();
+        // Overview and adopt menus cap the number of rows they display. Preserve their cursor.
+        if (q.projectId && !q.search && !q.taskIds) {
+          const scope = one(selected);
+          const { organizationId, teamId } = await bindings.validate(scope);
+          const args = contract.listTasks.input.parse({
+            organizationId,
+            teamId,
+            limit: q.limit,
+            cursor: q.cursor,
+            filter: { kind: "team", statuses: q.statuses ?? OPEN_STATUSES },
+          });
+          const page = unwrap(await client.listTasks(args));
+          if (!page.snapshot.complete || page.snapshot.freshness !== "current" || page.truncated)
+            pause("incomplete native task page");
+          return { tasks: page.items.map((t) => remember(scope, t)), nextCursor: page.nextCursor };
+        }
         const lists = await Promise.all(
           selected.map(async (scope) => {
             const { organizationId, teamId } = await bindings.validate(scope);
