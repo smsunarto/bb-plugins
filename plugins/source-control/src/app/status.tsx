@@ -222,7 +222,11 @@ export type DraftOutcome = { head: string; result: ForgeResult } | null;
 /** What the reader is told after Mark ready, Convert to draft, or Close did not simply happen. */
 export function draftOutcomeText(outcome: DraftOutcome, pr: PullRequest | null): string | null {
   if (!outcome || !pr || outcome.head !== pr.headRefOid) return null;
-  const { result } = outcome;
+  return forgeResultText(outcome.result);
+}
+
+/** Why a forge action did not simply happen, or null when it did. */
+export function forgeResultText(result: ForgeResult): string | null {
   if (result.status === "conflict") return result.detail;
   if (result.status === "failed")
     return result.problem.kind === "failed"
@@ -248,30 +252,30 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
   const actions = useMemo(() => {
     if (!pr || pr.state !== "open") return { toggle: null, close: null };
     const head = pr.headRefOid;
-    const run = (action: ForgeAction) => () => {
-      if (inFlight.current) return;
+    const run = (action: ForgeAction) => (): Promise<ForgeResult> | undefined => {
+      if (inFlight.current) return undefined;
       inFlight.current = true;
       setOutcome(null);
-      mutate.current({ threadId, action, expected: { number: pr.number, head } }).then(
-        (result) => {
+      // Resolves with what the press came to, so a caller can report it even
+      // after GitHub's new state has unmounted the control.
+      return mutate.current({ threadId, action, expected: { number: pr.number, head } }).then(
+        (result): ForgeResult => {
           inFlight.current = false;
           setOutcome({ head, result });
-          return undefined;
+          return result;
         },
-        (error: unknown) => {
+        (error: unknown): ForgeResult => {
           inFlight.current = false;
-          setOutcome({
-            head,
-            result: {
-              status: "failed",
-              problem: {
-                kind: "failed",
-                site: "GitHub",
-                detail: error instanceof Error ? error.message : "The request failed.",
-              },
+          const result: ForgeResult = {
+            status: "failed",
+            problem: {
+              kind: "failed",
+              site: "GitHub",
+              detail: error instanceof Error ? error.message : "The request failed.",
             },
-          });
-          return undefined;
+          };
+          setOutcome({ head, result });
+          return result;
         },
       );
     };
@@ -280,11 +284,5 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
       close: run({ kind: "close" }),
     };
   }, [pr, threadId]);
-  // Whether the last press at this head went through, so a caller can replace its earlier failure.
-  const done =
-    outcome !== null &&
-    pr !== null &&
-    outcome.head === pr.headRefOid &&
-    (outcome.result.status === "done" || outcome.result.status === "upToDate");
-  return { ...actions, pending, done, message: draftOutcomeText(outcome, pr) };
+  return { ...actions, pending, message: draftOutcomeText(outcome, pr) };
 }

@@ -1378,7 +1378,7 @@ function boardB(): ThreadChange {
 function renderStrip(
   row: ThreadChange,
   segments: { key: string; pluginId: string }[] = [],
-  forgeResults: ForgeResult[] = [],
+  forgeResults: (ForgeResult | Promise<ForgeResult>)[] = [],
 ) {
   const forgeCalls: unknown[] = [];
   const shipCalls: unknown[] = [];
@@ -1395,7 +1395,8 @@ function renderStrip(
   const options = {
     experimental_rpcContract: sourceControlContract,
     rpc: {
-      changeForThread: () => ({ "thread-a": row }),
+      // A fresh copy per read, so a test can change the row and invalidate.
+      changeForThread: () => ({ "thread-a": structuredClone(row) }),
       forgeAction: (input: unknown) => {
         forgeCalls.push(input);
         return forgeResults[forgeCalls.length - 1] ?? { status: "done" as const };
@@ -1591,6 +1592,34 @@ test("a successful Mark ready retry replaces the earlier failure's toast", async
   act(() => (button as HTMLButtonElement).click());
   await waitFor(() => expect(strip.forgeCalls).toHaveLength(2));
   // Same id, so bb's toaster swaps the failure for the success.
+  await waitFor(() =>
+    expect(toasts.at(-1)).toMatchObject({
+      kind: "success",
+      message: "Marked ready",
+      options: { id: "sc-strip-ready:thread-a", description: "#482" },
+    }),
+  );
+});
+
+test("Mark ready reports its retry even when GitHub's ready state unmounts the button first", async () => {
+  const row = boardB();
+  if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+  const write = deferred<ForgeResult>();
+  const strip = renderStrip(
+    row,
+    [],
+    [{ status: "conflict", detail: "Earlier refusal" }, write.promise],
+  );
+  const button = await strip.action.findByTestId("sc-strip-mark-ready");
+  act(() => (button as HTMLButtonElement).click());
+  await waitFor(() => expect(toasts.at(-1)?.message).toBe("Couldn't mark ready"));
+  act(() => (button as HTMLButtonElement).click());
+  await waitFor(() => expect(strip.forgeCalls).toHaveLength(2));
+  // The server refreshes the pull request before it answers the write.
+  row.forge.read.value = { ...row.forge.read.value, isDraft: false };
+  await act(async () => strip.action.experimental_invalidateRpc(null));
+  await waitFor(() => expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull());
+  await act(async () => write.resolve({ status: "done" }));
   await waitFor(() =>
     expect(toasts.at(-1)).toMatchObject({
       kind: "success",

@@ -11,7 +11,7 @@ import {
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 import { toast } from "sonner";
 import type { ThreadChange } from "../core/change.ts";
 import {
@@ -28,7 +28,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
 import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
-import { usePullRequestActions } from "./status.tsx";
+import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
 // workaround:source-control/strip-action-margin begin
@@ -312,23 +312,22 @@ function StripShip({ threadId, branch }: { threadId: string; branch: string | nu
 
 function StripMarkReady({ threadId, summary }: { threadId: string; summary: ChangeSummary }) {
   const draft = usePullRequestActions(threadId, summary.pullRequest ?? null);
-  const number = summary.pullRequest?.number ?? null;
+  const toggle = draft.toggle;
+  if (!toggle) return null;
   // What a press came to is a toast, as Ship it's is, under one id per thread,
-  // so a successful retry replaces an earlier failure. The hook clears both
-  // before each press.
-  const id = `sc-strip-ready:${threadId}`;
-  const pr = number === null ? null : `#${number}`;
-  useEffect(() => {
-    if (!draft.message) return;
-    toast.error("Couldn't mark ready", {
-      id,
-      description: pr ? `${pr}: ${draft.message}` : draft.message,
-    });
-  }, [draft.message, id, pr]);
-  useEffect(() => {
-    if (draft.done) toast.success("Marked ready", { id, description: pr ?? undefined });
-  }, [draft.done, id, pr]);
-  if (!draft.toggle) return null;
+  // so a successful retry replaces an earlier failure. It is sent when the
+  // press settles, with the thread and number the press began with: GitHub's
+  // ready state can reach the strip first and unmount this button.
+  const press = async () => {
+    const id = `sc-strip-ready:${threadId}`;
+    const number = summary.pullRequest?.number;
+    const pr = number === undefined ? null : `#${number}`;
+    const result = await toggle();
+    if (!result) return;
+    const reason = forgeResultText(result);
+    if (reason === null) toast.success("Marked ready", { id, description: pr ?? undefined });
+    else toast.error("Couldn't mark ready", { id, description: pr ? `${pr}: ${reason}` : reason });
+  };
   return (
     <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button
@@ -337,7 +336,7 @@ function StripMarkReady({ threadId, summary }: { threadId: string; summary: Chan
         variant="outline"
         data-testid="sc-strip-mark-ready"
         {...KEEP_COMPOSER_FOCUS}
-        onClick={draft.toggle}
+        onClick={() => void press()}
         disabled={draft.pending}
         className={STRIP_BUTTON}
       >
