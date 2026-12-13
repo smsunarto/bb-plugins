@@ -33,6 +33,8 @@ export const DEFAULT_BLOCK_MS = 60_000;
 /** How a call is admitted: `stream` keeps the reserve; `tokens` is what it costs (default 1). */
 export interface Admission {
   stream?: boolean;
+  /** Data-plane reads and writes share a smaller, rolling hourly allowance. */
+  data?: boolean;
   tokens?: number;
 }
 
@@ -46,6 +48,8 @@ interface Bucket {
   tokens: number;
   updatedAt: number;
   blockedUntil: number;
+  dataUntil: number;
+  usage: { at: number; points: number }[];
 }
 
 export class RateGate {
@@ -62,6 +66,8 @@ export class RateGate {
     if (bucket === undefined) {
       bucket = {
         tokens: BURST,
+        dataUntil: 0,
+        usage: [],
         updatedAt: now,
         blockedUntil: this.blocks.load(organizationId) ?? 0,
       };
@@ -84,6 +90,38 @@ export class RateGate {
       return 0;
     }
     return Math.max(1, Math.ceil(((needed - bucket.tokens) * 3_600_000) / RATE_PER_HOUR));
+  }
+
+  /** Charge the maximum query cost until Linear reports the actual cost.
+   * A missing header leaves that conservative reservation in place. */
+  admitData(org: string, now: number, bulk: boolean) {
+    const bucket = this.bucket(org, now);
+    const usage = bucket.usage;
+    while (usage[0] && usage[0].at + 3600000 <= now) usage.shift();
+    const ceiling = bulk ? 1490 : 1500;
+    const points = usage.reduce((sum, r) => sum + r.points, 0);
+    if (bucket.dataUntil > now) return bucket.dataUntil - now;
+    if (usage.length >= ceiling || points + 10000 > (bulk ? 1100000 : 1200000))
+      return (usage[0]?.at ?? now) + 3600000 - now;
+    const wait = this.take(org, now, { stream: bulk });
+    if (wait) return wait;
+    const charge = { at: now, points: 10000 };
+    usage.push(charge);
+    return (headers: Headers) => {
+      const actual = Number(headers.get("x-complexity"));
+      if (actual > 0 && Number.isFinite(actual)) charge.points = actual;
+      for (const [kind, reserve] of [
+        ["requests", 10],
+        ["endpoint-requests", 1],
+        ["complexity", 10000],
+      ] as const) {
+        const prefix = "x-ratelimit-" + kind;
+        const remaining = headers.get(prefix + "-remaining");
+        const until = Number(headers.get(prefix + "-reset"));
+        if (remaining !== null && Number(remaining) <= reserve && Number.isFinite(until))
+          bucket.dataUntil = Math.max(bucket.dataUntil, until);
+      }
+    };
   }
 
   /** Linear rate-limited the workspace: nothing goes until `until`. */

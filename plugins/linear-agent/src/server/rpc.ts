@@ -23,6 +23,8 @@ import type { Linear } from "./linear.ts";
 import type { StartInput, StartResult } from "./outbound.ts";
 import type { IssueLink } from "./session-store.ts";
 import type { Store } from "./store.ts";
+import { registerDataRpc } from "./data-rpc.ts";
+import { dataFeed } from "./data-feed.ts";
 import { describeFailure } from "./tools.ts";
 
 /** How long a read issue state is reused. */
@@ -148,5 +150,20 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
       const tags = store.threadsOnIssue(organizationId, issueId).map(linkedTag);
       if (tags.length > 0) bb.rpc.experimental_invalidate(tags);
     },
+  };
+}
+
+export function registerData(
+  bb: BbPluginApi,
+  runtime: RpcDeps["runtime"],
+  store: RpcDeps["store"],
+  fetch: typeof globalThis.fetch,
+  wake: () => void,
+) {
+  const feed = dataFeed(bb, store);
+  registerDataRpc(bb, runtime, store, fetch, feed.subscribe);
+  return (event: Parameters<typeof feed.append>[0]) => {
+    wake();
+    feed.append(event);
   };
 }

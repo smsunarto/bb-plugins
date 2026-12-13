@@ -54,7 +54,11 @@ export class LinearUnauthorized extends Schema.TaggedError<LinearUnauthorized>()
 
 export class LinearGraphqlError extends Schema.TaggedError<LinearGraphqlError>()(
   "LinearGraphqlError",
-  { status: Schema.Number, messages: Schema.Array(Schema.String) },
+  {
+    status: Schema.Number,
+    messages: Schema.Array(Schema.String),
+    codes: Schema.optional(Schema.Array(Schema.String)),
+  },
 ) {
   override get message() {
     return `Linear GraphQL error (${this.status}): ${this.messages.join("; ") || "no message"}`;
@@ -189,6 +193,7 @@ export const graphql = Effect.fnUntraced(function* <
   operation: { query: string; variables?: Record<string, unknown> },
   schema: S,
   now: () => number,
+  observe?: (headers: Headers) => void,
 ) {
   const response = yield* post(fetch, LINEAR_GRAPHQL_URL, {
     headers: {
@@ -198,6 +203,7 @@ export const graphql = Effect.fnUntraced(function* <
     },
     body: JSON.stringify(operation),
   });
+  observe?.(response.headers);
   const raw = yield* readJson(LINEAR_GRAPHQL_URL, response).pipe(
     Effect.catchTag("LinearNetworkError", (error) =>
       response.ok ? Effect.fail(error) : Effect.succeed(null),
@@ -216,6 +222,7 @@ export const graphql = Effect.fnUntraced(function* <
   if (!response.ok || (body.errors?.length ?? 0) > 0 || body.data == null) {
     return yield* new LinearGraphqlError({
       status: response.status,
+      codes: [...codes].filter((code) => code !== undefined),
       messages: (body.errors ?? []).map((error) => error.message ?? "unknown error"),
     });
   }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   agentSessionEvent,
   DAY_MS,
@@ -341,4 +341,59 @@ describe("storage", () => {
       process.umask(umask);
     }
   });
+});
+
+test("plugin-only subscription coalesces verified events, tolerates a failed subscriber and ignores replays", async () => {
+  const received: unknown[] = [];
+  const { deliver, post, harness, store } = await listening({
+    sdk: {
+      plugins: {
+        callRpc: async (args: unknown) => {
+          received.push(args);
+          throw new Error("subscriber unloaded");
+        },
+      },
+    } as never,
+    fetch: async () => Response.json({ data: { organization: { id: "org-1" } } }),
+  });
+  seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
+  for (let i = 0; i < 2; i++)
+    expect(
+      await harness.behavior.callRpc(
+        "dataSubscribe",
+        { organizationId: "org-1" },
+        { experimental_caller: { kind: "plugin", pluginId: "consumer" } },
+      ),
+    ).toEqual({ ok: true, value: true });
+  const event = (type: string, data: object, action = "create") =>
+    JSON.stringify({ organizationId: "org-1", webhookTimestamp: T0, type, data, action });
+  const issue = event("Issue", { id: "i", teamId: "t" });
+  expect((await post(issue, { "linear-signature": "bad", "linear-delivery": "1" })).status).toBe(
+    401,
+  );
+  for (const [n, s] of [
+    issue,
+    event("Issue", { id: "i", teamId: "t" }, "update"),
+    event("Comment", { id: "c", issue: { id: "i", teamId: "t" } }),
+    event("Attachment", { id: "a", issueId: "i" }),
+    event("IssueLabel", { id: "l" }),
+  ].entries())
+    expect((await deliver(s, String(n + 1))).status).toBe(200);
+  await vi.waitFor(() => expect(received).toHaveLength(1));
+  expect(received[0]).toMatchObject({
+    pluginId: "consumer",
+    method: "linearDataChanged",
+    input: {
+      changes: [
+        { organizationId: "org-1", entity: "Issue", id: "i", teamId: "t" },
+        { entity: "Comment", id: "c", issueId: "i", teamId: "t" },
+        { entity: "Attachment", id: "a", issueId: "i", teamId: null },
+        { entity: "IssueLabel", id: "l", teamId: null, issueId: null },
+      ],
+    },
+  });
+  expect((await deliver(event("Issue", { id: "duplicate" }), "1")).status).toBe(200);
+  expect((await deliver(event("Issue", { id: "other", teamId: "t" }), "6")).status).toBe(200);
+  await vi.waitFor(() => expect(received).toHaveLength(2));
+  expect(received[1]).toMatchObject({ input: { changes: [{ id: "other" }] } });
 });

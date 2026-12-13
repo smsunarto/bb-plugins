@@ -137,7 +137,7 @@ export interface ListenerDeps {
   webhookSecret: () => string | undefined;
   log: (line: string) => void;
   /** Called after an event is logged, to wake the session worker. Must not block. */
-  appended?: () => void;
+  appended?: (event: NewEvent) => void;
   /** Handles Linear's OAuth redirect from its query; absent, GET is refused. */
   oauthCallback?: (query: URLSearchParams) => Promise<{ status: number; body: string }>;
 }
@@ -240,7 +240,7 @@ function handler(deps: ListenerDeps) {
         logRejection(result.reason);
         return send(response, result.status, result.reason);
       }
-      if (result.outcome === "accepted") deps.appended?.();
+      if (result.outcome === "accepted") deps.appended?.(result.event);
       return send(response, 200, result.outcome === "duplicate" ? "duplicate" : "ok");
     } catch (error) {
       // A failed write answers 500 so Linear retries the delivery later.

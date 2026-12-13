@@ -381,9 +381,18 @@ export class Linear extends Context.Service<
           schema: S,
           admission: Admission = {},
         ): Effect.Effect<S["Type"], LinearCallError> => {
-          const wait = gate.take(organizationId, now(), admission);
+          const reservation = admission.data
+            ? gate.admitData(organizationId, now(), !!admission.stream)
+            : gate.take(organizationId, now(), admission);
+          const wait = typeof reservation === "number" ? reservation : 0;
           if (wait > 0) return Effect.fail(new LinearRateLimited({ retryAfterMs: wait }));
-          return authorized(organizationId, operation, schema).pipe(
+          return authorized(
+            organizationId,
+            operation,
+            schema,
+            typeof reservation === "function" ? reservation : undefined,
+            !!admission.stream,
+          ).pipe(
             Effect.tapError((error) =>
               Effect.sync(() => {
                 if (error._tag !== "LinearRateLimited") return;
@@ -397,19 +406,25 @@ export class Linear extends Context.Service<
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
+          observe: ((headers: Headers) => void) | undefined,
+          bulk: boolean,
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
             Effect.flatMap((token) =>
-              graphql(deps.fetch, token, operation, schema, now).pipe(
+              graphql(deps.fetch, token, operation, schema, now, observe).pipe(
                 // A revoked or rotated-away token: retry once, and only with a
                 // different token, so a failed refresh never replays the call.
                 Effect.catchTag("LinearUnauthorized", (unauthorized) =>
                   tokenFor(organizationId, token).pipe(
-                    Effect.flatMap((replacement) =>
-                      replacement === token
-                        ? Effect.fail(unauthorized)
-                        : graphql(deps.fetch, replacement, operation, schema, now),
-                    ),
+                    Effect.flatMap((replacement) => {
+                      if (replacement === token) return Effect.fail(unauthorized);
+                      const retry = observe
+                        ? gate.admitData(organizationId, now(), bulk)
+                        : undefined;
+                      if (typeof retry === "number")
+                        return Effect.fail(new LinearRateLimited({ retryAfterMs: retry }));
+                      return graphql(deps.fetch, replacement, operation, schema, now, retry);
+                    }),
                   ),
                 ),
               ),
