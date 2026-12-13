@@ -470,6 +470,8 @@ function createRoutineOperations(deps: RoutinesDeps) {
     changed,
     requireActiveGeneration,
     boundedThread,
+    ownerOf,
+    requireTarget,
     targetOf,
     isSpent,
     deleteAutomation,
@@ -734,7 +736,7 @@ function createRoutineDelivery(
   });
   for (const complete of waiting.splice(0)) complete(persistDelivery);
 
-  return fire;
+  return { fire, isDelivering: (id: string) => delivering.has(id) };
 }
 
 function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperations) {
@@ -1185,7 +1187,7 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
 export function createRoutines(deps: RoutinesDeps) {
   const operations = createRoutineOperations(deps);
   const maintenance = createRoutineMaintenance(deps, operations);
-  const fire = createRoutineDelivery(deps, operations, maintenance);
+  const delivery = createRoutineDelivery(deps, operations, maintenance);
   const { parseFields, view, create, writeRoutineUpdate, changed, act } = operations;
   const {
     pauseCaptain,
@@ -1215,17 +1217,8 @@ export function createRoutines(deps: RoutinesDeps) {
         return view(saved);
       }),
     act,
-    fire,
-    ...switchOperations(deps, {
-      serial,
-      delivering,
-      changed,
-      targetOf,
-      ownerOf,
-      requireTarget,
-      isSpent,
-      makeAutomation,
-    }),
+    fire: delivery.fire,
+    ...switchOperations(deps, operations, delivery),
     pauseCaptain,
     removeCaptain,
     seedDefaults,
@@ -1239,46 +1232,34 @@ export function createRoutines(deps: RoutinesDeps) {
 
 function switchOperations(
   { store, automations, now }: RoutinesDeps,
-  {
-    serial,
-    delivering,
-    changed,
-    targetOf,
-    ownerOf,
-    requireTarget,
-    isSpent,
-    makeAutomation,
-  }: {
-    serial: ReturnType<typeof createKeyedLock>;
-    delivering: ReadonlySet<string>;
-    changed: (id: string) => void;
-    targetOf: (r: Routine) => AutomationTarget | null;
-    ownerOf: (r: Routine) => RoutineOwner;
-    requireTarget: (r: Routine) => AutomationTarget;
-    isSpent: (schedule: Schedule) => boolean;
-    makeAutomation: (owner: RoutineOwner, r: Routine, enabled: boolean) => Promise<string>;
-  },
+  operations: RoutineOperations,
+  delivery: ReturnType<typeof createRoutineDelivery>,
 ) {
   async function preflightSchedules(owner: string) {
-    const enabled: string[] = [];
-    for (const routine of store.routinesOf(owner)) {
-      if (isSpent(routine.schedule)) continue;
-      try {
-        if ((await automations.get(requireTarget(routine))).enabled) enabled.push(routine.id);
-      } catch (error) {
-        throw new Error(
-          `Check Automation for routine ${routine.id} before switching: ${errorMessage(error)}. Repair or remove the routine first`,
-          { cause: error },
-        );
-      }
-    }
-    return enabled;
+    const enabled = await mapLimit(
+      store.routinesOf(owner),
+      MAINTENANCE_CONCURRENCY,
+      async (routine) => {
+        if (operations.isSpent(routine.schedule)) return null;
+        try {
+          return (await automations.get(operations.requireTarget(routine))).enabled
+            ? routine.id
+            : null;
+        } catch (error) {
+          throw new Error(
+            `Check Automation for routine ${routine.id} before switching: ${errorMessage(error)}. Repair or remove the routine first`,
+            { cause: error },
+          );
+        }
+      },
+    );
+    return enabled.filter((id) => id !== null);
   }
 
   // Repair targets that disappeared after preflight. Replacements always start
   // paused. Only the journal decides which schedules resume at the end.
   async function scheduleForMove(routine: Routine) {
-    const target = targetOf(routine);
+    const target = operations.targetOf(routine);
     if (target) {
       try {
         return { target, enabled: (await automations.get(target)).enabled };
@@ -1286,8 +1267,8 @@ function switchOperations(
         if (!isMissing(error)) throw error;
       }
     }
-    const owner = ownerOf(routine);
-    const automationId = await makeAutomation(owner, routine, false);
+    const owner = operations.ownerOf(routine);
+    const automationId = await operations.makeAutomation(owner, routine, false);
     store.updateRoutine(routine.id, { automationId }, now());
     return { target: { projectId: owner.homeProjectId, automationId }, enabled: false };
   }
@@ -1298,27 +1279,38 @@ function switchOperations(
     resume: boolean,
     warnings?: string[],
   ) {
-    for (const row of store.routinesOf(owner)) {
-      await serial(`routine:${row.id}`, async () => {
-        if (delivering.has(row.id)) throw new Error(`Routine ${row.id} delivery in flight; retry`);
-        const routine = store.routine(row.id);
-        if (!routine || isSpent(routine.schedule)) return;
-        const { target, enabled } = await scheduleForMove(routine);
-        const key = "resume:" + row.id;
-        if (resume) {
-          if (store.moveStep(source, key) && !enabled) await automations.resume(target);
-        } else if (enabled) {
-          store.markMoveStep(source, key);
-          await automations.pause(target);
-        }
-      }).catch((error: unknown) => {
-        if (!warnings) throw error;
-        warnings.push(
-          `Check routine ${row.id} with bb captain routine show ${row.id}: ${errorMessage(error)}`,
-        );
-      });
+    // Settle every mutation before the switch lock can be released, including
+    // when one target fails. Each operation holds its own routine lock.
+    const failures = await mapLimit(
+      store.routinesOf(owner),
+      MAINTENANCE_CONCURRENCY,
+      async (row) => {
+        return operations
+          .serial(`routine:${row.id}`, async () => {
+            if (delivery.isDelivering(row.id))
+              throw new Error(`Routine ${row.id} delivery in flight; retry`);
+            const routine = store.routine(row.id);
+            if (!routine || operations.isSpent(routine.schedule)) return;
+            const { target, enabled } = await scheduleForMove(routine);
+            const key = "resume:" + row.id;
+            if (resume) {
+              if (store.moveStep(source, key) && !enabled) await automations.resume(target);
+            } else if (enabled) {
+              store.markMoveStep(source, key);
+              await automations.pause(target);
+            }
+          })
+          .catch((error: unknown) => {
+            return `Check routine ${row.id} with bb captain routine show ${row.id}: ${errorMessage(error)}`;
+          });
+      },
+    );
+    for (const failure of failures) {
+      if (!failure) continue;
+      if (!warnings) throw new Error(failure);
+      warnings.push(failure);
     }
-    changed(owner);
+    operations.changed(owner);
   }
 
   return { preflightSchedules, switchSchedules };

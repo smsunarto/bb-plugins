@@ -468,12 +468,13 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   if (old.archivedAt !== null) await threads.unarchive({ threadId: source });
   if (pending.message) {
     // A failed parent update can leave successor metadata on a source child.
-    const crew = [];
-    for (const parent of [source, successor]) {
-      for (const archived of [false, true])
-        crew.push(...(await listChildren(bb, parent, archived)));
-    }
-    await moveCrew(deps, crew, successor, source);
+    const groups = await Promise.all([
+      listChildren(bb, source, false),
+      listChildren(bb, source, true),
+      listChildren(bb, successor, false),
+      listChildren(bb, successor, true),
+    ]);
+    await moveCrew(deps, groups.flat(), successor, source);
     store.bindMove(successor, source, null, from);
     registry.switched(successor, source);
   }
