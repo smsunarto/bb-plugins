@@ -1,3 +1,4 @@
+import { requestNewThread } from "../../lib/new-thread";
 import { SlidingDisclosure } from "./sliding-disclosure";
 import { familyPanelId } from "./thread-row-frame";
 import {
@@ -109,7 +110,10 @@ import { useAutomationThreadIds } from "../../hooks/use-automation-threads";
 import { repoChoices } from "../../lib/new-captain";
 import { MachineAppearanceProvider } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
-import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import {
+  CompactViewportOverrideProvider,
+  useIsCompactViewport,
+} from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { OverlayScrollbar } from "./overlay-scrollbar";
 import { CompactButton } from "@bb-plugins/ui/button";
@@ -716,11 +720,19 @@ function useNewThreadActions({
   captainProjectIds: ReadonlySet<string>;
 }) {
   const navigate = useBbNavigate();
+  const compact = useIsCompactViewport();
   const onNewThread = useCommittedEvent((projectId: string | null) => {
-    navigate.toCompose({
-      ...(projectId === null ? {} : { projectId }),
-      focusPrompt: true,
-    });
+    // The drawer closes on navigation. Restore focus to its trigger when the pill disappears.
+    const opener = compact ? document.querySelector<HTMLElement>('[data-sidebar="trigger"]') : null;
+    requestNewThread(
+      projectId,
+      () =>
+        navigate.toCompose({
+          ...(projectId === null ? {} : { projectId }),
+          focusPrompt: true,
+        }),
+      opener,
+    );
     onNavigate();
   });
   // The phone pill starts a thread in the project on screen, if any.

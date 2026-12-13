@@ -1,3 +1,4 @@
+import { requestNewThread } from "../../lib/new-thread";
 import { RailMenuContent, RailSubContent } from "./rail-menu";
 import { navigationLabel } from "./navigation-label";
 import { useState } from "react";
@@ -5,6 +6,7 @@ import {
   experimental_useSidebarNavigation as useNavigation,
   experimental_useSidebarNavigationSplit as useSplit,
   useSettings,
+  useBbContext,
   useSdk,
   type ExperimentalSidebarHeaderProps,
   type ExperimentalSidebarNavigationItem as Item,
@@ -41,6 +43,7 @@ export function RailHeader({
   controlSize,
   isCompactViewport,
 }: ExperimentalSidebarHeaderProps) {
+  const { projectId } = useBbContext();
   const { items, actions } = useNavigation();
   const item = items.find((i) => i.action.kind === "new-thread");
   const { splitProps } = useSplit("__bb__/new-thread");
@@ -148,7 +151,13 @@ export function RailHeader({
           aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
           disabled={item.isDisabled}
           onClick={(e) =>
-            actions.activate(item.id, { target: e.metaKey || e.ctrlKey ? "tab" : "current" })
+            e.metaKey || e.ctrlKey
+              ? actions.activate(item.id, { target: "tab" })
+              : requestNewThread(
+                  projectId,
+                  () => actions.activate(item.id, { target: "current" }),
+                  e.currentTarget,
+                )
           }
         >
           <Icon name="Plus" className="size-3.5" />

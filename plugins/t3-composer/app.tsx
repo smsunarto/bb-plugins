@@ -1,3 +1,4 @@
+import { NewThreadOverlay, openNewThread } from "./src/new-thread/overlay";
 import {
   definePluginApp,
   experimental_useComposerRenderer as useComposerRenderer,
@@ -43,6 +44,13 @@ function T3Composer() {
 }
 
 export default definePluginApp((app) => {
+  app.commands.register({
+    id: "new-thread",
+    title: "New thread",
+    defaultShortcut: { mod: true, key: "n" },
+    run: ({ projectId }) => openNewThread(projectId),
+  });
+  app.slots.experimental_appOverlay({ id: "new-thread", component: NewThreadOverlay });
   // BB's branch picker, styled like the machine selector beside it.
   app.contentScripts.register({
     id: "branch-picker-style",
