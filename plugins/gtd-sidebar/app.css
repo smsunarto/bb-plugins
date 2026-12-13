@@ -1038,15 +1038,6 @@
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--sidebar-border);
 }
-.gtd-dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--primary);
-}
 .gtd-rail-scroll {
   height: 100%;
   overflow-y: auto;
@@ -1088,4 +1079,18 @@
 }
 .gtd-menu-scroll:hover + .gtd-scrollbar[data-overflow="true"] > .gtd-scrollbar-thumb {
   opacity: 1;
+}
+.gtd-tile:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+.gtd-tile[aria-busy="true"],
+.gtd-tile:disabled {
+  opacity: 0.6;
+}
+.gtd-menu-dot[data-tone="warning"] {
+  background: var(--attention);
+}
+.gtd-menu-dot[data-tone="critical"] {
+  background: var(--destructive);
 }

@@ -239,8 +239,11 @@ const DropdownMenuItem = React.forwardRef<
 
     if (isCompactViewport) {
       const Comp = asChild ? Slot : "button";
+      // Radix types its item as a div. The sheet uses a button or a slotted child.
+      const compactProps: React.HTMLAttributes<HTMLElement> = domProps;
       return (
         <Comp
+          {...compactProps}
           ref={ref as React.RefCallback<HTMLButtonElement> | null}
           type={asChild ? undefined : "button"}
           role={role}
@@ -261,6 +264,8 @@ const DropdownMenuItem = React.forwardRef<
               clickEvent.preventDefault();
               return;
             }
+            compactProps.onClick?.(clickEvent);
+            if (clickEvent.defaultPrevented) return;
             const event = createSelectEvent();
             onSelect?.(event);
             if (!event.defaultPrevented) {

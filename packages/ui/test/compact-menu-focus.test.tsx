@@ -33,6 +33,40 @@ function expectKeyboardFocusOnly(rows: Element[]) {
 }
 
 describe("compact menu rows", () => {
+  test("compact items forward DOM props and respect click cancellation before selection", () => {
+    const calls: string[] = [];
+    render(
+      <CompactViewportOverrideProvider isCompactViewport>
+        <DropdownMenu open>
+          <DropdownMenuTrigger>Labels</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem
+              data-testid="rename"
+              aria-label="Rename label"
+              onClick={(e) => {
+                calls.push("click");
+                if (e.ctrlKey) e.preventDefault();
+              }}
+              onSelect={() => calls.push("select")}
+            >
+              Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled onClick={() => calls.push("disabled")}>
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </CompactViewportOverrideProvider>,
+    );
+    const item = screen.getByRole("menuitem", { name: "Rename label" });
+    expect(item.dataset.testid).toBe("rename");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    fireEvent.click(item, { ctrlKey: true });
+    expect(calls).toEqual(["click"]);
+    fireEvent.click(item);
+    expect(calls).toEqual(["click", "click", "select"]);
+  });
+
   test("dropdown items, checkbox items, radio items and destructive items fill on keyboard focus only", () => {
     render(
       <CompactViewportOverrideProvider isCompactViewport>

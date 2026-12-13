@@ -49,6 +49,19 @@ function items(
   ];
 }
 
+function setMedia(matches: (query: string) => boolean) {
+  window.matchMedia = (query) => ({
+    media: query,
+    matches: matches(query),
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  });
+}
+
 function mount(
   list = items(),
   options: {
@@ -64,16 +77,7 @@ function mount(
   coarsePointer = isCompactViewport,
 ): ReturnType<typeof renderSlot> {
   const { plugins, listPlugins, subscribe, ...sidebarNavigation } = options;
-  window.matchMedia = (query) => ({
-    media: query,
-    matches: coarsePointer && query === "(pointer: coarse)",
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent: () => true,
-  });
+  setMedia((query) => coarsePointer && query === "(pointer: coarse)");
   return renderSlot(
     { component: CapyNavigation },
     { isCompactViewport, placement: "list", experimental_Original: () => null },
@@ -100,6 +104,52 @@ afterEach(() => {
   window.matchMedia = originalMatchMedia;
 });
 
+describe("compact More sheets", () => {
+  for (const placement of ["rail", "list"] as const) {
+    it(placement + " exposes hidden destination status on the compact button", async () => {
+      const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+      const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");
+      setMedia((query) => query === COMPACT_VIEWPORT_QUERY);
+      const slot = renderSlot(
+        { component: placement === "rail" ? LinearRail : CapyNavigation },
+        { isCompactViewport: true, placement, experimental_Original: () => null },
+        {
+          sdk: {
+            subscribe: () => () => {},
+            plugins: { list: (async () => ({ plugins: [] })) as never },
+          },
+          sidebarNavigation: {
+            activeItemId: "__bb__/extensions",
+            items: items(
+              {},
+              {
+                isVisible: false,
+                isLoading: true,
+                badge: { label: "Update", tone: "warning" },
+                shortcut: { label: "Ctrl P", ariaKeyShortcuts: "Control+P" },
+              },
+            ),
+          },
+        },
+      );
+      fireEvent.click(slot.getByRole("button", { name: "More, Plugins: Update" }));
+      const entry = await slot.findByRole("menuitem", {
+        name: "Plugins · Update · Ctrl P",
+        busy: true,
+      });
+      assert.equal(entry.tagName, "BUTTON");
+      if (placement === "rail") {
+        assert.equal(entry.getAttribute("aria-current"), "page");
+        assert.equal(entry.getAttribute("aria-keyshortcuts"), "Control+P");
+      }
+      fireEvent.click(entry);
+      assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
+        { method: "activate", itemId: "__bb__/extensions", target: "current" },
+      ]);
+    });
+  }
+});
+
 describe("CapyNavigation", () => {
   it("draws Search as a row, in the order bb gives it", () => {
     assert.deepEqual(rowIds(mount()), ["__bb__/new-thread", SEARCH, "__bb__/extensions"]);
@@ -113,6 +163,20 @@ describe("CapyNavigation", () => {
     ]);
   });
 
+  it("announces all hidden badges and keeps the most urgent dot on More", () => {
+    const slot = mount(
+      items(
+        { isVisible: false, badge: { label: "Failed", tone: "critical" } },
+        { isVisible: false, badge: { label: "Update", tone: "warning" } },
+      ),
+    );
+    const more = slot.getByRole("button", {
+      name: "More, Search threads: Failed, Plugins: Update",
+    });
+    assert.ok(more.querySelector('[data-tone="critical"]'));
+    fireEvent.keyDown(more, { key: "Enter" });
+    assert.ok(slot.getByRole("menuitem", { name: "Search threads · Failed" }));
+  });
   it("moves Search under More when navigation settings hide it, like any item", () => {
     const slot = mount(items({ isVisible: false }, { isVisible: false }));
     assert.deepEqual(rowIds(slot), ["__bb__/new-thread"]);
@@ -610,6 +674,64 @@ describe("CapyNavigation", () => {
 });
 
 describe("Linear rail", () => {
+  it("keeps both header controls without a title even when New thread is hidden in lists", async () => {
+    const { RailHeader } = await import("../components/nav/rail-header.tsx");
+    const slot = renderSlot(
+      { component: RailHeader },
+      { width: 70, controlSize: 32, isCompactViewport: false },
+      {
+        sidebarNavigation: {
+          items: [
+            {
+              ...items()[0]!,
+              isVisible: false,
+              shortcut: { label: "Ctrl N", ariaKeyShortcuts: "Control+N" },
+            },
+          ],
+        },
+      },
+    );
+    assert.equal(slot.queryByText("Threads"), null);
+    assert.ok(slot.getByRole("button", { name: "Threads options" }));
+    const button = slot.getByRole("button", { name: "New thread · Ctrl N" });
+    // Vimium finds the icon-only control by its stable ID even with shortcut text.
+    assert.ok(button.matches('button[data-sidebar-navigation-item="__bb__/new-thread"]'));
+    fireEvent.click(button, { ctrlKey: true });
+    assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
+      { method: "activate", itemId: "__bb__/new-thread", target: "tab" },
+    ]);
+  });
+
+  it("exposes loading independently of disabled and announces hidden status", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    const slot = renderSlot(
+      { component: LinearRail },
+      { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
+      {
+        sdk: {
+          subscribe: () => () => {},
+          plugins: { list: (async () => ({ plugins: [] })) as never },
+        },
+        sidebarNavigation: {
+          items: items(
+            { isLoading: true, badge: { label: "3 results", count: 3 } },
+            { isDisabled: true, badge: { label: "Update", tone: "warning" } },
+          ),
+          activeItemId: "__bb__/extensions",
+        },
+      },
+    );
+    const search = slot.getByRole("button", { name: "Search threads · 3 results", busy: true });
+    fireEvent.click(search);
+    assert.equal(slot.inspection.sidebarNavigationCalls.length, 1);
+    const more = slot.getByRole("button", { name: "More, Plugins: Update", current: "page" });
+    assert.equal(slot.getByRole("navigation").querySelector(".gtd-dot"), null);
+    fireEvent.keyDown(more, { key: "Enter" });
+    assert.equal(
+      slot.getByRole("menuitem", { name: "Plugins · Update" }).getAttribute("aria-disabled"),
+      "true",
+    );
+  });
   it("moves conditional destinations between More and the rail as badges change", async () => {
     const { onRail } = await import("../components/nav/rail-header.tsx");
     const panel = item(

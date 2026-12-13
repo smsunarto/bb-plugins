@@ -1,4 +1,5 @@
 import { RailMenuContent, RailSubContent } from "./rail-menu";
+import { navigationLabel } from "./navigation-label";
 import { useState } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
@@ -65,90 +66,89 @@ export function RailHeader({
     }
   }
   const raw = String(values?.railVisibility ?? "");
-  const title = item?.shortcut ? "New thread (" + item.shortcut.label + ")" : "New thread";
+  const title = item && navigationLabel(item);
   return (
-    <div className="flex w-full min-w-0 items-center gap-1.5">
-      {width >= controlSize * 2 + 12 && (
-        <>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium" title="Threads">
-            Threads
-          </span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="gtd-tile"
-                aria-label="Threads options"
-                title={error ? "Could not save settings. Try again." : "Threads options"}
-              >
-                {error ? "!" : <Icon name="MoreHorizontal" className="size-3.5" />}
-              </button>
-            </DropdownMenuTrigger>
-            <RailMenuContent align="start">
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Customize rail</DropdownMenuSubTrigger>
-                <RailSubContent>
-                  {items
-                    .filter((i) => i.action.kind !== "new-thread")
-                    .map((i) => (
-                      <DropdownMenuSub key={i.id}>
-                        <DropdownMenuSubTrigger disabled={!values || saving}>
-                          <span className="max-w-48 truncate" title={i.label}>
-                            {i.label}
-                          </span>
-                        </DropdownMenuSubTrigger>
-                        <RailSubContent>
-                          <DropdownMenuRadioGroup
-                            value={visibility(raw, i.id)}
-                            onValueChange={(mode) =>
-                              void save({
-                                railVisibility: [
-                                  ...raw
-                                    .split(",")
-                                    .filter((part) => part && !part.startsWith(i.id + "=")),
-                                  i.id + "=" + mode,
-                                ].join(","),
-                              })
-                            }
-                          >
-                            {modes.map((mode) => (
-                              <DropdownMenuRadioItem key={mode} value={mode}>
-                                {mode}
-                              </DropdownMenuRadioItem>
-                            ))}
-                          </DropdownMenuRadioGroup>
-                        </RailSubContent>
-                      </DropdownMenuSub>
-                    ))}
-                </RailSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Display</DropdownMenuSubTrigger>
-                <RailSubContent>
-                  <DropdownMenuRadioGroup
-                    value={values?.groupThreadsByProject === false ? "flat" : "group"}
-                    onValueChange={(v) => void save({ groupThreadsByProject: v === "group" })}
-                  >
-                    <DropdownMenuRadioItem disabled={!values || saving} value="group">
-                      Group by project
-                    </DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem disabled={!values || saving} value="flat">
-                      Flat list
-                    </DropdownMenuRadioItem>
-                  </DropdownMenuRadioGroup>
-                </RailSubContent>
-              </DropdownMenuSub>
-            </RailMenuContent>
-          </DropdownMenu>
-        </>
+    <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
+      {width >= controlSize * 2 + 6 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="gtd-tile"
+              aria-label={
+                error ? "Threads options · Could not save settings. Try again." : "Threads options"
+              }
+              title={error ? "Could not save settings. Try again." : "Threads options"}
+            >
+              {error ? "!" : <Icon name="MoreHorizontal" className="size-3.5" />}
+            </button>
+          </DropdownMenuTrigger>
+          <RailMenuContent align="start">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Customize rail</DropdownMenuSubTrigger>
+              <RailSubContent>
+                {items
+                  .filter((i) => i.action.kind !== "new-thread")
+                  .map((i) => (
+                    <DropdownMenuSub key={i.id}>
+                      <DropdownMenuSubTrigger disabled={!values || saving}>
+                        <span className="max-w-48 truncate" title={i.label}>
+                          {i.label}
+                        </span>
+                      </DropdownMenuSubTrigger>
+                      <RailSubContent>
+                        <DropdownMenuRadioGroup
+                          value={visibility(raw, i.id)}
+                          onValueChange={(mode) =>
+                            void save({
+                              railVisibility: [
+                                ...raw
+                                  .split(",")
+                                  .filter((part) => part && !part.startsWith(i.id + "=")),
+                                i.id + "=" + mode,
+                              ].join(","),
+                            })
+                          }
+                        >
+                          {modes.map((mode) => (
+                            <DropdownMenuRadioItem key={mode} value={mode}>
+                              {mode}
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </DropdownMenuRadioGroup>
+                      </RailSubContent>
+                    </DropdownMenuSub>
+                  ))}
+              </RailSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Display</DropdownMenuSubTrigger>
+              <RailSubContent>
+                <DropdownMenuRadioGroup
+                  value={values?.groupThreadsByProject === false ? "flat" : "group"}
+                  onValueChange={(v) => void save({ groupThreadsByProject: v === "group" })}
+                >
+                  <DropdownMenuRadioItem disabled={!values || saving} value="group">
+                    Group by project
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem disabled={!values || saving} value="flat">
+                    Flat list
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </RailSubContent>
+            </DropdownMenuSub>
+          </RailMenuContent>
+        </DropdownMenu>
       )}
       {item && (
         <button
           type="button"
           {...splitProps}
           className="gtd-tile gtd-round"
+          data-sidebar-navigation-item={item.id}
           title={title}
-          aria-label="New thread"
+          aria-label={title}
+          aria-busy={item.isLoading || undefined}
           aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
           disabled={item.isDisabled}
           onClick={(e) =>
