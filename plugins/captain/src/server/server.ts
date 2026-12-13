@@ -81,6 +81,13 @@ function buildCheckOptions(options: StartOptions): CheckOptions {
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const store = openStore(bb);
+  // BB queues assignment notices even for muted children. Hold ordinary dispatch
+  // through delivery. Explicit Send-now of the verified continuation bypasses hooks.
+  bb.experimental_hooks.on("message.dispatch", ({ thread }) =>
+    store.holdsDispatch(thread.id)
+      ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
+      : { action: "proceed" },
+  );
   const notes = openNotes(bb);
   const registry = createRegistry(store);
   const drive = createDrive();

@@ -30,12 +30,16 @@ export function switchModelCommand(deps: CommandDeps) {
     run({ options }, ctx) {
       return guard("captain switch-model", options.json, async () => {
         const address = options.captain?.trim();
-        const pending = address && deps.store.modelMove(address);
+        const pending =
+          address && (deps.store.modelMove(address) ?? deps.store.pendingDelivery(address));
         const { captain } = await actingFor(deps, ctx, {
           switching: true,
           captain: pending && pending.message ? pending.successor : address,
         });
-        const source = deps.store.modelMove(captain.threadId)?.source ?? captain.threadId;
+        const source =
+          deps.store.modelMove(captain.threadId)?.source ??
+          deps.store.pendingDelivery(captain.threadId)?.source ??
+          captain.threadId;
         if (options.abort) {
           if (
             !address ||
@@ -54,6 +58,11 @@ export function switchModelCommand(deps: CommandDeps) {
                 warnings,
               );
             } catch (error) {
+              if (deps.store.pendingDelivery(source))
+                return refuseWith(
+                  "Switch already committed",
+                  "rerun switch-model with the same arguments to deliver the continuation",
+                );
               return refuseWith(errorMessage(error), "resolve the error and repeat --abort");
             }
           });
@@ -86,7 +95,9 @@ export function switchModelCommand(deps: CommandDeps) {
           } catch (error) {
             return refuseWith(
               errorMessage(error),
-              `resolve the error and rerun switch-model with the same arguments, or undo a pending move with bb captain switch-model --captain ${source} --abort`,
+              deps.store.pendingDelivery(source)
+                ? "rerun switch-model with the same arguments to deliver the continuation"
+                : `resolve the error and rerun switch-model with the same arguments, or undo a pending move with bb captain switch-model --captain ${source} --abort`,
             );
           }
         });
@@ -96,9 +107,30 @@ export function switchModelCommand(deps: CommandDeps) {
 }
 
 async function move(deps: CommandDeps, source: string, name: string, target: Target, dry: boolean) {
+  const settings = JSON.stringify(target);
+  const delivery = deps.store.pendingDelivery(source);
+  if (delivery) {
+    if (delivery.settings !== settings)
+      throw new Error(`Finish the pending switch to ${delivery.settings} first`);
+    if (!dry) await release(deps, source, delivery.successor, delivery.message, name, target);
+    return {
+      plan: [`Deliver continuation to ${delivery.successor}`],
+      successor: delivery.successor,
+    };
+  }
+  return transfer(deps, source, name, target, dry, settings);
+}
+
+async function transfer(
+  deps: CommandDeps,
+  source: string,
+  name: string,
+  target: Target,
+  dry: boolean,
+  settings: string,
+) {
   const { bb, store, registry } = deps;
   const threads = bb.sdk.threads;
-  const settings = JSON.stringify(target);
   const pending = store.modelMove(source);
   if (store.moveStep(source, "aborting")) throw new Error("Abort in progress. Repeat --abort");
   if (pending && pending.settings !== settings)
@@ -134,8 +166,6 @@ async function move(deps: CommandDeps, source: string, name: string, target: Tar
     store.bindMove(source, threadId, message, to);
     registry.switched(source, threadId);
   }
-  // Reparenting can start a turn with a bb system notice. Deliver the handoff first.
-  await release(deps, source, threadId, message, name, target);
   // Re-read remaining children on retry. Metadata is written before the parent,
   // so a failed update always leaves the child discoverable under the source.
   await moveCrew(deps, crew, source, threadId);
@@ -158,7 +188,8 @@ async function move(deps: CommandDeps, source: string, name: string, target: Tar
     await threads.archive({ threadId: source });
   }
   await deps.routines.switchSchedules(source, threadId, true);
-  store.finishMove(source);
+  store.finishMove(source, "commit");
+  if (store.pendingDelivery(source)) await release(deps, source, threadId, message, name, target);
   return { plan: [`${source} → ${threadId} ${settings}`], successor: threadId };
 }
 
@@ -274,14 +305,15 @@ async function preview(
       `Rebind captains (including hidden state), captain_icons, notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
     );
   }
-  if (!store.moveStep(source, "sent"))
-    plan.push("Deliver continuation (NOTES.md and bb captain status --all)");
   for (const c of crew)
     plan.push(`Move ${c.id} parent and crew metadata, keep notifications ${c.parentNotifications}`);
   if (!store.moveStep(source, "unmarked")) plan.push("Remove old captain metadata");
   if (old.archivedAt === null) plan.push("Archive " + source);
   plan.push(...scheduleRestores(store, source, Boolean(move?.message), schedules, deps.now()));
   plan.push("Clear move journal");
+  if (!store.moveStep(source, "sent"))
+    plan.push("Deliver continuation (NOTES.md and bb captain status --all)");
+
   return { plan, successor: successor ?? null };
 }
 
@@ -349,14 +381,15 @@ function verifyHeld(row: QueueRow | undefined, text: string, id: string | undefi
   if (
     !row ||
     (id !== undefined && row.id !== id) ||
-    row.waitingOn?.kind !== "time" ||
+    (row.waitingOn?.kind !== "time" &&
+      !(row.waitingOn?.kind === "plugin" && row.waitingOn.pluginId === "captain")) ||
     row.content.length !== 1 ||
     block?.type !== "text" ||
     block.text !== text ||
     row.groupWithNext ||
     block.mentions.length !== 0
   )
-    throw new Error("Held continuation mismatch. Restore the original message or abort");
+    throw new Error("Held continuation mismatch. Restore the original message");
   return row.id;
 }
 
@@ -387,8 +420,13 @@ async function prepareSuccessor(
     store.recordHeld(source, expected);
     rows = await threads.queuedMessages.list({ threadId });
   }
-  if (rows.length !== 1) throw new Error("Expected only the held continuation");
-  const message = verifyHeld(rows[0], text, expected);
+  const message = verifyHeld(
+    expected
+      ? rows.find((row) => row.id === expected)
+      : rows.find((row) => row.content[0]?.type === "text" && row.content[0].text === text),
+    text,
+    expected,
+  );
   store.recordHeld(source, message);
   const warning = (await markPersonFacing(bb, threadId)) ?? (await setPushLevel(bb, threadId));
   if (warning) throw new Error(warning);
@@ -411,28 +449,20 @@ function requireIdleCrew(crew: Awaited<ReturnType<typeof listChildren>>) {
 }
 
 async function release(
-  { bb, store, files }: CommandDeps,
+  { bb, store, files, now }: CommandDeps,
   source: string,
   threadId: string,
   message: string,
   name: string,
   target: Target,
 ) {
-  if (store.moveStep(source, "sent")) return;
   const threads = bb.sdk.threads;
   const rows = await threads.queuedMessages.list({ threadId });
   const text = files.read("continuation", { name, source });
-  if (rows.length) {
-    if (rows.length !== 1) throw new Error("Unexpected messages alongside held continuation");
-    verifyHeld(rows[0], text, message);
-    const result = await threads.queuedMessages.send({
-      threadId,
-      queuedMessageId: message,
-      mode: "auto",
-    });
-    if (result.delivery !== "sent")
-      throw new Error("Continuation still queued; retry after delivery");
-  } else {
+  let held = rows.find((row) => row.id === message);
+  if (!held) {
+    if (rows.some((row) => row.content[0]?.type === "text" && row.content[0].text === text))
+      throw new Error("Held continuation ID changed");
     // A missing row can mean a lost acknowledgement or a deletion. Only
     // replace it when the full timeline proves the message never landed.
     const timeline = await withDeadline(
@@ -452,13 +482,27 @@ async function release(
         model: target.model,
         reasoningLevel: target.reasoningLevel,
         permissionMode: "full",
+        sendAt: now() + 365 * 86400000,
         input: [{ type: "text", text, mentions: [] }],
       });
-      if (result.delivery !== "sent")
-        throw new Error("Replacement continuation queued; retry after delivery");
+      if (result.delivery !== "queued") throw new Error("Could not hold replacement continuation");
+      held = result.queuedMessage;
+      message = held.id;
+      store.replaceDelivery(source, message);
     }
   }
-  store.markMoveStep(source, "sent");
+  if (held) {
+    verifyHeld(held, text, message);
+    const result = await threads.queuedMessages.send({
+      threadId,
+      queuedMessageId: message,
+      mode: "auto",
+    });
+    if (result.delivery !== "sent")
+      throw new Error("Continuation still queued; retry after delivery");
+  }
+  store.delivered(source);
+  void bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
 }
 
 // Rollback is retryable too. Keep both IDs guarded until the last external
@@ -501,7 +545,7 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   // the very routine commands needed to repair it. Report each failure.
   const warnings: string[] = [];
   await deps.routines.switchSchedules(source, source, true, warnings);
-  store.finishMove(source);
+  store.finishMove(source, "abort");
   bb.rpc.experimental_invalidate([
     CAPTAINS_TAG,
     HIDDEN_CAPTAINS_TAG,

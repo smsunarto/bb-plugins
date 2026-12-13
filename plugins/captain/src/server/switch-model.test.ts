@@ -1,5 +1,7 @@
+import { makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { renameSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { openStore } from "./store.ts";
 import { test, expect } from "vitest";
 import {
   captainHost,
@@ -156,9 +158,7 @@ test("dry run, transactional rollback and retry across a failed archive", async 
   writeFileSync(file, "new");
   const remaining = await host.runCli([...args, id, "--dry-run"]);
   expect(remaining.stdout).toContain("Archive " + id);
-  expect(remaining.stdout).not.toMatch(
-    /Spawn|Copy|Rebind|Deliver continuation|Remove old captain metadata/,
-  );
+  expect(remaining.stdout).not.toMatch(/Spawn|Copy|Rebind|Remove old captain metadata/);
   expect(db.prepare("SELECT * FROM last_seen").get()).toEqual({
     captain_id: next,
     client: "desktop",
@@ -186,17 +186,81 @@ test("a busy Captain is never moved, and a failed release retries only the recor
   expect(host.threads.size).toBe(1);
   host.queued.delete(id);
   expect((await host.runCli([...args, id])).stderr).toContain("claimed");
-  const next = host.server.store.modelMove(id)!.successor;
-  expect(host.threads.get(id)?.archivedAt).toBeNull();
+  const next = host.server.store.pendingDelivery(id)!.successor;
+  expect(host.threads.get(id)?.archivedAt).toBeTruthy();
   expect(
     (await host.runCli([...args.map((a) => (a === "medium" ? "high" : a)), "Plugins"])).stderr,
   ).toContain("pending switch");
+  expect(host.server.store.modelMove(id)).toBeNull();
+  const reopened = openStore(host.bb);
+  expect(reopened.holdsDispatch(next)).toBe(true);
+  expect(reopened.pendingDelivery(id)?.successor).toBe(next);
+  expect((await host.runCli(["switch-model", "--captain", id, "--abort"])).stderr).toContain(
+    "already committed",
+  );
   options.queueSendDown = false;
-  expect((await host.runCli([...args, "Plugins"])).exitCode).toBe(0);
+  expect((await host.runCli([...args, id])).exitCode).toBe(0);
+  expect(host.server.store.pendingDelivery(next)).toBeNull();
   expect(host.threads.size).toBe(2);
   expect(host.released).toEqual([
     expect.objectContaining({ threadId: next, registered: true, marked: true }),
   ]);
+});
+
+test("continuation starts after commit ahead of assignment notices and genuine messages", async () => {
+  const host = await captainHost();
+  const id = await newCaptain(host);
+  host.addThread({
+    id: "thr_member",
+    parentThreadId: id,
+    status: "idle",
+    parentNotifications: "stuck",
+  });
+  const { store } = host.server;
+  const hook = host.harness.inspection.registrations.hooks["message.dispatch"]!;
+  const dispatch = (threadId: string, initiator: "user" | "system") =>
+    hook(
+      makeMessageDispatchHookContext({ thread: makeThreadResponse({ id: threadId }), initiator }),
+    );
+  const arrivals = [
+    queuedRow("qm_notice", "[bb system] Assigned", { kind: "plugin" }),
+    queuedRow("qm_real", "Please check the build", { kind: "plugin" }),
+  ];
+  host.harness.sdk.stub(
+    "threads.update",
+    async (patch: { threadId: string; parentThreadId: string }) => {
+      host.updateThread(patch.threadId, patch);
+      const next = patch.parentThreadId;
+      expect(await dispatch(next, "system")).toMatchObject({ action: "wait" });
+      expect(await dispatch(next, "user")).toMatchObject({ action: "wait" });
+      host.queued.get(next)!.push(...arrivals);
+      return host.threads.get(patch.threadId) as never;
+    },
+  );
+  let first = "";
+  host.harness.sdk.stub(
+    "threads.queuedMessages.send",
+    async ({ threadId, queuedMessageId }: { threadId: string; queuedMessageId: string }) => {
+      expect(store.modelMove(threadId)).toBeNull();
+      store.requireAvailable(threadId);
+      expect(store.pendingDelivery(id)?.message).toBe(queuedMessageId);
+      expect(await dispatch(threadId, "system")).toMatchObject({ action: "wait" });
+      const rows = host.queued.get(threadId)!;
+      first = rows.find((row) => row.id === queuedMessageId)!.text;
+      host.queued.set(
+        threadId,
+        rows.filter((row) => row.id !== queuedMessageId),
+      );
+      return { delivery: "sent" } as never;
+    },
+  );
+  const result = await host.runCli([...args, id]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(first).toContain("continuation");
+  const next = host.server.registry.byName("Plugins")!.threadId;
+  expect(host.queued.get(next)).toEqual(arrivals);
+  expect(await dispatch(next, "user")).toMatchObject({ action: "proceed" });
+  expect(await dispatch(next, "system")).toMatchObject({ action: "proceed" });
 });
 
 test("a failed reparent resumes from the remaining children without a second spawn", async () => {
@@ -213,8 +277,7 @@ test("a failed reparent resumes from the remaining children without a second spa
   expect((await host.runCli([...args, id])).stderr).toContain("threads.update timed out");
   const next = host.server.store.modelMove(id)!.successor;
   expect(host.threads.get(id)?.archivedAt).toBeNull();
-  // A parent change can wake the successor, so the continuation must already be sent.
-  expect(host.released.filter((row) => row.threadId === next)).toHaveLength(1);
+  expect(host.released.filter((row) => row.threadId === next)).toHaveLength(0);
   host.sdkFailing.delete("threads.update");
   expect((await host.runCli([...args, "Plugins"])).exitCode).toBe(0);
   expect(host.released.filter((row) => row.threadId === next)).toHaveLength(1);
@@ -296,15 +359,15 @@ test("a lost queue row does not count as delivered", async () => {
   const id = await newCaptain(host);
   host.queued.delete(id);
   await host.runCli([...args, id]);
-  const next = host.server.store.modelMove(id)!.successor;
+  const next = host.server.store.pendingDelivery(id)!.successor;
   host.queued.delete(next);
   host.sendFails.add(next);
   options.queueSendDown = false;
   expect((await host.runCli([...args, id])).exitCode).toBe(1);
-  expect(host.threads.get(id)?.archivedAt).toBeNull();
+  expect(host.threads.get(id)?.archivedAt).toBeTruthy();
   host.sendFails.clear();
   expect((await host.runCli([...args, id])).exitCode).toBe(0);
-  expect(host.sent.some((s) => s.threadId === next && s.text.includes("continuation"))).toBe(true);
+  expect(host.released.filter((r) => r.threadId === next)).toHaveLength(1);
 });
 
 test("a failed cutover holds routine fires and crew reports until retry", async () => {
@@ -442,14 +505,17 @@ test.each(["prebind", "edited", "replaced"] as const)(
     if (stage === "prebind") host.sdkFailing.add("projects.get");
     else options.queueSendDown = true;
     expect((await host.runCli([...args, id])).exitCode).toBe(1);
-    const next = host.server.store.modelMove(id)!.successor;
+    const next =
+      stage === "prebind"
+        ? host.server.store.modelMove(id)!.successor
+        : host.server.store.pendingDelivery(id)!.successor;
     const row = host.queued.get(next)![0]!;
     options.queueSendDown = false;
     if (stage === "replaced") row.id = "qm_other";
     else row.content[0]!.text = "unrelated message";
     host.sdkFailing.clear();
     expect((await host.runCli([...args, id])).exitCode).toBe(1);
-    expect(host.threads.get(id)?.archivedAt).toBeNull();
+    expect(host.threads.get(id)?.archivedAt === null).toBe(stage === "prebind");
     expect(host.released.some((r) => r.threadId === next)).toBe(false);
   },
 );
@@ -472,7 +538,7 @@ test("preview skips an expired paused one-shot", async () => {
   expect(plan.stdout).not.toContain("Resume routine " + routine.id);
 });
 
-test.each(["pause", "copy", "reparent", "release", "archive", "resume"] as const)(
+test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
   "abort at %s restores the original Captain",
   async (stage) => {
     const options = { queueSendDown: false };
@@ -499,7 +565,6 @@ test.each(["pause", "copy", "reparent", "release", "archive", "resume"] as const
     if (stage === "pause") host.automations.failNext.add("automations_pause");
     if (stage === "copy") host.sdkFailing.add("projects.get");
     if (stage === "reparent") host.sdkFailing.add("threads.update");
-    if (stage === "release") options.queueSendDown = true;
     if (stage === "archive") host.archiveFails.add(id);
     if (stage === "resume") host.automations.failNext.add("automations_resume");
     const failed = await host.runCli([...args, id]);
