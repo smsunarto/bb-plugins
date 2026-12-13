@@ -1,18 +1,25 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { retainUnchangedThreads } from "../lib/stable-threads";
 
-/**
- * `threads` with each unchanged thread kept as the object the last render
- * returned, so memoized rows skip. A rebuilt but equal list returns the stored
- * one; only a real data change stores a new list, which costs one extra pass
- * of the calling component's body.
- */
-export function useStableThreads(
-  threads: readonly PluginSidebarThread[],
-): readonly PluginSidebarThread[] {
-  const [stable, setStable] = useState(threads);
-  const retained = useMemo(() => retainUnchangedThreads(stable, threads), [stable, threads]);
-  if (retained !== stable) setStable(retained);
+type Threads = readonly PluginSidebarThread[];
+
+// Only committed renders advance the cache. An interrupted update must not
+// evict the identities of rows still on screen.
+function createThreadCache(initial: Threads) {
+  let committed = initial;
+  return {
+    select: (threads: Threads) => retainUnchangedThreads(committed, threads),
+    commit(threads: Threads) {
+      committed = threads;
+    },
+  };
+}
+
+/** Reuse unchanged rows without scheduling a second render of the inbox. */
+export function useStableThreads(threads: Threads): Threads {
+  const [cache] = useState(() => createThreadCache(threads));
+  const retained = useMemo(() => cache.select(threads), [cache, threads]);
+  useLayoutEffect(() => cache.commit(retained), [cache, retained]);
   return retained;
 }

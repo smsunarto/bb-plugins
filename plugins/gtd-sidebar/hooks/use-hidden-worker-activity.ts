@@ -177,21 +177,20 @@ export function useHiddenWorkerActivity(
     refreshNowRef.current?.();
   }, []);
 
-  const enrichedThreads = useMemo(
-    () =>
-      threads.map((thread) => {
-        const workers = counts.get(thread.id) ?? 0;
-        if (workers === 0) return thread;
-        return {
-          ...thread,
-          activity: {
-            ...thread.activity,
-            backgroundAgents: thread.activity.backgroundAgents + workers,
-          },
-        };
-      }),
-    [threads, counts],
-  );
+  const enrichedThreads = useMemo(() => {
+    if (counts.size === 0) return threads;
+    return threads.map((thread) => {
+      const workers = counts.get(thread.id) ?? 0;
+      if (workers === 0) return thread;
+      return {
+        ...thread,
+        activity: {
+          ...thread.activity,
+          backgroundAgents: thread.activity.backgroundAgents + workers,
+        },
+      };
+    });
+  }, [threads, counts]);
 
   return useMemo(() => ({ threads: enrichedThreads, refresh }), [enrichedThreads, refresh]);
 }
