@@ -1,4 +1,3 @@
-import { PopupComposer, draftKey, useDraftDestination, saveSelection } from "./selection";
 import { useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -6,6 +5,7 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   useBbNavigate,
   type NewThreadRequest,
+  type ComposerSelection,
 } from "@get-bb/plugin-sdk/app";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -28,14 +28,15 @@ export function measureSheet(body: HTMLDivElement) {
 }
 
 export default function Popup({
-  projectId,
+  draftKey,
+  seed,
   close,
 }: {
-  projectId: string | null;
+  draftKey: string;
+  seed: ComposerSelection;
   close: (restore: boolean) => void;
 }) {
   const titleId = useId();
-  const { seed, localPick, pickerEvents } = useDraftDestination();
   const navigate = useBbNavigate();
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +49,6 @@ export default function Popup({
     setSending(true);
     try {
       const result = await start.mutate(request);
-      saveSelection(null);
       close(false);
       navigate.toThread(result.threadId);
     } catch (cause) {
@@ -67,21 +67,20 @@ export default function Popup({
           {error}
         </p>
       )}
-      <PopupComposer.Provider value={localPick}>
-        <Composer
-          draftKey={draftKey}
-          defaultProjectId={seed?.projectId ?? projectId ?? undefined}
-          defaultEnvironment={seed?.environment}
-          defaultProviderId={seed?.providerId}
-          defaultModel={seed?.model}
-          defaultReasoningLevel={seed?.reasoningLevel}
-          defaultPermissionMode={seed?.permissionMode}
-          defaultServiceTier={seed?.serviceTier}
-          layout="document"
-          focusRequest={1}
-          onSubmit={submit}
-        />
-      </PopupComposer.Provider>
+
+      <Composer
+        draftKey={draftKey}
+        defaultProjectId={seed.projectId}
+        defaultEnvironment={seed.environment}
+        defaultProviderId={seed.providerId}
+        defaultModel={seed.model}
+        defaultReasoningLevel={seed.reasoningLevel}
+        defaultPermissionMode={seed.permissionMode}
+        defaultServiceTier={seed.serviceTier}
+        layout="document"
+        focusRequest={1}
+        onSubmit={submit}
+      />
     </>
   );
   const icon = <Icon name="X" className="size-4" />;
@@ -97,7 +96,7 @@ export default function Popup({
       >
         <div
           data-t3-new-thread=""
-          {...pickerEvents}
+
           className="min-h-0 overflow-y-auto px-3 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <div ref={measureSheet} className="grid grid-cols-[minmax(0,1fr)] gap-1">
@@ -136,7 +135,7 @@ export default function Popup({
         hideCloseButton
         aria-describedby={undefined}
         data-t3-new-thread=""
-        {...pickerEvents}
+
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {

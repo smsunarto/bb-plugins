@@ -13,7 +13,6 @@ import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { measureSheet } from "./popup";
-import { draftKey, readSelection } from "./selection";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
 const options = {
@@ -79,6 +78,7 @@ function TestComposer(props: NewThreadComposerProps) {
       </TestHandle.Provider>
       <button onClick={() => setSelection({ ...options })}>{selection.projectId}</button>
       <textarea
+        data-draft-key={key}
         aria-label="Prompt"
         value={text}
         onChange={(e) => {
@@ -117,9 +117,9 @@ async function mount() {
     {},
   );
   onTestFinished(() => slot.unmount());
-  return async () => {
+  return async (projectId = "proj_a") => {
     await act(async () => {
-      await command.run({ projectId: "proj_a" } as PluginCommandContext);
+      await command.run({ projectId } as PluginCommandContext);
     });
   };
 }
@@ -159,31 +159,48 @@ it("restores the typed draft and destination after unmount and forwards the requ
     origin: "plugin",
     originPluginId: "t3-composer",
   });
-  expect(readSelection()).toBeNull();
+  await open();
+  expect(await screen.findByText("proj_a")).toBeTruthy();
+  expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
 });
 
-it("keeps the picked destination when an idle second popup receives the draft", async () => {
+it("retains an inherited project when reopening from another thread until the draft is emptied", async () => {
+  const open = await mount();
+  await open("proj_inherited");
+  const prompt = await screen.findByLabelText("Prompt");
+  fireEvent.change(prompt, { target: { value: "Inherited project only" } });
+  fireEvent.keyDown(prompt, { key: "Escape" });
+  await waitFor(() => expect(prompt.isConnected).toBe(false));
+  await open("proj_personal");
+  const restored = await screen.findByDisplayValue("Inherited project only");
+  expect(screen.getByText("proj_inherited")).toBeTruthy();
+  fireEvent.change(restored, { target: { value: "" } });
+  fireEvent.click(screen.getByLabelText("Close"));
+  await open("proj_personal");
+  expect(await screen.findByText("proj_personal")).toBeTruthy();
+});
+
+it("isolates both text and picker state across two tab overlays", async () => {
   const open = await mount();
   await mount();
   await open();
   const [a, b] = await screen.findAllByLabelText("Prompt");
-  const [pick] = screen.getAllByText("proj_a");
-  fireEvent.click(pick!);
-  expect(readSelection()?.projectId).toBe("proj_b");
+  const key = a!.dataset.draftKey!;
+  expect(key).not.toBe(b!.dataset.draftKey);
+  fireEvent.click(screen.getAllByText("proj_a")[0]!);
   fireEvent.change(a!, { target: { value: "Project 417 only" } });
-  fireEvent(
-    window,
-    new StorageEvent("storage", { key: draftKey, newValue: localStorage.getItem(draftKey) }),
-  );
-  expect((b as HTMLTextAreaElement).value).toBe("Project 417 only");
-  expect(readSelection()?.projectId).toBe("proj_b");
+  fireEvent(window, new StorageEvent("storage", { key, newValue: localStorage.getItem(key) }));
+  expect((b as HTMLTextAreaElement).value).toBe("");
+  fireEvent.change(b!, { target: { value: "Personal only" } });
   const [closeA, closeB] = screen.getAllByLabelText("Close");
   fireEvent.click(closeB!);
   fireEvent.click(closeA!);
   await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
-  await open();
-  expect(screen.getAllByDisplayValue("Project 417 only")).toHaveLength(2);
-  expect(screen.getAllByText("proj_b")).toHaveLength(2);
+  await open("proj_personal");
+  const first = await screen.findByDisplayValue("Project 417 only");
+  const second = screen.getByDisplayValue("Personal only");
+  expect(first.closest('[role="dialog"]')?.textContent).toContain("proj_b");
+  expect(second.closest('[role="dialog"]')?.textContent).toContain("proj_a");
 });
 
 it("focuses the full-page draft for the command and sidebar without mounting another editor", async () => {

@@ -1,4 +1,5 @@
-import { NewThreadOverlay, openNewThread } from "./src/new-thread/overlay";
+import { useImperativeHandle, useContext } from "react";
+import { PopupComposer, NewThreadOverlay, openNewThread } from "./src/new-thread/overlay";
 import {
   definePluginApp,
   experimental_useComposerRenderer as useComposerRenderer,
@@ -9,8 +10,7 @@ import { useCaptainProjectGuard } from "./src/captain-projects/useCaptainProject
 // workaround:t3-composer/prompt-stack-banner-chrome begin
 import { mountPromptStackBannerStyle } from "./src/prompt-stack-banner-style";
 // workaround:t3-composer/prompt-stack-banner-chrome end
-import { usePopupSelection } from "./src/new-thread/selection";
-import { ComposerHandleProvider, usePickerComposer } from "./src/composer-handle";
+import { ComposerHandleProvider, useComposerHandle } from "./src/composer-handle";
 import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import "./src/composer.css";
@@ -21,7 +21,8 @@ import "./src/hidden-prompt-stack-cards.css";
 
 /** Applies setting keywords and remembers the popup's selections. */
 function ComposerSettings() {
-  usePopupSelection(usePickerComposer().selection);
+  const composer = useComposerHandle();
+  useImperativeHandle(useContext(PopupComposer), () => composer, [composer]);
   useSettingKeywords();
   return null;
 }

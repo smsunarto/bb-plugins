@@ -1,4 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { createContext, lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+
+export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
 
 const Popup = lazy(() => import("./popup"));
 const eventName = "t3-composer:new-thread";
@@ -8,6 +11,13 @@ export function openNewThread(projectId: string | null) {
 }
 
 export function NewThreadOverlay() {
+  // The overlay lives for the tab. Keep its SDK storage key and destination
+  // together across popup unmounts, independent of other windows.
+  const [draftKey] = useState(
+    () => "t3-composer:new-thread:" + crypto.getRandomValues(new Uint32Array(4)).join("-"),
+  );
+  const [selection, setSelection] = useState<ComposerSelection | null>(null);
+  const composer = useRef<PluginComposerApi>(null);
   const [request, setRequest] = useState<{
     projectId: string | null;
     opener: HTMLElement | null;
@@ -42,13 +52,19 @@ export function NewThreadOverlay() {
   if (!request) return null;
   return (
     <Suspense fallback={null}>
-      <Popup
-        projectId={request.projectId}
-        close={(restore) => {
-          setRequest(null);
-          if (restore) requestAnimationFrame(() => request.opener?.focus({ preventScroll: true }));
-        }}
-      />
+      <PopupComposer.Provider value={composer}>
+        <Popup
+          draftKey={draftKey}
+          seed={selection ?? { projectId: request.projectId ?? undefined }}
+          close={(restore) => {
+            const current = composer.current;
+            setSelection(restore && current && !current.isEmpty ? current.selection : null);
+            setRequest(null);
+            if (restore)
+              requestAnimationFrame(() => request.opener?.focus({ preventScroll: true }));
+          }}
+        />
+      </PopupComposer.Provider>
     </Suspense>
   );
 }
