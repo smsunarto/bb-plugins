@@ -601,8 +601,8 @@ describe("T3 Code model picker", () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
       const search = await openModelPicker(slot);
-      fireEvent.change(search, { target: { value: "luna" } });
-      expect(await slot.findByText("GPT-6-Luna")).toBeTruthy();
+      fireEvent.change(search, { target: { value: "gpt-6-luna" } });
+      expect(await slot.findByText("GPT 6 Luna")).toBeTruthy();
       expect(slot.queryByText("Sonnet 5.5")).toBeNull();
       fireEvent.keyDown(search, { key: "Enter" });
       await waitFor(() =>
@@ -621,7 +621,7 @@ describe("T3 Code model picker", () => {
     try {
       const search = await openModelPicker(slot);
       fireEvent.change(search, { target: { value: "luna" } });
-      expect(await slot.findByText("GPT-6-Luna")).toBeTruthy();
+      expect(await slot.findByText("GPT 6 Luna")).toBeTruthy();
       expect(fireEvent.keyDown(search, { key: "Enter", keyCode: 229 })).toBe(true);
       expect(fireEvent.keyDown(search, { key: "Enter", isComposing: true })).toBe(true);
       expect(slot.composer.selections).toHaveLength(0);
@@ -686,8 +686,8 @@ describe("T3 Code model picker", () => {
     try {
       const search = await openModelPicker(slot);
       fireEvent.change(search, { target: { value: "luna" } });
-      const first = await slot.findByRole("option", { name: /GPT-6-Luna/ });
-      const second = slot.getByRole("option", { name: /GPT-5.6-Luna/ });
+      const first = await slot.findByRole("option", { name: /GPT 6 Luna/ });
+      const second = slot.getByRole("option", { name: /GPT 5.6 Luna/ });
       expect(rank).toHaveBeenCalled();
       rank.mockClear();
       fireEvent.keyDown(search, { key: "ArrowDown" });
@@ -855,7 +855,7 @@ describe("T3 Code model picker", () => {
       expect(document.activeElement).toBe(slot.getAllByRole("option")[1]);
       // Another provider's tab does not outlive the sheet.
       fireEvent.click(slot.getByRole("button", { name: "Codex" }));
-      expect(await slot.findByRole("option", { name: /GPT-6-Luna/ })).toBeTruthy();
+      expect(await slot.findByRole("option", { name: /GPT 6 Luna/ })).toBeTruthy();
       fireEvent.keyDown(sheet, { key: "Escape" });
       await waitFor(() => expect(sheet.getAttribute("data-state")).toBe("closed"));
       // The closed sheet stays mounted, but its jump keys do not pick models.
@@ -1214,7 +1214,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     const draft = await mountComposer({}, undefined, draftOptions);
     const draftSearch = await openModelPicker(draft.slot);
     fireEvent.change(draftSearch, { target: { value: "luna" } });
-    expect(await draft.slot.findByText("GPT-6-Luna")).toBeTruthy();
+    expect(await draft.slot.findByText("GPT 6 Luna")).toBeTruthy();
     draft.slot.lifecycle.unmount();
 
     const options = pickerOptions(OPUS_HIGH);
@@ -1240,7 +1240,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     try {
       const search = await openModelPicker(slot);
       fireEvent.change(search, { target: { value: "luna" } });
-      const row = (await slot.findByText("GPT-6-Luna")).closest('[role="option"]')!;
+      const row = (await slot.findByText("GPT 6 Luna")).closest('[role="option"]')!;
       expect(row.getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(row);
       fireEvent.keyDown(search, { key: "Enter" });
@@ -1252,10 +1252,10 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       answerCodex();
       await waitFor(() =>
         expect(
-          slot.getByText("GPT-6-Luna").closest('[role="option"]')!.hasAttribute("aria-disabled"),
+          slot.getByText("GPT 6 Luna").closest('[role="option"]')!.hasAttribute("aria-disabled"),
         ).toBe(false),
       );
-      fireEvent.click(slot.getByText("GPT-6-Luna"));
+      fireEvent.click(slot.getByText("GPT 6 Luna"));
       await waitFor(() =>
         expect(slot.composer.selections.at(-1)).toMatchObject({
           providerId: "codex",
@@ -1359,7 +1359,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions({ providerId: "codex", model: "gpt-6-luna", reasoningLevel: "high" }),
     );
     try {
-      expect(await slot.findByRole("button", { name: "GPT-6-Luna" })).toBeTruthy();
+      expect(await slot.findByRole("button", { name: "GPT 6 Luna" })).toBeTruthy();
       expect(slot.queryByText("Host model picker")).toBeNull();
     } finally {
       slot.lifecycle.unmount();
@@ -2769,7 +2769,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
       fireEvent.change(search, { target: { value: "luna" } });
       await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+      expect(slot.queryByText("GPT 6 Luna")).toBeNull();
     } finally {
       slot.lifecycle.unmount();
     }
@@ -2815,12 +2815,12 @@ describe("providers the model picker offers", () => {
     try {
       await openModelPicker(slot);
       fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
-      expect(await slot.findByText("GPT-6-Luna")).toBeTruthy();
+      expect(await slot.findByText("GPT 6 Luna")).toBeTruthy();
       listed = [{ id: "claude-code" }];
       configChanged();
       // The selected provider's tab shows instead of an empty one.
       expect(await slot.findByText("Sonnet 5.5")).toBeTruthy();
-      expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+      expect(slot.queryByText("GPT 6 Luna")).toBeNull();
     } finally {
       slot.lifecycle.unmount();
     }
@@ -2854,7 +2854,7 @@ describe("providers the model picker offers", () => {
     try {
       expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
       expect(await slot.findByRole("button", { name: "Effort: High" })).toBeTruthy();
-      expect(slot.queryByRole("button", { name: "gpt-6-luna" })).toBeNull();
+      expect(slot.queryByRole("button", { name: "gpt 6 luna" })).toBeNull();
       await openModelPicker(slot);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
     } finally {
@@ -2866,14 +2866,14 @@ describe("providers the model picker offers", () => {
   async function openOnCodex(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
     await openModelPicker(slot);
     fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
-    return slot.findByText("GPT-6-Luna");
+    return slot.findByText("GPT 6 Luna");
   }
 
   /** Whether Codex, or any of its models, shows or can be picked. */
   async function expectCodexGone(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(railTabs()).not.toContain("codex");
-    expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+    expect(slot.queryByText("GPT 6 Luna")).toBeNull();
     fireEvent.keyDown(window, { key: "1", ctrlKey: true });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
@@ -3013,7 +3013,7 @@ describe("providers the model picker offers", () => {
     const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
     const b = await mountComposer({}, undefined, onCodex.options);
     try {
-      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await b.slot.findByRole("button", { name: "GPT 6 Luna" });
       await openModelPicker(a.slot);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
       requestOnly = true;
@@ -3152,7 +3152,7 @@ describe("providers the model picker offers", () => {
     const b = await mountComposer({}, undefined, onCodex.options);
     try {
       // Codex's own read has answered: its trigger names the model.
-      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await b.slot.findByRole("button", { name: "GPT 6 Luna" });
       await openModelPicker(a.slot);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(railTabs()).toEqual(["claude-code"]);
@@ -3169,7 +3169,7 @@ describe("providers the model picker offers", () => {
     const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
     const b = await mountComposer({}, undefined, onCodex.options);
     try {
-      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await b.slot.findByRole("button", { name: "GPT 6 Luna" });
       await openModelPicker(a.slot);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
     } finally {
@@ -3185,7 +3185,7 @@ describe("providers the model picker offers", () => {
     try {
       await openModelPicker(a.slot);
       fireEvent.click(await a.slot.findByRole("button", { name: "Codex" }));
-      expect(await a.slot.findByText("GPT-6-Luna")).toBeTruthy();
+      expect(await a.slot.findByText("GPT 6 Luna")).toBeTruthy();
       listed = [{ id: "claude-code" }, { id: "codex" }];
       first.configChanged();
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
@@ -3200,7 +3200,7 @@ describe("providers the model picker offers", () => {
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
-      fireEvent.click(await b.slot.findByRole("button", { name: "GPT-6-Luna" }));
+      fireEvent.click(await b.slot.findByRole("button", { name: "GPT 6 Luna" }));
       await b.slot.findByPlaceholderText("Search models...");
       await new Promise((resolve) => setTimeout(resolve, 50));
       // No composer watched the machine meanwhile, so nothing is offered until it answers.
@@ -3221,7 +3221,7 @@ describe("providers the model picker offers", () => {
     try {
       await openModelPicker(slot);
       fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
-      const luna = await slot.findByText("GPT-6-Luna");
+      const luna = await slot.findByText("GPT 6 Luna");
       control.reject = true;
       listed = [{ id: "claude-code" }];
       configChanged();

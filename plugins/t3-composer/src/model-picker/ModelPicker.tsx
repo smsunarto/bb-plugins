@@ -31,6 +31,7 @@ import {
   type CatalogProvider,
   type ModelCatalog,
 } from "./catalog";
+import { modelLabel } from "./model-label";
 import { TooltipHint } from "../LongPressHint";
 import { starKey } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
@@ -144,11 +145,13 @@ export function ModelPicker(props: {
     ? findCatalogModel(catalog.catalogFor(props.providerId).models, props.model)
     : undefined;
   // A disabled provider lists no models, so its last listed name, or else the model's id.
-  const triggerLabel =
+  const triggerLabel = modelLabel(
+    props.providerId,
     activeModel?.displayName ??
-    (props.model
-      ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
-      : "Choose model");
+      (props.model
+        ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
+        : "Choose model"),
+  );
   // Load while open, and again once a late routing or provider list arrives.
   const loadAll = useEffectEvent(() => catalog.loadAll());
   useEffect(() => {
@@ -602,6 +605,7 @@ function modelRowClass({ large, selected, highlighted, item: { disabled } }: Mod
 const ModelRow = memo(function ModelRow(props: ModelRowProps) {
   const { item, onHighlight } = props;
   const toggleFavorite = () => props.onToggleFavorite(item.provider.id, item.model.model);
+  const label = modelLabel(item.provider.id, item.model.displayName);
   const favoriteLabel = item.isFavorite ? "Remove from favorites" : "Add to favorites";
   return (
     // The search box keeps focus and owns the keys through aria-activedescendant.
@@ -638,9 +642,7 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
       className={modelRowClass(props)}
     >
       <div className="min-w-0 flex-1 text-left">
-        <div className="min-w-0 truncate text-sm font-normal leading-snug">
-          {item.model.displayName}
-        </div>
+        <div className="min-w-0 truncate text-sm font-normal leading-snug">{label}</div>
         {props.showProvider ? (
           <div className="mt-1 flex items-center gap-1">
             <ProviderIcon
@@ -667,7 +669,7 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
         ) : null}
         <TooltipHint
           // The drawer covers the row, so it names the model the action is for.
-          label={item.model.displayName}
+          label={label}
           tooltip={favoriteLabel}
           actions={[
             {

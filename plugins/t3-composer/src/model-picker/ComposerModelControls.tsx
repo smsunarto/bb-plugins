@@ -23,6 +23,7 @@ import {
   type CatalogModel,
   type ModelCatalog,
 } from "./catalog";
+import { modelLabel } from "./model-label";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
 import {
@@ -276,7 +277,7 @@ function pickerReservation(
   return (
     <>
       <span data-t3-reserve="model" aria-hidden="true">
-        {label}
+        {modelLabel(providerId, label)}
       </span>
       {word && (
         <span data-t3-reserve="effort" aria-hidden="true">
