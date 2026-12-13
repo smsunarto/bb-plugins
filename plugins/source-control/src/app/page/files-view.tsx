@@ -867,8 +867,9 @@ export const FileCard = memo(function FileCard({
       aria-label={file.path}
       className={card}
     >
-      {/* The card clips the corners at rest. When pinned, cover the entire diff width. */}
-      <div className="sticky top-0 z-[1] flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 items-center bg-surface-recessed-solid hover:bg-surface-raised-solid">
+      {/* The card clips the corners at rest. Keep the pinned surface full-width and
+          brighten only that layer: raised and recessed swap order across themes. */}
+      <div className="sticky top-0 z-[1] flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:bg-surface-recessed-solid hover:before:brightness-[1.03] dark:hover:before:brightness-115">
         <button
           type="button"
           aria-expanded={open}
