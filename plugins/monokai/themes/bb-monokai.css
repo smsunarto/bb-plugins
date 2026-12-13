@@ -1,5 +1,3 @@
-@import "/api/v1/plugins/monokai/http/ui-font.css";
-
 /* bb app palette — bb Monokai.
  *
  * A Monokai-family palette adapted for the bb app. Every value traces to a
@@ -154,9 +152,9 @@
 
 :root,
 .light {
-  /* Fonts are the only genuinely mode-independent values here. The import sets
-   * --bb-monokai-ui-font before paint. The frontend applies live changes.
-   * Keep Inter when the stylesheet is unavailable.
+  /* Fonts are the only genuinely mode-independent values here. The frontend
+   * sets --bb-monokai-ui-font from the plugin setting. The fallback keeps the
+   * default deterministic before that setting arrives.
    * --font-mono covers code in the app document; --diffs-font-family covers the
    * code/diff views, which render in shadow DOM but only ever READ this name,
    * never declare it on :host, so the document value inherits in. */
