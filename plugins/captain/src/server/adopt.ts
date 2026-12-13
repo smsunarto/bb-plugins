@@ -453,7 +453,7 @@ async function permissionWarnings(
 async function liveTasks(
   deps: CommandDeps,
   threadIds: readonly string[],
-  captainId: string,
+  captainId?: string,
 ): Promise<Map<string, Map<string, string>>> {
   const live = new Map<string, Map<string, string>>();
   if (threadIds.length === 0) return live;
@@ -503,8 +503,11 @@ export async function crewOf(
     crew[id] = captain?.threadId ?? null;
     if (captain === null) unrecorded.push(id);
   }
+  // v1 can check attachments in one batch. Native reads need the parent Captain first.
+  const legacy = deps.tasks.forCaptain ? null : await liveTasks(deps, unrecorded);
+  const candidates = legacy ? [...legacy.keys()] : unrecorded;
   const groups = new Map<string, string[]>();
-  await mapLimit(unrecorded, 8, async (id) => {
+  await mapLimit(candidates, 8, async (id) => {
     if (deps.registry.get(id)) return;
     const parent = await deps.bb.sdk.threads
       .get({ threadId: id })
@@ -517,9 +520,11 @@ export async function crewOf(
     groups.set(captain.threadId, ids);
   });
   await mapLimit([...groups], 4, async ([captainId, ids]) => {
-    const attached = await liveTasks(deps, ids, captainId);
+    const attached = legacy ?? (await liveTasks(deps, ids, captainId));
     await Promise.all(
-      [...attached].map(async ([id, tasks]) => {
+      ids.map(async (id) => {
+        const tasks = attached.get(id);
+        if (!tasks) return;
         const pending = await pendingTaskId(deps, id, captainId).catch((error) => {
           if (!(error instanceof TasksError)) throw error;
           return null;

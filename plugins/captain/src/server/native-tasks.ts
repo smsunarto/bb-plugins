@@ -103,7 +103,7 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
         const bound = scopes();
         let candidates = bound.filter(match);
         if (!candidates.length) {
-          await Promise.allSettled(bound.map(bindings.refreshKey));
+          await bindings.refreshKeys(bound);
           candidates = scopes().filter(match);
         }
         const scope = one(candidates);

@@ -157,9 +157,17 @@ export function bindings(
     if (!team) pause("grant lost for " + bbProjectId);
     return { team, mapping };
   }
-  async function refreshKey(scope: Scope) {
-    const { team } = await granted(scope);
-    refresh(scope, team.key);
+  async function refreshKeys(scopes: readonly Scope[]) {
+    const first = scopes[0];
+    if (!first) return;
+    // Only projectMap is project-specific. Resolve all keys from one complete grant listing.
+    const { items } = await teams(first.repo.bbProjectId);
+    const keys = new Map(items.map((team) => [team.organizationId + "/" + team.teamId, team.key]));
+    for (const scope of scopes) {
+      const { linearOrganizationId, linearTeamId } = scope.repo;
+      const key = keys.get(linearOrganizationId + "/" + linearTeamId);
+      if (key !== undefined) refresh(scope, key);
+    }
   }
   async function check(scope: Scope) {
     const {
@@ -193,6 +201,6 @@ export function bindings(
       mapRevision: map.mapRevision,
     };
   }
-  return { plan, validate, refresh, refreshKey, current, isCurrent };
+  return { plan, validate, refresh, refreshKeys, current, isCurrent };
 }
 export type Bindings = ReturnType<typeof bindings>;
