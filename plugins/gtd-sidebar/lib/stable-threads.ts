@@ -9,10 +9,17 @@ export function retainUnchangedThreads<T extends { id: string }>(
   previous: readonly T[],
   next: readonly T[],
 ): readonly T[] {
-  const priorById = new Map(previous.map((thread) => [thread.id, thread]));
+  if (previous === next) return previous;
+  // A title or activity update usually leaves the order intact. Only index
+  // the previous roster when a thread could have moved.
+  let priorById: Map<string, T> | undefined;
   let changed = previous.length !== next.length;
   const retained = next.map((thread, index) => {
-    const prior = priorById.get(thread.id);
+    let prior = previous[index];
+    if (prior?.id !== thread.id) {
+      priorById ??= new Map(previous.map((entry) => [entry.id, entry]));
+      prior = priorById.get(thread.id);
+    }
     const kept = prior !== undefined && sameData(prior, thread) ? prior : thread;
     if (kept !== previous[index]) changed = true;
     return kept;

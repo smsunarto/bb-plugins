@@ -39,7 +39,7 @@ if (process.env.GTD_STABLE_THREADS_TEST_CHILD !== "1") {
     });
   }
   const { cleanup, configure, render } = await import("@testing-library/react");
-  const { createElement } = await import("react");
+  const { createElement, Suspense } = await import("react");
   const { useStableThreads } = await import("../hooks/use-stable-threads.ts");
 
   type Thread = PluginSidebarThread;
@@ -48,7 +48,7 @@ if (process.env.GTD_STABLE_THREADS_TEST_CHILD !== "1") {
     return { id, title, tags: ["a"] } as unknown as Thread;
   }
 
-  /** bb rebuilds every thread object even when nothing changed. */
+  /** Simulate a full refresh that replaces even unchanged objects. */
   function rebuilt(threads: readonly Thread[]): Thread[] {
     return threads.map((entry) => structuredClone(entry));
   }
@@ -103,12 +103,12 @@ if (process.env.GTD_STABLE_THREADS_TEST_CHILD !== "1") {
       }
     });
 
-    it("keeps unchanged threads across a real change and settles in one extra pass", () => {
+    it("keeps unchanged threads across a rename in one pass", () => {
       const view = mount([thread("a", "A"), thread("b", "B")]);
       const [keptA] = returned;
 
       const changed = feed(view, [thread("a", "A"), thread("b", "Renamed")]);
-      assert.equal(changed.passes, 2);
+      assert.equal(changed.passes, 1);
       assert.equal(changed.list[0], keptA);
       assert.equal(changed.list[1]?.title, "Renamed");
 
@@ -118,7 +118,29 @@ if (process.env.GTD_STABLE_THREADS_TEST_CHILD !== "1") {
       assert.equal(settled.list, changed.list);
     });
 
-    it("converges when bb lists the same id twice", () => {
+    it("keeps the committed identities when a replacement suspends", () => {
+      const pending = new Promise<never>(() => {});
+      function PendingProbe({ threads, suspend }: { threads: Thread[]; suspend: boolean }) {
+        record(useStableThreads(threads));
+        if (suspend) throw pending;
+        return null;
+      }
+      const renderList = (threads: Thread[], suspend = false) =>
+        createElement(
+          Suspense,
+          { fallback: null },
+          createElement(PendingProbe, { threads, suspend }),
+        );
+      const first = [thread("a", "A")];
+      const view = render(renderList(first));
+      const mounted = returned;
+      view.rerender(renderList([thread("b", "B")], true));
+      assert.equal(returned[0]?.id, "b");
+      view.rerender(renderList(rebuilt(first)));
+      assert.equal(returned, mounted);
+    });
+
+    it("handles duplicate ids in one pass", () => {
       const twice = [thread("t", "First"), thread("t", "Second"), thread("u", "U")];
       const view = mount(twice);
 
@@ -126,7 +148,7 @@ if (process.env.GTD_STABLE_THREADS_TEST_CHILD !== "1") {
       for (let round = 0; round < 3; round++) {
         input = rebuilt(twice);
         const next = feed(view, input);
-        assert.ok(next.passes <= 2, `took ${next.passes} passes`);
+        assert.equal(next.passes, 1);
         assert.deepEqual(
           next.list.map((entry) => entry.title),
           ["First", "Second", "U"],

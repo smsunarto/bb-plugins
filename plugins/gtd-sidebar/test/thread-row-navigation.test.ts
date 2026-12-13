@@ -232,9 +232,14 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   // stable across `view.update({ host: { ...host, sidebar } })`), matching bb's
   // single client across CapyNavigation and ThreadInbox.
   const fakeSdkByActions = new WeakMap<HostActions, Record<string, unknown>>();
+  // InboxList reads the sidebar once per render, including render-phase retries.
+  const inboxRender = mock(() => {});
   mock.module("@get-bb/plugin-sdk/app", () => ({
     ...sdk,
-    experimental_useSidebarThreads: () => useHost().sidebar,
+    experimental_useSidebarThreads: () => {
+      inboxRender();
+      return useHost().sidebar;
+    },
     // bb's client is stable for the plugin's lifetime; effects keyed on it
     // must not refire on every render here either.
     useSdk: () => {
@@ -704,6 +709,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     layout.rowHeight = 0;
     configure({ reactStrictMode: false });
     localStorage.clear();
+    inboxRender.mockClear();
     rowBodyRender.mockClear();
   });
 
@@ -1773,6 +1779,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
       let host = hostState([a, b]);
       const view = mount(host);
+      inboxRender.mockClear();
       rowBodyRender.mockClear();
       host = {
         ...host,
@@ -1782,6 +1789,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         },
       };
       view.update({ host });
+      assert.equal(inboxRender.mock.calls.length, 1);
       assert.equal(rowBodyRender.mock.calls.length, 1);
       assert.equal(row(view.slot, "b").getAttribute("aria-label"), "Renamed");
       assert.ok(row(view.slot, "b").parentElement!.querySelector(".font-medium"));

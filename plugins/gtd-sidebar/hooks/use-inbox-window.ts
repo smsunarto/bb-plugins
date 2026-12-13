@@ -115,16 +115,24 @@ function useDisclosureViewport(
 ) {
   const viewportKeys = [...mounted].map((index) => items[index]!.key);
   const [previous, setPrevious] = useState(() => ({
-    items,
+    order: items.map((item) => item.key),
     viewportKeys,
     retainedKeys: new Set<string>(),
     epoch: 0,
     // How long to hold the old viewport: the last fold's timing.
     duration: disclosureTiming(null).duration,
   }));
-  if (previous.items !== items) {
+  // Title and activity updates rebuild the items too. Only a change in
+  // header or row order can displace the viewport during a disclosure.
+  const orderChanged = useMemo(
+    () =>
+      items.length !== previous.order.length ||
+      items.some((item, index) => item.key !== previous.order[index]),
+    [items, previous.order],
+  );
+  if (orderChanged) {
     setPrevious({
-      items,
+      order: items.map((item) => item.key),
       viewportKeys,
       retainedKeys: new Set([...previous.retainedKeys, ...previous.viewportKeys]),
       epoch: previous.retainedKeys.size === 0 ? previous.epoch + 1 : previous.epoch,
@@ -161,6 +169,7 @@ function useDisclosureViewport(
   }, [previous.epoch, previous.duration]);
   return useMemo(() => {
     const indexes = new Set<number>();
+    if (previous.retainedKeys.size === 0) return indexes;
     items.forEach((item, index) => {
       if (item.kind === "row" && previous.retainedKeys.has(item.key)) indexes.add(index);
     });
