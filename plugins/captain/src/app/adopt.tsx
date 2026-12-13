@@ -1,4 +1,12 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
@@ -39,6 +47,7 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { pruneHeaders, useHeaderHintsKey } from "./header-hints.ts";
 import { createValueStore, NO_INPUT } from "./collapsed-storage.ts";
 
 /**
@@ -81,6 +90,10 @@ export function useAdoptData({ threadIds }: PluginThreadActionDataInput): AdoptD
     enabled: captains !== null && captains.size > 0,
   });
   const crewOf = crew.data ?? NO_CREW;
+  const key = useHeaderHintsKey();
+  useLayoutEffect(() => {
+    if (captains) pruneHeaders(key, captains, crewOf);
+  }, [key, captains, crewOf]);
   return useMemo(() => (captains === null ? null : { captains, crewOf }), [captains, crewOf]);
 }
 
