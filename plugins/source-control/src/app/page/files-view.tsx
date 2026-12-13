@@ -867,12 +867,8 @@ export const FileCard = memo(function FileCard({
       aria-label={file.path}
       className={card}
     >
-      <div
-        className={cx(
-          "sticky top-0 z-[1] flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 items-center bg-surface-recessed hover:bg-surface-raised",
-          open ? "rounded-t-lg" : "rounded-lg",
-        )}
-      >
+      {/* The card clips the corners at rest. When pinned, cover the entire diff width. */}
+      <div className="sticky top-0 z-[1] flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 items-center bg-surface-recessed-solid hover:bg-surface-raised-solid">
         <button
           type="button"
           aria-expanded={open}
