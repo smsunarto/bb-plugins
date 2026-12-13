@@ -8,6 +8,8 @@ import type { Store } from "./store.ts";
 import {
   DATA_VERSION,
   MAX_UPLOAD_BYTES,
+  ref,
+  linearId,
   state,
   statePage,
   comment,
@@ -42,7 +44,6 @@ const commentFields =
   "id issueId body createdAt updatedAt parentId user{id name} externalUser{id name} botActor{id name type}";
 const attachmentFields = "id issue{id team{id}} title url metadata createdAt updatedAt";
 const info = "pageInfo{hasNextPage endCursor}";
-const ref = z.object({ id: z.string() });
 const owner = ref.extend({ team: ref });
 const grant = z.object({
   organization: ref,
@@ -237,11 +238,7 @@ export function registerDataRpc(
         { ...Object.fromEntries(teams.map((id, i) => ["t" + i, id])), teamId, ...variables },
       );
       const g = grant.safeParse(data);
-      if (
-        !g.success ||
-        g.data.organization.id !== org ||
-        g.data.team?.id.toLowerCase() !== teamId?.toLowerCase()
-      )
+      if (!g.success || g.data.organization.id !== org || g.data.team?.id !== teamId)
         fail("missing_grant");
       if (teams.length) {
         const result = z.looseObject({}).parse(data);
@@ -325,7 +322,9 @@ export function registerDataRpc(
     return {
       async entity(field: string, fields: string, id: string) {
         const data = await read(field, `result:${field}(id:$id){${fields}}`, "$id:String!", { id });
-        const row = z.object({ result: ref.extend({ issue: owner }).loose() }).safeParse(data);
+        const row = z
+          .object({ result: ref.extend({ issue: owner, issueId: linearId.optional() }).loose() })
+          .safeParse(data);
         if (!row.success || row.data.result.id !== id) fail("missing_grant");
         return row.data.result;
       },
@@ -524,7 +523,7 @@ export function registerDataRpc(
             { input: { issueId, body, id, createAsUser, displayIconUrl } },
             `comment{${commentFields}}`,
           );
-          const c = ref.extend({ issueId: z.string() }).parse(row);
+          const c = ref.extend({ issueId: linearId }).parse(row);
           if (c.issueId !== issueId || (id && c.id !== id)) fail("unknown_outcome");
           return row;
         },

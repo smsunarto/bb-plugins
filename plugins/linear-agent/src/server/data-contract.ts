@@ -14,8 +14,13 @@ export const status = z.enum(["backlog", "todo", "in_progress", "in_review", "do
 const background = z.boolean().optional();
 const text = z.string(),
   key = text.min(1),
-  uuid = z.uuid();
-const workspace = z.object({ organizationId: key });
+  uuid = z.uuid().toLowerCase();
+// Organization keys and issue identifiers can also be opaque, case-sensitive strings.
+const uuidPattern = z.regexes.uuid();
+export const linearId = key.overwrite((value) =>
+  uuidPattern.test(value) ? value.toLowerCase() : value,
+);
+const workspace = z.object({ organizationId: linearId });
 const team = workspace.extend({ teamId: uuid });
 const target = team.extend({ issueId: uuid });
 const readWorkspace = workspace.extend({ background });
@@ -34,7 +39,7 @@ const fields = z
     sortOrder: z.number(),
   })
   .partial();
-const ref = z.object({ id: key });
+export const ref = z.object({ id: linearId });
 const owned = ref.extend({ team: ref });
 const stamps = { createdAt: key, updatedAt: key };
 export const state = ref.extend({ position: z.number(), name: key, type: key, color: key });
@@ -53,7 +58,7 @@ const issue = owned.extend({
   priority,
   state,
   parent: ref.nullable(),
-  labelIds: z.array(key),
+  labelIds: z.array(linearId),
   dueDate: text.nullable(),
   sortOrder: z.number(),
   url: key,
@@ -62,8 +67,8 @@ const author = ref.extend({ name: text });
 export const comment = ref.extend({
   ...stamps,
   body: text,
-  issueId: key,
-  parentId: text.nullable(),
+  issueId: linearId,
+  parentId: linearId.nullable(),
   user: author.nullable(),
   externalUser: author.nullable(),
   botActor: z.object({ id: text.nullable(), type: key, name: text.nullable() }).nullable(),
@@ -104,11 +109,11 @@ function operation<I extends z.ZodType, O extends z.ZodType>(input: I, value: O)
   };
 }
 export const change = z.object({
-  organizationId: key,
-  teamId: key.nullable(),
+  organizationId: linearId,
+  teamId: linearId.nullable(),
   entity: z.enum(["Issue", "Comment", "Attachment", "IssueLabel"]),
-  id: key,
-  issueId: key.nullable().optional(),
+  id: linearId,
+  issueId: linearId.nullable().optional(),
 });
 export const statePage = page(state);
 export const dataContract = defineRpcContract({
@@ -117,7 +122,7 @@ export const dataContract = defineRpcContract({
     z.object({ background }),
     z.object({
       organizations: z.array(
-        ref.extend({ name: text, urlKey: text, scopes: z.array(key), appUserId: key }),
+        ref.extend({ name: text, urlKey: text, scopes: z.array(key), appUserId: linearId }),
       ),
       projectMap: z.array(
         z.object({ workspace: key.nullable(), team: key, label: key.nullable(), projectId: key }),
@@ -139,7 +144,7 @@ export const dataContract = defineRpcContract({
     page(ref.extend({ key, name: key, color: text.nullable() })),
   ),
   dataStates: operation(team.extend(paging), statePage),
-  dataIssue: operation(team.extend({ background, id: key }), issue),
+  dataIssue: operation(team.extend({ background, id: linearId }), issue),
   dataIssues: operation(
     team.extend({
       ...paging,

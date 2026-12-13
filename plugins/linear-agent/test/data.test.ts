@@ -84,6 +84,7 @@ async function configured(settings: Record<string, string>, ...answers: unknown[
   cleanups.push(() => harness.lifecycle.dispose());
   seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
   return {
+    store,
     calls,
     clock,
     fetch,
@@ -693,4 +694,89 @@ test.each(["team", "state"])("conflicting %s UUID case variants fail closed", as
   );
   const { call } = await configured({ stateMap }, workflowPage(...workflow));
   expect(await call("dataStateMap", team)).toMatchObject({ code: "invalid_state_map" });
+});
+
+test("mixed-case issue read normalizes before installation lookup and ownership checks", async () => {
+  const organizationId = crypto.randomUUID();
+  const upperTeam = { id: team.teamId.toUpperCase() };
+  const { call, calls, store } = await setup({
+    organization: { id: organizationId.toUpperCase() },
+    team: upperTeam,
+    result: { ...issue, team: upperTeam },
+  });
+  store.putInstallation({ ...store.installation(org.organizationId)!, organizationId }, T0);
+  expect(
+    await call("dataIssue", {
+      organizationId: organizationId.toUpperCase(),
+      teamId: upperTeam.id,
+      id: issue.id.toUpperCase(),
+    }),
+  ).toMatchObject(ok({ id: issue.id, team: issue.team }));
+  expect(calls[0]?.variables).toMatchObject({ id: issue.id, teamId: team.teamId });
+});
+test("mixed-case create sends canonical UUIDs once and recognizes the created issue", async () => {
+  const upper = id.toUpperCase();
+  const upperTeam = { id: team.teamId.toUpperCase() };
+  const { call, calls } = await setup(
+    { ...access, parent: { id: upper, team: upperTeam } },
+    write({ ...issue, id: issue.id.toUpperCase(), team: upperTeam }),
+  );
+  expect(
+    await call("dataIssueCreate", {
+      ...org,
+      teamId: upperTeam.id,
+      id: issue.id.toUpperCase(),
+      fields: { title: upper, stateId: upper, parentId: upper, labelIds: [upper] },
+    }),
+  ).toMatchObject(ok({ id: issue.id, team: issue.team }));
+  expect(calls).toHaveLength(2);
+  expect(calls[0]?.variables).toMatchObject({ teamId: team.teamId, parentId: id });
+  expect(calls[1]?.variables.input).toEqual({
+    teamId: team.teamId,
+    id: issue.id,
+    title: upper,
+    stateId: id,
+    parentId: id,
+    labelIds: [id],
+  });
+});
+test("filter and edit UUIDs normalize without changing opaque keys or cursors", () => {
+  const upper = id.toUpperCase();
+  const scope = { organizationId: "Acme", teamId: upper };
+  expect(dataContract.dataIssue.input.parse({ ...scope, id: "ENG-1" })).toEqual({
+    ...scope,
+    teamId: id,
+    id: "ENG-1",
+  });
+  expect(
+    dataContract.dataIssues.input.parse({
+      ...scope,
+      ids: [upper],
+      stateIds: [upper],
+      labelIds: [upper],
+      after: upper,
+    }),
+  ).toMatchObject({ ids: [id], stateIds: [id], labelIds: [id], after: upper });
+  expect(
+    dataContract.dataAttachments.input.parse({ ...org, teamIds: [upper], urlPrefix: url }),
+  ).toMatchObject({ teamIds: [id] });
+  expect(
+    dataContract.dataIssueUpdate.input.parse({
+      ...scope,
+      issueId: upper,
+      fields: { addedLabelIds: [upper], removedLabelIds: [upper] },
+    }),
+  ).toMatchObject({ issueId: id, fields: { addedLabelIds: [id], removedLabelIds: [id] } });
+});
+
+test("uppercase team input accepts lowercase Linear ownership on read and create", async () => {
+  const { call, calls } = await setup({ ...access, result: issue }, access, write(issue));
+  const teamId = team.teamId.toUpperCase();
+  expect(await call("dataIssue", { ...get, teamId })).toMatchObject(
+    ok({ id: issue.id, team: issue.team }),
+  );
+  expect(await call("dataIssueCreate", { ...samples.dataIssueCreate, teamId })).toMatchObject(
+    ok({ id: issue.id, team: issue.team }),
+  );
+  expect(calls).toHaveLength(3);
 });
