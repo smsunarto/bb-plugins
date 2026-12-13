@@ -19,11 +19,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "../hugeicon";
 
-export const defaults = [
-  "source-control/source-control",
-  "scott-tasks/tasks",
-  "__bb__/search-threads",
-];
+export const defaults = ["source-control/source-control", "__bb__/search-threads"];
 const modes = ["Always show", "When badged", "More"] as const;
 type Mode = (typeof modes)[number];
 export function visibility(value: unknown, id: string): Mode {

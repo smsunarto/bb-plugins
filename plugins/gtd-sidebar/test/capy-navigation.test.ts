@@ -704,15 +704,15 @@ describe("Linear rail", () => {
   it("moves conditional destinations between More and the rail as badges change", async () => {
     const { onRail } = await import("../components/nav/rail-header.tsx");
     const panel = item(
-      "scott-tasks/tasks",
-      "Tasks",
-      { kind: "open-plugin-panel", pluginId: "scott-tasks", panelId: "tasks" },
+      "source-control/source-control",
+      "Source Control",
+      { kind: "open-plugin-panel", pluginId: "source-control", panelId: "source-control" },
       "extensions",
     );
     const setting = panel.id + "=When badged";
     assert.equal(onRail(panel, ""), true);
     assert.equal(onRail(panel, setting), false);
-    assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 task" } }, setting), true);
+    assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 change" } }, setting), true);
     assert.equal(onRail(panel, panel.id + "=More"), false);
   });
   it("offers New Captain in More only after discovery confirms the cached availability", async () => {
