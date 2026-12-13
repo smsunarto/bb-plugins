@@ -24,12 +24,13 @@ function world(known: () => Promise<string[]>) {
     ["thr_away", "host_away"],
   ] as const) {
     store.setPlacement(threadId, placement(hostId, "/repo"), 1);
+    // Legacy reader preferences from an earlier install must be pruned with the host.
+    db.prepare("INSERT INTO checkout_read_as VALUES (?, ?, ?)").run(hostId, "/repo", "git");
     db.prepare(`INSERT INTO local_facet (host_id, path, json) VALUES (?, ?, ?)`).run(
       hostId,
       "/repo",
       JSON.stringify({ read: null, problem: null }),
     );
-    store.setReadAs(hostId, "/repo", "git");
   }
   const invalidated: string[] = [];
   const sources = createReviewSources({

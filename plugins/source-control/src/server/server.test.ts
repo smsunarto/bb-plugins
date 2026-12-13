@@ -985,7 +985,7 @@ describe("identity", () => {
     const cut = branch({ name: "route", remote: { ref: "origin/main", name: "main" } });
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       checkedOut: "route",
-      stacks: [{ key: "route", branches: [cut], assigned: [] }],
+      stacks: [{ key: "route", branches: [cut] }],
     });
     // `main` into a release branch, merged long ago.
     world.pullRequests["main"] = [
@@ -1005,12 +1005,12 @@ describe("identity", () => {
     const main = branch({ name: "main", remote: { ref: "origin/main", name: "main" } });
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       checkedOut: "main",
-      stacks: [{ key: "main", branches: [main], assigned: [] }],
+      stacks: [{ key: "main", branches: [main] }],
     });
     world.hosts["host-b"]!.workspace = workspace("/home/scott/bb-plugins", {
       checkedOut: "main",
       github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "contributor" },
-      stacks: [{ key: "main", branches: [main], assigned: [] }],
+      stacks: [{ key: "main", branches: [main] }],
     });
     world.pullRequests["main"] = [
       { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
@@ -1026,19 +1026,6 @@ describe("identity", () => {
     const fork = await checkout("thread-b");
     expect(fork.key).toBe("gh:smsunarto/bb-plugins:contributor:main");
     expect(fork.forge.read?.value).toMatchObject({ number: 300 });
-  });
-
-  test("a GitButler thread with one applied branch takes it", async () => {
-    const world = twoHosts();
-    world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
-      provider: "gitbutler",
-      checkedOut: null,
-    });
-    const { harness, checkout } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    const row = await checkout("thread-a");
-    expect(row.branch).toBe("scott/route-gh");
-    expect(row.key).toBe("gh:smsunarto/bb-plugins:smsunarto:scott/route-gh");
   });
 });
 
@@ -1214,7 +1201,7 @@ describe("a slow host", () => {
     expect(await files).toMatchObject({ ok: false, problem: { kind: "host-slow" } });
     expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "host-slow" });
     const before = hostCalls("workspace").length;
-    // `but status` is fast: the next watch tick reads the checkout and clears it.
+    // Git status is fast: the next watch tick reads the checkout and clears it.
     await vi.advanceTimersByTimeAsync(21_000);
     expect(hostCalls("workspace").length).toBeGreaterThan(before);
     expect((await checkout("thread-a")).local.problem).toBeNull();
@@ -1436,7 +1423,7 @@ describe("a slow host: Retries and lease renewals", () => {
       return id;
     });
     const started = await start(world, { workspaceDeadlineMs: 5_000 });
-    host.failure = { code: "failed", message: "but crashed" };
+    host.failure = { code: "failed", message: "git crashed" };
     await tickRefresh(started.harness, ...threadIds);
     host.failure = undefined;
     return { world, host, threadIds, ...started };
@@ -1448,7 +1435,7 @@ describe("a slow host: Retries and lease renewals", () => {
     const host = world.hosts["host-a"]!;
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
     await tickRefresh(harness, "thread-a");
-    host.failure = { code: "failed", message: "but crashed" };
+    host.failure = { code: "failed", message: "git crashed" };
     await tickRefresh(harness, "thread-a");
     const before = (await checkout("thread-a")).local;
     expect(before.problem).toMatchObject({ kind: "failed" });
@@ -1459,7 +1446,7 @@ describe("a slow host: Retries and lease renewals", () => {
     await vi.advanceTimersByTimeAsync(100);
     // …and a Retry pressed after it fails at once.
     host.delayMs = undefined;
-    host.failure = { code: "failed", message: "but crashed again" };
+    host.failure = { code: "failed", message: "git crashed again" };
     await tickRetry(harness);
     expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
     await vi.advanceTimersByTimeAsync(2_000);
@@ -1475,7 +1462,7 @@ describe("a slow host: Retries and lease renewals", () => {
     const host = world.hosts["host-a"]!;
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
     await tickRefresh(harness, "thread-a");
-    host.failure = { code: "failed", message: "but crashed" };
+    host.failure = { code: "failed", message: "git crashed" };
     await tickRefresh(harness, "thread-a");
     // A background read hangs; the Retry after it fails at once.
     host.hungPaths = [HOME];
@@ -1536,7 +1523,7 @@ describe("a slow host: Retries and lease renewals", () => {
     world.threads["tb"] = { hostId: "host-a", path: "/w/b" };
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
     await tickRefresh(harness, "tb");
-    host.failure = { code: "failed", message: "but crashed" };
+    host.failure = { code: "failed", message: "git crashed" };
     await tickRefresh(harness, "ta");
     // Retry reads /w/a, which takes a second.
     host.failure = undefined;
@@ -1545,7 +1532,7 @@ describe("a slow host: Retries and lease renewals", () => {
     await vi.advanceTimersByTimeAsync(100);
     // /w/b fails meanwhile, then recovers; Retry is pressed again.
     host.delayMs = undefined;
-    host.failure = { code: "failed", message: "but crashed" };
+    host.failure = { code: "failed", message: "git crashed" };
     await tickRefresh(harness, "tb");
     expect((await checkout("tb")).local.problem).toMatchObject({ kind: "failed" });
     host.failure = undefined;
@@ -2572,23 +2559,6 @@ describe("writes", () => {
     expect(result).toMatchObject({ status: "failed", problem: { kind: "moved" } });
     expect(hostCalls("vcsAction")).toHaveLength(0);
   });
-
-  test("Read as plain git is stored per checkout and sent with each read", async () => {
-    const world = twoHosts();
-    const { harness, checkout, hostCalls } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await harness.behavior.callRpc("setReadAs", { threadId: "thread-a", readAs: "git" });
-    expect(hostCalls("workspace").at(-1)!.input).toMatchObject({ readAs: "git" });
-    expect((await checkout("thread-a")).readAsGit).toBe(true);
-    // Read as plain git, writes are off: they would act on GitButler's own branch.
-    const result = await harness.behavior.callRpc("vcsAction", {
-      threadId: "thread-a",
-      action: { kind: "pull", accepted: null },
-      expected: { head: null, target: "aaa111" },
-    });
-    expect(result).toMatchObject({ status: "failed" });
-    expect(hostCalls("vcsAction")).toHaveLength(0);
-  });
 });
 
 describe("review page", () => {
@@ -3045,7 +3015,7 @@ describe("guide runs on a host that misses range deadlines", () => {
     // the hook starts only a first run, so the failure waits for Try again or the page.
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
-      stacks: [{ key: "scott/route-gh", branches: [branch({ head: "d00d1e5" })], assigned: [] }],
+      stacks: [{ key: "scott/route-gh", branches: [branch({ head: "d00d1e5" })] }],
     });
     for (const hung of [false, true, false]) {
       world.hosts["host-a"]!.rangeHung = hung;
@@ -3276,7 +3246,7 @@ describe("review items and drafts", () => {
     const next = branch({ head: "d00d1e" });
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
+      stacks: [{ key: next.name, branches: [next] }],
     });
     world.hosts["host-a"]!.patches = {
       "src/a.ts":
@@ -3619,7 +3589,7 @@ describe("review items and drafts", () => {
       } as never);
       await vi.waitFor(async () => expect((await batches())[0]!.phase).toBe("stopped"));
       world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
-        stacks: [{ key: "scott/route-gh", branches: [branch({ head: "d00d1e" })], assigned: [] }],
+        stacks: [{ key: "scott/route-gh", branches: [branch({ head: "d00d1e" })] }],
       });
       await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
       await vi.waitFor(async () => expect((await batches())[0]!.phase).toBe("verify"));
@@ -3745,8 +3715,8 @@ describe("grouped share", () => {
     });
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       stacks: [
-        { key: "scott/route-gh", branches: [branch()], assigned: [] },
-        { key: "scott/second", branches: [second], assigned: [] },
+        { key: "scott/route-gh", branches: [branch()] },
+        { key: "scott/second", branches: [second] },
       ],
     });
     const started = await start(world);
@@ -3784,26 +3754,9 @@ describe("grouped share", () => {
   test("share_change mid-turn names the branch the thread just committed to, not the answer from before", async () => {
     const { world, harness, checkout } = await twoBranches();
     const host = world.hosts["host-a"]!;
-    host.workspace = { ...host.workspace, provider: "gitbutler", checkedOut: null };
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    // Two applied branches and no `but` command of its own yet: the thread has no branch.
-    expect((await checkout("thread-a")).key).toBeNull();
-    world.events = {
-      "thread-a": [
-        {
-          seq: 7,
-          createdAt: Date.now(),
-          data: {
-            item: {
-              type: "commandExecution",
-              exitCode: 0,
-              command: "but commit -b scott/second -m 'feat: second'",
-              cwd: "/Users/scott/bb-plugins",
-            },
-          },
-        },
-      ],
-    };
+    expect((await checkout("thread-a")).branch).not.toBe("scott/second");
+    host.workspace.checkedOut = "scott/second";
     expect(
       await harness.behavior.callAgentTool(
         "source_control_share_change",
@@ -3892,7 +3845,7 @@ function elsewhere(path = DOTFILES): World {
       checkedOut: zsh.name,
       github: { repo: { owner: "smsunarto", name: "dotfiles" }, headOwner: "smsunarto" },
       uncommitted: [],
-      stacks: [{ key: zsh.name, branches: [zsh], assigned: [] }],
+      stacks: [{ key: zsh.name, branches: [zsh] }],
     }),
     "/Users/scott/notes": null,
   };
@@ -3941,7 +3894,6 @@ function addGitBranch(world: World): Branch {
   world.hosts["host-a"]!.checkouts![DOTFILES]!.stacks.push({
     key: git.name,
     branches: [git],
-    assigned: [],
   });
   return git;
 }
@@ -4110,7 +4062,7 @@ describe("work a card names by checkout", () => {
     world.hosts["host-a"]!.checkouts![DOTFILES] = {
       ...checkout,
       checkedOut: other.name,
-      stacks: [{ key: other.name, branches: [other], assigned: [] }],
+      stacks: [{ key: other.name, branches: [other] }],
     };
     await vi.advanceTimersByTimeAsync(PATH_READ_MS);
     expect(await detail()).toMatchObject({
@@ -4639,9 +4591,8 @@ describe("a branch review once a thread works in its checkout", () => {
     const world = elsewhere();
     const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
     const other = branch({ name: "scott/vim", head: "abc777", remote: null, status: "unpushed" });
-    checkout.provider = "gitbutler";
-    checkout.checkedOut = null;
-    checkout.stacks.push({ key: other.name, branches: [other], assigned: [] });
+    checkout.checkedOut = other.name;
+    checkout.stacks.push({ key: other.name, branches: [other] });
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     const { harness, stop } = await shown(world, at(DOTFILES, "scott/zsh"));
     stop();
@@ -4654,7 +4605,6 @@ describe("a branch review once a thread works in its checkout", () => {
       key: PATH_KEY,
       opener: "thread-a",
     })) as { targets: { threadId: string; relation: string | null }[] };
-    // GitButler names no branch for it, so it is not on this one: it works in the checkout.
     expect(targets.map(({ threadId, relation }) => [threadId, relation])).toEqual([
       ["thread-d", "checkout"],
     ]);
@@ -4894,13 +4844,10 @@ describe("a branch review once a thread works in its checkout", () => {
     const world = elsewhere();
     const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
     const names = ["scott/vim", "scott/tmux", "scott/git"];
-    checkout.provider = "gitbutler";
-    checkout.checkedOut = null;
     for (const name of names)
       checkout.stacks.push({
         key: name,
         branches: [branch({ name, head: "abc123", remote: null, status: "unpushed" })],
-        assigned: [],
       });
     const { harness, hostCalls } = await namedOnce(world);
     const keys = ["scott/zsh", ...names].map((name) =>
@@ -5031,7 +4978,7 @@ describe("a branch review once a thread works in its checkout", () => {
         github: null,
         checkedOut: bare.name,
         uncommitted: [],
-        stacks: [{ key: bare.name, branches: [bare], assigned: [] }],
+        stacks: [{ key: bare.name, branches: [bare] }],
       }),
       // A bare repository a card named by its path: read, with no branch of its own.
       [BARE]: workspace(BARE, {
@@ -5794,7 +5741,6 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       other.stacks.push({
         key: "scott/other",
         branches: [{ ...second, name: "scott/other", head: "abc111" }],
-        assigned: [],
       });
       const { harness, bb, restart, checkout } = await namedOnce(world);
       vi.useRealTimers();
@@ -6099,7 +6045,7 @@ describe("guided diff", () => {
     });
     host.workspace = {
       ...host.workspace,
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
+      stacks: [{ key: next.name, branches: [next] }],
     };
     if (files !== undefined) host.files = files;
   };
@@ -6118,7 +6064,7 @@ describe("guided diff", () => {
         online: true,
         workspace: workspace(path, {
           checkedOut: only.name,
-          stacks: [{ key: only.name, branches: [only], assigned: [] }],
+          stacks: [{ key: only.name, branches: [only] }],
         }),
         ghAccounts: [],
         files: [file("src/a.ts", "a"), file("src/b.ts", "b")],
@@ -6681,7 +6627,6 @@ test("the Change's detail and its thread's row derive one status: pushed with no
       {
         key: "scott/route-gh",
         branches: [branch({ status: "ahead", push: "push", ahead: 1 })],
-        assigned: [],
       },
     ],
   });
@@ -6826,11 +6771,11 @@ describe("ask agent", () => {
     expect(seed!.text).toContain("Pull request: #77");
   });
 
-  test("Ask agent to fix on a checkout without but starts a visible thread on that host with the install prompt", async () => {
+  test("Ask agent to fix on a checkout without git starts a visible thread on that host with the install prompt", async () => {
     const world = twoHosts();
     world.hosts["host-b"]!.failure = {
-      code: "but-missing",
-      message: "but: command not found",
+      code: "git-missing",
+      message: "git: command not found",
     };
     const { harness } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
@@ -6847,10 +6792,10 @@ describe("ask agent", () => {
     expect(run).toMatchObject({
       visibility: "visible",
       environment: { type: "reuse", environmentId: "env-thread-b" },
-      pluginMetadata: { kind: "install", tool: "but", hostId: "host-b" },
+      pluginMetadata: { kind: "install", tool: "git", hostId: "host-b" },
     });
-    expect(run.prompt).toContain("`but` is not installed here");
-    expect(run.prompt).toContain("but: command not found");
+    expect(run.prompt).toContain("`git` is not installed here");
+    expect(run.prompt).toContain("git: command not found");
     expect(run.prompt).toContain("/home/scott/bb-plugins");
   });
 });
@@ -6873,9 +6818,6 @@ function tracked(calls: readonly { input: unknown }[]): { path: string; branch: 
 describe("create PR", () => {
   test("Create PR starts one visible child with the checkout's own prompt, pinned to the head seen", async () => {
     const world = twoHosts();
-    world.hosts["host-b"]!.workspace = workspace("/home/scott/bb-plugins", {
-      provider: "gitbutler",
-    });
     const { harness } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
@@ -6906,7 +6848,9 @@ describe("create PR", () => {
       title: "Create PR for scott/route-gh",
       environment: { type: "reuse", environmentId: "env-thread-a" },
     });
-    expect(world.spawned![0]!.prompt).toContain("ordinary Git checkout");
+    expect(world.spawned![0]!.prompt).toContain(
+      "git push -- <remote> <source-ref>:<destination-ref>",
+    );
     expect(world.spawned![0]!.prompt).toContain(
       "git config --get 'branch.scott/route-gh.pushRemote'",
     );
@@ -6929,14 +6873,6 @@ describe("create PR", () => {
         },
       ],
     });
-
-    // A GitButler checkout opens it with `but pr new`.
-    await harness.behavior.callRpc("createPullRequest", {
-      threadId: "thread-b",
-      branch: "scott/route-gh",
-      head,
-    });
-    expect(world.spawned![1]!.prompt).toContain("but pr new 'scott/route-gh' -F <file>");
   });
 
   test("Create PR first has the host point the branch at its own name, and a refusal starts nothing (BBP-198)", async () => {
@@ -7304,7 +7240,6 @@ describe("refresh, signal, and idle efficiency", () => {
 
   test("thread.idle and thread.failed do not call events.list, and thread.idle uses lastAssistantText", async () => {
     const world = twoHosts();
-    // Place thread-a on a git checkout (not GitButler, which only inspects events when branch is ambiguous).
     const { harness } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
 
@@ -7344,7 +7279,7 @@ function checkoutCardWorld(
     [path]: workspace(path, {
       checkedOut: only.name,
       uncommitted: [],
-      stacks: [{ key: only.name, branches: [only], assigned: [] }],
+      stacks: [{ key: only.name, branches: [only] }],
       target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
       ...overrides,
     }),
@@ -7445,8 +7380,8 @@ test("Ship all first has each checkout's branch point at its own name, and one r
   });
   world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
     stacks: [
-      { key: "scott/route-gh", branches: [branch()], assigned: [] },
-      { key: "scott/second", branches: [second], assigned: [] },
+      { key: "scott/route-gh", branches: [branch()] },
+      { key: "scott/second", branches: [second] },
     ],
   });
   const { harness, hostCalls } = await start(world);
@@ -7603,7 +7538,7 @@ test("Ship all refuses a branch only another thread's checkout on the same host 
   // thread-a works on another branch; thread-c, on the same host, has scott/route-gh.
   world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
     checkedOut: "scott/mine",
-    stacks: [{ key: "scott/mine", branches: [branch({ name: "scott/mine" })], assigned: [] }],
+    stacks: [{ key: "scott/mine", branches: [branch({ name: "scott/mine" })] }],
   });
   const other = "/Users/scott/bb-plugins-other";
   world.threads["thread-c"] = { hostId: "host-a", path: other };
@@ -7642,7 +7577,7 @@ test("Ship all tracks the branch only on the receiving thread's host: another ho
   const sent = world.messages!["thread-a"]!.length;
   world.hosts["host-b"]!.workspace = workspace("/home/scott/bb-plugins", {
     checkedOut: "scott/b-only",
-    stacks: [{ key: "scott/b-only", branches: [branch({ name: "scott/b-only" })], assigned: [] }],
+    stacks: [{ key: "scott/b-only", branches: [branch({ name: "scott/b-only" })] }],
   });
   await refresh(harness, "thread-b");
   expect(
@@ -7665,7 +7600,7 @@ test("Ship it on the repository's default branch is sent: main publishes as main
   });
   world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
     checkedOut: "main",
-    stacks: [{ key: "main", branches: [main], assigned: [] }],
+    stacks: [{ key: "main", branches: [main] }],
   });
   world.hosts["host-a"]!.action = { status: "upToDate" };
   const { harness, hostCalls } = await start(world);

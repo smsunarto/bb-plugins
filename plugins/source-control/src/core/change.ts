@@ -28,7 +28,7 @@ export const problemSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("tool-missing"),
-      tool: z.enum(["git", "gh", "but"]),
+      tool: z.enum(["git", "gh"]),
       host: z.string(),
       detail: z.string(),
     })
@@ -140,16 +140,12 @@ export const branchSchema = z
   .strict();
 export type Branch = z.infer<typeof branchSchema>;
 
-export const stackSchema = z
-  .object({
-    /** Stable across reads: the bottom branch's name. */
-    key: z.string().min(1),
-    /** Top of the stack first. A plain checkout has one stack of one branch. */
-    branches: z.array(branchSchema).min(1),
-    /** Uncommitted files GitButler has assigned to this stack. */
-    assigned: z.array(fileChangeSchema).max(MAX_UNCOMMITTED),
-  })
-  .strict();
+export const stackSchema = z.object({
+  /** Stable across reads: the bottom branch's name. */
+  key: z.string().min(1),
+  /** Top of the stack first. A checkout has one linear stack. */
+  branches: z.array(branchSchema).min(1),
+}); // Ignore obsolete assignment data on cached Git reads.
 export type Stack = z.infer<typeof stackSchema>;
 
 /** The branch the workspace is based on, such as `origin/main`. */
@@ -175,10 +171,10 @@ export type Target = z.infer<typeof targetSchema>;
  */
 export const workspaceValueSchema = z
   .object({
-    provider: z.enum(["git", "gitbutler"]),
+    provider: z.literal("git"),
     path: z.string(),
     commonDir: z.string(),
-    /** The checked-out branch of a plain checkout; null in a GitButler workspace. */
+    /** The checked-out branch, or null for a detached HEAD. */
     checkedOut: z.string().nullable(),
     /** The pull-request repository and branch owner, when the checkout is on GitHub. */
     github: z.object({ repo: repoSchema, headOwner: z.string() }).strict().nullable(),
@@ -244,11 +240,7 @@ export function changeKeyForBranch(
 
 /** Uncommitted files anywhere in the workspace, counted. */
 export function uncommittedCount(workspace: WorkspaceValue): number {
-  return (
-    workspace.uncommitted.length +
-    workspace.moreUncommitted +
-    workspace.stacks.reduce((sum, stack) => sum + stack.assigned.length, 0)
-  );
+  return workspace.uncommitted.length + workspace.moreUncommitted;
 }
 
 /** Uncommitted work, or one commit's changes. */
@@ -366,10 +358,6 @@ export const vcsActionSchema = z.discriminatedUnion("kind", [
       accepted: actionRiskSchema.nullable(),
     })
     .strict(),
-  /**
-   * Deletes the local branch. A GitButler branch whose commits touch files
-   * with uncommitted changes asks first (`overlapsUncommitted`).
-   */
   z
     .object({
       kind: z.literal("delete"),
@@ -552,8 +540,7 @@ export const threadChangeSchema = z.discriminatedUnion("state", [
     .object({
       state: z.literal("checkout"),
       placement: placementSchema,
-      /** Read as plain git although the checkout is a GitButler workspace, by the reader's choice. */
-      readAsGit: z.boolean(),
+      readOnly: z.boolean(),
       branch: z.string().nullable(),
       key: changeKeySchema.nullable(),
       local: facetSchema(workspaceValueSchema),
@@ -635,8 +622,6 @@ export function describeProblem(problem: Problem): string {
     case "tool-missing":
       if (problem.tool === "git")
         return `${problem.host} has no git, so bb cannot read this checkout.`;
-      if (problem.tool === "but")
-        return `This checkout is a GitButler workspace, and ${problem.host} has no GitButler CLI (but).`;
       return `${problem.host} has no GitHub CLI (gh).`;
     case "auth":
       return problem.detail.startsWith("No signed-in GitHub account can see ")
@@ -655,4 +640,9 @@ export function describeProblem(problem: Problem): string {
     case "failed":
       return `Reading from ${problem.site} failed.`;
   }
+}
+
+/** Synthetic workspace refs combine unrelated branches. Never publish or rewrite them. */
+export function isInternalBranch(branch: string | null | undefined): boolean {
+  return branch?.startsWith("gitbutler/") ?? false;
 }

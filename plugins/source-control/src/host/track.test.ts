@@ -26,7 +26,7 @@ let host = experimental_createHostEntryHarness(hostEntry);
 const SLOW_MS = 600;
 
 beforeAll(async () => {
-  repos = await buildRepos(env.root, false);
+  repos = await buildRepos(env.root);
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   shim = await mkdtemp(join(tmpdir(), "source-control-slow-git-"));
   await writeFile(
@@ -52,13 +52,10 @@ afterAll(async () => {
 
 /** When a workspace read answers, in ms from `start`. */
 const answered = (start: number) =>
-  host
-    .experimental_call("workspace", { path: repos.plain, readAs: "auto" })
-    .then(() => performance.now() - start);
+  host.experimental_call("workspace", { path: repos.plain }).then(() => performance.now() - start);
 const track = () =>
   host.experimental_call("vcsAction", {
     path: repos.plain,
-    readAs: "auto",
     action: { kind: "track", branch: BRANCH },
     expected: { head: null, target: null },
   });

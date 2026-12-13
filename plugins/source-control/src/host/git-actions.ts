@@ -1,15 +1,13 @@
 /**
  * The plain-git workspace provider's writes: push, pull (rebase onto the
- * target), and land (publish one commit onto the target). Ported from
- * `plugins/gitbutler/src/host/git-actions.ts`.
+ * target), and land (publish one commit onto the target).
  * A write that finds a risk the reader did not accept returns `confirm` and
  * changes nothing; a refusal throws.
  */
-import { access, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { parse as parseToml } from "smol-toml";
-import { z } from "zod";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 import {
+  isInternalBranch,
   findBranch,
   uncommittedCount,
   type VcsAction,
@@ -17,10 +15,11 @@ import {
   type WorkspaceValue,
 } from "../core/change.ts";
 import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
-import { CommandFailedError, optionalGit, runBut, runGit, runGitCommand } from "./cli.ts";
+import { CommandFailedError, optionalGit, runGit, runGitCommand } from "./cli.ts";
 import {
   countCommits,
   publicationOf,
+  readCheckedOutElsewhere,
   readGitDetails,
   readGitStatus,
   readGitWorkspace,
@@ -30,7 +29,6 @@ import {
 } from "./git-workspace.ts";
 import { hostForge, type ParentOf } from "./fork.ts";
 import { setOwnUpstream, setPushRemote } from "./own-name.ts";
-import { parseWorkspace } from "./parse.ts";
 
 const DONE: VcsResult = { status: "done" };
 const UP_TO_DATE: VcsResult = { status: "upToDate" };
@@ -67,134 +65,6 @@ async function clean(cwd: string, signal: AbortSignal, preloaded?: WorkspaceValu
     throw new CommandFailedError(
       "Commit or move the checkout's uncommitted changes before this action. No files were changed.",
     );
-  }
-}
-
-const metadataBranches = z.object({
-  branches: z.record(
-    z.string(),
-    z
-      .object({
-        name: z.string().optional(),
-        heads: z.array(z.object({ name: z.string() })).optional(),
-      })
-      .refine((stack) => stack.name !== undefined || (stack.heads?.length ?? 0) > 0),
-  ),
-});
-
-/** Parked and archived heads still own shared refs outside workspace mode. */
-async function notRecorded(cwd: string, gitDir: string, branch: string, signal: AbortSignal) {
-  const customStorage = await runGitCommand(
-    cwd,
-    ["--git-dir", gitDir, "config", "--get-regexp", "^gitbutler(\\.(nightly|dev))?\\.storagepath$"],
-    signal,
-  );
-  if (customStorage.code !== 0 && customStorage.code !== 1)
-    throw new CommandFailedError(
-      "GitButler storage configuration could not be checked. No action was run.",
-    );
-  if (customStorage.code === 0)
-    throw new CommandFailedError(
-      "This repository uses a custom GitButler storage path. Run this action in GitButler, where its branch metadata can be checked safely.",
-    );
-  const storage = resolve(gitDir, "gitbutler");
-  let content: string;
-  try {
-    content = await readFile(resolve(storage, "virtual_branches.toml"), "utf8");
-  } catch (error) {
-    // Plain Git repos and modern SQLite GitButler repos have no `virtual_branches.toml`;
-    // active GitButler worktrees are still checked via `but status` in `notApplied`.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw new CommandFailedError(
-      "GitButler branch metadata could not be read. Open the main GitButler workspace to repair or refresh it before running this action.",
-    );
-  }
-  let metadata: z.infer<typeof metadataBranches>;
-  try {
-    metadata = metadataBranches.parse(parseToml(content));
-  } catch {
-    throw new CommandFailedError(
-      "GitButler branch metadata is invalid. Open the main GitButler workspace to repair or refresh it before running this action.",
-    );
-  }
-  if (
-    Object.values(metadata.branches).some(
-      (stack) => stack.name === branch || stack.heads?.some((head) => head.name === branch),
-    )
-  )
-    throw new CommandFailedError(
-      "This branch is recorded in GitButler metadata. Run its actions in the main GitButler workspace before changing its shared ref from this checkout.",
-    );
-}
-
-/** Shared refs can also belong to an applied lane in the main GitButler workspace. */
-async function notApplied(checkout: Checkout, branch: string, signal: AbortSignal) {
-  const cwd = checkout.path;
-  const { commonDir } = checkout;
-  const registered = await runGit(cwd, ["worktree", "list", "--porcelain", "-z"], signal);
-  const directory = resolve(commonDir, "worktrees");
-  const linked = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw new CommandFailedError(
-      "Git's worktree administration could not be read. Restore access so GitButler branch metadata can be checked before running this action.",
-    );
-  });
-  // Deleted worktree paths can leave metadata in their Git-owned administrative directory.
-  const gitDirs = [
-    commonDir,
-    ...linked
-      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-      .map((entry) => resolve(directory, entry.name)),
-  ];
-  const inspected = await Promise.allSettled([
-    ...gitDirs.map((gitDir) => notRecorded(cwd, gitDir, branch, signal)),
-    ...registered.split("\0\0").map(async (record, index) => {
-      const fields = record.split("\0");
-      const path = fields.find((field) => field.startsWith("worktree "))?.slice(9);
-      if (!path) return;
-      // Git lists the main worktree first. Its metadata remains authoritative if unavailable.
-      const required = index === 0 || resolve(path) === cwd;
-      if (
-        !required &&
-        fields.some((field) => field === "prunable" || field.startsWith("prunable "))
-      )
-        return;
-      const present = await stat(path).then(
-        (entry) => entry.isDirectory(),
-        (error: unknown) => {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ENOENT" || code === "ENOTDIR") return false;
-          throw new CommandFailedError(
-            "A registered checkout is inaccessible. Restore its permissions so GitButler branch metadata can be checked before running this action.",
-          );
-        },
-      );
-      if (!present) {
-        if (required)
-          throw new CommandFailedError(
-            "The main or selected checkout is unavailable. Restore its path so GitButler branch metadata can be checked before running this action.",
-          );
-        return;
-      }
-      const real = await realpath(path).catch(() => path);
-      if (fields.includes(`branch refs/heads/${branch}`) && real !== cwd) {
-        throw new CommandFailedError(
-          "This branch is also checked out in another worktree. Leave that checkout before changing its shared ref here.",
-        );
-      }
-      if (real === cwd || !fields.some((field) => field.startsWith("branch refs/heads/gitbutler/")))
-        return;
-      if (!(await readCheckout(path, signal))?.gitbutler) return;
-      const workspace = parseWorkspace(await runBut(path, ["status"], signal));
-      if (workspace.stacks.some((stack) => stack.branches.some((entry) => entry.name === branch))) {
-        throw new CommandFailedError(
-          "This branch is applied in the main GitButler workspace. Run its actions there before changing its shared ref from this checkout.",
-        );
-      }
-    }),
-  ]);
-  for (const result of inspected) {
-    if (result.status === "rejected") throw result.reason;
   }
 }
 
@@ -264,8 +134,7 @@ async function publish(
  * Before an agent publishes `branch`: its upstream is pointed so that git's
  * own push publishes it under its own name on its push remote. It writes
  * only config, so it reads only config, and needs neither the branch
- * checked out nor its head unchanged. A GitButler workspace tracks a branch
- * it does not apply, such as its target, here too.
+ * checked out nor its head unchanged.
  */
 export async function trackBranch(
   cwd: string,
@@ -455,7 +324,7 @@ async function rebase(
   const cwd = before.path;
   if (await hasLowerBranches(before, signal, preloadedWorkspace)) {
     throw new CommandFailedError(
-      "Pulling a stacked worktree with plain git would orphan its lower branches. Run but pull instead.",
+      "Pulling a stacked worktree with plain git would orphan its lower branches. Rebase the stack in order instead.",
     );
   }
   await clean(cwd, signal, preloadedWorkspace);
@@ -679,17 +548,25 @@ export async function runGitWrite(
   parentOf: ParentOf = hostForge.known,
   preloaded?: { checkout?: Checkout; workspace?: WorkspaceValue },
 ): Promise<VcsResult> {
-  if (action.kind === "track") return trackBranch(cwd, action.branch, parentOf, signal);
   const before = preloaded?.checkout ?? (await readCheckout(cwd, signal));
   if (!before?.branch)
     throw new CommandFailedError("Check out a named branch before running this action.");
-  if (before.gitbutler)
+  if (
+    isInternalBranch(before.branch) ||
+    (action.kind !== "pull" && isInternalBranch(action.branch)) ||
+    (action.kind === "rename" && isInternalBranch(action.name))
+  )
     throw new CommandFailedError(
-      "This checkout is a GitButler workspace. Read it as GitButler to change it.",
+      "This internal workspace branch is read-only. Use a separate Git worktree.",
     );
+  if (action.kind === "track") return trackBranch(cwd, action.branch, parentOf, signal);
   const targetBranch = await ensureWritableBranch(before, action, signal, preloaded?.workspace);
   await idle(before.gitDir);
-  await notApplied(before, targetBranch, signal);
+  const elsewhere = await readCheckedOutElsewhere(cwd, before.path, signal, targetBranch);
+  if (elsewhere.has(targetBranch))
+    throw new CommandFailedError(
+      "This branch is also checked out in another worktree. Leave that checkout before changing its shared ref here.",
+    );
   switch (action.kind) {
     case "push":
       return push(action, before, parentOf, signal);

@@ -1,13 +1,18 @@
-Open a pull request for one GitButler branch. Run these from the repository, exactly as quoted:
+Open a pull request for the checked-out branch using Git and the forge CLI. Run these from the repository, exactly as quoted:
 
 {{show}}
 
-1. Read what the branch changes: the output above, then the diff of each of its commits.
-2. Write a PR title and a description for a reviewer: what changed, why, and anything they should check. Follow the repository's PR template if it has one.
-3. Write the title on the first line of a temporary file and the description after a blank line, then run this from the same directory, with `<file>` replaced by that file's path:
+1. Verify that this is still the checked-out branch. Read its changes and the repository's PR template. If the checkout moved to another branch or a merge/rebase is in progress, stop and report that change.
+2. Resolve the publication destination before writing. Read each configuration value below independently; an unset key is normal. In the `for-each-ref` output, use only the exact local branch ref, not a longer branch whose name starts the same way.
 
-{{prNew}}
+{{configuration}}
 
-GitButler pushes the branch, and any branches below it in its stack, first, each under its own name. If `but pr new` reports pushing a branch to a remote branch of another name, stop and report it. 4. Reply with the PR URL.
+Choose the push remote in this order: this branch's `pushRemote`, `remote.pushDefault`, this branch's `remote` when its `merge` is `refs/heads/<local branch>` and the remote is not `.`, then a verified remote named `origin`, or the sole configured remote. If no choice is unambiguous, stop and report the configuration. Verify that the selected remote exists and inspect its push URL. Do not assume the remote is named `origin`.
 
-Do not commit, amend, rename, or otherwise change any branch. If `but pr new` fails, report its error and stop.
+Publish the branch only under its own name, never onto another branch's name: the destination is always `refs/heads/<local branch>` on the selected push remote, and the PR head is the local branch name. An upstream that names another branch, such as `origin/main` on a branch cut from it, is where the branch started, not where it publishes; never push to it. If the branch's upstream has its own name but is on another remote than the selected push remote, stop and report the configuration, unless the selected push remote is this branch's own `pushRemote`: the branch then pulls from its upstream and publishes to its `pushRemote`. Do not change this configuration.
+
+3. Write a concise PR title and description explaining the resulting behavior and relevant verification. Put the description in a temporary file.
+4. Push only the checked-out local branch to the resolved destination with `git push -- <remote> <source-ref>:<destination-ref>`, replacing all placeholders with the verified values and shell-quoting each argument. Both refs must be explicit `refs/heads/...` refs. Never force push, set an upstream, or push any other ref. If it is rejected, report the error and stop.
+5. Resolve the forge repository and PR head from the verified publication destination: the PR head is the local branch name. For a fork, use the correct fork owner and published branch in `--head` and the verified target repository in `--repo`. Use the configured target or that repository's actual default branch as the base; do not change the remote default. Find an existing open PR for that exact head and base repository and return its URL. Otherwise create it with the resolved `--repo` and `--head`, the title, and `--body-file` for the description. Return the PR URL.
+
+Do not commit, amend, rename, switch, delete, or otherwise rewrite any branch. If the forge CLI is unavailable or cannot authenticate, report the error and stop.

@@ -58,7 +58,7 @@ export function localMatch(
   accepts: (placement: Placement) => boolean = () => true,
 ): LocalMatch | null {
   // Only the checkouts whose read holds the key, from the store's index: no scan of every checkout.
-  // Prefer a checkout that directly owns the branch (GitButler workspace or checked-out branch)
+  // Prefer a checkout that directly owns the branch (checked-out branch)
   // over a linked worktree that only holds it as a lower ancestor in a stack.
   let fallback: LocalMatch | null = null;
   for (const placement of store.checkoutsWith(key)) {
@@ -79,7 +79,7 @@ export function localMatch(
       problem: facet.problem,
       at: facet.read.at,
     };
-    if (workspace.provider === "gitbutler" || workspace.checkedOut === row.branch) return match;
+    if (workspace.checkedOut === row.branch) return match;
     fallback ??= match;
   }
   return fallback;
@@ -142,10 +142,7 @@ function summaryOf(
 ): ChangeSummary {
   if (!match) return publishedSummary(key, pr);
   const branch = findBranch(match.workspace, match.row.branch);
-  const checkedOut =
-    match.workspace.provider === "git"
-      ? match.workspace.checkedOut === match.row.branch
-      : match.index === 0;
+  const checkedOut = match.workspace.checkedOut === match.row.branch;
   return {
     key,
     branch,

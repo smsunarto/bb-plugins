@@ -1,7 +1,6 @@
 /**
  * What a path is: not a checkout, or a checkout with its Git directories,
- * branch, head, and remotes. Ported from `readGitCheckout` and
- * `isGitButlerHead` in `plugins/gitbutler/src/host/git-workspace.ts`.
+ * branch, head, and remotes.
  */
 import { realpath } from "node:fs/promises";
 import { githubRepo } from "../core/ids.ts";
@@ -24,14 +23,7 @@ export type Checkout = {
   head: string | null;
   /** `remote.origin.url` and `remote.upstream.url` (plus a single non-origin GitHub remote when `origin` is absent). */
   remotes: { origin: string | null; upstream: string | null; single?: string | null };
-  /** HEAD is one of GitButler's own, so `but` owns the workspace. */
-  gitbutler: boolean;
 };
-
-/** Workspace, edit, and other internal heads belong to GitButler's lifecycle. */
-export function isGitButlerHead(ref: string | null): boolean {
-  return ref?.startsWith("refs/heads/gitbutler/") ?? false;
-}
 
 const NOT_A_WORKTREE =
   /not a git repository|must be run in a work tree|unable to read current working directory/i;
@@ -82,7 +74,6 @@ export async function readCheckout(cwd: string, signal: AbortSignal): Promise<Ch
     branch: ref?.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null,
     head,
     remotes,
-    gitbutler: isGitButlerHead(ref),
   };
 }
 

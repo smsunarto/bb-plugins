@@ -1,3 +1,16 @@
+import {
+  isInternalBranch,
+  branchesOf,
+  changeKeyForBranch,
+  EMPTY_FACET,
+  findBranch,
+  type ForgeAction,
+  type ForgeResult,
+  type Placement,
+  type PullRequest,
+  type ThreadChange,
+  type WorkspaceValue,
+} from "../core/change.ts";
 /**
  * Each thread's Change, assembled from the store: where its checkout is
  * (placement), what the checkout holds (local read), its pull request (forge
@@ -10,18 +23,6 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Cause, Effect, Fiber } from "effect";
-import {
-  branchesOf,
-  changeKeyForBranch,
-  EMPTY_FACET,
-  findBranch,
-  type ForgeAction,
-  type ForgeResult,
-  type Placement,
-  type PullRequest,
-  type ThreadChange,
-  type WorkspaceValue,
-} from "../core/change.ts";
 import { changeThreadsTag, checkoutThreadsTag, parsePathChangeKey } from "../core/checkout-work.ts";
 import {
   changeTag,
@@ -38,7 +39,7 @@ import { createCheckoutWork } from "./checkout-work.ts";
 import { createForgePublisher, createForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
-import { createLocalReads, type LocalReads, type ThreadBranchLookup } from "./local-read.ts";
+import { createLocalReads, type LocalReads } from "./local-read.ts";
 import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
 import { rowsOf } from "./review-sources.ts";
@@ -58,7 +59,6 @@ export type ThreadChangesDeps = {
   store: Store;
   sites: ForgeSites;
   host: HostCalls;
-  branches: ThreadBranchLookup;
   share: Share;
   now: () => number;
   /** True once the plugin instance is going away: nothing is announced after. */
@@ -347,7 +347,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     return {
       state: "checkout",
       placement,
-      readAsGit: store.readAs(placement.hostId, placement.path) === "git",
+      readOnly: isInternalBranch(workspace?.checkedOut),
       branch: primaryBranch,
       key,
       local,
@@ -375,7 +375,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     store,
     host: deps.host,
     placements,
-    branches: deps.branches,
     share,
     announce,
     checkoutRead: checkoutRead.call,
@@ -490,9 +489,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     host: deps.host,
     placements,
     startRefresh: (threadId) => Effect.asVoid(Effect.forkDetach(refresh(threadId))),
-    refresh,
-    renamed: deps.branches.renamed.bind(deps.branches),
-    announce,
     actionDeadlineMs: deps.actionDeadlineMs,
     hostDeadlineMs,
   });
@@ -564,16 +560,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
             ? store.local(where.placement.hostId, where.placement.path).read?.at
             : undefined;
         if (readAt !== undefined && now() - readAt < GLANCE_MS) {
-          if (where?.state === "checkout") {
-            const workspace = store.local(where.placement.hostId, where.placement.path).read?.value;
-            const needBranch =
-              workspace?.provider === "gitbutler" && store.branch(threadId) === null;
-            return needBranch
-              ? local
-                  .settleBranch(threadId, where.placement)
-                  .pipe(Effect.andThen(forge.readIfDue(threadId, where.placement)))
-              : forge.readIfDue(threadId, where.placement);
-          }
+          if (where?.state === "checkout") return forge.readIfDue(threadId, where.placement);
           return Effect.void;
         }
         return refresh(threadId, { forceRemembered: false });

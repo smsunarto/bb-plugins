@@ -23,7 +23,7 @@ Preconditions:
 
 - The doctor passes with `--plugin kitchen-sink`.
 - A fixture project and an idle thread exist, as in [thread details](kitchen-sink-thread-details.md).
-- Running any skill needs a real agent turn: what the skill does depends on the model, so the free local fake agent (SKILL.md **Free agent turns**) proves at most that the skill text reaches the agent (a `{{ECHO}}` reply), not its behavior. `/test-remotely` also needs a connected remote machine, GitHub push access through GitButler, and a committed branch, none of which the test instance has; report it unreachable. `/subthread` creates a child thread that must be deleted afterwards.
+- Running any skill needs a real agent turn: what the skill does depends on the model, so the free local fake agent (SKILL.md **Free agent turns**) proves at most that the skill text reaches the agent (a `{{ECHO}}` reply), not its behavior. `/test-remotely` also needs a connected remote machine, Git push access to the assigned remote, and a committed branch, none of which the test instance has; report it unreachable. `/subthread` creates a child thread that must be deleted afterwards.
 - `ks-companion` needs macOS 14, Swift 6.2, Accessibility and microphone permissions, and an ElevenLabs key. It is unreachable from this Linux harness and the headless browser; report it with that prerequisite.
 
 - **Listed.** Run `"$TB" skill list --project <ks-project-id> --json | jq -c '[.skills[] | select(.pluginId == "kitchen-sink") | .name]'`. It prints `["project-scripts","subthread","test-remotely"]`, each with a `filePath` under the instance's `src/plugins/kitchen-sink/skills/`. Pass `--project` explicitly.

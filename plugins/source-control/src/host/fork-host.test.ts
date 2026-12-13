@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { githubRemote } from "../../test/forge.ts";
 import { isolate } from "../../test/isolate.ts";
-import { butlerBranch, butlerFork, plainFork } from "../../test/fork-layouts.ts";
+import { plainFork } from "../../test/fork-layouts.ts";
 import { git, ref } from "../../test/repos.ts";
 import { LOOKUP_MS } from "./fork.ts";
 import hostEntry from "./host.ts";
@@ -52,7 +52,6 @@ const forkCheckout = (name: string, slug?: string) => plainFork(env.root, name, 
 const push = (checkout: string, head: string, base: string) =>
   host.experimental_call("vcsAction", {
     path: checkout,
-    readAs: "auto",
     action: { kind: "push", branch: "main", force: false, acceptedLoss: [] },
     expected: { head, target: base },
   });
@@ -89,7 +88,6 @@ test("a GitHub that never answers holds no other write on the repository, and th
   await writeFile(join(slow.checkout, "two.txt"), "two\n");
   const committed = await host.experimental_call("vcsAction", {
     path: slow.checkout,
-    readAs: "auto",
     action: { kind: "commit", branch: "main", message: "feat: two", paths: ["two.txt"] },
     expected: { head: slow.head, target: slow.base },
   });
@@ -117,7 +115,6 @@ test("a write waiting in the queue asks GitHub nothing there: its question timed
   await new Promise((resolve) => setTimeout(resolve, 300));
   const tracking = host.experimental_call("vcsAction", {
     path: slow.checkout,
-    readAs: "auto",
     action: { kind: "track", branch: "main" },
     expected: { head: slow.head, target: slow.base },
   });
@@ -126,7 +123,6 @@ test("a write waiting in the queue asks GitHub nothing there: its question timed
   const committing = host
     .experimental_call("vcsAction", {
       path: slow.checkout,
-      readAs: "auto",
       action: { kind: "commit", branch: "main", message: "feat: two", paths: ["two.txt"] },
       expected: { head: slow.head, target: slow.base },
     })
@@ -179,7 +175,6 @@ describe("GitHub is not asked when its answer cannot change the push", () => {
     const before = await ghLog();
     const pushed = await host.experimental_call("vcsAction", {
       path: fork.checkout,
-      readAs: "auto",
       action: { kind: "push", branch: "feat", force: false, acceptedLoss: [] },
       expected: { head, target: fork.base },
     });
@@ -205,36 +200,4 @@ test("remote.pushDefault=. names no remote: a fork's main publishes to the fork,
   expect(await push(fork.checkout, fork.head, fork.base)).toEqual({ status: "done" });
   expect(ref(fork.fork, "refs/heads/main")).toBe(fork.head);
   expect(ref(fork.up, "refs/heads/main")).toBe(fork.base);
-});
-
-describe.skipIf(env.but === null)("GitButler, through the host", () => {
-  test("a new branch in a fork publishes to the fork: the answer asked before the queue reaches the write", async () => {
-    const fork = await butlerFork(env.root, "gb-new", "me/gb-new");
-    const head = await butlerBranch(fork.gb, env.root, "nb");
-    const pushed = await host.experimental_call("vcsAction", {
-      path: fork.gb,
-      readAs: "auto",
-      action: { kind: "push", branch: "nb", force: false, acceptedLoss: [] },
-      expected: { head, target: null },
-    });
-    expect(pushed).toEqual({ status: "done" });
-    expect(ref(fork.fork, "refs/heads/nb")).toBe(head);
-    expect(ref(fork.up, "refs/heads/nb")).toBeNull();
-    expect(git(fork.gb, "config", "--get", "branch.nb.remote").trim()).toBe("origin");
-    expect(await asked("me/gb-new")).toBe(1);
-  }, 60_000);
-
-  test("Ship it on main, unapplied and tracking upstream, in a fork whose target is origin's master: main's push goes to the fork", async () => {
-    const fork = await butlerFork(env.root, "gb-master", "me/gb-master", "master");
-    const tracked = await host.experimental_call("vcsAction", {
-      path: fork.gb,
-      readAs: "auto",
-      action: { kind: "track", branch: "main" },
-      expected: { head: ref(fork.gb, "refs/heads/main"), target: null },
-    });
-    expect(tracked).toEqual({ status: "done" });
-    expect(git(fork.gb, "config", "--get", "branch.main.pushRemote").trim()).toBe("origin");
-    expect(git(fork.gb, "config", "--get", "branch.main.remote").trim()).toBe("upstream");
-    expect(await asked("me/gb-master")).toBe(1);
-  }, 60_000);
 });

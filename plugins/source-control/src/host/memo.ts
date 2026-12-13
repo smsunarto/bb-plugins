@@ -1,6 +1,5 @@
 /**
- * One read shared by every caller that asks while it runs, ported from
- * `plugins/gitbutler/src/shared/memo.ts` without its time-to-live: nothing
+ * One read shared by every caller that asks while it runs. Nothing
  * is handed out once its read has answered. A caller that gives up stops
  * waiting, and the read itself stops `LINGER_MS` after nobody waits for it. `forget`
  * forgets reads still running, so a caller after a write starts a new one, and
@@ -23,9 +22,7 @@ type Entry = {
 /**
  * How long a read keeps running after its last caller leaves. The SDK
  * resends a slow read halfway through its timeout and drops the first
- * request, so without this the resend restarts the read from nothing: a 6.5 s
- * `but status` on a large checkout became 13.7 s, and one past half the
- * deadline never finished.
+ * request, so without this the resend restarts the read from scratch.
  */
 export const LINGER_MS = 2_000;
 

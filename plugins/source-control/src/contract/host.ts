@@ -20,7 +20,6 @@ import { LOG_CHARS, MAX_LOGS, MISSING_CHARS } from "../core/fix-checks.ts";
 import { repoSchema } from "../core/ids.ts";
 import { MAX_IMAGE_URL, MAX_SIGNED_URL } from "../core/pr-images.ts";
 import { mergeMethodSchema, mergePolicySchema } from "../core/merge.ts";
-import { oplogSchema } from "../core/oplog.ts";
 import {
   BASE_HISTORY_MAX,
   baseHistorySchema,
@@ -90,8 +89,6 @@ const baseSchema = z
   }, "A branch name cannot contain invalid ref sequences.");
 
 /** How to read a checkout: by what it is, or as plain git whatever it is. */
-export const readAsSchema = z.enum(["auto", "git"]);
-export type ReadAs = z.infer<typeof readAsSchema>;
 
 export const hostWorkspaceSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("workspace"), value: workspaceValueSchema }).strict(),
@@ -106,8 +103,6 @@ export const hostFailureSchema = z
   .object({
     code: z.enum([
       "git-missing",
-      /** The checkout is a GitButler workspace and `but` is not on this host. */
-      "but-missing",
       "gh-missing",
       "unauthenticated",
       "rate-limited",
@@ -282,7 +277,6 @@ export const sourceControlHostContract = defineRpcContract({
     input: z
       .object({
         path: pathSchema,
-        readAs: readAsSchema,
         fresh: z.string().min(1).max(64).optional(),
       })
       .strict(),
@@ -291,7 +285,7 @@ export const sourceControlHostContract = defineRpcContract({
   /** File patches of uncommitted work or one commit. */
   patches: {
     experimental_retryable: true,
-    input: z.object({ path: pathSchema, readAs: readAsSchema, source: patchSourceSchema }).strict(),
+    input: z.object({ path: pathSchema, source: patchSourceSchema }).strict(),
     output: outcome(patchesSchema),
   },
   /**
@@ -342,12 +336,6 @@ export const sourceControlHostContract = defineRpcContract({
       .strict(),
     output: outcome(checkoutPatchesSchema),
   },
-  /** GitButler's recent operations on the checkout, newest first; none for a plain git one. */
-  oplog: {
-    experimental_retryable: true,
-    input: z.object({ path: pathSchema }).strict(),
-    output: outcome(oplogSchema),
-  },
   /** The target's commits under the common base `from`, newest first, `from` itself excluded. */
   baseHistory: {
     experimental_retryable: true,
@@ -374,7 +362,6 @@ export const sourceControlHostContract = defineRpcContract({
     input: z
       .object({
         path: pathSchema,
-        readAs: readAsSchema,
         action: vcsActionSchema,
         expected: revisionSchema,
       })
@@ -486,7 +473,7 @@ export const WATCH_LEASE_MS = 150_000;
 
 /**
  * What the host says unasked: a watched checkout changed on disk (a file in
- * its working tree, its index or HEAD, a ref, or GitButler's own state), by
+ * its working tree, its index or HEAD, a ref), by
  * anything but this plugin's own reads.
  */
 export const sourceControlHostSignals = {

@@ -234,8 +234,7 @@ export function workspaceRows(input: {
   return workspace.stacks.flatMap((stack: Stack) => {
     const entries = stack.branches.map((branch: Branch, index) => {
       const key = changeKeyForBranch(hostId, workspace, branch);
-      const checkedOut =
-        workspace.provider === "git" ? workspace.checkedOut === branch.name : index === 0;
+      const checkedOut = workspace.checkedOut === branch.name;
       const below = stack.branches[index + 1]?.name ?? null;
       return {
         branch,
@@ -245,18 +244,13 @@ export function workspaceRows(input: {
         below,
       };
     });
-    // Under GitButler only files assigned to the stack are its branch's own;
-    // unassigned edits, often other agents', keep no empty branch listed.
-    const hasOwnEdits = (entry: (typeof entries)[number], index: number) =>
-      workspace.provider === "git"
-        ? entry.uncommitted > 0
-        : index === 0 && stack.assigned.length > 0;
+    const hasOwnEdits = (entry: (typeof entries)[number]) => entry.uncommitted > 0;
     const kept = input.listed
       ? entries.filter(
-          (entry, index) =>
+          (entry) =>
             entry.pr ||
             (!isDefaultBranch(workspace, entry.branch.name) &&
-              (entry.branch.commits.length > 0 || hasOwnEdits(entry, index))),
+              (entry.branch.commits.length > 0 || hasOwnEdits(entry))),
         )
       : entries;
     return kept.map((entry, index): ChangeRow => {
@@ -287,7 +281,7 @@ export function workspaceRows(input: {
         asked: false,
         stack: {
           id:
-            workspace.provider === "git" && kept.length > 1
+            kept.length > 1
               ? `${hostId}:${workspace.commonDir}:${stack.key}:${kept[0]!.branch.name}`
               : `${hostId}:${workspace.commonDir}:${stack.key}`,
           // Branches are listed top first; the bottom merges first.

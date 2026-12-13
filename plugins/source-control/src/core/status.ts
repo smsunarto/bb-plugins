@@ -20,6 +20,7 @@ import { changeKeySchema, type ChangeKey } from "./ids.ts";
 
 /** What the derivations read: one Change as its facets last said. */
 export type ChangeSummary = {
+  readOnly?: boolean;
   key: ChangeKey | null;
   branch: Branch | null;
   /** The checkout has a GitHub remote, so the branch can be pushed and reviewed. */
@@ -40,6 +41,7 @@ export function summarize(row: ThreadChange | undefined, findings = 0): ChangeSu
   const branch = findBranch(workspace, row.branch);
   return {
     key: row.key,
+    readOnly: row.readOnly,
     branch,
     onGitHub: workspace.github !== null,
     uncommitted: uncommittedCount(workspace),
@@ -397,6 +399,7 @@ function canOpenPullRequest({ branch, onGitHub, pullRequest }: ChangeSummary): b
 
 /** The one next step the Change's owner takes, or null when it waits on someone else. */
 export function primaryAction(summary: ChangeSummary): PrimaryAction {
+  if (summary.readOnly) return null;
   const pr = summary.pullRequest;
   if (pr?.state === "merged" || pr?.state === "closed" || summary.conflicted) return null;
   if (conflictsWithBase(pr)) return null;
@@ -419,6 +422,7 @@ export function hasWork(summary: ChangeSummary): boolean {
  * anyone's, so only a thread with no commits of its own is offered them.
  */
 export function canShip(summary: ChangeSummary): boolean {
+  if (summary.readOnly) return false;
   const { branch, pullRequest: pr } = summary;
   if (pr?.state === "merged" || pr?.state === "closed") return false;
   if (!branch || commitCount(branch) === 0) return false;

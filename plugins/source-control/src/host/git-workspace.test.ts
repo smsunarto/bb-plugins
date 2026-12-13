@@ -7,7 +7,6 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import type { VcsAction } from "../core/change.ts";
-import { fakeBut } from "../../test/fake-but.ts";
 import { isolate } from "../../test/isolate.ts";
 import { githubRemote, stubForge, type Parents } from "../../test/forge.ts";
 import { git } from "../../test/repos.ts";
@@ -24,7 +23,6 @@ let scratch = "",
   remote = "",
   base = "",
   tip = "";
-let restore: (() => Promise<void>) | undefined;
 
 async function commit(path: string, file: string, content: string, message: string) {
   await writeFile(join(path, file), content);
@@ -68,8 +66,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await restore?.();
-  restore = undefined;
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -78,10 +74,6 @@ afterAll(async () => {
 });
 
 test("a plain checkout reads as one stack of its branch, with its own commits, edits, and target", async () => {
-  const log = join(scratch, "but.log");
-  restore = await fakeBut(
-    `printf '%s\\n' "$*" >> '${log}'; echo '{"error":"must_not_run"}'; exit 1`,
-  );
   await writeFile(join(isolated, "base.txt"), "local edit\n");
   await writeFile(join(isolated, "new file\nname.txt"), "new\n");
   await writeFile(join(main, "main-only.txt"), "keep main dirty\n");
@@ -106,7 +98,7 @@ test("a plain checkout reads as one stack of its branch, with its own commits, e
     },
   });
   expect(value.stacks).toHaveLength(1);
-  expect(value.stacks[0]).toMatchObject({ key: name, assigned: [] });
+  expect(value.stacks[0]).toMatchObject({ key: name });
   expect(value.stacks[0]!.branches[0]).toMatchObject({
     name,
     head: tip,
@@ -122,7 +114,6 @@ test("a plain checkout reads as one stack of its branch, with its own commits, e
     "feat: first",
   ]);
   expect(await readFile(join(main, "main-only.txt"), "utf8")).toBe("keep main dirty\n");
-  expect(await readFile(log, "utf8").catch(() => "")).toBe("");
 });
 
 test("plain patches include staged, unstaged, untracked and selected-commit changes", async () => {
@@ -642,35 +633,6 @@ test("a branch the target already has as one squash is up to date, and lands not
   expect(await checkout()).toMatchObject({ branch: name, head: tip });
 });
 
-test("a branch GitButler's metadata records is not changed from a plain checkout", async () => {
-  const storage = join(main, ".git", "gitbutler");
-  await mkdir(storage, { recursive: true });
-  const metadata = (head: string) =>
-    `[branches.abc]\nid = "abc"\nname = ""\n\n[[branches.abc.heads]]\nname = "${head}"\narchived = false\n`;
-  await writeFile(join(storage, "virtual_branches.toml"), metadata(name));
-  await expect(push()).rejects.toThrow("recorded in GitButler metadata");
-  expect(git(remote, "for-each-ref", "--format=%(refname)", `refs/heads/${name}`).trim()).toBe("");
-  // Before an agent pushes it, its upstream may still be pointed at its own name: config only.
-  git(isolated, "branch", "--quiet", "--set-upstream-to=origin/main", name);
-  expect(await act({ kind: "track", branch: name })).toEqual({ status: "done" });
-  expect(git(isolated, "config", "--get", `branch.${name}.merge`).trim()).toBe(
-    `refs/heads/${name}`,
-  );
-  expect(ref(isolated, name)).toBe(tip);
-  // Another branch's record does not hold this one back.
-  await writeFile(join(storage, "virtual_branches.toml"), metadata("scott/other"));
-  expect(await push()).toEqual({ status: "done" });
-  // A quoted name on a line of its own is not a record: only the parsed table counts.
-  await writeFile(
-    join(storage, "virtual_branches.toml"),
-    `${metadata("scott/other")}notes = """\nname = "${name}"\n"""\n`,
-  );
-  expect(await push()).toEqual({ status: "upToDate" });
-  // Metadata that does not parse refuses the write rather than guessing.
-  await writeFile(join(storage, "virtual_branches.toml"), `[branches.abc\nname = "${name}"\n`);
-  await expect(push()).rejects.toThrow("GitButler branch metadata is invalid");
-});
-
 test("a write naming another branch than the one checked out is refused", async () => {
   await expect(
     act({ kind: "push", branch: "scott/other", force: false, acceptedLoss: [] }),
@@ -689,10 +651,12 @@ test("status parsing keeps rename destinations and unmerged paths", () => {
   });
 });
 
-test("modern SQLite GitButler directory without virtual_branches.toml does not block plain worktree writes", async () => {
+test("legacy metadata and push settings cannot redirect or block worktree writes", async () => {
   const storage = join(main, ".git", "gitbutler");
   await mkdir(storage, { recursive: true });
-  await writeFile(join(storage, "but.sqlite"), "sqlite");
+  await writeFile(join(storage, "virtual_branches.toml"), "invalid metadata");
+  git(main, "config", "gitbutler.project.pushremote", "unconfigured");
+  git(main, "switch", "-c", "gitbutler/workspace");
   expect(await push()).toEqual({ status: "done" });
   expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
 });
@@ -915,7 +879,7 @@ test("stack inference ignores merge-base refs, non-heads refs, and gitbutler/* r
   expect(soloWs.stacks[0]!.branches.map((entry) => entry.name)).toEqual(["scott/b2"]);
 });
 
-test("lower branches in a stacked worktree can be pushed and force-pushed without moving HEAD, while checked-out/applied/metadata lower branches are refused", async () => {
+test("lower branches in a stacked worktree can be pushed and force-pushed without moving HEAD, while lower branches checked out elsewhere are refused", async () => {
   const stackWt = join(scratch, "external", "push-stack");
   git(main, "worktree", "add", "--quiet", "-b", "scott/bot", stackWt, "main");
   const botHead = await commit(stackWt, "bot.txt", "bot\n", "feat: bot");
@@ -971,40 +935,9 @@ test("lower branches in a stacked worktree can be pushed and force-pushed withou
     ),
   ).rejects.toThrow("also checked out in another worktree");
   git(main, "worktree", "remove", "--force", otherWt);
-
-  // Lower branch applied in main GitButler workspace is refused.
-  git(main, "switch", "--quiet", "-c", "gitbutler/workspace");
-  restore = await fakeBut(
-    `echo '{"stacks":[{"branches":[{"name":"scott/bot","branchStatus":"completelyUnpushed","commits":[]}]}]}'`,
-  );
-  await expect(
-    runGitWrite(
-      stackWt,
-      { kind: "push", branch: "scott/bot", force: false, acceptedLoss: [] },
-      signal,
-    ),
-  ).rejects.toThrow("applied in the main GitButler workspace");
-  await restore();
-  restore = undefined;
-  git(main, "switch", "--quiet", "main");
-
-  // Lower branch in legacy virtual_branches.toml is refused.
-  const storage = join(main, ".git", "gitbutler");
-  await mkdir(storage, { recursive: true });
-  await writeFile(
-    join(storage, "virtual_branches.toml"),
-    `[branches.abc]\nid = "abc"\nname = ""\n\n[[branches.abc.heads]]\nname = "scott/bot"\narchived = false\n`,
-  );
-  await expect(
-    runGitWrite(
-      stackWt,
-      { kind: "push", branch: "scott/bot", force: false, acceptedLoss: [] },
-      signal,
-    ),
-  ).rejects.toThrow("recorded in GitButler metadata");
 });
 
-test("stacked worktrees refuse Pull (pointing to but pull), Land on stacked branches, and Rename/Delete on lower branches", async () => {
+test("stacked worktrees refuse Pull, Land on stacked branches, and Rename/Delete on lower branches", async () => {
   const stackWt = join(scratch, "external", "guard-stack");
   git(main, "worktree", "add", "--quiet", "-b", "scott/bot", stackWt, "main");
   await commit(stackWt, "bot.txt", "bot\n", "feat: bot");
@@ -1012,7 +945,7 @@ test("stacked worktrees refuse Pull (pointing to but pull), Land on stacked bran
   const topHead = await commit(stackWt, "top.txt", "top\n", "feat: top");
 
   await expect(runGitWrite(stackWt, { kind: "pull", accepted: null }, signal)).rejects.toThrow(
-    "Pulling a stacked worktree with plain git would orphan its lower branches. Run but pull instead.",
+    "Pulling a stacked worktree with plain git would orphan its lower branches. Rebase the stack in order instead.",
   );
 
   await expect(
@@ -1040,4 +973,15 @@ test("stacked worktrees refuse Pull (pointing to but pull), Land on stacked bran
   ).rejects.toThrow("scott/bot is no longer checked out here.");
 
   expect(ref(stackWt, "HEAD")).toBe(topHead);
+});
+
+test("a synthetic workspace is readable using Git but cannot be pushed or tracked", async () => {
+  const branch = "gitbutler/workspace";
+  git(isolated, "switch", "-c", branch);
+  expect(await workspace()).toMatchObject({ provider: "git", checkedOut: branch });
+  await expect(act({ kind: "push", branch, force: false, acceptedLoss: [] })).rejects.toThrow(
+    "read-only",
+  );
+  await expect(act({ kind: "track", branch })).rejects.toThrow("read-only");
+  expect(git(remote, "for-each-ref", "--format=%(refname)", `refs/heads/${branch}`)).toBe("");
 });

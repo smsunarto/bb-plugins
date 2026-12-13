@@ -187,28 +187,15 @@ def repository_id(url):
     return host.lower(), path.strip('/').removesuffix('.git')
 
 
-def push_branch(repo, branch, remote, url):
-    config = json.loads(command('but', 'config', 'push-remote', '--json', cwd=repo))
-    if config['push_remote'] != remote:
-        raise ValueError('GitButler push remote differs from the handoff remote. Align it before publishing.')
-    destinations = command('git', '-C', str(repo), 'remote', 'get-url', '--push', '--all', remote).splitlines()
+def push_branch(repo, branch, remote, url, head):
+    destinations = command('git', '-C', str(repo), 'remote', 'get-url', '--push', '--all', '--', remote).splitlines()
     if len(destinations) != 1 or repository_id(destinations[0]) != repository_id(url):
         raise ValueError('Git push URL differs from the assigned repository')
-    state = json.loads(command('but', 'status', '--json', cwd=repo))
-    for stack in state['stacks']:
-        names = [b['name'] for b in stack['branches']]
-        if branch in names:
-            # GitButler pushes the selected branch and its ancestors (listed below it).
-            for ancestor in names[names.index(branch) + 1:]:
-                local = command('git', '-C', str(repo), 'rev-parse', f'refs/heads/{ancestor}').strip()
-                published = command('git', 'ls-remote', '--heads', '--', url, f'refs/heads/{ancestor}').strip()
-                if published != f'{local}\trefs/heads/{ancestor}':
-                    raise ValueError('Push would publish an ancestor branch. Use an independently publishable task branch.')
-            break
-    else:
-        raise ValueError('Task branch is not applied in this GitButler workspace')
-    command('but', 'push', branch, '--dry-run', cwd=repo)
-    command('but', 'push', branch, cwd=repo)
+    # Pin the source even if the local branch moves during preflight.
+    refspec = f'{head}:refs/heads/{branch}'
+    push = ('git', '-C', str(repo), 'push', '--no-follow-tags', '--recurse-submodules=no')
+    command(*push, '--dry-run', '--', remote, refspec)
+    command(*push, '--', remote, refspec)
 
 
 def git_source(repo, branch, base, remote):
@@ -221,10 +208,10 @@ def git_source(repo, branch, base, remote):
     url = command('git', '-C', str(repo), 'remote', 'get-url', '--', remote).strip()
     validate_remote(url)
     validate_branch(branch)
-    push_branch(repo, branch, remote, url)
+    push_branch(repo, branch, remote, url, head)
     published = command('git', 'ls-remote', '--heads', '--', url, f'refs/heads/{branch}')
     if published.strip() != f'{head}\trefs/heads/{branch}':
-        raise ValueError('Task branch is not published at the selected commit. Commit/push with GitButler first.')
+        raise ValueError('Task branch is not published at the selected commit.')
     return {'version': 1, 'remote': url, 'branch': branch, 'head': head, 'base': comparison,
             'initial_head': head}
 
@@ -280,7 +267,7 @@ def publish_fix(repo, source):
     published = command('git', 'ls-remote', '--heads', '--', url, f"refs/heads/{data['branch']}").strip()
     if published != f"{data['head']}\trefs/heads/{data['branch']}":
         raise ValueError('Remote branch changed ownership/tip. Coordinate with the parent before pushing.')
-    push_branch(repo, data['branch'], 'origin', url)
+    push_branch(repo, data['branch'], 'origin', url, head)
     published = command('git', 'ls-remote', '--heads', '--', url, f"refs/heads/{data['branch']}").strip()
     if published != f"{head}\trefs/heads/{data['branch']}":
         raise ValueError('Published revision does not match the local commit')
@@ -300,25 +287,33 @@ def sync_result(repo, source, apply=False):
         return {'head': local, 'updated': False}
     if local != data['initial_head']:
         raise ValueError('Local task branch changed during remote ownership. Coordinate before integrating.')
-    command('but', 'pull', '--check', cwd=repo)
-    tracked = command('git', '-C', str(repo), 'rev-parse', '--verify', '--end-of-options',
-                      f"refs/remotes/origin/{data['branch']}^{{commit}}").strip()
-    if tracked != data['head']:
+    branch = data['branch']
+    validate_branch(branch)
+    command('git', 'check-ref-format', f'refs/heads/{branch}')
+    git = ('git', '-C', str(repo))
+    command(*git, 'fetch', '--no-tags', '--recurse-submodules=no', 'origin', f'refs/heads/{branch}')
+    tested = command(*git, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}').strip()
+    if tested != data['head']:
         raise ValueError('Remote tip no longer matches the tested result')
-    command('git', '-C', str(repo), 'merge-base', '--is-ancestor', data['initial_head'], data['head'])
-    changed = set(command('git', '-C', str(repo), 'diff', '--name-only', '-z',
-                          data['initial_head'], data['head']).strip('\0').split('\0'))
-    state = json.loads(command('but', 'status', '--json', cwd=repo))
-    if any(c['filePath'] in changed for c in state['uncommittedChanges']):
-        raise ValueError('Uncommitted local changes overlap the remote result')
-    for stack in state['stacks']:
-        if any(b['name'] == data['branch'] for b in stack['branches']) and stack['assignedChanges']:
-            raise ValueError('The task branch has assigned uncommitted changes')
-    preview = command('but', 'branch', 'update', data['branch'], '--strategy', 'pull-rebase', '--dry-run', cwd=repo)
+    command(*git, 'merge-base', '--is-ancestor', local, tested)
+    current = command(*git, 'branch', '--show-current').strip()
+    if current == branch:
+        changed = set(command(*git, 'diff', '--name-only', '--no-renames', '-z', local, tested).split('\0'))
+        dirty = set(command(*git, 'diff', '--name-only', '--no-renames', '-z', local).split('\0'))
+        dirty.update(command(*git, 'ls-files', '--others', '--exclude-standard', '-z').split('\0'))
+        if (changed & dirty) - {''}:
+            raise ValueError('Uncommitted local changes overlap the remote result')
+    preview = command(*git, 'diff', '--stat', local, tested)
     if not apply:
-        return {'head': data['head'], 'updated': False, 'preview': preview,
+        return {'head': tested, 'updated': False, 'preview': preview,
                 'next': 'Inspect the preview. If it is clean and scoped, repeat with --apply.'}
-    command('but', 'branch', 'update', data['branch'], '--strategy', 'pull-rebase', cwd=repo)
+    if command(*git, 'rev-parse', '--verify', ref).strip() != local or command(*git, 'branch', '--show-current').strip() != current:
+        raise ValueError('Local checkout moved while preparing the update')
+    if current == branch:
+        command(*git, 'merge', '--ff-only', '--no-overwrite-ignore', tested)
+    else:
+        # A local fetch refuses to move a branch checked out in any worktree.
+        command(*git, 'fetch', '--no-tags', '--no-write-fetch-head', '.', f'{tested}:refs/heads/{branch}')
     actual = command('git', '-C', str(repo), 'rev-parse', '--verify', '--end-of-options', ref).strip()
     if actual != data['head']:
         raise ValueError('Integrated branch differs from the tested commit. Inspect before continuing.')

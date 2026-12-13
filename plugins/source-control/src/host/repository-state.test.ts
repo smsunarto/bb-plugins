@@ -1,8 +1,7 @@
 /**
- * The watch signal, for both providers: a read keeps the checkout watched,
+ * The watch signal: a read keeps the checkout watched,
  * a real change says so once under the server's own name for the checkout,
  * and the host's own reads, ignored files, and git's churn say nothing.
- * Ported from `plugins/gitbutler/src/host/repository-state.test.ts`.
  */
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,7 +12,6 @@ import type {
 } from "@get-bb/plugin-sdk/host";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { WATCH_LEASE_MS } from "../contract/host.ts";
-import { fakeBut } from "../../test/fake-but.ts";
 import { isolate } from "../../test/isolate.ts";
 import { buildRepos, git, type Repos } from "../../test/repos.ts";
 import hostEntry from "./host.ts";
@@ -50,7 +48,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
 let hosts: { experimental_dispose(): Promise<void> }[] = [];
 
 beforeAll(async () => {
-  repos = await buildRepos(env.root, env.but !== null);
+  repos = await buildRepos(env.root);
 }, 60_000);
 
 afterEach(async () => {
@@ -63,18 +61,10 @@ afterAll(async () => {
   await env.cleanup();
 });
 
-const cases = [
-  { provider: "git", path: () => repos.plain },
-  ...(env.but === null ? [] : [{ provider: "gitbutler", path: () => repos.gitbutler! }]),
-] as const;
-
-if (env.but === null) {
-  test.skip("GitButler provider: no `but` CLI on this machine, so its half is skipped", () => {});
-}
-
-describe.each(cases)("$provider provider", ({ provider, path }) => {
+describe("Git", () => {
+  const path = () => repos.plain;
   /** The server's name for the checkout, which is not its real path. */
-  const named = () => join(env.root, `linked-${provider}`);
+  const named = () => join(env.root, "linked");
   const commonDir = () => join(path(), ".git");
 
   beforeAll(async () => {
@@ -86,7 +76,6 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
     hosts.push(watched.host);
     const read = await watched.host.experimental_call("workspace", {
       path: named(),
-      readAs: "auto",
     });
     expect(read.ok && read.value.state).toBe("workspace");
     // `workspace()` arms watches off the critical path; wait for background setup before asserting.
@@ -105,7 +94,7 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
     // Git's object and reflog churn never wakes it.
     expect(repository.options.ignoredPaths).toEqual(expect.arrayContaining(["objects", "logs"]));
 
-    await host.experimental_call("workspace", { path: named(), readAs: "auto" });
+    await host.experimental_call("workspace", { path: named() });
     expect(await host.experimental_call("renewWatch", { path: named() })).toEqual({
       watching: true,
     });
@@ -131,15 +120,13 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
 
   test("the host's own reads signal nothing", async () => {
     const { host, at } = await watching();
-    await host.experimental_call("workspace", { path: named(), readAs: "auto" });
+    await host.experimental_call("workspace", { path: named() });
     await host.experimental_call("patches", {
       path: named(),
-      readAs: "auto",
       source: { kind: "uncommitted" },
     });
     await host.experimental_call("patches", {
       path: named(),
-      readAs: "auto",
       source: { kind: "commit", commitId: repos.unpushed },
     });
     await settled();
@@ -190,7 +177,6 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
     const { host, at } = await watching();
     const result = await host.experimental_call("vcsAction", {
       path: named(),
-      readAs: "auto",
       action: { kind: "pull", accepted: null },
       expected: { head: null, target: repos.base },
     });
@@ -207,7 +193,6 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
     const { host } = await watching();
     const result = await host.experimental_call("vcsAction", {
       path: named(),
-      readAs: "auto",
       action: { kind: "pull", accepted: null },
       expected: { head: null, target: "0".repeat(40) },
     });
@@ -233,7 +218,7 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
     await settled();
     // Its viewers go with it, so their working tree's watch goes too.
     expect(disposed()).toBe(2);
-    await host.experimental_call("workspace", { path: named(), readAs: "auto" });
+    await host.experimental_call("workspace", { path: named() });
     await flushWatches();
     expect(watches).toHaveLength(4);
   });
@@ -251,55 +236,6 @@ test("renewing a checkout nobody read arms its watch; a path that is no checkout
   });
 });
 
-test("a read that writes GitButler's state never wakes the server, even while it runs", async () => {
-  // A GitButler workspace whose `but` writes its database as `status` reads.
-  const workspace = join(env.root, "fake-workspace");
-  git(env.root, "init", "--quiet", "--initial-branch=gitbutler/workspace", workspace);
-  await writeFile(join(workspace, "file.txt"), "base\n");
-  git(workspace, "add", "file.txt");
-  git(workspace, "commit", "--quiet", "-m", "chore: base");
-  const status = join(env.root, "status.json");
-  await writeFile(
-    status,
-    JSON.stringify({ uncommittedChanges: [], stacks: [], upstreamState: null }),
-  );
-  const restore = await fakeBut(
-    [
-      `case "$1 $2" in`,
-      `  "status --json") mkdir -p .git/gitbutler; date +%s%N >> .git/gitbutler/but.sqlite; sleep 0.4; cat '${status}' ;;`,
-      `  *) echo '{}' ;;`,
-      `esac`,
-    ].join("\n"),
-  );
-  try {
-    const { host, at } = watchedHost();
-    hosts.push(host);
-    await host.experimental_call("workspace", { path: workspace, readAs: "auto" });
-    const listener = at(join(workspace, ".git"));
-    await settled();
-
-    // The daemon reports the read's own write before the read is done.
-    const reading = host.experimental_call("workspace", { path: workspace, readAs: "auto" });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await listener({ kind: "changed", changes: [] });
-    expect(host.experimental_getSignals()).toEqual([]);
-    await reading;
-    await settled();
-    await listener({ kind: "changed", changes: [] });
-    expect(host.experimental_getSignals()).toEqual([]);
-
-    // The same file written by someone else is a change.
-    await writeFile(join(workspace, ".git", "gitbutler", "but.sqlite"), "elsewhere\n", {
-      flag: "a",
-    });
-    await listener({ kind: "changed", changes: [] });
-    expect(host.experimental_getSignals()).toHaveLength(1);
-  } finally {
-    await restore();
-  }
-});
-
-/** A plain Git checkout of its own, so a test can change its files freely. */
 async function freshRepo(name: string, files: Record<string, string>): Promise<string> {
   const repo = join(env.root, name);
   git(env.root, "init", "--quiet", "--initial-branch=main", repo);
@@ -322,7 +258,7 @@ test("disposing the host waits until every watch has stopped", async () => {
       },
     }),
   });
-  const read = await host.experimental_call("workspace", { path: repos.plain, readAs: "auto" });
+  const read = await host.experimental_call("workspace", { path: repos.plain });
   expect(read.ok).toBe(true);
   await flushWatches();
   await host.experimental_dispose();
@@ -334,7 +270,7 @@ test("the working tree watch skips build directories git does not track", async 
   const repo = await freshRepo("tracked-build", { "dist/keep.txt": "kept\n", "one.txt": "one\n" });
   const { host, watches } = watchedHost();
   hosts.push(host);
-  await host.experimental_call("workspace", { path: repo, readAs: "auto" });
+  await host.experimental_call("workspace", { path: repo });
   await flushWatches();
   const tree = watches.find(({ options }) => options.rootPath === repo)!;
   expect(tree.options.ignoredPaths).toEqual(
@@ -363,7 +299,7 @@ test("a rescan reads ignored directories again and restarts the tree watch with 
   const repo = await freshRepo("rescanned", { "one.txt": "one\n" });
   const { host, watches, at, disposed } = watchedHost();
   hosts.push(host);
-  await host.experimental_call("workspace", { path: repo, readAs: "auto" });
+  await host.experimental_call("workspace", { path: repo });
   await flushWatches();
   const before = watches.filter(({ options }) => options.rootPath === repo);
   expect(before).toHaveLength(1);

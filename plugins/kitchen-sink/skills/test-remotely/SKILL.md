@@ -13,11 +13,10 @@ fixes and retests in that same child at reasoning `high`, preserving its context
    other accounts sharing that physical machine before reserving capacity or
    changing shared setup. Resolve authentication on the selected machine before
    considering another; an auth failure is not evidence of overload.
-2. Commit the task's changes on its feature branch with GitButler. Keep other
+2. Commit the task's changes on its feature branch with Git. Keep other
    agents' work out. Write a task file with behavior, checks, platform, and expected
-   evidence. The helper pushes the branch with GitButler, pins its commit and
-   comparison base, then launches the remote `/subthread`. Run it outside the
-   sandbox when GitButler requires that.
+   evidence. The helper pushes the branch with Git, pins its commit and
+   comparison base, then launches the remote `/subthread`.
 
    Pushing the task's feature branch needs no approval. The helper rejects
    `main` and `master`. This does not authorize merging or opening a PR.
@@ -48,7 +47,7 @@ fixes and retests in that same child at reasoning `high`, preserving its context
    in its existing checkout. Coordinate scope changes instead of syncing each fix
    back and forth. After receiving the final evidence, run the helper's
    `sync-result --repo . --source <returned-source.json>` to preview the final
-   GitButler update. If clean and scoped to this branch, repeat with `--apply`.
+   Git fast-forward. If clean and scoped to this branch, repeat with `--apply`.
    It stops if relevant local work or the remote tip moved.
 
 5. Coordinate with `bb thread tell <id> "<message>"`, inspect with

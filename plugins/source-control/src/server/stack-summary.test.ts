@@ -77,7 +77,6 @@ const WORKSPACE: WorkspaceValue = {
         makeBranch("scott/02-wire", "2".repeat(40), 3, 2),
         makeBranch("scott/01-core", "1".repeat(40), 4, 0),
       ],
-      assigned: [],
     },
   ],
   target: {

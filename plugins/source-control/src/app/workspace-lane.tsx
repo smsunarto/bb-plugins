@@ -590,10 +590,8 @@ function BranchActionsWithCreatePr({
   head: string;
   targetHead: string | null;
   landable: boolean;
-  above: number;
   pushBlocked: boolean;
   behind: number;
-  native: boolean;
   outcome: Outcome | undefined;
   running: VcsAction["kind"] | null;
   busy: boolean;
@@ -649,10 +647,8 @@ function BranchCardActions({
   pushOnly?: boolean;
   targetHead: string | null;
   landable: boolean;
-  above: number;
   pushBlocked: boolean;
   behind: number;
-  native: boolean;
   outcome: Outcome | undefined;
   running: VcsAction["kind"] | null;
   busy: boolean;
@@ -687,11 +683,9 @@ const BranchCard = memo(function BranchCard({
   last,
   landable,
   pushOnly,
-  above,
   pushBlocked,
   behind,
   targetHead,
-  native,
   outcome,
   running,
   busy,
@@ -712,12 +706,9 @@ const BranchCard = memo(function BranchCard({
   landable: boolean;
   /** Lower branch in a plain-git stack: only Push / Force push are offered. */
   pushOnly: boolean;
-  /** Branches stacked above this one, which a delete moves down onto the base. */
-  above: number;
   pushBlocked: boolean;
   behind: number;
   targetHead: string | null;
-  native: boolean;
   outcome: Outcome | undefined;
   running: VcsAction["kind"] | null;
   busy: boolean;
@@ -757,10 +748,8 @@ const BranchCard = memo(function BranchCard({
         pushOnly={pushOnly}
         targetHead={targetHead}
         landable={landable}
-        above={above}
         pushBlocked={pushBlocked}
         behind={behind}
-        native={native}
         outcome={outcome}
         running={running}
         busy={busy}
@@ -793,7 +782,9 @@ const BranchCard = memo(function BranchCard({
       ) : null}
       {branch.commits.length === 0 && upstream.length === 0 ? (
         <p className="m-0 border-t border-border-hairline px-3 py-3 text-xs leading-4 text-muted-foreground">
-          No commits yet. Commit on this branch and they appear here.
+          {readOnly
+            ? "No commits on this branch."
+            : "No commits yet. Commit on this branch and they appear here."}
         </p>
       ) : null}
       {upstream.length > 0 && branch.commits.length > 0 ? (
@@ -851,7 +842,7 @@ export function stackHolds(stack: Stack, key: string | null): boolean {
   return stack.branches.some((branch) => holds(branch, key));
 }
 
-/** One stack: its label, the files assigned to it, and its branches, top first. */
+/** One stack: its label and branches, top first. */
 export const StackLane = memo(function StackLane({
   threadId,
   keyOf,
@@ -862,7 +853,6 @@ export const StackLane = memo(function StackLane({
   stackForges,
   behind,
   targetHead,
-  native,
   outcomes,
   running,
   busy,
@@ -877,14 +867,13 @@ export const StackLane = memo(function StackLane({
   stack: Stack;
   /** The thread's own branch name, whose card shows the pull request. */
   threadBranch: string | null;
-  /** The checked-out branch in a plain-git worktree; null in a GitButler workspace. */
+  /** The checked-out branch, or null for a detached checkout. */
   checkedOut?: string | null;
   forge: ForgeValue | undefined;
   /** Cached pull requests for other branches in the stack, from the server store only. */
   stackForges?: Readonly<Record<string, PullRequest>>;
   behind: number;
   targetHead: string | null;
-  native: boolean;
   outcomes: ReadonlyMap<string, Outcome>;
   running: ReadonlyMap<string, VcsAction["kind"]>;
   busy: boolean;
@@ -897,27 +886,13 @@ export const StackLane = memo(function StackLane({
   return (
     <section className="flex min-w-0 flex-col gap-2" aria-label={`Stack ${stack.key}`}>
       <SectionLabel>Stack · {plural(branches.length, "branch", "branches")}</SectionLabel>
-      {/* GitButler shows a stack's assigned changes above its branches. */}
-      {stack.assigned.length > 0 ? (
-        <ChangesCard
-          threadId={threadId}
-          title="Assigned changes"
-          changes={stack.assigned}
-          defaultOpen
-        />
-      ) : null}
       <div className="flex min-w-0 flex-col">
         {branches.map((branch, index) => {
           const last = index === branches.length - 1;
-          const isLowerNative = native && checkedOut != null && branch.name !== checkedOut;
+          const isLowerBranch = checkedOut != null && branch.name !== checkedOut;
           const cardForge = branch.name === threadBranch ? forge : stackForges?.[branch.name];
-          // Plain git pushes a single branch ref; GitButler takes the branches below along.
-          const pushBlocked = native
-            ? branch.commits.some((commit) => commit.conflicted)
-            : branches
-                .slice(index)
-                .some((entry) => entry.commits.some((commit) => commit.conflicted));
-          const landable = last && (!native || branches.length === 1);
+          const pushBlocked = branch.commits.some((commit) => commit.conflicted);
+          const landable = branches.length === 1;
           return (
             <div key={branch.name} className="contents">
               <BranchCard
@@ -927,12 +902,10 @@ export const StackLane = memo(function StackLane({
                 forge={cardForge}
                 last={last}
                 landable={landable}
-                pushOnly={isLowerNative}
-                above={index}
+                pushOnly={isLowerBranch}
                 pushBlocked={pushBlocked}
                 behind={behind}
                 targetHead={targetHead}
-                native={native}
                 outcome={outcomes.get(branch.name)}
                 running={running.get(branch.name) ?? null}
                 busy={busy}

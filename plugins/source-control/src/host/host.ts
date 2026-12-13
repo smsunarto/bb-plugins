@@ -1,6 +1,5 @@
 /**
- * The checkout host's entry: each checkout's workspace from its provider
- * (plain git or GitButler), its patches, revision-pinned writes, a signal
+ * The checkout host's entry: each checkout's Git workspace, patches and revision-pinned writes, a signal
  * when a watched checkout changes, and GitHub reads when this host is the
  * forge site for a change.
  */
@@ -22,24 +21,14 @@ import {
   closeAt,
   submitReviewAt,
 } from "../forge/github.ts";
-import type { VcsAction } from "../core/change.ts";
 import type { CheckoutTarget } from "../core/checkout-reads.ts";
 import type { Checkout } from "./checkout.ts";
-import { runBut, waitForPendingExits } from "./cli.ts";
+import { waitForPendingExits } from "./cli.ts";
 import { readBaseHistory } from "./history.ts";
-import { parseOplog } from "./parse.ts";
-import { projectFork } from "./actions.ts";
-import { hostForge, primed, type ParentOf } from "./fork.ts";
-import { branchFork } from "./git-workspace.ts";
+import { hostForge, primed } from "./fork.ts";
+import { branchFork, readGitWorkspace, readGitPatches } from "./git-workspace.ts";
 import { forget, share } from "./memo.ts";
-import {
-  act,
-  hostFailure,
-  problemOf,
-  providers,
-  resolveCheckout,
-  type ProviderKind,
-} from "./providers.ts";
+import { act, hostFailure, problemOf, resolveCheckout } from "./providers.ts";
 import { rangeCommits, rangeFiles, rangePatches, resolveBase } from "./range.ts";
 import { readCheckoutFiles, readCheckoutPatches, readCheckoutStatus } from "./checkout-reads.ts";
 import { mergeAt } from "../forge/merge.ts";
@@ -78,35 +67,6 @@ function targetKey(target: CheckoutTarget): string {
   if (target.kind === "uncommitted") return "u";
   if (target.kind === "branch") return `b:${target.base}`;
   return `c:${target.sha}`;
-}
-
-/**
- * Asks whether the checkout is a fork the way the write will need it: plain
- * git about the branch's own upstream; GitButler about its target's remote,
- * and for a `track`, which may name a branch no stack applies, about the
- * branch's too. Both ask about `origin`, so GitHub is asked at most once.
- *
- * A GitButler `track` asks about the branch whether or not a stack applies
- * it, though the write for an applied branch reads only the target's
- * answer. Which stacks apply is known only from a `but status`: read before
- * the queue, it would be paid on every GitButler track and could be stale
- * by the time the write runs. The question is paid only in the layout
- * below, bounded, remembered, and asked outside the queue. It reaches GitHub
- * only when the branch tracks its own name on a GitHub remote other than
- * `origin`, `origin` is on GitHub, and nothing else sets where it pushes
- * (`forkQuestion` in git-workspace.ts).
- */
-async function primeFork(
-  resolved: { checkout: Checkout; provider: ProviderKind },
-  action: Extract<VcsAction, { kind: "push" | "track" }>,
-  ask: ParentOf,
-  signal: AbortSignal,
-): Promise<void> {
-  const cwd = resolved.checkout.path;
-  const branch = () => branchFork(cwd, action.branch, ask, signal);
-  if (resolved.provider === "git") await branch();
-  else
-    await Promise.all([projectFork(cwd, ask, signal), action.kind === "track" ? branch() : null]);
 }
 
 /**
@@ -150,18 +110,18 @@ export default experimental_defineHostEntry({
   contract: sourceControlHostContract,
   experimental_signals: sourceControlHostSignals,
   handlers: {
-    async workspace({ path, readAs, fresh }, context) {
+    async workspace({ path, fresh }, context) {
       const { signal } = context;
       try {
         const result = await share(
-          `workspace\0${path}\0${readAs}`,
+          `workspace\0${path}`,
           signal,
           async (shared, setScope) => {
             const initialDir = knownCommonDir(path);
             if (initialDir !== undefined && writeQueues.has(initialDir)) {
               await waitForWrite(initialDir, shared);
             }
-            let resolved = await resolveCheckout(path, readAs, shared);
+            let resolved = await resolveCheckout(path, shared);
             if (resolved.state === "not-git") {
               return { outcome: { state: "not-git" as const, path }, checkout: null };
             }
@@ -169,7 +129,7 @@ export default experimental_defineHostEntry({
             // Coordinate with any active write so mid-write detached/locked state is not reported.
             if (writeQueues.has(resolved.checkout.commonDir)) {
               await waitForWrite(resolved.checkout.commonDir, shared);
-              resolved = await resolveCheckout(path, readAs, shared);
+              resolved = await resolveCheckout(path, shared);
               if (resolved.state === "not-git") {
                 return { outcome: { state: "not-git" as const, path }, checkout: null };
               }
@@ -181,7 +141,7 @@ export default experimental_defineHostEntry({
                 checkout: resolved.checkout,
               };
             }
-            const value = await providers[resolved.provider].read(resolved.checkout, shared);
+            const value = await readGitWorkspace(resolved.checkout, shared);
             return {
               outcome: { state: "workspace" as const, value },
               checkout: resolved.checkout,
@@ -198,45 +158,22 @@ export default experimental_defineHostEntry({
       }
     },
 
-    async patches({ path, readAs, source }, { signal }) {
+    async patches({ path, source }, { signal }) {
       const sourceKey = source.kind === "commit" ? `c:${source.commitId}` : "u";
       try {
         return await share(
-          `patches\0${path}\0${readAs}\0${sourceKey}`,
+          `patches\0${path}\0${sourceKey}`,
           signal,
           async (shared, setScope) => {
-            const resolved = await resolveCheckout(path, readAs, shared);
+            const resolved = await resolveCheckout(path, shared);
             if (resolved.state === "not-git")
               return {
                 ok: false as const,
                 error: { code: "not-found" as const, message: "Not a Git checkout." },
               };
             setScope(resolved.checkout.commonDir);
-            const provider = resolved.state === "detached" ? "git" : resolved.provider;
-            const { files } = await providers[provider].patches(resolved.checkout, source, shared);
+            const { files } = await readGitPatches(resolved.checkout, source, shared);
             return { ok: true as const, value: { files } };
-          },
-          undefined,
-          knownCommonDir(path),
-        );
-      } catch (error) {
-        if (signal.aborted) throw error;
-        return { ok: false as const, error: hostFailure(error) };
-      }
-    },
-
-    async oplog({ path }, { signal }) {
-      try {
-        return await share(
-          `oplog\0${path}`,
-          signal,
-          async (shared, setScope) => {
-            const resolved = await resolveCheckout(path, "auto", shared);
-            if (resolved.state !== "checkout" || resolved.provider !== "gitbutler")
-              return { ok: true as const, value: { entries: [] } };
-            setScope(resolved.checkout.commonDir);
-            const payload = await runBut(resolved.checkout.path, ["oplog", "list"], shared);
-            return { ok: true as const, value: { entries: parseOplog(payload) } };
           },
           undefined,
           knownCommonDir(path),
@@ -253,7 +190,7 @@ export default experimental_defineHostEntry({
           `baseHistory\0${path}\0${from}\0${limit}`,
           signal,
           async (shared, setScope) => {
-            const resolved = await resolveCheckout(path, "git", shared);
+            const resolved = await resolveCheckout(path, shared);
             if (resolved.state === "not-git")
               return {
                 ok: false as const,
@@ -279,7 +216,7 @@ export default experimental_defineHostEntry({
           `range\0${path}\0${base}\0${head}\0${readKey}`,
           signal,
           async (shared, setScope) => {
-            const resolved = await resolveCheckout(path, "git", shared);
+            const resolved = await resolveCheckout(path, shared);
             if (resolved.state === "not-git")
               return {
                 ok: false as const,
@@ -393,7 +330,7 @@ export default experimental_defineHostEntry({
     async renewWatch({ path }, context) {
       if (renew(path)) return { watching: true };
       try {
-        const resolved = await resolveCheckout(path, "git", context.signal);
+        const resolved = await resolveCheckout(path, context.signal);
         if (resolved.state === "not-git") return { watching: false };
         await keepWatching(
           {
@@ -411,11 +348,11 @@ export default experimental_defineHostEntry({
       }
     },
 
-    async vcsAction({ path, readAs, action, expected }, context) {
+    async vcsAction({ path, action, expected }, context) {
       const { signal } = context;
       let resolved;
       try {
-        resolved = await resolveCheckout(path, readAs, signal);
+        resolved = await resolveCheckout(path, signal);
       } catch (error) {
         if (signal.aborted) throw error;
         return { status: "failed" as const, problem: problemOf(error) };
@@ -429,12 +366,11 @@ export default experimental_defineHostEntry({
       // Push and track may need GitHub's word on whether the checkout is a fork. It is asked
       // here, bounded and remembered, and the write acts on that answer: inside the write queue
       // nothing asks, so no write there waits on GitHub. Plain git asks only when the answer
-      // can change where the branch publishes. GitButler asks whenever its target tracks a
-      // remote other than origin: which branches a push takes is known only inside the queue.
-      // A GitButler track also asks about the branch, applied or not (see `primeFork`).
       const forge = primed(hostForge);
       if (action.kind === "push" || action.kind === "track")
-        await primeFork(resolved, action, forge.ask, signal).catch(() => null);
+        await branchFork(resolved.checkout.path, action.branch, forge.ask, signal).catch(
+          () => null,
+        );
       if (signal.aborted) throw signal.reason ?? new Error("aborted");
       return oneAtATime(commonDir, async () => {
         if (signal.aborted) throw signal.reason ?? new Error("aborted");
@@ -446,23 +382,16 @@ export default experimental_defineHostEntry({
           // `track` writes only config, so the checkout as first read serves it.
           let again;
           try {
-            again = await resolveCheckout(path, readAs, signal);
+            again = await resolveCheckout(path, signal);
           } catch (error) {
             if (signal.aborted) throw error;
             return { status: "failed" as const, problem: problemOf(error) };
           }
-          if (again.state !== "checkout" || again.provider !== resolved.provider)
+          if (again.state !== "checkout")
             return { status: "conflict" as const, detail: "The checkout changed while waiting." };
           current = again;
         }
-        const result = await act(
-          current.checkout,
-          current.provider,
-          action,
-          expected,
-          signal,
-          forge.answered,
-        );
+        const result = await act(current.checkout, action, expected, signal, forge.answered);
         // A question or a refusal wrote nothing, nor did a `track` with nothing to point;
         // anything else may have, a fetch before an up-to-date push included.
         const untouched =

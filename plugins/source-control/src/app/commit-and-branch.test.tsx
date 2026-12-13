@@ -54,8 +54,7 @@ test("CommitControl stays open with message intact and shows error inline on fai
             <CommitControl
               changes={[file(1)]}
               more={0}
-              branches={[branch()]}
-              preferred="scott/work"
+              branch={branch()}
               targetHead={"b".repeat(40)}
               outcome={vcs.outcomes.get(UNCOMMITTED)}
               running={vcs.running}
@@ -129,10 +128,8 @@ test("BranchActions refreshes Delete confirmation when head moves and keeps Conf
           branch={branch({ head })}
           targetHead={"b".repeat(40)}
           landable
-          above={0}
           pushBlocked={false}
           behind={0}
-          native={false}
           outcome={vcs.outcomes.get("scott/work")}
           running={vcs.running.get("scott/work") ?? null}
           busy={vcs.busy}
@@ -266,7 +263,7 @@ test("StackLane gates lower branches in a plain-git stack to Push/Force push onl
       },
     ],
   });
-  const stack: Stack = { key: "scott/bot", branches: [top, mid, bot], assigned: [] };
+  const stack: Stack = { key: "scott/bot", branches: [top, mid, bot] };
   const stackForges: Record<string, PullRequest> = {
     "scott/mid": cachedPr(1243, true),
     "scott/bot": cachedPr(1242, false),
@@ -288,7 +285,6 @@ test("StackLane gates lower branches in a plain-git stack to Push/Force push onl
           stackForges={stackForges}
           behind={0}
           targetHead={"0".repeat(40)}
-          native
           outcomes={vcs.outcomes}
           running={vcs.running}
           busy={vcs.busy}
@@ -349,7 +345,7 @@ test("StackLane gates lower branches in a plain-git stack to Push/Force push onl
 
 test("PullStatus surfaces host failure detail directly for stacked-worktree Pull refusal", async () => {
   const refusal =
-    "Pulling a stacked worktree with plain git would orphan its lower branches. Run but pull instead.";
+    "Pulling a stacked worktree with plain git would orphan its lower branches. Rebase the stack in order instead.";
   function Harness() {
     const vcs = useVcsActions("thr_pull", null);
     return (
@@ -368,7 +364,6 @@ test("PullStatus surfaces host failure detail directly for stacked-worktree Pull
         <PullStatus
           outcome={vcs.outcomes.get(WORKSPACE)}
           targetHead={"0".repeat(40)}
-          native
           running={vcs.running.has(WORKSPACE)}
           busy={vcs.busy}
           dispatch={vcs.dispatch}

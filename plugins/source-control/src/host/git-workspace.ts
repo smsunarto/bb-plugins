@@ -1,12 +1,12 @@
 /**
  * The plain-git workspace provider's reads: a checkout with a checked-out
  * branch, any local ancestor branches between the target merge-base and HEAD
- * as one stack (top first), and its patches. Ported from
- * `plugins/gitbutler/src/host/git-workspace.ts`.
+ * as one stack (top first), and its patches.
  */
 import { realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  isInternalBranch,
   MAX_COMMITS,
   MAX_UNCOMMITTED,
   type Branch,
@@ -17,7 +17,7 @@ import {
   type WorkspaceValue,
 } from "../core/change.ts";
 import { githubHome } from "../core/ids.ts";
-import { isGitButlerHead, type Checkout } from "./checkout.ts";
+import { type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runGit } from "./cli.ts";
 import {
   GIT_LOG_FORMAT,
@@ -87,7 +87,6 @@ function settingsFrom(
     branchRemote: value(`branch.${branch}.remote`),
     branchMerge: value(`branch.${branch}.merge`),
     defaultPush: pushTo("remote.pushdefault"),
-    projectPush: value("gitbutler.project.pushremote"),
     remotes,
   };
 }
@@ -95,15 +94,11 @@ function settingsFrom(
 /**
  * Every setting the branch's remotes depend on, in one `git config` read:
  * its own push remote, remote, and merge ref, the default push remote,
- * GitButler's push remote, and the configured remotes with their URLs.
+ * and the configured remotes with their URLs.
  */
 async function remoteSettings(cwd: string, branch: string, signal: AbortSignal) {
   const own = `branch\\.${literal(branch)}\\.(pushremote|remote|merge)`;
-  const values = await configValues(
-    cwd,
-    `^(${own}|${REMOTE_URLS}|remote\\.pushdefault|gitbutler\\.project\\.pushremote)$`,
-    signal,
-  );
+  const values = await configValues(cwd, `^(${own}|${REMOTE_URLS}|remote\\.pushdefault)$`, signal);
   return settingsFrom(values, remotesOf(values), branch);
 }
 
@@ -111,7 +106,7 @@ async function remoteSettings(cwd: string, branch: string, signal: AbortSignal) 
 async function repoRemoteSettings(cwd: string, signal: AbortSignal) {
   const values = await configValues(
     cwd,
-    `^(branch\\..+\\.(pushremote|remote|merge)|${REMOTE_URLS}|remote\\.pushdefault|gitbutler\\.project\\.pushremote)$`,
+    `^(branch\\..+\\.(pushremote|remote|merge)|${REMOTE_URLS}|remote\\.pushdefault)$`,
     signal,
   );
   const remotes = remotesOf(values);
@@ -190,7 +185,6 @@ function publication(settings: Settings, branch: string, fork: Fork | null) {
   const pushRemote = forkDefault
     ? "origin"
     : gitPush ||
-      settings.projectPush ||
       (branchRemote !== "." ? branchRemote : null) ||
       defaultRemote(settings.remotes.keys());
   let upstream: Upstream = "other";
@@ -550,7 +544,7 @@ type StackSlice = {
   emptyOnStack: boolean;
 };
 
-/** Every non-GitButler local branch with its commit SHA and configured upstream ref. */
+/** Every non-internal local branch with its commit SHA and configured upstream ref. */
 async function readLocalBranchRefs(
   cwd: string,
   signal: AbortSignal,
@@ -564,7 +558,12 @@ async function readLocalBranchRefs(
   for (const line of output.split("\n")) {
     if (line === "") continue;
     const [ref = "", sha = "", upstream = ""] = line.split("\0");
-    if (!ref.startsWith("refs/heads/") || sha === "" || isGitButlerHead(ref)) continue;
+    if (
+      !ref.startsWith("refs/heads/") ||
+      sha === "" ||
+      isInternalBranch(ref.slice("refs/heads/".length))
+    )
+      continue;
     const name = ref.slice("refs/heads/".length);
     refs.set(name, { name, sha, upstream: upstream || null });
   }
@@ -671,10 +670,11 @@ async function resolveBranchesRemotes(
 }
 
 /** Local branch names checked out in any worktree other than `checkoutPath`. */
-async function readCheckedOutElsewhere(
+export async function readCheckedOutElsewhere(
   cwd: string,
   checkoutPath: string,
   signal: AbortSignal,
+  onlyBranch?: string,
 ): Promise<Set<string>> {
   const output = await runGit(cwd, ["worktree", "list", "--porcelain", "-z"], signal);
   const entries: { path: string; branch: string }[] = [];
@@ -684,6 +684,7 @@ async function readCheckedOutElsewhere(
     const wtPath = fields.find((field) => field.startsWith("worktree "))?.slice(9);
     const ref = fields.find((field) => field.startsWith("branch "))?.slice(7);
     if (!wtPath || !ref?.startsWith("refs/heads/")) continue;
+    if (onlyBranch && ref !== `refs/heads/${onlyBranch}`) continue;
     entries.push({ path: wtPath, branch: ref.slice("refs/heads/".length) });
   }
   const elsewhere = new Set<string>();
@@ -812,7 +813,7 @@ async function readStackBranch(
   };
 }
 
-/** Files sorted by path, so both providers list the same edits the same way. */
+/** Files sorted by path, for stable rendering. */
 export function byPath(changes: readonly FileChange[]): FileChange[] {
   return [...changes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
@@ -973,7 +974,7 @@ export async function readGitWorkspace(
     uncommitted: changes.slice(0, MAX_UNCOMMITTED),
     moreUncommitted: Math.max(0, changes.length - MAX_UNCOMMITTED),
     conflicted: status.conflicts.slice(0, MAX_UNCOMMITTED),
-    stacks: [{ key: branches.at(-1)!.name, branches, assigned: [] }],
+    stacks: [{ key: branches.at(-1)!.name, branches }],
     target,
   };
 }

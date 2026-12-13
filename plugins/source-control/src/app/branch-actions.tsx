@@ -297,17 +297,11 @@ export function listNames(names: readonly string[]): ReactNode {
 }
 
 /** What a pull would also do, said before it runs. */
-export function pullRiskPrompt(
-  { conflicted, overlapsUncommitted }: ActionRisk,
-  native = false,
-): ReactNode {
+export function pullRiskPrompt({ conflicted, overlapsUncommitted }: ActionRisk): ReactNode {
   return (
     <>
       {conflicted.length > 0 ? (
-        <>
-          Pulling {native ? "may leave conflicts" : "leaves conflicted commits"} in{" "}
-          {listNames(conflicted)}. Resolve them before pushing.
-        </>
+        <>Pulling may leave conflicts in {listNames(conflicted)}. Resolve them before pushing.</>
       ) : null}
       {conflicted.length > 0 && overlapsUncommitted ? " " : null}
       {overlapsUncommitted ? (
@@ -329,26 +323,17 @@ type Confirmation = {
   blocked?: string;
 };
 
-/**
- * Land's question: publication, squashing, and how the checkout's provider
- * handles a newer target. `risk` is what the pull that comes first would do.
- */
 function landConfirmation(
   branch: Branch,
   message: string,
   risk: ActionRisk | null,
   behind: number,
-  native: boolean,
 ): Confirmation {
   const count = branch.commits.length;
   const squash = count > 1;
-  const newerTargetAction = native
-    ? "creates the landing commit on top of the newer target."
-    : "pulls the workspace first, which rebases every applied branch.";
+  const newerTargetAction = "creates the landing commit on top of the newer target.";
   const pull =
-    risk && !native ? (
-      <> Landing pulls the workspace first. {pullRiskPrompt(risk, native)}</>
-    ) : behind > 0 ? (
+    behind > 0 ? (
       <>
         {" "}
         The target has {behind === 1 ? "a new commit" : `${behind} new commits`}, so this{" "}
@@ -374,7 +359,7 @@ function landConfirmation(
         {rewritesCommits && branch.reviewId !== null ? (
           <> Its PR {branch.reviewId} stays open.</>
         ) : null}
-        {native && rewritesCommits && branch.reviewId === null ? (
+        {rewritesCommits && branch.reviewId === null ? (
           <> An existing PR may remain open after these commits are rewritten.</>
         ) : null}
       </>
@@ -396,7 +381,6 @@ function serverConfirmation(
   outcome: Extract<Outcome, { kind: "confirm" }>,
   branch: Branch,
   behind: number,
-  native: boolean,
 ): Confirmation | null {
   const { action } = outcome;
   if (action.kind === "push") {
@@ -406,8 +390,8 @@ function serverConfirmation(
       prompt: (
         <>
           {label} <Name>{branch.name}</Name>? This deletes{" "}
-          {loss.length === 1 ? "the upstream commit" : `the ${loss.length} upstream commits`}{" "}
-          {native ? "on this branch" : "shown in this stack"} from the remote.
+          {loss.length === 1 ? "the upstream commit" : `the ${loss.length} upstream commits`} on
+          this branch from the remote.
         </>
       ),
       label,
@@ -417,7 +401,7 @@ function serverConfirmation(
     };
   }
   if (action.kind === "land") {
-    const asked = landConfirmation(branch, action.message ?? "", outcome.risk, behind, native);
+    const asked = landConfirmation(branch, action.message ?? "", outcome.risk, behind);
     return { ...asked, action: { ...action, accepted: outcome.risk } };
   }
   if (action.kind === "delete" && outcome.risk) {
@@ -440,40 +424,28 @@ function serverConfirmation(
 const ON_REMOTE: ReadonlySet<Branch["status"]> = new Set(["pushed", "behind", "integrated"]);
 
 /** What deleting a branch loses, from how much of it the remote already has. */
-function deleteLoss(branch: Branch, native: boolean): string {
+function deleteLoss(branch: Branch): string {
   const count = branch.commits.length;
   if (count === 0) return "It has no commits.";
   const one = count === 1;
   const its = one ? "Its commit" : `Its ${count} commits`;
-  const history = native ? "git's reflog" : "GitButler's undo history";
+  const history = "git's reflog";
   if (branch.status === "unpushed")
     return `${its} ${one ? "was" : "were"} never pushed, so only ${history} keeps ${one ? "it" : "them"} afterwards.`;
-  const leave = `${its} ${one ? "leaves" : "leave"} ${native ? "the checkout" : "the workspace"}`;
+  const leave = `${its} ${one ? "leaves" : "leave"} the checkout`;
   return ON_REMOTE.has(branch.status)
     ? `${leave}.`
     : `${leave}, and any not yet pushed stay only in ${history}.`;
 }
 
-/**
- * Delete's question. `but branch delete` drops the local branch and its
- * commits and rebases the branches above it; plain git leaves the checkout
- * detached at the branch's head. Neither touches the remote or a pull request.
- */
-function deleteConfirmation(branch: Branch, above: number, native: boolean): Confirmation {
+function deleteConfirmation(branch: Branch): Confirmation {
   const remote = branch.status === "unpushed" ? "" : " The remote branch and any PR stay.";
-  const moves =
-    native || above === 0
-      ? ""
-      : above === 1
-        ? " The branch above it moves down onto the base."
-        : ` The ${above} branches above it move down onto the base.`;
-  const detached = native ? " The checkout is left detached at its last commit." : "";
+  const detached = " The checkout is left detached at its last commit.";
   return {
     prompt: (
       <>
-        Delete <Name>{branch.name}</Name>? {deleteLoss(branch, native)}
+        Delete <Name>{branch.name}</Name>? {deleteLoss(branch)}
         {remote}
-        {moves}
         {detached}
       </>
     ),
@@ -536,7 +508,7 @@ const IDLE: Mode = { kind: "idle" };
  * Rename's question: the new name, checked as the server will check it. The
  * remote branch and any pull request keep the old name until the next push.
  */
-function renameConfirmation(branch: Branch, name: string, native: boolean): Confirmation {
+function renameConfirmation(branch: Branch, name: string): Confirmation {
   const next = name.trim();
   let blocked: string | undefined;
   if (next === branch.name) blocked = "Type a new name.";
@@ -545,9 +517,7 @@ function renameConfirmation(branch: Branch, name: string, native: boolean): Conf
   const remote =
     branch.status === "unpushed"
       ? ""
-      : native
-        ? " The remote branch and its pull request keep the old name: the next push publishes the new name as a branch of its own."
-        : " GitButler keeps its stack, and the remote branch keeps the old name until you push.";
+      : " The remote branch and its pull request keep the old name: the next push publishes the new name as a branch of its own.";
   return {
     prompt: (
       <>
@@ -570,10 +540,8 @@ export const BranchActions = memo(function BranchActions({
   branch,
   targetHead,
   landable,
-  above,
   pushBlocked,
   behind,
-  native,
   outcome,
   running,
   busy,
@@ -587,13 +555,11 @@ export const BranchActions = memo(function BranchActions({
   targetHead: string | null;
   /** Land refuses a branch with other branches below it in its stack. */
   landable: boolean;
-  /** Branches stacked above this one. */
-  above: number;
+
   /** A conflicted commit here or below, which a push would take along. */
   pushBlocked: boolean;
   /** Commits the target has that the workspace lacks. */
   behind: number;
-  native: boolean;
   outcome: Outcome | undefined;
   running: VcsAction["kind"] | null;
   busy: boolean;
@@ -621,7 +587,7 @@ export const BranchActions = memo(function BranchActions({
       setMode(IDLE);
     });
   };
-  const asked = question(outcome, mode, branch, behind, native, above);
+  const asked = question(outcome, mode, branch, behind);
   const startLand = () =>
     setMode({
       kind: "land",
@@ -787,28 +753,26 @@ function question(
   mode: Mode,
   branch: Branch,
   behind: number,
-  native: boolean,
-  above: number,
 ): { confirmation: Confirmation; seen: Revision; fromServer: boolean } | null {
   if (outcome?.kind === "confirm") {
-    const confirmation = serverConfirmation(outcome, branch, behind, native);
+    const confirmation = serverConfirmation(outcome, branch, behind);
     return confirmation ? { confirmation, seen: outcome.seen, fromServer: true } : null;
   }
   if (mode.kind === "delete")
     return {
-      confirmation: deleteConfirmation(branch, above, native),
+      confirmation: deleteConfirmation(branch),
       seen: mode.seen,
       fromServer: false,
     };
   if (mode.kind === "rename")
     return {
-      confirmation: renameConfirmation(branch, mode.name, native),
+      confirmation: renameConfirmation(branch, mode.name),
       seen: mode.seen,
       fromServer: false,
     };
   if (mode.kind !== "land") return null;
   return {
-    confirmation: landConfirmation(branch, mode.message, null, behind, native),
+    confirmation: landConfirmation(branch, mode.message, null, behind),
     seen: mode.seen,
     fromServer: false,
   };
@@ -1005,14 +969,12 @@ export function PullButton({
 export function PullStatus({
   outcome,
   targetHead,
-  native,
   running,
   busy,
   dispatch,
 }: {
   outcome: Outcome | undefined;
   targetHead: string | null;
-  native: boolean;
   running: boolean;
   busy: boolean;
   dispatch: Dispatch;
@@ -1033,7 +995,7 @@ export function PullStatus({
           />
         ) : (
           <Confirm
-            prompt={pullRiskPrompt(outcome.risk, native)}
+            prompt={pullRiskPrompt(outcome.risk)}
             label="Pull anyway"
             pending={running}
             blocked={gate ?? (busy && !running ? "Another action is running" : null)}

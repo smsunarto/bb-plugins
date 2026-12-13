@@ -7,8 +7,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { CommandFailedError, runBut, runGitCommand } from "./cli.ts";
-import { fakeBut } from "../../test/fake-but.ts";
+import { CommandFailedError, runGitCommand } from "./cli.ts";
 
 let root: string;
 
@@ -125,16 +124,4 @@ test("a command that finishes is unaffected by the timeout", async () => {
   });
   expect(result.code).toBe(0);
   expect(result.stdout).toMatch(/^git version/);
-});
-
-test("runBut receives non-interactive env (GIT_TERMINAL_PROMPT=0, LC_ALL=C)", async () => {
-  const restore = await fakeBut(
-    `printf '{"prompt":"%s","locale":"%s"}' "$GIT_TERMINAL_PROMPT" "$LC_ALL"`,
-  );
-  try {
-    const payload = await runBut(root, ["status"], new AbortController().signal);
-    expect(payload).toEqual({ prompt: "0", locale: "C" });
-  } finally {
-    await restore();
-  }
 });

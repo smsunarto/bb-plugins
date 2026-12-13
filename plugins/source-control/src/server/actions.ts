@@ -14,8 +14,7 @@ import type {
   VcsAction,
   VcsResult,
 } from "../core/change.ts";
-import type { HostFailure, ReadAs } from "../contract/host.ts";
-import type { Oplog } from "../core/oplog.ts";
+import type { HostFailure } from "../contract/host.ts";
 import type { BaseHistory } from "../core/history.ts";
 import {
   callOnHost,
@@ -37,10 +36,6 @@ export function createActions(deps: {
   placements: Placements;
   /** Read the thread again without waiting for it. */
   startRefresh: (threadId: string) => Effect.Effect<void>;
-  refresh: (threadId: string) => Effect.Effect<void>;
-  /** A rename from the tab: the thread's GitButler branch follows it. */
-  renamed: (threadId: string, place: Placement, from: string, to: string) => Promise<void>;
-  announce: (threadIds: Iterable<string>) => void;
   actionDeadlineMs: number;
   hostDeadlineMs: number;
 }) {
@@ -69,25 +64,13 @@ export function createActions(deps: {
         problem: { kind: "moved", detail: "Look at it again before writing to it." },
       } satisfies VcsResult;
     const { placement } = current;
-    const readAs = store.readAs(placement.hostId, placement.path);
-    // Read as plain git, a GitButler workspace's branch is GitButler's own: writing to it would push or land that.
-    if (readAs === "git")
-      return {
-        status: "failed",
-        problem: {
-          kind: "failed",
-          site: placement.hostName,
-          detail:
-            "Writes are off while this checkout is read as plain git. Read it as GitButler again first.",
-        },
-      } satisfies VcsResult;
     if (!(yield* placements.connected(placement.hostId)))
       return { status: "failed", problem: offline(placement) } satisfies VcsResult;
     const result: VcsResult = yield* Effect.tryPromise({
       try: (signal) =>
         deps.host.vcsAction(
           placement.hostId,
-          { path: placement.path, readAs, action, expected },
+          { path: placement.path, action, expected },
           { signal, timeoutMs: deps.actionDeadlineMs },
         ),
       catch: (error) => error,
@@ -117,21 +100,9 @@ export function createActions(deps: {
         }),
       ),
     );
-    if (action.kind === "rename" && result.status === "done")
-      yield* Effect.promise(() =>
-        deps.renamed(threadId, placement, action.branch, action.name).catch(() => undefined),
-      );
     // The checkout moved or was written: read it again either way.
     yield* deps.startRefresh(threadId);
     return result;
-  });
-
-  const setReadAs = Effect.fn("setReadAs")(function* (threadId: string, readAs: ReadAs) {
-    const where = store.placement(threadId) ?? (yield* placements.resolve(threadId));
-    if (where.state !== "checkout") return;
-    const { hostId, path } = where.placement;
-    if (store.setReadAs(hostId, path, readAs)) deps.announce(store.threadsAt(hostId, path));
-    yield* deps.refresh(threadId);
   });
 
   /** One read on the thread's checkout host, as `{ ok, value }` or the problem naming the host. */
@@ -173,18 +144,10 @@ export function createActions(deps: {
         placement.hostId,
         {
           path: placement.path,
-          readAs: store.readAs(placement.hostId, placement.path),
           source,
         },
         options,
       ),
-    );
-  });
-
-  /** GitButler's operation log for the thread's checkout; none for plain git. */
-  const oplog = Effect.fn("oplog")(function* (threadId: string) {
-    return yield* hostRead<Oplog>(threadId, (placement, options) =>
-      deps.host.oplog(placement.hostId, { path: placement.path }, options),
     );
   });
 
@@ -199,5 +162,5 @@ export function createActions(deps: {
     );
   });
 
-  return { act, setReadAs, patches, oplog, baseHistory };
+  return { act, patches, baseHistory };
 }

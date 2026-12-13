@@ -185,15 +185,16 @@ describe("workspaceRows", () => {
       })),
     });
 
-  const gitbutler = (branches: Branch[], uncommitted = 0): WorkspaceValue =>
+  const stackWorkspace = (branches: Branch[], uncommitted = 0): WorkspaceValue =>
     makeWorkspace({
       path: "/srv/bb-plugins",
+      checkedOut: null,
       github: null,
       uncommitted: Array.from({ length: uncommitted }, (_, n) => ({
         path: `f${n}.ts`,
         kind: "modified" as const,
       })),
-      stacks: [{ key: branches.at(-1)!.name, branches, assigned: [] }],
+      stacks: [{ key: branches.at(-1)!.name, branches }],
       target: { ref: "origin/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
     });
 
@@ -201,7 +202,11 @@ describe("workspaceRows", () => {
     workspaceRows({ hostId: "h1", workspace, forgeOf: () => null, listed });
 
   test("the nav's rows leave out empty branches and count the stack without them", () => {
-    const workspace = gitbutler([branch("empty-top", 0), branch("work", 2), branch("base", 1)]);
+    const workspace = stackWorkspace([
+      branch("empty-top", 0),
+      branch("work", 2),
+      branch("base", 1),
+    ]);
     const listed = rows(workspace, true);
     expect(listed.map((row) => [row.branch, row.stack?.position, row.stack?.size])).toEqual([
       ["work", 2, 2],
@@ -212,21 +217,16 @@ describe("workspaceRows", () => {
   });
 
   test("an empty branch stays listed only while it holds uncommitted work of its own", () => {
-    const workspace = gitbutler([branch("fresh", 0)], 1);
-    // Unassigned edits belong to no branch.
+    const workspace = stackWorkspace([branch("fresh", 0)], 1);
+    // A checkout with no current branch has no owner for edits.
     expect(rows(workspace, true)).toEqual([]);
-    const assigned: WorkspaceValue = {
-      ...workspace,
-      stacks: [{ ...workspace.stacks[0]!, assigned: [{ path: "a.ts", kind: "modified" }] }],
-    };
-    expect(rows(assigned, true).map((row) => row.branch)).toEqual(["fresh"]);
     const plain: WorkspaceValue = { ...workspace, provider: "git", checkedOut: "fresh" };
     expect(rows(plain, true).map((row) => row.branch)).toEqual(["fresh"]);
   });
 
   test("a checkout on its default branch is not listed, even with commits or edits", () => {
     const plain = (name: string, target: WorkspaceValue["target"]): WorkspaceValue => ({
-      ...gitbutler([{ ...branch(name, 2), remote: { ref: `origin/${name}`, name } }], 3),
+      ...stackWorkspace([{ ...branch(name, 2), remote: { ref: `origin/${name}`, name } }], 3),
       provider: "git",
       checkedOut: name,
       target,
@@ -251,9 +251,9 @@ describe("workspaceRows", () => {
     expect(rows(plain("main", target), false).map((row) => row.branch)).toEqual(["main"]);
   });
 
-  test("GitButler working-tree conflicts mark rows conflicted just like status.ts", () => {
+  test("Working-tree conflicts mark rows conflicted just like status.ts", () => {
     const workspace: WorkspaceValue = {
-      ...gitbutler([branch("feat", 1)]),
+      ...stackWorkspace([branch("feat", 1)]),
       conflicted: ["src/a.ts"],
     };
     const listed = rows(workspace, true);
@@ -393,7 +393,7 @@ describe("mergeChanges reliability", () => {
       uncommitted: [],
       moreUncommitted: 0,
       conflicted: [],
-      stacks: [{ key: names.at(-1)!, branches: names.map(mkBranch), assigned: [] }],
+      stacks: [{ key: names.at(-1)!, branches: names.map(mkBranch) }],
       target: {
         ref: "origin/main",
         head: "0".repeat(40),
