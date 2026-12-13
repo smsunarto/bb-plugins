@@ -4492,3 +4492,20 @@ diffs-container {
     }
   }
 }
+
+/* Reserve app/search-fields.ts geometry before bb-dom-styles mounts. */
+input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search], [cmdk-input]),
+label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search])),
+[cmdk-input-wrapper],
+[data-palette-input-frame] {
+  height: 2.25rem;
+}
+
+@media (width < 48rem) and (pointer: coarse) {
+  input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search], [cmdk-input]),
+  label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search])),
+  [cmdk-input-wrapper],
+  [data-palette-input-frame] {
+    height: 2.75rem;
+  }
+}
