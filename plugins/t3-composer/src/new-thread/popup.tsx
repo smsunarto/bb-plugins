@@ -1,4 +1,4 @@
-import { PopupComposer, draftKey, readSelection, saveSelection } from "./selection";
+import { PopupComposer, draftKey, useDraftDestination, saveSelection } from "./selection";
 import { useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -35,7 +35,7 @@ export default function Popup({
   close: (restore: boolean) => void;
 }) {
   const titleId = useId();
-  const [seed] = useState(readSelection);
+  const { seed, localPick, pickerEvents } = useDraftDestination();
   const navigate = useBbNavigate();
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +67,7 @@ export default function Popup({
           {error}
         </p>
       )}
-      <PopupComposer.Provider value={true}>
+      <PopupComposer.Provider value={localPick}>
         <Composer
           draftKey={draftKey}
           defaultProjectId={seed?.projectId ?? projectId ?? undefined}
@@ -97,6 +97,7 @@ export default function Popup({
       >
         <div
           data-t3-new-thread=""
+          {...pickerEvents}
           className="min-h-0 overflow-y-auto px-3 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <div ref={measureSheet} className="grid grid-cols-[minmax(0,1fr)] gap-1">
@@ -135,6 +136,7 @@ export default function Popup({
         hideCloseButton
         aria-describedby={undefined}
         data-t3-new-thread=""
+        {...pickerEvents}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {

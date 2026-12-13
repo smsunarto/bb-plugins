@@ -10,7 +10,7 @@ import { useCaptainProjectGuard } from "./src/captain-projects/useCaptainProject
 import { mountPromptStackBannerStyle } from "./src/prompt-stack-banner-style";
 // workaround:t3-composer/prompt-stack-banner-chrome end
 import { usePopupSelection } from "./src/new-thread/selection";
-import { ComposerHandleProvider, useComposerHandle } from "./src/composer-handle";
+import { ComposerHandleProvider, usePickerComposer } from "./src/composer-handle";
 import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import "./src/composer.css";
@@ -21,8 +21,7 @@ import "./src/hidden-prompt-stack-cards.css";
 
 /** Applies setting keywords and remembers the popup's selections. */
 function ComposerSettings() {
-  const composer = useComposerHandle();
-  usePopupSelection(composer.selection, composer.isEmpty);
+  usePopupSelection(usePickerComposer().selection);
   useSettingKeywords();
   return null;
 }

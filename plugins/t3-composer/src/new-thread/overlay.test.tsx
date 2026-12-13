@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ComponentType } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type {
+  ComposerSelection,
   NewThreadComposerProps,
   PluginCommandContext,
   NewThreadRequest,
@@ -12,7 +13,7 @@ import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { measureSheet } from "./popup";
-import { usePopupSelection, readSelection } from "./selection";
+import { draftKey, readSelection } from "./selection";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
 const options = {
@@ -24,6 +25,14 @@ const options = {
   serviceTier: "fast",
   environment: { type: "project-default" },
 } as const;
+
+// Mount the app's registered T3 renderer inside the SDK composer. Only stub
+// the editor view and unrelated settings, leaving the picker wiring intact.
+let Renderer: ComponentType;
+const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
+vi.mock("../PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
+vi.mock("../composer-settings/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
+vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 
 // Like bb, only the prompt persists by draft key. Every picker loses its
 // local state on unmount and must be seeded again by the popup.
@@ -40,7 +49,14 @@ function TestComposer(props: NewThreadComposerProps) {
   const key = props.draftKey;
   if (!key) throw new Error("No draft key");
   const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
-  usePopupSelection(selection, !text);
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key === key) setText(event.newValue ?? "");
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [key]);
+  const handle = useMemo(() => ({ selection, isEmpty: !text }), [selection, text]);
   const send = async () => {
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
@@ -58,6 +74,9 @@ function TestComposer(props: NewThreadComposerProps) {
   };
   return (
     <>
+      <TestHandle.Provider value={handle}>
+        <Renderer />
+      </TestHandle.Provider>
       <button onClick={() => setSelection({ ...options })}>{selection.projectId}</button>
       <textarea
         aria-label="Prompt"
@@ -73,6 +92,8 @@ function TestComposer(props: NewThreadComposerProps) {
 }
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
+  useComposer: () => useContext(TestHandle),
+  experimental_useComposerRenderer: () => ({ input: {} }),
   useBbNavigate: () => ({ toThread }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
@@ -88,6 +109,7 @@ afterEach(() => {
 
 async function mount() {
   const app = await loadPluginApp(() => import("../../app"));
+  Renderer = app.composers[0]!.component;
   const command = app.commands.find((c) => c.id === "new-thread")!;
   expect(command.defaultShortcut).toMatchObject({ key: "n", mod: true });
   const slot = renderSlot(
@@ -138,6 +160,30 @@ it("restores the typed draft and destination after unmount and forwards the requ
     originPluginId: "t3-composer",
   });
   expect(readSelection()).toBeNull();
+});
+
+it("keeps the picked destination when an idle second popup receives the draft", async () => {
+  const open = await mount();
+  await mount();
+  await open();
+  const [a, b] = await screen.findAllByLabelText("Prompt");
+  const [pick] = screen.getAllByText("proj_a");
+  fireEvent.click(pick!);
+  expect(readSelection()?.projectId).toBe("proj_b");
+  fireEvent.change(a!, { target: { value: "Project 417 only" } });
+  fireEvent(
+    window,
+    new StorageEvent("storage", { key: draftKey, newValue: localStorage.getItem(draftKey) }),
+  );
+  expect((b as HTMLTextAreaElement).value).toBe("Project 417 only");
+  expect(readSelection()?.projectId).toBe("proj_b");
+  const [closeA, closeB] = screen.getAllByLabelText("Close");
+  fireEvent.click(closeB!);
+  fireEvent.click(closeA!);
+  await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
+  await open();
+  expect(screen.getAllByDisplayValue("Project 417 only")).toHaveLength(2);
+  expect(screen.getAllByText("proj_b")).toHaveLength(2);
 });
 
 it("focuses the full-page draft for the command and sidebar without mounting another editor", async () => {
