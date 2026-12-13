@@ -9,6 +9,7 @@ import { applyWatchers, collectLoads, dataKey, evaluate, initialState, type Load
 import { answersText } from "../core/answers";
 import type { Action, Diagnostic, Value } from "../core/types";
 import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection } from "./answerSheet";
+import { copyText } from "./clipboard";
 import {
   DiagnosticList,
   exampleTitle,
@@ -66,6 +67,10 @@ function readStoredValues(storageKey: string): Record<string, Value> {
   } catch {
     return {};
   }
+}
+
+function isReadingSource(file: SourceFile): boolean {
+  return file.status === "reading";
 }
 
 export function LiveUi({
@@ -182,7 +187,7 @@ export function LiveUi({
           return;
         }
         case "copy":
-          await navigator.clipboard.writeText(action.text);
+          if (!(await copyText(() => action.text))) throw new Error("Couldn't copy to the clipboard");
           toast.success("Copied");
           return;
       }
@@ -255,7 +260,7 @@ export function LiveUi({
   );
   const { content, minHeight } = useReservedHeight(
     stateKey,
-    holds > 0 || files.some((file) => file.status === "reading"),
+    holds > 0 || files.some(isReadingSource),
     superseded === null,
     // A gallery example's size after the reader opens something in it is not its own.
     inGallery,

@@ -13,6 +13,7 @@ import {
 import { idOf } from "../../../shared/types";
 import {
   addToBlock,
+  copyTaskText,
   delSel,
   openBlockPop,
   openSel,
@@ -25,12 +26,11 @@ import {
 } from "../actions";
 import { getModel, useModel } from "../data";
 import { I, OwnerFace, PrioIcon, StatusIcon, ProjectIcon } from "../icons";
-import { closeTop, getUI, toast } from "../store";
+import { closeTop, getUI } from "../store";
 import { keyCap } from "../platform";
 import { inSubmenu, subArrow, useSubmenu } from "./Submenu";
 import type { Translate } from "../../../shared/i18n";
 import { useT } from "../../../shared/i18n/react";
-import { Rich } from "./SettingsLanguage";
 
 interface Item {
   label: string;
@@ -141,17 +141,7 @@ function items(t: Translate): Item[][] {
       {
         label: t("tasks.menu.copyId"),
         icon: I.hash,
-        run: () => {
-          void navigator.clipboard.writeText(idOf(task));
-          toast(
-            <Rich
-              text={t("tasks.toast.copied")}
-              parts={{ text: <span className="id">{idOf(task)}</span> }}
-            />,
-            false,
-            "success",
-          );
-        },
+        run: () => void copyTaskText(idOf(task), "id"),
       },
       ...(scheduled
         ? [
