@@ -8,6 +8,7 @@ import {
   type ExperimentalSidebarNavigationItem as NavigationItem,
   type ExperimentalSidebarNavigationProps,
 } from "@get-bb/plugin-sdk/app";
+import { moreSummary, navigationLabel } from "./navigation-label";
 import { cn } from "@bb-plugins/ui/utils";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import {
@@ -92,7 +93,7 @@ export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigat
               <NavigationRow
                 key={item.id}
                 item={item}
-                isActive={item.id === activeItemId}
+                isActive={item.action.kind !== "new-thread" && item.id === activeItemId}
                 showShortcut={isShortcutModifierHeld}
                 actions={actions}
               />
@@ -161,7 +162,8 @@ const NavigationRow = memo(function NavigationRow({
       disabled={item.isDisabled}
       aria-busy={item.isLoading || undefined}
       aria-current={isActive ? "page" : undefined}
-      aria-label={badge === null ? undefined : `${item.label}, ${badge.label}`}
+      aria-label={navigationLabel(item)}
+      title={navigationLabel(item)}
       aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
       onClick={(event) => actions.activate(item.id, { target: activationTarget(event) })}
       onAuxClick={(event) => {
@@ -191,6 +193,7 @@ const NavigationRow = memo(function NavigationRow({
 
 /** Items the user hid stay reachable here, with the editor that unhides them. */
 function MoreRow({ hidden, actions }: { hidden: NavigationItem[]; actions: NavigationActions }) {
+  const { title, tone } = moreSummary(hidden);
   // A pick runs on select, the one event every input and the phone sheet
   // fire; the click before it, when there is one, says whether a modifier
   // asked for a browser tab.
@@ -202,9 +205,22 @@ function MoreRow({ hidden, actions }: { hidden: NavigationItem[]; actions: Navig
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" data-sidebar-navigation-more="" className={ROW_CLASS}>
+        <button
+          type="button"
+          data-sidebar-navigation-more=""
+          aria-label={title}
+          title={title}
+          className={ROW_CLASS}
+        >
           <Icon name="MoreHorizontal" className="gtd-nav-icon size-3.5 shrink-0" aria-hidden />
           <span className={LABEL_CLASS}>More</span>
+          {tone && (
+            <span
+              aria-hidden
+              data-tone={tone}
+              className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
+            />
+          )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="start" mobileTitle="More" className="min-w-48">
@@ -212,6 +228,9 @@ function MoreRow({ hidden, actions }: { hidden: NavigationItem[]; actions: Navig
           {hidden.map((item) => (
             <DropdownMenuItem
               key={item.id}
+              textValue={item.label}
+              aria-label={navigationLabel(item)}
+              aria-busy={item.isLoading || undefined}
               disabled={item.isDisabled}
               onClick={(event) => {
                 target.current = activationTarget(event);
@@ -219,7 +238,16 @@ function MoreRow({ hidden, actions }: { hidden: NavigationItem[]; actions: Navig
               onSelect={() => activate(item.id)}
             >
               <NavigationIcon icon={item.icon} className="size-3.5 shrink-0" />
-              {item.label}
+              <span className="max-w-52 truncate" title={navigationLabel(item)}>
+                {item.label}
+              </span>
+              {item.badge && (
+                <span
+                  aria-hidden
+                  data-tone={item.badge.tone}
+                  className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
+                />
+              )}
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>

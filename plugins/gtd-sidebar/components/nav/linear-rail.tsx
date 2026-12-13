@@ -1,5 +1,5 @@
 import { RailMenuContent } from "./rail-menu";
-import { Component, useId, useRef, type ReactNode } from "react";
+import { Component, memo, useMemo, useId, useRef, type ReactNode } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
   experimental_useSidebarNavigationSplit as useSplit,
@@ -8,6 +8,7 @@ import {
   useBbNavigate,
   useSettings,
   type ExperimentalSidebarNavigationItem as Item,
+  type ExperimentalSidebarNavigationActions as Actions,
   type ExperimentalSidebarNavigationProps,
 } from "@get-bb/plugin-sdk/app";
 import {
@@ -26,14 +27,19 @@ import {
 } from "../../lib/sidebar-actions-bridge";
 import { useCaptainAvailability } from "../../hooks/use-captain";
 import { defaults, onRail } from "./rail-header";
+import { moreSummary, navigationLabel } from "./navigation-label";
 
-function label(item: Item) {
-  return [item.label, item.badge?.label, item.shortcut?.label].filter(Boolean).join(" · ");
-}
-function Destination({ item }: { item: Item }) {
-  const { actions, activeItemId } = useNavigation();
+const Destination = memo(function Destination({
+  item,
+  actions,
+  active,
+}: {
+  item: Item;
+  actions: Actions;
+  active: boolean;
+}) {
   const { splitProps } = useSplit(item.id);
-  const name = label(item);
+  const name = navigationLabel(item);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -42,10 +48,11 @@ function Destination({ item }: { item: Item }) {
           {...splitProps}
           className="gtd-tile"
           data-sidebar-navigation-item={item.id}
-          aria-current={item.id === activeItemId ? "page" : undefined}
+          aria-current={active ? "page" : undefined}
           aria-label={name}
           aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
-          disabled={item.isDisabled || item.isLoading}
+          disabled={item.isDisabled}
+          aria-busy={item.isLoading || undefined}
           onClick={(e) =>
             actions.activate(item.id, { target: e.ctrlKey || e.metaKey ? "tab" : "current" })
           }
@@ -54,7 +61,7 @@ function Destination({ item }: { item: Item }) {
           }}
         >
           <NavigationIcon icon={item.icon} className="size-3.5" />
-          {item.badge && <span className="gtd-dot" />}
+          {item.badge && <span className="gtd-dot" data-tone={item.badge.tone} aria-hidden />}
         </button>
       </TooltipTrigger>
       <TooltipContent side="right">
@@ -62,7 +69,7 @@ function Destination({ item }: { item: Item }) {
       </TooltipContent>
     </Tooltip>
   );
-}
+});
 function ServerMenu() {
   const servers = useServers();
   const navigate = useBbNavigate();
@@ -112,13 +119,19 @@ function ServerMenu() {
     </DropdownMenu>
   );
 }
-function More({ items }: { items: Item[] }) {
-  const { actions, activeItemId } = useNavigation();
+const More = memo(function More({
+  items,
+  actions,
+  activeItemId,
+}: {
+  items: Item[];
+  actions: Actions;
+  activeItemId: string | null;
+}) {
   const { available: captain } = useCaptainAvailability();
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
-  const badges = items.filter((i) => i.badge).map(label);
-  const title = ["More", ...badges].join(", ");
+  const { title, tone } = moreSummary(items);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -130,7 +143,7 @@ function More({ items }: { items: Item[] }) {
           aria-label={title}
         >
           <Icon name="MoreHorizontal" className="size-3.5" />
-          {badges.length > 0 && <span className="gtd-dot" />}
+          {tone && <span className="gtd-dot" data-tone={tone} aria-hidden />}
         </button>
       </DropdownMenuTrigger>
       <RailMenuContent
@@ -142,15 +155,30 @@ function More({ items }: { items: Item[] }) {
         {items.map((item) => (
           <DropdownMenuItem
             key={item.id}
-            disabled={item.isDisabled || item.isLoading}
+            aria-label={navigationLabel(item)}
+            aria-current={item.id === activeItemId ? "page" : undefined}
+            aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
+            textValue={item.label}
+            disabled={item.isDisabled}
+            aria-busy={item.isLoading || undefined}
             onSelect={() => actions.activate(item.id, { target: "current" })}
           >
             <NavigationIcon icon={item.icon} className="size-3.5 shrink-0" />
-            <span className="max-w-52 truncate" title={label(item)}>
+            <span className="max-w-52 truncate" title={navigationLabel(item)}>
               {item.label}
             </span>
-            {item.badge && <span className="size-1.5 shrink-0 rounded-full bg-primary" />}
-            {item.shortcut && <span className="ml-auto text-xs">{item.shortcut.label}</span>}
+            {item.badge && (
+              <span
+                className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
+                data-tone={item.badge.tone}
+                aria-hidden
+              />
+            )}
+            {item.shortcut && (
+              <span className="ml-auto shrink-0 text-xs whitespace-nowrap">
+                {item.shortcut.label}
+              </span>
+            )}
           </DropdownMenuItem>
         ))}
         {captain && mounted && (
@@ -169,17 +197,49 @@ function More({ items }: { items: Item[] }) {
       </RailMenuContent>
     </DropdownMenu>
   );
-}
-function Rail() {
-  const { items, actions, isHomeActive } = useNavigation();
-  const { values } = useSettings();
+});
+function Home({ actions, isHomeActive }: { actions: Actions; isHomeActive: boolean }) {
   const count = useNextCount();
   const homeLabel = useId();
   const home = count ? "Threads · " + count + " Next Action" : "Threads";
-  const destinations = items.filter((i) => i.action.kind !== "new-thread");
-  const shown = destinations.filter((i) => onRail(i, values?.railVisibility));
-  const rank = (i: Item) => (defaults.includes(i.id) ? defaults.indexOf(i.id) : 1.5);
-  shown.sort((a, b) => rank(a) - rank(b));
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          // Vimium locates Home by the same rail and label as bundled Navigation.
+          className="gtd-tile"
+          aria-label="Home"
+          aria-labelledby={homeLabel}
+          aria-current={isHomeActive ? "page" : undefined}
+          onClick={(e) => actions.goHome({ target: e.ctrlKey || e.metaKey ? "tab" : "current" })}
+        >
+          <span id={homeLabel} className="sr-only">
+            {home}
+          </span>
+          <Icon name="Home" className="size-3.5" />
+          {count > 0 && <span className="gtd-dot" />}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right">{home}</TooltipContent>
+    </Tooltip>
+  );
+}
+function Rail() {
+  const { items, actions, activeItemId, isHomeActive } = useNavigation();
+  const { values } = useSettings();
+  const { shown, hidden } = useMemo(() => {
+    const shown: Item[] = [];
+    const hidden: Item[] = [];
+    for (const item of items) {
+      if (item.action.kind === "new-thread") continue;
+      if (onRail(item, values?.railVisibility)) shown.push(item);
+      else hidden.push(item);
+    }
+    const rank = (i: Item) => (defaults.includes(i.id) ? defaults.indexOf(i.id) : 1.5);
+    shown.sort((a, b) => rank(a) - rank(b));
+    return { shown, hidden };
+  }, [items, values?.railVisibility]);
   const ref = useRef<HTMLDivElement>(null);
   return (
     <TooltipProvider>
@@ -192,32 +252,11 @@ function Rail() {
           <div ref={ref} className="gtd-rail-scroll">
             <div className="flex flex-col items-center gap-1.5 py-0.5">
               <ServerMenu />
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    // Vimium locates Home by the same rail and label as bundled Navigation.
-                    className="gtd-tile"
-                    aria-label="Home"
-                    aria-labelledby={homeLabel}
-                    aria-current={isHomeActive ? "page" : undefined}
-                    onClick={(e) =>
-                      actions.goHome({ target: e.ctrlKey || e.metaKey ? "tab" : "current" })
-                    }
-                  >
-                    <span id={homeLabel} className="sr-only">
-                      {home}
-                    </span>
-                    <Icon name="Home" className="size-3.5" />
-                    {count > 0 && <span className="gtd-dot" />}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right">{home}</TooltipContent>
-              </Tooltip>
+              <Home actions={actions} isHomeActive={isHomeActive} />
               {shown.map((i) => (
-                <Destination key={i.id} item={i} />
+                <Destination key={i.id} item={i} actions={actions} active={activeItemId === i.id} />
               ))}
-              <More items={destinations.filter((i) => !shown.includes(i))} />
+              <More items={hidden} actions={actions} activeItemId={activeItemId} />
             </div>
           </div>
           <OverlayScrollbar scrollRef={ref} />

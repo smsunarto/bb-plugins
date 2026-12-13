@@ -113,6 +113,20 @@ describe("CapyNavigation", () => {
     ]);
   });
 
+  it("announces all hidden badges and keeps the most urgent dot on More", () => {
+    const slot = mount(
+      items(
+        { isVisible: false, badge: { label: "Failed", tone: "critical" } },
+        { isVisible: false, badge: { label: "Update", tone: "warning" } },
+      ),
+    );
+    const more = slot.getByRole("button", {
+      name: "More, Search threads: Failed, Plugins: Update",
+    });
+    assert.ok(more.querySelector('[data-tone="critical"]'));
+    fireEvent.keyDown(more, { key: "Enter" });
+    assert.ok(slot.getByRole("menuitem", { name: "Search threads · Failed" }));
+  });
   it("moves Search under More when navigation settings hide it, like any item", () => {
     const slot = mount(items({ isVisible: false }, { isVisible: false }));
     assert.deepEqual(rowIds(slot), ["__bb__/new-thread"]);
@@ -610,6 +624,61 @@ describe("CapyNavigation", () => {
 });
 
 describe("Linear rail", () => {
+  it("keeps both header controls without a title even when New thread is hidden in lists", async () => {
+    const { RailHeader } = await import("../components/nav/rail-header.tsx");
+    const slot = renderSlot(
+      { component: RailHeader },
+      { width: 70, controlSize: 32, isCompactViewport: false },
+      {
+        sidebarNavigation: {
+          items: [
+            {
+              ...items()[0]!,
+              isVisible: false,
+              shortcut: { label: "Ctrl N", ariaKeyShortcuts: "Control+N" },
+            },
+          ],
+        },
+      },
+    );
+    assert.equal(slot.queryByText("Threads"), null);
+    assert.ok(slot.getByRole("button", { name: "Threads options" }));
+    fireEvent.click(slot.getByRole("button", { name: "New thread · Ctrl N" }), { ctrlKey: true });
+    assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
+      { method: "activate", itemId: "__bb__/new-thread", target: "tab" },
+    ]);
+  });
+
+  it("exposes loading independently of disabled and announces hidden status", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    const slot = renderSlot(
+      { component: LinearRail },
+      { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
+      {
+        sdk: {
+          subscribe: () => () => {},
+          plugins: { list: (async () => ({ plugins: [] })) as never },
+        },
+        sidebarNavigation: {
+          items: items(
+            { isLoading: true },
+            { isDisabled: true, badge: { label: "Update", tone: "warning" } },
+          ),
+          activeItemId: "__bb__/extensions",
+        },
+      },
+    );
+    const search = slot.getByRole("button", { name: "Search threads", busy: true });
+    fireEvent.click(search);
+    assert.equal(slot.inspection.sidebarNavigationCalls.length, 1);
+    const more = slot.getByRole("button", { name: "More, Plugins: Update", current: "page" });
+    assert.ok(more.querySelector('[data-tone="warning"]'));
+    fireEvent.keyDown(more, { key: "Enter" });
+    assert.equal(
+      slot.getByRole("menuitem", { name: "Plugins · Update" }).getAttribute("aria-disabled"),
+      "true",
+    );
+  });
   it("moves conditional destinations between More and the rail as badges change", async () => {
     const { onRail } = await import("../components/nav/rail-header.tsx");
     const panel = item(

@@ -1089,3 +1089,19 @@
 .gtd-menu-scroll:hover + .gtd-scrollbar[data-overflow="true"] > .gtd-scrollbar-thumb {
   opacity: 1;
 }
+.gtd-tile:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+.gtd-tile[aria-busy="true"],
+.gtd-tile:disabled {
+  opacity: 0.6;
+}
+.gtd-dot[data-tone="warning"],
+.gtd-menu-dot[data-tone="warning"] {
+  background: var(--attention);
+}
+.gtd-dot[data-tone="critical"],
+.gtd-menu-dot[data-tone="critical"] {
+  background: var(--destructive);
+}
