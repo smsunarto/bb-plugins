@@ -728,6 +728,47 @@
   border-color: var(--sidebar-border);
 }
 
+/* Keep navigation and its Settings cell centered on the macOS traffic-light
+ * axis (24px). Size + twice the padding stays at bb's collapsed width, so
+ * the list provider and title-bar controls keep their own metrics. */
+.dark [data-sidebar-navigation-placement="rail"],
+.dark [data-sidebar-navigation-placement="rail"] + [data-testid="nav-rail-sidebar-body"] + div {
+  --bb-sidebar-control-size: 32px;
+  --bb-sidebar-rail-padding: 8px;
+  background-color: var(--sidebar);
+  box-shadow: inset calc(-1 * var(--hairline-ring-width)) 0 var(--sidebar-border);
+}
+
+.dark div[data-testid="app-nav-rail"] button,
+.dark [data-sidebar-navigation-placement="rail"] + [data-testid="nav-rail-sidebar-body"] + div button {
+  border-radius: var(--radius-lg);
+}
+
+/* Bundled Navigation scrolls its destinations in the first child. */
+.dark [data-sidebar-navigation-placement="rail"] div[data-testid="app-nav-rail"] > div:first-child {
+  overflow-x: hidden;
+}
+
+@media (pointer: coarse) {
+  .dark [data-sidebar-navigation-placement="rail"],
+  .dark [data-sidebar-navigation-placement="rail"] + [data-testid="nav-rail-sidebar-body"] + div {
+    --bb-sidebar-control-size: 44px;
+    --bb-sidebar-rail-padding: 2px;
+  }
+
+  /* The 44px tile leaves only 2px before the seam for the count cutout. */
+  .dark div[data-testid="app-nav-rail"] [data-nav-rail-badge="count"] {
+    right: 0;
+  }
+}
+
+@media (max-width: 767px) and (pointer: coarse) {
+  .dark [data-testid="sidebar-footer-body"] [data-sidebar="menu-button"] {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .dark #thread-detail-secondary-panel > aside {
   border-color: transparent;
 }
@@ -1482,7 +1523,8 @@
     grid-row: 2;
     grid-column: 1;
     contain: inline-size;
-    background-color: var(--surface-recessed);
+    background-color: var(--sidebar);
+    box-shadow: inset calc(-1 * var(--hairline-ring-width)) 0 var(--sidebar-border);
   }
 
   .dark [data-testid="sidebar-footer-body"] [data-sidebar="footer"] {
