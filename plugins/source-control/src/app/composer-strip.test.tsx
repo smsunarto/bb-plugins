@@ -7,7 +7,7 @@ import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../te
 import type { ThreadChange } from "../core/change.ts";
 import type { ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { StripAction, StripSummary, stripParts } from "./composer-strip.tsx";
+import { StripAction, stripParts } from "./composer-strip.tsx";
 import { draftOutcomeText } from "./status.tsx";
 
 const toasts = vi.hoisted(() => [] as { message: string; id?: string; description?: string }[]);
@@ -86,7 +86,7 @@ test("stripParts uses singular '1 finding' rather than '1 findings'", () => {
   expect(stripParts(summary, true).map((p) => p.text)).toContain("1 finding");
 });
 
-test("Ship it's outcome is a toast naming the branch, never text in the strip", async () => {
+test("Ship it's failure is a short toast with the branch and reason below, never text in the strip", async () => {
   const Action = StripAction as unknown as ComponentType<{
     threadId: string;
     environment: { id: string };
@@ -109,9 +109,9 @@ test("Ship it's outcome is a toast naming the branch, never text in the strip", 
   await waitFor(() =>
     expect(toasts).toEqual([
       {
-        message: "Couldn't ship scott/thr_a",
+        message: "Couldn't ship",
         id: "sc-strip-ship:thr_a",
-        description: "Thread A failed",
+        description: "scott/thr_a: Thread A failed",
       },
     ]),
   );
@@ -157,37 +157,4 @@ test("draftOutcomeText uses describeProblem for structured forge failures", () =
       pr,
     ),
   ).toContain("rate-limiting github.com");
-});
-
-test("the strip's summary is one focusable button that shows a truncated branch in full", async () => {
-  const branch = "scott/polish-hexforge-overlay-augment-tracker-and-tft-academy-comps-panel";
-  const Summary = StripSummary as unknown as ComponentType<{
-    threadId: string;
-    environment: { id: string };
-    segments: never[];
-  }>;
-  const slot = renderSlot(
-    { component: Summary },
-    { threadId: "thr_a", environment: { id: "env-1" }, segments: [] },
-    {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        changeForThread: ({ keys }) => Object.fromEntries(keys.map((k) => [k, rowFor(k, branch)])),
-      } as Partial<Handlers> as Handlers,
-    },
-  );
-  const summary = await slot.findByTestId("sc-strip");
-  expect(summary.tagName).toBe("BUTTON");
-  expect(summary.getAttribute("aria-label")).toBe(`Pushed, no pull request · ${branch}`);
-  // Keyboard: focus reaches it, and Enter opens the whole text.
-  act(() => summary.focus());
-  expect(document.activeElement).toBe(summary);
-  fireEvent.click(summary);
-  const details = await waitFor(() => {
-    const found = document.querySelector('[data-testid="sc-strip-details"]');
-    if (!found) throw new Error("details not open");
-    return found;
-  });
-  expect(details.textContent).toContain(branch);
 });

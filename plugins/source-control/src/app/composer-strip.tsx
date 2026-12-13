@@ -31,8 +31,6 @@ import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 // workaround:source-control/strip-action-margin begin
 import "./composer-strip.css";
 // workaround:source-control/strip-action-margin end
@@ -160,14 +158,6 @@ const STRIP_ACTIONS = cx(
   "sc-strip-actions",
   // workaround:source-control/strip-action-margin end
 );
-/**
- * The summary is one button: hover or keyboard focus shows its whole text as
- * a tooltip, and a tap, click or Enter opens it in full (a sheet on a phone),
- * so a truncated branch reads without hover. No fill on press; under a finger
- * an invisible ::after makes the hit box as tall as the row.
- */
-const SUMMARY_BUTTON =
-  "relative cursor-pointer rounded-sm border-0 bg-transparent text-start font-[inherit] text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-2.5";
 
 export function StripSummary({
   threadId,
@@ -181,94 +171,60 @@ export function StripSummary({
   );
   if (!summary) return null;
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
-  const chips = attentionChips(summary).map((chip) => chip.label);
+  const chips = attentionChips(summary);
   const state = changeState(summary);
   const leadIcon = LEAD_ICONS[state.tone];
-  const parts = stripParts(summary, countUncommitted, merge);
-  const [first, ...rest] = parts;
+  const [first, ...rest] = stripParts(summary, countUncommitted, merge);
   const hasBranch = rest.some((part) => part.branch);
   const hasSiblings = segments.length > 1;
-  const whole = parts.map((part) => part.text).join(" · ");
   return (
     <SourceControlTooltips>
-      <Popover>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                data-bb-plugin="source-control"
-                data-testid="sc-strip"
-                aria-label={whole}
-                className={cx(
-                  "flex min-h-6 min-w-0 items-center gap-1.5 px-2 py-1 text-xs leading-4 whitespace-nowrap",
-                  SUMMARY_BUTTON,
-                  hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-                  STACKED,
-                )}
-              >
-                {first && (
-                  <span
-                    className={cx(
-                      "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
-                      first.tone,
-                      LEAD_TOUCH,
-                    )}
-                  >
-                    <Icon
-                      name={leadIcon.name}
-                      className={cx("size-3.5 shrink-0", leadIcon.tone)}
-                      aria-hidden
-                    />
-                    <span className="min-w-0 truncate">{first.text}</span>
-                  </span>
-                )}
-                {rest.length > 0 && (
-                  <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
-                    {rest.map((part) => (
-                      <span
-                        key={part.text}
-                        // Beside a branch, a count keeps its width and the branch truncates.
-                        className={cx(
-                          part.tone,
-                          part.branch
-                            ? "min-w-0 truncate"
-                            : hasBranch
-                              ? "shrink-0"
-                              : "min-w-0 truncate",
-                        )}
-                      >
-                        {part.text}
-                      </span>
-                    ))}
-                  </span>
-                )}
-              </button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{[whole, ...chips].join(" · ")}</TooltipContent>
-        </Tooltip>
-        <PopoverContent
-          mobileTitle="Source Control"
-          align="start"
-          data-testid="sc-strip-details"
-          className="flex w-auto max-w-[min(32rem,calc(100vw-2rem))] flex-col gap-1 text-xs"
-        >
-          {parts.map((part) => (
-            <span
-              key={part.text}
-              className={cx(
-                part.branch ? "font-mono break-all text-foreground select-text" : part.tone,
-              )}
-            >
-              {part.text}
+      <span
+        data-bb-plugin="source-control"
+        data-testid="sc-strip"
+        className={cx(
+          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
+          hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+          STACKED,
+        )}
+        title={chips.map((chip) => chip.label).join(" · ") || undefined}
+      >
+        {first && (
+          <span
+            className={cx(
+              "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
+              first.tone,
+              LEAD_TOUCH,
+            )}
+          >
+            <Icon
+              name={leadIcon.name}
+              className={cx("size-3.5 shrink-0", leadIcon.tone)}
+              aria-hidden
+            />
+            <span className="min-w-0 truncate" title={first.text}>
+              {first.text}
             </span>
-          ))}
-          {chips.length > 0 ? (
-            <span className="text-muted-foreground">{chips.join(" · ")}</span>
-          ) : null}
-        </PopoverContent>
-      </Popover>
+          </span>
+        )}
+        {rest.length > 0 && (
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
+            {rest.map((part) => (
+              <span
+                key={part.text}
+                // Beside a branch, a count keeps its width and the branch truncates.
+                className={cx(
+                  part.tone,
+                  part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
+                )}
+                title={part.text}
+              >
+                {part.text}
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
     </SourceControlTooltips>
   );
 }
@@ -301,8 +257,9 @@ export function StripAction({
 
 /**
  * The `shipThread` call behind the strip's Ship it. What it came to is a
- * toast naming the branch, so it reads in full on a phone and still makes
- * sense after the reader has moved to another thread.
+ * toast with a short title; the branch and the reason go in its description,
+ * which wraps, so it reads in full on a phone and still makes sense after the
+ * reader has moved to another thread. One id per thread: a retry replaces it.
  */
 function useStripShip(threadId: string, branch: string | null) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
@@ -311,15 +268,15 @@ function useStripShip(threadId: string, branch: string | null) {
     if (inFlight.current) return;
     inFlight.current = true;
     const id = `sc-strip-ship:${threadId}`;
-    const failed = branch ? `Couldn't ship ${branch}` : "Couldn't ship it";
+    const failed = (reason: string) =>
+      toast.error("Couldn't ship", { id, description: branch ? `${branch}: ${reason}` : reason });
     try {
       const result = await ship.mutate({ threadId });
       if (result.ok)
         toast.success("Asked the agent to ship it.", { id, description: branch ?? undefined });
-      else toast.error(failed, { id, description: result.message });
+      else failed(result.message);
     } catch (error) {
-      const description = error instanceof Error ? error.message : "The request failed.";
-      toast.error(failed, { id, description });
+      failed(error instanceof Error ? error.message : "The request failed.");
     } finally {
       inFlight.current = false;
     }
@@ -356,14 +313,21 @@ function StripShip({ threadId, branch }: { threadId: string; branch: string | nu
 function StripMarkReady({ threadId, summary }: { threadId: string; summary: ChangeSummary }) {
   const draft = usePullRequestActions(threadId, summary.pullRequest ?? null);
   const number = summary.pullRequest?.number ?? null;
-  // A refusal is a toast, as Ship it's is; the hook clears it before each press.
+  // What a press came to is a toast, as Ship it's is, under one id per thread,
+  // so a successful retry replaces an earlier failure. The hook clears both
+  // before each press.
+  const id = `sc-strip-ready:${threadId}`;
+  const pr = number === null ? null : `#${number}`;
   useEffect(() => {
     if (!draft.message) return;
-    toast.error(number === null ? "Couldn't mark it ready" : `Couldn't mark #${number} ready`, {
-      id: `sc-strip-ready:${threadId}`,
-      description: draft.message,
+    toast.error("Couldn't mark ready", {
+      id,
+      description: pr ? `${pr}: ${draft.message}` : draft.message,
     });
-  }, [draft.message, number, threadId]);
+  }, [draft.message, id, pr]);
+  useEffect(() => {
+    if (draft.done) toast.success("Marked ready", { id, description: pr ?? undefined });
+  }, [draft.done, id, pr]);
   if (!draft.toggle) return null;
   return (
     <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>

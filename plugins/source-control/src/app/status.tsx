@@ -280,5 +280,11 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
       close: run({ kind: "close" }),
     };
   }, [pr, threadId]);
-  return { ...actions, pending, message: draftOutcomeText(outcome, pr) };
+  // Whether the last press at this head went through, so a caller can replace its earlier failure.
+  const done =
+    outcome !== null &&
+    pr !== null &&
+    outcome.head === pr.headRefOid &&
+    (outcome.result.status === "done" || outcome.result.status === "upToDate");
+  return { ...actions, pending, done, message: draftOutcomeText(outcome, pr) };
 }

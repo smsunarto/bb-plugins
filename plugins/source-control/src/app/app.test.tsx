@@ -1375,7 +1375,11 @@ function boardB(): ThreadChange {
   return row;
 }
 
-function renderStrip(row: ThreadChange, segments: { key: string; pluginId: string }[] = []) {
+function renderStrip(
+  row: ThreadChange,
+  segments: { key: string; pluginId: string }[] = [],
+  forgeResults: ForgeResult[] = [],
+) {
   const forgeCalls: unknown[] = [];
   const shipCalls: unknown[] = [];
   const props = {
@@ -1394,7 +1398,7 @@ function renderStrip(row: ThreadChange, segments: { key: string; pluginId: strin
       changeForThread: () => ({ "thread-a": row }),
       forgeAction: (input: unknown) => {
         forgeCalls.push(input);
-        return { status: "done" as const };
+        return forgeResults[forgeCalls.length - 1] ?? { status: "done" as const };
       },
       shipThread: (input: unknown) => {
         shipCalls.push(input);
@@ -1563,6 +1567,37 @@ test("Mark ready names the pull request and head the reader saw", async () => {
     action: { kind: "setDraft", draft: false },
     expected: { number: 482, head: "c0ffee" },
   });
+});
+
+test("a successful Mark ready retry replaces the earlier failure's toast", async () => {
+  const strip = renderStrip(
+    boardB(),
+    [],
+    [{ status: "conflict", detail: "The pull request moved; look again." }],
+  );
+  const button = await strip.action.findByTestId("sc-strip-mark-ready");
+  act(() => (button as HTMLButtonElement).click());
+  // A short title; the pull request and the reason go in the description, which wraps.
+  await waitFor(() =>
+    expect(toasts.at(-1)).toMatchObject({
+      kind: "error",
+      message: "Couldn't mark ready",
+      options: {
+        id: "sc-strip-ready:thread-a",
+        description: "#482: The pull request moved; look again.",
+      },
+    }),
+  );
+  act(() => (button as HTMLButtonElement).click());
+  await waitFor(() => expect(strip.forgeCalls).toHaveLength(2));
+  // Same id, so bb's toaster swaps the failure for the success.
+  await waitFor(() =>
+    expect(toasts.at(-1)).toMatchObject({
+      kind: "success",
+      message: "Marked ready",
+      options: { id: "sc-strip-ready:thread-a", description: "#482" },
+    }),
+  );
 });
 
 test("Ship it on a pushed branch with no pull request asks the thread's agent to ship", async () => {

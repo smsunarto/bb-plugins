@@ -116,7 +116,7 @@ async function strip(): Promise<{ summary: string; idle: string; failed: string 
   const ship = await actionSlot.findByTestId("sc-strip-ship");
   const idle = actionSlot.container.innerHTML;
   fireEvent.click(ship);
-  await waitFor(() => expect(toasts).toContain(`Couldn't ship ${BRANCH}`));
+  await waitFor(() => expect(toasts).toContain("Couldn't ship"));
   await act(async () => {
     await new Promise((done) => setTimeout(done, 20));
   });
