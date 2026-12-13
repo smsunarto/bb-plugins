@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { ANSWER_MAX_ATTEMPTS, deliverAnswer } from "./asks.ts";
+import { ANSWER_MAX_ATTEMPTS, deliverAnswer, postAnsweredComment } from "./asks.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
@@ -115,9 +115,12 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
 
   /** One pass; a call while one runs shares it, so passes never overlap within this instance. */
   function pass(signal?: AbortSignal): Promise<PassResult> {
-    running ??= runPass(signal).finally(() => {
-      running = null;
-    });
+    if (deps.store.maintenance().enabled) return Promise.resolve({ busy: false, skipped: [] });
+    running ??= deps.store
+      .guarded("freeze", () => runPass(signal))
+      .finally(() => {
+        running = null;
+      });
     return running;
   }
 
@@ -155,8 +158,20 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     });
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
+    for (const { id } of deps.store.heldComments()) {
+      signal?.throwIfAborted();
+      const ask = deps.store.ask(id);
+      if (!ask || !ask.answer) continue;
+      const captain = deps.registry.get(ask.captainId);
+      if (
+        captain &&
+        !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true))
+      )
+        deps.store.finishComment(id);
+    }
     signal?.throwIfAborted();
     const busy =
+      deps.store.heldComments().length > 0 ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||

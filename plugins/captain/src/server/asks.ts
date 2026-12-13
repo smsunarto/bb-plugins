@@ -642,7 +642,7 @@ export function askItem(ask: Ask, state: string): Item {
 
 /** A task comment that reads as the Captain's: an agent comment from its thread. */
 export async function captainComment(
-  deps: CommandDeps,
+  deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
   taskId: string,
   body: string,
@@ -712,6 +712,8 @@ export async function deliverAnswer(
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
 ): Promise<string | null> {
+  if (deps.store.maintenance().enabled)
+    return "Captain maintenance is on. Answer saved for delivery after maintenance";
   if (deps.store.isMoving(ask.captainId)) return "Captain is moving; retry";
   const inFlight = sending.get(deps.store) ?? new Set<string>();
   sending.set(deps.store, inFlight);
@@ -912,12 +914,13 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   return blockers;
 }
 
-async function postAnsweredComment(
-  deps: CommandDeps,
+export async function postAnsweredComment(
+  deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
   ask: Ask,
   answer: string,
   feedback: string | null,
+  replay = false,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
   const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
@@ -925,12 +928,16 @@ async function postAnsweredComment(
   const answered = answerLine(answer).full
     ? `Answered: ${answer} (${ask.id})`
     : `Answered (${ask.id}):\n\n${answer}`;
-  return captainComment(
-    deps,
-    captain,
-    task.id,
-    feedback === null ? answered : `${answered}\n\n${feedback}`,
-  );
+  const body = feedback === null ? answered : `${answered}\n\n${feedback}`;
+  if (replay) {
+    // A reload can interrupt us after Tasks accepted the comment. If we cannot
+    // check for it, leave the row pending instead of risking a duplicate.
+    const comments = await deps.tasks.listComments(task.id).catch(() => null);
+    if (!comments) return "could not check existing answer comments";
+    if (comments.some((c) => c.body === body && c.authorName === `${captain.name} Captain`))
+      return null;
+  }
+  return captainComment(deps, captain, task.id, body);
 }
 
 /**
@@ -975,7 +982,9 @@ export async function resolveAsk(
   ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-    const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
+    const warning = deps.store.maintenance().enabled
+      ? null
+      : await postAnsweredComment(deps, captain, ask, answer, feedback);
     if (warning !== null) notes.push(`warning: ${warning}`);
   } else if (feedback !== null && feedback !== ask.feedback) {
     notes.push(

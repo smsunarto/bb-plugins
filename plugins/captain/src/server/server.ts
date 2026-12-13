@@ -136,7 +136,11 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
       bb.log.warn(`thread-storage root not read yet: ${(error as Error).message}`),
   );
   // Retry unseeded defaults and refresh unedited defaults whose prompt changed.
-  const defaultsReady = routines.backfillDefaults().then(
+  const defaultsReady = (
+    store.maintenance().enabled
+      ? Promise.resolve()
+      : store.guarded("freeze", () => routines.backfillDefaults())
+  ).then(
     () => undefined,
     (error: unknown) => bb.log.warn(`default routines not synced yet: ${(error as Error).message}`),
   );

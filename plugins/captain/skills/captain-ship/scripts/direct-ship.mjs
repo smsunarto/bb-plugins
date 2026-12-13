@@ -1043,6 +1043,13 @@ function cmdPush(opts) {
       exitTargetMovedOrNotFf(freshBareDir, targetRef, sha, prePush.targetSha, verified.target_sha);
     }
 
+    const status = spawnSync("bb", ["captain", "maintenance", "status", "--json"], {
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    if (status.status !== 0) fail("stop: cannot confirm Captain maintenance status");
+    if (JSON.parse(status.stdout)?.enabled !== false)
+      fail("stop: Captain maintenance is on or unknown");
     const pushSpawn = trySpawnGitSync([
       ...BARE_FLAGS,
       "-C",

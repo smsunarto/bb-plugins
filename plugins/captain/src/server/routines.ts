@@ -681,6 +681,8 @@ function createRoutineDelivery(
           ...(trigger === "test" && call.runId !== null ? { automationRunId: call.runId } : {}),
         },
       };
+      if (store.maintenance().enabled)
+        return { state: "skipped", run: recordRun(delivery, "skipped", "Captain maintenance") };
       await ensureLiveCaptainForFire(routine, delivery);
       if (delivering.has(routine.id)) {
         return {
@@ -1129,6 +1131,13 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
         bb.log.warn(`routine maintenance: ${name} skipped: ${errorMessage(error)}`);
       }
     };
+    for (const { id, action } of store.routineEvents()) {
+      await step(action, async () => {
+        if (action === "remove") await removeCaptain(id);
+        else await pauseCaptain(id);
+        store.clearRoutineEvent(id);
+      });
+    }
     await step("reconcile", () => reconcile(signal));
     await step("cleanup", () => drainCleanup(signal));
     await step("defaults", async () => {
@@ -1141,26 +1150,40 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
     host.events.on("thread.archived", ({ thread }) => {
       if (store.captain(thread.id) === null) return;
       archived.add(thread.id);
-      void pauseCaptain(thread.id).catch((error: unknown) =>
-        bb.log.warn(`routines of ${thread.id} not paused: ${errorMessage(error)}`),
-      );
+      if (store.maintenance().enabled) {
+        store.holdRoutineEvent(thread.id, "pause");
+        return;
+      }
+      void store
+        .guarded("freeze", () => pauseCaptain(thread.id))
+        .catch((error: unknown) =>
+          bb.log.warn(`routines of ${thread.id} not paused: ${errorMessage(error)}`),
+        );
     });
     host.events.on("thread.unarchived", ({ thread }) => {
+      store.clearRoutineEvent(thread.id);
       archived.delete(thread.id);
     });
     host.events.on("thread.deleted", ({ thread }) => {
       archived.delete(thread.id);
       if (store.captain(thread.id) === null) return;
-      void removeCaptain(thread.id).catch((error: unknown) =>
-        bb.log.warn(`routines of ${thread.id} not removed: ${errorMessage(error)}`),
-      );
+      if (store.maintenance().enabled) {
+        store.holdRoutineEvent(thread.id, "remove");
+        return;
+      }
+      void store
+        .guarded("freeze", () => removeCaptain(thread.id))
+        .catch((error: unknown) =>
+          bb.log.warn(`routines of ${thread.id} not removed: ${errorMessage(error)}`),
+        );
     });
     host.background.service("routines", {
       async start(signal) {
         while (!signal.aborted) {
           let pending = true;
           try {
-            pending = (await maintain(signal)).pending;
+            if (!store.maintenance().enabled)
+              pending = (await store.guarded("freeze", () => maintain(signal))).pending;
           } catch (error) {
             bb.log.warn(`routine maintenance failed: ${errorMessage(error)}`);
           }

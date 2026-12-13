@@ -677,3 +677,50 @@ describe("bb captain report: files and text", () => {
     expect(reports()[0]?.delivery).toEqual({ state: "delivered" });
   });
 });
+
+test("maintenance holds a report and a ship answer through reload and resumes each once", async () => {
+  const { host, run, as, captainId, failWake, taskWakes, passAt } = await reportHost();
+  await failWake();
+  host.sendFails.delete(captainId);
+  const ask = host.server.store.openAsk({
+    captainId,
+    taskKey: "BBPLUGINS-1",
+    kind: "ship",
+    text: "Ship changes?",
+    detail: "Ready",
+    options: ["Ship", "Hold"],
+    head: "b".repeat(40),
+    verdict: "passed",
+    askedAt: 15000,
+  });
+  expect((await as(["maintenance", "on", "--reason", "cutover"])).exitCode).toBe(0);
+  const before = host.tasks.comments.length;
+  expect((await run(["ask", "resolve", ask.id, "--answer", "Ship"])).exitCode).toBe(0);
+  await host.reload();
+  expect(host.server.store.maintenance()).toMatchObject({
+    enabled: true,
+    actor: captainId,
+    reason: "cutover",
+  });
+  for (const args of [
+    ["status"],
+    ["task", "list"],
+    ["task", "show", "BBPLUGINS-1"],
+    ["ask", "show", ask.id],
+  ])
+    expect((await as(args)).exitCode).toBe(0);
+  await passAt(200000);
+  expect(host.server.store.ask(ask.id)).toMatchObject({
+    answer: "Ship",
+    answerDeliveredAt: null,
+    deliveryAttempts: 0,
+  });
+  expect(host.tasks.comments).toHaveLength(before);
+  expect(taskWakes()).toHaveLength(0);
+  expect((await as(["maintenance", "off"])).exitCode).toBe(0);
+  await passAt(210000);
+  await passAt(220000);
+  expect(taskWakes()).toHaveLength(1);
+  expect(host.tasks.comments.filter((c) => c.body.includes("Answered: Ship"))).toHaveLength(1);
+  expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
+});

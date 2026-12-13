@@ -206,3 +206,17 @@ In a project with several repos, crew list them with `bb environment repos "$BB_
 - The Tasks plugin (`scott-tasks`) enabled. `new` and `repo add` refuse while it does not answer.
 - Push notifications, optional: without it `new` warns and continues.
 - bb's built-in Automations plugin, for routines. `routine add` refuses while it does not answer.
+
+## Server-wide maintenance
+
+Drain crew and wait for running ship operations to finish first. Captain cannot revoke a merge or push already submitted outside the plugin.
+
+```sh
+bb captain maintenance on --reason "Linear cutover"
+bb captain maintenance status --json
+bb captain maintenance off --reason "Canary passed"
+```
+
+Check that `enabled` is true before switching stores. If a write is in flight, wait for it to settle and retry. Status includes the calling thread (or server account for a terminal call), the change time in Unix milliseconds and the reason. The setting survives reloads and restarts.
+
+Reads, Drive edits, presentation settings, ask binding and answer recording remain available. Retry refused reports and milestones after maintenance. Captain resumes pending report wakes, answers and held comments automatically. Scheduled firings are logged as skipped so stale prompts cannot pile up. The next scheduled firing runs normally.

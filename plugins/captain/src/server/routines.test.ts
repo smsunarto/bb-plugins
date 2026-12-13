@@ -1112,3 +1112,34 @@ async function waitFor(check: () => boolean, ms = 1_000): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+
+test("maintenance logs skipped scheduled fires without a catch-up burst", async () => {
+  const { host, store, create, fire } = await routineHost();
+  const routine = await create();
+  store.setMaintenance(true, "operator", host.now(), null);
+  for (let n = 0; n < 3; n++)
+    expect(await fire(routine)).toMatchObject({
+      state: "skipped",
+      run: { reason: "Captain maintenance" },
+    });
+  store.setMaintenance(false, "operator", host.now(), null);
+  await host.server.check.pass();
+  expect(store.routineRuns(routine.id).map((r) => r.status)).toEqual([
+    "skipped",
+    "skipped",
+    "skipped",
+  ]);
+  expect((await fire(routine)).state).toBe("sent");
+});
+
+test("an archive while frozen pauses schedules after maintenance", async () => {
+  const { host, store, archive, create, rows, routines } = await routineHost();
+  const r = await create();
+  store.setMaintenance(true, "operator", host.now(), null);
+  await archive();
+  expect(rows.get(r.automationId!)?.enabled).toBe(true);
+  store.setMaintenance(false, "operator", host.now(), null);
+  await routines.maintain();
+  expect(rows.get(r.automationId!)?.enabled).toBe(false);
+  expect(store.routineEvents()).toEqual([]);
+});

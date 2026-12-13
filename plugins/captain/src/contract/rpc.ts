@@ -373,7 +373,7 @@ export const captainContract = defineRpcContract({
   /** Every live Captain's thread id: one shared read that tells the banner where to render. */
   captains: {
     input: noInput,
-    output: z.object({ ids: z.array(threadId) }).strict(),
+    output: z.object({ ids: z.array(threadId), maintenance: z.boolean().optional() }).strict(),
     tags: () => [CAPTAINS_TAG],
   },
   /**

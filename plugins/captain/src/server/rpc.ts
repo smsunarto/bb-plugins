@@ -118,7 +118,7 @@ export function registerRpc(
     if (crewError === null) crewRecovered(captainId);
     else crewUnavailable.add(captainId);
   };
-  bb.rpc.register(captainContract, {
+  const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
     ...settingsHandlers(deps, live),
     ...askHandlers(deps, live),
@@ -172,8 +172,17 @@ export function registerRpc(
         const { threadId, state, warnings } = started.captain;
         return { ok: true as const, threadId, state, warnings };
       }),
-  });
-
+  };
+  const wrapped = Object.fromEntries(
+    Object.entries(handlers).map(([key, run]) => [
+      key,
+      (...args: never[]) =>
+        deps.store.guarded(rpcPolicies[key as keyof typeof handlers], () =>
+          (run as (...args: never[]) => unknown)(...args),
+        ),
+    ]),
+  );
+  bb.rpc.register(captainContract, wrapped as typeof handlers);
   const captainOf = (read: object) => captainOfRead(deps.registry, read);
   // Every watch loop ends with the plugin instance, even one bb never tells to stop.
   const lifetime = new AbortController();
@@ -210,6 +219,7 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
       return ladderOf(role);
     },
     captains: () => ({
+      ...(deps.store.maintenance().enabled ? { maintenance: true } : {}),
       ids: deps.store.liveCaptainIdentities().map((captain) => captain.threadId),
     }),
     hiddenCaptains: () => ({ ids: deps.store.hiddenCaptainIds() }),
@@ -617,7 +627,8 @@ function registerEvents(
       if (event !== "thread.idle") return;
       const ownCaptain = deps.registry.get(payload.thread.id);
       if (ownCaptain === null) return;
-      return linkOnIdle(ownCaptain.threadId);
+      if (deps.store.maintenance().enabled) return;
+      return deps.store.guarded("freeze", () => linkOnIdle(ownCaptain.threadId));
     });
   }
 }
@@ -845,3 +856,43 @@ export function isContextGone(error: unknown): boolean {
     /database connection is not open|database is closed/iu.test(error.message)
   );
 }
+export const rpcPolicies = {
+  ladders: "allow",
+  setLadder: "allow",
+  captains: "allow",
+  hiddenCaptains: "allow",
+  setHidden: "allow",
+  homeProjects: "allow",
+  asks: "allow",
+  notes: "allow",
+  crew: "allow",
+  crewRoster: "allow",
+  tasks: "allow",
+  activeTasks: "allow",
+  drive: "allow",
+  resolveAsk: "record",
+  moveSteps: "allow",
+  finishSteps: "record",
+  defer: "allow",
+  dismiss: "record",
+  reopenBrowser: "freeze",
+  seeNote: "allow",
+  needsYou: "allow",
+  newCaptain: "freeze",
+  crewOf: "allow",
+  adoptOptions: "allow",
+  adopt: "freeze",
+  icons: "allow",
+  captainIcons: "allow",
+  routines: "allow",
+  routinePresets: "allow",
+  routineRuns: "allow",
+  routineAction: "freeze",
+  saveRoutine: "freeze",
+  setIcon: "allow",
+  shipReview: "allow",
+  shipTaskTitle: "allow",
+} satisfies Record<
+  keyof ExperimentalPluginRpcHandlersWithContext<typeof captainContract>,
+  import("./maintenance.ts").Policy
+>;

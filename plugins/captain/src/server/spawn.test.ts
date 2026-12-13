@@ -578,6 +578,10 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     const failedId = await dispatch("BBPLUGINS-1");
     failRateLimit(host, failedId, "creq_1");
 
+    host.server.store.setMaintenance(true, "operator", host.now(), null);
+    await host.server.check.pass();
+    expect(crewSpawns(host)).toHaveLength(1);
+    host.server.store.setMaintenance(false, "operator", host.now(), null);
     // Pass 1: spawn succeeds (metadata stamped on thread), attach fails -> fallback pauses.
     host.tasks.failing.add("taskThreadsAttach");
     await host.server.check.pass();
@@ -599,6 +603,11 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
 
     // Pass 2: attach succeeds -> reconcile attaches `restarted` without spawning a third thread.
     host.tasks.failing.delete("taskThreadsAttach");
+    host.server.store.setMaintenance(true, "operator", host.now(), null);
+    await host.server.check.pass();
+    expect(isAttached(host, task.id, restarted)).toBe(false);
+    host.server.store.setMaintenance(false, "operator", host.now(), null);
+
     await host.server.check.pass();
     expect(crewSpawns(host)).toHaveLength(2);
     expect(host.server.store.fallback(failedId)).toMatchObject({
