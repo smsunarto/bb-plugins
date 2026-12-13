@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { captainSession, crewSpawns, pendingInteraction } from "../../test/test-host.ts";
+import { captainSession, pendingInteraction } from "../../test/test-host.ts";
 
 /**
  * Data written before the Plan role was removed: a crew row, a fallback, a
@@ -121,7 +121,7 @@ describe("a retired Plan role in stored data", () => {
     await expect(rpc("setLadder", { role: "plan", rungs: null })).rejects.toThrow();
 
     // dispatch --role Plan is refused and points to Implement.
-    const spawnsBefore = crewSpawns(host).length;
+    const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
     const refused = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Plan"]);
     expect(refused.result.exitCode).toBe(1);
     expect(refused.json.blockers).toEqual([
@@ -130,7 +130,7 @@ describe("a retired Plan role in stored data", () => {
         fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
       },
     ]);
-    expect(crewSpawns(host)).toHaveLength(spawnsBefore);
+    expect(host.harness.inspection.sdk.callsTo("threads.spawn").length).toBe(spawnsBefore);
   });
 
   test.each([
