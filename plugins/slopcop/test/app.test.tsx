@@ -4,6 +4,20 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rule, Run } from "../lib/types";
 
+const renderSwitch = vi.hoisted(() => vi.fn());
+vi.mock(import("@bb-plugins/ui/switch"), async (importOriginal) => {
+  const { Switch } = await importOriginal();
+  const { forwardRef } = await import("react");
+  return {
+    Switch: forwardRef<HTMLButtonElement, React.ComponentPropsWithoutRef<typeof Switch>>(
+      function MeasuredSwitch(props, ref) {
+        renderSwitch();
+        return <Switch {...props} ref={ref} />;
+      },
+    ),
+  };
+});
+
 afterEach(() => {
   const cancel = screen.queryByRole("button", { name: "Cancel" });
   if (cancel) fireEvent.click(cancel);
@@ -373,9 +387,8 @@ it("refreshes on realtime reconnect and ignores stale out-of-order responses", a
   expect(slot.queryByText("Stale rule")).toBeNull();
 });
 
-it("handles getRunComments and setRuleEnabled RPC failures without unhandled rejections", async () => {
-  const app = await loadPluginApp(() => import("../app"));
-  const run: Run = {
+function makeRun(): Run {
+  return {
     id: "run-1",
     ruleId: rule.id,
     ruleName: rule.name,
@@ -395,6 +408,43 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
     startedAt: Date.now(),
     finishedAt: Date.now(),
   };
+}
+
+it("updates the activity count without rendering unchanged rule switches", async () => {
+  const app = await loadPluginApp(() => import("../app"));
+  let enabled = false;
+  let runs: Run[] = [];
+  const slot = renderSlot(
+    app.navPanels[0]!,
+    { subPath: "" },
+    {
+      rpc: {
+        listRules: () => ({ rules: [{ ...rule, enabled }] }),
+        listRuns: () => ({ runs }),
+        status: () => ({ ghLogin: "test" }),
+        setRuleEnabled: () => {
+          enabled = true;
+          return { ok: true };
+        },
+      },
+    },
+  );
+  const toggle = await slot.findByRole("switch", { name: `Enable ${rule.name}` });
+  await slot.findByRole("tab", { name: /activity 0/i });
+  renderSwitch.mockClear();
+  runs = [makeRun()];
+  await slot.behavior.emitRealtime("runs-changed", {});
+  await slot.findByRole("tab", { name: /activity 1/i });
+  expect(renderSwitch).not.toHaveBeenCalled();
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  expect(renderSwitch).toHaveBeenCalled();
+});
+
+it("handles getRunComments and setRuleEnabled RPC failures without unhandled rejections", async () => {
+  const app = await loadPluginApp(() => import("../app"));
+  const run = makeRun();
   let commentAttempt = 0;
   const setRuleEnabled = vi.fn().mockRejectedValue(new Error("Toggle failed"));
   const getRunComments = vi.fn(() => {

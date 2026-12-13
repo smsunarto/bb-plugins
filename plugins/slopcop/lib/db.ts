@@ -144,6 +144,11 @@ export const MIGRATIONS: string[] = [
      settled_at INTEGER,
      PRIMARY KEY (rule_id, repo, pr_number)
    )`,
+  // Thread events include every BB thread. Keep misses, watcher reconciliation
+  // and the Activity page independent of the size of the completed history.
+  `CREATE INDEX IF NOT EXISTS idx_runs_thread ON runs(thread_id) WHERE thread_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_reviewing ON runs(started_at) WHERE status = 'reviewing'`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC)`,
 ];
 
 function hasColumn(db: Database, table: string, column: string): boolean {
@@ -524,6 +529,17 @@ export function createStore(db: Database) {
       return rows.map(rowToRun);
     },
 
+    ...createWatcherStore(db),
+  };
+}
+
+function createWatcherStore(db: Database) {
+  // One lookup per open target on every pass. Reuse the statements, never the results.
+  const seenPr = db.prepare(
+    `SELECT head_sha, was_draft FROM seen_prs WHERE repo = ? AND pr_number = ?`,
+  );
+  const seenIssue = db.prepare(`SELECT 1 FROM seen_issues WHERE repo = ? AND issue_number = ?`);
+  return {
     /** The open review thread a rule keeps for a PR, or null once settled. */
     getOpenReviewThread(ruleId: string, repo: string, prNumber: number): string | null {
       const row = db
@@ -622,9 +638,7 @@ export function createStore(db: Database) {
     },
 
     getSeen(repo: string, prNumber: number): { headSha: string; wasDraft: boolean } | null {
-      const row = db
-        .prepare(`SELECT * FROM seen_prs WHERE repo = ? AND pr_number = ?`)
-        .get(repo, prNumber) as Row | undefined;
+      const row = seenPr.get(repo, prNumber) as Row | undefined;
       if (row === undefined) return null;
       return {
         headSha: text(row, "head_sha"),
@@ -663,11 +677,7 @@ export function createStore(db: Database) {
     },
 
     hasSeenIssue(repo: string, issueNumber: number): boolean {
-      return (
-        db
-          .prepare(`SELECT 1 AS hit FROM seen_issues WHERE repo = ? AND issue_number = ?`)
-          .get(repo, issueNumber) !== undefined
-      );
+      return seenIssue.get(repo, issueNumber) !== undefined;
     },
 
     markIssueSeen(repo: string, issueNumber: number, now: number): void {

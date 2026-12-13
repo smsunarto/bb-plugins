@@ -87,6 +87,20 @@ describe("issue persistence", () => {
 });
 
 describe("run rows", () => {
+  it("shows newest activity first while reconciling reused threads oldest first", () => {
+    const { store } = makeStore();
+    store.insertRun(makeRun({ id: "latest", startedAt: 5 }));
+    store.insertRun(makeRun({ id: "older", startedAt: 1 }));
+    store.insertRun(makeRun({ id: "done", startedAt: 3, status: "commented", finishedAt: 4 }));
+
+    expect(store.listRuns({ limit: 2 }).map((run) => run.id)).toEqual(["latest", "done"]);
+    expect(store.findRunByThread("thread_1")?.id).toBe("latest");
+    expect(store.claimFinished("thread_1", 6)?.id).toBe("older");
+    // A claimed run still needs verification, but no longer occupies a slot.
+    expect(store.listReviewing().map((run) => run.id)).toEqual(["older", "latest"]);
+    expect(store.countReviewing()).toBe(1);
+  });
+
   it("rejects a persisted status outside the enum instead of reading it as in progress", () => {
     const { database, store } = makeStore();
     store.insertRun(makeRun());

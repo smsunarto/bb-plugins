@@ -581,6 +581,15 @@ describe("comment keyword matching", () => {
 });
 
 describe("conditions", () => {
+  it("matches a late file and glob without leaking matches into the next PR", () => {
+    const rule = makeRule({ conditions: [{ kind: "paths", globs: ["docs/**", " src/*.ts "] }] });
+    const other = { path: "src/nested/app.ts" };
+    const match = makePr({ files: [other, { path: "src/app.ts" }] });
+    expect(evaluateRule(rule, match, "ready_for_review").matched).toBe(true);
+    expect(evaluateRule(rule, makePr({ files: [other] }), "ready_for_review").matched).toBe(false);
+    expect(evaluateRule(rule, makePr({ files: [] }), "ready_for_review").matched).toBe(false);
+  });
+
   it("matches paths, labels and base branch", () => {
     const rule = makeRule({
       conditions: [
@@ -682,6 +691,7 @@ function fakeGh(parts: {
     listRecentIssueComments: () => Effect.succeed([]),
     listRecentReviewComments: () => Effect.succeed([]),
     authenticatedLogin: () => Effect.succeed("octocat"),
+    submitReview: () => Effect.die(new Error("Verification must never submit a review")),
   };
 }
 

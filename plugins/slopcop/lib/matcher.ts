@@ -59,7 +59,7 @@ export type MatchResult =
  * Glob matching for paths and branch names.
  * `**` crosses separators, `*` and `?` do not.
  */
-export function matchGlob(pattern: string, value: string): boolean {
+function compileGlob(pattern: string): RegExp {
   let expression = "";
   for (let index = 0; index < pattern.length; index += 1) {
     const char = pattern[index]!;
@@ -85,7 +85,11 @@ export function matchGlob(pattern: string, value: string): boolean {
       expression += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  return new RegExp(`^${expression}$`).test(value);
+  return new RegExp(`^${expression}$`);
+}
+
+export function matchGlob(pattern: string, value: string): boolean {
+  return compileGlob(pattern).test(value);
 }
 
 function matchesAnyGlob(patterns: string[], value: string): boolean {
@@ -138,10 +142,13 @@ function describeCondition(condition: Condition): string {
 
 function evaluateCondition(condition: Condition, target: GitHubTarget): boolean {
   switch (condition.kind) {
-    case "paths":
+    case "paths": {
       // PR-only conditions do not restrict issue events on a mixed rule.
       if (target.kind === "issue") return true;
-      return target.files.some((file) => matchesAnyGlob(condition.globs, file.path));
+      if (target.files.length === 0) return false;
+      const patterns = condition.globs.map((glob) => compileGlob(glob.trim()));
+      return target.files.some((file) => patterns.some((pattern) => pattern.test(file.path)));
+    }
     case "base_branch":
       return target.kind === "issue" ? true : matchesAnyGlob(condition.globs, target.baseRefName);
     case "has_label":

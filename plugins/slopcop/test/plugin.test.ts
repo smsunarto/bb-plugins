@@ -5,12 +5,13 @@ import { AWAITING_CHILDREN_MARKER } from "../lib/dispatch";
 import type { GhClient, GhComment } from "../lib/gh";
 import { buildHeader, buildMarker } from "../lib/marker";
 import type { PullRequest, Run, TriggerComment } from "../lib/types";
-import plugin from "../server";
+import plugin, { rpcContract } from "../server";
 
 // GitHub as the watcher and the verifier see it. Replaced for the whole file,
 // so a test seeds open PRs and comments instead of shelling out to `gh`.
 const github = vi.hoisted(() => ({
   pullRequests: [] as PullRequest[],
+  issueNumbers: [] as number[],
   issueComments: [] as GhComment[],
   /** PR conversation comments the watcher scans for review requests. */
   recentIssueComments: [] as TriggerComment[],
@@ -38,7 +39,7 @@ vi.mock("../lib/gh", async () => {
           if (found === undefined) throw new Error("not stubbed");
           return found;
         }),
-      listOpenIssueNumbers: () => Effect.succeed([]),
+      listOpenIssueNumbers: () => Effect.sync(() => github.issueNumbers),
       getIssue: () => Effect.die(new Error("not stubbed")),
       listFiles: () => Effect.succeed([]),
       listIssueComments: () =>
@@ -288,7 +289,7 @@ it("adds, persists, replaces and clears excluded PR authors without dropping oth
   let { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
   try {
     await plugin(bb);
-    const { rule } = await harness.behavior.callRpc("saveRule", {
+    const saved = await harness.behavior.callRpc("saveRule", {
       id: null,
       rule: {
         name: "Exclusions",
@@ -297,6 +298,7 @@ it("adds, persists, replaces and clears excluded PR authors without dropping oth
         conditions: [{ kind: "has_label", labels: ["security"] }],
       },
     });
+    const { rule } = rpcContract.saveRule.output.parse(saved);
     const edit = async (...options: string[]) => {
       const result = await harness.behavior.runCli(["rules", "edit", rule.id, ...options]);
       expect(result, result.stderr).toMatchObject({ exitCode: 0 });
@@ -698,6 +700,48 @@ async function stopDuringSpawn(harness: ReturnType<typeof createFakePluginHost>[
   finishSpawn();
   await service.done;
 }
+
+it("writes only changed PR and issue cursors during a poll", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
+  const repo = "example/example";
+  try {
+    await plugin(bb);
+    await harness.behavior.callRpc("saveRule", {
+      id: null,
+      rule: { name: "mixed", repo, triggers: ["ready_for_review", "new_issue"] },
+    });
+    const db = bb.storage.database();
+    const store = createStore(db);
+    store.markBootstrapped(repo, 1);
+    store.markSeen(repo, 1, "same", false, 1);
+    store.markSeen(repo, 2, "same", false, 1);
+    store.markSeen(repo, 3, "old", true, 1);
+    store.markIssueSeen(repo, 4, 1);
+    github.pullRequests = [
+      makePullRequest({ number: 1, headRefOid: "same" }),
+      makePullRequest({ number: 2, headRefOid: "same", isDraft: true }),
+      makePullRequest({ number: 3, headRefOid: "new", isDraft: true }),
+    ];
+    github.issueNumbers = [4, 5];
+    const changes = db.prepare("SELECT total_changes()").pluck();
+    const before = changes.get();
+    const service = harness.behavior.runService("watcher");
+    await vi.waitFor(() => expect(store.isIssueBootstrapped(repo)).toBe(true));
+    service.controller.abort();
+    await service.done;
+
+    expect(store.getSeen(repo, 2)).toEqual({ headSha: "same", wasDraft: true });
+    expect(store.getSeen(repo, 3)).toEqual({ headSha: "new", wasDraft: true });
+    expect(store.hasSeenIssue(repo, 5)).toBe(true);
+    // Two changed draft cursors, one unseen issue and the issue bootstrap marker.
+    expect(changes.get()).toBe(Number(before) + 4);
+    expect(harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+  } finally {
+    github.pullRequests = [];
+    github.issueNumbers = [];
+    await harness.lifecycle.dispose();
+  }
+});
 
 it("records a ready PR the watcher stopped mid-dispatch, so a later push does not review it again", async () => {
   const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
@@ -1193,10 +1237,11 @@ describe("Source Control review state", () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
     try {
       await plugin(bb);
-      const { rule } = await harness.behavior.callRpc("saveRule", {
+      const saved = await harness.behavior.callRpc("saveRule", {
         id: null,
         rule: { name: "review", repo: "Example/Example", request: agent },
       });
+      const { rule } = rpcContract.saveRule.output.parse(saved);
       const store = createStore(bb.storage.database() as never);
       const run = (id: string, prNumber: number, overrides: Partial<Run>) =>
         store.insertRun(

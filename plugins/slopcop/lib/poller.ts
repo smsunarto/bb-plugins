@@ -329,8 +329,14 @@ const pollPullRequests = Effect.fnUntraced(function* (
 
     const watchStartedAt = Math.min(...pullRequestRules.map((rule) => rule.createdAt));
     for (const pullRequest of pullRequests) {
+      const seen = ctx.store.getSeen(repo, pullRequest.number);
+      // The cursor tracks transitions. Comment requests were processed above
+      // even for unchanged heads, and deferred dispatches never advance it.
+      if (seen?.headSha === pullRequest.headRefOid && seen.wasDraft === pullRequest.isDraft) {
+        continue;
+      }
       const lifecycleTriggers = computeTriggers({
-        seen: ctx.store.getSeen(repo, pullRequest.number),
+        seen,
         isDraft: pullRequest.isDraft,
         headSha: pullRequest.headRefOid,
         repoBootstrapped,
@@ -358,7 +364,7 @@ const pollPullRequests = Effect.fnUntraced(function* (
         maxConcurrent,
       );
     }
-    ctx.store.markBootstrapped(repo, Date.now());
+    if (!repoBootstrapped) ctx.store.markBootstrapped(repo, Date.now());
   }).pipe(recover((error) => Effect.logWarning(`PR poll failed for ${repo}: ${messageOf(error)}`)));
 });
 
@@ -415,18 +421,16 @@ const pollIssues = Effect.fnUntraced(function* (
     }
 
     for (const issueNumber of issueNumbers) {
-      const triggers = computeIssueTriggers({
-        seen: ctx.store.hasSeenIssue(repo, issueNumber),
-        repoBootstrapped,
-      });
+      const seen = ctx.store.hasSeenIssue(repo, issueNumber);
+      const triggers = computeIssueTriggers({ seen, repoBootstrapped });
       if (triggers.length === 0) {
-        ctx.store.markIssueSeen(repo, issueNumber, Date.now());
+        if (!seen) ctx.store.markIssueSeen(repo, issueNumber, Date.now());
         continue;
       }
       const issue = yield* ctx.getGh().getIssue(repo, issueNumber);
       yield* dispatchIssueRules(ctx, repo, issueRules, issue, triggers[0]!, maxConcurrent);
     }
-    ctx.store.markIssueBootstrapped(repo, Date.now());
+    if (!repoBootstrapped) ctx.store.markIssueBootstrapped(repo, Date.now());
   }).pipe(
     recover((error) => Effect.logWarning(`issue poll failed for ${repo}: ${messageOf(error)}`)),
   );

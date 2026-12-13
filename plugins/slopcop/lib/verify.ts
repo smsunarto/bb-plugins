@@ -56,6 +56,36 @@ function toRunComment(
   };
 }
 
+function commentAttribution(
+  comment: GhComment,
+  kind: CommentKind,
+  markedReviewIds: Set<string>,
+  {
+    runId,
+    startedAt,
+    authenticatedLogin,
+  }: {
+    runId: string;
+    startedAt: number;
+    authenticatedLogin: string | null;
+  },
+): RunComment["attribution"] | null {
+  // GitHub creates an empty review envelope for a batch of inline comments.
+  // Counting it would turn a clean review into a false "commented_partial".
+  if (comment.body.trim().length === 0) return null;
+  const attribution = attributeBody(comment.body, runId);
+  if (attribution === "marker") return "marker";
+  // Without a matching marker, only consider recent comments by our account.
+  const isRecentOwn =
+    comment.createdAt >= startedAt &&
+    (authenticatedLogin === null || comment.author === authenticatedLogin);
+  if (!isRecentOwn) return null;
+  if (kind === "inline" && comment.reviewId && markedReviewIds.has(comment.reviewId)) {
+    return "marker";
+  }
+  return attribution === "header" || hasVisibleHeader(comment.body) ? "header" : "account";
+}
+
 /**
  * Live verification. Sweeps all three surfaces because GitHub keeps top-level
  * comments, inline review comments, and review bodies in separate endpoints —
@@ -71,15 +101,7 @@ export const verifyLive = Effect.fnUntraced(function* (options: {
   startedAt: number;
   authenticatedLogin: string | null;
 }): Effect.fn.Return<VerifyResult, GhError> {
-  const {
-    gh,
-    repo,
-    prNumber,
-    runId,
-    startedAt,
-    authenticatedLogin,
-    targetKind = "pull_request",
-  } = options;
+  const { gh, repo, prNumber, runId, targetKind = "pull_request" } = options;
 
   const [issueComments, reviewComments, reviews] =
     targetKind === "issue"
@@ -105,40 +127,20 @@ export const verifyLive = Effect.fnUntraced(function* (options: {
       .map((review) => review.id),
   );
 
-  const matched: RunComment[] = [];
-  const headerOnly: RunComment[] = [];
-  const unattributed: RunComment[] = [];
-
-  for (const source of sources) {
-    for (const comment of source.comments) {
-      // GitHub creates an empty-bodied review object as the envelope for a
-      // batch of inline comments. It is not a comment, and counting it as an
-      // unattributed one turns a perfectly clean review into a false
-      // "commented_partial".
-      if (comment.body.trim().length === 0) continue;
-      const attribution = attributeBody(comment.body, runId);
-      if (attribution === "marker") {
-        matched.push(toRunComment(comment, runId, source.kind, "marker"));
-        continue;
-      }
-      // Only bodies this run could plausibly have created are considered:
-      // ours by account, and newer than the run started.
-      const isRecentOwn =
-        comment.createdAt >= startedAt &&
-        (authenticatedLogin === null || comment.author === authenticatedLogin);
-      if (!isRecentOwn) continue;
-      if (source.kind === "inline" && comment.reviewId && markedReviewIds.has(comment.reviewId)) {
-        matched.push(toRunComment(comment, runId, source.kind, "marker"));
-        continue;
-      }
-      if (attribution === "header" || hasVisibleHeader(comment.body)) {
-        headerOnly.push(toRunComment(comment, runId, source.kind, "header"));
-      } else {
-        unattributed.push(toRunComment(comment, runId, source.kind, "account"));
-      }
+  const byAttribution: Record<RunComment["attribution"], RunComment[]> = {
+    marker: [],
+    header: [],
+    account: [],
+  };
+  for (const { comments, kind } of sources) {
+    for (const comment of comments) {
+      const attribution = commentAttribution(comment, kind, markedReviewIds, options);
+      if (attribution === null) continue;
+      byAttribution[attribution].push(toRunComment(comment, runId, kind, attribution));
     }
   }
 
+  const { marker: matched, header: headerOnly, account: unattributed } = byAttribution;
   if (matched.length > 0 && headerOnly.length + unattributed.length === 0) {
     return {
       status: "commented",

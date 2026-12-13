@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   definePluginApp,
   useBbNavigate,
@@ -225,7 +225,7 @@ const TRUST_OPTIONS = [
 
 // --------------------------------------------------------------------------
 
-function RulesList({
+const RulesList = memo(function RulesList({
   rules,
   onEdit,
   onToggle,
@@ -329,7 +329,7 @@ function RulesList({
       ))}
     </div>
   );
-}
+});
 
 // --------------------------------------------------------------------------
 
@@ -1691,6 +1691,7 @@ function SlopCopPanel() {
     openRule = target;
     setEditing(target);
   }, []);
+  const openNewRule = useCallback(() => openEditor("new"), [openEditor]);
 
   const handleToggleRule = useCallback(
     async (rule: RuleView, enabled: boolean) => {
@@ -1758,7 +1759,7 @@ function SlopCopPanel() {
         />
         {/* An empty Rules tab offers its own "Create a rule"; one call to action is enough. */}
         {tab === "rules" && rulesData.loaded && rulesData.rules.length === 0 ? null : (
-          <Button size="sm" className="ml-auto" onClick={() => openEditor("new")}>
+          <Button size="sm" className="ml-auto" onClick={openNewRule}>
             New rule
           </Button>
         )}
@@ -1773,9 +1774,9 @@ function SlopCopPanel() {
               loading={rulesData.loading}
               error={rulesData.error}
               onRetry={rulesData.retry}
-              onNew={() => openEditor("new")}
+              onNew={openNewRule}
               onEdit={openEditor}
-              onToggle={(rule, enabled) => void handleToggleRule(rule, enabled)}
+              onToggle={handleToggleRule}
             />
           ) : (
             <ActivityTabBody
