@@ -1,3 +1,4 @@
+import { refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 
 export const OWNER_TABLES = [
@@ -24,9 +25,58 @@ export function switchTables(db: Database) {
   const find = db.prepare<[string, string], Move>(
     "SELECT * FROM model_moves WHERE source=? OR successor=?",
   );
+  db.exec(`CREATE TABLE IF NOT EXISTS model_move_steps (
+    source TEXT NOT NULL REFERENCES model_moves(source) ON DELETE CASCADE,
+    step TEXT NOT NULL, PRIMARY KEY(source,step))`);
+  const modelMove = (id: string) => find.get(id, id) ?? null;
+  const moving = new Set<string>();
+  const activity = new Map<string, number>();
+  const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
+  function requireAvailable(id: string) {
+    if (isMoving(id)) refuseWith("Captain is moving; retry", "wait for switch-model to finish");
+  }
   return {
-    modelMove(id: string) {
-      return find.get(id, id) ?? null;
+    modelMove,
+    isMoving,
+    requireAvailable,
+    // Take a shared lease synchronously before any operation that can write or wake.
+    async withActivity<T>(id: string, work: () => Promise<T>): Promise<T> {
+      requireAvailable(id);
+      if (!db.prepare("SELECT 1 FROM captains WHERE thread_id=?").get(id))
+        refuseWith("Captain changed; retry", "resolve the current Captain");
+      activity.set(id, (activity.get(id) ?? 0) + 1);
+      try {
+        return await work();
+      } finally {
+        const count = (activity.get(id) ?? 1) - 1;
+        if (count) activity.set(id, count);
+        else activity.delete(id);
+      }
+    },
+    async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
+      if (
+        activity.has(id) ||
+        db
+          .prepare(
+            "SELECT 1 FROM crew_reports WHERE captain_id=? AND delivery_state='pending' LIMIT 1",
+          )
+          .get(id)
+      )
+        throw new Error("Captain activity or report in flight. Wait for delivery and retry");
+      moving.add(id);
+      try {
+        return await work();
+      } finally {
+        moving.delete(id);
+      }
+    },
+    moveStep(source: string, step: string) {
+      return Boolean(
+        db.prepare("SELECT 1 FROM model_move_steps WHERE source=? AND step=?").get(source, step),
+      );
+    },
+    markMoveStep(source: string, step: string) {
+      db.prepare("INSERT OR IGNORE INTO model_move_steps VALUES(?,?)").run(source, step);
     },
     startMove(source: string, successor: string, settings: string) {
       db.prepare("INSERT INTO model_moves(source,successor,settings) VALUES(?,?,?)").run(
@@ -70,7 +120,10 @@ export function switchTables(db: Database) {
       })();
     },
     finishMove(source: string) {
-      db.prepare("DELETE FROM model_moves WHERE source=?").run(source);
+      db.transaction(() => {
+        db.prepare("DELETE FROM model_move_steps WHERE source=?").run(source);
+        db.prepare("DELETE FROM model_moves WHERE source=?").run(source);
+      })();
     },
   };
 }

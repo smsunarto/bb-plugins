@@ -71,7 +71,8 @@ export function runCaptainCommand(
 ): Promise<PluginCliResult> {
   return guard(command, options.json, async () => {
     const acting = await actingFor(deps, ctx, options);
-    return run(acting);
+    if (command === "captain status" || command === "captain drive read") return run(acting);
+    return deps.store.withActivity(acting.captain.threadId, () => run(acting));
   });
 }
 

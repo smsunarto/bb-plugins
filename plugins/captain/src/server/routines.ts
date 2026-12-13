@@ -292,6 +292,7 @@ function createRoutineOperations(deps: RoutinesDeps) {
     // Name changes run one at a time per Captain, so a reservation another
     // operation later releases never refuses this one.
     return serial(namesKey(captain.threadId), async () => {
+      store.requireAvailable(captain.threadId);
       // Native archive does not archive the registry row. Check after waiting for the name lock.
       const thread = await boundedThread(
         () => bb.sdk.threads.get({ threadId: captain.threadId }),
@@ -375,6 +376,7 @@ function createRoutineOperations(deps: RoutinesDeps) {
   ): Promise<T> {
     return serial(`routine:${routine.id}`, async () => {
       const before = currentRoutine(routine.id);
+      store.requireAvailable(before.captainId);
       if (expectedUpdatedAt !== undefined && before.updatedAt !== expectedUpdatedAt) {
         throw new StaleRoutine();
       }
@@ -429,6 +431,7 @@ function createRoutineOperations(deps: RoutinesDeps) {
     return serial(`routine:${routine.id}`, async () => {
       requireActiveGeneration();
       const latest = currentRoutine(routine.id);
+      store.requireAvailable(latest.captainId);
       const owner = ownerOf(latest);
       if (action === "delete") {
         await retireRoutine(latest);
@@ -656,6 +659,7 @@ function createRoutineDelivery(
           "nothing to run; Captain deletes the automation on its next start",
         );
       }
+      store.requireAvailable(routine.captainId);
       if (call.automationId !== routine.automationId) {
         refuseWith(
           `automation ${call.automationId || "(none)"} no longer schedules ${routine.id}`,
@@ -784,6 +788,33 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
         }),
       signal,
     );
+
+  // Take each routine lock to drain a fire already in progress. Record intent
+  // before pausing so a lost RPC response cannot strand a previously enabled job.
+  async function switchSchedules(source: string, owner: string, resume: boolean) {
+    for (const row of store.routinesOf(owner)) {
+      await serial(`routine:${row.id}`, async () => {
+        if (delivering.has(row.id)) throw new Error(`Routine ${row.id} delivery in flight; retry`);
+        const routine = store.routine(row.id);
+        if (!routine) return;
+        const target = targetOf(routine);
+        if (!target) return;
+        const key = "resume:" + row.id;
+        if (resume) {
+          if (
+            store.moveStep(source, key) &&
+            !isSpent(routine.schedule) &&
+            !(await automations.get(target)).enabled
+          )
+            await automations.resume(target);
+        } else if ((await automations.get(target)).enabled) {
+          store.markMoveStep(source, key);
+          await automations.pause(target);
+        }
+      });
+    }
+    changed(owner);
+  }
 
   async function pauseOne(routine: Routine): Promise<boolean> {
     const found = targetOf(routine);
@@ -1210,6 +1241,7 @@ export function createRoutines(deps: RoutinesDeps) {
       }),
     act,
     fire,
+    switchSchedules,
     pauseCaptain,
     removeCaptain,
     seedDefaults,

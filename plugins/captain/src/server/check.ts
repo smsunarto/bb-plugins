@@ -136,11 +136,13 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       Math.max(100, Math.floor(captainDeadlineMs / 3)),
     );
     const outcomes = await mapLimit(captains, CAPTAIN_CONCURRENCY, async (captain) => {
-      if (signal?.aborted) return { crew: 0 };
+      if (signal?.aborted || deps.store.isMoving(captain.threadId)) return { crew: 0 };
       try {
         return await withDeadline(
           (scoped) =>
-            checkCaptain(deps, captain, refusals, scoped, options.fallback, reconcileBudgetMs),
+            deps.store.withActivity(captain.threadId, () =>
+              checkCaptain(deps, captain, refusals, scoped, options.fallback, reconcileBudgetMs),
+            ),
           captainDeadlineMs,
           signal,
         );

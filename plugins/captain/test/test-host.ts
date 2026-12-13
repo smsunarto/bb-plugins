@@ -48,6 +48,7 @@ function manifestSkillIds(): string[] {
 type TasksProject = { id: string; name: string; prefix: string; linkedBbProjectId: string | null };
 type Preset = { id: string; name: string } & Record<string, unknown>;
 const defaultListFields = () => ({
+  queuedWork: "none" as "none" | "waiting" | "failed",
   hasPendingInteraction: false,
   environmentIsWorktree: null as boolean | null,
   environmentBranchName: null as string | null,
@@ -460,6 +461,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     projectKinds: new Map<string, "standard" | "personal">(),
     projectBranches: new Map<string, string | null>(),
     connectedHosts: new Set<string>([SERVER_HOST]),
+    projectRead: { wait: undefined as (() => Promise<void>) | undefined },
     sdkFailing: new Set<string>(),
     sdkReads: { hostsList: 0, projectsGet: 0 },
     projectLists: { count: 0 },
@@ -977,6 +979,7 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
       },
       get: async ({ projectId }: { projectId: string }) => {
         state.sdkReads.projectsGet += 1;
+        await state.projectRead.wait?.();
         failIf(state, "projects.get");
         const created = [...state.createdProjects.entries()].find(([, p]) => p.id === projectId);
         if (created !== undefined) return createdProject(created[0], created[1]) as never;
@@ -1155,15 +1158,22 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         serviceTier: "default",
         source: "client/thread/start",
       }) as never,
-    list: async (args: { parentThreadId?: string; archived?: boolean } = {}) => {
+    list: async (
+      args: { parentThreadId?: string; archived?: boolean; offset?: number; limit?: number } = {},
+    ) => {
       state.threadLists.push(args.parentThreadId ?? undefined);
       await state.threadHolds.list;
       if (state.threadFaults.list !== null) throw state.threadFaults.list;
-      return [...state.threads.values()].filter(
-        (thread) =>
-          (args.parentThreadId === undefined || thread.parentThreadId === args.parentThreadId) &&
-          (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
-      ) as never;
+      return [...state.threads.values()]
+        .filter(
+          (thread) =>
+            (args.parentThreadId === undefined || thread.parentThreadId === args.parentThreadId) &&
+            (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
+        )
+        .slice(
+          args.offset ?? 0,
+          args.limit === undefined ? undefined : (args.offset ?? 0) + args.limit,
+        ) as never;
     },
     update: async ({ threadId, ...patch }: ThreadArg & Partial<Thread>) => {
       failIf(state, "threads.update");

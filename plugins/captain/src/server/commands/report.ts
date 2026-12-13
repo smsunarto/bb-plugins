@@ -130,57 +130,59 @@ export function reportCommand(deps: CommandDeps) {
           input.positionals.task,
           REPORT,
         );
-        const body = await textOption(
-          deps,
-          ctx,
-          input.options.body,
-          input.options["body-file"],
-          "--body-stdin",
-        );
-        if (body.trim() === "") {
-          refuseWith("the report is blank", "pass the report's text");
-        }
-        const commentId = await postComment(deps, task, threadId, body);
-        const firstLine = reportFirstLine(body);
-        const report = deps.store.postReport({
-          threadId,
-          taskId: task.id,
-          taskKey: task.key,
-          commentId,
-          firstLine,
-          createdAt: deps.now(),
-          wake: {
-            captainId: captain.threadId,
-            text: wakeLine({ taskKey: task.key, body, threadId, presetName }),
-          },
-        });
-        // Not tied to the caller: a send cut off by a disconnect may still land,
-        // and a retry the check then sends would wake the Captain twice.
-        const delivery = isOwnedReport(report)
-          ? await deliverReport(deps, report)
-          : report.delivery;
-        refreshReportReads(deps.bb, captain.threadId);
-        const undeliverable = delivery?.state === "undeliverable";
-        const item: Item = {
-          id: task.key,
-          ok: !undeliverable,
-          state: "reported",
-          lead: commentId,
-          detail: deliveryDetail(delivery, captain.threadId),
-          data: {
-            comment: commentId,
-            thread: threadId,
-            captain: captain.threadId,
+        return deps.store.withActivity(captain.threadId, async () => {
+          const body = await textOption(
+            deps,
+            ctx,
+            input.options.body,
+            input.options["body-file"],
+            "--body-stdin",
+          );
+          if (body.trim() === "") {
+            refuseWith("the report is blank", "pass the report's text");
+          }
+          const commentId = await postComment(deps, task, threadId, body);
+          const firstLine = reportFirstLine(body);
+          const report = deps.store.postReport({
+            threadId,
+            taskId: task.id,
+            taskKey: task.key,
+            commentId,
             firstLine,
-            delivery: delivery === null ? null : { ...delivery },
-          },
-        };
-        const notes = undeliverable
-          ? [
-              `reported on ${task.key} as ${commentId}, but the wake is undeliverable; do not re-post the report`,
-            ]
-          : [];
-        return render([item], json, notes);
+            createdAt: deps.now(),
+            wake: {
+              captainId: captain.threadId,
+              text: wakeLine({ taskKey: task.key, body, threadId, presetName }),
+            },
+          });
+          // Not tied to the caller: a send cut off by a disconnect may still land,
+          // and a retry the check then sends would wake the Captain twice.
+          const delivery = isOwnedReport(report)
+            ? await deliverReport(deps, report)
+            : report.delivery;
+          refreshReportReads(deps.bb, captain.threadId);
+          const undeliverable = delivery?.state === "undeliverable";
+          const item: Item = {
+            id: task.key,
+            ok: !undeliverable,
+            state: "reported",
+            lead: commentId,
+            detail: deliveryDetail(delivery, captain.threadId),
+            data: {
+              comment: commentId,
+              thread: threadId,
+              captain: captain.threadId,
+              firstLine,
+              delivery: delivery === null ? null : { ...delivery },
+            },
+          };
+          const notes = undeliverable
+            ? [
+                `reported on ${task.key} as ${commentId}, but the wake is undeliverable; do not re-post the report`,
+              ]
+            : [];
+          return render([item], json, notes);
+        });
       });
     },
   });

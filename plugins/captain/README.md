@@ -1,6 +1,6 @@
 # Captain
 
-Run `switch-model` from your terminal when the Captain is idle and its queue is empty. Crew can keep working. Preview with `--dry-run`. The successor starts from the copied Drive and `bb captain status --all`. The previous conversation stays in the archived thread. If interrupted, repeat the same command to finish the pending move before changing settings.
+Run `switch-model` from your terminal when the Captain is idle and its queue is empty. All crew must be idle or archived with no queued work or pending reports. Enabled routines pause during the move. Missed runs are not replayed. Preview with `--dry-run`. The successor starts from the copied Drive and `bb captain status --all`. The previous conversation stays in the archived thread. If interrupted, repeat the same command to finish the pending move before changing settings.
 
 A Captain is a long-lived bb thread that runs other threads for you. You hand it work in plain words; it briefs crew threads, checks what they report, and tells you only what needs you.
 
