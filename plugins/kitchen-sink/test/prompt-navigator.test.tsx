@@ -3,7 +3,7 @@ import { installDom } from "@bb-plugins/testing";
 import {
   openingTargets,
   promptTargets,
-  targetsFromTimeline,
+  targetsFromWindow,
   topSequence,
   windowAtTop,
   type OutlineItem,
@@ -15,6 +15,7 @@ import {
   locateTargets,
   readTimeline,
   scrollerBeside,
+  indexOutline,
 } from "../src/app/prompt-navigator/timeline-dom.ts";
 
 installDom();
@@ -41,7 +42,14 @@ const boxes = (...rows: Array<[string, number, number?]>): RowBox[] =>
 
 /** The ids of the person's prompts either side of the top, from rows, spacers, and known sequences. */
 function targets(rows: RowBox[], spacers: SpacerBox[] = [], known = SEQ) {
-  const result = targetsFromTimeline(USERS, rows, spacers, (id) => known.get(id), isPrompt, true)!;
+  const result = targetsFromWindow(
+    USERS,
+    rows,
+    windowAtTop(rows, spacers),
+    (id) => known.get(id),
+    isPrompt,
+    true,
+  )!;
   return { previous: result.previous?.id ?? null, next: result.next?.id ?? null };
 }
 
@@ -151,10 +159,11 @@ describe("topSequence and promptTargets", () => {
   test("round 3 #1: Previous never moves forward from a tool-only window", () => {
     const above = { top: -14000, bottom: -400 };
     for (const lower of ["u1", "a1", "u2", "a2", "u4", "a4"]) {
-      const result = targetsFromTimeline(
+      const rows = boxes([lower, -15000], ["tool-a", -300, 1300]);
+      const result = targetsFromWindow(
         USERS,
-        boxes([lower, -15000], ["tool-a", -300, 1300]),
-        [above],
+        rows,
+        windowAtTop(rows, [above]),
         (id) => SEQ.get(id),
         isPrompt,
         true,
@@ -169,7 +178,9 @@ describe("topSequence and promptTargets", () => {
     const rows = boxes(["a2", -300, 1300], ["u5", 15000]);
     const userSeq = (id: string) => USERS.find((item) => item.id === id)?.messageSeq;
     // Without replies a2 looks like a tool row; u5 after it would make Next skip u4.
-    expect(targetsFromTimeline(USERS, rows, [below], userSeq, isPrompt, false)).toBeNull();
+    expect(
+      targetsFromWindow(USERS, rows, windowAtTop(rows, [below]), userSeq, isPrompt, false),
+    ).toBeNull();
     expect(targets(rows, [below])).toEqual({ previous: "u2", next: "u4" });
   });
 
@@ -198,6 +209,7 @@ describe("topSequence and promptTargets", () => {
 });
 
 describe("readTimeline and locateTargets", () => {
+  const prompts = indexOutline(USERS);
   const ids = (located: ReturnType<typeof locateTargets>) => ({
     previous: located.targets?.previous?.id ?? null,
     next: located.targets?.next?.id ?? null,
@@ -242,17 +254,21 @@ describe("readTimeline and locateTargets", () => {
       ["spacer", 700, 9000],
       ["u5", 9700],
     ]);
-    expect(locateTargets(scroller, USERS, NO_REPLIES)).toEqual({
+    expect(locateTargets(scroller, prompts, NO_REPLIES)).toEqual({
       targets: null,
       needsReplies: true,
     });
     // A loaded reply places the top even while the whole-thread read is incomplete.
-    expect(ids(locateTargets(scroller, USERS, { items: REPLIES, complete: false }))).toEqual({
+    expect(
+      ids(locateTargets(scroller, prompts, { ...indexOutline(REPLIES), complete: false })),
+    ).toEqual({
       previous: "u2",
       next: "u4",
       needsReplies: true,
     });
-    expect(ids(locateTargets(scroller, USERS, { items: REPLIES, complete: true }))).toEqual({
+    expect(
+      ids(locateTargets(scroller, prompts, { ...indexOutline(REPLIES), complete: true })),
+    ).toEqual({
       previous: "u2",
       next: "u4",
       needsReplies: true,
@@ -265,13 +281,13 @@ describe("readTimeline and locateTargets", () => {
       ["u4", 350],
       ["u5", 550],
     ]);
-    expect(ids(locateTargets(scroller, USERS, NO_REPLIES))).toEqual({
+    expect(ids(locateTargets(scroller, prompts, NO_REPLIES))).toEqual({
       previous: "u2",
       next: "u4",
       needsReplies: false,
     });
     Object.defineProperty(scroller, "scrollHeight", { value: 21000 });
-    expect(ids(locateTargets(scroller, USERS, NO_REPLIES))).toEqual({
+    expect(ids(locateTargets(scroller, prompts, NO_REPLIES))).toEqual({
       previous: "u2",
       next: null,
       needsReplies: false,

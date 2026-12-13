@@ -515,3 +515,26 @@ test("Esc keeps an edited script until it is pressed again", async () => {
   await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
   slot.unmount();
 });
+
+test("closed project script menus skip the other script labels until opened", async () => {
+  const { slot, showRows } = await renderWorkspace([
+    { id: "first", name: "First", command: "echo first" },
+    { id: "second", name: "Second", command: "echo second" },
+  ]);
+  await slot.findByText("Run First");
+  const cached = queryClient.getQueryData<{ scripts: Scripts }>([
+    "projectScripts",
+    { projectId: "proj_1" },
+  ]);
+  const other = cached?.scripts[1];
+  if (!other) throw new Error("Expected the second script in the project cache");
+  const name = other.name;
+  const read = mock(() => name);
+  Object.defineProperty(other, "name", { get: read, configurable: true });
+  showRows(true);
+  expect(read).not.toHaveBeenCalled();
+  openMenu(slot.getByRole("button", { name: "Project scripts" }));
+  expect(await slot.findByRole("menuitem", { name: "Edit Second" })).toBeTruthy();
+  expect(read).toHaveBeenCalled();
+  slot.unmount();
+});

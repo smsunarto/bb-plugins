@@ -10,7 +10,7 @@ import {
   useBbNavigate,
   type ExperimentalThreadHeaderRowProps,
 } from "@get-bb/plugin-sdk/app";
-import { Fragment, useCallback, useMemo, useSyncExternalStore, type MouseEvent } from "react";
+import { Fragment, memo, useCallback, useMemo, useSyncExternalStore, type MouseEvent } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -108,6 +108,11 @@ function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) 
 
   usePublishHeaderBarSegments(threadId, "kitchen-sink", ownSegments);
 
+  return <HeaderSegments threadId={threadId} />;
+}
+
+// Segment updates need no sidebar scan, and unrelated sidebar changes need no menu render.
+const HeaderSegments = memo(function HeaderSegments({ threadId }: { threadId: string }) {
   const bar = useHeaderBarSnapshot(threadId);
   if (bar.isEmpty) return null;
 
@@ -129,7 +134,7 @@ function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) 
       ))}
     </section>
   );
-}
+});
 
 function SegmentView({ segment }: { readonly segment: HeaderBarSegment }) {
   if (segment.menu !== undefined) {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { menuHostContract, menuHostSignals } from "../../shared/host-contract.ts";
 import { type AntigravityReader, createAntigravityReader } from "./antigravity.ts";
 import { createMenuState } from "./menu-state.ts";
-import type { MenuProvider } from "./pool.ts";
+import type { MenuProvider, MenuSnapshot } from "./pool.ts";
 import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
 
 /** Reading the pool is a local store read; quota itself moves on proxied traffic. */
@@ -110,6 +110,12 @@ export const menuBar = Effect.fn("menuBar")(function* (
   /** One render in flight per host; a newer menu waits for it, then goes out. */
   const inFlight = new Set<string>();
   const pending = new Set<string>();
+  type Menu = {
+    input: { snapshot: MenuSnapshot; refreshing: boolean };
+    json: string;
+    delivered: Set<string>;
+  };
+  let latest: Menu | undefined;
   /**
    * Whether a connected Mac can draw the menu, so background agy reads have a reader.
    * False until the first host list arrives, so agy never runs while `hosts.list`
@@ -117,16 +123,13 @@ export const menuBar = Effect.fn("menuBar")(function* (
    */
   const hosts = { drawable: false };
 
-  const draw = (hostId: string) =>
+  const draw = (hostId: string, menu: Menu) =>
     sdkCall((signal) =>
-      client.call(
-        "render",
-        { snapshot: state.snapshot(), refreshing },
-        { hostId, signal, timeoutMs: RENDER_TIMEOUT_MS },
-      ),
+      client.call("render", menu.input, { hostId, signal, timeoutMs: RENDER_TIMEOUT_MS }),
     ).pipe(
       Effect.match({
         onSuccess: (result) => {
+          if (result.status === "ok") menu.delivered.add(hostId);
           if (result.status === "unsupported") {
             unsupported.add(hostId);
             hosts.drawable = canDraw(hostIds, unsupported);
@@ -145,24 +148,35 @@ export const menuBar = Effect.fn("menuBar")(function* (
       }),
     );
   const renderOn = (hostId: string) => {
+    if (!latest || latest.delivered.has(hostId) || unsupported.has(hostId)) return;
     if (inFlight.has(hostId)) {
       pending.add(hostId);
       return;
     }
     inFlight.add(hostId);
     run(
-      draw(hostId).pipe(
+      draw(hostId, latest).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             inFlight.delete(hostId);
-            if (pending.delete(hostId) && !signal.aborted) renderOn(hostId);
+            if (pending.delete(hostId) && !signal.aborted && hostIds.includes(hostId))
+              renderOn(hostId);
           }),
         ),
       ),
     );
   };
-  const render = () => {
-    for (const hostId of hostIds) if (!unsupported.has(hostId)) renderOn(hostId);
+  const render = (heartbeat = false) => {
+    if (!hosts.drawable) {
+      latest = undefined;
+      return;
+    }
+    // Compare the complete wire payload once for all hosts. A late acknowledgement
+    // belongs to its own menu, so it can't suppress a newer reading or heartbeat.
+    const input = { snapshot: state.snapshot(), refreshing };
+    const json = JSON.stringify(input);
+    if (heartbeat || latest?.json !== json) latest = { input, json, delivered: new Set() };
+    for (const hostId of hostIds) renderOn(hostId);
   };
   const listHosts = singleFlight(() => bb.sdk.hosts.list({ signal })).pipe(
     Effect.match({
@@ -252,10 +266,8 @@ export const menuBar = Effect.fn("menuBar")(function* (
   return yield* Effect.schedule(
     Effect.gen(function* () {
       yield* listHosts;
-      // Unchanged quota publishes nothing, so render here too: a host that just
-      // connected or restarted its worker gets the menu, and each host skips
-      // redrawing what it already shows.
-      render();
+      // Reassert even unchanged menus for newly connected hosts and restarted helpers.
+      render(true);
       yield* publish(false);
     }),
     Schedule.spaced(POLL_MS),

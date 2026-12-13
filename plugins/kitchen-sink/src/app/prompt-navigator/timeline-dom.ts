@@ -1,5 +1,5 @@
 import {
-  targetsFromTimeline,
+  targetsFromWindow,
   windowAtTop,
   type OutlineItem,
   type PromptTargets,
@@ -57,13 +57,18 @@ export interface Located {
   needsReplies: boolean;
 }
 
-/** The replies bb has loaded, and whether that is every reply in the thread. */
-export interface Replies {
-  items: readonly OutlineItem[];
-  complete: boolean;
+export function indexOutline(items: readonly OutlineItem[]) {
+  const sequences = new Map<string, number>();
+  for (const item of items) sequences.set(item.id, item.messageSeq);
+  return { items, sequences };
 }
 
-export const NO_REPLIES: Replies = { items: [], complete: false };
+type Outline = ReturnType<typeof indexOutline>;
+
+/** The replies bb has loaded, and whether that is every reply in the thread. */
+export type Replies = Outline & { complete: boolean };
+
+export const NO_REPLIES: Replies = { ...indexOutline([]), complete: false };
 
 /**
  * The person's own prompts either side of the top of the view now, from fresh
@@ -71,24 +76,18 @@ export const NO_REPLIES: Replies = { items: [], complete: false };
  * status; bounding a window of tool rows waits for every reply. At the scroll
  * limit nothing below the top can move up, so Next has no target.
  */
-export function locateTargets(
-  scroller: HTMLElement,
-  users: readonly OutlineItem[],
-  replies: Replies,
-): Located {
+export function locateTargets(scroller: HTMLElement, users: Outline, replies: Replies): Located {
   const { rows, spacers } = readTimeline(scroller);
-  const userSeq = new Map(users.map((item) => [item.id, item.messageSeq]));
-  const replySeq = new Map(replies.items.map((item) => [item.id, item.messageSeq]));
-  const placed = targetsFromTimeline(
-    users,
+  const window = windowAtTop(rows, spacers);
+  const placed = targetsFromWindow(
+    users.items,
     rows,
-    spacers,
-    (id) => userSeq.get(id) ?? replySeq.get(id),
-    (id) => userSeq.has(id),
+    window,
+    (id) => users.sequences.get(id) ?? replies.sequences.get(id),
+    (id) => users.sequences.has(id),
     replies.complete,
   );
   const atLimit = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= AT_LIMIT_PX;
   const targets = placed !== null && atLimit ? { ...placed, next: null } : placed;
-  const window = windowAtTop(rows, spacers);
-  return { targets, needsReplies: !window.some((row) => userSeq.has(row.id)) };
+  return { targets, needsReplies: !window.some((row) => users.sequences.has(row.id)) };
 }

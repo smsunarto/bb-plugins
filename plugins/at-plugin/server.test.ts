@@ -73,8 +73,57 @@ describe("installed mentions", () => {
     expect(await provider.search({ ...context, query: "missing" })).toEqual([]);
     expect(harness.inspection.sdk.calls.every((call) => call.path === "plugins.list")).toBe(true);
   });
+  it("disambiguates matching names beyond the limit and refreshes on the next query", async () => {
+    const { provider, plugins } = await setup([
+      installed({ id: "git", name: "Local Tools" }),
+      ...Array.from({ length: 5 }, (_, i) =>
+        installed({ id: `tool-${i}`, name: `Git Tools ${i}` }),
+      ),
+      installed({ id: "other", name: "local\tTOOLS", description: "Supports Git" }),
+    ]);
+    const rows = await provider.search({ ...context, query: "  GIT " });
+    expect(rows).toHaveLength(6);
+    expect(rows[0]?.subtitle).toBe("git · Plugin description");
+    expect(rows.some((row) => row.id === "other")).toBe(false);
+    plugins.splice(1);
+    expect(await provider.search({ ...context, query: "tools" })).toMatchObject([
+      { id: "git", subtitle: "Plugin description" },
+    ]);
+  });
+  it("skips inventory for searches cancelled before dispatch", async () => {
+    const { provider, harness } = await setup();
+    const controller = new AbortController();
+    const cancelled = { ...context, experimental_signal: controller.signal };
+    const pending = provider.search(cancelled);
+    controller.abort();
+    expect(await pending).toEqual([]);
+    expect(await provider.search(cancelled)).toEqual([]);
+    expect(harness.inspection.sdk.callsTo("plugins.list")).toHaveLength(0);
+  });
+  it("releases a superseded search even when the SDK ignores cancellation", async () => {
+    vi.useFakeTimers();
+    const { provider, harness } = await setup();
+    const controller = new AbortController();
+    const read = Promise.withResolvers<{ plugins: InstalledPluginRecord[] }>();
+    let signal: AbortSignal | undefined;
+    harness.inspection.sdk.stub("plugins.list", (args: { signal: AbortSignal }) => {
+      signal = args.signal;
+      return read.promise;
+    });
+    const pending = provider.search({ ...context, experimental_signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await pending).toEqual([]);
+    harness.inspection.sdk.stub("plugins.list", async () => ({ plugins: [installed()] }));
+    expect(await provider.search({ ...context, query: "git" })).toMatchObject([{ id: "github" }]);
+    read.resolve({ plugins: [] });
+  });
   it("resolves using current metadata and blocks removed or disabled targets", async () => {
-    const { provider, plugins } = await setup();
+    const { provider, plugins, harness } = await setup();
     const [item] = await provider.search(context);
     if (!item) throw new Error("Missing item");
     plugins[0]!.name = "Renamed GitHub";
@@ -89,6 +138,7 @@ describe("installed mentions", () => {
     );
     plugins.pop();
     await expect(provider.resolve(item.id)).rejects.toThrow("no longer installed");
+    expect(harness.inspection.sdk.callsTo("plugins.list")).toHaveLength(5);
   });
   it("rejects malformed IDs without reading inventory", async () => {
     const { provider, harness } = await setup();

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import type { JsonValue } from "@get-bb/plugin-sdk/app";
 
@@ -26,6 +26,7 @@ Object.defineProperty(navigator, "clipboard", {
 
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const inputGroup = await import("@bb-plugins/ui/input-group");
 const { SECRET_REQUEST_RENDERER, SUDO_REQUEST_RENDERER } = await import("../src/shared/schema.ts");
 const captured = await loadPluginApp(() => import("../src/app/app.tsx"));
 
@@ -97,6 +98,59 @@ test("Paste fills the field from the clipboard on one line", async () => {
     fireEvent.click(slot.getByRole("button", { name: "Paste API_TOKEN" }));
   });
   await waitFor(() => expect(input.value).toBe("verify-value-1"));
+});
+
+test("editing and bulk paste render only the affected input groups", async () => {
+  const renders = spyOn(inputGroup, "InputGroup");
+  try {
+    const slot = form(SECRET_REQUEST_RENDERER, {
+      ...secretPayload,
+      fields: ["FIRST", "SECOND", "THIRD"].map((name) => ({ name, description: null })),
+    });
+    const first = slot.getByLabelText("FIRST");
+    const second = slot.getByLabelText("SECOND");
+    const third = slot.getByLabelText("THIRD");
+    expect(renders).toHaveBeenCalledTimes(3);
+
+    renders.mockClear();
+    fireEvent.change(first, { target: { value: "one" } });
+    expect(renders).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(first, { key: "Enter" });
+    expect(document.activeElement).toBe(second);
+
+    renders.mockClear();
+    clipboardText = "SECOND=two\nTHIRD=three";
+    await act(async () => {
+      fireEvent.click(slot.getByText("Paste .env"));
+    });
+    expect(renders).toHaveBeenCalledTimes(2);
+    expect(slot.getByDisplayValue("one")).toBe(first);
+    expect(slot.getByDisplayValue("two")).toBe(second);
+    expect(slot.getByDisplayValue("three")).toBe(third);
+  } finally {
+    renders.mockRestore();
+  }
+});
+
+test("editing clears only that row's error and sending disables every row", () => {
+  const slot = form(SECRET_REQUEST_RENDERER, {
+    ...secretPayload,
+    fields: ["FIRST", "SECOND"].map((name) => ({ name, description: null })),
+  });
+  const first = slot.getByLabelText("FIRST");
+  const second = slot.getByLabelText("SECOND");
+  const submit = slot.getByText("Add secrets");
+  fireEvent.click(submit);
+  expect(first.getAttribute("aria-invalid")).toBe("true");
+  expect(second.getAttribute("aria-invalid")).toBe("true");
+
+  fireEvent.change(first, { target: { value: "one" } });
+  expect(first.getAttribute("aria-invalid")).toBe("false");
+  expect(slot.getByRole("alert").textContent).toBe("Enter a value for SECOND.");
+  fireEvent.change(second, { target: { value: "two" } });
+  fireEvent.click(submit);
+  expect(first.hasAttribute("disabled")).toBe(true);
+  expect(second.hasAttribute("disabled")).toBe(true);
 });
 
 test("the sudo form's Show is an icon button too, with no Paste", () => {

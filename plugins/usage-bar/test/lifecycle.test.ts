@@ -631,6 +631,139 @@ async function advance(ms: number) {
   }
 }
 
+test("unchanged reads only redraw on the heartbeat and Refresh boundaries", async () => {
+  jest.useFakeTimers();
+  let reads = 0;
+  let inFlight = 0;
+  let offline = false;
+  const { harness, stop } = await startMenu({
+    dataDir: "/srv/bb",
+    sdk: {
+      hosts: { list: async () => [mac] },
+      plugins: {
+        experimental_discoverRpc: async () => [{ pluginId: "account-pool" }],
+        callRpc: async ({ method }) => {
+          if (method === "account.refreshUsage") return null;
+          reads++;
+          if (offline) throw new Error("offline");
+          // A colon keeps this synthetic id out of the filesystem lookup for extras.
+          return [{ ...poolAccount, id: "fixture:one", inFlight }];
+        },
+      },
+    },
+    experimental_callHostRpc: () => ({ status: "ok" }),
+  });
+  const send = async (type: "menuOpened" | "refresh") => {
+    await harness.behavior.experimental_emitHostSignal("mac", "menu", { type });
+    await settle();
+  };
+  const calls = harness.inspection.experimental_hostRpcCalls;
+  try {
+    await settle();
+    expect(calls).toHaveLength(1);
+    await send("menuOpened");
+    expect(reads).toBe(2);
+    expect(calls).toHaveLength(1);
+    await advance(15_000);
+    expect(reads).toBe(3);
+    expect(calls).toHaveLength(2);
+    await send("refresh");
+    expect(renders(harness, "mac").map((call) => call.refreshing)).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ]);
+
+    inFlight = 1;
+    await send("menuOpened");
+    expect(calls.at(-1)?.input).toMatchObject({
+      snapshot: { providers: [{ accounts: [{ inFlight: 1 }] }] },
+    });
+    offline = true;
+    await send("menuOpened");
+    await send("menuOpened");
+    offline = false;
+    await send("menuOpened");
+    expect(
+      renders(harness, "mac")
+        .slice(5)
+        .map((call) => call.error),
+    ).toEqual(["Couldn't refresh usage. Showing the last reading.", null]);
+  } finally {
+    await stop();
+    jest.useRealTimers();
+  }
+});
+
+test("a duplicate publication retries a failed host without redrawing its healthy peer", async () => {
+  let attempts = 0;
+  const { harness, stop } = await startMenu({
+    dataDir: "/srv/bb",
+    sdk: {
+      hosts: { list: async () => [mac, makeHostResponse({ id: "mini", status: "connected" })] },
+      plugins: { experimental_discoverRpc: async () => [] },
+      system: { config: async () => ({ primaryHostId: null }) },
+    },
+    experimental_callHostRpc: ({ hostId }) => {
+      if (hostId === "mini" && ++attempts === 1) throw new Error("temporary failure");
+      return { status: "ok" };
+    },
+  });
+  try {
+    // The initial quota and empty extras publish the same menu twice.
+    await settle();
+    expect(attempts).toBe(2);
+    expect(renders(harness, "mac")).toHaveLength(1);
+    await harness.behavior.experimental_emitHostSignal("mini", "menu", { type: "menuOpened" });
+    await settle();
+    expect(attempts).toBe(2);
+    expect(renders(harness, "mac")).toHaveLength(1);
+  } finally {
+    await stop();
+  }
+});
+
+test("a late render drops queued work after disconnect and reconnect gets the current menu", async () => {
+  jest.useFakeTimers();
+  const mini = makeHostResponse({ id: "mini", status: "connected" });
+  let connected = [mac, mini];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { harness, stop } = await startMenu({
+    dataDir: "/srv/bb",
+    sdk: {
+      hosts: { list: async () => connected },
+      plugins: { experimental_discoverRpc: async () => [] },
+      system: { config: async () => ({ primaryHostId: null }) },
+    },
+    experimental_callHostRpc: async ({ hostId }) => {
+      if (hostId === "mini") await held;
+      return { status: "ok" };
+    },
+  });
+  try {
+    await settle();
+    await harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "refresh" });
+    await settle();
+    connected = [mac];
+    await advance(15_000);
+    release();
+    await settle();
+    expect(renders(harness, "mini")).toHaveLength(1);
+    expect(renders(harness, "mac")).toHaveLength(4);
+    connected = [mac, mini];
+    await advance(15_000);
+    expect(renders(harness, "mini")).toHaveLength(2);
+  } finally {
+    release();
+    await stop();
+    jest.useRealTimers();
+  }
+});
+
 test("every 15 seconds the menu lists hosts again and draws on newly connected Macs", async () => {
   jest.useFakeTimers();
   let lists = 0;

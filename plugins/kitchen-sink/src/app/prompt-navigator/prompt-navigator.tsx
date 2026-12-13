@@ -15,7 +15,13 @@ import {
   type OutlineItem,
   type PromptTargets,
 } from "./targets.ts";
-import { NO_REPLIES, locateTargets, scrollerBeside, type Replies } from "./timeline-dom.ts";
+import {
+  NO_REPLIES,
+  locateTargets,
+  scrollerBeside,
+  indexOutline,
+  type Replies,
+} from "./timeline-dom.ts";
 
 /** Re-check the ends this long after scrolling stops, as bb's viewport does. */
 const SETTLE_MS = 120;
@@ -81,11 +87,16 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
   // Replies place the top only when the window holds no user prompt; read them from then on.
   const [readReplies, setReadReplies] = useState(false);
   const assistant = useConversationOutline(threadId, "assistant", { enabled: readReplies });
+  // bb keeps each outline array stable until a message changes. Reuse its index,
+  // but always measure the mounted rows again on scroll or a press.
+  const prompts = useMemo(() => indexOutline(users), [users]);
   // Loaded replies place the top even if the whole-thread read fails; only a
   // complete read may bound a window of tool rows.
   const replies = useMemo<Replies>(
     () =>
-      readReplies ? { items: assistant.items, complete: assistant.status === "ready" } : NO_REPLIES,
+      readReplies
+        ? { ...indexOutline(assistant.items), complete: assistant.status === "ready" }
+        : NO_REPLIES,
     [readReplies, assistant.items, assistant.status],
   );
   const navigate = useBbNavigate();
@@ -97,7 +108,7 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
     const scroller = rail === null || viewport === null ? null : scrollerBeside(rail);
     if (scroller === null) return;
     const update = () => {
-      const located = locateTargets(scroller, users, replies);
+      const located = locateTargets(scroller, prompts, replies);
       if (located.needsReplies && !readReplies) setReadReplies(true);
       const next = located.targets;
       if (next !== null) setTargets((current) => (sameTargets(current, next) ? current : next));
@@ -114,14 +125,14 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
       clearTimeout(timer);
       scroller.removeEventListener("scroll", onScroll);
     };
-  }, [users, replies, readReplies, viewport]);
+  }, [prompts, replies, readReplies, viewport]);
 
   const go = (direction: Direction) => {
     const rail = navRef.current;
     const scroller = rail === null ? null : scrollerBeside(rail);
     if (scroller === null) return;
     // Fresh geometry on every press: nothing is remembered from an earlier jump.
-    const located = locateTargets(scroller, users, replies);
+    const located = locateTargets(scroller, prompts, replies);
     if (located.needsReplies && !readReplies) setReadReplies(true);
     const next = located.targets;
     // Only tool rows in the window, and not every reply is loaded: a jump now could skip prompts.

@@ -1,5 +1,7 @@
 import { normalizeUntrustedText } from "./mention-context";
 
-export function isPluginBrowseQuery(query: string): boolean {
-  return normalizeUntrustedText(query).toLowerCase() === "plugin";
+export function parsePluginQuery(query: string) {
+  const term = normalizeUntrustedText(query).toLowerCase();
+  const browse = term === "plugin";
+  return { browse, term: browse ? "" : term };
 }

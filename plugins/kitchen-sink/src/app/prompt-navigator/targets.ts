@@ -131,13 +131,13 @@ export function topSequence(
 export function promptTargets(users: readonly OutlineItem[], top: number | null): PromptTargets {
   if (top === null) return NO_TARGETS;
   let previous: OutlineItem | null = null;
-  let next: OutlineItem | null = null;
+  // The SDK supplies oldest first, so the first higher own sequence is final.
   for (const item of users) {
     if (!isOwnPrompt(item)) continue;
     if (item.messageSeq < top) previous = item;
-    else if (item.messageSeq > top && next === null) next = item;
+    else if (item.messageSeq > top) return { previous, next: item };
   }
-  return { previous, next };
+  return { previous, next: null };
 }
 
 /**
@@ -170,21 +170,20 @@ export function boundedTargets(
 
 /**
  * The person's own prompts either side of the top of the view, from the
- * mounted rows and window spacers in document order, and the sequences known
+ * mounted rows in document order, the window at the top and the sequences known
  * for rows (`seqOf`: prompts, and replies bb has loaded). Null while the
  * window holds no known row and the thread's replies are not all loaded
  * (`repliesKnown`): its rows may be replies not loaded yet, so rows around it
  * cannot stand in.
  */
-export function targetsFromTimeline(
+export function targetsFromWindow(
   users: readonly OutlineItem[],
   rows: readonly RowBox[],
-  spacers: readonly SpacerBox[],
+  window: readonly RowBox[],
   seqOf: (id: string) => number | undefined,
   isPrompt: (id: string) => boolean,
   repliesKnown: boolean,
 ): PromptTargets | null {
-  const window = windowAtTop(rows, spacers);
   if (window.length === 0) return NO_TARGETS;
   const top = topSequence(window, seqOf, isPrompt);
   if (top !== null) return promptTargets(users, top);

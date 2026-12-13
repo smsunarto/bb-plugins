@@ -2,8 +2,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { boundedSdkRead } from "./sdk-read";
 import {
   type InstalledPluginRecord,
-  isUsableInstalledTarget,
   searchInstalledPlugins,
+  usableInstalledId,
 } from "./installed-catalog";
 import {
   MAX_ITEM_TITLE_BYTES,
@@ -63,7 +63,7 @@ function findInstalledPlugin(
 
 function resolveInstalledRecord(plugin: InstalledPluginRecord): { context: string } {
   const target = targetName(plugin);
-  if (!isUsableInstalledTarget(plugin)) throw unusableInstalledError(plugin, target);
+  if (usableInstalledId(plugin) === null) throw unusableInstalledError(plugin, target);
 
   return {
     context: buildInstalledPluginContext({ name: target, pluginId: plugin.id }),
@@ -75,10 +75,14 @@ export default function plugin(bb: BbPluginApi) {
     id: "installed",
     label: "Installed plugins",
     triggers: ["#"],
-    async search({ query, trigger }) {
+    async search({ query, trigger, experimental_signal }) {
       if (trigger === "#" && query.trim().toLowerCase() === "plugins") query = "plugin";
       try {
-        const inventory = await boundedSdkRead((signal) => bb.sdk.plugins.list({ signal }));
+        const inventory = await boundedSdkRead(
+          (signal) => bb.sdk.plugins.list({ signal }),
+          experimental_signal,
+        );
+        if (experimental_signal?.aborted) return [];
         return searchInstalledPlugins(inventory.plugins, query);
       } catch {
         return [];

@@ -21,7 +21,10 @@ export async function boundedSdkRead<T>(
         reject(new Error("SDK read timed out"));
       }, timeoutMs);
       Promise.resolve()
-        .then(() => read(controller.signal))
+        .then(() => {
+          controller.signal.throwIfAborted();
+          return read(controller.signal);
+        })
         .then(resolve, reject);
     });
   } finally {

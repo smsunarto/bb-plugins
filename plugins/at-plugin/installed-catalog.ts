@@ -1,5 +1,5 @@
 import type { BbPluginApi, PluginMentionItem } from "@get-bb/plugin-sdk";
-import { isPluginBrowseQuery } from "./mention-query";
+import { parsePluginQuery } from "./mention-query";
 import { installedIconName } from "./plugin-icon";
 
 import {
@@ -26,14 +26,6 @@ interface InstalledCandidate {
 
 const RESULT_LIMIT = 6;
 
-function folded(value: string): string {
-  return value.toLowerCase();
-}
-
-function compareText(left: string, right: string): number {
-  return folded(left).localeCompare(folded(right), "en");
-}
-
 /** Words of a display name, so "#git" finds "The Git Helper" ahead of an id or description hit. */
 function nameWords(name: string): string[] {
   return name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -44,31 +36,26 @@ function nameWords(name: string): string[] {
  * description, so a row the user cannot see a reason for never takes a name match's slot.
  */
 function matchTier(
-  query: string,
-  displayName: string,
+  term: string,
+  normalizedName: string,
   pluginId: string,
   description: string,
 ): number | null {
-  const foldedQuery = folded(normalizeUntrustedText(query));
-  if (foldedQuery.length === 0) return 0;
-
-  const name = folded(displayName);
-  const id = folded(pluginId);
-  if (name === foldedQuery) return 0;
-  if (id === foldedQuery) return 1;
-  if (name.startsWith(foldedQuery)) return 2;
-  if (nameWords(name).some((word) => word.startsWith(foldedQuery))) return 3;
-  if (id.startsWith(foldedQuery)) return 4;
-  if (name.includes(foldedQuery)) return 5;
-  if (id.includes(foldedQuery)) return 6;
-  if (folded(description).includes(foldedQuery)) return 7;
+  if (!term || normalizedName === term) return 0;
+  const id = pluginId.toLowerCase();
+  if (id === term) return 1;
+  if (normalizedName.startsWith(term)) return 2;
+  const inName = normalizedName.includes(term);
+  if (inName && nameWords(normalizedName).some((word) => word.startsWith(term))) return 3;
+  if (id.startsWith(term)) return 4;
+  if (inName) return 5;
+  if (id.includes(term)) return 6;
+  if (description.toLowerCase().includes(term)) return 7;
   return null;
 }
 
-export function isUsableInstalledTarget(plugin: InstalledPluginRecord): boolean {
-  return (
-    normalizeStableIdentity(plugin.id) !== null && plugin.enabled && plugin.status === "running"
-  );
+export function usableInstalledId(plugin: InstalledPluginRecord): string | null {
+  return plugin.enabled && plugin.status === "running" ? normalizeStableIdentity(plugin.id) : null;
 }
 
 export function searchInstalledPlugins(
@@ -76,52 +63,35 @@ export function searchInstalledPlugins(
   query: string,
   options: { limit?: number | null } = {},
 ): PluginMentionItem[] {
-  const browse = isPluginBrowseQuery(query);
-  const eligible = plugins.flatMap((plugin): InstalledCandidate[] => {
-    if (!isUsableInstalledTarget(plugin)) return [];
-
-    const pluginId = normalizeStableIdentity(plugin.id);
-    if (pluginId === null) return [];
+  const { browse, term } = parsePluginQuery(query);
+  const eligible: InstalledCandidate[] = [];
+  const nameCounts = new Map<string, number>();
+  for (const plugin of plugins) {
+    const pluginId = usableInstalledId(plugin);
+    if (pluginId === null) continue;
     const displayName = normalizeUntrustedText(plugin.name ?? pluginId) || pluginId;
+    const normalizedName = displayName.toLowerCase();
     const description = normalizeUntrustedText(plugin.description ?? "");
-    const tier = matchTier(browse ? "" : query, displayName, pluginId, description);
-    if (tier === null) return [];
+    const tier = matchTier(term, normalizedName, pluginId, description);
+    if (tier === null) continue;
 
-    return [
-      {
-        plugin,
-        pluginId,
-        displayName,
-        description,
-        normalizedName: folded(displayName),
-        tier,
-      },
-    ];
-  });
-
-  const duplicateNames = new Set(
-    Array.from(
-      eligible.reduce((counts, candidate) => {
-        counts.set(candidate.normalizedName, (counts.get(candidate.normalizedName) ?? 0) + 1);
-        return counts;
-      }, new Map<string, number>()),
-    )
-      .filter(([, count]) => count > 1)
-      .map(([name]) => name),
-  );
+    eligible.push({ plugin, pluginId, displayName, description, normalizedName, tier });
+    nameCounts.set(normalizedName, (nameCounts.get(normalizedName) ?? 0) + 1);
+  }
 
   return eligible
     .sort(
       (left, right) =>
         left.tier - right.tier ||
-        compareText(left.displayName, right.displayName) ||
-        compareText(left.pluginId, right.pluginId),
+        left.normalizedName.localeCompare(right.normalizedName, "en") ||
+        left.pluginId.toLowerCase().localeCompare(right.pluginId.toLowerCase(), "en"),
     )
     .slice(0, options.limit === null || browse ? undefined : (options.limit ?? RESULT_LIMIT))
     .map((candidate) => {
-      const subtitleParts = duplicateNames.has(candidate.normalizedName)
-        ? [candidate.pluginId, candidate.description]
-        : [candidate.description];
+      const subtitleParts =
+        (nameCounts.get(candidate.normalizedName) ?? 0) > 1
+          ? [candidate.pluginId, candidate.description]
+          : [candidate.description];
       const subtitle = boundUntrustedText(
         subtitleParts.filter(Boolean).join(" · "),
         MAX_ITEM_SUBTITLE_BYTES,

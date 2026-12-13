@@ -1,7 +1,8 @@
 import { definePluginApp, type PluginPendingInteractionProps } from "@get-bb/plugin-sdk/app";
-import { useId, useMemo, useState } from "react";
+import { memo, useCallback, useId, useMemo, useState } from "react";
 import { displayCommand } from "../shared/command.ts";
 import {
+  type SecretRequestPayload,
   SECRET_REQUEST_RENDERER,
   SUDO_REQUEST_RENDERER,
   secretRequestPayloadSchema,
@@ -238,6 +239,55 @@ function SecretField(props: {
   );
 }
 
+// Keep unchanged rows and their tooltip trees out of the typing path.
+const DotenvField = memo(function DotenvField({
+  id,
+  field,
+  value,
+  error,
+  disabled,
+  canReadClipboard,
+  nextFieldName,
+  onChange,
+}: {
+  id: string;
+  field: SecretRequestPayload["fields"][number];
+  value: string;
+  error: string | undefined;
+  disabled: boolean;
+  canReadClipboard: boolean;
+  nextFieldName: string | undefined;
+  onChange: (name: string, value: string, hadError: boolean) => void;
+}) {
+  return (
+    <Field
+      data-invalid={error ? true : undefined}
+      className="min-w-0 scroll-mb-24 gap-1 max-md:pointer-coarse:scroll-mb-36"
+    >
+      <FieldLabel htmlFor={id} className="font-mono" translate="no">
+        {field.name}
+      </FieldLabel>
+      {field.description ? (
+        <FieldDescription id={`${id}-description`}>{field.description}</FieldDescription>
+      ) : null}
+      <SecretField
+        id={id}
+        name={field.name}
+        label={field.name}
+        value={value}
+        disabled={disabled}
+        invalid={error !== undefined}
+        allowPaste={canReadClipboard}
+        enterKeyHint={nextFieldName === undefined ? "done" : "next"}
+        nextFieldName={nextFieldName}
+        describedBy={describedBy(field.description && `${id}-description`, error && `${id}-error`)}
+        onChange={(next) => onChange(field.name, next, Boolean(error))}
+      />
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </Field>
+  );
+});
+
 /** The builtin Secrets form, with each value checked under its own field. */
 function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInteractionProps) {
   const parsed = useMemo(
@@ -248,9 +298,12 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
+  const changeField = useCallback((name: string, value: string, hadError: boolean) => {
+    setValues((current) => ({ ...current, [name]: value }));
+    if (hadError) setErrors(({ [name]: _fixed, ...rest }) => rest);
+  }, []);
   if (!parsed.success) return <InvalidRequest cancel={cancel} what="secret" />;
   const request = parsed.data;
-  const names = request.fields.map((field) => field.name);
   const canReadClipboard =
     typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
 
@@ -284,6 +337,7 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
 
   const onSubmit = async (event: SubmitEvent, form: HTMLFormElement) => {
     event.preventDefault();
+    const names = request.fields.map((field) => field.name);
     const found = secretValueErrors(names, values);
     setErrors(found);
     if (Object.keys(found).length > 0) {
@@ -358,45 +412,19 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
         </div>
       </div>
       <div className="flex flex-col gap-4">
-        {request.fields.map((field, index) => {
-          const id = `secret-${interaction.id}-${field.name}`;
-          const error = errors[field.name];
-          const isLast = index === request.fields.length - 1;
-          return (
-            <Field
-              key={field.name}
-              data-invalid={error ? true : undefined}
-              className="min-w-0 scroll-mb-24 gap-1 max-md:pointer-coarse:scroll-mb-36"
-            >
-              <FieldLabel htmlFor={id} className="font-mono" translate="no">
-                {field.name}
-              </FieldLabel>
-              {field.description ? (
-                <FieldDescription id={`${id}-description`}>{field.description}</FieldDescription>
-              ) : null}
-              <SecretField
-                id={id}
-                name={field.name}
-                label={field.name}
-                value={values[field.name] ?? ""}
-                disabled={busy !== null}
-                invalid={error !== undefined}
-                allowPaste
-                enterKeyHint={isLast ? "done" : "next"}
-                nextFieldName={request.fields[index + 1]?.name}
-                describedBy={describedBy(
-                  field.description && `${id}-description`,
-                  error && `${id}-error`,
-                )}
-                onChange={(value) => {
-                  setValues((current) => ({ ...current, [field.name]: value }));
-                  if (error) setErrors(({ [field.name]: _fixed, ...rest }) => rest);
-                }}
-              />
-              {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
-            </Field>
-          );
-        })}
+        {request.fields.map((field, index) => (
+          <DotenvField
+            key={field.name}
+            id={`secret-${interaction.id}-${field.name}`}
+            field={field}
+            value={values[field.name] ?? ""}
+            error={errors[field.name]}
+            disabled={busy !== null}
+            canReadClipboard={canReadClipboard}
+            nextFieldName={request.fields[index + 1]?.name}
+            onChange={changeField}
+          />
+        ))}
       </div>
       {submitError ? <FieldError>{submitError}</FieldError> : null}
       <Actions

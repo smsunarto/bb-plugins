@@ -398,3 +398,31 @@ describe("PromptNavigator", () => {
     expect(hooks.assistantEnabled.some(Boolean)).toBe(false);
   });
 });
+
+test("repeated jumps reuse the outline until a new prompt arrives", async () => {
+  let reads = 0;
+  hooks.users = USERS.map((item) => ({
+    ...item,
+    get id() {
+      reads++;
+      return item.id;
+    },
+  }));
+  const slot = render([
+    ["u4", 16],
+    ["a4", 116, 1000],
+  ]);
+  await settle();
+  expect(reads).toBeGreaterThan(0);
+  reads = 0;
+  fireEvent.click(button("Next prompt"));
+  fireEvent.click(button("Previous prompt"));
+  expect(reveals(slot)).toEqual([50, 20]);
+  expect(reads).toBe(0);
+
+  hooks.users = [...USERS, { id: "u6", messageSeq: 60, senderThreadId: null }];
+  boxes.set("u5", [16, 100]);
+  slot.rerender(<Pane {...PROPS} ids={["u5"]} />);
+  fireEvent.click(button("Next prompt"));
+  expect(reveals(slot)).toEqual([50, 20, 60]);
+});

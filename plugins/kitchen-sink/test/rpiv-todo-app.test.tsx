@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { RPIV_TODO_CHANNEL } from "../src/shared/rpiv-todo.ts";
 installDom();
@@ -370,4 +370,45 @@ test("a failing running thread backs off instead of retrying every 1.2s", async 
   await new Promise((resolve) => setTimeout(resolve, 4_900));
   expect(attempts).toBe(3);
   slot.unmount();
+});
+
+test("draft edits and unchanged refreshes skip task rows, then only the edited task renders", async () => {
+  const icons = await import("../src/app/rpiv-todo/icons.tsx");
+  const pending = spyOn(icons, "SquareIcon");
+  const threadId = "task-renders";
+  let text = "Original";
+  const slot = renderSlot(
+    { component: TodoBanner },
+    {},
+    {
+      composer: { scope: { kind: "thread", threadId, projectId: "proj_1", environmentId: null } },
+      sdk: { subscribe: () => () => {} },
+      rpc: {
+        getRpivTodos: () => ({
+          items: [
+            { id: "1", status: "pending", text },
+            { id: "2", status: "pending", text: "Unchanged" },
+          ],
+          truncated: false,
+        }),
+      },
+    },
+  );
+  try {
+    await slot.findByText("#1 Original");
+    expect(pending).toHaveBeenCalledTimes(2);
+    pending.mockClear();
+    await slot.behavior.setComposerText("draft");
+    await slot.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId });
+    expect(slot.inspection.rpcCalls).toHaveLength(2);
+    expect(pending).not.toHaveBeenCalled();
+    text = "Revised";
+    await slot.behavior.emitRealtime(RPIV_TODO_CHANNEL, { threadId });
+    await slot.findByText("#1 Revised");
+    expect(slot.getByText("#2 Unchanged")).toBeTruthy();
+    expect(pending).toHaveBeenCalledTimes(1);
+  } finally {
+    slot.unmount();
+    pending.mockRestore();
+  }
 });

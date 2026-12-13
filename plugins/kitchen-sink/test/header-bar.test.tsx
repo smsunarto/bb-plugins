@@ -580,3 +580,31 @@ describe("HeaderStatusBar unified host", () => {
     }
   });
 });
+
+test("other plugins can update the header without rescanning the sidebar", () => {
+  let reads = 0;
+  const child = {
+    ...makeThread({ id: "child", displayTitle: "Child", parentThreadId: "parent" }),
+    get id() {
+      reads++;
+      return "child";
+    },
+  };
+  const threads = [child, makeThread({ id: "parent", displayTitle: "Coordinator" })];
+  const props = { threadId: "child", projectId: "proj_1", environment: null };
+  const slot = renderSlot(statusBarSlot, props, { sidebarThreads: { threads } });
+  expect(slot.getByText("Parent: Coordinator")).toBeTruthy();
+  expect(reads).toBeGreaterThan(0);
+  reads = 0;
+  act(() =>
+    setHeaderBarSegments("child", "tasks:1", "tasks", [
+      { owner: "tasks", slot: "task", priority: 10, label: "Review" },
+    ]),
+  );
+  expect(slot.getByText("Review")).toBeTruthy();
+  expect(reads).toBe(0);
+  threads[1] = makeThread({ id: "parent", displayTitle: "Renamed" });
+  const Component = statusBarSlot.component;
+  slot.rerender(<Component {...props} />);
+  expect(slot.getByText("Parent: Renamed")).toBeTruthy();
+});

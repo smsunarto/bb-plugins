@@ -676,27 +676,12 @@ function ScriptsInfoRowBody({
         )}
         {preferred ? (
           <RowMenu label="Project scripts" triggerRef={menuRef}>
-            <MenuLabel>Run</MenuLabel>
-            {scripts.map((script) => (
-              <MenuItem
-                key={script.id}
-                icon="Play"
-                detail={script.command}
-                disabled={terminal.pending}
-                onSelect={() => run(script)}
-              >
-                {script.name}
-              </MenuItem>
-            ))}
-            <MenuSeparator />
-            {scripts.map((script) => (
-              <MenuItem key={`edit-${script.id}`} icon="Edit" onSelect={() => openEditor(script)}>
-                Edit {script.name}
-              </MenuItem>
-            ))}
-            <MenuItem icon="Plus" onSelect={() => openEditor(null)}>
-              Add project script
-            </MenuItem>
+            <ScriptMenuItems
+              scripts={scripts}
+              pending={terminal.pending}
+              onRun={run}
+              onEdit={openEditor}
+            />
           </RowMenu>
         ) : null}
       </div>
@@ -751,6 +736,45 @@ function ShareThreadRow({ thread }: { thread: PluginSidebarThread }) {
       title={payload.url}
       onClick={onShare}
     />
+  );
+}
+
+/** The dropdown mounts its children on open. Keep both script lists behind that boundary. */
+function ScriptMenuItems({
+  scripts,
+  pending,
+  onRun,
+  onEdit,
+}: {
+  scripts: readonly ProjectScript[];
+  pending: boolean;
+  onRun(script: ProjectScript): void;
+  onEdit(script: ProjectScript | null): void;
+}) {
+  return (
+    <>
+      <MenuLabel>Run</MenuLabel>
+      {scripts.map((script) => (
+        <MenuItem
+          key={script.id}
+          icon="Play"
+          detail={script.command}
+          disabled={pending}
+          onSelect={() => onRun(script)}
+        >
+          {script.name}
+        </MenuItem>
+      ))}
+      <MenuSeparator />
+      {scripts.map((script) => (
+        <MenuItem key={`edit-${script.id}`} icon="Edit" onSelect={() => onEdit(script)}>
+          Edit {script.name}
+        </MenuItem>
+      ))}
+      <MenuItem icon="Plus" onSelect={() => onEdit(null)}>
+        Add project script
+      </MenuItem>
+    </>
   );
 }
 
@@ -827,27 +851,12 @@ function ScriptsRow({
       onClick={() => run(preferred)}
       action={
         <RowMenu label="Project scripts" triggerRef={menuRef}>
-          <MenuLabel>Run</MenuLabel>
-          {scripts.map((script) => (
-            <MenuItem
-              key={script.id}
-              icon="Play"
-              detail={script.command}
-              disabled={terminal.pending}
-              onSelect={() => run(script)}
-            >
-              {script.name}
-            </MenuItem>
-          ))}
-          <MenuSeparator />
-          {scripts.map((script) => (
-            <MenuItem key={`edit-${script.id}`} icon="Edit" onSelect={() => onEdit(script)}>
-              Edit {script.name}
-            </MenuItem>
-          ))}
-          <MenuItem icon="Plus" onSelect={() => onEdit(null)}>
-            Add project script
-          </MenuItem>
+          <ScriptMenuItems
+            scripts={scripts}
+            pending={terminal.pending}
+            onRun={run}
+            onEdit={onEdit}
+          />
         </RowMenu>
       }
     />

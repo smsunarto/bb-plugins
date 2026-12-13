@@ -8,7 +8,8 @@ import {
   useSettings,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   rpivTodoContract,
   RPIV_TODO_CHANNEL,
@@ -164,7 +165,7 @@ function CoarseTodoRow({ item, onExpandChange }: { item: TodoItem; onExpandChang
   );
 }
 
-function TodoRow({
+const TodoRow = memo(function TodoRow({
   item,
   isCoarse,
   onExpandChange,
@@ -195,7 +196,7 @@ function TodoRow({
       </li>
     </Item>
   );
-}
+});
 
 function TodoList({ items, expanded }: { items: readonly TodoItem[]; expanded: boolean }) {
   const isCoarse = usePointerCoarse();
@@ -294,7 +295,14 @@ export function TodoBanner() {
   ) : null;
 }
 
-function ThreadTodoBanner({ threadId, running }: { threadId: string; running: boolean }) {
+// Draft edits update useComposer, but only thread and running changes affect the banner.
+const ThreadTodoBanner = memo(function ThreadTodoBanner({
+  threadId,
+  running,
+}: {
+  threadId: string;
+  running: boolean;
+}) {
   const rpc = useRpc<typeof rpivTodoContract>();
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
@@ -373,13 +381,15 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
         try {
           const result = await rpcRef.current.call("getRpivTodos", { threadId });
           if (disposed) return { ok: true, keepPolling: false };
+          // Preserve unchanged row identities across polling and realtime refreshes.
+          const next = replaceEqualDeep(snapshots.get(threadId), result);
           snapshots.delete(threadId);
-          snapshots.set(threadId, result);
+          snapshots.set(threadId, next);
           if (snapshots.size > 64) {
             const oldest = snapshots.keys().next().value;
             if (oldest) snapshots.delete(oldest);
           }
-          setSnapshot(result);
+          setSnapshot(next);
           setError(false);
           return {
             ok: true,
@@ -466,4 +476,4 @@ function ThreadTodoBanner({ threadId, running }: { threadId: string; running: bo
       </section>
     </div>
   );
-}
+});
