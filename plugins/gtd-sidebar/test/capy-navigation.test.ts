@@ -693,10 +693,9 @@ describe("Linear rail", () => {
     );
     assert.equal(slot.queryByText("Threads"), null);
     assert.ok(slot.getByRole("button", { name: "Threads options" }));
-    const { matchesReservedControl, reservedControl } =
-      await import("../../vimium/src/app/hint-labels.ts");
     const button = slot.getByRole("button", { name: "New thread · Ctrl N" });
-    assert.ok(matchesReservedControl(button, reservedControl("new-thread")));
+    // Vimium finds the icon-only control by its stable ID even with shortcut text.
+    assert.ok(button.matches('button[data-sidebar-navigation-item="__bb__/new-thread"]'));
     fireEvent.click(button, { ctrlKey: true });
     assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
       { method: "activate", itemId: "__bb__/new-thread", target: "tab" },
