@@ -200,6 +200,29 @@ function stubCoarseTruncation(): () => void {
   };
 }
 
+async function composerBanner(path: string, id: string) {
+  const app = await loadPluginApp(() => import(path));
+  return app.composerCustomizations.find((c) => c.id === id)!.banners![0]!;
+}
+
+function renderCaptainBanner(
+  banner: unknown,
+  contract: unknown,
+  threadId: string,
+  items: unknown[],
+) {
+  return renderSlot(banner as never, {} as never, {
+    experimental_rpcContract: contract as never,
+    composer: { scope: { kind: "thread", threadId, projectId: "proj_guard", environmentId: null } },
+    experimental_panel: { openTab: () => true },
+    rpc: {
+      captains: () => ({ ids: [threadId] }),
+      asks: () => ({ items }),
+      crew: () => ({ items: [] }),
+    } as never,
+  });
+}
+
 /** Renders the real React plugin banners via the SDK test harness and returns their DOM HTML. */
 async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
   const captainAppPath = resolve("plugins/captain/src/app/app.tsx");
@@ -230,32 +253,15 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     import(devinQueryPath),
   ]);
 
-  const captainApp = await loadPluginApp(() => import(captainAppPath));
-  const captainBanner = captainApp.composerCustomizations.find((c) => c.id === "needs-you")!
-    .banners![0]!;
-  const devinApp = await loadPluginApp(() => import(devinAppPath));
-  const devinBanner = devinApp.composerCustomizations.find((c) => c.id === "cloud-session")!
-    .banners![0]!;
-
+  const captainBanner = await composerBanner(captainAppPath, "needs-you");
+  const devinBanner = await composerBanner(devinAppPath, "cloud-session");
   try {
-    // 1. Real Captain NeedsYouBanner (idle: All clear + Overview)
-    const captainIdle = renderSlot(captainBanner as never, {} as never, {
-      experimental_rpcContract: captainContract,
-      composer: {
-        scope: {
-          kind: "thread",
-          threadId: "thr_guard_cap_idle",
-          projectId: "proj_guard",
-          environmentId: null,
-        },
-      },
-      experimental_panel: { openTab: () => true },
-      rpc: {
-        captains: () => ({ ids: ["thr_guard_cap_idle"] }),
-        asks: () => ({ items: [] }),
-        crew: () => ({ items: [] }),
-      } as never,
-    });
+    const captainIdle = renderCaptainBanner(
+      captainBanner,
+      captainContract,
+      "thr_guard_cap_idle",
+      [],
+    );
     await captainIdle.findByText("All clear");
     const captainIdleHtml = captainIdle.container.innerHTML;
     captainIdle.unmount();
@@ -290,56 +296,30 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       text: "Follow up on hover tokens",
     };
     // First render a Plan ask alone to capture the real Read plan button markup cleanly.
-    const captainPlanAsk = renderSlot(captainBanner as never, {} as never, {
-      experimental_rpcContract: captainContract,
-      composer: {
-        scope: {
-          kind: "thread",
-          threadId: "thr_guard_cap_plan",
-          projectId: "proj_guard",
-          environmentId: null,
+    const captainPlanAsk = renderCaptainBanner(
+      captainBanner,
+      captainContract,
+      "thr_guard_cap_plan",
+      [
+        {
+          ...ask1,
+          key: "ask:a3",
+          id: "a3",
+          askKind: "decision",
+          text: "Approve the plan · Unify prompt banners",
+          detail: "# Plan\n\nStep 1\nStep 2\nStep 3\nStep 4\nStep 5\nStep 6\nStep 7\nStep 8",
         },
-      },
-      experimental_panel: { openTab: () => true },
-      rpc: {
-        captains: () => ({ ids: ["thr_guard_cap_plan"] }),
-        asks: () => ({
-          items: [
-            {
-              ...ask1,
-              key: "ask:a3",
-              id: "a3",
-              askKind: "decision",
-              text: "Approve the plan · Unify prompt banners",
-              detail: "# Plan\n\nStep 1\nStep 2\nStep 3\nStep 4\nStep 5\nStep 6\nStep 7\nStep 8",
-            },
-          ],
-        }),
-        crew: () => ({ items: [] }),
-      } as never,
-    });
+      ],
+    );
     const realReadPlan = await captainPlanAsk.findByRole("button", { name: "Read plan" });
     const realReadPlanHtml = realReadPlan.outerHTML;
     captainPlanAsk.unmount();
     cleanup();
 
-    const captainAsk = renderSlot(captainBanner as never, {} as never, {
-      experimental_rpcContract: captainContract,
-      composer: {
-        scope: {
-          kind: "thread",
-          threadId: "thr_guard_cap_ask",
-          projectId: "proj_guard",
-          environmentId: null,
-        },
-      },
-      experimental_panel: { openTab: () => true },
-      rpc: {
-        captains: () => ({ ids: ["thr_guard_cap_ask"] }),
-        asks: () => ({ items: [ask1, ask2] }),
-        crew: () => ({ items: [] }),
-      } as never,
-    });
+    const captainAsk = renderCaptainBanner(captainBanner, captainContract, "thr_guard_cap_ask", [
+      ask1,
+      ask2,
+    ]);
     await captainAsk.findByRole("tab", { name: /Approve unified banner plan/ });
     // Un-hide the real More button (hidden in jsdom because jsdom has 0 layout height)
     // so Chromium can render and hover the real More button and pill.
@@ -365,16 +345,16 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
         path: "/work/bb-plugins",
         environmentId: "env_1",
       },
-      readAsGit: false,
+      readOnly: false,
       branch,
       key: changeKeySchema.parse(`gh:smsunarto/bb-plugins:smsunarto:${branch}`),
       local: {
         read: {
           value: {
-            provider: "gitbutler",
+            provider: "git",
             path: "/work/bb-plugins",
             commonDir: "/work/bb-plugins/.git",
-            checkedOut: null,
+            checkedOut: branch,
             github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
             uncommitted: [{ path: "src/a.ts", kind: "modified" }],
             moreUncommitted: 0,
@@ -405,7 +385,6 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
                     upstreamCommits: [],
                   },
                 ],
-                assigned: [],
               },
             ],
             target: {
@@ -1072,6 +1051,11 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   ).not.toBe(sharedToggleHoverBg);
   expect(activeTabHover.shadow, `${themeName}:captain-active-tab no hover shadow`).toBe("none");
 
+  await assertCaptainBodyHover(page, themeName, sharedToggleHoverBg);
+  await assertBannerFocusAndFlatRows(page, themeName);
+}
+
+async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggleHoverBg: string) {
   async function hoverMetrics(
     locator: ReturnType<Page["locator"]>,
     opts: { targetSpan?: boolean; onPopover?: boolean } = {},
@@ -1232,7 +1216,8 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   expect(approve.after.shadow, `${themeName}:captain-approve no inset hover shadow`).not.toContain(
     "inset",
   );
-
+}
+async function assertBannerFocusAndFlatRows(page: Page, themeName: string) {
   // PromptStackCollapseRow must NOT receive TOGGLE_ATTR.
   expect(
     await page.locator("#collapse-row-btn").getAttribute(TOGGLE_ATTR),
