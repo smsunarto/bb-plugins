@@ -138,7 +138,7 @@ export function ProjectGroup({
           onMoveDown={onMoveDown}
         />
       ) : null}
-      <SlidingDisclosure id={panelId} open={expanded}>
+      <SlidingDisclosure id={panelId} open={expanded} appear={false}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
     </div>

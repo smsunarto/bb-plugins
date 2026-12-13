@@ -26,7 +26,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "../hugeicon";
 import { MenuSurface } from "../inbox/menu-surface";
-import { useCaptainAvailable } from "../../hooks/use-captain";
+import { useCaptainAvailability } from "../../hooks/use-captain";
 import { openNewCaptain, useHasSidebarActions } from "../../lib/sidebar-actions-bridge";
 import { ROW_HOVER } from "../inbox/row-motion";
 import { markScrolled, revealFocusedRow, useNavScroll } from "./nav-scroll";
@@ -62,14 +62,16 @@ export const NEW_CAPTAIN_NAV_ITEM_ID = "gtd-sidebar/new-captain";
 export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigationProps) {
   const navigation = useSidebarNavigation();
   const { items, activeItemId, isShortcutModifierHeld, actions } = navigation;
-  const captainAvailable = useCaptainAvailable();
+  const { available, reserveRow: captainExpected } = useCaptainAvailability();
   const hasActions = useHasSidebarActions();
-  const showNewCaptain = captainAvailable && hasActions;
+  // Only the active GTD inbox publishes actions, in a layout effect before paint.
+  const reserveRow = hasActions && captainExpected;
+  const showNewCaptain = available && hasActions;
   const isCoarsePointer = usePointerCoarse();
   const isPhone = isCompactViewport && isCoarsePointer;
   const hidden = items.filter((item) => !item.isVisible);
   const visible = items.filter((item) => item.isVisible);
-  const scroller = useNavScroll(activeItemId, isPhone, visible.length + (showNewCaptain ? 1 : 0));
+  const scroller = useNavScroll(activeItemId, isPhone, visible.length + (reserveRow ? 1 : 0));
 
   return (
     <ContextMenu>
@@ -95,8 +97,11 @@ export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigat
                 actions={actions}
               />
             ))}
-            {/* Trailing position so late availability shifts no visible nav rows. */}
-            {showNewCaptain ? <NewCaptainRow /> : null}
+            {showNewCaptain ? (
+              <NewCaptainRow />
+            ) : reserveRow ? (
+              <div aria-hidden className={cn(ROW_CLASS, "invisible")} />
+            ) : null}
           </div>
           {hidden.length > 0 ? <MoreRow hidden={hidden} actions={actions} /> : null}
         </nav>
