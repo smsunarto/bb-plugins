@@ -1076,3 +1076,16 @@
     min-height: 44px;
   }
 }
+/* Subtract the menu surface's p-1 on each side. */
+.gtd-menu-scroll {
+  max-height: calc(var(--radix-dropdown-menu-content-available-height, 100dvh) - 0.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.gtd-menu-scroll::-webkit-scrollbar {
+  display: none;
+}
+.gtd-menu-scroll:hover + .gtd-scrollbar[data-overflow="true"] > .gtd-scrollbar-thumb {
+  opacity: 1;
+}

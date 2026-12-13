@@ -1,3 +1,4 @@
+import { RailMenuContent, RailSubContent } from "./rail-menu";
 import { useState } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
@@ -9,11 +10,9 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuTrigger,
   DropdownMenuSub,
   DropdownMenuSubTrigger,
-  DropdownMenuSubContent,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
 } from "@bb-plugins/ui/dropdown-menu";
@@ -45,14 +44,15 @@ export function RailHeader({
   controlSize,
   isCompactViewport,
 }: ExperimentalSidebarHeaderProps) {
-  const { items, actions, isHomeActive } = useNavigation();
+  const { items, actions } = useNavigation();
   const item = items.find((i) => i.action.kind === "new-thread");
   const { splitProps } = useSplit("__bb__/new-thread");
   const { values } = useSettings();
   const sdk = useSdk();
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
-  if (!isHomeActive || isCompactViewport || width < controlSize) return null;
+  // bb replaces this header together with the inbox for pages with a sidebar.
+  if (isCompactViewport || width < controlSize) return null;
   async function save(patch: Record<string, string | boolean>) {
     setSaving(true);
     try {
@@ -84,10 +84,10 @@ export function RailHeader({
                 {error ? "!" : <Icon name="MoreHorizontal" className="size-3.5" />}
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
+            <RailMenuContent align="start">
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>Customize rail</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <RailSubContent>
                   {items
                     .filter((i) => i.action.kind !== "new-thread")
                     .map((i) => (
@@ -97,7 +97,7 @@ export function RailHeader({
                             {i.label}
                           </span>
                         </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
+                        <RailSubContent>
                           <DropdownMenuRadioGroup
                             value={visibility(raw, i.id)}
                             onValueChange={(mode) =>
@@ -117,14 +117,14 @@ export function RailHeader({
                               </DropdownMenuRadioItem>
                             ))}
                           </DropdownMenuRadioGroup>
-                        </DropdownMenuSubContent>
+                        </RailSubContent>
                       </DropdownMenuSub>
                     ))}
-                </DropdownMenuSubContent>
+                </RailSubContent>
               </DropdownMenuSub>
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>Display</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <RailSubContent>
                   <DropdownMenuRadioGroup
                     value={values?.groupThreadsByProject === false ? "flat" : "group"}
                     onValueChange={(v) => void save({ groupThreadsByProject: v === "group" })}
@@ -136,9 +136,9 @@ export function RailHeader({
                       Flat list
                     </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
-                </DropdownMenuSubContent>
+                </RailSubContent>
               </DropdownMenuSub>
-            </DropdownMenuContent>
+            </RailMenuContent>
           </DropdownMenu>
         </>
       )}

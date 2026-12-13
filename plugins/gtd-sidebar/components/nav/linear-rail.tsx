@@ -1,3 +1,4 @@
+import { RailMenuContent } from "./rail-menu";
 import { Component, useId, useRef, type ReactNode } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
@@ -11,7 +12,6 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   DropdownMenuSeparator,
@@ -76,12 +76,7 @@ function ServerMenu() {
           </span>
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        side="right"
-        align="start"
-        mobileTitle="Server"
-        className="gtd-rail-menu"
-      >
+      <RailMenuContent side="right" align="start" mobileTitle="Server" className="gtd-rail-menu">
         {servers?.servers.length ? (
           servers.servers.map((s) => (
             <DropdownMenuItem
@@ -113,7 +108,7 @@ function ServerMenu() {
         <DropdownMenuItem onSelect={() => navigate.experimental_toSettings({ section: "general" })}>
           Settings
         </DropdownMenuItem>
-      </DropdownMenuContent>
+      </RailMenuContent>
     </DropdownMenu>
   );
 }
@@ -138,7 +133,7 @@ function More({ items }: { items: Item[] }) {
           {badges.length > 0 && <span className="gtd-dot" />}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
+      <RailMenuContent
         side="right"
         align="start"
         mobileTitle="More"
@@ -159,7 +154,10 @@ function More({ items }: { items: Item[] }) {
           </DropdownMenuItem>
         ))}
         {captain && mounted && (
-          <DropdownMenuItem onSelect={() => openNewCaptain()}>New Captain</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => openNewCaptain()}>
+            <Icon name="Anchor" className="size-3.5 shrink-0" aria-hidden />
+            New Captain
+          </DropdownMenuItem>
         )}
         {items.length === 0 && (
           <DropdownMenuItem
@@ -168,7 +166,7 @@ function More({ items }: { items: Item[] }) {
             Appearance
           </DropdownMenuItem>
         )}
-      </DropdownMenuContent>
+      </RailMenuContent>
     </DropdownMenu>
   );
 }
@@ -230,12 +228,7 @@ function Rail() {
               ?
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="right"
-            align="end"
-            mobileTitle="Help"
-            className="gtd-rail-menu"
-          >
+          <RailMenuContent side="right" align="end" mobileTitle="Help" className="gtd-rail-menu">
             <DropdownMenuItem
               onSelect={() =>
                 window.open(
@@ -252,7 +245,7 @@ function Rail() {
             >
               Changelog
             </DropdownMenuItem>
-          </DropdownMenuContent>
+          </RailMenuContent>
         </DropdownMenu>
       </nav>
     </TooltipProvider>

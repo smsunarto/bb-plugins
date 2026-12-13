@@ -639,8 +639,11 @@ describe("Linear rail", () => {
     );
     assert.deepEqual(rowIds(slot), [SEARCH]);
     fireEvent.click(slot.getByRole("button", { name: "Search threads" }));
+    fireEvent.keyDown(slot.getByRole("button", { name: "More" }), { key: "Enter" });
+    fireEvent.click(slot.getByRole("menuitem", { name: "Plugins" }));
     assert.deepEqual(slot.inspection.sidebarNavigationCalls, [
       { method: "activate", itemId: SEARCH, target: "current" },
+      { method: "activate", itemId: "__bb__/extensions", target: "current" },
     ]);
   });
   it("keeps Home and provider settings after a rail child crashes", async () => {
