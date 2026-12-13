@@ -4469,7 +4469,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           newCaptain: async (input: unknown) => newCaptain(input),
         } as never,
       });
-      // Wait for useCaptainAvailable to resolve before opening through the bridge.
+      // Wait for useCaptainAvailability to resolve before opening through the bridge.
       await waitFor(() =>
         assert.ok(view.slot.inspection.rpcCalls.some((call) => call.method === "captains")),
       );
@@ -4543,6 +4543,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
     it("clicking New Captain in sidebar navigation shares one plugins.list read, opens the dialog, and starts a Captain", async () => {
       const sent: unknown[] = [];
+      localStorage.setItem("gtd-sidebar:captain-row", "1");
       const listPlugins = mock(async () => ({ plugins: CAPTAIN_RUNNING }));
       const host: HostState = {
         ...hostState([thread("t1"), thread("t2", { projectId: "two" })]),
@@ -4597,6 +4598,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           } as never,
         },
       );
+      const nav = slot.getByRole("navigation");
+      assert.ok(nav.querySelector("[data-gtd-nav-scroll] > .invisible"));
+      assert.equal(slot.queryByRole("button", { name: "New Captain" }), null);
       const navButton = await slot.findByRole("button", { name: "New Captain" });
       assert.equal(listPlugins.mock.calls.length, 1);
       fireEvent.click(navButton);

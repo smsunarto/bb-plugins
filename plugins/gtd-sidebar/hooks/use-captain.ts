@@ -77,8 +77,20 @@ function writeHiddenCache(ids: string, counts: Readonly<Record<string, number>>)
   }
 }
 
+// Geometry only. Never use a previous session to enable actions or RPCs.
+const CAPTAIN_ROW_KEY = "gtd-sidebar:captain-row";
+
+function rememberedCaptainRow(): boolean {
+  try {
+    return globalThis.localStorage.getItem(CAPTAIN_ROW_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 interface CaptainAvailabilityCache {
-  available: boolean;
+  available: boolean | undefined;
+  reserveRow: boolean;
   pending: Promise<void> | null;
   unsubscribes: (() => void)[];
   sawReconnect: boolean;
@@ -92,7 +104,8 @@ function getAvailabilityCache(sdk: ReturnType<typeof useSdk>): CaptainAvailabili
   let cache = availabilityCaches.get(sdk);
   if (cache === undefined) {
     cache = {
-      available: false,
+      available: undefined,
+      reserveRow: rememberedCaptainRow(),
       pending: null,
       unsubscribes: [],
       sawReconnect: false,
@@ -138,11 +151,21 @@ function refreshAvailability(
           (plugin) =>
             plugin.id === CAPTAIN_PLUGIN_ID && plugin.enabled && SERVING.has(plugin.status),
         ),
-      () => false,
+      () => undefined,
     )
     .then((next) => {
-      if (cache.pending === request && cache.available !== next) {
-        cache.available = next;
+      if (cache.pending !== request) return;
+      const available = next ?? false;
+      if (next !== undefined && cache.reserveRow !== next) {
+        cache.reserveRow = next;
+        try {
+          globalThis.localStorage.setItem(CAPTAIN_ROW_KEY, next ? "1" : "0");
+        } catch {
+          // Storage is optional. Keep the confirmed result in memory.
+        }
+      }
+      if (cache.available !== available) {
+        cache.available = available;
         for (const listener of cache.listeners) listener();
       }
       return undefined;
@@ -196,7 +219,7 @@ export function disposeCaptainAvailability(): void {
  * and on a real reconnect; a failed or timed-out read leaves it false until the
  * next event.
  */
-export function useCaptainAvailable(): boolean {
+export function useCaptainAvailability() {
   const sdk = useSdk();
   const cache = getAvailabilityCache(sdk);
   const subscribe = useCallback(
@@ -211,7 +234,8 @@ export function useCaptainAvailable(): boolean {
     [sdk, cache],
   );
   const getSnapshot = useCallback(() => cache.available, [cache]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const available = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return { available: available === true, reserveRow: available ?? cache.reserveRow };
 }
 
 export interface CaptainRoster {
@@ -247,7 +271,7 @@ export interface CaptainRoster {
  *   confirmed Needs you count of 0 are shelved; the copy keeps those counts.
  */
 export function useCaptainRoster(threads: readonly PluginSidebarThread[]): CaptainRoster {
-  const available = useCaptainAvailable();
+  const { available } = useCaptainAvailability();
   const captains = useRpcQuery({
     contract: captainContract,
     pluginId: CAPTAIN_PLUGIN_ID,
