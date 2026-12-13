@@ -103,11 +103,12 @@ export function ShipTitle({
       id={id}
       dir="auto"
       data-testid="ship-title"
+      title={shown}
       // More, below, shows the whole title.
       data-captain-disclosed=""
       className={cn(
         "m-0 text-xs leading-snug font-medium text-foreground",
-        keyAfter === null ? "w-full" : "min-w-0",
+        keyAfter === null ? "w-full max-sm:col-start-1 max-sm:row-start-1" : "min-w-0",
         open ? "wrap-anywhere" : "truncate",
       )}
     >
@@ -115,11 +116,20 @@ export function ShipTitle({
     </p>
   );
   return (
-    <div className="flex min-w-0 flex-col items-start">
+    <div
+      className={cn(
+        "flex min-w-0 flex-col items-start",
+        // On phones the collapsed title and More share one tap target.
+        !open && "max-sm:grid max-sm:grid-cols-1",
+      )}
+    >
       {keyAfter === null ? (
         titleNode
       ) : (
-        <div className="flex w-full min-w-0 items-baseline gap-1.5" data-testid="captain-title-row">
+        <div
+          className="flex w-full min-w-0 items-baseline gap-1.5 max-sm:col-start-1 max-sm:row-start-1"
+          data-testid="captain-title-row"
+        >
           {titleNode}
           <span
             data-testid="captain-task-key"
@@ -137,6 +147,7 @@ export function ShipTitle({
         // Plain: an open disclosure turns its ink to foreground, never a selected fill.
         variant="plain"
         hidden
+        title={shown}
         aria-controls={id}
         aria-expanded={open}
         className={cn(
@@ -144,7 +155,9 @@ export function ShipTitle({
           surface.bannerHover,
           TEXT_ACTION_PRESS,
           DISCLOSURE_TOGGLE,
-          "font-normal",
+          "font-normal max-sm:ml-0 max-sm:px-0",
+          !open &&
+            "max-sm:col-start-1 max-sm:row-start-1 max-sm:h-auto max-sm:min-h-11 max-sm:w-full max-sm:justify-start max-sm:pt-5",
         )}
         onClick={() => setOpen((value) => !value)}
       >
@@ -303,7 +316,7 @@ export function ShipAskBody({
 
   return (
     <div
-      className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1"
+      className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1 max-sm:gap-1"
       data-testid="captain-ship-ask"
       data-ship-head={head ?? undefined}
     >
@@ -331,7 +344,7 @@ export function ShipAskBody({
   );
 }
 
-/** One group of related lines: tight inside (4px), the ask's 8px gap between groups. */
+/** One group of related lines: 4px inside, with more room between groups on desktop. */
 const GROUP = "flex min-w-0 flex-col gap-1";
 
 function RetryGhostButton({ onRetry, className }: { onRetry: () => void; className?: string }) {
@@ -722,7 +735,7 @@ function ShipSkeleton({
 }) {
   return (
     <div
-      className="flex min-w-0 flex-col gap-2"
+      className="flex min-w-0 flex-col gap-[inherit]"
       aria-busy="true"
       aria-label="Loading ship review"
       data-testid="ship-loading"
