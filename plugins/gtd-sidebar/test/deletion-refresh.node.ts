@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import plugin from "../server.ts";
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { SETTLED_WINDOW_MS } from "../lib/settled-threads.ts";
+import { withGtdPlugin } from "./helpers.ts";
 
 describe("deletion refresh routing", () => {
   for (const { label, archivedAt, snoozed, kinds } of [
@@ -21,31 +21,24 @@ describe("deletion refresh routing", () => {
   ]) {
     it(`refreshes only changed shelves when deleting ${label}`, async () => {
       const thread = makeThreadResponse({ id: "removed", archivedAt });
-      const { bb, harness } = createFakePluginHost({
-        pluginId: "gtd-sidebar",
-        sdk: {
-          subscribe: () => () => {},
-          threads: { get: async () => thread, list: async () => [] },
+      await withGtdPlugin(
+        { sdk: { threads: { get: async () => thread, list: async () => [] } } },
+        async ({ harness }) => {
+          if (snoozed) {
+            await harness.behavior.callRpc("snooze", {
+              threadId: thread.id,
+              snoozedUntil: Date.now() + SETTLED_WINDOW_MS,
+            });
+          }
+          const before = harness.inspection.experimental_rpcInvalidations.length;
+          await harness.behavior.emitThreadEvent("thread.deleted", { thread });
+          assert.deepEqual(
+            harness.inspection.experimental_rpcInvalidations.slice(before),
+            kinds.map((kind) => [kind]),
+          );
+          assert.deepEqual(await harness.behavior.callRpc("listLifecycle", {}), { rows: [] });
         },
-      });
-      await plugin(bb);
-      try {
-        if (snoozed) {
-          await harness.behavior.callRpc("snooze", {
-            threadId: thread.id,
-            snoozedUntil: Date.now() + SETTLED_WINDOW_MS,
-          });
-        }
-        const before = harness.inspection.experimental_rpcInvalidations.length;
-        await harness.behavior.emitThreadEvent("thread.deleted", { thread });
-        assert.deepEqual(
-          harness.inspection.experimental_rpcInvalidations.slice(before),
-          kinds.map((kind) => [kind]),
-        );
-        assert.deepEqual(await harness.behavior.callRpc("listLifecycle", {}), { rows: [] });
-      } finally {
-        await harness.lifecycle.dispose();
-      }
+      );
     });
   }
 });

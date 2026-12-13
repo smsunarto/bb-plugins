@@ -7,50 +7,12 @@ import {
   needsOlderArchivePage,
   SETTLED_WINDOW_MS,
 } from "../lib/settled-threads.ts";
+import { makeSidebarThread } from "./helpers.ts";
 
 const now = 10 * SETTLED_WINDOW_MS;
 
-function thread(overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
-  return {
-    id: "thr_1",
-    projectId: "proj_1",
-    title: "A thread",
-    titleFallback: null,
-    parentNotifications: "auto",
-    parentThreadId: null,
-    sectionId: null,
-    originKind: null,
-    originPluginId: null,
-    providerId: "codex",
-    hasPendingInteraction: false,
-    activity: { workflows: 0, backgroundAgents: 0, backgroundCommands: 0, planMode: 0 },
-    indicator: "none",
-    indicatorLabel: null,
-    isUnread: false,
-    isPinned: false,
-    isArchived: false,
-    environment: null,
-    host: null,
-    displayTitle: "A thread",
-    lifecycleOwnerThreadId: null,
-    sourceThreadId: null,
-    status: "idle",
-    runtimeStatus: "idle",
-    queuedWork: "none",
-    pinnedAt: null,
-    pinSortKey: null,
-    archivedAt: null,
-    href: "",
-    isHidden: false,
-    createdAt: 100,
-    updatedAt: 100,
-    lastReadAt: 100,
-    latestAttentionAt: 100,
-    experimental_statusChangedAt: 100,
-    experimental_workEnvironmentIds: [],
-    ...overrides,
-  };
-}
+const thread = (overrides: Partial<PluginSidebarThread> = {}) =>
+  makeSidebarThread({ projectId: "proj_1", title: "A thread", ...overrides });
 
 function settled(id: string, archivedAt: number): PluginSidebarThread {
   return thread({ id, isArchived: true, archivedAt });

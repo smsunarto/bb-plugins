@@ -1,31 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import plugin from "../server.ts";
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { type GtdPluginHost, withGtdPlugin } from "./helpers.ts";
 
-async function withPlugin(
-  run: (harness: ReturnType<typeof createFakePluginHost>["harness"]) => Promise<void>,
-) {
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "gtd-sidebar",
-    sdk: { subscribe: () => () => {}, threads: { list: async () => [] } },
-  });
-  await plugin(bb);
-  try {
-    await run(harness);
-  } finally {
-    await harness.lifecycle.dispose();
-  }
-}
+type Harness = GtdPluginHost["harness"];
 
-const collapsed = (harness: Parameters<Parameters<typeof withPlugin>[0]>[0], familyIds: string[]) =>
+const withPlugin = (run: (harness: Harness) => Promise<void>) =>
+  withGtdPlugin({ sdk: { threads: { list: async () => [] } } }, ({ harness }) => run(harness));
+
+const collapsed = (harness: Harness, familyIds: string[]) =>
   harness.behavior.callRpc("listCollapsedThreads", { familyIds });
 
-const fold = (
-  harness: Parameters<Parameters<typeof withPlugin>[0]>[0],
-  threadId: string,
-  isCollapsed: boolean,
-) => harness.behavior.callRpc("setThreadCollapsed", { threadId, collapsed: isCollapsed });
+const fold = (harness: Harness, threadId: string, isCollapsed: boolean) =>
+  harness.behavior.callRpc("setThreadCollapsed", { threadId, collapsed: isCollapsed });
 
 describe("family folds", () => {
   it("folds every family until it is opened, and refreshes fold reads on each change", async () => {

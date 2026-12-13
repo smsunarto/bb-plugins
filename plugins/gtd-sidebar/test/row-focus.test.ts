@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it } from "bun:test";
 import { focusRowWhenBack, handOffRowFocus, neighbourFocusTarget } from "../lib/row-focus.ts";
+import { installReactDom } from "./helpers.ts";
 
-const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
-  JSDOM: new (
-    html: string,
-    options: { pretendToBeVisual: boolean },
-  ) => { window: Window & typeof globalThis };
-};
+const { window, document } = installReactDom();
 
 // The list as the windowed rows draw it: each row in an `li[data-gtd-row]`,
 // a family's children in the sibling `li` after it.
@@ -30,12 +25,13 @@ const LIST = `
   <div data-sonner-toaster><button id="undo">Undo</button></div>
   <textarea id="composer"></textarea>`;
 
-let document: Document;
-let window: Window & typeof globalThis;
-
 beforeEach(() => {
-  ({ window } = new JSDOM(`<body>${LIST}</body>`, { pretendToBeVisual: true }));
-  document = window.document;
+  document.body.innerHTML = LIST;
+  document.body.focus();
+});
+
+afterEach(() => {
+  document.body.innerHTML = "";
 });
 
 const row = (id: string) => document.querySelector(`[data-gtd-row="${id}"]`)!;

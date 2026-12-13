@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "bun:test";
 import { createElement } from "react";
-import { installDom } from "@bb-plugins/testing";
+import { installFakeNativeBridge, installReactDom } from "./helpers.ts";
 
-installDom();
+installReactDom();
 const { act, cleanup, fireEvent, render } = await import("@testing-library/react");
 const { IOS_LONG_PRESS_MS, useIosLongPress } = await import("../hooks/use-ios-long-press.ts");
 
@@ -29,14 +29,7 @@ afterEach(() => {
 });
 
 it("plays a native light impact in BB's mobile app when the long press lands", async () => {
-  const posted: unknown[] = [];
-  (window as { bb?: unknown }).bb = {
-    native: {
-      bridgeVersion: 5,
-      capabilities: ["haptic"],
-      post: (message: unknown) => posted.push(message),
-    },
-  };
+  const { posted } = installFakeNativeBridge();
   const pressed: string[] = [];
   const { getByTestId } = render(
     createElement(List, { onLongPress: (id: string) => pressed.push(id) }),

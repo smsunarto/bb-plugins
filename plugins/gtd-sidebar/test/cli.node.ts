@@ -1,34 +1,27 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import plugin from "../server.ts";
+import { withGtdPlugin } from "./helpers.ts";
 
-async function withCli(
+const withCli = (
   run: (
     cli: (
       argv: string[],
       ctx?: { threadId?: string },
     ) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
   ) => Promise<void>,
-) {
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "gtd-sidebar",
-    sdk: {
-      subscribe: () => () => {},
-      threads: {
-        get: async () => {
-          throw new Error("thread not found");
+) =>
+  withGtdPlugin(
+    {
+      sdk: {
+        threads: {
+          get: async () => {
+            throw new Error("thread not found");
+          },
         },
       },
     },
-  });
-  await plugin(bb);
-  try {
-    await run((argv, ctx) => harness.behavior.runCli(argv, ctx));
-  } finally {
-    await harness.lifecycle.dispose();
-  }
-}
+    ({ harness }) => run((argv, ctx) => harness.behavior.runCli(argv, ctx)),
+  );
 
 describe("bb gtd-sidebar CLI", () => {
   it("needs a thread id or a thread context", async () => {

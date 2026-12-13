@@ -1,42 +1,16 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeEach, describe, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, it, jest } from "bun:test";
+import { deferred, flushFakeTimers, installReactDom, runIsolatedBunSuite } from "./helpers.ts";
 
+// The overlapping-read test invokes two concurrent `experimental_invalidateRpc`
+// calls, whose inner `act()` scopes overlap and leave React's process-global
+// `actQueue` dirty for sibling files.
 if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
   it("useCollapsedThreads passes the isolated React suite", () => {
-    const child = spawnSync(
-      process.execPath,
-      ["test", "--timeout=30000", fileURLToPath(import.meta.url)],
-      {
-        cwd: fileURLToPath(new URL("..", import.meta.url)),
-        env: { ...process.env, GTD_COLLAPSED_TEST_CHILD: "1" },
-        encoding: "utf8",
-      },
-    );
-    assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
+    runIsolatedBunSuite(import.meta.url, "GTD_COLLAPSED_TEST_CHILD");
   });
 } else {
-  const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
-    JSDOM: new (
-      html: string,
-      options: { url: string },
-    ) => {
-      window: Window & typeof globalThis;
-    };
-  };
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-    url: "http://localhost/",
-  });
-  for (const name of Object.getOwnPropertyNames(dom.window)) {
-    if (name in globalThis) continue;
-    Object.defineProperty(globalThis, name, {
-      configurable: true,
-      value: Reflect.get(dom.window, name),
-      writable: true,
-    });
-  }
+  installReactDom();
   const { act, cleanup, configure, fireEvent } = await import("@testing-library/react");
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
@@ -47,26 +21,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
     threadIds: string[];
   }
 
-  // bb's cached reads answer, then TanStack Query notifies on a zero-delay
-  // timer, which the fake clock holds until it moves.
-  async function flush() {
-    for (let round = 0; round < 2; round++) {
-      await act(async () => {});
-      await act(async () => {
-        jest.advanceTimersByTime(0);
-      });
-    }
-  }
-
-  function deferred<T>() {
-    let resolve!: (value: T) => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-      resolve = resolvePromise;
-      reject = rejectPromise;
-    });
-    return { promise, resolve, reject };
-  }
+  const flush = () => flushFakeTimers(act, (ms) => jest.advanceTimersByTime(ms));
 
   function FoldProbe({ familyIds }: { familyIds?: readonly string[] }) {
     const { collapsedThreads, toggleThread } = useCollapsedThreads(familyIds);
@@ -133,10 +88,6 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
     cleanup();
     jest.clearAllTimers();
     jest.useRealTimers();
-  });
-
-  afterAll(() => {
-    dom.window.close();
   });
 
   describe("useCollapsedThreads", () => {
@@ -413,7 +364,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         },
       );
       await flush();
-      void slot.behavior.experimental_invalidateRpc(["collapsed"]);
+      const staleRead = slot.behavior.experimental_invalidateRpc(["collapsed"]);
       await flush();
       assert.equal(reads, 2);
       fireEvent.click(slot.getByRole("button", { name: "Fold" }));
@@ -424,6 +375,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
       const refresh = slot.behavior.experimental_invalidateRpc(["collapsed"]);
       // The older read answers last and changes nothing; a newer one replaces it.
       await act(async () => finishRead({ threadIds: [] }));
+      await staleRead;
       await refresh;
       await flush();
       assert.equal(reads, 3);

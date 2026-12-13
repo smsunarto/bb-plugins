@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, it, jest, mock } from "bun:test";
 import type {
   PluginSidebarThread,
@@ -10,110 +7,28 @@ import type {
   PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
+import {
+  dispatchTouch as dispatchTouches,
+  installFakeNativeBridge,
+  installInboxDomShims,
+  makeLifecycleApi,
+  makeSidebarProjects,
+  makeSidebarThread,
+  runIsolatedBunSuite,
+} from "./helpers.ts";
 
 if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
-  it("gtd-sidebar native gestures pass the isolated React suite", () => {
-    const child = spawnSync(
-      process.execPath,
-      ["test", "--timeout=30000", fileURLToPath(import.meta.url)],
-      {
-        cwd: fileURLToPath(new URL("..", import.meta.url)),
-        env: { ...process.env, GTD_NATIVE_GESTURES_TEST_CHILD: "1" },
-        encoding: "utf8",
-      },
-    );
-    assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
-  }, 60_000);
+  it(
+    "gtd-sidebar native gestures pass the isolated React suite",
+    () => runIsolatedBunSuite(import.meta.url, "GTD_NATIVE_GESTURES_TEST_CHILD"),
+    60_000,
+  );
 } else {
-  const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
-    JSDOM: new (html: string, options: { url: string }) => { window: Window & typeof globalThis };
-  };
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-    url: "http://localhost/",
-  });
-  for (const name of Object.getOwnPropertyNames(dom.window)) {
-    if (name in globalThis && name !== "Event" && name !== "CustomEvent") continue;
-    Object.defineProperty(globalThis, name, {
-      configurable: true,
-      value: Reflect.get(dom.window, name),
-      writable: true,
-    });
-  }
-  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
-  dom.window.Element.prototype.getAnimations = () => [];
-  Object.defineProperty(dom.window.Element.prototype, "animate", {
-    configurable: true,
-    value: () => ({ finished: Promise.resolve(), cancel() {} }),
-  });
-  globalThis.requestAnimationFrame = (callback) =>
-    setTimeout(() => callback(performance.now()), 0) as unknown as number;
-  globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
-  dom.window.requestAnimationFrame = globalThis.requestAnimationFrame;
-  dom.window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-
-  let coarsePointer = true;
-  // Reduced by default: most flows here assert end states, not animation.
-  let reducedMotion = true;
-  const mediaListeners = new Map<string, Set<() => void>>();
-  function setCoarsePointer(next: boolean) {
-    coarsePointer = next;
-    for (const listener of mediaListeners.get("(pointer: coarse)") ?? []) listener();
-  }
-  dom.window.matchMedia = (query) => ({
-    get matches() {
-      if (query === "(prefers-reduced-motion: reduce)") return reducedMotion;
-      if (query === "(pointer: coarse)") return coarsePointer;
-      return false;
-    },
-    media: query,
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener(_type: string, listener: EventListenerOrEventListenerObject) {
-      if (typeof listener !== "function") return;
-      let set = mediaListeners.get(query);
-      if (set === undefined) {
-        set = new Set();
-        mediaListeners.set(query, set);
-      }
-      set.add(listener as () => void);
-    },
-    removeEventListener(_type: string, listener: EventListenerOrEventListenerObject) {
-      if (typeof listener !== "function") return;
-      mediaListeners.get(query)?.delete(listener as () => void);
-    },
-    dispatchEvent() {
-      return true;
-    },
-  });
-  globalThis.IntersectionObserver = class implements IntersectionObserver {
-    readonly root = null;
-    readonly rootMargin = "0px";
-    readonly scrollMargin = "0px";
-    readonly thresholds = [0];
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): IntersectionObserverEntry[] {
-      return [];
-    }
-  };
-  Object.defineProperty(dom.window.HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.hasAttribute("data-gtd-thread-scroll") ? 844 : 0;
-    },
-  });
-  Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.hasAttribute("data-gtd-swipe-row") ? 320 : 390;
-    },
+  const { setCoarsePointer, setReducedMotion } = installInboxDomShims({
+    coarsePointer: true,
+    reducedMotion: true,
+    viewport: 844,
+    clientWidth: { swipeRow: 320, fallback: 390 },
   });
 
   const { act, cleanup, fireEvent, screen, waitFor, within } =
@@ -246,36 +161,16 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   const { labelRevealDelayMs, SWIPE_LABEL_FADE_MS, SWIPE_SETTLE_MS } =
     await import("../lib/swipe-settle.ts");
 
-  function makeThread(
-    id: string,
-    overrides: Partial<PluginSidebarThread> = {},
-  ): PluginSidebarThread {
-    return {
-      id,
+  const makeThread = (id: string, overrides: Partial<PluginSidebarThread> = {}) =>
+    makeSidebarThread(id, {
       projectId: "proj-1",
       title: `Thread ${id}`,
       displayTitle: `Thread ${id}`,
-      status: "idle",
-      runtimeStatus: "idle",
-      isUnread: false,
-      hasPendingInteraction: false,
-      queuedWork: false,
-      isArchived: false,
-      archivedAt: null,
-      pinnedAt: null,
-      sectionId: null,
-      parentThreadId: null,
-      parentNotifications: "auto",
       createdAt: 1_700_000_000_000,
       updatedAt: 1_700_000_000_000,
       latestAttentionAt: 1_700_000_000_000,
-      activity: { workflows: 0, backgroundAgents: 0 },
-      host: null,
-      environment: null,
-      originPluginId: null,
       ...overrides,
-    } as PluginSidebarThread;
-  }
+    });
 
   function makeHost(
     threads: readonly PluginSidebarThread[],
@@ -291,39 +186,28 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       captainRefetch: 0,
       workerListCalls: 0,
     };
-    const lifecycle: LifecycleApi = {
-      shelfFor: () => "active",
-      shelvesReady: true,
-      canPark: () => true,
-      wakeAtFor: () => null,
-      snoozedAtFor: () => null,
-      snooze: () => {},
-      unsnooze: () => {},
-    };
     return {
       calls,
-      lifecycle,
+      lifecycle: makeLifecycleApi([], { wakeAtFor: () => null, snoozedAtFor: () => null }),
       plugins,
       sidebar: {
         status: "ready",
         experimental_archived: null,
         threads,
-        projects: [
+        projects: makeSidebarProjects([
           {
             id: "proj-1",
             name: "Alpha",
-            isPersonal: false,
             href: "/projects/proj-1",
             settingsHref: "/projects/proj-1/settings",
           },
           {
             id: "proj-2",
             name: "Beta",
-            isPersonal: false,
             href: "/projects/proj-2",
             settingsHref: "/projects/proj-2/settings",
           },
-        ],
+        ]),
         sections: [],
       },
     };
@@ -399,42 +283,18 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     );
   }
 
-  function dispatchTouch(target: Element, type: string, clientX: number, clientY: number) {
-    const event = new window.Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "touches", {
-      value: type === "touchend" || type === "touchcancel" ? [] : [{ clientX, clientY }],
-    });
-    target.dispatchEvent(event);
-    return event;
-  }
-
-  function installFakeBridge() {
-    const posted: unknown[] = [];
-    const listeners = new Set<(event: unknown) => void>();
-    (window as { bb?: unknown }).bb = {
-      native: {
-        bridgeVersion: 5,
-        capabilities: ["haptic"],
-        post: (message: unknown) => posted.push(message),
-        subscribe: (cb: (event: unknown) => void) => {
-          listeners.add(cb);
-          return () => listeners.delete(cb);
-        },
-      },
-    };
-    return {
-      posted,
-      emit: (event: unknown) => {
-        for (const cb of listeners) cb(event);
-      },
-      listenerCount: () => listeners.size,
-    };
-  }
+  const dispatchTouch = (
+    target: Element,
+    type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+    clientX: number,
+    clientY: number,
+  ) => dispatchTouches(target, type, [{ clientX, clientY }]);
+  const installFakeBridge = () => installFakeNativeBridge();
 
   afterEach(() => {
     cleanup();
     setCoarsePointer(true);
-    reducedMotion = true;
+    setReducedMotion(true);
     delete (window as { bb?: unknown }).bb;
   });
 
@@ -570,7 +430,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     }
 
     it("keeps the archive colour while an overscrolled release settles back to open", async () => {
-      reducedMotion = false;
+      setReducedMotion(false);
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
@@ -591,7 +451,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     });
 
     it("keeps the archive colour while a full-swipe release slides a parent home for bb's confirmation", async () => {
-      reducedMotion = false;
+      setReducedMotion(false);
       // A childless row leaves for Settled at once; a parent stays while bb may ask.
       const host = makeHost([makeThread("t1"), makeThread("t1-child", { parentThreadId: "t1" })]);
       const view = mountInbox(host, true);
@@ -614,7 +474,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     });
 
     it("fades each covered label in once the settle slide uncovers its tile", () => {
-      reducedMotion = false;
+      setReducedMotion(false);
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;
@@ -680,7 +540,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     // A flick can end before React mounts the tray: its labels then start
     // hidden and rise on the settle's schedule, not at the target at once.
     it("raises the labels of a tray that mounts mid-settle on the same schedule", () => {
-      reducedMotion = false;
+      setReducedMotion(false);
       const host = makeHost([makeThread("t1")]);
       const view = mountInbox(host, true);
       const row = view.container.querySelector("[data-gtd-swipe-row='t1']") as HTMLElement;

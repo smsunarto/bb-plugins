@@ -4,54 +4,14 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { buildInboxTree, createShelfArrivals, visibleInboxRows } from "../lib/inbox-tree.ts";
 import { isLongLivedThread } from "../lib/long-lived.ts";
 import { activeSectionFor, childrenOf, nextThreadIdAfterSettle, parentOf } from "../lib/inbox.ts";
+import { makeSidebarThread } from "./helpers.ts";
 
 function thread(overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
-  return {
-    id: "thr_1",
+  return makeSidebarThread({
     projectId: "proj_1",
     title: "A thread",
-    titleFallback: null,
-    parentNotifications: "auto",
-    parentThreadId: null,
-    sectionId: null,
-    originKind: null,
-    originPluginId: null,
-    providerId: "codex",
-    hasPendingInteraction: false,
-    activity: {
-      workflows: 0,
-      backgroundAgents: 0,
-      backgroundCommands: 0,
-      planMode: 0,
-    },
-    indicator: "none",
-    indicatorLabel: null,
-    isUnread: false,
-    isPinned: false,
-    isArchived: false,
-    environment: null,
-    host: null,
-    // bb resolves this from the title the way its own row does; the fixture
-    // mirrors the common case so tree labels read the way the sidebar shows them.
-    displayTitle: overrides.title ?? overrides.titleFallback ?? "A thread",
-    lifecycleOwnerThreadId: null,
-    sourceThreadId: null,
-    status: "idle",
-    runtimeStatus: "idle",
-    queuedWork: "none",
-    pinnedAt: null,
-    pinSortKey: null,
-    archivedAt: null,
-    href: "",
-    isHidden: false,
-    createdAt: 100,
-    updatedAt: 100,
-    lastReadAt: 100,
-    latestAttentionAt: 100,
-    experimental_statusChangedAt: 100,
-    experimental_workEnvironmentIds: [],
     ...overrides,
-  };
+  });
 }
 
 describe("active sections", () => {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "bun:test";
 import { createElement, useEffect, useLayoutEffect, useState } from "react";
-import { installDom } from "@bb-plugins/testing";
 import {
   beginSwipeDrag,
   computeSwipeBounds,
@@ -11,8 +10,9 @@ import {
   SWIPE_LOCK_DISTANCE_PX,
   SWIPE_TILE_WIDTH_PX,
 } from "../lib/swipe-gesture.ts";
+import { dispatchTouch, installFakeNativeBridge, installReactDom } from "./helpers.ts";
 
-installDom();
+installReactDom();
 const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
 const { act, cleanup, fireEvent, render } = await import("@testing-library/react");
@@ -24,38 +24,13 @@ afterEach(() => {
   delete (window as { bb?: unknown }).bb;
 });
 
-function installFakeHapticBridge() {
-  const posted: unknown[] = [];
-  (window as { bb?: unknown }).bb = {
-    native: {
-      bridgeVersion: 5,
-      capabilities: ["haptic"],
-      post: (message: unknown) => posted.push(message),
-    },
-  };
-  return posted;
-}
-
-function touchStart(target: Element, touches: Array<{ clientX: number; clientY: number }>) {
-  const event = new window.Event("touchstart", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", { value: touches });
-  target.dispatchEvent(event);
-  return event;
-}
-
-function touchMove(target: Element, touches: Array<{ clientX: number; clientY: number }>) {
-  const event = new window.Event("touchmove", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", { value: touches });
-  target.dispatchEvent(event);
-  return event;
-}
-
-function touchEnd(target: Element, type: "touchend" | "touchcancel" = "touchend") {
-  const event = new window.Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", { value: [] });
-  target.dispatchEvent(event);
-  return event;
-}
+const installFakeHapticBridge = () => installFakeNativeBridge().posted;
+const touchStart = (target: Element, touches: Array<{ clientX: number; clientY: number }>) =>
+  dispatchTouch(target, "touchstart", touches);
+const touchMove = (target: Element, touches: Array<{ clientX: number; clientY: number }>) =>
+  dispatchTouch(target, "touchmove", touches);
+const touchEnd = (target: Element, type: "touchend" | "touchcancel" = "touchend") =>
+  dispatchTouch(target, type);
 
 describe("swipe-gesture state machine (one-side rightward)", () => {
   const bounds = computeSwipeBounds({ rowWidth: 320, actionCount: 3 });
