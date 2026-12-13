@@ -1135,36 +1135,6 @@
     "source": "const SHEET_SEPARATOR_CLASS = \"my-1 h-0 border-0 border-t-[0.5px] border-solid border-border\";"
   },
   {
-    "file": "plugins/scott-tasks/editor/tasks-editor.tsx",
-    "rule": "raw-color",
-    "source": ".bb-tasks-editor .bb-tasks-thread-mention:hover { background: color-mix(in oklab, var(--primary) 20%, transparent); }"
-  },
-  {
-    "file": "plugins/scott-tasks/editor/tasks-editor.tsx",
-    "rule": "raw-color",
-    "source": ".bb-tasks-editor .tiptap .selectedCell::after { position: absolute; inset: 0; z-index: 2; pointer-events: none; content: \"\"; background: color-mix(in oklab, var(--primary) 14%, transparent); }"
-  },
-  {
-    "file": "plugins/scott-tasks/editor/tasks-editor.tsx",
-    "rule": "raw-color",
-    "source": ".bb-tasks-editor .tiptap ::selection { background: color-mix(in oklab, var(--primary) 22%, transparent); }"
-  },
-  {
-    "file": "plugins/scott-tasks/editor/tasks-editor.tsx",
-    "rule": "raw-color",
-    "source": ".bb-tasks-editor .tiptap a { color: inherit; font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in oklab, currentColor 30%, transparent); cursor: pointer; }"
-  },
-  {
-    "file": "plugins/scott-tasks/editor/tasks-editor.tsx",
-    "rule": "raw-color",
-    "source": "background: color-mix(in oklab, var(--primary) 12%, transparent);"
-  },
-  {
-    "file": "plugins/scott-tasks/views/detail/attachments.tsx",
-    "rule": "raw-color",
-    "source": "background: \"color-mix(in oklab, var(--ink) 55%, transparent)\","
-  },
-  {
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
     "source": "--t3-composer-control-fill: color-mix(in srgb, var(--foreground) 8%, transparent);"

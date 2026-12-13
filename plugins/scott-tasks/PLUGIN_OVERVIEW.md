@@ -1,18 +1,12 @@
-Turn a plan into tracked tasks, hand each task to an agent, and see the worker's progress on the task itself.
+Manage tasks with the `bb tasks` CLI and delegate work to agents through presets.
 
 ## What you get
 
-- A **Tasks** panel with list and board views, filters, and a detail page for each task.
 - Projects with key prefixes such as `PROD-1`, nested folders, labels, priorities, due dates, subtasks, and file attachments.
-- Markdown comments with a **Notify last responding agent** switch. The comment goes to the worker thread and resumes it when idle.
-- A **Delegate** menu that starts a worker thread from a preset. A preset sets the provider, model, reasoning level, permission mode, and instructions.
-- Live thread cards on each task, a **Task** panel action inside a thread, and a **Tasks** section in the thread's Info tab.
 
 ## How it works
 
 Link a tracker project to a bb project. Delegation then creates a worker thread there, attaches it to the task, and moves the task to `in_progress`. The worker receives the description, subtasks, attachments, recent comments, and a report-back contract.
-
-Type `@` in the composer and choose **Tasks** to send a task as context. Agents see a `::task{key="PROD-1"}` card when they reference a task.
 
 ## For agents
 

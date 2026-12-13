@@ -1,14 +1,15 @@
 # Tasks
 
-Tasks is a Linear-style tracker inside bb for planning work, delegating it to
-agents, and keeping the task record connected to the threads doing the work.
-It provides projects and folders, task keys, statuses and priorities, labels,
-subtasks, Markdown comments, attachments, agent presets, and a full CLI.
+Tasks provides the `bb tasks` CLI and plugin RPCs used by Captain. Linear is the task UI. This plugin has no bb panels, task cards, or composer mentions.
 
 This fork is published as `@smsunarto/bb-plugin-scott-tasks` with plugin ID
 `scott-tasks`. bb reserves the built-in's `tasks` ID, so the fork cannot reuse
 it. Both claim the `bb tasks` command, so disable the built-in before enabling
 the fork.
+
+## Upstream sync history
+
+These notes describe the fork before the bb UI was removed. Only server and CLI changes apply to future syncs.
 
 Forked from [`get-bb/bb/plugins/tasks`](https://github.com/get-bb/bb/tree/desktop-v0.44.0/plugins/tasks).
 Last synced with upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
@@ -106,10 +107,6 @@ The fork also fixes three bugs from upstream's incremental loading
 - `boardMove` publishes every card a column renumber touches, so the board
   keeps the server order.
 
-The list, board, task detail, and project navigation are fork-specific UI.
-When syncing upstream Tasks, port fixes to those views into the fork's layout
-and preserve the existing task linking and agent dispatch integrations.
-
 ## Install
 
 Install the fork from a checkout of this repository:
@@ -119,7 +116,7 @@ bb plugin disable tasks
 bb plugin install /path/to/bb-plugins/plugins/scott-tasks --yes
 ```
 
-The plugin adds the Tasks sidebar panel, the `bb tasks` command, and an agent
+The plugin adds the `bb tasks` command and an agent
 skill that teaches workers how to report progress back to tasks.
 
 ## Quick start
@@ -153,15 +150,9 @@ child's worktree from a branch other than the preset's.
 
 When the CLI runs inside a linked bb project, `create` and `list` infer the
 tracker project, so `--project` can be omitted. Task keys are case-insensitive
-at the CLI boundary. You can also delegate from a task's **Delegate** menu,
-choose or create presets under **Manage → Presets**, and type `@` in the bb
-composer to send a task mention to an agent.
+at the CLI boundary.
 
-The comment composer shows a **Notify last responding agent** switch. When the
-task has an agent reply, leave it on to send the new comment to the thread that
-authored the latest reply, resuming that thread when it is idle. Turn it off to
-keep the comment in Tasks only. If no agent has replied, the disabled control
-says so explicitly. Agents and scripts can use the same behavior with
+To notify the last responding agent and resume its thread if idle, run
 `bb tasks comment PROD-1 --body "New context" --notify`.
 When run from a thread, the CLI preserves that agent thread and any explicit
 `--author`; notification still targets the prior latest responder rather than
@@ -228,8 +219,7 @@ than traversing an inconsistent snapshot.
 
 ## Agents, delegation, and presets
 
-Linking a Tasks project to a bb project enables delegation. Open a task, choose
-**Delegate**, select a preset, and optionally add instructions. A preset
+Link a Tasks project to a bb project and use `bb tasks delegate` with a preset. A preset
 defines the provider, model, reasoning level, optional service tier, permission
 mode, and reusable instructions. Presets are user-defined, so create the worker profiles your team
 uses repeatedly before dispatching work.
@@ -250,35 +240,6 @@ Other plugins can also read and write through Tasks' plugin RPCs: owned fields
 comment of a set of threads), a `presetName` on `taskThreadsAttach`, and an
 `author` and `agent` or `system` source on `createComment`.
 
-If work begins outside the Delegate action, the agent can associate its current
-thread with `bb tasks attach KEY`. The inverse is `bb tasks detach KEY
-[--thread <id>]`, and each thread card on the task page has a detach control;
-use either to drop a thread that died or moved on to other work. The task
-page and `bb tasks threads` list live threads before completed or failed ones,
-newest first. A thread's Info tab lists the tasks it is attached to;
-select one to open it beside the thread.
-
-## Task mentions
-
-Type `@` in the bb composer and select **Tasks** to search by task key or title.
-Sending the mention gives the agent the task's description, status, priority,
-labels, subtasks, attachments, recent comments, attached threads, and CLI
-action contract as context. Tasks linked to the current bb project rank first.
-
-Inside a task description or comment, `@` also inserts a task pill. These
-references are stored in Markdown as `[PROD-1](bbtask://PROD-1)`, so they remain
-portable in task content.
-
-Mentioning a task key such as `PROD-1` in an agent request also activates the
-Tasks skill, which directs the worker to read and update the tracked task.
-
-## Known limitations
-
-- The **Auto** delegation preset is deferred; choose an explicit preset.
-- List filters are local UI state and are not persisted in the URL.
-
-## Fast follow
-
-- Batch task-list enrichment for comments and attached-thread state.
-- Add notifications and an inbox for task activity.
-- Add a command palette entry for Tasks to cmd-K.
+Use `bb tasks attach KEY` to associate the current thread with an existing task.
+Use `bb tasks detach KEY [--thread <id>]` to remove a link and `bb tasks threads KEY`
+to inspect the remaining threads.

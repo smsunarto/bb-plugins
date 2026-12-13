@@ -18,7 +18,6 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "linear-agent": 230,
   monokai: 70,
   "scott-secrets": 250,
-  "scott-tasks": { initial: 1140, total: 1650 },
   "scott-workspace": 740,
   slopcop: 330,
   "source-control": 820,
