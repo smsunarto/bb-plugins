@@ -44,6 +44,7 @@ export {
 } from "./thread-row-frame";
 
 interface ThreadCardProps {
+  isCaptain: boolean;
   thread: PluginSidebarThread;
   isUnread: boolean;
   shelf: ActiveThreadShelf;
@@ -111,6 +112,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
  * the user or the agent can act next.
  */
 const ThreadCardBody = memo(function ThreadCardBody({
+  isCaptain,
   thread,
   isUnread,
   shelf,
@@ -164,12 +166,9 @@ const ThreadCardBody = memo(function ThreadCardBody({
     !isActive && isOpenInSplit && "bg-sidebar-accent/30",
   );
 
-  // The project lives in the group header above the row. The row leads with
-  // the machine globe only when the thread runs elsewhere; a local title
-  // starts straight after the disclosure column.
   const title = (
     <>
-      <HostLead host={thread.host} />
+      <HostLead host={thread.host} isCaptain={isCaptain} />
       <ThreadTitle
         editor={rename.editor}
         title={titleText}

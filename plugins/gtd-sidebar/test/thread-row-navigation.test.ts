@@ -2003,6 +2003,31 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
     });
 
+    it.each([false, true])(
+      "omits machines only on Captain roots and leads crew titles (compact %s)",
+      (isCompactViewport) => {
+        const host = { id: "remote", name: "Remote", experimental_icon: "machine:unknown" };
+        const view = mount(
+          hostState([
+            thread("leaf", { host, originPluginId: "captain" }),
+            thread("parent", { host, originPluginId: "captain" }),
+            thread("crew", { host, originPluginId: "captain", parentThreadId: "parent" }),
+            thread("child", { host, parentThreadId: "crew" }),
+          ]),
+          { isCompactViewport },
+          "local",
+        );
+        for (const id of ["leaf", "parent"]) {
+          assert.equal(row(view.slot, id).parentElement!.querySelector(".gtd-host-lead"), null);
+        }
+        for (const id of ["crew", "child"]) {
+          assert.ok(
+            row(view.slot, id).parentElement!.querySelector(".gtd-host-lead + .gtd-thread-title"),
+          );
+        }
+      },
+    );
+
     // The first paint lands before bb's primary host does. It must not draw a
     // globe it then takes away.
     it.each([
@@ -4229,6 +4254,39 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
       assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
     });
+
+    it.each([false, true])(
+      "hides a shelved Captain's machine but leads its remote crew title (compact %s)",
+      async (isCompactViewport) => {
+        const host = { id: "remote", name: "Remote", experimental_icon: "machine:unknown" };
+        const state = captainHostState([
+          thread("hidden-root", { originPluginId: "captain", host }),
+          thread("ordinary", { parentThreadId: "hidden-root", host }),
+          thread("local-crew", { parentThreadId: "hidden-root", host: { ...host, id: "local" } }),
+        ]);
+        const view = mount({ ...state, plugins: CAPTAIN_RUNNING }, { isCompactViewport }, "local", {
+          rpc: {
+            captains: async () => ({ ids: ["hidden-root"] }),
+            hiddenCaptains: async () => ({ ids: ["hidden-root"] }),
+            needsYou: async () => ({ "hidden-root": 0 }),
+          } as never,
+        });
+        const group = await waitFor(() => {
+          const group = view.slot.container.querySelector("[data-gtd-shelved-group]");
+          assert.ok(group);
+          return group;
+        });
+        fireEvent.click(group.querySelector("button")!);
+        const captain = row(view.slot, "hidden-root").parentElement!;
+        const crew = row(view.slot, "ordinary").parentElement!;
+        assert.ok(group.contains(captain) && group.contains(crew));
+        const local = row(view.slot, "local-crew").parentElement!;
+        assert.ok(group.contains(local));
+        assert.equal(local.querySelector(".gtd-host-lead"), null);
+        assert.equal(captain.querySelector(".gtd-host-lead"), null);
+        assert.ok(crew.querySelector(".gtd-host-lead + .gtd-thread-title"));
+      },
+    );
 
     it("keeps parked Captains on Snoozed/Settled with restore actions and lifts raised-hand Captains to Next Action ungrouped", async () => {
       const threads = [
