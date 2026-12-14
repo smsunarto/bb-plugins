@@ -401,9 +401,7 @@ function InboxList({
       const { flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
       return (
         <>
-          <ul className={cn("flex flex-col", shelf === "captains" && "gtd-project-group-rows")}>
-            {renderRows(shelf, shelfKey(shelf), flat)}
-          </ul>
+          <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), flat)}</ul>
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
         </>
       );
@@ -419,10 +417,7 @@ function InboxList({
       if (group.shelved === true) return renderShelvedGroup(shelf, group, shelvedContext);
       if (group.ungrouped) {
         return (
-          <ul
-            key={shelfKey(shelf)}
-            className={cn("flex flex-col", shelf === "captains" && "gtd-project-group-rows")}
-          >
+          <ul key={shelfKey(shelf)} className="flex flex-col">
             {renderRows(shelf, shelfKey(shelf), group.rows)}
           </ul>
         );
