@@ -1,3 +1,4 @@
+import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
   experimental_FailedVoiceRecordings as FailedVoiceRecordings,
@@ -25,6 +26,7 @@ import { useEditor, type Editor } from "@tiptap/react";
 import { nanoid } from "nanoid";
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -1047,6 +1049,16 @@ export function PromptBoxInternal({
     editor.view.dispatch(editor.state.tr);
   }, [basePlaceholder, editor, editorEnterKeyHint, effectivePlaceholder]);
 
+  const popupEditor = useContext(PopupEditor);
+  useLayoutEffect(() => {
+    if (!editor || !popupEditor || popupEditor === "passive") return;
+    popupEditor.current = editor.view.dom;
+    focusEditorAtEnd(editor);
+    return () => {
+      popupEditor.current = null;
+    };
+  }, [editor, popupEditor]);
+
   useEffect(() => {
     if (!editor) return;
     if (!autoFocus) {
@@ -1055,7 +1067,7 @@ export function PromptBoxInternal({
       }
       return;
     }
-    if (isPointerCoarse) return;
+    if (isPointerCoarse || popupEditor) return;
 
     const focusEditor = () => {
       if (editor.isDestroyed) return;
@@ -1071,7 +1083,14 @@ export function PromptBoxInternal({
 
     const handle = window.requestAnimationFrame(focusEditor);
     return () => window.cancelAnimationFrame(handle);
-  }, [autoFocus, editor, focusScopeKey, scheduleRevealEditorSelection, isPointerCoarse]);
+  }, [
+    popupEditor,
+    autoFocus,
+    editor,
+    focusScopeKey,
+    scheduleRevealEditorSelection,
+    isPointerCoarse,
+  ]);
 
   useEffect(() => {
     mentionRangesRef.current = mentionRanges;

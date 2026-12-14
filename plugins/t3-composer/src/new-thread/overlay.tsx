@@ -1,13 +1,19 @@
+import { getMediaQuerySnapshot } from "@bb-plugins/ui/hooks/use-media-query";
+import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { createContext, lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
 
-const Popup = lazy(() => import("./popup"));
+type PopupComponent = typeof import("./popup").default;
+export const PopupEditor = createContext<RefObject<HTMLElement | null> | "passive" | null>(null);
 const eventName = "t3-composer:new-thread";
 
 export function openNewThread(projectId: string | null) {
-  window.dispatchEvent(new CustomEvent(eventName, { cancelable: true, detail: { projectId } }));
+  window.dispatchEvent(
+    new CustomEvent(eventName, { cancelable: true, detail: { projectId, source: "command" } }),
+  );
 }
 
 export function NewThreadOverlay() {
@@ -18,11 +24,31 @@ export function NewThreadOverlay() {
   );
   const [selection, setSelection] = useState<ComposerSelection | null>(null);
   const composer = useRef<PluginComposerApi>(null);
+  const editorRef = useRef<HTMLElement>(null);
+  const [phase, setPhase] = useState<"focus" | "passive" | "closing">("passive");
   const [request, setRequest] = useState<{
     projectId: string | null;
+    Popup: PopupComponent;
     opener: HTMLElement | null;
   } | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let Popup: PopupComponent | undefined;
+    let pending: AbortController | undefined;
+    async function loadPopup() {
+      Popup = (await import("./popup")).default;
+      return Popup;
+    }
+    const idle = window.requestIdleCallback?.(
+      () => {
+        // Retry on demand if speculative loading fails.
+        void loadPopup().catch(() => {});
+      },
+      { timeout: 500 },
+    );
+    function cancel() {
+      pending?.abort();
+      pending = undefined;
+    }
     function open(event: Event) {
       if (!(event instanceof CustomEvent) || !event.detail) return;
       event.preventDefault();
@@ -37,34 +63,77 @@ export function NewThreadOverlay() {
         editor.focus({ preventScroll: true });
         return;
       }
+      const { projectId, source } = event.detail;
       const opener = event.detail.opener ?? document.activeElement;
-      setRequest(
-        (current) =>
-          current ?? {
-            projectId: event.detail.projectId,
-            opener: opener instanceof HTMLElement ? opener : null,
-          },
+      function show(component: PopupComponent) {
+        flushSync(() => {
+          // A hardware keyboard can reopen a touch sheet mid-dismissal.
+          setPhase(
+            source === "command" || !getMediaQuerySnapshot(POINTER_COARSE_QUERY)
+              ? "focus"
+              : "passive",
+          );
+          setRequest(
+            (current) =>
+              current ?? {
+                Popup: component,
+                projectId,
+                opener: opener instanceof HTMLElement ? opener : null,
+              },
+          );
+        });
+      }
+      if (Popup) return show(Popup);
+      cancel();
+      pending = new AbortController();
+      const { signal } = pending;
+      window.addEventListener(
+        "keydown",
+        (key) => {
+          if (key.key !== "Escape") return;
+          key.preventDefault();
+          key.stopImmediatePropagation();
+          cancel();
+        },
+        { capture: true, signal },
+      );
+      void loadPopup().then(
+        (component) => {
+          if (signal.aborted) return;
+          cancel();
+          return show(component);
+        },
+        () => {
+          if (!signal.aborted) cancel();
+        },
       );
     }
     window.addEventListener(eventName, open);
-    return () => window.removeEventListener(eventName, open);
+    return () => {
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      cancel();
+      window.removeEventListener(eventName, open);
+    };
   }, []);
   if (!request) return null;
+  const { Popup } = request;
   return (
-    <Suspense fallback={null}>
+    <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
       <PopupComposer.Provider value={composer}>
         <Popup
           draftKey={draftKey}
+          editorRef={editorRef}
+          closing={phase === "closing"}
+          dismiss={() => setPhase("closing")}
           seed={selection ?? { projectId: request.projectId ?? undefined }}
           close={(restore) => {
             const current = composer.current;
             setSelection(restore && current && !current.isEmpty ? current.selection : null);
             setRequest(null);
-            if (restore)
-              requestAnimationFrame(() => request.opener?.focus({ preventScroll: true }));
+            if (restore) request.opener?.focus({ preventScroll: true });
           }}
         />
       </PopupComposer.Provider>
-    </Suspense>
+    </PopupEditor.Provider>
   );
 }

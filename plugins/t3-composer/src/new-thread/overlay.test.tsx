@@ -12,6 +12,7 @@ import type {
 import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
+import { PopupEditor } from "./overlay";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
@@ -45,6 +46,7 @@ function TestComposer(props: NewThreadComposerProps) {
     serviceTier: props.defaultServiceTier,
     environment: props.defaultEnvironment,
   }));
+  const editorRef = useContext(PopupEditor);
   const key = props.draftKey;
   if (!key) throw new Error("No draft key");
   const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
@@ -78,6 +80,9 @@ function TestComposer(props: NewThreadComposerProps) {
       </TestHandle.Provider>
       <button onClick={() => setSelection({ ...options })}>{selection.projectId}</button>
       <textarea
+        ref={(node) => {
+          if (editorRef && editorRef !== "passive") editorRef.current = node;
+        }}
         data-draft-key={key}
         aria-label="Prompt"
         value={text}
@@ -232,6 +237,36 @@ it("labels the phone sheet with its single visible heading", async () => {
   expect(sheet.getAttribute("aria-labelledby")).toBe(heading.id);
 });
 
+it("focuses the prompt for a keyboard command on a coarse pointer", async () => {
+  stubMatchMedia((query) => query.includes("pointer: coarse"));
+  const open = await mount();
+  await open();
+  const prompt = await screen.findByLabelText("Prompt");
+  expect(document.activeElement).toBe(prompt);
+});
+
+it("moves focus from a touch-opened sheet to the prompt when the keyboard reverses dismissal", async () => {
+  stubMatchMedia((query) => query.includes("pointer: coarse"));
+  vi.stubGlobal("CSS", { supports: () => true });
+  const open = await mount();
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
+    );
+  });
+  const prompt = (await screen.findByLabelText("Prompt")) as HTMLTextAreaElement;
+  const sheet = screen.getByRole("dialog");
+  expect(document.activeElement).toBe(sheet);
+  prompt.focus();
+  fireEvent.change(prompt, { target: { value: "acx" } });
+  fireEvent.click(screen.getByLabelText("Close"));
+  expect(sheet.dataset.state).toBe("closed");
+  await open();
+  expect(sheet.dataset.state).toBe("open");
+  expect(document.activeElement).toBe(prompt);
+  expect(prompt.value).toBe("acx");
+});
+
 it("reserves the phone toolbar and context rows independently of draft height", () => {
   let resize!: (height: number) => void;
   const disconnect = vi.fn();
@@ -264,4 +299,32 @@ it("reserves the phone toolbar and context rows independently of draft height", 
   expect(body.style.getPropertyValue("--t3-sheet-controls")).toBe("300px");
   stop();
   expect(disconnect).toHaveBeenCalled();
+});
+
+it("leaves typing alone and cancels a pending open on Escape", async () => {
+  const open = await mount();
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
+    );
+    for (const key of ["a", "Backspace", "c"])
+      expect(fireEvent.keyDown(window, { key })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(false);
+    await import("./popup");
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await open();
+  const prompt = (await screen.findByLabelText("Prompt")) as HTMLTextAreaElement;
+  expect(prompt.value).toBe("");
+  fireEvent.change(prompt, { target: { value: "ab" } });
+  fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(prompt.isConnected).toBe(false));
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
+    );
+  });
+  const restored = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
+  expect(restored).not.toBe(prompt);
+  expect(restored.value).toBe("ab");
 });

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { type RefObject, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -30,10 +30,16 @@ export function measureSheet(body: HTMLDivElement) {
 export default function Popup({
   draftKey,
   seed,
+  editorRef,
+  closing,
+  dismiss: beginExit,
   close,
 }: {
   draftKey: string;
   seed: ComposerSelection;
+  editorRef: RefObject<HTMLElement | null>;
+  closing: boolean;
+  dismiss: () => void;
   close: (restore: boolean) => void;
 }) {
   const titleId = useId();
@@ -58,8 +64,15 @@ export default function Popup({
     }
   }
   function dismiss(open: boolean) {
-    if (!open && !sending) close(true);
+    if (open || sending || closing) return;
+    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
+    else beginExit();
   }
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => close(true), 100);
+    return () => window.clearTimeout(timer);
+  }, [closing, close]);
   const content = (
     <>
       {error && (
@@ -89,9 +102,10 @@ export default function Popup({
   if (sheet)
     return (
       <PersistentResponsiveDrawerShell
-        open
+        initialFocusRef={editorRef}
+        open={!closing}
         onOpenChange={dismiss}
-        motionDurationMs={reduced ? 0 : 150}
+        motionDurationMs={reduced ? 0 : closing ? 100 : 150}
         labelledBy={titleId}
       >
         <div
@@ -109,7 +123,7 @@ export default function Popup({
                 disabled={sending}
                 aria-label="Close"
                 onClick={() => dismiss(false)}
-                className={control + " size-11"}
+                className={control + " size-11 shrink-0"}
               >
                 {icon}
               </button>
@@ -126,6 +140,7 @@ export default function Popup({
         <div
           {...scope}
           data-t3-scrim=""
+          data-exiting={closing}
           aria-hidden
           className="fixed inset-0 z-50 bg-background/60"
         />,
@@ -136,13 +151,16 @@ export default function Popup({
         aria-describedby={undefined}
         data-t3-new-thread=""
 
+        data-exiting={closing}
+        inert={closing}
+        style={{ animation: "none" }}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {
           if (!(event.target instanceof Element && event.target.hasAttribute("data-t3-scrim")))
             event.preventDefault();
         }}
-        className="max-h-[92dvh] max-w-3xl gap-2 overflow-y-auto p-3 shadow-xl transition-opacity duration-150 motion-reduce:animate-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="max-h-[92dvh] max-w-3xl gap-2 overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <div className="flex min-w-0 items-center justify-between pl-1">
           <DialogTitle className="truncate text-sm font-medium">New thread</DialogTitle>
