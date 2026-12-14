@@ -1,6 +1,10 @@
 import { getSingularPatch } from "@pierre/diffs";
 import { describe, expect, test } from "vitest";
-import { readPatchFixture, rewriteGitPrefixes } from "../../test/patch-fixtures.ts";
+import {
+  readPatchFixture,
+  rewriteGitPrefixes,
+  wrapFormatPatchSingle,
+} from "../../test/patch-fixtures.ts";
 import {
   MAX_FILE_PATCH_CHARS,
   MAX_PATCH_FILES,
@@ -237,6 +241,34 @@ describe("readPatchFile", () => {
           drawn: "b.txt",
         },
       ],
+    ]);
+  });
+
+  test("a hunk whose additions contain nested patch text draws as one outer file with the inner lines as additions", () => {
+    const read = parsed(fixture("nested-patch.diff"));
+    expect(read.commits).toHaveLength(1);
+    expect(read.files).toBe(1);
+    expect(summary(read)).toEqual([
+      [
+        {
+          path: "fixture.patch",
+          kind: "added",
+          previousPath: null,
+          counts: "+7 -0",
+          binary: false,
+          drawn: "fixture.patch",
+        },
+      ],
+    ]);
+    const entry = read.commits[0]!.files[0]!;
+    expect(getSingularPatch(entry.patch.patch).additionLines).toEqual([
+      "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\n",
+      "diff --git a/inner.txt b/inner.txt\n",
+      "--- /dev/null\n",
+      "+++ b/inner.txt\n",
+      "@@ -0,0 +1 @@\n",
+      "+hello\n",
+      "-- \n",
     ]);
   });
 
@@ -495,10 +527,24 @@ describe("review fixtures", () => {
   });
 
   test("a --- / +++ pair in a format-patch message is the author's text, not a file", () => {
-    const read = parsed(fixture("review/format-patch-single.patch"));
-    expect(read.files).toBe(2);
-    expect(read.commits[0]!.files.map(({ file }) => file.path)).toEqual(["a/ina.txt", "b/inb.txt"]);
-    expect(read.commits[0]!.files.map(({ file }) => file.path)).not.toContain("new behaviour");
+    const base = fixture("review/git-diff.diff");
+    const basePaths = parsed(base).commits[0]!.files.map(({ file }) => file.path);
+    const read = parsed(wrapFormatPatchSingle(base));
+    expect(read.commits).toHaveLength(1);
+    expect(read.files).toBe(19);
+    expect(read).toMatchObject({ additions: 17, deletions: 14 });
+    const entries = read.commits[0]!.files;
+    expect(entries.map(({ file }) => file.path)).toEqual(basePaths);
+    expect(entries.map(({ file }) => file.path)).not.toContain("new behaviour");
+    expect(entries.find(({ file }) => file.path === "logo.bin")).toMatchObject({
+      file: { binary: true, additions: 0, deletions: 0 },
+      patch: { patch: "" },
+    });
+    const bareCr = entries.find(({ file }) => file.path === "barecr.txt")!;
+    expect(bareCr.file).toMatchObject({ additions: 2, deletions: 1 });
+    const bareCrPatch = getSingularPatch(bareCr.patch.patch);
+    expect(bareCrPatch.deletionLines).toContain("bare\rcr line\n");
+    expect(bareCrPatch.additionLines).toContain("bare\rcr LINE\n");
   });
 
   test("diff -r's one-line binary pair reads as text", () => {

@@ -84,3 +84,50 @@ export function rewriteGitPrefixes(text: string, src: string, dst: string): stri
     })
     .join("\n");
 }
+
+/**
+ * Wrap the 19-file synthetic `review/git-diff.diff` as a `git format-patch`
+ * mail with message-body traps (`---`/`+++` prose and a `commit <sha>` line),
+ * a `GIT binary patch` literal block for `logo.bin`, and git's signature.
+ */
+export function wrapFormatPatchSingle(gitDiffBase: string): string {
+  const withLiteralBinary = gitDiffBase.replace(
+    [
+      "diff --git a/logo.bin b/logo.bin",
+      "index d58a159..f9b93ac 100644",
+      "Binary files a/logo.bin and b/logo.bin differ",
+    ].join("\n"),
+    [
+      "diff --git a/logo.bin b/logo.bin",
+      "index d58a159d1bcfc7a58a824f0b136ddb3759c002d6..f9b93ac87aca3224609113bcdaa38fddc2472b51 100644",
+      "GIT binary patch",
+      "literal 12",
+      "TcmZQzU|<0R000310003100000",
+      "",
+      "literal 12",
+      "TcmZQzU|<0R000310003100001",
+      "",
+    ].join("\n"),
+  );
+  if (withLiteralBinary === gitDiffBase) {
+    throw new Error("Expected logo.bin binary section in review/git-diff.diff");
+  }
+  return [
+    "From 6e18179121f6184e7c060983dbd0830161f30e89 Mon Sep 17 00:00:00 2001",
+    "From: T <t@e.x>",
+    "Date: Thu, 19 Nov 2026 17:01:20 -0800",
+    "Subject: [PATCH] Rework: many kinds",
+    "",
+    "Body mentions a diff:",
+    "--- old behaviour",
+    "+++ new behaviour",
+    "commit 1111111111111111111111111111111111111111 was bad",
+    "---",
+    " 19 files changed, 17 insertions(+), 14 deletions(-)",
+    "",
+    withLiteralBinary.trimEnd(),
+    "-- ",
+    "2.56.0",
+    "",
+  ].join("\n");
+}

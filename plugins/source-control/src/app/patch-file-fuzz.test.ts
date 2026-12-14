@@ -11,20 +11,32 @@ import {
   listPatchFixtures,
   readPatchFixture,
   rewriteGitPrefixes,
+  wrapFormatPatchSingle,
 } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
 import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
 
 const gitDiffBase = readPatchFixture("review/git-diff.diff");
-const corpus = [
-  ...listPatchFixtures().map((name) => ({ name, text: readPatchFixture(name) })),
-  { name: "review/git-diff-noprefix.diff", text: rewriteGitPrefixes(gitDiffBase, "", "") },
+/** New fixtures appended after the 89 original names so original fuzz seeds stay identical. */
+const ADDED_FIXTURES = new Set(["git-binary-delta.diff", "nested-patch.diff"]);
+const sortByName = (a: { name: string }, b: { name: string }) =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+const originalCorpus = [
+  ...listPatchFixtures()
+    .filter((name) => !ADDED_FIXTURES.has(name))
+    .map((name) => ({ name, text: readPatchFixture(name) })),
+  { name: "review/format-patch-single.patch", text: wrapFormatPatchSingle(gitDiffBase) },
   {
     name: "review/git-diff-customprefix.diff",
     text: rewriteGitPrefixes(gitDiffBase, "old/", "new/"),
   },
-];
+  { name: "review/git-diff-noprefix.diff", text: rewriteGitPrefixes(gitDiffBase, "", "") },
+].sort(sortByName);
+const addedCorpus = listPatchFixtures()
+  .filter((name) => ADDED_FIXTURES.has(name))
+  .map((name) => ({ name, text: readPatchFixture(name) }));
+const corpus = [...originalCorpus, ...addedCorpus];
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const INSERTS = [
   "+x",
@@ -374,10 +386,78 @@ test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
   },
 );
 
-test("generated large multi-file, multi-hunk and binary-delta patches draw, and non-UTF8 or over-cap streams fall back at the byte decoder", async () => {
-  // Replaces the 2.13 MB review-corpus.json.br dump (max 80 files, 28 hunks, 688 KB, 3 non-UTF8 files, 1 delta binary).
+/** Finite ReadableStream emitting `totalBytes` ASCII bytes in `chunkSize` chunks and closing. */
+function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint8Array> {
+  const full = new Uint8Array(chunkSize).fill(0x61);
+  let remaining = totalBytes;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (remaining <= 0) {
+        controller.close();
+        return;
+      }
+      const next = Math.min(remaining, chunkSize);
+      remaining -= next;
+      controller.enqueue(next === chunkSize ? full : full.subarray(0, next));
+    },
+  });
+}
+
+test("generated large multi-file, multi-hunk, high-offset, asymmetric-count and binary-delta patches draw, and non-UTF8 or over-cap streams fall back at the byte decoder", async () => {
+  // Replaces the 2.13 MB review-corpus.json.br dump (max 80 files, 28 hunks, start 12077, 3723 deleted lines, 988 new-side lines, 688 KB, 3 non-UTF8 files, 1 delta binary).
   const largeFileSections: string[] = [];
-  for (let fileIndex = 0; fileIndex < 80; fileIndex++) {
+
+  // File 0: 28 hunks climbing past 9999 and 12000 (starts 100 .. 12250).
+  const multiHunkLines: string[] = [
+    "diff --git a/src/mod-00/file.ts b/src/mod-00/file.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/mod-00/file.ts",
+    "+++ b/src/mod-00/file.ts",
+  ];
+  for (let h = 0; h < 28; h++) {
+    const start = 100 + h * 450;
+    const body = `${"x".repeat(200)}_${h}`;
+    multiHunkLines.push(
+      `@@ -${start},4 +${start},4 @@ export function fn${h}() {`,
+      ` // ctx ${body}`,
+      `-const oldVal_${h} = "${body}";`,
+      `+const newVal_${h} = "${body}";`,
+      ` // end ${body}`,
+      ` return newVal_${h};`,
+    );
+  }
+  largeFileSections.push(multiHunkLines.join("\n"));
+
+  // File 1: large deleted file with 3,725 deletions (>1000 and >255).
+  const bigDeleteLines: string[] = [
+    "diff --git a/src/legacy/removed.ts b/src/legacy/removed.ts",
+    "deleted file mode 100644",
+    "index 1111111..0000000",
+    "--- a/src/legacy/removed.ts",
+    "+++ /dev/null",
+    "@@ -1,3725 +0,0 @@",
+  ];
+  for (let line = 0; line < 3725; line++) {
+    bigDeleteLines.push(`-export const removed_${line} = ${line};`);
+  }
+  largeFileSections.push(bigDeleteLines.join("\n"));
+
+  // File 2: large asymmetric modified hunk at start 12077 (320 old-side -> 1,000 new-side: 20 ctx, 300 del, 980 add).
+  const asymmetricLines: string[] = [
+    "diff --git a/src/large/asymmetric.ts b/src/large/asymmetric.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/large/asymmetric.ts",
+    "+++ b/src/large/asymmetric.ts",
+    "@@ -12077,320 +12077,1000 @@ export function big() {",
+  ];
+  for (let i = 0; i < 10; i++) asymmetricLines.push(` const head_${i} = ${i};`);
+  for (let i = 0; i < 300; i++) asymmetricLines.push(`-const old_${i} = ${i};`);
+  for (let i = 0; i < 980; i++) asymmetricLines.push(`+const next_${i} = ${i};`);
+  for (let i = 0; i < 10; i++) asymmetricLines.push(` const tail_${i} = ${i};`);
+  largeFileSections.push(asymmetricLines.join("\n"));
+
+  // Files 3..79: 77 more multi-hunk files so the total reaches 80 files and >680 KB.
+  for (let fileIndex = 3; fileIndex < 80; fileIndex++) {
     const path = `src/mod-${String(fileIndex).padStart(2, "0")}/file.ts`;
     const hunks: string[] = [
       `diff --git a/${path} b/${path}`,
@@ -385,10 +465,9 @@ test("generated large multi-file, multi-hunk and binary-delta patches draw, and 
       `--- a/${path}`,
       `+++ b/${path}`,
     ];
-    const hunkCount = fileIndex === 0 ? 28 : 4;
-    for (let h = 0; h < hunkCount; h++) {
+    for (let h = 0; h < 4; h++) {
       const start = h * 40 + 1;
-      const body = `${"x".repeat(460)}_${fileIndex}_${h}`;
+      const body = `${"x".repeat(360)}_${fileIndex}_${h}`;
       hunks.push(
         `@@ -${start},4 +${start},4 @@ export function fn${h}() {`,
         ` // ctx ${body}`,
@@ -402,6 +481,9 @@ test("generated large multi-file, multi-hunk and binary-delta patches draw, and 
   }
   const largeDiff = `${largeFileSections.join("\n")}\n`;
   expect(largeDiff.length).toBeGreaterThan(680_000);
+
+  const expectedAdditions = 28 + 0 + 980 + 77 * 4;
+  const expectedDeletions = 28 + 3725 + 300 + 77 * 4;
 
   const largeMail = [
     "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
@@ -438,19 +520,53 @@ test("generated large multi-file, multi-hunk and binary-delta patches draw, and 
     largeDiff,
   ].join("\n");
 
-  for (const [label, payload] of [
-    ["large-diff", largeDiff],
-    ["large-mail", largeMail],
-    ["large-show", largeShow],
+  for (const [label, payload, expectedFiles] of [
+    ["large-diff", largeDiff, 80],
+    ["large-mail", largeMail, 81],
+    ["large-show", largeShow, 80],
   ] as const) {
     const decoded = await readCapped(new Response(payload), MAX_PATCH_BYTES);
     if (decoded === null || decoded === NOT_UTF8)
       throw new Error(`${label}: unexpected decoder fallback`);
     const result = readPatchFile(decoded);
     if (!result.ok) throw new Error(`${label}: ${result.reason}`);
-    expect(result.read.files, label).toBeGreaterThanOrEqual(80);
+    expect(result.read.files, label).toBe(expectedFiles);
+    expect(result.read.additions, label).toBe(expectedAdditions);
+    expect(result.read.deletions, label).toBe(expectedDeletions);
     expect(undrawableFile(result.read), label).toBeNull();
     checkFaithful(decoded);
+
+    const files = result.read.commits[0]!.files;
+    const multiHunk = parsePatch(
+      files.find(({ file }) => file.path === "src/mod-00/file.ts")!.patch.patch,
+    )!;
+    expect(multiHunk.hunks, label).toHaveLength(28);
+    expect(multiHunk.hunks[0], label).toMatchObject({ deletionStart: 100, additionStart: 100 });
+    expect(multiHunk.hunks[27], label).toMatchObject({
+      deletionStart: 12250,
+      additionStart: 12250,
+    });
+
+    const removed = files.find(({ file }) => file.path === "src/legacy/removed.ts")!;
+    expect(removed.file, label).toMatchObject({ kind: "deleted", additions: 0, deletions: 3725 });
+    expect(parsePatch(removed.patch.patch)!.hunks[0], label).toMatchObject({
+      deletionStart: 1,
+      deletionCount: 3725,
+      additionCount: 0,
+    });
+
+    const asymmetric = files.find(({ file }) => file.path === "src/large/asymmetric.ts")!;
+    expect(asymmetric.file, label).toMatchObject({
+      kind: "modified",
+      additions: 980,
+      deletions: 300,
+    });
+    expect(parsePatch(asymmetric.patch.patch)!.hunks[0], label).toMatchObject({
+      deletionStart: 12077,
+      additionStart: 12077,
+      deletionCount: 320,
+      additionCount: 1000,
+    });
   }
 
   // Non-UTF8 payloads in diff, mail, and show forms fall back at the byte decoder.
@@ -486,14 +602,17 @@ test("generated large multi-file, multi-hunk and binary-delta patches draw, and 
     expect(await readCapped(new Response(bytes), MAX_PATCH_BYTES), label).toBe(NOT_UTF8);
   }
 
-  // Over-cap streamed payload without Content-Length returns null from readCapped.
-  const overCapChunk = new Uint8Array(1024 * 1024);
-  const overCapStream = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      controller.enqueue(overCapChunk);
-    },
-  });
-  expect(await readCapped(new Response(overCapStream), MAX_PATCH_BYTES)).toBeNull();
+  // Exact cap passes and cap + 1 returns null on finite streams (catches raised, lowered, or removed limits).
+  const atCap = await readCapped(
+    new Response(streamBytes(MAX_PATCH_BYTES, 1024 * 1024)),
+    MAX_PATCH_BYTES,
+  );
+  expect(typeof atCap === "string" ? atCap.length : atCap).toBe(MAX_PATCH_BYTES);
+  const overCap = await readCapped(
+    new Response(streamBytes(MAX_PATCH_BYTES + 1, 1024 * 1024)),
+    MAX_PATCH_BYTES,
+  );
+  expect(overCap).toBeNull();
 });
 
 test("a blank line standing for context draws as an empty context line", () => {
