@@ -1,10 +1,6 @@
 import { getSingularPatch } from "@pierre/diffs";
 import { describe, expect, test } from "vitest";
-import {
-  readPatchFixture,
-  rewriteGitPrefixes,
-  wrapFormatPatchSingle,
-} from "../../test/patch-fixtures.ts";
+import { readPatchFixture, rewriteGitPrefixes } from "../../test/patch-fixtures.ts";
 import {
   MAX_FILE_PATCH_CHARS,
   MAX_PATCH_FILES,
@@ -153,11 +149,11 @@ describe("readPatchFile", () => {
       ],
     ]);
 
-    const deltaRead = parsed(fixture("git-binary-delta.diff"));
+    const deltaRead = parsed(fixture("real/retained/mail-f8d7aee00e98.patch"));
     expect(summary(deltaRead)).toEqual([
       [
         {
-          path: "blob.bin",
+          path: "plugins/gtd-sidebar/lib/project-groups.ts",
           kind: "modified",
           previousPath: null,
           counts: "+0 -0",
@@ -165,12 +161,12 @@ describe("readPatchFile", () => {
           drawn: null,
         },
         {
-          path: "keep.txt",
+          path: "plugins/gtd-sidebar/test/machine-colors.test.ts",
           kind: "modified",
           previousPath: null,
-          counts: "+1 -1",
+          counts: "+0 -2",
           binary: false,
-          drawn: "keep.txt",
+          drawn: "plugins/gtd-sidebar/test/machine-colors.test.ts",
         },
       ],
     ]);
@@ -527,12 +523,13 @@ describe("review fixtures", () => {
   });
 
   test("a --- / +++ pair in a format-patch message is the author's text, not a file", () => {
-    const base = fixture("review/git-diff.diff");
-    const basePaths = parsed(base).commits[0]!.files.map(({ file }) => file.path);
-    const read = parsed(wrapFormatPatchSingle(base));
+    const basePaths = parsed(fixture("review/git-diff.diff")).commits[0]!.files.map(
+      ({ file }) => file.path,
+    );
+    const read = parsed(fixture("review/format-patch-single.patch"));
     expect(read.commits).toHaveLength(1);
     expect(read.files).toBe(19);
-    expect(read).toMatchObject({ additions: 17, deletions: 14 });
+    expect(read).toMatchObject({ additions: 55, deletions: 14 });
     const entries = read.commits[0]!.files;
     expect(entries.map(({ file }) => file.path)).toEqual(basePaths);
     expect(entries.map(({ file }) => file.path)).not.toContain("new behaviour");
