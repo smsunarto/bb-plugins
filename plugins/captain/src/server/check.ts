@@ -21,7 +21,7 @@ import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
-import type { CrewRow } from "./issues.ts";
+import { liveStatusFromThread, type CrewRow } from "./issues.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
 /**
@@ -34,7 +34,8 @@ import { pushReportUndeliverable, retryReports } from "./reports.ts";
  *
  * Per Captain a pass costs one `threads.list` of its children, plus one crew
  * read (`issues.ts`) over only the idle children and those with no role row; no
- * interactions, archived children or PR reads. A failed crew thread adds the
+ * interactions or PR reads. Unseen active links get one batched Tasks read
+ * in v1, then bounded thread lookups for any still active in either mode. A failed crew thread adds the
  * reads `fallback.ts` needs to judge and restart it, once per failure.
  *
  * The service's signal reaches every read and deadline, so a reload ends a
@@ -144,13 +145,22 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       RECONCILE_BUDGET_MS,
       Math.max(100, Math.floor(captainDeadlineMs / 3)),
     );
+    const seenLiveThreadIds = new Set<string>();
     const outcomes = await mapLimit(captains, CAPTAIN_CONCURRENCY, async (captain) => {
       if (signal?.aborted || deps.store.isMoving(captain.threadId)) return { crew: 0 };
       try {
         return await withDeadline(
           (scoped) =>
             deps.store.withActivity(captain.threadId, () =>
-              checkCaptain(deps, captain, refusals, scoped, options.fallback, reconcileBudgetMs),
+              checkCaptain(
+                deps,
+                captain,
+                seenLiveThreadIds,
+                refusals,
+                scoped,
+                options.fallback,
+                reconcileBudgetMs,
+              ),
             ),
           captainDeadlineMs,
           signal,
@@ -162,6 +172,8 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
         return { crew: 0 };
       }
     });
+    signal?.throwIfAborted();
+    await reconcileIssueThreads(deps, seenLiveThreadIds, signal);
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
     await retryHeldComments(deps, signal);
@@ -394,10 +406,53 @@ function collectStalls(
   return stalls;
 }
 
+async function reconcileIssueThreads(deps: CheckDeps, seen: Set<string>, signal?: AbortSignal) {
+  const { store, bb } = deps;
+  const staleIds = store.activeIssueThreadIds().filter((id) => !seen.has(id));
+  if (!staleIds.length) return;
+  if (!store.native) {
+    try {
+      await withDeadline((s) => deps.issues.carryCrew(staleIds, undefined, s), 10_000, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      bb.log.warn("crew snapshot reconciliation failed: " + errorMessage(error));
+    }
+  }
+  signal?.throwIfAborted();
+  const active = new Set(store.activeIssueThreadIds());
+  await mapLimit(
+    staleIds.filter((id) => active.has(id)),
+    4,
+    async (threadId) => {
+      const version = deps.issues.lifecycleVersion(threadId);
+      let status;
+      try {
+        const thread = await withDeadline(
+          (s) => bb.sdk.threads.get({ threadId, signal: s }),
+          10_000,
+          signal,
+        );
+        status = liveStatusFromThread(thread);
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (!isNotFound(error)) {
+          bb.log.warn(`check skipped thread ${threadId}: ${errorMessage(error)}`);
+          return;
+        }
+        status = "completed";
+      }
+      if (!signal?.aborted && deps.issues.lifecycleVersion(threadId) === version)
+        store.setIssueThreadLiveStatus(threadId, status, deps.now());
+    },
+    signal,
+  );
+}
+
 /** One Captain's part of a pass. Any failed read throws, so nothing is written from a partial view. */
 async function checkCaptain(
   deps: CheckDeps,
   captain: Captain,
+  seenLiveThreadIds: Set<string>,
   refusals: Refusals,
   signal: AbortSignal,
   fallbackOptions?: FallbackOptions,
@@ -406,6 +461,7 @@ async function checkCaptain(
   const now = deps.now();
   const threads = await listChildren(deps.bb, captain.threadId, false, signal);
   signal.throwIfAborted();
+  for (const thread of threads) seenLiveThreadIds.add(thread.id);
   // Before any Tasks read, so a Tasks outage does not hold back the notice.
   await sendInstructionChanges(deps, captain, threads, now, refusals, signal);
   signal.throwIfAborted();

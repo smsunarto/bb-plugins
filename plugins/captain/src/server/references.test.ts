@@ -148,6 +148,8 @@ test("verify exact pages, counts, locators, bijection, dependencies and rollback
 
 test("maintenance CLI audits all nine tables, preserves inert fields, dedupe and history, then replays without writes", async () => {
   const { host, as, captainId: c } = await captainSession();
+  host.addTask("BBP-3", { id: "old" });
+  host.attach("old", "thr_a", "Implement");
   const db = host.bb.storage.database();
   db.exec(`
  UPDATE captains SET dream_task_key='BBP-8',merge_task_key='ABC-7';

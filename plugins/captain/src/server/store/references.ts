@@ -1,3 +1,4 @@
+import { activeIssueThreadSql } from "./issue-thread-status.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Database } from "./migrations.ts";
@@ -208,8 +209,7 @@ function verify(m: Manifest, raw: string) {
 
 const active: Record<string, string> = {
   task_owners: "0",
-  issue_threads:
-    "live_status IS NULL OR live_status IN ('starting','working','idle','errored','blocked')",
+  issue_threads: activeIssueThreadSql,
   issue_verdicts: "0",
   crew_reports: "delivery_state='pending'",
   pending_adoptions: "1",

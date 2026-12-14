@@ -653,3 +653,36 @@ test("paired historical quotes span opaque citations and fences without leaking 
   await ok("rollback");
   expect(read("NOTES.md")).toBe(input);
 });
+
+test("inventory flags a stale closed link read-only, then the first check clears it for migration", async () => {
+  const { host, captainId, ok, freeze, answer } = await fixture();
+  const { store, check } = host.server;
+  const threadId = "thr_closed";
+  const task = host.addTask("BBPLUGINS-2", { id: "closed", status: "done" });
+  host.attach(task.id, threadId, "Implement");
+  host.tasks.taskThreads.find((r) => r.threadId === threadId)!.liveStatus = "archived";
+  store.bindIssueThread({
+    threadId,
+    taskId: task.id,
+    taskKey: task.key,
+    captainId,
+    liveStatus: "idle",
+    role: null,
+    rung: null,
+    presetName: null,
+    source: "dispatch",
+    attachedAt: 1,
+    updatedAt: 1,
+  });
+  const before = store.cutover.inventory();
+  expect((await ok("inventory")).blockers).toContain(
+    "stale issue_threads live_status thr_closed (local=idle, tasks=archived)",
+  );
+  expect(store.cutover.inventory()).toEqual(before);
+  await check.pass();
+  expect(store.issueThreadsOf([threadId])[0]?.liveStatus).toBe("archived");
+  await freeze(true);
+  answer();
+  await ok("dry-run");
+  await ok("apply");
+});

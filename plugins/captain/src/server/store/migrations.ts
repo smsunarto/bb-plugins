@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { activeIssueThreadSql } from "./issue-thread-status.ts";
 import { addActionColumns } from "./action.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
@@ -594,6 +595,11 @@ export function ensureColumns(
 }
 
 export function ensureUnnumberedTables(db: Database): void {
+  if (ensureColumns(db, "issue_threads", []).has("live_status")) {
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS issue_threads_active ON issue_threads (thread_id) WHERE ${activeIssueThreadSql}`,
+    );
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS pending_adoptions (
     thread_id TEXT PRIMARY KEY,
     captain_id TEXT NOT NULL,
