@@ -376,11 +376,12 @@ export function createIssues(deps: IssuesDeps) {
     changedSince?: string,
     signal?: AbortSignal,
     captainId?: string,
+    deniedProjects?: Map<string, string>,
   ): Promise<Synced> {
     if (threadIds.length === 0) return { rows: [], bindings: [] };
     const began = binds;
     const tasks = (captainId && deps.tasks.forCaptain?.(captainId)) || deps.tasks;
-    const native = await tasks.nativeCrew?.(threadIds, signal);
+    const native = await tasks.nativeCrew?.(threadIds, signal, deniedProjects);
     const rows = native?.rows ?? (await tasks.crewSnapshot(threadIds, changedSince, signal));
     signal?.throwIfAborted();
     const bindings = deps.store.native
@@ -418,8 +419,9 @@ export function createIssues(deps: IssuesDeps) {
       changedSince?: string,
       signal?: AbortSignal,
       captainId?: string,
+      deniedProjects?: Map<string, string>,
     ): Promise<CrewRow[]> {
-      const read = await sync(threadIds, changedSince, signal, captainId);
+      const read = await sync(threadIds, changedSince, signal, captainId, deniedProjects);
       const { rows, bindings } =
         changedSince === undefined
           ? read

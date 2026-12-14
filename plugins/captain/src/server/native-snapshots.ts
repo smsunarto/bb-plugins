@@ -14,7 +14,7 @@ export type LinkBatch = { items: CrewPage["items"]; complete: boolean };
 function key(scope: Scope) {
   return JSON.stringify([scope.repo.linearOrganizationId, scope.repo.linearTeamId]);
 }
-function problem(error: unknown) {
+export function problem(error: unknown) {
   return (error as { cause?: { code?: string } })?.cause?.code;
 }
 export function grantDenied(error: unknown) {

@@ -59,6 +59,8 @@ export const READ_DEADLINE_MS = 8_000;
  * Tasks.
  */
 export type CrewSnapshot = {
+  /** Scoped to this read. Settled with rows even when every team failed. */
+  deniedProjects?: ReadonlyMap<string, string>;
   threads: Promise<ListedThread[]>;
   rows: Promise<CrewRow[]>;
   /** Why the rows are empty when Tasks failed them, else null; it settles with `rows`. */
@@ -75,6 +77,7 @@ export function readCrewSnapshot(
   captainId: string,
 ): CrewSnapshot {
   const threads = listChildren(deps.bb, captainId, false, AbortSignal.timeout(READ_DEADLINE_MS));
+  const deniedProjects = new Map<string, string>();
   const read = threads.then((listed) =>
     listed.length === 0
       ? { rows: [] as CrewRow[], error: null }
@@ -84,6 +87,7 @@ export function readCrewSnapshot(
             undefined,
             undefined,
             captainId,
+            deniedProjects,
           )
           .then(
             (rows) => ({ rows, error: null }),
@@ -99,7 +103,7 @@ export function readCrewSnapshot(
   // A caller that stops at a failed listing never awaits the rows; the failure is its.
   void rows.catch(() => undefined);
   void rowsError.catch(() => undefined);
-  return { threads, rows, rowsError };
+  return { threads, rows, rowsError, deniedProjects };
 }
 
 /**

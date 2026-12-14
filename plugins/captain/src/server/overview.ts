@@ -108,8 +108,9 @@ async function readCaptainTasks(
   const joined = await crew;
   // The parallel link read may have revoked access after the project pages
   // resolved. Recheck synchronously before exposing any of those rows.
-  const denied = deps.tasks.deniedProjects?.(captainId);
-  if (denied?.size) {
+  const denied = new Map(deps.tasks.deniedProjects?.(captainId));
+  for (const [id, project] of crewRead.deniedProjects ?? []) denied.set(id, project);
+  if (denied.size) {
     read.tasks = read.tasks.filter((task) => !task.projectId || !denied.has(task.projectId));
     read.unavailable = [...new Set([...read.unavailable, ...denied.values()])];
   }
