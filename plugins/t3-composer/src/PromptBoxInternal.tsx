@@ -1051,13 +1051,13 @@ export function PromptBoxInternal({
 
   const popupEditor = useContext(PopupEditor);
   useLayoutEffect(() => {
-    if (!editor || !popupEditor || popupEditor === "closing" || isPointerCoarse) return;
+    if (!editor || !popupEditor || popupEditor === "passive") return;
     popupEditor.current = editor.view.dom;
     focusEditorAtEnd(editor);
     return () => {
       popupEditor.current = null;
     };
-  }, [editor, popupEditor, isPointerCoarse]);
+  }, [editor, popupEditor]);
 
   useEffect(() => {
     if (!editor) return;

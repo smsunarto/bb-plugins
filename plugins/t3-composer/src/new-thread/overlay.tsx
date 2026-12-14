@@ -1,3 +1,5 @@
+import { getMediaQuerySnapshot } from "@bb-plugins/ui/hooks/use-media-query";
+import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
@@ -5,11 +7,13 @@ import { flushSync } from "react-dom";
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
 
 type PopupComponent = typeof import("./popup").default;
-export const PopupEditor = createContext<RefObject<HTMLElement | null> | "closing" | null>(null);
+export const PopupEditor = createContext<RefObject<HTMLElement | null> | "passive" | null>(null);
 const eventName = "t3-composer:new-thread";
 
 export function openNewThread(projectId: string | null) {
-  window.dispatchEvent(new CustomEvent(eventName, { cancelable: true, detail: { projectId } }));
+  window.dispatchEvent(
+    new CustomEvent(eventName, { cancelable: true, detail: { projectId, source: "command" } }),
+  );
 }
 
 export function NewThreadOverlay() {
@@ -21,7 +25,7 @@ export function NewThreadOverlay() {
   const [selection, setSelection] = useState<ComposerSelection | null>(null);
   const composer = useRef<PluginComposerApi>(null);
   const editorRef = useRef<HTMLElement>(null);
-  const [closing, setClosing] = useState(false);
+  const [phase, setPhase] = useState<"focus" | "passive" | "closing">("passive");
   const [request, setRequest] = useState<{
     projectId: string | null;
     Popup: PopupComponent;
@@ -59,11 +63,16 @@ export function NewThreadOverlay() {
         editor.focus({ preventScroll: true });
         return;
       }
-      const { projectId } = event.detail;
+      const { projectId, source } = event.detail;
       const opener = event.detail.opener ?? document.activeElement;
       function show(component: PopupComponent) {
         flushSync(() => {
-          setClosing(false);
+          // A hardware keyboard can reopen a touch sheet mid-dismissal.
+          setPhase(
+            source === "command" || !getMediaQuerySnapshot(POINTER_COARSE_QUERY)
+              ? "focus"
+              : "passive",
+          );
           setRequest(
             (current) =>
               current ?? {
@@ -75,7 +84,7 @@ export function NewThreadOverlay() {
         });
       }
       if (Popup) return show(Popup);
-      if (pending) return;
+      cancel();
       pending = new AbortController();
       const { signal } = pending;
       window.addEventListener(
@@ -109,13 +118,13 @@ export function NewThreadOverlay() {
   if (!request) return null;
   const { Popup } = request;
   return (
-    <PopupEditor.Provider value={closing ? "closing" : editorRef}>
+    <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
       <PopupComposer.Provider value={composer}>
         <Popup
           draftKey={draftKey}
           editorRef={editorRef}
-          closing={closing}
-          dismiss={() => setClosing(true)}
+          closing={phase === "closing"}
+          dismiss={() => setPhase("closing")}
           seed={selection ?? { projectId: request.projectId ?? undefined }}
           close={(restore) => {
             const current = composer.current;
