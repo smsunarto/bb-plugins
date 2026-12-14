@@ -41,6 +41,26 @@ export function task(scope: Scope, row: Issue, map?: Workflow) {
     statusChangedAt,
   };
 }
+function requestedIssues(
+  scope: Scope,
+  ids: Set<string>,
+  cached: Map<string, Issue>,
+  extra: Issue[],
+) {
+  const selected = new Map<string, Issue>();
+  for (const id of ids) {
+    const row = cached.get(id);
+    if (row) selected.set(id, row);
+  }
+  for (const row of extra) {
+    if (row.team.id !== scope.teamId) fail("wrong_team");
+    if (!ids.has(row.id)) continue;
+    const previous = selected.get(row.id);
+    if (!previous || Date.parse(previous.updatedAt) <= Date.parse(row.updatedAt))
+      selected.set(row.id, row);
+  }
+  return [...selected.values()].filter((row) => !row.archivedAt && !row.trashed);
+}
 function comment(row: Comment, taskId: string, appUserId: string) {
   if (row.issueId !== taskId) fail("scope_mismatch");
   const bot = row.botActor ?? (row.user?.id === appUserId ? row.user : null);
@@ -243,11 +263,20 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
     },
     async listTasks(i) {
       if (b.problem) fail(b.problem);
-      if (!b.full) fail(i.cursor ? "stale_cursor" : "warming", 2000);
+      const unavailable = i.cursor ? "stale_cursor" : "warming";
+      if (!b.full) fail(unavailable, 2000);
       const f = i.filter;
-      const ids = f.kind === "ids" ? new Set<string>(f.taskIds) : null;
+      let rows: Issue[];
+      if (f.kind === "ids") {
+        const ids = new Set<string>(f.taskIds);
+        const missing = b.truncated ? [...ids].filter((id) => !b.issues.has(id)) : [];
+        const revision = b.revision;
+        const extra = missing.length ? await d.pages("dataIssues", { ...scope, ids: missing }) : [];
+        if (revision !== b.revision) fail(unavailable, 2000);
+        rows = requestedIssues(scope, ids, b.issues, extra);
+      } else rows = [...b.issues.values()];
       const statuses = f.kind === "children" ? null : new Set(f.statuses);
-      const rows = [...b.issues.values()].sort(
+      rows.sort(
         (a, c) =>
           (f.kind === "children"
             ? (a.subIssueSortOrder ?? Infinity) - (c.subIssueSortOrder ?? Infinity)
@@ -256,11 +285,11 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       const items = rows
         .map((row) => task(scope, row, b.workflow))
         .filter((t) =>
-          f.kind === "children"
-            ? t.parentId === f.parentTaskId
-            : statuses?.has(t.status) && (!ids || ids.has(t.id)),
+          f.kind === "children" ? t.parentId === f.parentTaskId : statuses?.has(t.status),
         );
-      return page("listTasks", i, items, snapshot(true), b.truncated);
+      const stamp = snapshot(true);
+      if (f.kind === "ids") stamp.complete = true;
+      return page("listTasks", i, items, stamp, !stamp.complete);
     },
     async listAttachments(i) {
       const revision = b.revision;

@@ -300,8 +300,9 @@ test("revision and membership invalidate cursors, drain comment continuations", 
   await client.createComment(sample("createComment"));
   expect(await client.listComments(next)).toMatchObject({ error: { code: "stale_cursor" } });
 });
-test("2000 issue cap, deterministic pages and partial evidence", async () => {
-  const { client, warm, replies } = setup();
+async function truncatedTeam() {
+  const host = setup();
+  const { warm, replies } = host;
   const rows = Array.from({ length: 2001 }, (_, sortOrder) => ({
     ...issue,
     id: crypto.randomUUID(),
@@ -310,6 +311,12 @@ test("2000 issue cap, deterministic pages and partial evidence", async () => {
   replies.dataIssues = ({ after = "0" }: { after?: string }) =>
     ok(page(rows.slice(+after, +after + 100), +after < 2000 ? String(+after + 100) : null));
   await warm();
+  const byIds = (taskIds: string[], limit = 10) =>
+    sample("listTasks", { limit, filter: { kind: "ids", taskIds, statuses: ["todo"] } });
+  return { ...host, rows, byIds };
+}
+test("2000 issue cap, deterministic pages and partial evidence", async () => {
+  const { client, rows } = await truncatedTeam();
   const args = sample("listTasks", { limit: 500 });
   let cursor;
   for (let i = 0; i < 4; i++) {
@@ -324,6 +331,75 @@ test("2000 issue cap, deterministic pages and partial evidence", async () => {
   expect(await collectEvidence(() => client.listTasks(args))).toMatchObject({
     error: { code: "invalid_response" },
   });
+});
+test("truncated team resolves only missing IDs and pages the merged active tasks", async () => {
+  const { client, rows, replies, calls, byIds } = await truncatedTeam();
+  const cached = rows[1];
+  const overflow = { ...rows[2000], sortOrder: cached.sortOrder };
+  const archived = { ...issue, id: crypto.randomUUID(), archivedAt: stamps.updatedAt };
+  const trashed = { ...issue, id: crypto.randomUUID(), trashed: true };
+  const backlog = { ...issue, id: crypto.randomUUID(), state: states[0] };
+  const missing = [overflow.id, archived.id, trashed.id, backlog.id];
+  const args = byIds([cached.id, ...missing, rows[0].id], 2);
+  replies.dataIssues = ({ after }: { after?: string }) =>
+    ok(
+      after
+        ? page([archived, trashed, backlog])
+        : page([overflow, { ...overflow, updatedAt: stamps.createdAt, sortOrder: -1 }], "more"),
+    );
+  const first = await client.listTasks(args);
+  if (!first.ok || !first.nextCursor) throw Error("expected a second page");
+  expect(calls.filter((c) => c.method === "dataIssues" && c.input.ids)).toMatchObject([
+    { input: { ...scope, ids: missing } },
+    { input: { ...scope, ids: missing, after: "more" } },
+  ]);
+  const [a, b] = [cached.id, overflow.id].sort();
+  expect(first).toMatchObject({
+    items: [{ id: rows[0].id }, { id: a }],
+    snapshot: { complete: true },
+    truncated: false,
+  });
+  const next = { ...args, cursor: first.nextCursor };
+  expect(await client.listTasks(next)).toMatchObject({
+    items: [{ id: b }],
+    nextCursor: null,
+    truncated: false,
+    snapshot: {
+      complete: true,
+      revision: first.snapshot.revision,
+      generation: first.snapshot.generation,
+    },
+  });
+  replies.dataIssues = ok(page([]));
+  expect(await client.listTasks(next)).toMatchObject({ error: { code: "stale_cursor" } });
+});
+test("cached IDs are complete without a lookup while child lists stay partial", async () => {
+  const { client, rows, calls, byIds } = await truncatedTeam();
+  const reads = () => calls.filter((c) => c.method === "dataIssues").length;
+  const before = reads();
+  expect(await client.listTasks(byIds([rows[0].id]))).toMatchObject({
+    items: [{ id: rows[0].id }],
+    truncated: false,
+    snapshot: { complete: true },
+  });
+  expect(
+    await client.listTasks(
+      sample("listTasks", { filter: { kind: "children", parentTaskId: rows[0].id } }),
+    ),
+  ).toMatchObject({
+    items: [],
+    truncated: true,
+    snapshot: { complete: false },
+  });
+  expect(reads()).toBe(before);
+});
+test("overflow lookups preserve team and grant failures", async () => {
+  const { client, rows, replies, byIds } = await truncatedTeam();
+  const args = byIds([rows[2000].id]);
+  replies.dataIssues = ok(page([{ ...rows[2000], team: { id: crypto.randomUUID() } }]));
+  expect(await client.listTasks(args)).toMatchObject({ error: { code: "wrong_team" } });
+  replies.dataIssues = denied("missing_grant");
+  expect(await client.listTasks(args)).toMatchObject({ error: { code: "unauthorized" } });
 });
 test("children and status/ID intersections, parent join and B7", async () => {
   const { client, warm, replies } = setup();
