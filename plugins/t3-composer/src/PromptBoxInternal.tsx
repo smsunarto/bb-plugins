@@ -1,3 +1,4 @@
+import { OpeningText } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
   experimental_FailedVoiceRecordings as FailedVoiceRecordings,
@@ -25,6 +26,7 @@ import { useEditor, type Editor } from "@tiptap/react";
 import { nanoid } from "nanoid";
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -1047,6 +1049,14 @@ export function PromptBoxInternal({
     editor.view.dispatch(editor.state.tr);
   }, [basePlaceholder, editor, editorEnterKeyHint, effectivePlaceholder]);
 
+  const takeOpeningText = useContext(OpeningText);
+  useLayoutEffect(() => {
+    if (!editor || typeof takeOpeningText !== "function") return;
+    const text = takeOpeningText();
+    if (!isPointerCoarse || text) focusEditorAtEnd(editor);
+    if (text) editor.view.dispatch(editor.state.tr.insertText(text));
+  }, [editor, takeOpeningText, isPointerCoarse]);
+
   useEffect(() => {
     if (!editor) return;
     if (!autoFocus) {
@@ -1055,7 +1065,7 @@ export function PromptBoxInternal({
       }
       return;
     }
-    if (isPointerCoarse) return;
+    if (isPointerCoarse || takeOpeningText) return;
 
     const focusEditor = () => {
       if (editor.isDestroyed) return;
@@ -1071,7 +1081,14 @@ export function PromptBoxInternal({
 
     const handle = window.requestAnimationFrame(focusEditor);
     return () => window.cancelAnimationFrame(handle);
-  }, [autoFocus, editor, focusScopeKey, scheduleRevealEditorSelection, isPointerCoarse]);
+  }, [
+    takeOpeningText,
+    autoFocus,
+    editor,
+    focusScopeKey,
+    scheduleRevealEditorSelection,
+    isPointerCoarse,
+  ]);
 
   useEffect(() => {
     mentionRangesRef.current = mentionRanges;

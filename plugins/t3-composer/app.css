@@ -1540,3 +1540,18 @@
     max-width: calc(100% - 2.75rem);
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-t3-scrim],
+  [data-t3-new-thread][data-exiting] {
+    transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    @starting-style {
+      opacity: 0;
+    }
+  }
+  [data-t3-scrim][data-exiting="true"],
+  [data-t3-new-thread][data-exiting="true"] {
+    opacity: 0;
+    transition-duration: 100ms;
+  }
+}

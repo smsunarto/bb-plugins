@@ -12,9 +12,11 @@ import type {
 import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
+import { OpeningText } from "./overlay";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
+const receivedText = vi.fn();
 const options = {
   projectId: "proj_b",
   providerId: "codex",
@@ -48,6 +50,12 @@ function TestComposer(props: NewThreadComposerProps) {
   const key = props.draftKey;
   if (!key) throw new Error("No draft key");
   const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
+  const takeText = useContext(OpeningText);
+  useEffect(() => {
+    if (typeof takeText !== "function") return;
+    const buffered = takeText();
+    receivedText(buffered);
+  }, [takeText]);
   useEffect(() => {
     function sync(event: StorageEvent) {
       if (event.key === key) setText(event.newValue ?? "");
@@ -264,4 +272,31 @@ it("reserves the phone toolbar and context rows independently of draft height", 
   expect(body.style.getPropertyValue("--t3-sheet-controls")).toBe("300px");
   stop();
   expect(disconnect).toHaveBeenCalled();
+});
+
+it("buffers edits until mount, then releases the keyboard", async () => {
+  await mount();
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
+    );
+    for (const key of ["x", "Backspace", "a", "b"])
+      expect(fireEvent.keyDown(window, { key })).toBe(false);
+    expect(fireEvent.keyDown(window, { key: "s", ctrlKey: true })).toBe(true);
+  });
+  await waitFor(() => expect(receivedText).toHaveBeenCalledWith("ab"));
+  expect(fireEvent.keyDown(window, { key: "z" })).toBe(true);
+});
+it("cancels before mount without leaking buffered text", async () => {
+  const open = await mount();
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
+    );
+    fireEvent.keyDown(window, { key: "x" });
+    fireEvent.keyDown(window, { key: "Escape" });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await open();
+  expect(((await screen.findByLabelText("Prompt")) as HTMLTextAreaElement).value).toBe("");
 });
