@@ -1,3 +1,4 @@
+import { LocalMode } from "../local-mode";
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -144,13 +145,16 @@ export async function recordStoredImageSizes(
   store: TasksStore,
   root: string,
   batchSize = 16,
+  signal?: AbortSignal,
 ): Promise<number> {
   let recorded = 0;
   let after: Attachment | undefined;
   for (;;) {
+    if (signal?.aborted) return recorded;
     const batch = store.listUnsizedImageAttachments(batchSize, after);
     if (batch.length === 0) return recorded;
     for (const attachment of batch) {
+      if (signal?.aborted) return recorded;
       after = attachment;
       let header: Uint8Array;
       try {
@@ -158,6 +162,7 @@ export async function recordStoredImageSizes(
       } catch {
         continue;
       }
+      if (signal?.aborted) return recorded;
       store.setAttachmentImageSize(attachment.id, readImageSize(header) ?? null);
       recorded += 1;
     }
@@ -499,17 +504,21 @@ export function registerAttachments(
   store: TasksStore,
   options: {
     removeBlobs?: typeof removeAttachmentBlobs;
+    local?: LocalMode;
   } = {},
 ): void {
-  const root = pluginDataDirectory(bb);
-  storeRoots.set(store, root);
-  // Off the load path: images uploaded before sizes were recorded get theirs once. A blob that
-  // could not be read is retried on the next load.
-  setTimeout(() => {
-    recordStoredImageSizes(store, root).catch((error: unknown) => {
-      bb.log.warn(`failed to record stored image sizes: ${errorMessage(error)}`);
-    });
-  }, 0);
+  (options.local ?? new LocalMode()).onStart((signal) => {
+    const root = pluginDataDirectory(bb);
+    storeRoots.set(store, root);
+    // Off the load path: images uploaded before sizes were recorded get theirs once. A blob that
+    // could not be read is retried on the next load.
+    const timer = setTimeout(() => {
+      recordStoredImageSizes(store, root, undefined, signal).catch((error: unknown) => {
+        bb.log.warn(`failed to record stored image sizes: ${errorMessage(error)}`);
+      });
+    }, 0);
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  });
 
   bb.http.route(
     "POST",
@@ -546,7 +555,7 @@ export function registerAttachments(
     const attachment = attachmentId ? store.getAttachment(attachmentId) : undefined;
     if (!attachment) return context.json({ error: "attachment not found" }, 404);
 
-    const absolutePath = pathInside(root, attachment.blobPath);
+    const absolutePath = pathInside(requireStoreRoot(store), attachment.blobPath);
     try {
       await stat(absolutePath);
     } catch {

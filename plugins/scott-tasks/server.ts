@@ -1,7 +1,8 @@
+import { LocalMode } from "./local-mode";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { createStore, registerTasksApi } from "./api";
+import { createStore, registerTasksApi, type TasksApiStore } from "./api";
 import { registerCrewApi } from "./api/crew";
 import { registerAttachments } from "./attachments";
 import { registerTasksCli } from "./cli";
@@ -32,23 +33,42 @@ export default async function plugin(bb: BbPluginApi) {
       type: "select",
       label: "Backend",
       description:
-        "Local (default) serves Tasks v1. Linear enables the stateless v2 backend for CLI and RPC. Legacy v1 RPCs stay local.",
+        "Local (default) serves Tasks v1. Linear enables the stateless v2 backend for CLI and RPC. Legacy v1 storage is disabled in Linear mode.",
       options: ["local", "linear"],
       default: "local",
     },
   });
 
   const setBackend = registerV2(bb);
-  settings.onChange((next) => setBackend(next.backend === "linear"));
-  setBackend((await settings.get()).backend === "linear");
-  const store = createStore(bb);
+  const local = new LocalMode(false);
+  let db: TasksApiStore | undefined;
+  function switchBackend(linear: boolean) {
+    if (!linear) db ??= createStore(bb);
+    setBackend(linear);
+    local.set(!linear);
+  }
+  settings.onChange((next) => switchBackend(next.backend === "linear"));
+  switchBackend((await settings.get()).backend === "linear");
+  bb.onDispose(() => local.set(false));
+  // Keep a stable identity for attachment helpers. Refuse legacy entry points
+  // and late callbacks at the store boundary even after a local → Linear switch.
+  function activeStore() {
+    if (!local.enabled || !db) throw new Error("Local Tasks storage is disabled");
+    return db;
+  }
+  const store: TasksApiStore = {
+    tasks: new Proxy({} as TasksApiStore["tasks"], {
+      get: (_, key) => Reflect.get(activeStore().tasks, key),
+    }),
+    transaction: (operation) => activeStore().transaction(operation),
+  };
   registerTasksApi(bb, store);
   registerCrewApi(bb, store);
-  registerAttachments(bb, store.tasks);
+  registerAttachments(bb, store.tasks, { local });
   registerTasksCli(bb, store, statusPayload(), setBackend.current);
   registerDelegation(bb, store);
-  registerParentNotifyRedelivery(bb, store.tasks);
-  registerLifecycle(bb, store);
+  registerParentNotifyRedelivery(bb, store.tasks, local);
+  registerLifecycle(bb, store, local);
 
   bb.rpc.register(tasksRpcContract, {
     ping(): { ok: true; version: string } {

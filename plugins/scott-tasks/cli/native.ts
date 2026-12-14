@@ -2,7 +2,7 @@ import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { PRESET_PERMISSION_MODES, TASK_PRIORITIES, TASK_STATUSES } from "../shared/contract";
 import type { Cache } from "../v2/cache";
-import { recordWrite, task, priorities } from "../v2/projection";
+import { detachThread, recordWrite, task, priorities } from "../v2/projection";
 import {
   CliError,
   JSON_OPTION,
@@ -81,6 +81,32 @@ function matches(
   if (priorities?.length && !priorities.includes(t.priority)) return false;
   return !search || [t.title, t.description, t.key].some((v) => v.toLowerCase().includes(search));
 }
+const continuation = text("Continue a previous page");
+const resumeSchema = z.object({ after: z.string().optional(), id: z.uuid() });
+function resume(cursor?: string) {
+  if (!cursor?.startsWith("tasks.")) return { after: cursor, id: undefined };
+  try {
+    return resumeSchema.parse(JSON.parse(Buffer.from(cursor.slice(6), "base64url").toString()));
+  } catch {
+    throw new CliError("Invalid list cursor");
+  }
+}
+// Linear exposes a page cursor only. If a local filter fills a result mid-page,
+// replay that page through the last delivered UUID on the next invocation.
+function remainder(after: string | undefined, id: string) {
+  return "tasks." + Buffer.from(JSON.stringify({ after, id })).toString("base64url");
+}
+function remaining<T extends { id: string }>(nodes: T[], id?: string) {
+  if (!id) return nodes;
+  const start = nodes.findIndex((row) => row.id === id) + 1;
+  if (!start) throw new CliError("Stale list cursor");
+  return nodes.slice(start);
+}
+function nextPage(seen: Set<string | undefined>, cursor: string | null) {
+  if (!cursor || seen.has(cursor)) throw new CliError("Missing or repeated Linear cursor");
+  seen.add(cursor);
+  return cursor;
+}
 const retired = /^(move|label|folder|preset|seed-demo)$|^project (create|update|link)$/;
 export function nativeCli(bb: BbPluginApi, domain: TasksDomain, current: () => Cache | undefined) {
   const run = runner(bb, domain, current);
@@ -139,48 +165,60 @@ export function nativeCli(bb: BbPluginApi, domain: TasksDomain, current: () => C
             const scope = { organizationId, teamId };
             const map = await s.d.call("dataStateMap", scope);
             const tasks: Array<ReturnType<typeof task> & { dueDate: string | null }> = [];
-            let after = o.cursor;
-            const seen = new Set<string>();
+            let { after, id } = resume(o.cursor);
+            const seen = new Set([after]);
             const search = o.search?.toLowerCase();
             const stateIds = o.status?.length
               ? map.states
                   .filter((state) => o.status?.includes(state.status))
                   .map((state) => state.id)
               : undefined;
-            for (;;) {
-              if (after && seen.has(after)) throw new CliError("Repeated Linear cursor");
-              if (after) seen.add(after);
+            const single =
+              o.priority?.length === 1 ? priorities.indexOf(o.priority[0]!) : undefined;
+            const batch = !!search || (o.priority?.length ?? 0) > 1;
+            // Spend at most five 100-row reads, even when no rows match.
+            for (let n = 0; n < 5; n++) {
               const { nodes, pageInfo } = await s.d.call("dataIssues", {
                 ...scope,
                 stateIds,
+                priority: single,
                 after,
-                first: Math.min(100, o.limit - tasks.length),
+                first: batch ? 100 : Math.min(100, o.limit - tasks.length),
               });
-              for (const row of nodes) {
+              for (const row of remaining(nodes, id)) {
                 const t = task(scope, row, map);
-                if (!matches(t, o.priority, search)) continue;
-                tasks.push({ ...t, dueDate: row.dueDate });
+                if (matches(t, o.priority, search)) tasks.push({ ...t, dueDate: row.dueDate });
               }
+              if (tasks.length > o.limit)
+                return {
+                  tasks: tasks.slice(0, o.limit),
+                  nextCursor: remainder(after, tasks[o.limit - 1]!.id),
+                };
               if (!pageInfo.hasNextPage) return { tasks, nextCursor: null };
-              if (!pageInfo.endCursor) throw new CliError("Missing Linear cursor");
-              after = pageInfo.endCursor;
-              if (tasks.length >= o.limit) return { tasks, nextCursor: after };
+              id = undefined;
+              after = nextPage(seen, pageInfo.endCursor);
+              if (tasks.length === o.limit) break;
             }
+            return { tasks, nextCursor: after };
           }),
       }),
       show: cliCommand({
         summary: "Show an issue and comments",
-        options: json,
+        options: { ...json, cursor: continuation },
         positionals: target,
         run: ({ options, positionals }, ctx) =>
           run(ctx, options.json, async (s) => {
             const { scope, row, taskId } = await s.issue(positionals.target);
             const map = await s.d.call("dataStateMap", scope);
-            const comments = await s
-              .operations(scope)
-              .listComments(
-                input("listComments", { ...scope, taskId, consistency: "fresh", limit: 500 }),
-              );
+            const comments = await s.operations(scope).listComments(
+              input("listComments", {
+                ...scope,
+                taskId,
+                consistency: "fresh",
+                limit: 500,
+                cursor: options.cursor,
+              }),
+            );
             return {
               task: { ...task(scope, row, map), dueDate: row.dueDate },
               comments: comments.items,
@@ -216,13 +254,31 @@ export function nativeCli(bb: BbPluginApi, domain: TasksDomain, current: () => C
           name,
           cliCommand({
             summary: name,
-            options: { ...json, thread: text("Thread ID, defaults to invoking thread") },
+            options: {
+              ...json,
+              cursor: continuation,
+              thread: text("Thread ID, defaults to invoking thread"),
+            },
             positionals: target,
             run: ({ options: o, positionals: p }, ctx) =>
               run(ctx, o.json, async (s) => {
                 const { scope, taskId } = await s.issue(p.target);
+                if (name === "detach")
+                  return detachThread(
+                    s.cache,
+                    s.d,
+                    scope,
+                    taskId,
+                    resolveInvokingThreadId(o.thread, ctx),
+                  );
                 const api = s.operations(scope);
-                const query = { ...scope, taskId, consistency: "fresh", limit: 500 };
+                const query = {
+                  ...scope,
+                  taskId,
+                  consistency: "fresh",
+                  limit: 500,
+                  cursor: o.cursor,
+                };
                 if (name === "attachment list") {
                   const page = await api.listAttachments(input("listAttachments", query));
                   return { attachments: page.items, nextCursor: page.nextCursor };
@@ -237,14 +293,7 @@ export function nativeCli(bb: BbPluginApi, domain: TasksDomain, current: () => C
                     }),
                   );
                 const page = await api.listTaskThreads(input("listTaskThreads", query));
-                if (name === "threads")
-                  return { taskThreads: page.items, nextCursor: page.nextCursor };
-                const threadId = resolveInvokingThreadId(o.thread, ctx);
-                const link = page.items.find((t) => t.threadId === threadId);
-                if (!link) throw new CliError("Thread link not found");
-                return api.taskThreadsDetach(
-                  input("taskThreadsDetach", { ...scope, taskId, threadId, attachmentId: link.id }),
-                );
+                return { taskThreads: page.items, nextCursor: page.nextCursor };
               }),
           }),
         ]),

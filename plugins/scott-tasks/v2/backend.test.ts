@@ -1287,10 +1287,17 @@ function native() {
   return { ...fixture, run, pass };
 }
 test("native commands use Linear and never open Tasks storage", async () => {
-  const { pass, run, calls, replies } = native();
+  const { pass, run, calls, replies, tasks, links } = native();
+  replies.dataAttachments = ok(page([file, ...links]));
   expect(await pass("project", "list")).toMatchObject({ projectMap: { kind: "mapped", teamId } });
   expect(await pass("project", "show", "ops")).toMatchObject({ project: { teamId } });
-  await pass("create", "--title", "Test", "--project", "ops");
+  expect(await pass("create", "--title", "Test", "--project", "ops")).toMatchObject({
+    task: { id: taskId, key: "OPS-1" },
+  });
+  expect(calls.find((c) => c.method === "dataIssueCreate")?.input).toMatchObject({
+    ...scope,
+    fields: { title: "Test" },
+  });
   expect(await pass("list", "--status", "todo")).toMatchObject({ tasks: [{ id: taskId }] });
   for (const address of ["ops-1", taskId]) {
     expect(await pass("show", address)).toMatchObject({ task: { key: "OPS-1" } });
@@ -1333,13 +1340,44 @@ test("native commands use Linear and never open Tasks storage", async () => {
         .reverse()
         .find((c) => c.method === "dataIssueUpdate")?.input,
     ).toMatchObject({ fields: { description: "new", parentId: null, dueDate: null } });
-    await pass("comment", address, "--body", "Hi");
-    await pass("attachment", "list", address);
-    await pass("attach", address);
-    await pass("threads", address);
-    await pass("detach", address);
-    await pass("dispatch", address, "--provider", "codex", "--model", "m");
+    const start = calls.length;
+    expect(await pass("comment", address, "--body", "Hi")).toMatchObject({
+      comment: { id: comment.id, body: "Hi", taskId },
+    });
+    expect(await pass("attachment", "list", address)).toMatchObject({
+      attachments: [{ id: file.id, commentId: comment.id }],
+    });
+    const expected = { threadId: "thr_a", attachmentId: links[1].id };
+    expect(await pass("attach", address)).toMatchObject(expected);
+    expect(await pass("threads", address)).toMatchObject({
+      taskThreads: expect.arrayContaining([
+        expect.objectContaining({ id: expected.attachmentId, threadId: "thr_a", taskId }),
+      ]),
+    });
+    expect(await pass("detach", address)).toMatchObject({ threadId: "thr_a" });
+    expect(await pass("dispatch", address, "--provider", "codex", "--model", "m")).toMatchObject(
+      expected,
+    );
+    const recorded = (method: string) =>
+      calls
+        .slice(start)
+        .filter((c) => c.method === method && !c.input.background)
+        .map((c) => c.input);
+    const target = { ...scope, issueId: taskId };
+    expect(recorded("dataCommentCreate")).toMatchObject([{ ...target, body: "Hi" }]);
+    expect(recorded("dataAttachments")).toMatchObject([target, target, target]);
+    const upsert = {
+      ...target,
+      url: links[1].url,
+      metadata: { bbKind: "thread", bbThreadId: "thr_a" },
+    };
+    expect(recorded("dataAttachmentUpsert")).toMatchObject([upsert, upsert]);
+    expect(recorded("dataAttachmentDelete")).toMatchObject([
+      { ...target, id: links[1].id, url: links[1].url },
+    ]);
   }
+  const spawn = [{ projectId: "p", providerId: "codex", model: "m", title: "OPS-1 task" }];
+  expect(tasks.harness.sdk.callsTo("threads.spawn")).toMatchObject([spawn, spawn]);
   replies.dataIssue = ok({ ...issue, identifier: "OPS-2" });
   expect((await run("show", "OPS-1")).exitCode).toBe(1);
   expect((await run("show", "01ARZ3NDEKTSV4RRFFQ69G5FAV")).exitCode).toBe(1);
@@ -1352,6 +1390,15 @@ test("retired verbs and flags refuse before discovery", async () => {
     "project update",
     "project link",
     "folder list",
+    "folder create",
+    "folder update",
+    "folder delete",
+    "preset show",
+    "preset create",
+    "preset update",
+    "preset delete",
+    "label create",
+    "label delete",
     "preset list",
     "label list",
     "seed-demo",
@@ -1459,7 +1506,81 @@ test("native list follows filtered pages and exposes a continuation", async () =
     nextCursor: "more",
   });
   expect(calls.filter((c) => c.method === "dataIssues")).toMatchObject([
-    { input: { first: 1 } },
-    { input: { first: 1, after: "second" } },
+    { input: { first: 100 } },
+    { input: { first: 100, after: "second" } },
   ]);
+});
+
+test("native list forwards priority, resumes within a batch, and stops after five pages", async () => {
+  const { pass, calls, replies } = native();
+  replies.dataIssues = ok(page([]));
+  await pass("list", "--limit", "1", "--priority", "urgent");
+  const reads = () => calls.filter((c) => c.method === "dataIssues");
+  expect(reads()).toMatchObject([{ input: { priority: 1, first: 1 } }]);
+  const next = { ...issue, id: crypto.randomUUID(), priority: 1 };
+  replies.dataIssues = ok(page([issue, next]));
+  for (const filter of [
+    ["--priority", "none,urgent"],
+    ["--search", "task"],
+  ]) {
+    const args = ["list", "--limit", "1", ...filter];
+    const first = await pass(...args);
+    expect(first.tasks).toMatchObject([{ id: issue.id }]);
+    expect(await pass(...args, "--cursor", first.nextCursor)).toMatchObject({
+      tasks: [{ id: next.id }],
+      nextCursor: null,
+    });
+  }
+  expect(reads()).toHaveLength(5);
+  replies.dataIssues = ({ after }: { after?: string }) =>
+    ok(page([issue], String(Number(after ?? 0) + 1)));
+  expect(await pass("list", "--limit", "1", "--search", "absent")).toMatchObject({
+    tasks: [],
+    nextCursor: "5",
+  });
+  expect(reads()).toHaveLength(10);
+});
+test("native pages reach the 501st row and detach reads one issue without thread hydration", async () => {
+  const { pass, calls, replies, tasks } = native();
+  const links = Array.from({ length: 501 }, (_, i) =>
+    link(
+      "thr_" + String(i).padStart(3, "0"),
+      "00000000-0000-4000-8000-" + String(i).padStart(12, "0"),
+    ),
+  );
+  const files = links.map((l) => ({ ...file, id: l.id }));
+  replies.dataComments = ok({
+    nodes: links.map((l) => ({ ...comment, id: l.id })),
+    continuation: null,
+  });
+  const pages =
+    (rows: typeof links | typeof files) =>
+    ({ after }: { after?: string }) => {
+      const start = Number(after ?? 0);
+      return ok(page(rows.slice(start, start + 100), start < 500 ? String(start + 100) : null));
+    };
+  replies.dataAttachments = pages(links);
+  expect(await pass("detach", "ops-1", "--thread", "thr_500")).toMatchObject({
+    threadId: "thr_500",
+  });
+  expect(tasks.harness.sdk.callsTo("threads.get")).toHaveLength(0);
+  expect(calls.filter((c) => c.method === "dataAttachments")).toHaveLength(6);
+  expect(calls.find((c) => c.method === "dataAttachmentDelete")?.input).toMatchObject({
+    id: links[500].id,
+    url: links[500].url,
+  });
+  for (const [command, field] of [
+    ["show", "comments"],
+    ["threads", "taskThreads"],
+    ["attachment list", "attachments"],
+  ]) {
+    if (field === "attachments") replies.dataAttachments = pages(files);
+    const args = [...command.split(" "), "OPS-1"];
+    const first = await pass(...args);
+    expect(first[field]).toHaveLength(500);
+    expect(await pass(...args, "--cursor", first.nextCursor)).toMatchObject({
+      [field]: [{ id: links[500].id }],
+      nextCursor: null,
+    });
+  }
 });

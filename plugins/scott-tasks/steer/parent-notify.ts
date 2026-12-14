@@ -1,3 +1,4 @@
+import { LocalMode } from "../local-mode";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ParentNotification, TasksStore } from "../db";
 import { errorMessage, sdkErrorCode } from "../shared/errors";
@@ -175,6 +176,7 @@ async function attemptDelivery(
     if (parent.archivedAt !== null) {
       return { kind: "undeliverable", reason: `parent thread ${target} is archived` };
     }
+    if (signal.aborted) return SUPERSEDED;
     const text = wakeLine({
       taskKey: task.key,
       body: comment.body,
@@ -206,6 +208,7 @@ export async function deliverParentNotification(
   bb: BbPluginApi,
   store: TasksStore,
   commentId: string,
+  stop?: AbortSignal,
 ): Promise<ParentNotification | undefined> {
   const current = store.getParentNotification(commentId);
   if (current?.state !== "pending") return current;
@@ -224,9 +227,18 @@ export async function deliverParentNotification(
   }
 
   const outcome = await withDeadline(
-    (signal) => attemptDelivery(bb, store, commentId, current.targetThreadId, attempt, signal),
+    (signal) =>
+      attemptDelivery(
+        bb,
+        store,
+        commentId,
+        current.targetThreadId,
+        attempt,
+        stop ? AbortSignal.any([stop, signal]) : signal,
+      ),
     `wake attempt ${attempt}`,
   ).catch((error: unknown): AttemptOutcome => ({ kind: "failed", error: errorMessage(error) }));
+  if (stop?.aborted) return;
   switch (outcome.kind) {
     case "delivered":
       return store.recordParentNotificationDelivered(commentId, outcome.targetThreadId);
@@ -249,10 +261,11 @@ export async function redeliverDueParentNotifications(
   store: TasksStore,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   for (const commentId of store.listDueParentNotifications(DUE_BATCH)) {
     if (signal?.aborted) return;
     try {
-      await deliverParentNotification(bb, store, commentId);
+      await deliverParentNotification(bb, store, commentId, signal);
     } catch (error) {
       bb.log.warn(`could not redeliver comment ${commentId}: ${errorMessage(error)}`);
     }
@@ -269,13 +282,17 @@ function nextPassDelayMs(store: TasksStore): number {
  * Retries undelivered wake lines. All state is in the database, so a restart
  * resumes with the first pass: whatever came due while the plugin was down.
  */
-export function registerParentNotifyRedelivery(bb: BbPluginApi, store: TasksStore): void {
+export function registerParentNotifyRedelivery(
+  bb: BbPluginApi,
+  store: TasksStore,
+  local = new LocalMode(),
+): void {
   bb.background.service("parent-notify-redelivery", {
-    async start(signal) {
+    start: local.service(async (signal) => {
       while (!signal.aborted) {
         await redeliverDueParentNotifications(bb, store, signal);
-        await sleepUnlessAborted(signal, nextPassDelayMs(store));
+        if (!signal.aborted) await sleepUnlessAborted(signal, nextPassDelayMs(store));
       }
-    },
+    }),
   });
 }

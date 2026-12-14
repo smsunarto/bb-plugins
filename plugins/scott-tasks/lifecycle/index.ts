@@ -1,3 +1,4 @@
+import { LocalMode } from "../local-mode";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { publishCommentsChanged, type TasksApiStore } from "../api";
 import type { TaskThread, TaskThreadLiveStatus } from "../db";
@@ -72,13 +73,16 @@ async function reconcileTrackedThread(
   bb: BbPluginApi,
   store: TasksApiStore,
   trackedThread: TaskThread,
+  signal: AbortSignal,
 ): Promise<void> {
   try {
     const thread = await bb.sdk.threads.get({
       threadId: trackedThread.threadId,
     });
-    transitionCurrentRow(bb, store, trackedThread, liveStatusFromThread(thread));
+    if (!signal.aborted)
+      transitionCurrentRow(bb, store, trackedThread, liveStatusFromThread(thread));
   } catch (error) {
+    if (signal.aborted) return;
     if (sdkErrorCode(error) === "thread_not_found") {
       transitionCurrentRow(bb, store, trackedThread, "completed");
       return;
@@ -104,7 +108,7 @@ export async function reconcileTrackedThreads(
   const next = async (): Promise<void> => {
     for (let tracked = queue.shift(); tracked !== undefined; tracked = queue.shift()) {
       if (signal.aborted) return;
-      await reconcileTrackedThread(bb, store, tracked);
+      await reconcileTrackedThread(bb, store, tracked, signal);
     }
   };
   await Promise.all(
@@ -116,32 +120,36 @@ export async function reconcileTrackedThreads(
  * Thread events keep task threads current. A background service reconciles
  * rows on start and every few minutes after, so plugin load never waits on bb.
  */
-export function registerLifecycle(bb: BbPluginApi, store: TasksApiStore): void {
+export function registerLifecycle(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+  local = new LocalMode(),
+): void {
   bb.events.on("thread.created", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, liveStatusFromThread(thread));
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, liveStatusFromThread(thread));
   });
   bb.events.on("thread.active", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, "working");
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, "working");
   });
   bb.events.on("thread.idle", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, "idle");
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, "idle");
   });
   bb.events.on("thread.failed", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, "failed");
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, "failed");
   });
   bb.events.on("thread.deleted", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, "completed");
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, "completed");
   });
   bb.events.on("thread.archived", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, "archived");
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, "archived");
   });
   // The reconcile skips archived rows, so unarchiving relies on this event.
   bb.events.on("thread.unarchived", ({ thread }) => {
-    transitionTrackedThread(bb, store, thread.id, liveStatusFromThread(thread));
+    if (local.enabled) transitionTrackedThread(bb, store, thread.id, liveStatusFromThread(thread));
   });
 
   bb.background.service("thread-status-reconcile", {
-    async start(signal) {
+    start: local.service(async (signal) => {
       // The startup sweep runs here, off plugin load, so RPCs serve at once.
       await reconcileTrackedThreads(bb, store, signal);
       while (!signal.aborted) {
@@ -152,6 +160,6 @@ export function registerLifecycle(bb: BbPluginApi, store: TasksApiStore): void {
         await sleepUnlessAborted(signal, THREAD_STATUS_RECONCILE_INTERVAL_MS);
         await reconcileTrackedThreads(bb, store, signal);
       }
-    },
+    }),
   });
 }

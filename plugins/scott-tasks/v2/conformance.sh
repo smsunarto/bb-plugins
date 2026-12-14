@@ -5,6 +5,7 @@
 # Captain's fault-injection tests own an in-process fake. Run those unchanged,
 # then exercise every method with the same client over BB's actual RPC transport.
 set -euo pipefail
+echo "Captain client unit tests (fake transport)"
 (cd plugins/captain && bun run test src/server/tasks-v2.test.ts)
 (cd plugins/scott-tasks && bun run test v2/backend.test.ts)
 instance=$(bun scripts/test-instance.ts sync)
@@ -48,4 +49,5 @@ import { isolated } from "./probe.js";
 export default (bb: Parameters<typeof plugin>[0]) => plugin(isolated(bb));
 TS
 "$cli" plugin reload scott-tasks
+echo "Captain behavioral checks over registered Tasks RPCs"
 "$cli" tasks conformance

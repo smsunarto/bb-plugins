@@ -110,7 +110,7 @@ export class Session {
     throw new CliError("Issue not found in accessible Linear teams");
   }
   operations(scope: Scope) {
-    return handlers(this.cache, this.d, scope);
+    return handlers(this.cache, this.d, scope, "cli");
   }
 }
 export function input<M extends Method>(method: M, raw: object) {

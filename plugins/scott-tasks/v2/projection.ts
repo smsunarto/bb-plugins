@@ -4,7 +4,15 @@ import { pullRequestsForThreads } from "../api";
 import { liveStatusFromThread } from "../lifecycle/live-status";
 import { failure, type Input, type Method } from "../shared/v2-contract";
 import { applyLinks, budget, type Cache, type Scope } from "./cache";
-import { MissingGrant, fail, type Comment, type Data, type Issue, type Workflow } from "./data";
+import {
+  MissingGrant,
+  fail,
+  type Attachment,
+  type Comment,
+  type Data,
+  type Issue,
+  type Workflow,
+} from "./data";
 export const priorities = ["none", "urgent", "high", "medium", "low"];
 export function task(scope: Scope, row: Issue, map?: Workflow) {
   if (row.team.id !== scope.teamId) fail("wrong_team");
@@ -165,11 +173,13 @@ async function appActor(d: Data, scope: Scope) {
   if (!org) fail("unauthorized");
   return org.appUserId;
 }
-export function handlers(cache: Cache, d: Data, scope: Scope) {
+export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | "cli" = "rpc") {
   const { b, org } = cache.bind(scope);
   const snapshot = (cached = false) => ({
     generation: cache.generation,
-    revision: b.revision,
+    // CLI detail cursors hash the complete fresh membership below. A background
+    // team refresh between invocations must not invalidate an unchanged page.
+    revision: consumer === "cli" ? "cli" : b.revision,
     asOf: new Date(cached && b.delta ? b.delta : Date.now()).toISOString(),
     complete: !cached || (!!b.full && !b.truncated),
     freshness:
@@ -255,7 +265,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
     async listAttachments(i) {
       const revision = b.revision;
       const rows = await d.pages("dataAttachments", target(i.taskId));
-      if (i.consistency === "fresh" && cache.prefix) {
+      if (consumer === "rpc" && i.consistency === "fresh" && cache.prefix) {
         if (revision !== b.revision) fail("stale_cursor");
         applyLinks(
           b,
@@ -275,10 +285,14 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
     },
     async listTaskThreads(i) {
       const fresh = i.consistency === "fresh";
+      const source =
+        consumer === "cli"
+          ? threadLinks(await issueLinks(cache, d, scope, i.taskId), cache.prefix)
+          : await links(fresh ? i.taskId : undefined);
       const p = page(
         "listTaskThreads",
         i,
-        (await links(fresh ? i.taskId : undefined)).filter((l) => l.taskId === i.taskId),
+        source.filter((l) => l.taskId === i.taskId),
         snapshot(!fresh),
       );
       return { ...p, items: await live(p.items) };
@@ -466,36 +480,7 @@ function details(cache: Cache, d: Data, scope: Scope) {
       if (revision !== b.revision) fail("stale_cursor");
       applyLinks(b, rows, { issueId });
     } else if (!org.linkFull) fail("warming", 2000);
-    return [...b.links.values()]
-      .flatMap((a) => {
-        const { bbThreadId, bbPresetName, bbKind } = a.metadata;
-        if (
-          bbKind !== "thread" ||
-          typeof bbThreadId !== "string" ||
-          !bbThreadId ||
-          !a.url.startsWith(cache.prefix)
-        )
-          return [];
-        const [project, segment, id, ...rest] = a.url.slice(cache.prefix.length).split("/");
-        if (
-          !project ||
-          segment !== "threads" ||
-          id !== encodeURIComponent(bbThreadId) ||
-          rest.length
-        )
-          return [];
-        return [
-          {
-            id: a.id,
-            taskId: a.issue.id,
-            threadId: bbThreadId,
-            presetName: typeof bbPresetName === "string" ? bbPresetName : null,
-            attachedAt: a.createdAt,
-            updatedAt: a.updatedAt,
-          },
-        ];
-      })
-      .sort((a, b) => a.attachedAt.localeCompare(b.attachedAt) || a.id.localeCompare(b.id));
+    return threadLinks([...b.links.values()], cache.prefix);
   }
   async function live<T extends { threadId: string }>(items: T[]) {
     const result = [];
@@ -532,4 +517,60 @@ export function recordWrite(b: import("./cache").Binding, row: Issue, map: Workf
   else b.truncated = true;
   b.change([row.id]);
   return result;
+}
+
+function threadLinks(rows: Attachment[], prefix: string) {
+  return rows
+    .flatMap((a) => {
+      const { bbThreadId, bbPresetName, bbKind } = a.metadata;
+      if (
+        bbKind !== "thread" ||
+        typeof bbThreadId !== "string" ||
+        !bbThreadId ||
+        !a.url.startsWith(prefix)
+      )
+        return [];
+      const [project, segment, id, ...rest] = a.url.slice(prefix.length).split("/");
+      if (!project || segment !== "threads" || id !== encodeURIComponent(bbThreadId) || rest.length)
+        return [];
+      return [
+        {
+          id: a.id,
+          taskId: a.issue.id,
+          threadId: bbThreadId,
+          presetName: typeof bbPresetName === "string" ? bbPresetName : null,
+          attachedAt: a.createdAt,
+          updatedAt: a.updatedAt,
+        },
+      ];
+    })
+    .sort((a, b) => a.attachedAt.localeCompare(b.attachedAt) || a.id.localeCompare(b.id));
+}
+
+async function issueLinks(cache: Cache, d: Data, scope: Scope, issueId: string) {
+  if (!cache.prefix) fail("unavailable");
+  const rows = await d.pages("dataAttachments", { ...scope, issueId });
+  return rows.filter((a) => a.issue.team.id === scope.teamId && a.issue.id === issueId);
+}
+// The CLI has a thread ID but no attachment ID. Read only the issue's links,
+// without hydrating threads, and let Linear recheck ownership and URL on delete.
+export async function detachThread(
+  cache: Cache,
+  d: Data,
+  scope: Scope,
+  issueId: string,
+  threadId: string,
+) {
+  const rows = await issueLinks(cache, d, scope, issueId);
+  const link = threadLinks(rows, cache.prefix).find(
+    (l) => l.taskId === issueId && l.threadId === threadId,
+  );
+  const row = rows.find((a) => a.id === link?.id);
+  if (!row || row.issue.team.id !== scope.teamId) fail("not_found");
+  await d.call("dataAttachmentDelete", { ...scope, issueId, id: row.id, url: row.url });
+  cache.orgs
+    .get(scope.organizationId)
+    ?.bindings.get(scope.teamId)
+    ?.confirmLink(issueId, row.id, null);
+  return { threadId };
 }
