@@ -1,5 +1,6 @@
 import type { InboxShelf, VisibleInboxRow } from "./inbox-tree.ts";
 import { groupCollapseKey, type ProjectGroup } from "./project-groups.ts";
+export const shelfInset = 8;
 
 /**
  * The list as the window sees it: every shelf header, project header and row
