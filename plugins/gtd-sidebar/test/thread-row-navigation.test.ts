@@ -4048,6 +4048,19 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(captainCalls(view.slot), []);
     });
 
+    it("omits Captain icons on leaf and expandable rows without requesting them", async () => {
+      const threads = [...captainThreads(), thread("crew", { parentThreadId: "thr_c2" })];
+      const view = mount({ ...captainHostState(threads), plugins: CAPTAIN_RUNNING });
+      await act(async () => {});
+      for (const id of ["thr_c1", "thr_c2"]) {
+        assert.equal(row(view.slot, id).parentElement!.querySelector("[data-captain-icon]"), null);
+      }
+      assert.equal(
+        view.slot.inspection.rpcCalls.some((call) => call.method === "icons"),
+        false,
+      );
+    });
+
     it("shelves Captain-origin threads synchronously and unions RPC-only ids without removing origin threads", async () => {
       const threads = [
         thread("thr_origin", {

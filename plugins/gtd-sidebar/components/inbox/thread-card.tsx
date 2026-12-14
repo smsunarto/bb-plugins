@@ -169,7 +169,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
   // starts straight after the disclosure column.
   const title = (
     <>
-      <HostLead thread={thread} />
+      <HostLead host={thread.host} />
       <ThreadTitle
         editor={rename.editor}
         title={titleText}

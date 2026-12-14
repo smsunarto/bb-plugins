@@ -306,7 +306,7 @@
   mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
 }
 /* Leaf marks occupy the disclosure column. On a parent, the disclosure
-   owns it, so the machine or Captain mark follows the title instead. */
+   owns it, so the machine mark follows the title instead. */
 .gtd-host-lead {
   display: inline-flex;
   flex: none;

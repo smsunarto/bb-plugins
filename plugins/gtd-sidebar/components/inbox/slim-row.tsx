@@ -130,7 +130,7 @@ const SlimRowBody = memo(function SlimRowBody({
       anchorClassName={isCompactViewport ? undefined : "rounded-lg"}
       onSplitPointerDown={onSplitPointerDown}
     >
-      <HostLead thread={thread} />
+      <HostLead host={thread.host} />
       {rename.isEditing ? (
         // The title's classes minus the click-through and the clip, which
         // would hide the editor's error below the row.
