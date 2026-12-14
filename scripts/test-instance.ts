@@ -284,7 +284,12 @@ export function isPortable(value: Json): boolean {
   return Object.values(value).every(isPortable);
 }
 
-type ConfigSchema = Record<string, { type?: string; default?: Json }>;
+type ConfigField = { type?: string; secret?: boolean; default?: Json };
+type ConfigSchema = Record<string, ConfigField>;
+
+function isSecretField(field: ConfigField | undefined): boolean {
+  return field?.type === "secret" || field?.secret === true;
+}
 
 /** A plugin whose settings default to a real path would act on that path the moment it is enabled. */
 export function defaultsToRealPath(schema: ConfigSchema): string | null {
@@ -520,6 +525,30 @@ type PluginConfig = { schema: ConfigSchema; values: Record<string, Json> };
 
 /** Plugin settings never mirrored, whatever their values look like. */
 const PLUGIN_CONFIG_SKIP: Record<string, Record<string, string>> = {
+  "linear-agent": {
+    clientId: "identifies the live Linear OAuth app",
+    hookdeckSource: "selects the live webhook source",
+    hookdeckOAuthSource: "selects the live OAuth callback source",
+    hookdeckConnection: "selects the live Hookdeck tunnel",
+    webhookPort: "receives deliveries from the live webhook tunnel",
+    oauthRedirectBaseUrl: "points Linear links at live bb",
+    linearApiUrl: "selects the Linear API endpoint",
+    // Older plugin versions can still be installed on live.
+    hookdeckApiUrl: "selects the Hookdeck API endpoint",
+    publicBaseUrl: "points callbacks at live bb",
+  },
+  "game-studio": {
+    studioUrl: "selects the live Game Studio service",
+    accessClientId: "identifies the live Cloudflare Access client",
+  },
+  "push-notifications": { expoPushUrl: "routes notifications to the live push relay" },
+  "environment-modal-sandbox": { appName: "selects the live Modal app" },
+  "usage-bar": { cloudBillingExportTable: "selects the live Cloud Billing export table" },
+  antigravity: {
+    googleCloudBilling: "configures live Google Cloud billing",
+    googleCloudProject: "selects the live Google Cloud project",
+  },
+  slopcop: { botGhPath: "runs GitHub commands as the live review bot" },
   // Agent definitions hold commands, paths, and environment variables, which
   // can carry credentials, inside one opaque JSON string.
   "provider-acp": { customAgents: "agent definitions can hold commands, paths and credentials" },
@@ -533,19 +562,20 @@ export function planPluginConfig(
   const writes: SettingWrite[] = [];
   const exceptions: string[] = [];
   for (const [key, field] of Object.entries(live.schema)) {
-    const value = live.values[key] ?? null;
+    // Either side may have upgraded its schema first. Never serialize even
+    // the CLI's redacted presence flag as a credential on the test server.
+    if (isSecretField(field) || isSecretField(test.schema[key])) {
+      exceptions.push(`plugin ${id} setting ${key}: not copied`);
+      continue;
+    }
     const skip = PLUGIN_CONFIG_SKIP[id]?.[key];
     if (skip) {
       exceptions.push(`plugin ${id} setting ${key}: never copied, ${skip}`);
       continue;
     }
+    const value = live.values[key] ?? null;
     if (!(key in test.schema) || same(value, test.values[key])) continue;
-    if (
-      field.type === "secret" ||
-      value === null ||
-      !isPortable(value) ||
-      field.type === "project"
-    ) {
+    if (value === null || !isPortable(value) || field.type === "project") {
       exceptions.push(`plugin ${id} setting ${key}: not copied`);
     } else {
       writes.push({

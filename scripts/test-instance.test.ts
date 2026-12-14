@@ -375,6 +375,73 @@ describe("settings", () => {
     ]);
   });
 
+  test("both secret formats are excluded even across schema upgrades", () => {
+    const plain = { type: "string" };
+    const secret = { ...plain, secret: true };
+    const plan = planPluginConfig(
+      "example",
+      {
+        schema: {
+          legacy: { type: "secret" },
+          flagged: secret,
+          upgraded: plain,
+          masked: secret,
+          safe: { ...plain, secret: false },
+        },
+        values: { legacy: "a", flagged: "b", upgraded: "c", masked: { set: true }, safe: "ok" },
+      },
+      {
+        schema: { legacy: plain, flagged: plain, upgraded: secret, masked: secret, safe: plain },
+        values: { masked: { set: true } },
+      },
+    );
+    expect(plan.writes.map((write) => write.args)).toEqual([
+      ["plugin", "config", "example", "set", "safe", "ok"],
+    ]);
+    expect(plan.exceptions).toEqual(
+      ["legacy", "flagged", "upgraded", "masked"].map(
+        (key) => `plugin example setting ${key}: not copied`,
+      ),
+    );
+  });
+
+  test("external service bindings are excluded even for portable values", () => {
+    for (const [id, keys] of Object.entries({
+      "linear-agent": [
+        "clientId",
+        "hookdeckSource",
+        "hookdeckOAuthSource",
+        "hookdeckConnection",
+        "webhookPort",
+        "oauthRedirectBaseUrl",
+        "linearApiUrl",
+        "hookdeckApiUrl",
+        "publicBaseUrl",
+      ],
+      "game-studio": ["studioUrl", "accessClientId"],
+      "push-notifications": ["expoPushUrl"],
+      "environment-modal-sandbox": ["appName"],
+      "usage-bar": ["cloudBillingExportTable"],
+      antigravity: ["googleCloudBilling", "googleCloudProject"],
+      slopcop: ["botGhPath"],
+    })) {
+      const schema = Object.fromEntries(
+        [...keys, "pollSeconds"].map((key) => [key, { type: "string" }]),
+      );
+      const values = {
+        ...Object.fromEntries(keys.map((key) => [key, "production"])),
+        pollSeconds: "25",
+      };
+      const plan = planPluginConfig(id, { schema, values }, { schema, values: {} });
+      expect(plan.writes.map((write) => write.args)).toEqual([
+        ["plugin", "config", id, "set", "pollSeconds", "25"],
+      ]);
+      expect(plan.exceptions).toEqual(
+        keys.map((key) => expect.stringContaining(`plugin ${id} setting ${key}: never copied, `)),
+      );
+    }
+  });
+
   test("provider-acp custom agents are never copied, even when they look portable", () => {
     const schema = { customAgents: { type: "string" } };
     const agents = JSON.stringify([{ name: "fake", command: "/home/u/bin/agent", env: {} }]);
