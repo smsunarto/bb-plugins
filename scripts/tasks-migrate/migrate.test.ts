@@ -3,6 +3,8 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import {
   mkdtempSync,
+  symlinkSync,
+  renameSync,
   readFileSync,
   writeFileSync,
   mkdirSync,
@@ -387,6 +389,58 @@ test("interrupted upload remains missing even with a pending file", () => {
   });
   for (const suffix of ["", ".", "..", "../hi", "nested/hi", "..\\hi", "   "]) {
     edit("tasks", `UPDATE attachments SET blob_path='blobs/pending/${suffix}'`);
+    expect(() => dump()).toThrow("Invalid blob path");
+  }
+});
+
+test("copied blobs allow a symlinked export parent but reject links in the backup", () => {
+  mkdirSync(path("actual"));
+  symlinkSync("actual", path("alias"));
+  const base = path("alias/backup");
+  run([
+    "export",
+    "--tasks-db",
+    path("tasks"),
+    "--blobs-dir",
+    path("blobs"),
+    "--out-dir",
+    base,
+    "--copy-blobs",
+  ]);
+  const check = () =>
+    run([
+      "preflight",
+      "--export",
+      join(base, "export.ndjson"),
+      "--export-meta",
+      join(base, "export-meta.json"),
+      "--team-map",
+      path("teams"),
+    ]);
+  expect(check()).toMatchObject({ blocked: false });
+  const blob = join(base, "blobs/f/hi");
+  rmSync(blob);
+  symlinkSync(path("blobs/f/hi"), blob);
+  expect(check).toThrow("Unexpected blob link");
+  expect(existsSync(join(base, "plan.json"))).toBeFalse();
+});
+
+test("legacy embedded C1 characters survive copying and hashing while ASCII controls fail", () => {
+  const name = "a\u0085b";
+  const blobPath = "blobs/f/" + name;
+  renameSync(path("blobs/f/hi"), path(blobPath));
+  edit("tasks", `UPDATE attachments SET file_name='${name}',blob_path='${blobPath}'`);
+  dump("--copy-blobs");
+  expect(read("out/" + blobPath)).toBe("hi");
+  const page = pageSchema.parse(JSON.parse(raw().split("\n")[0]!));
+  expect(page.tasks[0]?.attachments[0]).toMatchObject({
+    fileName: name,
+    blobPath,
+    sha256: hash("hi"),
+  });
+  expect(audit().blocked).toBeFalse();
+  for (const code of [31, 127]) {
+    edit("tasks", `UPDATE attachments SET blob_path='blobs/f/a'||char(${code})||'b'`);
     expect(() => dump()).toThrow("Invalid blob path");
   }
 });

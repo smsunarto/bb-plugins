@@ -36,7 +36,8 @@ export function inspect(root: string, file: FileRow, out?: string) {
     parts.length !== 3 ||
     parts[0] !== "blobs" ||
     (parts[1] !== id && parts[1] !== "pending") ||
-    /[\\\p{Cc}]/u.test(blobPath) ||
+    // oxlint-disable-next-line no-control-regex -- Legacy sanitizeFileName removes ASCII controls but keeps C1.
+    /[\\\u0000-\u001f\u007f]/u.test(blobPath) ||
     !parts[2]?.trim() ||
     parts.some((p) => !p || p === "." || p === "..")
   )

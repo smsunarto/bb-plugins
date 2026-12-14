@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { MAX_UPLOAD_BYTES } from "../../plugins/linear-agent/src/server/data-contract.ts";
@@ -75,7 +76,7 @@ export function preflight(raw: string, metadata: unknown, map: unknown, options:
   if (!isDeepStrictEqual(meta, summarize(raw, pages, meta.blobsDir)))
     throw Error("Export metadata mismatch");
   const { digest, pages: summaries, totalTasks, pageCount } = meta;
-  const blobRoot = resolve(options.exportDir, meta.blobsDir);
+  const blobRoot = resolve(realpathSync(options.exportDir), meta.blobsDir);
   const teams = z.record(z.string(), z.unknown()).parse(map);
   const errors: string[] = [],
     dependencies: Dependency[] = [],
