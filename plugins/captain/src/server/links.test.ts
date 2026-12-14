@@ -1,3 +1,4 @@
+import { bound, uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import Database from "better-sqlite3";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -789,4 +790,43 @@ describe("the crew watch's view of the Captain", () => {
       expect(await ownPendingShape(bbWith(status, [...pending]), "thr_c", signal)).toBe(shape);
     }
   });
+});
+
+test("native banner RPC carries issue UUIDs for access asks, blocker notes and crew sessions across renames and shared prefixes", async () => {
+  const v2 = new V2Fake();
+  const other = { organizationId: uuid(40), teamId: uuid(41), key: "BBP", name: "Other" };
+  v2.teams.push(other);
+  v2.maps.set(other.teamId, structuredClone(v2.maps.get(bound.teamId)!));
+  v2.projectMaps.set("proj_rampage", { kind: "mapped", teamId: other.teamId });
+  v2.tasks.push({
+    ...v2.tasks[0]!,
+    id: uuid(42),
+    teamId: other.teamId,
+    organizationId: other.organizationId,
+  });
+  const { host, captainId, as, rpc } = await captainSession({ tasksMode: "v2", v2 });
+  expect((await as(["repo", "add", "rampage", "--team", other.teamId])).exitCode).toBe(0);
+  const expected = [];
+  for (const n of [3, 42]) {
+    const id = uuid(n),
+      threadId = "thr_browser" + n;
+    host.addThread({ id: threadId, parentThreadId: captainId, status: "idle" });
+    v2.links.push({ ...v2.links[0]!, id: uuid(n + 100), taskId: id, threadId, liveStatus: "idle" });
+    host.browserSessions.set(threadId, [browserSession(threadId, "ready", uuid(n + 200))]);
+    const result = await as(n === 3 ? access("--issue", id) : blocker("--issue", id));
+    expect(result.exitCode, result.stderr).toBe(0);
+    expected.push({ task: "BBP-3", issueId: id, browser: browserRef(threadId, uuid(n + 200)) });
+  }
+  expect(await rpc("asks", { captainId })).toMatchObject({
+    items: [{ task: "BBP-3", issueId: uuid(3) }],
+  });
+  expect(await rpc("notes", { captainId })).toMatchObject({
+    items: [{ task: "BBP-3", issueId: uuid(42) }],
+  });
+  const sessions = async () => (await rpc<{ sessions: unknown[] }>("crew", { captainId })).sessions;
+  expect(await sessions()).toEqual(expect.arrayContaining(expected));
+  v2.teams[0]!.key = "NEW";
+  v2.tasks[0]!.key = "NEW-3";
+  expected[0]!.task = "NEW-3";
+  expect(await sessions()).toEqual(expect.arrayContaining(expected));
 });

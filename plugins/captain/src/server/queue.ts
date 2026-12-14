@@ -178,6 +178,7 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     detail: ask.detail,
     options: ask.options,
     task: ask.taskKey,
+    ...(ask.issueId ? { issueId: ask.issueId } : {}),
     since: ask.askedAt,
     answer: ask.answer,
     ...optional,
@@ -281,7 +282,7 @@ export async function crewRead(
       task,
       held,
       needing,
-      member.rows[0] ? deps.store.taskRef(member.rows[0].task) : null,
+      deps.store.native ? member.rows[0]?.task.id : undefined,
     );
     if (session !== null) taskSessions.push(session);
     const comment = member.rows[0]?.lastNotifyingComment;
@@ -303,16 +304,21 @@ function taskSession(
   task: string | null,
   held: ThreadSessions | undefined,
   needing: ReadonlyMap<string, SessionNeed>,
-  ref: string | null,
+  issueId: string | undefined,
 ): TaskSession | null {
   if (task === null || held === undefined) return null;
-  const need = ref ? needing.get(ref) : undefined;
+  const need = needing.get(issueId ?? task);
   if (need === undefined) return null;
   const replaces = need.stored
     .filter((ref) => ref.threadId === threadId && !held.open.has(ref.sessionId))
     .map((ref) => ref.sessionId);
   if (!need.bare && replaces.length === 0) return null;
-  return { task, browser: held.best, ...(replaces.length === 0 ? {} : { replaces }) };
+  return {
+    task,
+    ...(issueId ? { issueId } : {}),
+    browser: held.best,
+    ...(replaces.length === 0 ? {} : { replaces }),
+  };
 }
 
 /** Tasks with an open access ask or blocker note, and the open browser sessions their crew holds. */

@@ -268,14 +268,18 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
     ["verdict", key, "review", "passed", "--head", "a".repeat(40)],
     [...ask, "--task", key],
     [...post, "--task", key],
-    ["claim", "BBP-5", key],
-    ["release", "BBP-5", key],
+
     ["dispatch", "BBP-5", key, ...role],
     ["tell", "BBP-5", key, ...tell, "--rule"],
   ]) {
     const result = await as(args);
     expect(result.stderr, args.join(" ")).toContain(migrated.url);
   }
+  expect((await as(["claim", "BBP-5", key])).stderr).toContain(migrated.url);
+  expect(store.ownedTaskIds(captainId)).toEqual(new Set());
+  expect((await as(["claim", "BBP-5"])).exitCode).toBe(0);
+  expect((await as(["release", "BBP-5", key])).stderr).toContain(migrated.url);
+  expect(store.ownedTaskIds(captainId)).toEqual(new Set([uuid(5)]));
   expect((await as(["task", "show", "ABC-7"])).stderr).toContain("alias");
   expect((await as(["task", "show", "BBP-8"])).stderr).toContain("exportDigest");
   for (const args of [
@@ -302,7 +306,7 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
   });
   expect(adoption).toMatchObject({ ok: false });
   expect(store.latestRuleId(captainId)).toBe(0);
-  expect(store.ownedTaskIds(captainId).size).toBe(0);
+  expect(store.ownedTaskIds(captainId)).toEqual(new Set([uuid(5)]));
   expect(store.asksOf(captainId)).toHaveLength(0);
   expect(v2.calls).not.toContain("v2UpdateTask");
   expect(v2.calls).not.toContain("v2AttachThread");
@@ -337,7 +341,12 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
     "issue_verdicts",
     "crew_reports",
   ]) {
-    expect(db.prepare(`SELECT task_key,linear_issue_id FROM ${table}`).get(), table).toEqual({
+    expect(
+      db
+        .prepare(`SELECT task_key,linear_issue_id FROM ${table} WHERE linear_issue_id=?`)
+        .get(uuid(3)),
+      table,
+    ).toEqual({
       task_key: null,
       linear_issue_id: uuid(3),
     });
@@ -449,4 +458,115 @@ test("excluded asks and fallbacks never participate in native reads, updates or 
   db.exec("UPDATE captain_maintenance SET enabled=1");
   db.prepare("UPDATE asks SET answer='ok' WHERE id=?").run(ask.id);
   expect(db.prepare("SELECT id FROM held_answer_comments").all()).toEqual([{ id: ask.id }]);
+});
+
+test("both migration modes check report ownership before archiving reports or their notices", async () => {
+  const { host } = await captainSession();
+  const db = host.bb.storage.database();
+  const { manifest, raw, migrated } = fixture();
+  const run = (apply: boolean) =>
+    host.server.store.migrateReferences(JSON.stringify(manifest), raw, apply);
+  db.exec(`INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state) VALUES('thr_history','closed','BBP-8','comment',1,1,'delivered');
+ INSERT INTO notices(key,first_seen) VALUES('health:report:comment',1),('push:undeliverable:comment',1)`);
+  for (const apply of [false, true])
+    expect(() => run(apply)).toThrow("conflicting comment ownership");
+  expect(db.prepare("SELECT * FROM migration_manifest").get()).toBeUndefined();
+  migrated.comments = [];
+  expect(run(false).changed).toBe(3);
+  expect(run(true).changed).toBe(3);
+  for (const table of ["crew_reports", "notices"]) {
+    const result = db
+      .prepare(
+        `SELECT linear_comment_id,linear_issue_id FROM ${table} WHERE excluded_archive_locator IS NOT NULL`,
+      )
+      .all();
+    expect(result).toHaveLength(table === "crew_reports" ? 1 : 2);
+    for (const row of result)
+      expect(row).toEqual({ linear_comment_id: null, linear_issue_id: null });
+  }
+});
+
+test.each([
+  ["task_owners", "captain_id,source,recorded_at", "'thr_c','claimed',1"],
+  ["issue_threads", "thread_id,source,attached_at,updated_at", "'thr_crew','dispatch',1,1"],
+  ["issue_verdicts", "field,value,written_at,recorded_at", "'review','passed','iso',1"],
+  ["crew_reports", "thread_id,notify,created_at", "'thr_crew',1,1"],
+] as const)(
+  "preflight catches an occupied native destination in %s before any write",
+  async (table, columns, values) => {
+    const { host } = await captainSession();
+    const db = host.bb.storage.database();
+    const { manifest, raw, migrated } = fixture();
+    const report = table === "crew_reports";
+    const legacy = `INSERT INTO ${table}(${columns},task_id,task_key${report ? ",comment_id" : ""}) VALUES(${values},'old','BBP-3'${report ? ",'comment'" : ""})`;
+    const native = `INSERT INTO ${table}(${columns},linear_issue_id,linear_issue_key${report ? ",linear_comment_id" : ""}) VALUES(${values},'${report ? uuid(88) : migrated.issueId}','BBP-4'${report ? ",'" + uuid(9) + "'" : ""})`;
+    db.exec(
+      `${legacy};${native};CREATE TRIGGER no_partial_updates BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT,'write before validation'); END;`,
+    );
+    for (const apply of [false, true])
+      expect(() =>
+        host.server.store.migrateReferences(JSON.stringify(manifest), raw, apply),
+      ).toThrow("duplicate native destination in " + table);
+    expect(db.prepare("SELECT * FROM migration_checkpoints").get()).toBeUndefined();
+  },
+);
+
+test("Captain dependencies are self-references, closed parent edges can link distinct tasks", async () => {
+  const { host } = await captainSession();
+  const { manifest, raw } = fixture();
+  const run = (kind: string, apply: boolean) =>
+    host.server.store.migrateReferences(
+      JSON.stringify({
+        ...manifest,
+        dependencies: [
+          {
+            kind,
+            sourceTaskId: "closed",
+            sourceKey: "BBP-8",
+            targetTaskId: "old",
+            targetKey: "BBP-3",
+            unresolved: false,
+          },
+        ],
+      }),
+      raw,
+      apply,
+    );
+  for (const kind of ["ask", "pending_crew", "ship_work", "fallback"])
+    for (const apply of [false, true])
+      expect(() => run(kind, apply)).toThrow("invalid single-task dependency");
+  expect(run("closed_parent", false).totalTasks).toBe(2);
+});
+
+test("tell preflights each normalized native key just once", async () => {
+  const v2 = new V2Fake();
+  const { as, dispatch } = await captainSession({ tasksMode: "v2", v2 });
+  await dispatch("BBP-3");
+  v2.links.at(-1)!.liveStatus = "working";
+  v2.calls = [];
+  const result = await as(["tell", "BBP-3", "bbp-3", "BBP-3", "--message", "Hello", "--json"]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).results).toHaveLength(1);
+  expect(v2.calls.filter((method) => method === "v2GetTaskByKey")).toHaveLength(1);
+});
+
+test("tell limits concurrent native lookups to four before matching crew", async () => {
+  const v2 = new V2Fake();
+  const { as } = await captainSession({ tasksMode: "v2", v2 });
+  const keys = Array.from({ length: 9 }, (_, i) => "BBP-" + (i + 100));
+  for (const [i, key] of keys.entries()) v2.tasks.push({ ...v2.tasks[0]!, id: uuid(i + 100), key });
+  const handle = v2.handle.bind(v2);
+  let pending = 0,
+    peak = 0;
+  v2.handle = async (method, input) => {
+    if (method !== "v2GetTaskByKey") return handle(method, input);
+    peak = Math.max(peak, ++pending);
+    await new Promise((resolve) => setImmediate(resolve));
+    pending--;
+    return handle(method, input);
+  };
+  const result = await as(["tell", ...keys, "--message", "Hello"]);
+  expect(result.stderr).toContain("no live");
+  expect(v2.calls.filter((method) => method === "v2GetTaskByKey")).toHaveLength(keys.length);
+  expect(peak).toBe(4);
 });

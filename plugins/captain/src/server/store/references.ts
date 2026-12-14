@@ -129,6 +129,12 @@ function indexManifest(m: Manifest) {
   }
   for (const d of m.dependencies) {
     check(
+      d.kind === "closed_parent" ||
+        (d.sourceTaskId === d.targetTaskId && d.sourceKey === d.targetKey),
+      "invalid single-task dependency " + d.kind,
+    );
+
+    check(
       ids.get(d.sourceTaskId)?.legacyKey === d.sourceKey &&
         ids.get(d.targetTaskId)?.legacyKey === d.targetKey,
       "orphan dependency",
@@ -214,6 +220,7 @@ const active: Record<string, string> = {
 };
 type Row = {
   rid: number;
+  dimension?: string;
   task_id?: string | null;
   task_key?: string | null;
   comment_id?: string | null;
@@ -236,7 +243,7 @@ function resolveRow(db: Database, table: string, row: Row, { ids, keys, comments
       : row.task_key != null
         ? keys.get(row.task_key)
         : comment?.task;
-  if (!task && table === "notices" && oldComment) {
+  if (table === "notices" && oldComment) {
     const report = db
       .prepare<[string], { task_id: string }>("SELECT task_id FROM crew_reports WHERE comment_id=?")
       .get(oldComment);
@@ -247,6 +254,7 @@ function resolveRow(db: Database, table: string, row: Row, { ids, keys, comments
     "orphan or ambiguous " + table + " row " + row.rid,
   );
 
+  check(!comment || comment.task === task, "conflicting comment ownership " + oldComment);
   return { task, oldComment, comment };
 }
 function destination(db: Database, table: string, row: Row, index: Index) {
@@ -255,11 +263,11 @@ function destination(db: Database, table: string, row: Row, index: Index) {
   const { task, oldComment, comment } = match;
   const dest = task.status === "migrated" ? task : null;
   check(dest || !row.busy, "active " + table + " references excluded " + task.legacyKey);
-  check(!dest || !oldComment || comment?.task === task, "orphan comment " + oldComment);
+  check(!dest || !oldComment || comment, "orphan comment " + oldComment);
   const locator = task.status === "excluded" ? JSON.stringify(task.archiveLocator) : null;
   const issue = dest?.issueId ?? null,
     identifier = dest?.identifier ?? null,
-    cid = comment?.id ?? null;
+    cid = dest ? (comment?.id ?? null) : null;
 
   return { issue, identifier, locator, cid };
 }
@@ -286,39 +294,67 @@ function needsUpdate(
   return true;
 }
 
-function legacyColumns(table: string) {
-  return table === "notices"
-    ? "key"
-    : table === "asks" || table === "notes"
-      ? "task_key"
-      : table === "crew_reports"
-        ? "task_id,task_key,comment_id"
-        : "task_id,task_key";
+// The final unique tuples include existing native-only rows and each planned
+// destination exactly once. A replay of a row never competes with itself.
+const dimensions: Record<string, string> = {
+  task_owners: "captain_id",
+  issue_threads: "thread_id",
+  issue_verdicts: "field",
+};
+function referenceRows(db: Database, table: string, busy: string) {
+  const columns = [
+    "rowid AS rid",
+    "linear_issue_id",
+    "linear_issue_key",
+    "excluded_archive_locator",
+    "(" + busy + ") AS busy",
+  ];
+  if (table === "notices") columns.push("key");
+  else columns.push("task_key");
+  if (table !== "asks" && table !== "notes" && table !== "notices") columns.push("task_id");
+  if (table === "crew_reports") columns.push("comment_id");
+  if (table === "crew_reports" || table === "notices") columns.push("linear_comment_id");
+  const dimension = dimensions[table];
+  if (dimension) columns.push(dimension + " AS dimension");
+  return db.prepare<[], Row>(`SELECT ${columns.join(",")} FROM ${table}`).all();
+}
+type Destination = ReturnType<typeof destination>;
+function reserveDestination(seen: Set<string>, table: string, row: Row, dest: Destination) {
+  const issue = dest?.issue ?? row.linear_issue_id;
+  const comment = dest?.cid ?? row.linear_comment_id;
+  const unique =
+    table === "crew_reports"
+      ? comment
+      : row.dimension !== undefined && issue
+        ? JSON.stringify([row.dimension, issue])
+        : null;
+  if (unique == null) return;
+  check(!seen.has(unique), "duplicate native destination in " + table + " at row " + row.rid);
+  seen.add(unique);
 }
 function migrateRows(db: Database, index: Index, apply: boolean) {
   const tables: Record<string, number> = {};
-  let changed = 0;
+  const writes: Array<() => void> = [];
   for (const [table, busy] of Object.entries(active)) {
-    const legacy = legacyColumns(table);
-    const rows = db
-      .prepare<[], Row>(
-        `SELECT rowid AS rid,${legacy},linear_issue_id,linear_issue_key,excluded_archive_locator,${table === "notices" || table === "crew_reports" ? "linear_comment_id," : ""}(${busy}) AS busy FROM ${table}`,
-      )
-      .all();
+    const rows = referenceRows(db, table, busy);
     tables[table] = rows.length;
+    const seen = new Set<string>();
     const withComment = table === "notices" || table === "crew_reports";
     const update = db.prepare(
       `UPDATE ${table} SET linear_issue_id=?,linear_issue_key=?,excluded_archive_locator=?${withComment ? ",linear_comment_id=?" : ""} WHERE rowid=?`,
     );
     for (const row of rows) {
       const dest = destination(db, table, row, index);
+      reserveDestination(seen, table, row, dest);
       if (!dest || !needsUpdate(row, dest, table)) continue;
       const { issue, identifier, locator, cid } = dest;
-      changed++;
-      if (apply) update.run(issue, identifier, locator, ...(withComment ? [cid] : []), row.rid);
+      writes.push(() =>
+        update.run(issue, identifier, locator, ...(withComment ? [cid] : []), row.rid),
+      );
     }
   }
-  return { tables, changed };
+  if (apply) for (const write of writes) write();
+  return { tables, changed: writes.length };
 }
 export function referenceStore(db: Database, native: boolean) {
   // Invalidate the verified index if a maintenance edit touches the sealed body.

@@ -373,6 +373,7 @@ export function toNoteItem(note: Note, captainProjectId: string | null): NoteIte
     text: note.text,
     detail: note.detail,
     task: note.taskKey,
+    ...(note.issueId ? { issueId: note.issueId } : {}),
     since: note.postedAt,
     messageSeq: visibleMessageSeq(note.messageSeq),
     captainProjectId: captainProjectId === "" ? null : captainProjectId,

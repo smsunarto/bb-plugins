@@ -25,6 +25,7 @@ import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { crewState } from "../status.ts";
 import type { CrewRule } from "../store.ts";
+import { mapLimit } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
@@ -50,15 +51,23 @@ async function resolveCrew(
   blockers: Blocker[],
 ) {
   const refs = new Map<string, { id: string; key: string }>();
-  if (deps.native)
-    await Promise.all(
-      targets
-        .filter((k) => !THREAD_ID.test(k.trim()))
-        .map(async (k) => {
-          const task = await requireTask(deps, captain, k, issue);
-          refs.set(k.trim().toUpperCase(), task);
+  if (deps.native) {
+    targets = [
+      ...new Set(
+        targets.map((raw) => {
+          const target = raw.trim();
+          return THREAD_ID.test(target) ? target : target.toUpperCase();
         }),
+      ),
+    ];
+    await mapLimit(
+      targets.filter((k) => !THREAD_ID.test(k)),
+      4,
+      async (key) => {
+        refs.set(key, await requireTask(deps, captain, key, issue));
+      },
     );
+  }
   const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
   return stalled
     ? crew.filter(

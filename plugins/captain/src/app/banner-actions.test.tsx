@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../contract/queue.ts";
+import { withTaskSessions } from "./banner.tsx";
 import { directActions, formSelector, openLink } from "./banner-actions.tsx";
 import {
   CAPTAIN,
@@ -781,4 +782,30 @@ describe("the form a plan-mode row opens", () => {
     expect(formSelector({ ...base, plan: "1. Do it." })).toBe('[data-testid="plan-review-banner"]');
     expect(formSelector({ ...base, plan: null })).toBe('[data-testid="approval-banner"]');
   });
+});
+
+test("banner joins by UUID even when identifiers collide or change, keeping legacy key fallback separate", () => {
+  const a = "00000000-0000-4000-8000-000000000003",
+    b = "00000000-0000-4000-8000-000000000042";
+  const task = "BBP-3";
+  const ask = makeAsk({ askKind: "access", task, issueId: a });
+  const note = makeNote({ noteKind: "blocker", task, issueId: b });
+  const first = { ...browserRef(), threadId: "thr_a" };
+  const second = { ...browserRef(), threadId: "thr_b" };
+  const legacy = { ...browserRef(), threadId: "thr_legacy" };
+  for (const current of [task, "NEW-3"]) {
+    const sessions = [
+      { task: current, issueId: a, browser: first },
+      { task, issueId: b, browser: second },
+      { task, browser: legacy },
+    ];
+    expect(
+      withTaskSessions([ask, note, makeAsk({ askKind: "access", task })], sessions),
+    ).toMatchObject([
+      { task, browser: first },
+      { task, browser: second },
+      { task, browser: legacy },
+    ]);
+  }
+  expect(withTaskSessions([ask], [{ task, issueId: b, browser: second }])).toEqual([ask]);
 });
