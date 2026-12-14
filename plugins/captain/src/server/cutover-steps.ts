@@ -8,6 +8,40 @@ import { hashImage, type Step, type Target } from "./store/cutover.ts";
 import type { Manifest } from "./store/references.ts";
 import type { sessions } from "./cutover-inventory.ts";
 
+// Markdown and inline code are opaque, but a quote in the surrounding prose
+// can span them. Protect prose only after finding the matching closer.
+function markdownPieces(original: string) {
+  const pieces: { text: string; protected: boolean }[] = [];
+  const starts = new Map<string, number>();
+  function inline(text: string, protectedSpan: boolean) {
+    if (text === "“" || text === "‘") starts.set(text === "“" ? "”" : "’", pieces.length);
+    const start = starts.get(text);
+    if (start !== undefined) {
+      for (let i = start; i < pieces.length; i++) pieces[i]!.protected = true;
+      starts.delete(text);
+    }
+    pieces.push({ text, protected: protectedSpan });
+  }
+  let fence = "";
+  for (const line of original.split(/(?<=\n)/u)) {
+    if (fence) {
+      pieces.push({ text: line, protected: true });
+      if (line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0]!, "")) fence = "";
+      continue;
+    }
+    fence = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1] ?? "";
+    if (fence || /^\s*>/u.test(line)) {
+      pieces.push({ text: line, protected: true });
+      continue;
+    }
+    const spans = line.split(/("(?:\\.|[^"\\\n])*"|(?<!\w)'[^'\n]*'|`[^`\n]*`|[“”‘’])/gu);
+    spans.forEach((text, i) => {
+      if (text) inline(text, i % 2 === 1);
+    });
+  }
+  return pieces;
+}
+
 function rewriter(m: Manifest, warnings: Set<string>) {
   const keys = new Map<string, string>(),
     urls = new Map<string, string>(),
@@ -36,7 +70,6 @@ function rewriter(m: Manifest, warnings: Set<string>) {
     return k;
   }
   function text(id: string, original: string) {
-    let fence = "";
     function replace(line: string) {
       return line.replace(token, (k: string, i: number) => {
         const url = k.includes("/plugins/scott-tasks/tasks/task/");
@@ -49,40 +82,10 @@ function rewriter(m: Manifest, warnings: Set<string>) {
         return dest ?? file ?? warn(id, k);
       });
     }
-    const result: string[] = [];
-    const prose: string[] = [];
-    function flush() {
-      if (!prose.length) return;
-      const block = prose.join("\n");
-      prose.length = 0;
-      if (id.endsWith(".json")) {
-        result.push(replace(block));
-        return;
-      }
-      // Straight quotes, apostrophes and inline code end on their line.
-      // Only paired typographic quotes may protect multiple lines of prose.
-      result.push(
-        block
-          .split(/("(?:\\.|[^"\\\n])*"|(?<!\w)'[^'\n]*'|“[^“”]*”|‘[^‘’]*’|`[^`\n]*`)/gu)
-          .map((part, i) => (i % 2 ? part : replace(part)))
-          .join(""),
-      );
-    }
-    for (const line of original.split("\n")) {
-      if (fence) {
-        if (line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0]!, "")) fence = "";
-        result.push(line);
-        continue;
-      }
-      const start = /^\s*(`{3,}|~{3,})/u.exec(line);
-      if (start || /^\s*>/u.test(line)) {
-        flush();
-        fence = start?.[1] ?? "";
-        result.push(line);
-      } else prose.push(line);
-    }
-    flush();
-    return result.join("\n");
+    if (id.endsWith(".json")) return replace(original);
+    return markdownPieces(original)
+      .map((piece) => (piece.protected ? piece.text : replace(piece.text)))
+      .join("");
   }
   function path(id: string, destinations: Map<string, Set<string>>) {
     const repo = /^repos\/([A-Z0-9]+)\.md$/u.exec(id)?.[1];

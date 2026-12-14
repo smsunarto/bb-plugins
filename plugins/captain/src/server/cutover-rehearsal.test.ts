@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { captainSession, writeDrive } from "../../test/test-host.ts";
+import { captainSession, queuedRow, writeDrive } from "../../test/test-host.ts";
 import { bound, task, uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import { MIGRATIONS } from "./store.ts";
 
@@ -530,3 +530,126 @@ test.each(["link", "report"])(
     expect(notice(captainId)).toContain("+6 more");
   },
 );
+
+test.each([false, true])(
+  "a skipped catch-up ignores the old queued wake, including when drained to history (%s)",
+  async (drain) => {
+    const { host, captainId, freeze, ok, run, db } = await fixture();
+    const r = host.server.store.allRoutines().find((row) => row.automationId)!;
+    const fire = () =>
+      host.server.routines.fire(r.id, { automationId: r.automationId!, runId: null });
+    host.busy.add(captainId);
+    expect((await fire()).state).toBe("queued");
+    const old = host.queued.get(captainId)![0]!;
+    await freeze(true);
+    expect((await fire()).state).toBe("skipped");
+    await ok("apply");
+    await ok("rollback");
+    await freeze(false);
+    const kind = "routine:" + r.id + ":" + db().missedSchedules()[0]!.missedRunId;
+    for (let i = 0; i < 2; i++) {
+      expect((await run("recover")).stdout).toContain("retry skipped routine");
+      expect(db().recovery(captainId, kind)).toBeUndefined();
+    }
+    host.busy.delete(captainId);
+    host.queued.delete(captainId);
+    if (drain)
+      host.events.set(captainId, [
+        ...(host.events.get(captainId) ?? []),
+        { type: "message", createdAt: host.now(), data: { text: old.text } },
+      ]);
+    expect((await ok("recover")).resumed).toEqual([r.id]);
+    expect((await ok("recover")).resumed).toEqual([]);
+    expect(db().recovery(captainId, kind)?.ack_at).toBeTypeOf("number");
+  },
+);
+
+test.each(["prior", "failed_exhausted", "queued"])(
+  "only a new pending queue row proves receipt (%s)",
+  async (state) => {
+    const { host, captainId, freeze, ok, run, db } = await fixture();
+    await freeze(true);
+    await ok("apply");
+    await ok("switch", "--mode", "v2");
+    await host.reload();
+    const old = queuedRow("qm_old", "old", { kind: "turn" });
+    host.queued.set(captainId, [old]);
+    host.sendFails.add(captainId);
+    expect((await run("recover")).exitCode).not.toBe(0);
+    const receipt = db().recovery(captainId, "switch")!;
+    expect(JSON.parse(receipt.prior_queued)).toEqual([old.id]);
+    const match = queuedRow(state === "prior" ? old.id : "qm_new", receipt.message, {
+      kind: "turn",
+    });
+    if (state === "failed_exhausted") match.state = state;
+    host.queued.set(captainId, [match]);
+    host.sendFails.clear();
+    await ok("recover");
+    expect(
+      host.sent.filter((s) => s.threadId === captainId && s.text === receipt.message),
+    ).toHaveLength(state === "queued" ? 0 : 1);
+  },
+);
+
+test("the v1 delivery at switch survives reload and a repeated native switch", async () => {
+  const { host, thread, sql, freeze, ok, db } = await fixture();
+  sql.exec("DELETE FROM crew_reports");
+  await freeze(true);
+  await ok("apply");
+  const comment = host.report(key, thread);
+  expect(comment.delivery.state).toBe("delivered");
+  expect(await ok("inventory")).not.toHaveProperty("snapshots");
+  await ok("switch", "--mode", "v2");
+  const evidence = db().legacySnapshot();
+  expect(evidence).toEqual([
+    {
+      threadId: thread,
+      taskId: host.tasks.tasks[0]!.id,
+      lastNotifyingComment: {
+        id: comment.id,
+        createdAt: comment.createdAt,
+        delivery: comment.delivery,
+      },
+    },
+  ]);
+  await host.reload();
+  await ok("switch", "--mode", "v2");
+  expect(db().legacySnapshot()).toEqual(evidence);
+  await freeze(false);
+  await ok("recover");
+  expect(host.sent.filter((s) => s.text.includes("freeze-refused"))).toHaveLength(0);
+});
+
+test("a legacy attachment alone restores role-only crew and Captain key maps", async () => {
+  const { host, thread, captainId, sql, freeze, ok } = await fixture();
+  host.metadata.delete(thread + " captain");
+  sql.exec("DELETE FROM issue_threads;DELETE FROM crew_reports;DELETE FROM task_owners");
+  await freeze(true);
+  expect((await ok("inventory")).dependencies).toContainEqual(
+    expect.objectContaining({ kind: "pending_crew", sourceKey: key }),
+  );
+  await ok("apply");
+  await ok("switch", "--mode", "v2");
+  await host.reload();
+  await freeze(false);
+  await ok("recover");
+  for (const id of [captainId, thread]) {
+    const notice = host.sent.find((s) => s.threadId === id && s.text.includes("Refresh NOTES"))!;
+    expect(notice.text).toContain(key + " → BBP-3 (--issue " + uuid(3) + ")");
+    expect(notice.text.match(/ → /gu)).toHaveLength(1);
+  }
+});
+
+test("paired historical quotes span opaque citations and fences without leaking their quote marks", async () => {
+  const { freeze, ok, path, read } = await fixture();
+  const citation = "“History\n" + key + "\n> cited text\nends”\n";
+  const fenced = "‘Before\r\n" + key + "\r\n~~~\r\n’\r\n~~~\r\n" + key + "\r\nends’\r\n";
+  const opaque = '> “unmatched\n```\n“\n```\n`“` "“"\n';
+  const input = citation + key + "\n" + fenced + opaque + key + "”";
+  writeFileSync(path("NOTES.md"), input);
+  await freeze(true);
+  await ok("apply");
+  expect(read("NOTES.md")).toBe(citation + "BBP-3\n" + fenced + opaque + "BBP-3”");
+  await ok("rollback");
+  expect(read("NOTES.md")).toBe(input);
+});

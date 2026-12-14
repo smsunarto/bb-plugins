@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { ensureColumns, type Database } from "./migrations.ts";
+import type { CrewRow } from "../tasks-client.ts";
 
+export type LegacyEvidence = Pick<CrewRow, "threadId" | "lastNotifyingComment"> & {
+  taskId: string;
+};
 export type Mode = "v1" | "v2";
 type State = {
   tasksMode: Mode;
@@ -32,8 +36,15 @@ export function cutoverTables(db: Database) {
  state TEXT DEFAULT 'pending',writing TEXT, UNIQUE(kind,captain,id));
  CREATE TABLE IF NOT EXISTS cutover_recoveries(
  thread_id TEXT,kind TEXT,message TEXT,ack_at INTEGER,after_seq INTEGER NOT NULL DEFAULT -1,PRIMARY KEY(thread_id,kind));`);
-  ensureColumns(db, "cutover_recoveries", ["after_seq INTEGER NOT NULL DEFAULT -1"]);
-  const state = () => db.prepare<[], State>("SELECT * FROM cutover_state").get()!;
+  ensureColumns(db, "cutover_state", ["legacy_snapshot TEXT NOT NULL DEFAULT '[]'"]);
+  ensureColumns(db, "cutover_recoveries", [
+    "after_seq INTEGER NOT NULL DEFAULT -1",
+    "prior_queued TEXT NOT NULL DEFAULT '[]'",
+  ]);
+  const state = () =>
+    db
+      .prepare<[], State>("SELECT tasksMode,phase,rollback_closed_at,warnings FROM cutover_state")
+      .get()!;
   const close = () =>
     db
       .prepare("UPDATE cutover_state SET rollback_closed_at=? WHERE rollback_closed_at IS NULL")
@@ -100,8 +111,7 @@ export function cutoverTables(db: Database) {
       ).run(JSON.stringify(warnings));
     }),
     steps: () => db.prepare<[], Saved>("SELECT * FROM cutover_steps ORDER BY seq").all(),
-    mode: (mode: Mode) =>
-      db.prepare("UPDATE cutover_state SET tasksMode=? WHERE tasksMode<>?").run(mode, mode),
+    ...modeTables(db),
     phase: (phase: State["phase"]) =>
       db.prepare("UPDATE cutover_state SET phase=? WHERE phase<>?").run(phase, phase),
     mark: (seq: number, status: Saved["state"], writing: string | null) =>
@@ -223,17 +233,48 @@ function recoveries(db: Database) {
   return {
     recovery: (id: string, kind: string) =>
       db
-        .prepare<[string, string], { message: string; ack_at: number | null; after_seq: number }>(
-          "SELECT message,ack_at,after_seq FROM cutover_recoveries WHERE thread_id=? AND kind=?",
+        .prepare<
+          [string, string],
+          { message: string; ack_at: number | null; after_seq: number; prior_queued: string }
+        >(
+          "SELECT message,ack_at,after_seq,prior_queued FROM cutover_recoveries WHERE thread_id=? AND kind=?",
         )
         .get(id, kind),
-    remember: (id: string, kind: string, message: string, afterSeq: number) =>
+    remember: (
+      id: string,
+      kind: string,
+      message: string,
+      afterSeq: number,
+      priorQueued: string[],
+    ) =>
       db
-        .prepare("INSERT INTO cutover_recoveries VALUES(?,?,?,NULL,?)")
-        .run(id, kind, message, afterSeq),
+        .prepare(
+          "INSERT INTO cutover_recoveries(thread_id,kind,message,after_seq,prior_queued) VALUES(?,?,?,?,?)",
+        )
+        .run(id, kind, message, afterSeq, JSON.stringify(priorQueued)),
+    forget: (id: string, kind: string) =>
+      db
+        .prepare("DELETE FROM cutover_recoveries WHERE thread_id=? AND kind=? AND ack_at IS NULL")
+        .run(id, kind),
     ack: (id: string, kind: string) =>
       db
         .prepare("UPDATE cutover_recoveries SET ack_at=? WHERE thread_id=? AND kind=?")
         .run(Date.now(), id, kind),
+  };
+}
+function modeTables(db: Database) {
+  return {
+    legacySnapshot(): LegacyEvidence[] {
+      const row = db
+        .prepare<[], { legacy_snapshot: string }>("SELECT legacy_snapshot FROM cutover_state")
+        .get()!;
+      return JSON.parse(row.legacy_snapshot);
+    },
+    switchFromLegacy: (snapshot: LegacyEvidence[]) =>
+      db
+        .prepare("UPDATE cutover_state SET tasksMode='v2',legacy_snapshot=?")
+        .run(JSON.stringify(snapshot)),
+    mode: (mode: Mode) =>
+      db.prepare("UPDATE cutover_state SET tasksMode=? WHERE tasksMode<>?").run(mode, mode),
   };
 }

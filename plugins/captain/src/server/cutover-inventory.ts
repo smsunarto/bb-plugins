@@ -92,7 +92,7 @@ export async function inventory(d: CommandDeps, groups?: Groups, sealed?: Manife
   if (leases.guarded || leases.activity.length)
     blockers.push("active leases " + JSON.stringify(leases));
   const { phase, tasksMode, rollback_closed_at } = store.cutover.state();
-  return {
+  const report = {
     phase,
     tasksMode,
     rollback_closed_at,
@@ -107,6 +107,7 @@ export async function inventory(d: CommandDeps, groups?: Groups, sealed?: Manife
     blockers,
     drained: !blockers.length,
   };
+  return { report, snapshots };
 }
 
 type Groups = Awaited<ReturnType<typeof sessions>>;
