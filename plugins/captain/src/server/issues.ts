@@ -1,3 +1,4 @@
+import { mapLimit } from "./deadline.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { presetRung } from "./ladder.ts";
@@ -191,6 +192,7 @@ function carry(
   at: number,
 ): IssueThread[] {
   const threadIds = [...new Set([...rows.map((row) => row.threadId), ...options.full])];
+  if (store.native) return store.issueThreadsOf(threadIds);
   const known = new Map(
     store
       .issueThreadsOf(threadIds)
@@ -415,6 +417,32 @@ export function createIssues(deps: IssuesDeps) {
             );
       const facts = new Map<string, TaskFacts>();
       for (const row of rows) facts.set(row.task.id, factsOf(row));
+      if (deps.store.native && captainId && deps.tasks.forCaptain) {
+        const scoped = deps.tasks.forCaptain(captainId);
+        const missing = new Set(
+          bindings
+            .filter(
+              (b) => b.captainId === captainId && b.liveStatus !== DETACHED && !facts.has(b.taskId),
+            )
+            .map((b) => b.taskId),
+        );
+        await mapLimit(
+          [...missing],
+          4,
+          async (id) => {
+            const task = await scoped.getTask(id).catch(() => null);
+            if (task) facts.set(id, { task, parentUpdatedAt: null });
+          },
+          signal,
+        );
+        signal?.throwIfAborted();
+        return join(
+          deps.store,
+          threadIds,
+          deps.store.issueThreadsOf(threadIds).filter((b) => b.captainId === captainId),
+          facts,
+        );
+      }
       return join(deps.store, threadIds, bindings, facts);
     },
     /** These tasks' verdicts from Captain's store, by task id. */

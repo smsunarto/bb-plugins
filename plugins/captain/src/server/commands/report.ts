@@ -52,6 +52,27 @@ async function boundCrew(
   if ((deps.native ? meta.issueId : meta.taskId) !== task.id) {
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
   }
+  if (!deps.store.native) return legacyBinding(deps, captain, task, threadId, refuse);
+  const role = deps.store.crewRole(threadId);
+  const bound = deps.store.issueThreadsOf([threadId]).find((entry) => entry.taskId === task.id);
+  if (
+    !role ||
+    role.captainId !== captain.threadId ||
+    role.role !== meta.role ||
+    bound?.captainId !== captain.threadId ||
+    bound.role !== role.role
+  )
+    throw refuse("missing or conflicting local crew binding");
+  return { threadId, captain, task, presetName: bound.presetName };
+}
+
+async function legacyBinding(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  threadId: string,
+  refuse: (reason: string) => Refusal,
+) {
   const role = deps.store.crewRole(threadId);
   const bound = deps.store.issueThreadsOf([threadId]).find((entry) => entry.taskId === task.id);
   const owner = role?.captainId ?? bound?.captainId ?? null;
@@ -76,11 +97,21 @@ async function postComment(
   task: TasksTask,
   threadId: string,
   body: string,
+  wake: string | null,
 ): Promise<string> {
   try {
     const { id } = await tasksFor(deps.tasks, captainId).createComment({
       taskId: task.id,
       body,
+      ...(deps.store.native
+        ? {
+            evidence: {
+              kind: wake === null ? ("milestone" as const) : ("report" as const),
+              role: deps.store.crewRole(threadId)!.role,
+              wake,
+            },
+          }
+        : {}),
       author: `agent (${threadId})`,
       threadId,
     });
@@ -147,20 +178,29 @@ export function reportCommand(deps: CommandDeps) {
           if (body.trim() === "") {
             refuseWith("the report is blank", "pass the report's text");
           }
-          const commentId = await postComment(deps, captain.threadId, task, threadId, body);
-          const firstLine = reportFirstLine(body);
-          const report = deps.store.postReport({
+          const commentId = await postComment(
+            deps,
+            captain.threadId,
+            task,
             threadId,
-            taskId: task.id,
-            taskKey: task.key,
-            commentId,
-            firstLine,
-            createdAt: deps.now(),
-            wake: {
-              captainId: captain.threadId,
-              text: wakeLine({ taskKey: task.key, body, threadId, presetName }),
-            },
-          });
+            body,
+            wakeLine({ taskKey: task.key, body, threadId, presetName }),
+          );
+          const firstLine = reportFirstLine(body);
+          const report = deps.store.native
+            ? deps.store.crewReport(deps.store.reportForComment(commentId)!)!
+            : deps.store.postReport({
+                threadId,
+                taskId: task.id,
+                taskKey: task.key,
+                commentId,
+                firstLine,
+                createdAt: deps.now(),
+                wake: {
+                  captainId: captain.threadId,
+                  text: wakeLine({ taskKey: task.key, body, threadId, presetName }),
+                },
+              });
           // Not tied to the caller: a send cut off by a disconnect may still land,
           // and a retry the check then sends would wake the Captain twice.
           const delivery = isOwnedReport(report)
@@ -226,17 +266,18 @@ export function milestoneCommand(deps: CommandDeps) {
         if (body.trim() === "") {
           refuseWith("the milestone is blank", "pass --body with one line");
         }
-        const commentId = await postComment(deps, captain.threadId, task, threadId, body);
+        const commentId = await postComment(deps, captain.threadId, task, threadId, body, null);
         // A milestone changes no read: crew and task reads count notifying reports only.
-        deps.store.postReport({
-          threadId,
-          taskId: task.id,
-          taskKey: task.key,
-          commentId,
-          firstLine: reportFirstLine(body),
-          createdAt: deps.now(),
-          wake: null,
-        });
+        if (!deps.store.native)
+          deps.store.postReport({
+            threadId,
+            taskId: task.id,
+            taskKey: task.key,
+            commentId,
+            firstLine: reportFirstLine(body),
+            createdAt: deps.now(),
+            wake: null,
+          });
         return render(
           [
             {

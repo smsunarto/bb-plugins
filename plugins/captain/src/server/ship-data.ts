@@ -86,6 +86,7 @@ export type ShipPrepared =
   | { ok: false; blockers: Blocker[] };
 
 export type ShipDataProvider = {
+  hasCommit?: (repo: string, head: string, signal: AbortSignal) => Promise<boolean>;
   readRepoInfo(repo: string, signal: AbortSignal): Promise<ShipRepoInfo>;
   readPullRequest(
     repo: string,
@@ -131,9 +132,94 @@ export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isF
   return DIRECT_SHIP_OWNERS.has(owner) || DIRECT_SHIP_REPOS.has(lower);
 }
 
+// Continuations use the marker's content column, relative to its parent.
+// Keep original lines for field matching: quoted text cannot set ship policy.
+type Container = number | "quote";
+function continuation(line: string, stack: Container[]) {
+  let depth = 0;
+  for (const container of stack) {
+    if (container === "quote") {
+      const quote = /^ {0,3}> ?/u.exec(line);
+      if (!quote) break;
+      line = line.slice(quote[0].length);
+    } else {
+      if (line.trim() && !line.startsWith(" ".repeat(container))) break;
+      line = line.slice(container);
+    }
+    depth++;
+  }
+  return { depth, line };
+}
+const thematicBreak = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/u;
+function openContainers(line: string, stack: Container[], inParagraph: boolean) {
+  const initialDepth = stack.length;
+  while (line) {
+    const quote = /^ {0,3}> ?/u.exec(line);
+    if (quote) {
+      stack.push("quote");
+      line = line.slice(quote[0].length);
+      continue;
+    }
+    if (thematicBreak.test(line)) break;
+    const marker = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])( +|$)/u.exec(line);
+    if (!marker) break;
+    // CommonMark 5.2: only a nonempty item (ordered start 1) interrupts prose.
+    if (
+      inParagraph &&
+      stack.length === initialDepth &&
+      (marker[0].length === line.length || (marker[1] !== undefined && Number(marker[1]) !== 1))
+    )
+      break;
+    const spaces = marker[2]!.length;
+    const width = marker[0].length - spaces + (spaces >= 1 && spaces <= 4 ? spaces : 1);
+    stack.push(width);
+    line = line.slice(width);
+  }
+  return line;
+}
+function expandTabs(line: string) {
+  if (!line.includes("\t")) return line;
+  let extra = 0;
+  return line.replace(/\t/gu, (_, offset: number) => {
+    const width = 4 - ((offset + extra) % 4);
+    extra += width - 1;
+    return " ".repeat(width);
+  });
+}
+function outsideFences(text: string | null | undefined) {
+  let fence = "";
+  let inParagraph = false;
+  const stack: Container[] = [];
+  const lines: string[] = [];
+  for (const raw of text?.split(/\r\n?|\n/u) ?? []) {
+    const expanded = expandTabs(raw);
+    const { line, depth } = continuation(expanded, stack);
+    if (depth < stack.length) {
+      stack.length = depth;
+      inParagraph = false;
+      fence = "";
+    }
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,}) *$/u.exec(line);
+      if (close?.[1]?.startsWith(fence)) fence = "";
+      continue;
+    }
+    const content = openContainers(line, stack, inParagraph);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
+    if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) fence = match[1]!;
+    else lines.push(raw);
+    inParagraph =
+      !fence &&
+      !!content.trim() &&
+      !thematicBreak.test(content) &&
+      !/^ {0,3}(?:#{1,6}(?: |$)|[=-]+ *$)/u.test(content);
+  }
+  return lines;
+}
+
 /** Returns all `Repo: <owner>/<repo>` lines found in `repos/<KEY>.md`. */
 export function parseRepoLinesFromDrive(markdown: string | null): string[] {
-  return (markdown?.split(/\r?\n/u) ?? []).flatMap((line) => {
+  return outsideFences(markdown).flatMap((line) => {
     const repo = /^Repo:\s*([^\s]+)\s*$/iu.exec(line.trim())?.[1];
     return repo && isSafeRepo(repo) ? [repo] : [];
   });
@@ -142,15 +228,10 @@ export function parseRepoLinesFromDrive(markdown: string | null): string[] {
 /** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
 function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
   if (!description) return null;
-  let inFence = false;
+
   const prefixRe = new RegExp(`^${label}:\\s*(.+?)\\s*$`, "iu");
-  for (const rawLine of description.split(/\r?\n/u)) {
+  for (const rawLine of outsideFences(description)) {
     const trimmed = rawLine.trim();
-    if (/^(?:```|~~~)/u.test(trimmed)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
     const match = prefixRe.exec(trimmed);
     if (match?.[1]) return match[1].trim();
   }
@@ -479,6 +560,16 @@ export function parseExactHeadPullRequest(raw: string, head: string): ShipPullRe
 
 export function createShipDataProvider(): ShipDataProvider {
   return {
+    async hasCommit(repo, head, signal) {
+      assertRepo(repo);
+      assertSha(head);
+      const result = await runGhJson(
+        ["api", `repos/${repo}/commits/${head}`],
+        z.object({ sha: z.string() }),
+        signal,
+      );
+      return result.sha.toLowerCase() === head;
+    },
     async readRepoInfo(repo, signal) {
       assertRepo(repo);
       const info = await runGhJson(
@@ -620,7 +711,7 @@ async function offCrewReviewThreads(
   threadIds: readonly string[],
 ): Promise<Set<string>> {
   const review = new Set(threadIds.filter((id) => deps.store.crewRole(id)?.role === "review"));
-  if (review.size === threadIds.length) return review;
+  if (deps.store.native || review.size === threadIds.length) return review;
   for (const { threadId, presetName } of await deps.tasks.taskThreads(taskId).catch(() => [])) {
     if (
       threadIds.includes(threadId) &&
@@ -717,6 +808,15 @@ async function refuseUnreadOwners(
   unavailableThreadIds: readonly string[],
   signal: AbortSignal,
 ): Promise<CrewThread[] | undefined> {
+  if (deps.store.native) {
+    const links = await orClassify(
+      () => deps.tasks.taskThreads(task.id),
+      "cannot verify task links",
+      "retry when Tasks is reachable",
+    );
+    verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds);
+    return undefined;
+  }
   if (unavailableThreadIds.length === 0) return undefined;
   const crew = await orClassify(
     () => readCrew(deps, captainId, signal),
@@ -904,11 +1004,11 @@ export function createShipService(provider: ShipDataProvider) {
     const prefix = taskPrefix(task.key);
     const repoPath = prefix === "" ? "repos/<KEY>.md" : `repos/${prefix}.md`;
     const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
-    const lines = parseRepoLinesFromDrive(
+    const policy =
       storageRoot && prefix
         ? deps.drive.read(join(storageRoot, captain.threadId, "repos", `${prefix}.md`))
-        : null,
-    );
+        : null;
+    const lines = parseRepoLinesFromDrive(policy);
     if (lines.length === 0) {
       refuseClassify(
         `${repoPath} has no Repo: <owner>/<repo> line`,
@@ -961,7 +1061,7 @@ export function createShipService(provider: ShipDataProvider) {
       `could not read crew threads for ${task.key}`,
       "retry once Tasks and bb threads are reachable",
     );
-    return pickDirectOrPrPath({
+    const classified = pickDirectOrPrPath({
       taskKey: task.key,
       head,
       repoInfo,
@@ -975,11 +1075,22 @@ export function createShipService(provider: ShipDataProvider) {
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
+    if (deps.store.native) {
+      verifyNativePolicy(task.description, policy, configuredRepo, repoInfo, classified);
+      await verifyReviewedHead(provider, configuredRepo, head, signal);
+    }
+    return classified;
   }
 
   async function captureSnapshot(
     deps: ShipDeps,
-    input: { task: TasksTask; head: string; verdict: ShipVerdict; classified: ClassifiedShip },
+    input: {
+      captainId: string;
+      task: TasksTask;
+      head: string;
+      verdict: ShipVerdict;
+      classified: ClassifiedShip;
+    },
     signal: AbortSignal,
   ): Promise<ShipSummary> {
     const { task, head, verdict, classified } = input;
@@ -1014,7 +1125,7 @@ export function createShipService(provider: ShipDataProvider) {
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
-      deps.tasks.listComments(task.id).catch(() => []),
+      deps.store.native ? [] : deps.tasks.listComments(task.id).catch(() => []),
     ]);
     const sourceControlKey =
       classified.path === "pr"
@@ -1029,7 +1140,9 @@ export function createShipService(provider: ShipDataProvider) {
       crewBranch: classified.crewBranch,
       pr: classified.pr,
       verdict,
-      reviewRounds: countReviewRounds(verdict, classified.reviewThreadIds, comments, head),
+      reviewRounds: deps.store.native
+        ? nativeRounds(deps.store, input.captainId, task, verdict, head)
+        : countReviewRounds(verdict, classified.reviewThreadIds, comments, head),
       note: null,
       ...compare,
       checks: checksResult.checks,
@@ -1110,7 +1223,13 @@ export function createShipService(provider: ShipDataProvider) {
           .join(" ");
         const summary = await captureSnapshot(
           deps,
-          { task: input.task, head, verdict: input.verdict, classified },
+          {
+            captainId: captain.threadId,
+            task: input.task,
+            head,
+            verdict: input.verdict,
+            classified,
+          },
           signal,
         );
         return { ok: true, classified, detail, summary };
@@ -1208,4 +1327,124 @@ async function readLiveHead(
   return currentHead === snapshot.head
     ? { status: "matched" }
     : { status: "moved", moved: { currentHead, source: target.source } };
+}
+
+export function verifyNativeOwners(
+  store: ShipDeps["store"],
+  captainId: string,
+  issue: string,
+  links: readonly { threadId: string }[],
+  unavailable: readonly string[],
+) {
+  const local = new Map(
+    store
+      .threadsOnIssue(issue)
+      .filter((b) => b.captainId === captainId)
+      .map((b) => [b.threadId, b]),
+  );
+  const linked = new Set(links.map((l) => l.threadId));
+  const missing = new Set(unavailable);
+  for (const id of new Set([...local.keys(), ...linked, ...missing])) {
+    const binding = local.get(id),
+      role = store.crewRole(id);
+    if (
+      !binding ||
+      !role ||
+      role.captainId !== captainId ||
+      role.role !== binding.role ||
+      (role.role !== "review" && (!linked.has(id) || missing.has(id)))
+    ) {
+      refuseClassify(
+        "unresolved PR owner " + id,
+        "reconcile local crew and task links before shipping",
+      );
+    }
+  }
+}
+
+function remoteMatches(line: string, path: ClassifiedShip["path"]) {
+  const remote = parseBriefRemoteLine(line);
+  if (!remote) return false;
+  if (briefRemoteSaysDirectShip(line)) return path === "direct";
+  return path === "pr" && /^(?:yes|pr|pull request|open a (?:draft )?pr)\b/iu.test(remote);
+}
+export function verifyNativePolicy(
+  brief: string | undefined,
+  policy: string | null,
+  repo: string,
+  info: ShipRepoInfo,
+  classified: ClassifiedShip,
+) {
+  const reject = (field: string) =>
+    refuseClassify(
+      field + " disagrees with trusted repository policy",
+      "reconcile the brief, Drive and PR before shipping",
+    );
+  if (repo.toLowerCase() !== info.nameWithOwner.toLowerCase()) reject("Repo");
+  if (
+    parseRepoLinesFromDrive(brief ?? null).some((name) => name.toLowerCase() !== repo.toLowerCase())
+  )
+    reject("Repo");
+  if (
+    classified.pr &&
+    parseRepoFromPrUrl(classified.pr.url)?.repo.toLowerCase() !== classified.repo.toLowerCase()
+  )
+    reject("PR repo");
+  const base = classified.pr?.baseBranch || parseBriefTargetBranch(policy) || info.defaultBranch;
+  if (!base || classified.targetBranch !== base) reject("Target branch");
+  for (const line of [policy, brief].flatMap(outsideFences)) {
+    if (/^\s*Target branch:/iu.test(line) && parseBriefTargetBranch(line) !== base)
+      reject("Target branch");
+    if (/^\s*Remote:/iu.test(line) && !remoteMatches(line, classified.path)) reject("Remote");
+  }
+}
+
+export function nativeRounds(
+  store: ShipDeps["store"],
+  captainId: string,
+  task: TasksTask,
+  verdict: ShipVerdict,
+  head: string,
+) {
+  if (verdict === "skipped") return 0;
+  if (!task.organizationId || !task.teamId)
+    refuseClassify("missing issue scope", "refresh the issue");
+  const rows = store
+    .evidence(task.organizationId, task.teamId, task.id)
+    .filter((e) => e.captainId === captainId);
+  const finals = rows.filter(
+    (e) => e.kind === "report" && e.role === "review" && e.firstLine.startsWith("Final:"),
+  );
+  const decisions = rows.filter(
+    (e) =>
+      e.kind === "verdict" &&
+      e.field === "review" &&
+      (e.value === "findings" || e.value === "passed"),
+  );
+  // prepare runs before applyVerdict. A previous local pass can also still await its comment.
+  const pending = new Set([head.toLowerCase()]);
+  for (const v of store.verdictsOf([task.id]).get(task.id) ?? []) {
+    if (v.field === "review" && v.value === "passed" && v.head) pending.add(v.head.toLowerCase());
+  }
+  for (const e of decisions)
+    if (e.value === "passed" && e.head) pending.delete(e.head.toLowerCase());
+  const extra = pending.size;
+  return Math.max(finals.length, decisions.length + extra) || null;
+}
+
+export async function verifyReviewedHead(
+  provider: Pick<ShipDataProvider, "hasCommit">,
+  configuredRepo: string,
+  head: string,
+  signal: AbortSignal,
+) {
+  if (
+    !provider.hasCommit ||
+    !(await orClassify(
+      () => provider.hasCommit!(configuredRepo, head, signal),
+      "cannot verify reviewed head",
+      "check the trusted repository",
+    ))
+  )
+    refuseClassify("missing reviewed head in " + configuredRepo, "push the reviewed commit first");
 }

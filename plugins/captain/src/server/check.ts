@@ -128,6 +128,12 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     // Retry the wakes of `bb captain report` reports a send missed. A report
     // that turns undeliverable pushes from its settle, whatever its crew is doing.
+    const recovery =
+      deps.tasks.recoverWrites && deps.store.pendingIntents().length
+        ? withDeadline(deps.tasks.recoverWrites, 10_000, signal).catch((error: unknown) => {
+            if (!signal?.aborted) deps.bb.log.warn("write recovery paused: " + errorMessage(error));
+          })
+        : null;
     await retryReports(deps, signal);
     signal?.throwIfAborted();
     const captains = deps.store
@@ -158,24 +164,16 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     });
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
-    for (const { id, attempts } of deps.store.heldComments()) {
-      if (attempts >= ANSWER_MAX_ATTEMPTS) continue;
-      signal?.throwIfAborted();
-      const ask = deps.store.ask(id);
-      if (!ask || !ask.answer) {
-        deps.store.finishComment(id);
-        continue;
-      }
-      const captain = deps.registry.get(ask.captainId);
-      if (
-        captain &&
-        !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true))
-      )
-        deps.store.finishComment(id);
-      else deps.store.failComment(id);
-    }
+    await retryHeldComments(deps, signal);
     signal?.throwIfAborted();
+    if (recovery) {
+      await recovery;
+      signal?.throwIfAborted();
+      // Deliver reports recovered during this pass without delaying previously due wakes.
+      await retryReports(deps, signal);
+    }
     const busy =
+      (deps.store.native && deps.store.pendingIntents().length > 0) ||
       deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
@@ -462,7 +460,8 @@ async function checkCaptain(
   signal.throwIfAborted();
 
   const rows = sharedRows ?? [];
-  if (rows.length > 0 && needRows.length > 0) backfillRoles(deps, captain, needRows, rows);
+  if (!deps.store.native && rows.length > 0 && needRows.length > 0)
+    backfillRoles(deps, captain, needRows, rows);
   recordCommandWaits(deps, threads, now);
   await wakeForStalls(deps, captain, collectStalls(deps, threads, rows, metaByThread, now), now);
   signal.throwIfAborted();
@@ -726,3 +725,27 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
 }
 
 export { withDeadline };
+
+// A cold native answer still needs issue discovery after the warning threshold.
+// Once reserved, the journal alone retries it, including after a restart.
+async function retryHeldComments(deps: CheckDeps, signal?: AbortSignal) {
+  for (const { id, attempts } of deps.store.heldComments()) {
+    if (!deps.store.native && attempts >= ANSWER_MAX_ATTEMPTS) continue;
+    if (deps.store.native && deps.store.ownsAnswer(id)) {
+      deps.store.finishComment(id);
+      continue;
+    }
+    signal?.throwIfAborted();
+    const ask = deps.store.ask(id);
+    if (!ask || !ask.answer) {
+      deps.store.finishComment(id);
+      continue;
+    }
+    const captain = deps.registry.get(ask.captainId);
+    if (captain && !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true)))
+      deps.store.finishComment(id);
+    else if (deps.store.native && deps.store.ownsAnswer(id)) deps.store.finishComment(id);
+    else if (deps.store.holdsComment(id) && attempts < ANSWER_MAX_ATTEMPTS)
+      deps.store.failComment(id);
+  }
+}

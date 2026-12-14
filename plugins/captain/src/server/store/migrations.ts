@@ -461,6 +461,28 @@ CREATE INDEX crew_reports_by_task_native ON crew_reports (linear_issue_id, creat
  CREATE INDEX native_notice ON notices(linear_comment_id);
  CREATE TABLE migration_manifest(version INTEGER PRIMARY KEY CHECK(version=1), body TEXT NOT NULL);
  CREATE TABLE migration_checkpoints(version INTEGER PRIMARY KEY CHECK(version=1), digest TEXT NOT NULL, audit TEXT NOT NULL);`,
+  // 57. Native write journal and original evidence.
+  `CREATE TABLE write_intents (
+ operation_id TEXT PRIMARY KEY, logical_key TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('create_task','adopt_task','comment_asked','comment_answered','comment_superseded','comment_verdict','comment_done','comment_canceled','comment_report','comment_milestone')),
+ captain_id TEXT NOT NULL, organization_id TEXT NOT NULL, team_id TEXT NOT NULL, issue_id TEXT,
+ sender_thread_id TEXT NOT NULL, sender_role TEXT, author_name TEXT NOT NULL,
+ payload_fingerprint TEXT NOT NULL, payload_json TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('pending','committed','quarantined','abandoned')),
+ quarantine_reason TEXT, warning TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+ CREATE UNIQUE INDEX write_intents_active_logical ON write_intents(logical_key) WHERE status IN ('pending','quarantined');
+ CREATE INDEX write_intents_committed ON write_intents(logical_key) WHERE status='committed';
+ CREATE INDEX write_intents_captain ON write_intents(captain_id,status,created_at);
+ CREATE TABLE captain_comments (
+ comment_id TEXT PRIMARY KEY, captain_id TEXT NOT NULL, organization_id TEXT NOT NULL, team_id TEXT NOT NULL,
+ issue_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('asked','answered','superseded','verdict','done','canceled')),
+ thread_id TEXT NOT NULL, author_name TEXT NOT NULL, first_line TEXT NOT NULL,
+ verdict_field TEXT, verdict_value TEXT, verdict_head TEXT, created_at INTEGER NOT NULL);
+ CREATE INDEX captain_comments_issue ON captain_comments(organization_id,team_id,issue_id,created_at);
+ ALTER TABLE crew_reports ADD COLUMN author_name TEXT;
+ ALTER TABLE crew_reports ADD COLUMN role TEXT;
+ ALTER TABLE crew_reports ADD COLUMN organization_id TEXT;
+ ALTER TABLE crew_reports ADD COLUMN team_id TEXT;`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

@@ -69,13 +69,13 @@ const taskSchema = z.object({
   priority: z.string().optional(),
   updatedAt: z.string(),
 });
-export type TasksTask = z.infer<typeof taskSchema>;
+export type TasksTask = z.infer<typeof taskSchema> & { organizationId?: string; teamId?: string };
 
 const attachmentSchema = z.object({
   id: z.string(),
   fileName: z.string(),
 });
-export type TasksAttachment = z.infer<typeof attachmentSchema>;
+export type TasksAttachment = z.infer<typeof attachmentSchema> & { commentId?: string | null };
 
 const snapshotTaskSchema = taskSchema.extend({ statusChangedAt: z.string().optional() });
 export type TaskFieldValue = {
@@ -123,7 +123,14 @@ export type TasksPageQuery = {
   statuses?: readonly string[];
 };
 
+export type Evidence =
+  | { kind: "asked" | "answered" | "superseded"; askId: string }
+  | { kind: "done" | "canceled"; reason: string }
+  | { kind: "verdict"; field: string; value: string; head: string | null; reason: string }
+  | { kind: "report" | "milestone"; role: string; wake: string | null };
+
 export type TasksComment = {
+  parentId?: string | null;
   id: string;
   body: string;
   authorName: string;
@@ -147,6 +154,7 @@ const taskPullRequestsSchema = z.object({
 export type TasksTaskPullRequests = z.infer<typeof taskPullRequestsSchema>;
 
 export type CreateTasksTaskInput = {
+  adoptThread?: string;
   projectId: string;
   title: string;
   description: string;
@@ -188,6 +196,14 @@ export function isStaleTasksCursor(error: unknown): boolean {
 }
 
 export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
+  reserveAskComment?: (
+    kind: "asked" | "answered",
+    task: Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">,
+    askId: string,
+    body: string,
+    author: string,
+  ) => void;
+  recoverWrites?: (signal?: AbortSignal) => Promise<void>;
   nativeCrew?: (
     threadIds: readonly string[],
     signal?: AbortSignal,
@@ -426,6 +442,7 @@ class TasksRpcClient {
 
   /** A comment that reads as the Captain's own: an agent comment from its thread. */
   createComment(input: {
+    evidence?: Evidence;
     taskId: string;
     body: string;
     author: string;

@@ -1,3 +1,4 @@
+import { journal } from "./journal.ts";
 import { referenceStore } from "./references.ts";
 import { maintenanceTables } from "../maintenance.ts";
 import { switchTables } from "./switch.ts";
@@ -58,6 +59,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">, native = false) {
 
   return {
     ...maintenanceTables(db),
+    ...journal(db),
     ...referenceStore(db, native),
     ...captainsTables(db, native),
     ...switchTables(db),

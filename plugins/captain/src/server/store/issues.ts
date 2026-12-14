@@ -256,6 +256,18 @@ export function issuesTables(db: Database, native = false) {
     mirrorIssueThread: (binding: IssueThread): void => {
       mirrorStmt.run(...issueThreadValues(binding));
     },
+    retireMovedBindings(threadId: string, from: string, target: string) {
+      db.prepare(
+        "DELETE FROM issue_threads WHERE thread_id=? AND captain_id=? AND linear_issue_id<>?",
+      ).run(threadId, from, target);
+    },
+    threadsOnIssue: (taskId: string) =>
+      db
+        .prepare<[string], RawIssueThread>(
+          `SELECT ${ISSUE_THREAD_COLS} FROM issue_threads WHERE ${idColumn}=?`,
+        )
+        .all(taskId)
+        .map(toIssueThread),
     issueThreadsOf: (threadIds: readonly string[]): IssueThread[] =>
       threadsOfStmt.all(idList(threadIds)).map(toIssueThread),
     putVerdict(v: IssueVerdict, at: number): void {

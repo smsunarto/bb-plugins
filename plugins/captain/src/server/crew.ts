@@ -233,7 +233,7 @@ export function joinCrew(
     const due = crewRole?.reportDueSince ?? null;
     const fallbackRole = roles.has(thread.id)
       ? null
-      : (meta?.role ?? (preset === undefined ? null : roleOfPreset(preset)));
+      : (meta?.role ?? (deps.store.native || preset === undefined ? null : roleOfPreset(preset)));
     return {
       thread,
       crewRole,

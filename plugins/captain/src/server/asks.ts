@@ -300,6 +300,7 @@ async function supersedeOne(
     captain,
     taskId,
     `${SUPERSEDED_ANSWER}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
+    { kind: "superseded", askId: ask.id },
   );
   if (warning !== null) notes.push(`warning: ${warning}`);
   const answered = own ? null : deps.store.ask(ask.id);
@@ -385,6 +386,21 @@ function newAskOptionBlockers(
   return fixed ? detailBlockers : [...detailBlockers, ...optionLabelBlockers(options)];
 }
 
+function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraft) {
+  if (!deps.store.native) return recordAsk(deps, captain, draft);
+  return deps.store.transaction(() => {
+    const result = recordAsk(deps, captain, draft);
+    if (!result.existing && result.task)
+      deps.tasks.forCaptain!(captain.threadId).reserveAskComment!(
+        "asked",
+        result.task,
+        result.ask.id,
+        askedComment(result.ask, result.options),
+        captain.name + " Captain",
+      );
+    return result;
+  });
+}
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
   const target = draft.task;
@@ -451,7 +467,7 @@ export async function openAsk(
   captain: Captain,
   draft: AskDraft,
 ): Promise<{ item: Item; notes: string[] }> {
-  const { ask: initial, existing, task, options } = recordAsk(deps, captain, draft);
+  const { ask: initial, existing, task, options } = recordAskAndComment(deps, captain, draft);
   let ask = initial;
   // A rerun of an open ask takes each half of the action it names; see `mergeAction`.
   if (existing !== null) {
@@ -463,9 +479,18 @@ export async function openAsk(
     }
   }
   const notes: string[] = [];
-  if (existing === null) {
+  if (existing === null || (deps.store.native && deps.store.hasAskIntent("asked", ask.id))) {
     if (task !== null) {
-      const warning = await captainComment(deps, captain, task.id, askedComment(ask, options));
+      const warning = await captainComment(
+        deps,
+        captain,
+        task.id,
+        askedComment(ask, existing?.options ?? options),
+        {
+          kind: "asked",
+          askId: ask.id,
+        },
+      );
       if (warning !== null) notes.push(`warning: ${warning}`);
     }
     deps.bb.rpc.experimental_invalidate(newAskTags(captain.threadId, ask));
@@ -651,11 +676,13 @@ export async function captainComment(
   captain: Captain,
   taskId: string,
   body: string,
+  evidence: import("./tasks-client.ts").Evidence,
 ): Promise<string | null> {
   try {
     await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).createComment({
       taskId,
       body,
+      ...(deps.tasks.recoverWrites ? { evidence } : {}),
       author: `${captain.name} Captain`,
       threadId: captain.threadId,
     });
@@ -675,8 +702,10 @@ export async function captainCommentOnce(
   captain: Captain,
   taskId: string,
   body: string,
+  evidence: import("./tasks-client.ts").Evidence,
   lookup: "best-effort" | "required" = "best-effort",
 ): Promise<string | null> {
+  if (deps.tasks.recoverWrites) return captainComment(deps, captain, taskId, body, evidence);
   const author = `${captain.name} Captain`;
   const posted = await deps.tasks
     .listComments(taskId)
@@ -684,7 +713,7 @@ export async function captainCommentOnce(
     .catch(() => null);
   if (posted === null && lookup === "required") return "warning: could not check existing comments";
   if (posted) return null;
-  const warning = await captainComment(deps, captain, taskId, body);
+  const warning = await captainComment(deps, captain, taskId, body, evidence);
   return warning === null ? null : `warning: ${warning}`;
 }
 
@@ -901,8 +930,14 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   return blockers;
 }
 
+function answerBody(ask: Ask, answer: string, feedback: string | null) {
+  const answered = answerLine(answer).full
+    ? `Answered: ${answer} (${ask.id})`
+    : `Answered (${ask.id}):\n\n${answer}`;
+  return feedback === null ? answered : `${answered}\n\n${feedback}`;
+}
 export async function postAnsweredComment(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
   ask: Ask,
   answer: string,
@@ -915,13 +950,23 @@ export async function postAnsweredComment(
     ask.issueId ? tasks.getTask(ask.issueId) : tasks.getTaskByKey(ask.taskKey)
   ).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
-  const answered = answerLine(answer).full
-    ? `Answered: ${answer} (${ask.id})`
-    : `Answered (${ask.id}):\n\n${answer}`;
-  const body = feedback === null ? answered : `${answered}\n\n${feedback}`;
+  const body = answerBody(ask, answer, feedback);
+  if (deps.store.native && !deps.store.hasAskIntent("answered", ask.id)) {
+    // A drop may have completed while discovery was awaiting Tasks. No await
+    // between the ownership check and atomic transfer to the journal.
+    if (!deps.store.holdsComment(ask.id)) return null;
+    tasks.reserveAskComment!("answered", task, ask.id, body, captain.name + " Captain");
+  }
   return replay
-    ? captainCommentOnce(deps, captain, task.id, body, "required")
-    : captainComment(deps, captain, task.id, body);
+    ? captainCommentOnce(
+        deps,
+        captain,
+        task.id,
+        body,
+        { kind: "answered", askId: ask.id },
+        "required",
+      )
+    : captainComment(deps, captain, task.id, body, { kind: "answered", askId: ask.id });
 }
 
 /**
@@ -963,24 +1008,18 @@ export async function resolveAsk(
   if (
     answer !== null &&
     ask.answer === null &&
-    deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback })
+    recordAnswer(deps, captain, ask, answer, by, feedback)
   ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-    const warning = deps.store.maintenance().enabled
-      ? null
-      : await postAnsweredComment(deps, captain, ask, answer, feedback);
-    if (warning !== null) notes.push(`warning: ${warning}`);
+    await postRecordedAnswer(deps, captain, ask, answer, feedback, notes);
   } else if (feedback !== null && feedback !== ask.feedback) {
     notes.push(
       `note: ${ask.id} was already answered, so it keeps its feedback; the new one was ignored`,
     );
   }
   const answered = requireAnswered(deps.store, ask.id);
-  if (ask.answer !== null && deps.store.retryComment(ask.id)) {
-    deps.wakeCheck();
-    notes.push("Task comment queued for retry");
-  }
+  if (ask.answer !== null) await retryAnswerComment(deps, captain, ask, notes);
   let state: Resolved["state"] = "answered";
   if (answered.answerDeliveredAt === null) {
     const warning = await deliverAnswer(deps, answered);
@@ -1084,4 +1123,77 @@ export async function dismissAsk(
   const dismissed = requireAnswered(deps.store, ask.id);
   const warning = await deliverAnswer(deps, dismissed);
   return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
+}
+
+function answerScope(deps: CommandDeps, captain: Captain, issueId: string, askId: string) {
+  const known = deps.store.answerScopes(captain.threadId, issueId, askId);
+  const migrated = deps.store.issueScope(issueId);
+  if (migrated) known.push(migrated);
+  const candidates = captain.repos.filter(
+    (r) =>
+      r.linearOrganizationId &&
+      r.linearTeamId &&
+      known.every(
+        (s) => s.organizationId === r.linearOrganizationId && s.teamId === r.linearTeamId,
+      ),
+  );
+  if (candidates.length !== 1) return null;
+  const repo = candidates[0]!;
+  return { organizationId: repo.linearOrganizationId!, teamId: repo.linearTeamId! };
+}
+
+function recordAnswer(
+  deps: CommandDeps,
+  captain: Captain,
+  ask: Ask,
+  answer: string,
+  by: ReturnType<typeof answerer>,
+  feedback: string | null,
+) {
+  const save = () => deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback });
+  const { issueId, taskKey } = ask;
+  if (!deps.store.native || !issueId || !taskKey) return save();
+  return deps.store.transaction(() => {
+    if (!save()) return false;
+    const scope = answerScope(deps, captain, issueId, ask.id);
+    if (scope)
+      deps.tasks.forCaptain!(captain.threadId).reserveAskComment!(
+        "answered",
+        { id: issueId, key: taskKey, ...scope },
+        ask.id,
+        answerBody(ask, answer, feedback),
+        captain.name + " Captain",
+      );
+    else deps.store.holdComment(ask.id);
+    return true;
+  });
+}
+
+async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask, notes: string[]) {
+  if (
+    deps.store.native &&
+    ask.answer !== null &&
+    (deps.store.hasAskIntent("answered", ask.id) || deps.store.holdsComment(ask.id)) &&
+    !deps.store.maintenance().enabled
+  ) {
+    const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true);
+    if (warning !== null) notes.push("warning: " + warning);
+    else deps.store.finishComment(ask.id);
+  } else if (ask.answer !== null && deps.store.retryComment(ask.id)) {
+    deps.wakeCheck();
+    notes.push("Task comment queued for retry");
+  }
+}
+
+async function postRecordedAnswer(
+  deps: CommandDeps,
+  captain: Captain,
+  ask: Ask,
+  answer: string,
+  feedback: string | null,
+  notes: string[],
+) {
+  if (deps.store.maintenance().enabled) return;
+  const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
+  if (warning !== null) notes.push("warning: " + warning);
 }

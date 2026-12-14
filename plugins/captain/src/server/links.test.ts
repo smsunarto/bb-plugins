@@ -811,6 +811,27 @@ test("native banner RPC carries issue UUIDs for access asks, blocker notes and c
     const id = uuid(n),
       threadId = "thr_browser" + n;
     host.addThread({ id: threadId, parentThreadId: captainId, status: "idle" });
+    host.server.store.putCrewRole({
+      threadId,
+      captainId,
+      role: "implement",
+      contractSent: true,
+      reportDueSince: null,
+      attachedAt: 1,
+    });
+    host.server.store.bindIssueThread({
+      threadId,
+      captainId,
+      taskId: id,
+      taskKey: "BBP-3",
+      role: "implement",
+      rung: 1,
+      presetName: null,
+      source: "dispatch",
+      liveStatus: "idle",
+      attachedAt: 1,
+      updatedAt: 1,
+    });
     v2.links.push({ ...v2.links[0]!, id: uuid(n + 100), taskId: id, threadId, liveStatus: "idle" });
     host.browserSessions.set(threadId, [browserSession(threadId, "ready", uuid(n + 200))]);
     const result = await as(n === 3 ? access("--issue", id) : blocker("--issue", id));

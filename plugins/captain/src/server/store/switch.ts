@@ -15,6 +15,8 @@ export const OWNER_TABLES = [
   "issue_threads",
   "crew_reports",
   "pending_adoptions",
+  "write_intents",
+  "captain_comments",
 ] as const;
 
 type Forward = { from: string; id: string; before: string[]; copy?: string };
@@ -78,6 +80,9 @@ export function switchTables(db: Database) {
     async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
       if (
         activity.has(id) ||
+        db
+          .prepare("SELECT 1 FROM write_intents WHERE captain_id=? AND status='pending' LIMIT 1")
+          .get(id) ||
         db
           .prepare(
             "SELECT 1 FROM crew_reports WHERE captain_id=? AND delivery_state='pending' LIMIT 1",
