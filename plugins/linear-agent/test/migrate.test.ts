@@ -570,3 +570,35 @@ test.each(["both", "checkpoint", "manifest", "cross-role"])(
     expect(x.issues.map((i) => i.id)).toEqual([x.cp().issues.p!.id, x.cp().issues.a!.id]);
   },
 );
+
+test("resolve symlinks before .. when reserving and validating outputs", async () => {
+  const x = fixture();
+  const root = dirname(x.options.plan);
+  mkdirSync(join(root, "sub"));
+  mkdirSync(join(root, "other"));
+  symlinkSync(join(root, "sub"), join(root, "other", "alias"), "dir");
+  // Keep .. intact for the OS to resolve after following alias.
+  const parent = root + "/other/alias/../";
+  const raw = readFileSync(x.options.plan, "utf8") + "\n";
+  const next = {
+    ...x.options,
+    plan: x.options.plan + "2",
+    "confirm-plan": hash(raw).slice(0, 12),
+    checkpoint: parent + "cp",
+    manifest: parent + "manifest",
+  };
+  writeFileSync(next.plan, raw);
+  const results = await Promise.all([x.apply(), migrateApply(x.deps, next)]);
+  expect(results.map((r) => r.exitCode)).toEqual([0, 1]);
+  expect(results[1].stderr).toContain("Migration already running");
+  expect(x.issues).toHaveLength(2);
+  expect(Object.keys(x.cp().issues)).toHaveLength(2);
+  const overlap = await migrateApply(x.deps, { ...x.options, manifest: parent + "cp" });
+  expect(overlap.stderr).toContain("Overlapping paths");
+});
+test.each([".", "..", "", "trailing/"])("reject degenerate output basename %s", async (name) => {
+  const x = fixture();
+  x.options.manifest = dirname(x.options.plan) + "/" + name;
+  expect((await x.apply()).stderr).toContain("Invalid output basename");
+  expect(x.calls).toEqual([]);
+});

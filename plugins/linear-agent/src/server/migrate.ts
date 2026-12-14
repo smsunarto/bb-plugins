@@ -372,8 +372,8 @@ async function quarantine(o: Quarantine, { cp, targets }: ReturnType<typeof load
 const running = new Set<string>();
 // Reserve every key together before preflight yields. Both output roles share a namespace.
 function reserve(o: Apply | Quarantine, digest: string) {
-  const keys = [digest, canonicalOutput(o.checkpoint)];
-  if ("manifest" in o) keys.push(canonicalOutput(o.manifest));
+  const keys = [digest, o.checkpoint];
+  if ("manifest" in o) keys.push(o.manifest);
   check(
     keys.every((key) => !running.has(key)),
     "Migration already running",
@@ -381,16 +381,24 @@ function reserve(o: Apply | Quarantine, digest: string) {
   for (const key of keys) running.add(key);
   return keys;
 }
+// Pin both paths before validation so async preflight and atomic saves use the reserved names.
+function canonicalPaths(o: Apply | Base | Quarantine) {
+  const checkpoint = canonicalOutput(o.checkpoint);
+  return "export" in o
+    ? { ...o, checkpoint, manifest: canonicalOutput(o.manifest) }
+    : { ...o, checkpoint };
+}
 export async function migrate(
   deps: Deps,
-  o: Apply | Base | Quarantine,
+  options: Apply | Base | Quarantine,
   signal: AbortSignal = new AbortController().signal,
 ) {
   function output(exitCode: number, value: object, stderr = "") {
-    return { exitCode, stdout: JSON.stringify(value, null, o.json ? 0 : 2) + "\n", stderr };
+    return { exitCode, stdout: JSON.stringify(value, null, options.json ? 0 : 2) + "\n", stderr };
   }
   let locked: string[] = [];
   try {
+    const o = canonicalPaths(options);
     const state = load(o);
     const { cp, plan } = state;
     if (!("export" in o) && !("confirm-quarantine" in o)) return output(0, summary(cp, plan));

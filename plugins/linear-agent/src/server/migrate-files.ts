@@ -8,7 +8,7 @@ import {
   existsSync,
   createReadStream,
 } from "node:fs";
-import { basename, dirname, resolve, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   checkpointSchema,
@@ -89,9 +89,9 @@ export async function blob(root: string, f: FileRow, signal: AbortSignal, retain
       ![id, name].some((p) => p === "." || p === ".."),
     "Invalid blob path",
   );
-  const path = join(root, id, name);
+  const path = root + sep + id + sep + name;
   const stat = lstatSync(path);
-  check(stat.isFile() && realpathSync(path) === path, "Unsafe blob path " + id);
+  check(stat.isFile() && realpathSync.native(path) === path, "Unsafe blob path " + id);
   check(stat.size === f.sizeBytes, "Blob size mismatch " + id);
   check(stat.size <= MAX_UPLOAD_BYTES, "Oversize blob " + id);
   const digest = createHash("sha256"),
@@ -144,22 +144,24 @@ function ordered(tasks: Task[], targets: ReturnType<typeof load>["targets"]) {
   return result;
 }
 export function canonicalOutput(path: string) {
-  return join(realpathSync(dirname(path)), basename(path));
+  const name = basename(path);
+  check(name && name !== "." && name !== ".." && !path.endsWith(sep), "Invalid output basename");
+  // Native resolution follows a symlink before interpreting a subsequent "..".
+  return join(realpathSync.native(dirname(path)), name);
 }
 function checkOutputs(o: Apply, fresh: boolean) {
-  const dir = realpathSync(dirname(o.export)),
+  const dir = realpathSync.native(dirname(o.export)),
     metaPath = o.meta ?? join(dir, "export-meta.json");
   const meta = exportMetaSchema.parse(JSON.parse(read(metaPath))),
-    root = resolve(dir, meta.blobsDir);
+    root = meta.blobsDir === "blobs" ? join(dir, "blobs") : meta.blobsDir;
 
-  const paths = [o.plan, o.export, metaPath, o.checkpoint, o.manifest].map(canonicalOutput);
+  const paths = [...[o.plan, o.export, metaPath].map(canonicalOutput), o.checkpoint, o.manifest];
   check(new Set(paths).size === paths.length, "Overlapping paths");
-  const blobs = existsSync(root) ? realpathSync(root) : root;
+  const blobs = existsSync(root) ? realpathSync.native(root) : root;
   for (const path of [o.checkpoint, o.manifest]) {
-    const entry = canonicalOutput(path);
-    const rel = relative(blobs, entry);
+    const rel = relative(blobs, path);
     check(
-      (rel === ".." || rel.startsWith(".." + sep)) && entry !== root,
+      (rel === ".." || rel.startsWith(".." + sep)) && path !== root,
       "Output overlaps blobs directory",
     );
     const stat = lstatSync(path, { throwIfNoEntry: false });
