@@ -1,3 +1,4 @@
+import { projectId as nativeProjectId } from "./native-bindings.ts";
 import { repoKey } from "./store/captains.ts";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -27,6 +28,8 @@ export type ListedThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["lis
 /** Authoritative crew binding stored on the thread itself under Captain's `pluginMetadata.crew`. */
 export type CrewMetadata = {
   captainId: string;
+  issueId?: string | undefined;
+  issueKey?: string | undefined;
   taskId: string;
   taskKey: string;
   role: Role;
@@ -41,6 +44,8 @@ export const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 const nonEmptyTrimmed = z.string().trim().min(1);
 const crewMetadataSchema = z.object({
   captainId: nonEmptyTrimmed.startsWith("thr_"),
+  issueId: z.uuid().optional(),
+  issueKey: nonEmptyTrimmed.regex(CREW_TASK_KEY).optional(),
   taskId: nonEmptyTrimmed,
   taskKey: nonEmptyTrimmed.regex(CREW_TASK_KEY),
   role: z.unknown().transform((v) => parseRole(v)),
@@ -81,7 +86,15 @@ export function memoOnce<T>(read: () => Promise<T>): () => Promise<T> {
 }
 
 /** Find the Captain repo whose Tasks project prefix matches `taskKey`. */
-export const findCaptainRepo = (captain: Pick<Captain, "repos">, taskKey: string) => {
+export const findCaptainRepo = (
+  captain: Pick<Captain, "repos" | "threadId">,
+  taskKey: string,
+  projectId?: string,
+) => {
+  if (projectId && captain.repos.some((r) => r.linearTeamId))
+    return captain.repos.find(
+      (repo) => nativeProjectId({ captainId: captain.threadId, repo }) === projectId,
+    );
   const matches = captain.repos.filter((entry) => repoKey(entry) === taskPrefix(taskKey));
   return matches.length > 1 && matches[0]?.linearTeamId ? undefined : matches[0];
 };
@@ -210,7 +223,12 @@ export function joinCrew(
       b.attachedAt.localeCompare(a.attachedAt),
     );
     const crewRole = roles.get(thread.id) ?? null;
-    const meta = metaByThread.get(thread.id) ?? null;
+    const stamp = metaByThread.get(thread.id);
+    const meta = deps.store.native
+      ? stamp?.issueId && stamp.issueKey
+        ? { ...stamp, taskId: stamp.issueId, taskKey: stamp.issueKey }
+        : null
+      : (stamp ?? null);
     const preset = own[0]?.presetName;
     const due = crewRole?.reportDueSince ?? null;
     const fallbackRole = roles.has(thread.id)
@@ -253,13 +271,15 @@ export const LIVE_STATUSES: ReadonlySet<string> = new Set(["starting", "working"
  */
 export function crewOnTask(
   crew: readonly CrewThread[],
-  taskKey: string,
+  target: string | { id: string },
   role?: Role,
   { includeErrored = false }: { includeErrored?: boolean } = {},
 ): (CrewThread & { row: CrewRow })[] {
   return crew
     .flatMap((member) => {
-      const row = member.rows.find((entry) => entry.task.key === taskKey);
+      const row = member.rows.find((entry) =>
+        typeof target === "string" ? entry.task.key === target : entry.task.id === target.id,
+      );
       if (row === undefined) return [];
       const resumable =
         includeErrored &&
@@ -334,12 +354,23 @@ export async function resolveTask(
   deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
   address: string,
+  issue?: string,
 ): Promise<{ task: TasksTask } | { blocker: Blocker }> {
   const key = address.trim().toUpperCase();
-  const task = await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).getTaskByKey(key);
+  const client = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
+  if (issue !== undefined && (!z.uuid().safeParse(issue).success || issue !== issue.toLowerCase()))
+    return { blocker: { reason: "invalid --issue UUID", fix: "use the canonical issue UUID" } };
+  if (!key && issue === undefined)
+    return { blocker: { reason: "missing task", fix: "provide a task key or --issue <uuid>" } };
+  const task = await (issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key));
+  if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
+    return {
+      blocker: { reason: "key and --issue do not match", fix: "use the current identifier" },
+    };
   if (task === null) {
     return { blocker: { reason: `no task ${key}`, fix: "bb tasks list" } };
   }
+  if (deps.tasks.forCaptain) return { task };
   const keys = captain.repos.map((repo) => repoKey(repo));
   if (!keys.includes(taskPrefix(task.key))) {
     return {
@@ -405,15 +436,18 @@ export async function readCrewAndTasks(
   deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
   captain: Captain,
   uniqueKeys: readonly string[],
+  issue?: string,
 ): Promise<{ crew: CrewThread[]; tasks: TasksTask[] } | { blockers: Blocker[] }> {
   try {
-    const [crew, resolved] = await Promise.all([
-      readCrew(deps, captain.threadId),
-      Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
-    ]);
+    const resolved = await Promise.all(
+      uniqueKeys.map((key) => resolveTask(deps, captain, key, issue)),
+    );
     const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
     if (keyBlockers.length > 0) return { blockers: keyBlockers };
-    return { crew, tasks: resolved.flatMap((entry) => ("task" in entry ? [entry.task] : [])) };
+    return {
+      crew: await readCrew(deps, captain.threadId),
+      tasks: resolved.flatMap((entry) => ("task" in entry ? [entry.task] : [])),
+    };
   } catch (error) {
     if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
     throw error;

@@ -276,7 +276,13 @@ export async function crewRead(
       const pending = interactions.get(member.thread.id) ?? [];
       items.push(...blockedItems(deps, member.thread.id, { task, role, browser }, pending));
     }
-    const session = taskSession(member.thread.id, task, held, needing);
+    const session = taskSession(
+      member.thread.id,
+      task,
+      held,
+      needing,
+      member.rows[0] ? deps.store.taskRef(member.rows[0].task) : null,
+    );
     if (session !== null) taskSessions.push(session);
     const comment = member.rows[0]?.lastNotifyingComment;
     if (state === "undeliverable" && comment) {
@@ -297,9 +303,10 @@ function taskSession(
   task: string | null,
   held: ThreadSessions | undefined,
   needing: ReadonlyMap<string, SessionNeed>,
+  ref: string | null,
 ): TaskSession | null {
   if (task === null || held === undefined) return null;
-  const need = needing.get(task);
+  const need = ref ? needing.get(ref) : undefined;
   if (need === undefined) return null;
   const replaces = need.stored
     .filter((ref) => ref.threadId === threadId && !held.open.has(ref.sessionId))
@@ -326,13 +333,17 @@ async function collectTaskSessions(
   };
   for (const ask of deps.store.pendingAsksOf(captainId)) {
     if (ask.answer === null && ask.kind === "access" && ask.steps === null)
-      add(ask.taskKey, ask.browser);
+      add(ask.issueId ?? ask.taskKey, ask.browser);
   }
   for (const note of deps.notes.onBannerOf(captainId, now)) {
-    if (note.kind === "blocker") add(note.taskKey, note.browser);
+    if (note.kind === "blocker") add(note.issueId ?? note.taskKey, note.browser);
   }
   const threadIds = members
-    .filter((m) => crewState(m, now) === "blocked" || needing.has(m.rows[0]?.task.key ?? ""))
+    .filter(
+      (m) =>
+        crewState(m, now) === "blocked" ||
+        needing.has(m.rows[0] ? deps.store.taskRef(m.rows[0].task) : ""),
+    )
     .map((member) => member.thread.id);
   return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
 }

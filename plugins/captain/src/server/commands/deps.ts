@@ -57,6 +57,21 @@ export const CAPTAIN_JSON_OPTIONS = {
   json: JSON_OPTION,
 } as const;
 
+export const ISSUE_OPTION = {
+  type: "string",
+  placeholder: "uuid",
+  description: "Use this exact native issue UUID",
+} as const;
+export function batchTargets(keys: string[] | undefined, issue: string | undefined) {
+  if (
+    issue !== undefined &&
+    ((keys?.length ?? 0) > 1 || keys?.some((k) => k.trim().startsWith("thr_")))
+  )
+    refuseWith("--issue requires one task", "pass one task or the UUID alone");
+  if (keys?.length) return keys;
+  if (issue === undefined) refuseWith("missing task", "pass a task key or --issue <uuid>");
+  return [""];
+}
 export const TASK_KEY_POSITIONAL = {
   name: "task",
   required: true,
@@ -88,8 +103,9 @@ export async function requireTask(
   deps: CommandDeps,
   captain: Captain,
   key: string,
+  issue?: string,
 ): Promise<TasksTask> {
-  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, key));
+  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, key, issue));
   if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
   return resolved.task;
 }

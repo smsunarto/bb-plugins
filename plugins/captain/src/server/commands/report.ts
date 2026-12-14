@@ -1,3 +1,4 @@
+import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
 import { listCrewMetadata, tasksOrRefuse } from "../crew.ts";
@@ -12,7 +13,6 @@ import {
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
-import { JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 
 /** Files stay on `bb tasks`, which uploads them on the caller's machine. */
 const ATTACH_HINT =
@@ -28,6 +28,7 @@ async function boundCrew(
   ctx: PluginCliContext,
   address: string,
   kind: Kind,
+  issue?: string,
 ): Promise<{ threadId: string; captain: Captain; task: TasksTask; presetName: string | null }> {
   const key = address.trim().toUpperCase();
   const fix = `run this from a crew thread bound to ${key}`;
@@ -44,11 +45,11 @@ async function boundCrew(
   const { captain, crew } = acting;
   if (!crew)
     throw refuse(`${threadId} is the ${captain.name} Captain; only its crew ${kind.posts}`);
-  const task = await requireTask(deps, captain, key);
+  const task = await requireTask(deps, captain, key, issue);
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
   const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
   if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
-  if (meta.taskId !== task.id) {
+  if ((deps.native ? meta.issueId : meta.taskId) !== task.id) {
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
   }
   const role = deps.store.crewRole(threadId);
@@ -107,9 +108,10 @@ export function reportCommand(deps: CommandDeps) {
     summary: "Post your Final: or Blocked: report on your task and wake your Captain",
     description: `Run it from the crew thread on the task. The first line starts with Final: or Blocked:; the wake carries it. The Captain retries a wake that fails, and the report shows as undeliverable once it gives up. ${ATTACH_HINT}`,
     positionals: [
-      { name: "task", required: true, description: "Your task's key, such as PLUG-14" },
+      { name: "task", required: false, description: "Your task's key, such as PLUG-14" },
     ],
     options: {
+      issue: ISSUE_OPTION,
       "body-file": {
         type: "string",
         placeholder: "path",
@@ -130,8 +132,9 @@ export function reportCommand(deps: CommandDeps) {
         const { threadId, captain, task, presetName } = await boundCrew(
           deps,
           ctx,
-          input.positionals.task,
+          input.positionals.task ?? "",
           REPORT,
+          input.options.issue,
         );
         return deps.store.withActivity(captain.threadId, async () => {
           const body = await textOption(
@@ -196,9 +199,10 @@ export function milestoneCommand(deps: CommandDeps) {
     summary: "Post a progress note on your task; it wakes no one",
     description: `Run it from the crew thread on the task. A milestone does not count as your report. ${ATTACH_HINT}`,
     positionals: [
-      { name: "task", required: true, description: "Your task's key, such as PLUG-14" },
+      { name: "task", required: false, description: "Your task's key, such as PLUG-14" },
     ],
     options: {
+      issue: ISSUE_OPTION,
       body: {
         type: "string",
         required: true,
@@ -214,8 +218,9 @@ export function milestoneCommand(deps: CommandDeps) {
         const { threadId, captain, task } = await boundCrew(
           deps,
           ctx,
-          input.positionals.task,
+          input.positionals.task ?? "",
           MILESTONE,
+          input.options.issue,
         );
         const body = input.options.body;
         if (body.trim() === "") {

@@ -369,6 +369,98 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE captain_repos_native RENAME TO captain_repos;
   CREATE UNIQUE INDEX captain_bound_team ON captain_repos(captain_id,linear_organization_id,linear_team_id)
     WHERE linear_team_id IS NOT NULL`,
+  // 56. Preserve legacy identities while allowing independent native writes.
+  `CREATE TABLE task_owners_new (
+    captain_id TEXT NOT NULL,
+    task_id TEXT,
+    task_key TEXT,
+    source TEXT NOT NULL CHECK (source IN ('created', 'dispatched', 'claimed', 'inferred')),
+    recorded_at INTEGER NOT NULL,
+    linear_issue_id TEXT, linear_issue_key TEXT, excluded_archive_locator TEXT, CHECK (task_id IS NOT NULL OR linear_issue_id IS NOT NULL)
+  );
+INSERT INTO task_owners_new (rowid, captain_id, task_id, task_key, source, recorded_at) SELECT rowid, captain_id, task_id, task_key, source, recorded_at FROM task_owners;
+ DROP TABLE task_owners;
+ ALTER TABLE task_owners_new RENAME TO task_owners;
+CREATE UNIQUE INDEX task_owners_task_id ON task_owners (captain_id, task_id) WHERE task_id IS NOT NULL;
+CREATE UNIQUE INDEX task_owners_linear_issue_id ON task_owners (captain_id, linear_issue_id) WHERE linear_issue_id IS NOT NULL;
+CREATE TABLE issue_threads_new (
+    thread_id TEXT NOT NULL CHECK (thread_id GLOB 'thr_*'),
+    task_id TEXT,
+    task_key TEXT,
+    captain_id TEXT,
+    role TEXT,
+    rung INTEGER,
+    preset_name TEXT,
+    live_status TEXT,
+    source TEXT NOT NULL,
+    attached_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    linear_issue_id TEXT, linear_issue_key TEXT, excluded_archive_locator TEXT, CHECK (task_id IS NOT NULL OR linear_issue_id IS NOT NULL)
+  );
+INSERT INTO issue_threads_new (rowid, thread_id, task_id, task_key, captain_id, role, rung, preset_name, live_status, source, attached_at, updated_at) SELECT rowid, thread_id, task_id, task_key, captain_id, role, rung, preset_name, live_status, source, attached_at, updated_at FROM issue_threads;
+ DROP TABLE issue_threads;
+ ALTER TABLE issue_threads_new RENAME TO issue_threads;
+CREATE UNIQUE INDEX issue_threads_task_id ON issue_threads (thread_id, task_id) WHERE task_id IS NOT NULL;
+CREATE UNIQUE INDEX issue_threads_linear_issue_id ON issue_threads (thread_id, linear_issue_id) WHERE linear_issue_id IS NOT NULL;
+CREATE INDEX issue_threads_by_task ON issue_threads (task_id);
+CREATE INDEX issue_threads_by_task_native ON issue_threads (linear_issue_id);
+CREATE INDEX issue_threads_by_thread ON issue_threads (thread_id, attached_at);
+CREATE TABLE issue_verdicts_new (
+    task_id TEXT,
+    task_key TEXT,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    head TEXT,
+    written_at TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    mirrored_at INTEGER, mirror_abandoned_at INTEGER,
+    linear_issue_id TEXT, linear_issue_key TEXT, excluded_archive_locator TEXT, CHECK (task_id IS NOT NULL OR linear_issue_id IS NOT NULL)
+  );
+INSERT INTO issue_verdicts_new (rowid, task_id, task_key, field, value, head, written_at, recorded_at, mirrored_at, mirror_abandoned_at) SELECT rowid, task_id, task_key, field, value, head, written_at, recorded_at, mirrored_at, mirror_abandoned_at FROM issue_verdicts;
+ DROP TABLE issue_verdicts;
+ ALTER TABLE issue_verdicts_new RENAME TO issue_verdicts;
+CREATE UNIQUE INDEX issue_verdicts_task_id ON issue_verdicts (task_id, field) WHERE task_id IS NOT NULL;
+CREATE UNIQUE INDEX issue_verdicts_linear_issue_id ON issue_verdicts (linear_issue_id, field) WHERE linear_issue_id IS NOT NULL;
+CREATE INDEX issue_verdicts_unmirrored ON issue_verdicts (recorded_at)
+   WHERE mirrored_at IS NULL AND mirror_abandoned_at IS NULL;
+CREATE TABLE report_sequence AS SELECT seq FROM sqlite_sequence WHERE name='crew_reports';
+CREATE TABLE crew_reports_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL CHECK (thread_id GLOB 'thr_*'),
+    task_id TEXT,
+    task_key TEXT,
+    comment_id TEXT UNIQUE,
+    first_line TEXT,
+    notify INTEGER NOT NULL CHECK (notify IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    delivery_state TEXT,
+    delivery_reason TEXT,
+    delivery_updated_at INTEGER
+  , captain_id TEXT, wake_text TEXT, delivery_attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER,
+    linear_issue_id TEXT, linear_issue_key TEXT, excluded_archive_locator TEXT, linear_comment_id TEXT UNIQUE, CHECK (task_id IS NOT NULL OR linear_issue_id IS NOT NULL)
+  );
+INSERT INTO crew_reports_new (id, thread_id, task_id, task_key, comment_id, first_line, notify, created_at, delivery_state, delivery_reason, delivery_updated_at, captain_id, wake_text, delivery_attempts, next_attempt_at) SELECT id, thread_id, task_id, task_key, comment_id, first_line, notify, created_at, delivery_state, delivery_reason, delivery_updated_at, captain_id, wake_text, delivery_attempts, next_attempt_at FROM crew_reports;
+ DROP TABLE crew_reports;
+ ALTER TABLE crew_reports_new RENAME TO crew_reports;
+UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT seq FROM report_sequence),0)) WHERE name='crew_reports'; DROP TABLE report_sequence;
+CREATE INDEX crew_reports_by_thread ON crew_reports (thread_id, notify, task_id, created_at);
+CREATE INDEX crew_reports_by_thread_native ON crew_reports (thread_id, notify, linear_issue_id, created_at);
+CREATE INDEX crew_reports_unread ON crew_reports (first_line, id)
+   WHERE first_line IS NULL AND comment_id IS NOT NULL;
+CREATE INDEX crew_reports_due ON crew_reports (next_attempt_at, id);
+CREATE INDEX crew_reports_by_task ON crew_reports (task_id, created_at, id);
+CREATE INDEX crew_reports_by_task_native ON crew_reports (linear_issue_id, created_at, id);
+
+ ALTER TABLE asks ADD COLUMN linear_issue_id TEXT;
+ ALTER TABLE asks ADD COLUMN linear_issue_key TEXT;
+ ALTER TABLE asks ADD COLUMN excluded_archive_locator TEXT;
+ ALTER TABLE notices ADD COLUMN linear_issue_id TEXT;
+ ALTER TABLE notices ADD COLUMN linear_issue_key TEXT;
+ ALTER TABLE notices ADD COLUMN linear_comment_id TEXT;
+ ALTER TABLE notices ADD COLUMN excluded_archive_locator TEXT;
+ CREATE INDEX native_notice ON notices(linear_comment_id);
+ CREATE TABLE migration_manifest(version INTEGER PRIMARY KEY CHECK(version=1), body TEXT NOT NULL);
+ CREATE TABLE migration_checkpoints(version INTEGER PRIMARY KEY CHECK(version=1), digest TEXT NOT NULL, audit TEXT NOT NULL);`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);
@@ -511,6 +603,28 @@ export function ensureUnnumberedTables(db: Database): void {
     "held_checked_at INTEGER",
     "hold_released INTEGER NOT NULL DEFAULT 0",
   ]);
+  for (const table of ["fallbacks", "pending_adoptions"]) {
+    const sql = db
+      .prepare<[string], { sql: string }>("SELECT sql FROM sqlite_master WHERE name=?")
+      .get(table)?.sql;
+    if (!sql || sql.includes("linear_issue_id")) continue;
+    db.transaction(() => {
+      const widened = sql
+        .replace(table, table + "_new")
+        .replace(/(task_key|task_id) TEXT NOT NULL/giu, "$1 TEXT");
+      db.exec(widened);
+      db.exec(`INSERT INTO ${table}_new SELECT * FROM ${table};
+        DROP TABLE ${table}; ALTER TABLE ${table}_new RENAME TO ${table}`);
+      ensureColumns(db, table, [
+        "linear_issue_id TEXT",
+        "linear_issue_key TEXT",
+        "excluded_archive_locator TEXT",
+      ]);
+    })();
+  }
+  if (askNames.has("linear_issue_id"))
+    db.exec(`CREATE INDEX IF NOT EXISTS asks_dismissed_native ON asks(captain_id,kind,linear_issue_id,dismissed_at) WHERE dismissed_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS asks_native ON asks(linear_issue_id,answer)`);
   // Once, after the BBP-231 marker: a released blocked hold, its wake sent or
   // not, is read again on the next pass, at one events read per hold.
   const recheckOwed = db

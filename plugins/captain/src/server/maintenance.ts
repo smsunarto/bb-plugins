@@ -12,6 +12,13 @@ export const maintenanceMessage = "Captain is in maintenance, retry after it end
 export function maintenanceTables(db: Database) {
   // The trigger queues the comment in the same transaction as the answer.
   // The existing answer queue owns its wake, including dismissals without comments.
+  const trigger = db
+    .prepare<[], { sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='hold_answer_comment'",
+    )
+    .get();
+  if (trigger && !trigger.sql.includes("NEW.linear_issue_id"))
+    db.exec("DROP TRIGGER hold_answer_comment");
   db.exec(`CREATE TABLE IF NOT EXISTS captain_maintenance (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL, actor TEXT, at INTEGER, reason TEXT);
  INSERT OR IGNORE INTO captain_maintenance(singleton,enabled) VALUES(1,0);
@@ -34,7 +41,7 @@ export function maintenanceTables(db: Database) {
  CREATE TABLE IF NOT EXISTS held_comment_failures (id TEXT PRIMARY KEY REFERENCES held_answer_comments(id) ON DELETE CASCADE, attempts INTEGER NOT NULL);
  CREATE TRIGGER IF NOT EXISTS hold_answer_comment AFTER UPDATE OF answer ON asks
  WHEN OLD.answer IS NULL AND NEW.answer IS NOT NULL AND NEW.dismissed_at IS NULL
- AND NEW.task_key IS NOT NULL AND (SELECT enabled FROM captain_maintenance)=1
+ AND (NEW.task_key IS NOT NULL OR NEW.linear_issue_id IS NOT NULL) AND (SELECT enabled FROM captain_maintenance)=1
  BEGIN INSERT OR IGNORE INTO held_answer_comments VALUES(NEW.id); END;`);
   const read = db.prepare<
     [],

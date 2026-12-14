@@ -92,7 +92,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
       ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
       : { action: "proceed" },
   );
-  const notes = openNotes(bb);
+  const notes = openNotes(bb, tasksMode === "v2");
   const registry = createRegistry(store);
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);

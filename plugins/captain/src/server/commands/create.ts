@@ -1,3 +1,10 @@
+import {
+  ISSUE_OPTION,
+  batchTargets,
+  CAPTAIN_JSON_OPTIONS,
+  runCaptainCommand,
+  type CommandDeps,
+} from "./deps.ts";
 import { projectId } from "../native-bindings.ts";
 import { repoKey } from "../store/captains.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
@@ -7,7 +14,6 @@ import { resolveTask, tasksBlocker, tasksOrRefuse } from "../crew.ts";
 import { refuse, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import { TasksError, type CreateTasksTaskInput, type TasksTask } from "../tasks-client.ts";
-import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
 const START_STATUSES = ["backlog", "todo"] as const;
@@ -190,9 +196,10 @@ async function resolveAll(
   deps: CommandDeps,
   captain: Captain,
   keys: readonly string[],
+  issue?: string,
 ): Promise<TasksTask[]> {
   const resolved = await tasksOrRefuse(() =>
-    Promise.all(uniqueKeys(keys).map((key) => resolveTask(deps, captain, key))),
+    Promise.all(uniqueKeys(keys).map((key) => resolveTask(deps, captain, key, issue))),
   );
   const blockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
   if (blockers.length > 0) throw new Refusal(blockers);
@@ -201,7 +208,7 @@ async function resolveAll(
 
 const TASK_POSITIONAL = {
   name: "task",
-  required: true,
+  required: false,
   variadic: true,
   description: "Task keys, such as PLUG-14; case-insensitive",
 } as const;
@@ -213,7 +220,7 @@ function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
       ? "Make existing tasks this Captain's, so its Overview lists them"
       : "Drop tasks from this Captain's ownership, so its Overview stops listing them",
     positionals: [TASK_POSITIONAL],
-    options: CAPTAIN_JSON_OPTIONS,
+    options: { ...CAPTAIN_JSON_OPTIONS, issue: ISSUE_OPTION },
     run(input, ctx) {
       return runCaptainCommand(
         deps,
@@ -221,7 +228,12 @@ function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
         ctx,
         { ...input.options, action: `${kind} tasks` },
         async ({ captain }) => {
-          const tasks = await resolveAll(deps, captain, input.positionals.task);
+          const tasks = await resolveAll(
+            deps,
+            captain,
+            batchTargets(input.positionals.task, input.options.issue),
+            input.options.issue,
+          );
           const items: Item[] = tasks.map((task) => {
             const state = claim
               ? (deps.store.recordTaskOwner({

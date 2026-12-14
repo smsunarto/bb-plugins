@@ -1,3 +1,4 @@
+import { referenceColumns } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
 
@@ -62,11 +63,6 @@ type RawCrewRole = Omit<CrewRole, "role" | "contractSent"> & {
   contractSent: number;
 };
 
-const FALLBACK_COLS = `failed_thread_id AS failedThreadId, captain_id AS captainId,
-  task_id AS taskId, task_key AS taskKey, role, from_rung AS fromRung, from_label AS fromLabel,
-  to_rung AS toRung, to_label AS toLabel, base_branch AS baseBranch, skipped,
-  new_thread_id AS newThreadId, archived, woke_at AS wokeAt, created_at AS createdAt,
-  held_seq AS heldSeq, held_checked_at AS heldCheckedAt, hold_released AS holdReleased`;
 type RawFallback = Omit<Fallback, "role" | "skipped" | "archived" | "holdReleased"> & {
   role: string;
   skipped: string;
@@ -129,7 +125,9 @@ function markRulesSeenRow(db: Database, threadId: string, ruleId: number): void 
   ).run(threadId, ruleId);
 }
 
-export function crewTables(db: Database) {
+export function crewTables(db: Database, native = false) {
+  const { idColumn, keyColumn } = referenceColumns(native);
+
   const crewRolesStmt = db.prepare<[string], RawCrewRole>(
     `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE thread_id ${IN_IDS}`,
   );
@@ -140,7 +138,7 @@ export function crewTables(db: Database) {
     [string, string],
     { taskId: string | null; taskKey: string }
   >(
-    "SELECT task_id AS taskId, task_key AS taskKey FROM pending_adoptions WHERE thread_id = ? AND captain_id = ?",
+    `SELECT ${idColumn} AS taskId, ${keyColumn} AS taskKey FROM pending_adoptions WHERE ${keyColumn} IS NOT NULL AND thread_id = ? AND captain_id = ?`,
   );
   const run = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
   return {
@@ -165,9 +163,9 @@ export function crewTables(db: Database) {
       task: { id: string; key: string },
     ): void => {
       run(
-        `INSERT INTO pending_adoptions (thread_id, captain_id, task_key, task_id) VALUES (?, ?, ?, ?)
+        `INSERT INTO pending_adoptions (thread_id, captain_id, ${keyColumn}, ${idColumn}) VALUES (?, ?, ?, ?)
          ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
-           task_key = excluded.task_key, task_id = excluded.task_id`,
+           ${keyColumn} = excluded.${keyColumn}, ${idColumn} = excluded.${idColumn} WHERE pending_adoptions.${keyColumn} IS NOT NULL`,
         threadId,
         captainId,
         task.key,
@@ -178,7 +176,10 @@ export function crewTables(db: Database) {
       db.transaction(() => {
         if (crew !== null) putCrewRoleRow(db, crew);
         if (rulesSeen !== null) markRulesSeenRow(db, threadId, rulesSeen);
-        run("DELETE FROM pending_adoptions WHERE thread_id = ?", threadId);
+        run(
+          `DELETE FROM pending_adoptions WHERE ${keyColumn} IS NOT NULL AND thread_id = ?`,
+          threadId,
+        );
       })();
     },
     crewRolesOf: (captainId: string): CrewRole[] =>
@@ -207,7 +208,7 @@ export function crewTables(db: Database) {
     },
     putCrewRole: (crew: CrewRoleInput): void => putCrewRoleRow(db, crew),
     ...instructionTables(db),
-    ...fallbackTables(db),
+    ...fallbackTables(db, native),
   };
 }
 
@@ -288,16 +289,22 @@ function instructionTables(db: Database) {
   };
 }
 
-function fallbackTables(db: Database) {
+function fallbackTables(db: Database, native: boolean) {
+  const { idColumn, keyColumn } = referenceColumns(native);
+  const FALLBACK_COLS = `failed_thread_id AS failedThreadId, captain_id AS captainId,
+  ${idColumn} AS taskId, ${keyColumn} AS taskKey, role, from_rung AS fromRung, from_label AS fromLabel,
+  to_rung AS toRung, to_label AS toLabel, base_branch AS baseBranch, skipped,
+  new_thread_id AS newThreadId, archived, woke_at AS wokeAt, created_at AS createdAt,
+  held_seq AS heldSeq, held_checked_at AS heldCheckedAt, hold_released AS holdReleased`;
   const releaseHold = db.prepare(
     `UPDATE fallbacks SET hold_released = 1,
        held_seq = CASE WHEN to_rung IS NULL THEN held_seq ELSE NULL END
-     WHERE failed_thread_id = ? AND held_seq IS NOT NULL AND hold_released = 0`,
+     WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ? AND held_seq IS NOT NULL AND hold_released = 0`,
   );
   const getFallback = (failedThreadId: string): Fallback | null => {
     const row = db
       .prepare<[string], RawFallback>(
-        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE failed_thread_id = ?`,
+        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ?`,
       )
       .get(failedThreadId);
     return row === undefined ? null : toFallback(row);
@@ -312,10 +319,9 @@ function fallbackTables(db: Database) {
     failedThreadId: string,
     value: string | number,
   ) => {
-    db.prepare(`UPDATE fallbacks SET ${column} = ? WHERE failed_thread_id = ?`).run(
-      value,
-      failedThreadId,
-    );
+    db.prepare(
+      `UPDATE fallbacks SET ${column} = ? WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ?`,
+    ).run(value, failedThreadId);
   };
   const agyRow = db.prepare<[string], { seen_updated_at: number; floor_seq: number | null }>(
     "SELECT seen_updated_at, floor_seq FROM agy_idle_judged WHERE thread_id = ?",
@@ -328,7 +334,7 @@ function fallbackTables(db: Database) {
     ): boolean =>
       db
         .prepare(
-          `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role,
+          `INSERT INTO fallbacks (failed_thread_id, captain_id, ${idColumn}, ${keyColumn}, role,
              from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
         )
@@ -351,7 +357,7 @@ function fallbackTables(db: Database) {
       threadIds.length === 0
         ? []
         : listFallbacks(
-            `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE held_seq IS NOT NULL AND failed_thread_id ${IN_IDS}`,
+            `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE ${idColumn} IS NOT NULL AND held_seq IS NOT NULL AND failed_thread_id ${IN_IDS}`,
             idList(threadIds),
           ),
     releaseFallbackHold: (threadId: string): void => {
@@ -360,7 +366,7 @@ function fallbackTables(db: Database) {
     closeReleasedFallback: (threadId: string): number | null =>
       db
         .prepare<[string], { held_seq: number }>(
-          `DELETE FROM fallbacks WHERE failed_thread_id = ? AND held_seq IS NOT NULL
+          `DELETE FROM fallbacks WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ? AND held_seq IS NOT NULL
              AND hold_released = 1 AND to_rung IS NULL AND woke_at IS NOT NULL
            RETURNING held_seq`,
         )
@@ -384,7 +390,7 @@ function fallbackTables(db: Database) {
     },
     openFallbacks: (captainId: string): Fallback[] =>
       listFallbacks(
-        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE captain_id = ? AND woke_at IS NULL
+        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE ${idColumn} IS NOT NULL AND captain_id = ? AND woke_at IS NULL
          ORDER BY created_at, failed_thread_id`,
         captainId,
       ),
@@ -397,7 +403,7 @@ function fallbackTables(db: Database) {
         ? existing.skipped
         : [...existing.skipped, reason];
       db.prepare(
-        "UPDATE fallbacks SET to_rung = NULL, to_label = NULL, skipped = ? WHERE failed_thread_id = ?",
+        `UPDATE fallbacks SET to_rung = NULL, to_label = NULL, skipped = ? WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ?`,
       ).run(JSON.stringify(skipped), failedThreadId);
     },
     setFallbackArchived: (failedThreadId: string): void =>

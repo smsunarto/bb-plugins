@@ -1,3 +1,11 @@
+import {
+  ISSUE_OPTION,
+  CAPTAIN_JSON_OPTIONS,
+  JSON_OPTION,
+  runCaptainCommand,
+  textOption,
+  type CommandDeps,
+} from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { askAdvice } from "../ask-advice.ts";
 import {
@@ -19,13 +27,6 @@ import { destination } from "../../contract/steps.ts";
 import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/ask-answer.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TasksError } from "../tasks-client.ts";
-import {
-  CAPTAIN_JSON_OPTIONS,
-  JSON_OPTION,
-  runCaptainCommand,
-  textOption,
-  type CommandDeps,
-} from "./deps.ts";
 import { detailOptions, parseScopedAction } from "./post.ts";
 
 export function askCommand(deps: CommandDeps) {
@@ -40,6 +41,7 @@ export function askCommand(deps: CommandDeps) {
       },
     ],
     options: {
+      issue: ISSUE_OPTION,
       kind: {
         type: "enum",
         values: ASK_KINDS,
@@ -111,12 +113,14 @@ export function askCommand(deps: CommandDeps) {
               );
         const taskKey = input.options.task?.trim().toUpperCase() || null;
         const resolved =
-          taskKey === null
+          taskKey === null && input.options.issue === undefined
             ? { task: null }
-            : await resolveTask(deps, captain, taskKey).catch((error: unknown) => {
-                if (error instanceof TasksError) return { blocker: tasksBlocker(error) };
-                throw error;
-              });
+            : await resolveTask(deps, captain, taskKey ?? "", input.options.issue).catch(
+                (error: unknown) => {
+                  if (error instanceof TasksError) return { blocker: tasksBlocker(error) };
+                  throw error;
+                },
+              );
         const { options, optionDetails } = splitOptions(input.options.option);
         const { item, notes } = await openAsk(deps, captain, {
           kind,

@@ -1,3 +1,12 @@
+import {
+  ISSUE_OPTION,
+  batchTargets,
+  requireTask,
+  CAPTAIN_JSON_OPTIONS,
+  runCaptainCommand,
+  textOption,
+  type CommandDeps,
+} from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +26,6 @@ import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from 
 import { crewState } from "../status.ts";
 import type { CrewRule } from "../store.ts";
 import { adoptionContract } from "../adopt.ts";
-import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, textOption, type CommandDeps } from "./deps.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
 
@@ -34,6 +42,7 @@ export function tellCommand(deps: CommandDeps) {
       },
     ],
     options: {
+      issue: ISSUE_OPTION,
       role: {
         type: "string",
         placeholder: "role",
@@ -75,7 +84,15 @@ export function tellCommand(deps: CommandDeps) {
             "--message-stdin",
           )
         ).trim();
-        const targets = input.positionals.target ?? [];
+        const issue = input.options.issue;
+        const targets =
+          issue === undefined
+            ? (input.positionals.target ?? [])
+            : batchTargets(input.positionals.target, issue);
+        if (issue !== undefined && (input.options.all || input.options.stalled))
+          throw new Refusal([
+            { reason: "--issue requires one target", fix: "drop --all and --stalled" },
+          ]);
         const blockers: Blocker[] = [];
         if (message === "")
           blockers.push({ reason: "the message is empty", fix: "pass --message <text>" });
@@ -97,6 +114,16 @@ export function tellCommand(deps: CommandDeps) {
         }
         if (blockers.length > 0) throw new Refusal(blockers);
 
+        const refs = new Map<string, { id: string }>();
+        if (deps.native)
+          await Promise.all(
+            targets
+              .filter((k) => !THREAD_ID.test(k.trim()))
+              .map(async (k) => {
+                const task = await requireTask(deps, captain, k, issue);
+                refs.set(k.trim().toUpperCase(), task);
+              }),
+          );
         const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
         const chosen = stalled
           ? crew.filter(
@@ -104,7 +131,7 @@ export function tellCommand(deps: CommandDeps) {
                 crewState(member, deps.now()) === "stalled" &&
                 (role === null || member.role === role),
             )
-          : pick(crew, targets, role, all, blockers);
+          : pick(crew, targets, role, all, blockers, refs);
         if (blockers.length > 0) throw new Refusal(blockers);
 
         const items: Item[] = [];
@@ -269,6 +296,7 @@ function pick(
   role: Role | null,
   all: boolean,
   blockers: Blocker[],
+  refs: Map<string, { id: string }>,
 ): CrewThread[] {
   const chosen = new Map<string, CrewThread>();
   const withRole = (member: CrewThread) => role === null || member.role === role;
@@ -286,7 +314,9 @@ function pick(
       continue;
     }
     const key = target.toUpperCase();
-    const members = crewOnTask(crew, key, role ?? undefined, { includeErrored: true });
+    const members = crewOnTask(crew, refs.get(key) ?? key, role ?? undefined, {
+      includeErrored: true,
+    });
     if (members.length === 0) {
       const label = role === null ? "" : `${ROLE_SPECS[role].label} `;
       blockers.push({

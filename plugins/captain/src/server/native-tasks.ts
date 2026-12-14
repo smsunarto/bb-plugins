@@ -53,15 +53,39 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
         pause("unbound or ambiguous team; select one bound bb project");
       return scope;
     }
-    function byId(taskId: string) {
+    async function byId(taskId: string) {
       if (bbProjectId) return one(scopes());
+      const mapped = store.issueScope(taskId);
+      if (mapped && captainId)
+        return one(
+          scopes().filter(
+            (s) =>
+              s.repo.linearOrganizationId === mapped.organizationId &&
+              s.repo.linearTeamId === mapped.teamId,
+          ),
+        );
       const options = [...(seen.get(taskId)?.values() ?? [])].filter(
         (s) => !captainId || s.captainId === captainId,
       );
-      return one(options.length ? options : captainId ? scopes() : []);
+      if (options.length || !captainId) return one(options);
+      const candidates = scopes();
+      if (candidates.length <= 1) return one(candidates);
+      // A UUID-only command or a cold restart may have no remembered team. Only
+      // discover among this Captain's grants. Never rediscover a pinned issue.
+      const found = await mapLimit(candidates, 4, async (scope) => {
+        const { teamId, organizationId } = await bindings.validate(scope);
+        const result = await client.getTask(
+          contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
+        );
+        if (!result.ok && (result.error.code === "not_found" || result.error.code === "wrong_team"))
+          return [];
+        unwrap(result);
+        return [scope];
+      });
+      return one(found.flat());
     }
     async function target(taskId: string) {
-      const scope = byId(taskId);
+      const scope = await byId(taskId);
       const { organizationId, teamId, mapRevision } = await bindings.validate(scope);
       const detail = contract.getTask.input.parse({
         organizationId,
@@ -80,6 +104,28 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
         id: { organizationId, teamId, taskId: detail.taskId },
       };
     }
+    async function lookupScope(taskKey: string) {
+      const prefix = taskKey.split("-")[0];
+      const match = (s: Scope) => s.repo.linearTeamKey === prefix;
+      const bound = scopes();
+      let candidates = bound.filter(match);
+      if (!candidates.length) {
+        await bindings.refreshKeys(bound);
+        candidates = scopes().filter(match);
+      }
+      const scope = one(candidates);
+      const { organizationId, teamId, grants } = await bindings.validate(scope);
+      const repos = store.captain(scope.captainId)?.repos ?? [];
+      const matches = grants.filter(
+        (g) =>
+          g.key === prefix &&
+          repos.some(
+            (r) => r.linearOrganizationId === g.organizationId && r.linearTeamId === g.teamId,
+          ),
+      );
+      if (matches.length > 1) pause("ambiguous team key; use --issue <uuid>");
+      return { scope, organizationId, teamId, prefix };
+    }
     const disabled = async () => pause("legacy provisioning unavailable in v2");
     return {
       forCaptain: scoped,
@@ -97,29 +143,45 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
         }));
       },
       async getTaskByKey(taskKey) {
-        if (!/^[A-Z][A-Z0-9]{0,6}-[1-9][0-9]*$/u.test(taskKey)) pause("invalid native issue key");
-        const prefix = taskKey.split("-")[0];
-        const match = (s: Scope) => s.repo.linearTeamKey === prefix;
-        const bound = scopes();
-        let candidates = bound.filter(match);
-        if (!candidates.length) {
-          await bindings.refreshKeys(bound);
-          candidates = scopes().filter(match);
+        const old = store.oldKey(taskKey);
+        if (old === undefined)
+          pause("missing or incomplete migration manifest; use --issue <uuid>");
+        if (old?.status === "excluded")
+          pause(
+            "archived " +
+              taskKey +
+              " " +
+              JSON.stringify(old.archiveLocator) +
+              "; use --issue <uuid> for a current occupant",
+          );
+        const destination = old
+          ? old.identifier + " " + old.url + "; use --issue <uuid> for a current occupant"
+          : "";
+        if (old && old.legacyKey !== taskKey)
+          pause("legacy alias " + taskKey + " maps to " + destination);
+        try {
+          if (!/^[A-Z][A-Z0-9]{0,6}-[1-9][0-9]*$/u.test(taskKey)) pause("invalid native issue key");
+          const { scope, organizationId, teamId, prefix } = await lookupScope(taskKey);
+          if (old && (old.teamId !== teamId || old.organizationId !== organizationId))
+            pause("wrong team");
+          if (bindings.current(scope).linearTeamKey !== prefix)
+            pause("team renamed; use its current key");
+          const result = await client.getTaskByKey(
+            contract.getTaskByKey.input.parse({
+              organizationId,
+              teamId,
+              taskKey,
+              consistency: "fresh",
+            }),
+          );
+          if (!result.ok && result.error.code === "not_found" && !old) return null;
+          const task = unwrap(result).task;
+          if (old && old.issueId !== task.id) pause("legacy key collision");
+          return remember(scope, task);
+        } catch (error) {
+          if (old) pause(String(error) + "; migrated to " + destination);
+          throw error;
         }
-        const scope = one(candidates);
-        const { organizationId, teamId } = await bindings.validate(scope);
-        if (bindings.current(scope).linearTeamKey !== prefix)
-          pause("team renamed; use its current key");
-        const result = await client.getTaskByKey(
-          contract.getTaskByKey.input.parse({
-            organizationId,
-            teamId,
-            taskKey,
-            consistency: "fresh",
-          }),
-        );
-        if (!result.ok && result.error.code === "not_found") return null;
-        return remember(scope, unwrap(result).task);
       },
       async getTask(taskId) {
         const t = await target(taskId);
@@ -163,8 +225,8 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
       },
       async createTask(input) {
         const scope = one(scopes().filter((s) => projectId(s) === input.projectId));
-        const bound = await bindings.validate(scope);
-        const { projectId: _, ...fields } = input;
+        const { grants: _, ...bound } = await bindings.validate(scope);
+        const { projectId: _project, ...fields } = input;
         const args = contract.createTask.input.parse({
           ...bound,
           ...fields,

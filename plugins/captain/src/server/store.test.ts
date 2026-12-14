@@ -584,3 +584,35 @@ test("migration 55 preserves repo order, folders and legacy keys and constrains 
   store.putRepo("thr_d", repo);
   expect(store.captain("thr_d")?.repos).toEqual([repo]);
 });
+
+test("56 preserves report high water, pending adoptions, fallback holds and legacy upserts", () => {
+  const { bb, db } = rawHost();
+  bb.storage.migrate(db, MIGRATIONS.slice(0, 56));
+  db.exec(`INSERT INTO crew_reports(id,thread_id,task_id,task_key,notify,created_at) VALUES(3,'thr_a','old','A-1',1,1),(88,'thr_a','old','A-1',1,1);
+ DELETE FROM crew_reports WHERE id=88;
+ DROP TABLE fallback_hold_recheck_owed;
+ CREATE TABLE pending_adoptions(thread_id TEXT PRIMARY KEY,captain_id TEXT NOT NULL,task_key TEXT NOT NULL);
+ INSERT INTO pending_adoptions VALUES('thr_a','thr_c','A-1');
+ ALTER TABLE fallbacks ADD COLUMN held_seq INTEGER;
+ ALTER TABLE fallbacks ADD COLUMN held_checked_at INTEGER;
+ ALTER TABLE fallbacks ADD COLUMN hold_released INTEGER NOT NULL DEFAULT 0;
+ INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,held_seq,held_checked_at,hold_released) VALUES('thr_a','thr_c','old','A-1','review',1,'x','[]',1,5,6,1);`);
+  const v1 = openStore(bb);
+  expect(v1.pendingAdoption("thr_a", "thr_c")).toEqual({ taskId: null, taskKey: "A-1" });
+  expect(v1.heldFallbacks(["thr_a"])).toMatchObject([
+    { heldSeq: 5, heldCheckedAt: 6, holdReleased: true },
+  ]);
+  expect(v1.reportsOfTask("old")).toMatchObject([{ id: 3 }]);
+  expect(
+    v1.postReport({
+      threadId: "thr_a",
+      taskId: "old",
+      taskKey: "A-1",
+      commentId: "a",
+      firstLine: "Ready",
+      createdAt: 123,
+      wake: null,
+    }).id,
+  ).toBe(89);
+  expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+});

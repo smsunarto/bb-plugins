@@ -1,3 +1,4 @@
+import { referenceColumns } from "./references.ts";
 import { captainIconSchema, type CaptainIcon, type IconChoice } from "../../contract/icon.ts";
 import type { Database } from "./migrations.ts";
 
@@ -221,7 +222,9 @@ export function captainsTables(db: Database, native = false) {
   };
 }
 
-export function taskOwnersTables(db: Database) {
+export function taskOwnersTables(db: Database, native = false) {
+  const { idColumn, keyColumn } = referenceColumns(native);
+
   return {
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
     recordTaskOwner(owner: {
@@ -232,24 +235,26 @@ export function taskOwnersTables(db: Database) {
       at: number;
     }): void {
       db.prepare(
-        `INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at)
-         VALUES (?, ?, ?, ?, ?) ON CONFLICT (captain_id, task_id) DO NOTHING`,
+        `INSERT INTO task_owners (captain_id, ${idColumn}, ${keyColumn}, source, recorded_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT (captain_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO NOTHING`,
       ).run(owner.captainId, owner.taskId, owner.taskKey, owner.source, owner.at);
     },
     /** The ids of the tasks a Captain owns. */
     ownedTaskIds: (captainId: string): Set<string> =>
       new Set(
         db
-          .prepare<[string], { task_id: string }>(
-            "SELECT task_id FROM task_owners WHERE captain_id = ?",
+          .prepare<[string], { ownerId: string }>(
+            `SELECT ${idColumn} AS ownerId FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ?`,
           )
           .all(captainId)
-          .map((row) => row.task_id),
+          .map((row) => row.ownerId),
       ),
     /** Drop a Captain's ownership of a task; false when it had none. */
     releaseTaskOwner: (captainId: string, taskId: string): boolean =>
       db
-        .prepare("DELETE FROM task_owners WHERE captain_id = ? AND task_id = ?")
+        .prepare(
+          `DELETE FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ? AND ${idColumn} = ?`,
+        )
         .run(captainId, taskId).changes > 0,
   };
 }

@@ -136,7 +136,7 @@ export function deriveStatus(input: StatusInput): Status {
   const reviewing = new Set(
     input.crew
       .filter((member) => member.role === "review" && crewState(member, input.now) === "working")
-      .flatMap((member) => member.rows.map((row) => row.task.key)),
+      .flatMap((member) => member.rows.map((row) => row.task.id)),
   );
   for (const member of input.crew) rows.push(threadRow(member, input, reviewing));
   for (const member of input.archived) {
@@ -146,9 +146,9 @@ export function deriveStatus(input: StatusInput): Status {
   // Ready to ship is a task's state, one row per task whatever its thread count.
   const tasks = new Map<string, CrewRow>();
   for (const row of input.taskRows) {
-    const current = tasks.get(row.task.key);
+    const current = tasks.get(row.task.id);
     if (current === undefined || ms(row.task.updatedAt) > ms(current.task.updatedAt)) {
-      tasks.set(row.task.key, row);
+      tasks.set(row.task.id, row);
     }
   }
   for (const row of tasks.values()) {
@@ -312,7 +312,7 @@ function threadRow(
     parts.push(row.task.status);
     const review = row.fields.find((field) => field.key === "review");
     if (review !== undefined) parts.push(`review ${review.value}`);
-    if (member.role !== "review" && reviewing.has(row.task.key)) parts.push("review running");
+    if (member.role !== "review" && reviewing.has(row.task.id)) parts.push("review running");
   } else parts.push("on no task");
   return {
     id: row?.task.key ?? thread.id,

@@ -594,10 +594,11 @@ async function readTaskCrewInfo(
 ) {
   crew ??= await readCrew(deps, captainId);
   const onTask = (m: CrewThread, role: "implement" | "review") =>
-    m.role === role && m.rows.some((row) => row.task.key === taskKey);
+    m.role === role && m.rows.some((row) => deps.store.taskRef(row.task) === taskKey);
   const anyImpl =
-    crewOnTask(crew, taskKey, "implement", { includeErrored: true })[0] ??
-    crew.find((m) => onTask(m, "implement"));
+    crewOnTask(crew, deps.store.native ? { id: taskKey } : taskKey, "implement", {
+      includeErrored: true,
+    })[0] ?? crew.find((m) => onTask(m, "implement"));
   return {
     crewBranch: anyImpl?.thread.environmentBranchName ?? null,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
@@ -956,7 +957,7 @@ export function createShipService(provider: ShipDataProvider) {
       if (found !== null && isOpenPr(found)) openPrs.push(found);
     }
     const crewInfo = await orClassify(
-      () => readTaskCrewInfo(deps, captain.threadId, task.key, crew),
+      () => readTaskCrewInfo(deps, captain.threadId, deps.store.taskRef(task), crew),
       `could not read crew threads for ${task.key}`,
       "retry once Tasks and bb threads are reachable",
     );
