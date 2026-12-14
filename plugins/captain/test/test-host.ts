@@ -1278,7 +1278,8 @@ async function resolveFakePluginRpc(state: FakeHostState, args: PluginRpcArgs): 
     case "automations":
       return state.automations.call(args.method, input);
     case "scott-tasks":
-      if (state.internal.options.v2) return state.internal.options.v2.handle(args.method, input);
+      if (state.internal.options.v2 && (args.method.startsWith("v2") || args.method === "version"))
+        return state.internal.options.v2.handle(args.method, input);
       return runTasksRpc(state, args.method, input, args.signal);
     case "account-pool":
       if (state.pool.status === null) throw new Error("plugin account-pool is not loaded");
@@ -1469,6 +1470,7 @@ export async function captainHost(options: FakeOptions = {}) {
       return server;
     },
     reload,
+    database: () => current.bb.storage.database(),
     currentInspection: () => current.harness.inspection,
     sdkCalls: <T = Record<string, unknown>>(path: string) =>
       current.harness.inspection.sdk.callsTo(path).map(([args]) => (args ?? {}) as T),

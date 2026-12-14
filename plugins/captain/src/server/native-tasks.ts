@@ -394,6 +394,7 @@ export function nativeTasks(
           expectedStateId: t.task.stateId,
         });
         for (let attempt = 0; ; attempt++) {
+          store.cutover.close();
           const r = await client.updateTask(args);
           if (r.ok || r.error.outcome !== "unknown") return remember(t.scope, unwrap(r).task);
           const current = unwrap(await client.getTask(t.detail)).task;
@@ -438,6 +439,7 @@ export function nativeTasks(
           )
         )
           return;
+        store.cutover.close();
         const r = await client.taskThreadsAttach(
           contract.taskThreadsAttach.input.parse({ ...id, ...fields }),
           signal,
@@ -455,6 +457,7 @@ export function nativeTasks(
         const [link, duplicate] = links.filter((l) => l.threadId === threadId);
         if (duplicate) pause("ambiguous thread attachment");
         if (link) {
+          store.cutover.close();
           const r = await client.taskThreadsDetach({
             ...id,
             threadId: link.threadId,

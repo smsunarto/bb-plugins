@@ -28,7 +28,7 @@ const legacy = {
   legacyKey: key,
   aliases: z.array(key),
 };
-const schema = z.strictObject({
+export const schema = z.strictObject({
   version: z.literal(1),
   export: z.strictObject({
     digest,
@@ -89,7 +89,7 @@ const pageSchema = z.object({
     }),
   ),
 });
-type Manifest = z.infer<typeof schema>;
+export type Manifest = z.infer<typeof schema>;
 type Task = Manifest["tasks"][number];
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 function check(ok: unknown, message: string): asserts ok {
@@ -380,6 +380,24 @@ export function referenceStore(db: Database, native: boolean) {
   }
   return {
     native,
+    verifiedIndex: stored,
+    verifyApplied() {
+      const index = stored();
+      if (!index || migrateRows(db, index, false).changed)
+        throw new Error("incomplete Captain mappings");
+      const audit = JSON.parse(
+        db
+          .prepare<[], { audit: string }>("SELECT audit FROM migration_checkpoints WHERE version=1")
+          .get()!.audit,
+      );
+      if (
+        audit.totalTasks !== index.ids.size ||
+        audit.migratedCount !== index.issues.size ||
+        audit.excludedCount !== index.ids.size - index.issues.size
+      )
+        throw new Error("manifest count mismatch");
+      return index;
+    },
     taskRef: (t: { key: string; id: string }) => (native ? t.id : t.key),
     oldKey(k: string) {
       const index = stored();

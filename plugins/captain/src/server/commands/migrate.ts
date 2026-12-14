@@ -1,3 +1,4 @@
+import { migrate, operation, type Action } from "../cutover.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { readCallerFile } from "../caller.ts";
 import { render, refuseWith } from "../output.ts";
@@ -29,7 +30,7 @@ export function migrateCommand(deps: CommandDeps, apply: boolean) {
         readCallerFile(deps.bb, ctx, input.options.export, Infinity),
       ]);
       try {
-        const data = deps.store.migrateReferences(manifest, raw, apply);
+        const data = await deps.store.cutover.exclusive(() => migrate(deps, manifest, raw, apply));
         return render(
           [
             {
@@ -44,6 +45,31 @@ export function migrateCommand(deps: CommandDeps, apply: boolean) {
         );
       } catch (error) {
         refuseWith(String(error), "check the frozen export, manifest and local references");
+      }
+    },
+  });
+}
+
+export function cutoverCommand(d: CommandDeps, action: Action) {
+  return cliCommand({
+    summary: "Cutover " + action,
+    options: {
+      json: JSON_OPTION,
+      ...(action === "switch"
+        ? { mode: { type: "string" as const, required: true, description: "v1 or v2" } }
+        : {}),
+    },
+    async run(input) {
+      try {
+        const data = await d.store.cutover.exclusive(() =>
+          operation(d, action, String(input.options.mode)),
+        );
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify(data, null, input.options.json ? 0 : 2) + "\n",
+        };
+      } catch (error) {
+        refuseWith(String(error), "inspect bb captain migrate inventory and maintenance status");
       }
     },
   });

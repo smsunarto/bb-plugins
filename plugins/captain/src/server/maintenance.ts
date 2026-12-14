@@ -59,6 +59,7 @@ export function maintenanceTables(db: Database) {
   let active = 0;
   return {
     maintenance,
+    guardedCount: () => active,
     requireNotArchiving,
     async withArchive<T>(id: string, work: () => Promise<T>) {
       requireNotArchiving(id);
@@ -168,6 +169,16 @@ export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "st
     run(input, ctx) {
       return guard("captain maintenance", input.options.json, async () => {
         if (action !== "status") {
+          const cutover = deps.store.cutover;
+          const state = cutover.state();
+          if (
+            cutover.busy() ||
+            (action === "off" &&
+              (["applying", "reverting"].includes(state.phase) ||
+                (state.phase === "applied" && state.tasksMode === "v1") ||
+                (state.phase !== "initial" && state.tasksMode !== deps.tasksMode)))
+          )
+            refuseWith("migration incomplete", "finish migration and reload the selected mode");
           deps.store.setMaintenance(
             action === "on",
             ctx.threadId ?? userInfo().username,
