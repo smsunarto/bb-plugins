@@ -14,11 +14,7 @@
  * family reaches one.
  */
 
-/**
- * Origin plugins whose root threads stay open. A literal rather than
- * `CAPTAIN_PLUGIN_ID`: the server imports this file, and captain-icons pulls
- * in the app SDK.
- */
+/** Origin plugins whose root threads stay open. */
 export const LONG_LIVED_ORIGIN_PLUGIN_IDS: ReadonlySet<string> = new Set(["captain"]);
 
 /** Why Settle and Snooze are unavailable on a long-lived thread. */
