@@ -5,6 +5,7 @@
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
+import { dataProbe, type ProbeData } from "./data-probe.ts";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
 import { isWorking, pendingWrites, type SessionRow } from "./session-store.ts";
@@ -25,6 +26,7 @@ export interface ReplayStatus {
 }
 
 export interface CliDeps {
+  data: ProbeData;
   runtime: PluginRuntime<Linear>;
   store: Store;
   settings: () => Promise<Settings>;
@@ -367,6 +369,39 @@ export function linearCli(deps: CliDeps) {
     name: "linear",
     summary: "Install bb as a Linear agent and inspect its webhook ingress",
     commands: {
+      "data-probe": cliCommand({
+        summary:
+          "Measure Linear data RPCs by creating and archiving a disposable issue (BBP forbidden)",
+        options: {
+          team: { type: "string", required: true, description: "Disposable team key." },
+          "confirm-disposable": {
+            type: "string",
+            required: true,
+            description: "Repeat the disposable team key.",
+          },
+          comments: {
+            type: "integer",
+            min: 1,
+            max: 500,
+            default: 105,
+            description: "Number of sequential comments (1-500).",
+          },
+          json: { ...json, description: "Print compact JSON (default is formatted JSON)." },
+        },
+        async run({ options }) {
+          const report = await dataProbe(
+            deps.data,
+            options.team,
+            options["confirm-disposable"],
+            options.comments,
+          );
+          return {
+            exitCode: report.error ? 1 : 0,
+            stdout: JSON.stringify(report, null, options.json ? 0 : 2) + "\n",
+            stderr: report.error ? report.error + "\n" : "",
+          };
+        },
+      }),
       install: cliCommand({
         summary: "Print the URL that installs bb into a Linear workspace as an agent app",
         description:

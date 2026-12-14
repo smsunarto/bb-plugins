@@ -21,6 +21,12 @@ import {
 
 import { parseProjectMap, type Settings } from "./settings.ts";
 import { stateMap } from "./state-map.ts";
+type DataContext = Pick<
+  ExperimentalPluginRpcHandlerContext,
+  "experimental_signal" | "experimental_caller"
+> & {
+  observe?: (endpoint: string, headers: Headers) => void;
+};
 type Failure = z.infer<typeof failure>;
 function fail(code: Failure["code"], retryAfterMs: number | null = null): never {
   throw {
@@ -76,17 +82,11 @@ function asset(url: string) {
 type DataSettings = () => Pick<Settings, "projectMap" | "stateMap">;
 function discovery(store: Store, settings: DataSettings) {
   return {
-    dataVersion: (
-      _: unknown,
-      ctx: ExperimentalPluginRpcHandlerContext,
-    ): DataResult<"dataVersion"> =>
+    dataVersion: (_: unknown, ctx: DataContext): DataResult<"dataVersion"> =>
       ctx.experimental_caller.kind === "plugin"
         ? { ok: true, value: DATA_VERSION }
         : { ok: false, code: "missing_grant", retryable: false, retryAfterMs: null },
-    dataWorkspaces: (
-      _: unknown,
-      ctx: ExperimentalPluginRpcHandlerContext,
-    ): DataResult<"dataWorkspaces"> => {
+    dataWorkspaces: (_: unknown, ctx: DataContext): DataResult<"dataWorkspaces"> => {
       if (ctx.experimental_caller.kind !== "plugin")
         return { ok: false, code: "missing_grant", retryable: false, retryAfterMs: null };
       const map = parseProjectMap(settings().projectMap);
@@ -137,15 +137,13 @@ export function registerDataRpc(
     name: K,
     fn: (input: DataInput<K>, api: ReturnType<typeof client>, caller: string) => Promise<unknown>,
   ) {
-    return async (
-      input: DataInput<K>,
-      ctx: ExperimentalPluginRpcHandlerContext,
-    ): Promise<DataResult<K>> => {
+    return async (input: DataInput<K>, ctx: DataContext): Promise<DataResult<K>> => {
       const write = /Create|Update|Upsert|Delete|Upload/.test(name);
       const api = client(
         input,
         ctx.experimental_signal,
         "background" in input && input.background === true,
+        ctx.observe,
       );
       try {
         if (ctx.experimental_caller.kind !== "plugin") fail("missing_grant");
@@ -176,17 +174,31 @@ export function registerDataRpc(
     input: { organizationId: string; teamId?: string; teamIds?: string[] },
     signal: AbortSignal,
     background: boolean,
+    observe?: DataContext["observe"],
   ) {
     const { organizationId: org, teamId } = input;
     // Once submitted, even a permission error can come from a partial result.
     // Only a local refusal or explicit negative acknowledgement clears this.
     let mayHaveWritten = false;
+    function watch(endpoint: string) {
+      return observe ? { observeHeaders: (headers: Headers) => observe(endpoint, headers) } : {};
+    }
+    async function waitForAdmission(
+      local: boolean | undefined,
+      delay: number | null,
+      budget: number,
+    ) {
+      if (!observe || !local || !delay || delay > budget) return 0;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return delay;
+    }
     async function request(
       endpoint: string,
       query: string,
       variables: Record<string, unknown>,
       mutation = false,
-    ) {
+      waitBudget = 15000,
+    ): Promise<unknown> {
       if (signal.aborted) fail("offline");
       mayHaveWritten = mutation;
       const r = await runtime.run(
@@ -195,6 +207,7 @@ export function registerDataRpc(
             stream: background,
             data: endpoint,
             noAuthRetry: mutation,
+            ...watch(endpoint),
           }),
         ).pipe(Effect.result),
         signal,
@@ -202,9 +215,13 @@ export function registerDataRpc(
       if (r._tag === "Success") return r.success;
       const e = r.failure;
       switch (e._tag) {
-        case "LinearRateLimited":
+        case "LinearRateLimited": {
           if (e.local) mayHaveWritten = false;
+          // Only the CLI waits, and only when nothing was submitted.
+          const waited = await waitForAdmission(e.local, e.retryAfterMs, waitBudget);
+          if (waited) return request(endpoint, query, variables, mutation, waitBudget - waited);
           fail("rate_limited", e.retryAfterMs);
+        }
         case "TokenUnavailable":
           mayHaveWritten = false;
           fail(
@@ -368,9 +385,8 @@ export function registerDataRpc(
       },
     };
   }
-  bb.rpc.register(
-    dataContract,
-    {
+  function methods() {
+    return {
       ...discovery(store, settings),
       dataStateMap: method("dataStateMap", async (p, a) => {
         const states: z.infer<typeof state>[] = [];
@@ -634,7 +650,20 @@ export function registerDataRpc(
         await a.check();
         return subscribe(p.organizationId, caller);
       }),
+    };
+  }
+  const handlers = methods();
+  bb.rpc.register(dataContract, handlers, { experimental_discoverable: false });
+  return {
+    handlers,
+    // Deliberately private to the CLI. Check the current owner before cleanup.
+    async archive(
+      input: Pick<DataInput<"dataIssueUpdate">, "organizationId" | "teamId" | "issueId">,
+      ctx: DataContext,
+    ) {
+      const api = client(input, ctx.experimental_signal, false, ctx.observe);
+      await api.check(input.issueId);
+      await api.mutate("issueArchive(id:$id)", "$id:String!", { id: input.issueId }, "");
     },
-    { experimental_discoverable: false },
-  );
+  };
 }

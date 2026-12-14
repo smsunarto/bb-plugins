@@ -79,7 +79,19 @@ export type LinearCallError = LinearRequestError | TokenUnavailable;
 
 const describe = (error: { _tag: string; message: string }) => `${error._tag}: ${error.message}`;
 
-type RequestOptions = Admission & { noAuthRetry?: boolean };
+function withProbe(gate: ((headers: Headers) => void) | undefined, options: RequestOptions) {
+  const observe = options.observeHeaders;
+  if (!observe) return gate;
+  return (headers: Headers) => {
+    gate?.(headers);
+    observe(headers);
+  };
+}
+
+type RequestOptions = Admission & {
+  noAuthRetry?: boolean;
+  observeHeaders?: (headers: Headers) => void;
+};
 
 export class Linear extends Context.Service<
   Linear,
@@ -414,7 +426,7 @@ export class Linear extends Context.Service<
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
             Effect.flatMap((token) =>
-              graphql(deps.fetch, token, operation, schema, now, observe).pipe(
+              graphql(deps.fetch, token, operation, schema, now, withProbe(observe, options)).pipe(
                 // A revoked or rotated-away token: retry once, and only with a
                 // different token, so a failed refresh never replays the call.
                 Effect.catchTag("LinearUnauthorized", (unauthorized) =>
@@ -431,7 +443,14 @@ export class Linear extends Context.Service<
                             return Effect.fail(
                               new LinearRateLimited({ retryAfterMs: retry, local: true }),
                             );
-                          return graphql(deps.fetch, replacement, operation, schema, now, retry);
+                          return graphql(
+                            deps.fetch,
+                            replacement,
+                            operation,
+                            schema,
+                            now,
+                            withProbe(retry, options),
+                          );
                         }),
                       ),
                 ),

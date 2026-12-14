@@ -191,7 +191,14 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       fetch: baseFetch,
     });
 
-    const appended = registerData(bb, runtime, store, baseFetch, sessions.wake, currentSettings);
+    const { appended, data } = registerData(
+      bb,
+      runtime,
+      store,
+      baseFetch,
+      sessions.wake,
+      currentSettings,
+    );
     const port = Effect.runSync(SubscriptionRef.make(initial.webhookPort));
     const tunnelConfig = Effect.runSync(SubscriptionRef.make<TunnelConfig | null>(null));
     // The tunnel restarts only when one of its own inputs changes: every restart
@@ -279,6 +286,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
 
     bb.cli.register(
       linearCli({
+        data,
         runtime,
         store,
         settings: readSettings,

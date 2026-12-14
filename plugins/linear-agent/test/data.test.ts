@@ -937,3 +937,223 @@ test("invalid returned URLs and malformed results preserve uncertainty", async (
   expect(await call("dataIssueUpdate", samples.dataIssueUpdate)).toEqual(unknownOutcome);
   expect(await call("dataAttachmentDelete", input)).toEqual(unknownOutcome);
 });
+
+const probeArgs = ["data-probe", "--team", "bbtest", "--confirm-disposable", "BBTEST", "--json"];
+test.each([
+  ["missing confirmation", probeArgs.slice(0, 3)],
+  ["mismatch", [...probeArgs.slice(0, 4), "other"]],
+  ["production", ["data-probe", "--team", "bbP", "--confirm-disposable", "BBP"]],
+] as const)("data-probe refuses %s before HTTP", async (_, args) => {
+  const { harness, fetch } = await setup();
+  const result = await harness.behavior.runCli([...args]);
+  expect(result.exitCode).not.toBe(0);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+async function probe(
+  mode: "success" | "no costs" | "stall" | "missing" | "lost" | "archive failure",
+) {
+  const clock = { now: T0 };
+  let row = { ...issue, archivedAt: null as string | null };
+  const comments: (typeof comment)[] = [];
+  const archived: string[] = [];
+  function answer(
+    query: string,
+    v: {
+      id: string;
+      input: typeof issue & typeof comment;
+      before?: string;
+      teamId?: string;
+      issueId?: string;
+    },
+  ) {
+    const base = {
+      organization: access.organization,
+      team: v.teamId ? issue.team : undefined,
+      t0: issue.team,
+    };
+    if (query.includes("result:teams("))
+      return {
+        ...base,
+        result: page({
+          ...issue.team,
+          key: mode === "missing" ? "BBP" : "BBTEST",
+          name: "test",
+          color: null,
+        }),
+      };
+    if (query.includes("workflowStates(")) return workflowPage(...workflow);
+    if (query.startsWith("mutation")) return mutate(query, v);
+    if (query.includes("result:comment("))
+      return { ...base, result: { ...comments[0], issue: row } };
+    if (query.includes("result:comments("))
+      return { ...base, issue: row, result: commentPage(v.before) };
+    if (query.includes("result:issues("))
+      return { ...base, result: row.id === issue.id || row.archivedAt ? page() : page(row) };
+    if (query.includes("result:issue(")) return { ...base, result: v.id === row.id ? row : null };
+    if (query.includes("result:attachments("))
+      return v.issueId
+        ? { ...base, issue: { ...row, result: page() } }
+        : { ...base, result: page() };
+    return v.issueId ? { ...base, issue: row } : base;
+  }
+  function commentPage(before?: string) {
+    const more = comments.length > 100 && (!before || mode === "stall");
+    return {
+      nodes: more ? comments.slice(0, 100) : comments.slice(before ? 100 : 0),
+      pageInfo: { hasPreviousPage: more, endCursor: "same" },
+    };
+  }
+  function mutate(query: string, v: { input: typeof issue & typeof comment; id: string }) {
+    if (query.includes("issueCreate(")) {
+      row = { ...issue, ...v.input };
+      if (mode === "lost") throw new Error("lost response");
+      return write(row);
+    }
+    if (query.includes("issueUpdate(")) return write(row);
+    if (query.includes("issueArchive(")) {
+      archived.push(v.id);
+      row.archivedAt = stamps.createdAt;
+      return { result: { success: mode !== "archive failure" } };
+    }
+    if (query.includes("commentCreate(")) {
+      const c = {
+        ...comment,
+        id: crypto.randomUUID(),
+        issueId: row.id,
+        body: v.input.body.trimEnd(),
+        createdAt: new Date(clock.now).toISOString(),
+      };
+      comments.push(c);
+      return write(c);
+    }
+    throw new Error("unexpected mutation");
+  }
+  const fetch = vi.fn(async (_url, init) => {
+    clock.now += 1100;
+    const { query, variables } = JSON.parse(String(init.body));
+    const data = answer(query, variables);
+    return Response.json(
+      { data },
+      {
+        headers:
+          mode === "no costs" || query.includes("workflowStates")
+            ? {}
+            : {
+                "x-complexity":
+                  query.includes("result:issues(") && variables.first === 100 ? "5010" : "15",
+                "x-ratelimit-requests-remaining": "4999",
+                "x-ratelimit-complexity-remaining": "1200000",
+                "x-ratelimit-endpoint-requests-remaining": "300",
+                "x-unrelated": "private",
+              },
+      },
+    );
+  });
+  const { store, harness } = await loadPlugin({ clock, fetch });
+  cleanups.push(() => harness.lifecycle.dispose());
+  seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
+  const result = await harness.behavior.runCli(
+    mode === "archive failure" ? [...probeArgs, "--comments", "1"] : probeArgs,
+  );
+  expect(result.stdout).not.toContain("private");
+  return { report: JSON.parse(result.stdout), archived, row, fetch, exit: result.exitCode };
+}
+
+test("data-probe measures the actual v1.1 reads, writes and backward pages", async () => {
+  const { report, archived, row, exit } = await probe("success");
+  expect(report.error).toBeNull();
+  expect(exit).toBe(0);
+  expect(archived).toEqual([row.id]);
+  expect(report.issues100Over5000).toBe(true);
+  expect(report.calls).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        call: "dataIssues.first100",
+        "x-complexity": "5010",
+        "x-ratelimit-requests-remaining": "4999",
+        "x-ratelimit-complexity-remaining": "1200000",
+        "x-ratelimit-endpoint-requests-remaining": "300",
+      }),
+      expect.objectContaining({
+        call: "dataStateMap",
+        complexityPresent: false,
+        "x-complexity": null,
+      }),
+      ...[
+        "dataIssues.first50",
+        "dataAttachments.issue",
+        "dataAttachments.urlPrefix",
+        "dataIssueCreate",
+        "dataIssueUpdate",
+        "dataCommentCreate",
+        "dataComments",
+      ].map((call) => expect.objectContaining({ call, "x-complexity": "15" })),
+    ]),
+  );
+  const actor = {
+    appUserId: "app-user-1",
+    user: null,
+    botActor: comment.botActor,
+    externalUser: null,
+    userIsApp: false,
+    hasBotActor: true,
+  };
+  expect(report.authorship).toEqual({ dataComment: actor, dataComments: actor });
+  expect(report.markdown).toMatchObject({
+    issue: { equal: true },
+    comment: { equal: false, diff: expect.stringContaining("-<!-- bb:marker -->") },
+  });
+  expect(report.reads.missing).toMatchObject({
+    dataIssue: { ok: false, code: "rejected" },
+    dataIssues: ok(page()),
+  });
+  expect(report.reads.fresh.dataIssue.value.archivedAt).toBeNull();
+  expect(report.reads.archived).toMatchObject({
+    dataIssue: ok({ archivedAt: stamps.createdAt }),
+    dataIssues: ok(page()),
+  });
+  expect(report.pagination).toEqual({
+    createdCount: 105,
+    pagesFetched: 2,
+    uniqueReturnedCount: 105,
+    duplicates: [],
+    missingNumbers: [],
+    orderedAsc: true,
+    stalled: false,
+    error: null,
+  });
+});
+test("data-probe reports repeated endCursor and still archives", async () => {
+  const { report, archived, row } = await probe("stall");
+  expect(report.pagination).toMatchObject({
+    stalled: true,
+    error: "rejected",
+    pagesFetched: 1,
+    missingNumbers: [100, 101, 102, 103, 104, 105],
+  });
+  expect(archived).toEqual([row.id]);
+});
+test("data-probe refuses an inaccessible team", async () => {
+  const { fetch, exit } = await probe("missing");
+  expect(exit).toBe(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+test("data-probe reconciles a lost create by preallocated id in finally", async () => {
+  const { report, archived, row } = await probe("lost");
+  expect(report.error).toContain("unknown_outcome");
+  expect(archived).toEqual([row.id]);
+});
+test("data-probe reports cleanup failure and honors the comment count", async () => {
+  const { report, exit } = await probe("archive failure");
+  expect(report.pagination.createdCount).toBe(1);
+  expect(report.cleanup[0]).toMatchObject({ archived: false, error: "rejected" });
+  expect(exit).toBe(1);
+});
+
+test("absent costs leave room for cleanup under the conservative gate", async () => {
+  const { report, archived, row } = await probe("no costs");
+  expect(report.issues100Over5000).toBeNull();
+  expect(report.pagination.error).toContain("complexity");
+  expect(archived).toEqual([row.id]);
+});
