@@ -1,6 +1,6 @@
 import { requestNewThread } from "../../lib/new-thread";
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { familyPanelId } from "./thread-row-frame";
+import { familyPanelId, ShelfRootContext } from "./thread-row-frame";
 import {
   Fragment,
   useCallback,
@@ -403,7 +403,9 @@ function InboxList({
       const { flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
       return (
         <>
-          <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), flat)}</ul>
+          <ul className="gtd-flat-rows flex flex-col">
+            {renderRows(shelf, shelfKey(shelf), flat)}
+          </ul>
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
         </>
       );
@@ -419,9 +421,9 @@ function InboxList({
       if (group.shelved === true) return renderShelvedGroup(shelf, group, shelvedContext);
       if (group.ungrouped) {
         return (
-          <ul key={shelfKey(shelf)} className="flex flex-col">
-            {renderRows(shelf, shelfKey(shelf), group.rows)}
-          </ul>
+          <ShelfRootContext key={shelfKey(shelf)} value={true}>
+            <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), group.rows)}</ul>
+          </ShelfRootContext>
         );
       }
       const key = groupCollapseKey(shelf, group.projectId);
@@ -496,6 +498,7 @@ function InboxList({
         <DndContext {...sidebarDrag.contextProps}>
           <div
             data-gtd-sidebar-thread-list=""
+            data-gtd-flat={!grouped}
             style={
               {
                 "--gtd-shelf-inset": `${isCompactViewport ? compactShelfInset : shelfInset}px`,

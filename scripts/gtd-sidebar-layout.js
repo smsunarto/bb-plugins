@@ -1,5 +1,5 @@
 // Run with mixed.py in grouped and flat modes. Expand Rampage, Shelved,
-// Studio Captain and Core. Keep the pointer off the list for timestamps.
+// Studio Captain and the Next Action project. Keep the pointer off the list for timestamps.
 // Repeat during a long press on a uniquely titled remote row to check the lift.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
 (() => {
@@ -25,14 +25,25 @@
   const shelved = captains?.querySelector("[data-gtd-shelved-group]");
   if (!pinned || !shelved) throw new Error("Show Pinned, Captains and Shelved");
   const compact = Boolean(pinned.querySelector(".gtd-disclosure-touch"));
-  const labelX = (section) =>
-    section.querySelector(".gtd-shelf-label").getBoundingClientRect().left;
-  const rootX = labelX(pinned) + (compact ? 28 : 24);
-  if (labelX(captains) !== labelX(pinned)) throw new Error("Captains header is indented");
-  const project = pinned.querySelector(".gtd-project-group-name");
-  if (project && project.getBoundingClientRect().left !== rootX)
-    throw new Error("Pinned project moved");
+  const center = (box) => box.left + box.width / 2;
+  const { project, column, threadRoot } = checkColumns();
+  function checkColumns() {
+    const labelX = (section) =>
+      section.querySelector(".gtd-shelf-label").getBoundingClientRect().left;
+    const rootX = labelX(pinned) + (compact ? 28 : 24);
+    if (labelX(captains) !== labelX(pinned)) throw new Error("Captains header is indented");
+    const project = pinned.querySelector(".gtd-project-group-name");
+    if (project && project.getBoundingClientRect().left !== rootX)
+      throw new Error("Pinned project moved");
 
+    const folder = pinned.querySelector(".gtd-project-group-icon svg");
+    const column = rootX - (compact ? 20 : 16);
+    if (project && (!folder || center(folder.getBoundingClientRect()) !== column))
+      throw new Error("Pinned folder moved");
+    const threadRoot = rootX + (project ? 0 : 10);
+
+    return { project, column, threadRoot };
+  }
   function fixture(group, id, remote) {
     const row = group
       .querySelector(`[data-sidebar-thread-id="${id}"]`)
@@ -47,7 +58,8 @@
   fixture(shelved, "Crew task", true);
   fixture(shelved, "Local crew", false);
   fixture(shelved, "Studio Captain", false);
-  fixture(captains, "Rampage", false);
+  if (!fixture(captains, "Rampage", false).querySelector("button.gtd-disclosure"))
+    throw new Error("Show a Captain parent");
   fixture(captains, "Personal", false);
   fixture(pinned, "Update docs", true);
   for (const row of [
@@ -81,18 +93,24 @@
   function checkLead(row, title) {
     const x = title.getBoundingClientRect().left;
     const depth = Number(row.style.getPropertyValue("--gtd-depth"));
-    const expected = rootX + 16 * (depth + Number(Boolean(row.closest(".gtd-project-group-rows"))));
-    if (x !== expected) throw new Error(`${title.textContent} at ${x}, expected ${expected}`);
+    const level = depth + Number(Boolean(row.closest(".gtd-project-group-rows")));
     const icon = row.querySelector(".gtd-host-lead svg")?.getBoundingClientRect();
+    const button = row.querySelector("button.gtd-disclosure");
+    // An ordinary parent in a Captain project needs the flat machine slot.
+    const machineShift = project && level === 0 && icon && button ? 10 : 0;
+    const expected = threadRoot + 16 * level + machineShift;
+    if (x !== expected) throw new Error(`${title.textContent} at ${x}, expected ${expected}`);
     if (icon && (icon.left !== x - iconOffset || icon.right > x))
       throw new Error(`Machine shifted on ${title.textContent}`);
-    const button = row.querySelector("button.gtd-disclosure");
     if (!button) return;
     const glyph = button.querySelector("svg").getBoundingClientRect();
-    if (glyph.left !== x - chevronOffset || glyph.right > (icon?.left ?? x))
-      throw new Error(`${button.ariaLabel} at ${glyph.left}, expected ${x - chevronOffset}`);
+    const expectedCenter = level === 0 ? column : x - chevronOffset + glyph.width / 2;
+    if (center(glyph) !== expectedCenter || glyph.right > (icon?.left ?? x))
+      throw new Error(
+        `${button.ariaLabel} centered at ${center(glyph)}, expected ${expectedCenter}`,
+      );
     if (touch) checkTouchTarget(button);
-    chevronsByTitle[x] = glyph.left;
+    chevronsByTitle[x] = center(glyph);
   }
 
   function checkRows() {
@@ -126,7 +144,8 @@
     hitWidths,
     grouped: Boolean(project),
     rows,
-    rootX,
+    threadRoot,
+    column,
     chevronsByTitle,
     iconOffset,
     trailing,

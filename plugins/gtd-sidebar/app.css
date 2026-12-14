@@ -317,7 +317,7 @@
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  margin-left: calc(-4px - var(--gtd-icon-center));
+  margin-left: calc(var(--gtd-machine-shift, 0px) - 4px - var(--gtd-icon-center));
   margin-right: calc(var(--gtd-icon-center) - 16px);
 }
 .gtd-host-lead svg {
@@ -661,8 +661,14 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* The thread gutter starts at the same offset from every title. Keep the
-   glyph inside the button, leaving room for the machine to its right. */
+/* In flat mode reserve the machine slot across the entire list, including
+   Shelved. Move each family as a unit so the touch lift keeps its origin. */
+.gtd-flat-rows {
+  padding-left: var(--gtd-column-shift);
+}
+[data-gtd-flat="true"] .gtd-project-group-rows {
+  padding-left: calc(var(--gtd-column-shift) + var(--gtd-depth-step));
+}
 button.gtd-disclosure {
   left: calc(var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
   justify-content: flex-start;
@@ -671,6 +677,19 @@ button.gtd-disclosure {
   width: 44px;
   padding-left: 2px;
   height: 100%;
+}
+/* The folder center is 10px beyond the two-slot chevron center at both
+   densities. Move only the glyph, keeping the full target inside the row. */
+[data-gtd-sidebar-thread-list],
+.gtd-sheet-lift {
+  --gtd-column-shift: 10px;
+}
+button.gtd-root-disclosure svg {
+  margin-left: var(--gtd-column-shift);
+}
+/* A non-Captain parent in a Captain project can still have a machine. */
+.gtd-root-disclosure ~ * .gtd-host-lead {
+  --gtd-machine-shift: var(--gtd-column-shift);
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and

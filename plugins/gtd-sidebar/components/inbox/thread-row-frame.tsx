@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useId,
   type CSSProperties,
   type HTMLAttributes,
@@ -134,6 +136,9 @@ export function familyPanelId(threadId: string): string {
   return `gtd-family-${threadId}`;
 }
 
+// In grouped mode only families directly on the shelf start in the folder column.
+export const ShelfRootContext = createContext(false);
+
 export function ThreadHierarchy({
   threadId,
   title,
@@ -155,6 +160,7 @@ export function ThreadHierarchy({
   mobile: boolean;
   toggleThread: (threadId: string) => void;
 }) {
+  const shelfRoot = useContext(ShelfRootContext) && depth === 0;
   const guideOffsets: number[] = [];
   for (let level = 0; level < guides.length; level++) {
     if (guides[level] === "1") guideOffsets.push(depthStep + level * depthStep);
@@ -175,7 +181,11 @@ export function ThreadHierarchy({
       {childCount > 0 ? (
         <button
           type="button"
-          className={cn("gtd-disclosure", mobile && "gtd-disclosure-touch")}
+          className={cn(
+            "gtd-disclosure",
+            shelfRoot && "gtd-root-disclosure",
+            mobile && "gtd-disclosure-touch",
+          )}
           aria-label={`${expanded ? "Collapse" : "Expand"} children of ${title}`}
           aria-expanded={expanded}
           aria-controls={familyPanelId(threadId)}

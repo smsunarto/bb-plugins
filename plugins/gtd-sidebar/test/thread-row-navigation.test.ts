@@ -4173,6 +4173,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
       await waitFor(() => assert.equal(countOf(view.slot, "thr_c1"), "3"));
       const captainsRegion = view.slot.getByRole("region", { name: "Captains" });
+      assert.ok(captainsRegion.querySelector("button.gtd-root-disclosure"));
       // Captains start at the shelf root. Only crew take a depth step.
       assert.deepEqual(
         [...captainsRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
@@ -4253,6 +4254,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const flat = view.slot.getByRole("region", { name: "Captains" });
       assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
       assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
+      assert.ok(flat.querySelector(".gtd-flat-rows button.gtd-disclosure"));
+      assert.equal(flat.querySelector(".gtd-root-disclosure"), null);
     });
 
     it.each([false, true])(

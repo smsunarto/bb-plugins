@@ -736,7 +736,6 @@
   --bb-sidebar-control-size: 32px;
   --bb-sidebar-rail-padding: 8px;
   background-color: var(--sidebar);
-  box-shadow: inset calc(-1 * var(--hairline-ring-width)) 0 var(--sidebar-border);
 }
 
 .dark div[data-testid="app-nav-rail"] button,
@@ -1524,7 +1523,6 @@
     grid-column: 1;
     contain: inline-size;
     background-color: var(--sidebar);
-    box-shadow: inset calc(-1 * var(--hairline-ring-width)) 0 var(--sidebar-border);
   }
 
   .dark [data-testid="sidebar-footer-body"] [data-sidebar="footer"] {
