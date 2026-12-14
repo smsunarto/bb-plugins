@@ -4148,7 +4148,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
       await waitFor(() => assert.equal(countOf(view.slot, "thr_c1"), "3"));
       const captainsRegion = view.slot.getByRole("region", { name: "Captains" });
-      // Captains share one indentation step, even without a project heading.
+      // Captains start at the shelf root. Only crew take a depth step.
       assert.deepEqual(
         [...captainsRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
           el.getAttribute("data-sidebar-thread-id"),
@@ -4159,7 +4159,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(canSettleThread("thr_c1"), false);
       assert.equal(canSettleThread("thr_crew_child"), true);
       assert.equal(captainsRegion.querySelectorAll(".gtd-project-group").length, 0);
-      assert.ok(captainsRegion.querySelector("ul.gtd-project-group-rows"));
+      assert.equal(captainsRegion.querySelector(".gtd-project-group-rows"), null);
+      assert.deepEqual(
+        [...captainsRegion.querySelectorAll<HTMLElement>(".gtd-thread-title")].map((title) =>
+          title
+            .closest<HTMLElement>('[style*="--gtd-depth:"]')
+            ?.style.getPropertyValue("--gtd-depth"),
+        ),
+        ["0", "1", "0"],
+      );
       // Code projects without Captains stay grouped, while the Captains project draws flat
       // on every shelf including Settled.
       const nextRegion = view.slot.getByRole("region", { name: "Next Action" });
@@ -4216,6 +4224,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(toggle.textContent, "Captains");
       assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
+      view.setGrouping(false);
+      const flat = view.slot.getByRole("region", { name: "Captains" });
+      assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
+      assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
     });
 
     it("keeps parked Captains on Snoozed/Settled with restore actions and lifts raised-hand Captains to Next Action ungrouped", async () => {
