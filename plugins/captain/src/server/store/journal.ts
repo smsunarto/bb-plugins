@@ -36,7 +36,25 @@ export function journal(db: Database) {
     "SELECT * FROM write_intents WHERE logical_key=? AND status IN ('pending','quarantined')",
   );
   return {
+    answerScopes(captainId: string, issueId: string, askId: string) {
+      return db
+        .prepare<
+          string[],
+          { organizationId: string; teamId: string }
+        >(`SELECT organization_id AS organizationId,team_id AS teamId FROM captain_comments
+ WHERE captain_id=? AND issue_id=? AND kind='asked'
+ UNION SELECT organization_id,team_id FROM write_intents WHERE captain_id=? AND issue_id=? AND logical_key=?
+ UNION SELECT organization_id,team_id FROM crew_reports WHERE captain_id=? AND linear_issue_id=? AND organization_id IS NOT NULL AND team_id IS NOT NULL`)
+        .all(captainId, issueId, captainId, issueId, "comment_asked:" + askId, captainId, issueId);
+    },
+    ownsAnswer: (id: string) =>
+      !!(active.get("comment_answered:" + id) ?? committed.get("comment_answered:" + id)),
     reserveIntent: db.transaction((i: Intent, once: boolean) => {
+      // Ownership changes in the same transaction as the reservation, even after a crash.
+      if (i.kind === "comment_answered")
+        db.prepare("DELETE FROM held_answer_comments WHERE id=?").run(
+          i.logical_key.slice("comment_answered:".length),
+        );
       const prior = active.get(i.logical_key) ?? (once ? committed.get(i.logical_key) : undefined);
       if (prior) return prior;
       db.prepare(`INSERT INTO write_intents(operation_id,logical_key,kind,captain_id,organization_id,team_id,issue_id,sender_thread_id,sender_role,author_name,payload_json,payload_fingerprint,created_at,updated_at,status)

@@ -391,7 +391,8 @@ function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraf
   return deps.store.transaction(() => {
     const result = recordAsk(deps, captain, draft);
     if (!result.existing && result.task)
-      deps.tasks.forCaptain!(captain.threadId).reserveAsked!(
+      deps.tasks.forCaptain!(captain.threadId).reserveAskComment!(
+        "asked",
         result.task,
         result.ask.id,
         askedComment(result.ask, result.options),
@@ -929,8 +930,14 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   return blockers;
 }
 
+function answerBody(ask: Ask, answer: string, feedback: string | null) {
+  const answered = answerLine(answer).full
+    ? `Answered: ${answer} (${ask.id})`
+    : `Answered (${ask.id}):\n\n${answer}`;
+  return feedback === null ? answered : `${answered}\n\n${feedback}`;
+}
 export async function postAnsweredComment(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
   ask: Ask,
   answer: string,
@@ -943,10 +950,13 @@ export async function postAnsweredComment(
     ask.issueId ? tasks.getTask(ask.issueId) : tasks.getTaskByKey(ask.taskKey)
   ).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
-  const answered = answerLine(answer).full
-    ? `Answered: ${answer} (${ask.id})`
-    : `Answered (${ask.id}):\n\n${answer}`;
-  const body = feedback === null ? answered : `${answered}\n\n${feedback}`;
+  const body = answerBody(ask, answer, feedback);
+  if (deps.store.native && !deps.store.hasAskIntent("answered", ask.id)) {
+    // A drop may have completed while discovery was awaiting Tasks. No await
+    // between the ownership check and atomic transfer to the journal.
+    if (!deps.store.holdsComment(ask.id)) return null;
+    tasks.reserveAskComment!("answered", task, ask.id, body, captain.name + " Captain");
+  }
   return replay
     ? captainCommentOnce(
         deps,
@@ -995,7 +1005,11 @@ export async function resolveAsk(
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
   const notes: string[] = [];
-  if (answer !== null && ask.answer === null && recordAnswer(deps, ask, answer, by, feedback)) {
+  if (
+    answer !== null &&
+    ask.answer === null &&
+    recordAnswer(deps, captain, ask, answer, by, feedback)
+  ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
     await postRecordedAnswer(deps, captain, ask, answer, feedback, notes);
@@ -1111,19 +1125,46 @@ export async function dismissAsk(
   return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
 }
 
+function answerScope(deps: CommandDeps, captain: Captain, issueId: string, askId: string) {
+  const known = deps.store.answerScopes(captain.threadId, issueId, askId);
+  const migrated = deps.store.issueScope(issueId);
+  if (migrated) known.push(migrated);
+  const candidates = captain.repos.filter(
+    (r) =>
+      r.linearOrganizationId &&
+      r.linearTeamId &&
+      known.every(
+        (s) => s.organizationId === r.linearOrganizationId && s.teamId === r.linearTeamId,
+      ),
+  );
+  if (candidates.length !== 1) return null;
+  const repo = candidates[0]!;
+  return { organizationId: repo.linearOrganizationId!, teamId: repo.linearTeamId! };
+}
+
 function recordAnswer(
   deps: CommandDeps,
+  captain: Captain,
   ask: Ask,
   answer: string,
   by: ReturnType<typeof answerer>,
   feedback: string | null,
 ) {
   const save = () => deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback });
-  if (!deps.store.native || !ask.issueId) return save();
-  // Cold answers may need remote discovery before we know the organization and team.
+  const { issueId, taskKey } = ask;
+  if (!deps.store.native || !issueId || !taskKey) return save();
   return deps.store.transaction(() => {
     if (!save()) return false;
-    deps.store.holdComment(ask.id);
+    const scope = answerScope(deps, captain, issueId, ask.id);
+    if (scope)
+      deps.tasks.forCaptain!(captain.threadId).reserveAskComment!(
+        "answered",
+        { id: issueId, key: taskKey, ...scope },
+        ask.id,
+        answerBody(ask, answer, feedback),
+        captain.name + " Captain",
+      );
+    else deps.store.holdComment(ask.id);
     return true;
   });
 }
@@ -1132,8 +1173,7 @@ async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask,
   if (
     deps.store.native &&
     ask.answer !== null &&
-    (deps.store.hasAskIntent("answered", ask.id) ||
-      deps.store.heldComments().some((c) => c.id === ask.id)) &&
+    (deps.store.hasAskIntent("answered", ask.id) || deps.store.holdsComment(ask.id)) &&
     !deps.store.maintenance().enabled
   ) {
     const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true);
@@ -1156,6 +1196,4 @@ async function postRecordedAnswer(
   if (deps.store.maintenance().enabled) return;
   const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
   if (warning !== null) notes.push("warning: " + warning);
-  if (deps.store.native && (!warning || deps.store.hasAskIntent("answered", ask.id)))
-    deps.store.finishComment(ask.id);
 }

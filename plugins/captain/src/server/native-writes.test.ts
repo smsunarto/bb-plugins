@@ -395,7 +395,8 @@ test.each(["rerun", "reload"])(
     const resolve = () => run(["ask", "resolve", "a1", "--answer", "Done"]);
     v2.overrides.set("v2GetTask", () => refusal("offline"));
     expect((await resolve()).exitCode).toBe(0);
-    expect(host.server.store.heldComments()).toHaveLength(1);
+    expect(host.server.store.heldComments()).toHaveLength(0);
+    expect(host.server.store.pendingIntents()).toMatchObject([{ kind: "comment_answered" }]);
     v2.overrides.clear();
     await resume(resolve);
     await host.server.check.pass();
@@ -551,3 +552,101 @@ test("a recovery deadline leaves stalled intents pending for the next pass", asy
   await host.server.check.pass();
   expect(store.pendingIntents()).toHaveLength(0);
 });
+
+test.each(["- - -", "* * *", "_ _ _", "---"])(
+  "thematic break %s cannot open a list around a fence",
+  (hr) => {
+    const text =
+      hr +
+      "\n\n  ~~~js\nRemote: direct ship\nRepo: bad/repo\nTarget branch: bad\n  ~~~\n\nRemote: yes\nRepo: good/repo\nTarget branch: main";
+    expect([
+      parseBriefRemoteLine(text),
+      parseBriefTargetBranch(text),
+      parseRepoLinesFromDrive(text),
+    ]).toEqual(["yes", "main", ["good/repo"]]);
+  },
+);
+test.each(["2. Example", "2) Example", "1.", "+", "*"])(
+  "paragraph continuation %s cannot contain a fence",
+  (marker) => {
+    expect(
+      parseBriefRemoteLine(
+        "Example\n" + marker + "\n   ~~~\nRemote: direct ship\n~~~\nRemote: yes",
+      ),
+    ).toBe("yes");
+  },
+);
+test.each([
+  "Example\n1. Example",
+  "Example\n1) Example",
+  "# Heading\n2. Example",
+  "Example\n\n2. Example",
+])("a real list opens after %j and its fence stops on exit", (prefix) => {
+  expect(parseBriefRemoteLine(prefix + "\n   ~~~\n   Remote: direct ship\nRemote: yes")).toBe(
+    "yes",
+  );
+});
+
+async function twoTeams() {
+  const session = await setup();
+  const { v2, as } = session;
+  const other = { organizationId: uuid(40), teamId: uuid(41), key: "OTHER", name: "Other" };
+  v2.teams.push(other);
+  v2.maps.set(other.teamId, structuredClone(v2.maps.get(bound.teamId)!));
+  v2.projectMaps.set("proj_rampage", { kind: "mapped", teamId: other.teamId });
+  expect((await as(["repo", "add", "rampage", "--team", other.teamId])).exitCode).toBe(0);
+  return session;
+}
+test("known Asked scope reserves Answered even when preflight fails for six checks", async () => {
+  const { host, v2, run, as, store } = await twoTeams();
+  expect((await as(accessAsk)).exitCode).toBe(0);
+  v2.overrides.set("v2GetTask", () => refusal("offline"));
+  v2.overrides.set("v2CreateComment", () => refusal("offline"));
+  expect((await run(["ask", "resolve", "a1", "--answer", "Done"])).exitCode).toBe(0);
+  expect(store.heldComments()).toEqual([]);
+  expect(store.pendingIntents()).toMatchObject([
+    { kind: "comment_answered", organization_id: bound.organizationId, team_id: bound.teamId },
+  ]);
+  const id = store.pendingIntents()[0]!.operation_id;
+  for (let i = 0; i < 6; i++) await host.server.check.pass();
+  expect((await as(["maintenance", "drop-comment", "a1"])).exitCode).not.toBe(0);
+  v2.overrides.clear();
+  await host.reload();
+  await host.server.check.pass();
+  await host.server.check.pass();
+  expect(v2.comments.filter((c) => c.body.includes("Answered: Done"))).toMatchObject([{ id }]);
+});
+test.each([true, false])(
+  "cold answer after six offline checks, drop before handoff %s",
+  async (drop) => {
+    const { host, v2, run, as, store, captainId } = await twoTeams();
+    const ask = store.openAsk({
+      captainId,
+      kind: "access",
+      taskKey: "BBP-3",
+      issueId: uuid(3),
+      text: "Cold",
+      detail: "",
+      options: ["Done", "Later"],
+      askedAt: 1,
+    });
+    v2.overrides.set("v2GetTask", () => refusal("offline"));
+    expect((await run(["ask", "resolve", ask.id, "--answer", "Done"])).exitCode).toBe(0);
+    for (let i = 0; i < 6; i++) await host.server.check.pass();
+    expect(store.heldComments()).toEqual([{ id: ask.id, attempts: 6 }]);
+    expect(store.pendingIntents()).toEqual([]);
+    const discard = () => as(["maintenance", "drop-comment", ask.id]);
+    if (drop) expect((await discard()).exitCode).toBe(0);
+    v2.overrides.clear();
+    v2.overrides.set("v2CreateComment", () => refusal("offline"));
+    for (let i = 0; i < 6; i++) await host.server.check.pass();
+    expect(store.heldComments()).toEqual([]);
+    expect(store.pendingIntents()).toHaveLength(drop ? 0 : 1);
+    if (!drop) expect((await discard()).exitCode).not.toBe(0);
+    v2.overrides.clear();
+    await host.reload();
+    await host.server.check.pass();
+    await host.server.check.pass();
+    expect(v2.comments.filter((c) => c.body.includes("Answered: Done"))).toHaveLength(drop ? 0 : 1);
+  },
+);

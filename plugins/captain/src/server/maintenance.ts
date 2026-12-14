@@ -113,6 +113,8 @@ export function maintenanceTables(db: Database) {
         .all(),
     clearRoutineEvent: (id: string, action: "pause" | "remove") =>
       db.prepare("DELETE FROM held_routine_events WHERE id=? AND action=?").run(id, action),
+    holdsComment: (id: string) =>
+      !!db.prepare("SELECT 1 FROM held_answer_comments WHERE id=?").get(id),
     heldComments: () =>
       db
         .prepare<[], { id: string; attempts: number }>(
@@ -203,6 +205,11 @@ export function dropCommentCommand(deps: CommandDeps) {
         refuseWith(
           "Only the owning Captain or the operator can drop this comment",
           "check the ask id in bb captain status",
+        );
+      if (deps.store.native && deps.store.ownsAnswer(id))
+        refuseWith(
+          "The answer comment has already passed to the write journal",
+          "check delivery before retrying",
         );
       if (!deps.store.heldComments().some((c) => c.id === id && c.attempts >= ANSWER_MAX_ATTEMPTS))
         refuseWith("No exhausted comment for " + id, "check bb captain status");

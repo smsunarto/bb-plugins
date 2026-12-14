@@ -196,7 +196,13 @@ export function isStaleTasksCursor(error: unknown): boolean {
 }
 
 export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
-  reserveAsked?: (task: TasksTask, askId: string, body: string, author: string) => void;
+  reserveAskComment?: (
+    kind: "asked" | "answered",
+    task: Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">,
+    askId: string,
+    body: string,
+    author: string,
+  ) => void;
   recoverWrites?: (signal?: AbortSignal) => Promise<void>;
   nativeCrew?: (
     threadIds: readonly string[],

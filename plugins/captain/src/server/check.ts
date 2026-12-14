@@ -164,22 +164,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     });
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
-    for (const { id, attempts } of deps.store.heldComments()) {
-      if (attempts >= ANSWER_MAX_ATTEMPTS) continue;
-      signal?.throwIfAborted();
-      const ask = deps.store.ask(id);
-      if (!ask || !ask.answer) {
-        deps.store.finishComment(id);
-        continue;
-      }
-      const captain = deps.registry.get(ask.captainId);
-      if (
-        captain &&
-        !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true))
-      )
-        deps.store.finishComment(id);
-      else deps.store.failComment(id);
-    }
+    await retryHeldComments(deps, signal);
     signal?.throwIfAborted();
     if (recovery) {
       await recovery;
@@ -740,3 +725,27 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
 }
 
 export { withDeadline };
+
+// A cold native answer still needs issue discovery after the warning threshold.
+// Once reserved, the journal alone retries it, including after a restart.
+async function retryHeldComments(deps: CheckDeps, signal?: AbortSignal) {
+  for (const { id, attempts } of deps.store.heldComments()) {
+    if (!deps.store.native && attempts >= ANSWER_MAX_ATTEMPTS) continue;
+    if (deps.store.native && deps.store.ownsAnswer(id)) {
+      deps.store.finishComment(id);
+      continue;
+    }
+    signal?.throwIfAborted();
+    const ask = deps.store.ask(id);
+    if (!ask || !ask.answer) {
+      deps.store.finishComment(id);
+      continue;
+    }
+    const captain = deps.registry.get(ask.captainId);
+    if (captain && !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true)))
+      deps.store.finishComment(id);
+    else if (deps.store.native && deps.store.ownsAnswer(id)) deps.store.finishComment(id);
+    else if (deps.store.holdsComment(id) && attempts < ANSWER_MAX_ATTEMPTS)
+      deps.store.failComment(id);
+  }
+}

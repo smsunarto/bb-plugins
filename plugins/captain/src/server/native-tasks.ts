@@ -21,7 +21,7 @@ function one(options: Scope[]) {
     pause("unbound or ambiguous team; select one bound bb project");
   return scope;
 }
-function issueScope(scopes: Scope[], task: TasksTask) {
+function issueScope(scopes: Scope[], task: Pick<TasksTask, "organizationId" | "teamId">) {
   return one(
     scopes.filter(
       (s) =>
@@ -72,12 +72,12 @@ export function nativeTasks(
     });
     return one(found.flat());
   }
-  function reserveAsked(scopes: () => Scope[]): NonNullable<TasksClient["reserveAsked"]> {
-    return (task, askId, body, author) => {
+  function reserveAskComment(scopes: () => Scope[]): NonNullable<TasksClient["reserveAskComment"]> {
+    return (kind, task, askId, body, author) => {
       const scope = issueScope(scopes(), task);
       writes.reserve(
         scope,
-        { body, taskId: task.id, taskKey: task.key, evidence: { kind: "asked", askId } },
+        { body, taskId: task.id, taskKey: task.key, evidence: { kind, askId } },
         scope.captainId,
         author,
       );
@@ -160,7 +160,7 @@ export function nativeTasks(
     return {
       forCaptain: scoped,
       recoverWrites: writes.recover,
-      reserveAsked: reserveAsked(scopes),
+      reserveAskComment: reserveAskComment(scopes),
       listPresets: noPresets,
       createPreset: disabled,
       createProject: disabled,

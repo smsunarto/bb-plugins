@@ -150,7 +150,9 @@ function continuation(line: string, stack: Container[]) {
   }
   return { depth, line };
 }
-function openContainers(line: string, stack: Container[]) {
+const thematicBreak = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/u;
+function openContainers(line: string, stack: Container[], inParagraph: boolean) {
+  const initialDepth = stack.length;
   while (line) {
     const quote = /^ {0,3}> ?/u.exec(line);
     if (quote) {
@@ -158,9 +160,17 @@ function openContainers(line: string, stack: Container[]) {
       line = line.slice(quote[0].length);
       continue;
     }
-    const marker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])( +|$)/u.exec(line);
+    if (thematicBreak.test(line)) break;
+    const marker = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])( +|$)/u.exec(line);
     if (!marker) break;
-    const spaces = marker[1]!.length;
+    // CommonMark 5.2: only a nonempty item (ordered start 1) interrupts prose.
+    if (
+      inParagraph &&
+      stack.length === initialDepth &&
+      (marker[0].length === line.length || (marker[1] !== undefined && Number(marker[1]) !== 1))
+    )
+      break;
+    const spaces = marker[2]!.length;
     const width = marker[0].length - spaces + (spaces >= 1 && spaces <= 4 ? spaces : 1);
     stack.push(width);
     line = line.slice(width);
@@ -178,6 +188,7 @@ function expandTabs(line: string) {
 }
 function outsideFences(text: string | null | undefined) {
   let fence = "";
+  let inParagraph = false;
   const stack: Container[] = [];
   const lines: string[] = [];
   for (const raw of text?.split(/\r\n?|\n/u) ?? []) {
@@ -185,6 +196,7 @@ function outsideFences(text: string | null | undefined) {
     const { line, depth } = continuation(expanded, stack);
     if (depth < stack.length) {
       stack.length = depth;
+      inParagraph = false;
       fence = "";
     }
     if (fence) {
@@ -192,10 +204,15 @@ function outsideFences(text: string | null | undefined) {
       if (close?.[1]?.startsWith(fence)) fence = "";
       continue;
     }
-    const content = openContainers(line, stack);
+    const content = openContainers(line, stack, inParagraph);
     const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
     if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) fence = match[1]!;
     else lines.push(raw);
+    inParagraph =
+      !fence &&
+      !!content.trim() &&
+      !thematicBreak.test(content) &&
+      !/^ {0,3}(?:#{1,6}(?: |$)|[=-]+ *$)/u.test(content);
   }
   return lines;
 }
@@ -1345,6 +1362,12 @@ export function verifyNativeOwners(
   }
 }
 
+function remoteMatches(line: string, path: ClassifiedShip["path"]) {
+  const remote = parseBriefRemoteLine(line);
+  if (!remote) return false;
+  if (briefRemoteSaysDirectShip(line)) return path === "direct";
+  return path === "pr" && /^(?:yes|pr|pull request|open a (?:draft )?pr)\b/iu.test(remote);
+}
 export function verifyNativePolicy(
   brief: string | undefined,
   policy: string | null,
@@ -1372,16 +1395,7 @@ export function verifyNativePolicy(
   for (const line of [policy, brief].flatMap(outsideFences)) {
     if (/^\s*Target branch:/iu.test(line) && parseBriefTargetBranch(line) !== base)
       reject("Target branch");
-    if (/^\s*Remote:/iu.test(line)) {
-      const remote = parseBriefRemoteLine(line);
-      if (
-        !remote ||
-        briefRemoteSaysDirectShip(line) !== (classified.path === "direct") ||
-        (!briefRemoteSaysDirectShip(line) &&
-          !/^(?:yes|pr|pull request|open a (?:draft )?pr)\b/iu.test(remote))
-      )
-        reject("Remote");
-    }
+    if (/^\s*Remote:/iu.test(line) && !remoteMatches(line, classified.path)) reject("Remote");
   }
 }
 
