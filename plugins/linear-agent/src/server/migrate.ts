@@ -32,7 +32,7 @@ function contentType(mime: string) {
 // One writer owns the checkpoint. Each step must settle before admitting another.
 async function serial<T>(p: Plane, rows: readonly T[], step: (row: T) => Promise<void>) {
   for (const row of rows) {
-    p.ctx.experimental_signal.throwIfAborted();
+    p.signal.throwIfAborted();
     // react-doctor-disable-next-line react-doctor/async-await-in-loop
     await step(row);
   }
@@ -46,10 +46,13 @@ async function comment(
   if (row.state === "confirmed") return;
   const { id } = row;
   if (row.state === "planned" || !(await p.hasComment(target, id))) {
-    const result = await p.call(() => p.api.dataCommentCreate({ ...target, id, body }, p.ctx), {
-      ...target,
-      intent: row,
-    });
+    const result = await p.call(
+      () => p.api.dataCommentCreate({ ...target, id, body }, p.ctx(target.organizationId)),
+      {
+        ...target,
+        intent: row,
+      },
+    );
     check(result.id === id && result.issueId === target.issueId, "Comment mismatch");
   }
   row.state = "confirmed";
@@ -86,12 +89,12 @@ async function upload(
   const write = { ...target, intent: row };
   if (!row.assetUrl) {
     const { organizationId, teamId } = target;
-    const base64 = blob(root, f).toString("base64");
+    const base64 = (await blob(root, f, p.signal)).toString("base64");
     row.assetUrl = await p.call(
       () =>
         p.api.dataUpload(
           { organizationId, teamId, filename: title, base64, contentType: contentType(f.mime) },
-          p.ctx,
+          p.ctx(target.organizationId),
         ),
       write,
     );
@@ -112,7 +115,7 @@ async function upload(
             ...(bbCommentId ? { bbCommentId } : {}),
           },
         },
-        p.ctx,
+        p.ctx(target.organizationId),
       ),
     write,
   );
@@ -125,7 +128,7 @@ async function files(
   target: Target,
   t: Task,
   cp: Checkpoint,
-  { archive, root }: ReturnType<typeof prepare>,
+  { archive, root }: Awaited<ReturnType<typeof prepare>>,
 ) {
   const omitted: string[] = [];
   await serial(p, t.attachments, async (f) => {
@@ -222,7 +225,7 @@ async function threads(
               ...(presetName ? { bbPresetName: presetName } : {}),
             },
           },
-          p.ctx,
+          p.ctx(target.organizationId),
         ),
       { ...target, intent: row },
     );
@@ -285,9 +288,10 @@ function threadBase(tasks: Task[], deps: Deps) {
   check(base && base.startsWith("https://") && URL.canParse(base), "HTTPS app URL required");
   return base;
 }
+const dueDate = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
 async function apply(o: Apply, deps: Deps, state: ReturnType<typeof load>, p: Plane) {
   const { cp, targets, plan } = state;
-  const input = prepare(o, state);
+  const input = await prepare(o, state, p.signal);
   const base = threadBase(input.tasks, deps);
   p.flush();
   const maps = await p.grants(plan);
@@ -297,20 +301,20 @@ async function apply(o: Apply, deps: Deps, state: ReturnType<typeof load>, p: Pl
     const row = cp.issues[t.id]!,
       id = row.id;
     if (row.state !== "confirmed") {
-      const date = z.iso.date().safeParse(t.dueDate?.replace(/T[0-9]{2}:[0-9]{2}.*$/u, ""));
+      const date = dueDate.safeParse(t.dueDate);
       const fields = {
         title: t.title.trim() || t.key,
         description: t.description,
         stateId: maps.get(organizationId + "/" + teamId)![t.status]!,
         priority: ["none", "urgent", "high", "medium", "low"].indexOf(t.priority),
         parentId: t.parentId ? cp.issues[t.parentId]!.id : null,
-        dueDate: date.success ? date.data : null,
+        dueDate: date.success ? date.data.slice(0, 10) : null,
         sortOrder: t.position,
       };
       const existing = row.state === "unknown_outcome" ? await p.findIssue(team, id) : null;
       const issue =
         existing ??
-        (await p.call(() => p.api.dataIssueCreate({ ...team, id, fields }, p.ctx), {
+        (await p.call(() => p.api.dataIssueCreate({ ...team, id, fields }, p.ctx(organizationId)), {
           organizationId,
           intent: row,
         }));
@@ -325,8 +329,33 @@ async function apply(o: Apply, deps: Deps, state: ReturnType<typeof load>, p: Pl
     await files(p, target, t, cp, input);
     await threads(p, target, t, cp, base, deps);
   });
-  p.ctx.experimental_signal.throwIfAborted();
+  p.signal.throwIfAborted();
   save(o.manifest, manifest(plan, cp, input.tasks));
+}
+async function archiveIssue(p: Plane, target: Target, row: Checkpoint["issues"][string]) {
+  // Only an interrupted create may be absent. A previously confirmed issue
+  // must remain readable, even if it is no longer in the active issue list.
+  if (row.state === "quarantining") {
+    const issue = await p.findIssue(
+      { organizationId: target.organizationId, teamId: target.teamId },
+      row.id,
+    );
+    if (!issue) {
+      check(!row.identifier, "missing_grant");
+      return;
+    }
+    if (issue.archivedAt) return;
+  }
+  try {
+    await p.archive(target, row);
+  } catch (e) {
+    if (
+      row.identifier ||
+      !missingGrant(e) ||
+      (await p.findIssue({ organizationId: target.organizationId, teamId: target.teamId }, row.id))
+    )
+      throw e;
+  }
 }
 async function quarantine(o: Quarantine, { cp, targets }: ReturnType<typeof load>, p: Plane) {
   check(cp.planDigest.slice(0, 12) === o["confirm-quarantine"], "Confirmation mismatch");
@@ -334,12 +363,7 @@ async function quarantine(o: Quarantine, { cp, targets }: ReturnType<typeof load
     if (row.state === "planned" || row.state === "quarantined") return;
     const { organizationId, teamId } = targets.get(id)!,
       team = { organizationId, teamId };
-    try {
-      await p.archive({ ...team, issueId: row.id });
-    } catch (e) {
-      if (row.state !== "unknown_outcome" || !missingGrant(e) || (await p.findIssue(team, row.id)))
-        throw e;
-    }
+    await archiveIssue(p, { ...team, issueId: row.id }, row);
     row.state = "quarantined";
     p.flush();
   });
@@ -355,7 +379,7 @@ export async function migrate(
   }
   let locked: string | undefined;
   try {
-    const state = load(o, "export" in o);
+    const state = load(o);
     const { cp, plan } = state;
     if (!("export" in o) && !("confirm-quarantine" in o)) return output(0, summary(cp, plan));
     check(!running.has(cp.planDigest), "Migration already running");

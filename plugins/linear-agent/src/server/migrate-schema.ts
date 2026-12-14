@@ -161,28 +161,44 @@ export const checkpointSchema = z.strictObject({
   planDigest: digest,
   issues: z.record(
     text,
-    assignment.extend({
-      state: z.enum(["planned", "unknown_outcome", "confirmed", "quarantined"]),
-      identifier: key.optional(),
-      url: z.url({ protocol: /^https$/u }).optional(),
-    }),
+    assignment
+      .extend({
+        state: z.enum(["planned", "unknown_outcome", "confirmed", "quarantining", "quarantined"]),
+        identifier: manifestSchema.shape.tasks.element.options[1].shape.identifier.optional(),
+        url: z.url({ protocol: /^https$/u }).optional(),
+      })
+      .refine(
+        (r) => r.state !== "confirmed" || !!(r.identifier && r.url),
+        "Confirmed issue requires identifier and URL",
+      ),
   ),
   comments: z.record(text, assignment),
   files: z.record(
     text,
-    z.strictObject({
-      state: z.enum(["planned", "uploaded", "unknown_outcome", "confirmed", "archived"]),
-      assetUrl: z.url({ protocol: /^https$/u }).optional(),
-      attachmentId: uuid.optional(),
-    }),
+    z
+      .strictObject({
+        state: z.enum(["planned", "uploaded", "unknown_outcome", "confirmed", "archived"]),
+        assetUrl: z.url({ protocol: /^https$/u }).optional(),
+        attachmentId: uuid.optional(),
+      })
+      .refine(
+        (r) => r.state !== "confirmed" || !!r.attachmentId,
+        "Confirmed file requires attachment ID",
+      )
+      .refine((r) => r.state !== "uploaded" || !!r.assetUrl, "Uploaded file requires asset URL"),
   ),
   threads: z.record(
     text,
-    z.strictObject({
-      state: z.enum(["planned", "unknown_outcome", "confirmed", "unresolvable"]),
-      url: z.url({ protocol: /^https$/u }).optional(),
-      attachmentId: uuid.optional(),
-    }),
+    z
+      .strictObject({
+        state: z.enum(["planned", "unknown_outcome", "confirmed", "unresolvable"]),
+        url: z.url({ protocol: /^https$/u }).optional(),
+        attachmentId: uuid.optional(),
+      })
+      .refine(
+        (r) => r.state !== "confirmed" || !!(r.url && r.attachmentId),
+        "Confirmed thread requires URL and attachment ID",
+      ),
   ),
   archiveNotes: z.record(text, assignment),
 });

@@ -6,8 +6,9 @@ import {
   realpathSync,
   lstatSync,
   existsSync,
+  createReadStream,
 } from "node:fs";
-import { basename, dirname, resolve, join } from "node:path";
+import { basename, dirname, resolve, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   checkpointSchema,
@@ -45,12 +46,13 @@ function read(path: string) {
   check(Buffer.from(raw).equals(bytes), "Invalid UTF-8");
   return raw;
 }
-export function load(o: Base, create = false) {
+export function load(o: Base | Apply) {
   const raw = read(o.plan),
     plan = planSchema.parse(JSON.parse(raw)),
     planDigest = hash(raw),
     exportDigest = plan.export.digest;
-  const fresh = create && !existsSync(o.checkpoint);
+  const fresh = "export" in o && !existsSync(o.checkpoint);
+  const source = "export" in o ? checkOutputs(o, fresh) : null;
   const cp = checkpointSchema.parse(
     fresh
       ? {
@@ -74,9 +76,10 @@ export function load(o: Base, create = false) {
           Object.keys(cp.issues).every((id) => targets.has(id)))),
     "Invalid issue set",
   );
-  return { plan, cp, targets, fresh };
+  return { plan, cp, targets, fresh, source };
 }
-export function blob(root: string, f: FileRow) {
+export async function blob(root: string, f: FileRow, signal: AbortSignal, retain = true) {
+  signal.throwIfAborted();
   const [prefix, id, name, ...extra] = f.blobPath.split("/");
   check(
     prefix === "blobs" &&
@@ -88,16 +91,22 @@ export function blob(root: string, f: FileRow) {
   );
   const path = join(root, id, name);
   const stat = lstatSync(path);
-  check(
-    stat.isFile() &&
-      realpathSync(path) === path &&
-      stat.size === f.sizeBytes &&
-      stat.size <= MAX_UPLOAD_BYTES,
-    "Invalid blob " + id,
-  );
-  const bytes = readFileSync(path);
-  check(bytes.length === f.sizeBytes && hash(bytes) === f.sha256, "Blob digest mismatch " + id);
-  return bytes;
+  check(stat.isFile() && realpathSync(path) === path, "Unsafe blob path " + id);
+  check(stat.size === f.sizeBytes, "Blob size mismatch " + id);
+  check(stat.size <= MAX_UPLOAD_BYTES, "Oversize blob " + id);
+  const digest = createHash("sha256"),
+    chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of createReadStream(path, { signal, highWaterMark: 256 * 1024 })) {
+    signal.throwIfAborted();
+    size += chunk.length;
+    check(size <= f.sizeBytes, "Blob size mismatch " + id);
+    digest.update(chunk);
+    if (retain) chunks.push(chunk);
+  }
+  signal.throwIfAborted();
+  check(size === f.sizeBytes && digest.digest("hex") === f.sha256, "Blob digest mismatch " + id);
+  return Buffer.concat(chunks);
 }
 function ordered(tasks: Task[], targets: ReturnType<typeof load>["targets"]) {
   const children = new Map<string, Task[]>(),
@@ -134,60 +143,82 @@ function ordered(tasks: Task[], targets: ReturnType<typeof load>["targets"]) {
   check(result.length === tasks.length, "Parent cycle");
   return result;
 }
-export function prepare(o: Apply, state: ReturnType<typeof load>) {
+function checkOutputs(o: Apply, fresh: boolean) {
+  const dir = realpathSync(dirname(o.export)),
+    metaPath = o.meta ?? join(dir, "export-meta.json");
+  const meta = exportMetaSchema.parse(JSON.parse(read(metaPath))),
+    root = resolve(dir, meta.blobsDir);
+
+  const canonical = (path: string) => join(realpathSync(dirname(path)), basename(path));
+  const paths = [o.plan, o.export, metaPath, o.checkpoint, o.manifest].map(canonical);
+  check(new Set(paths).size === paths.length, "Overlapping paths");
+  const blobs = existsSync(root) ? realpathSync(root) : root;
+  for (const path of [o.checkpoint, o.manifest]) {
+    const entry = canonical(path);
+    const rel = relative(blobs, entry);
+    check(
+      (rel === ".." || rel.startsWith(".." + sep)) && entry !== root,
+      "Output overlaps blobs directory",
+    );
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    check(!stat || stat.isFile(), "Expected regular output file");
+  }
+  check(!fresh || !existsSync(o.manifest), "Existing manifest requires original checkpoint");
+  return { meta, root };
+}
+async function verifyBlobs(tasks: Task[], archive: Set<string>, root: string, signal: AbortSignal) {
+  for (const t of tasks)
+    for (const f of t.attachments) {
+      if (archive.has(f.id)) continue;
+      check(!f.commentId || t.comments.some((c) => c.id === f.commentId), "Unknown file comment");
+      // Bound memory and stop before reading the next blob on cancellation.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
+      await blob(root, f, signal, false);
+    }
+}
+export async function prepare(o: Apply, state: ReturnType<typeof load>, signal: AbortSignal) {
   const { cp, plan, targets, fresh } = state;
   check(
     cp.planDigest.slice(0, 12) === o["confirm-plan"] &&
       [...new Set(plan.migrated.map((t) => t.teamKey))].sort().join(",") === o["confirm-teams"],
     "Confirmation mismatch",
   );
-  const dir = realpathSync(dirname(o.export)),
-    metaPath = o.meta ?? join(dir, "export-meta.json");
-  const paths = [o.plan, o.export, metaPath, o.checkpoint, o.manifest].map((p) =>
-    resolve(realpathSync(dirname(p)), basename(p)),
-  );
-  check(new Set(paths).size === paths.length, "Overlapping paths");
-  const meta = exportMetaSchema.parse(JSON.parse(read(metaPath))),
-    raw = read(o.export);
-  check(
-    raw.endsWith("\n") && hash(raw) === meta.digest && meta.digest === cp.exportDigest,
-    "Export digest or newline mismatch",
-  );
-  const root = resolve(dir, meta.blobsDir);
+  check(state.source, "Missing export metadata");
+  const { meta, root } = state.source;
+  const raw = read(o.export);
+  check(!raw || raw.endsWith("\n"), "Missing export trailing newline");
+  check(hash(raw) === meta.digest && meta.digest === cp.exportDigest, "Export digest mismatch");
   const rows: Task[] = [],
     seen = new Set<string>(),
     excluded = new Map(plan.excluded.map((t) => [t.legacyTaskId, t]));
-  const pages = raw
-    .slice(0, -1)
-    .split("\n")
-    .map((line, i) => {
-      const { page, tasks } = pageSchema.parse(JSON.parse(line));
-      check(page === i + 1, "Page sequence");
-      for (const [index, t] of tasks.entries()) {
-        const m = targets.get(t.id),
-          e = excluded.get(t.id),
-          r = m ?? e;
+  const pages = (raw === "" ? [] : raw.slice(0, -1).split("\n")).map((line, i) => {
+    const { page, tasks } = pageSchema.parse(JSON.parse(line));
+    check(page === i + 1, "Page sequence");
+    for (const [index, t] of tasks.entries()) {
+      const m = targets.get(t.id),
+        e = excluded.get(t.id),
+        r = m ?? e;
+      check(
+        !seen.has(t.id) &&
+          r &&
+          r.legacyKey === t.key &&
+          r.legacyProject === t.projectKey &&
+          (!r.legacyProjectId || r.legacyProjectId === t.projectId) &&
+          isDeepStrictEqual(r.aliases, t.aliases),
+        "Plan task mismatch",
+      );
+      seen.add(t.id);
+      if (m) rows.push(t);
+      else
         check(
-          !seen.has(t.id) &&
-            r &&
-            r.legacyKey === t.key &&
-            r.legacyProject === t.projectKey &&
-            (!r.legacyProjectId || r.legacyProjectId === t.projectId) &&
-            isDeepStrictEqual(r.aliases, t.aliases),
-          "Plan task mismatch",
+          e?.archiveLocator.page === page &&
+            e.archiveLocator.index === index &&
+            e.archiveLocator.exportDigest === cp.exportDigest,
+          "Excluded task mismatch",
         );
-        seen.add(t.id);
-        if (m) rows.push(t);
-        else
-          check(
-            e?.archiveLocator.page === page &&
-              e.archiveLocator.index === index &&
-              e.archiveLocator.exportDigest === cp.exportDigest,
-            "Excluded task mismatch",
-          );
-      }
-      return { page, count: tasks.length, digest: hash(line) };
-    });
+    }
+    return { page, count: tasks.length, digest: hash(line) };
+  });
   for (const seal of [meta, plan.export])
     check(
       isDeepStrictEqual(seal.pages, pages) &&
@@ -199,13 +230,8 @@ export function prepare(o: Apply, state: ReturnType<typeof load>) {
     );
   const archive = new Set(plan.archiveOnly);
   const tasks = ordered(rows, targets);
-  for (const t of tasks)
-    for (const f of t.attachments)
-      if (!archive.has(f.id)) {
-        check(!f.commentId || t.comments.some((c) => c.id === f.commentId), "Unknown file comment");
-        blob(root, f);
-      }
   assign(cp, tasks, archive, fresh);
+  await verifyBlobs(tasks, archive, root, signal);
   return { tasks, archive, root };
 }
 const groups = ["issues", "comments", "files", "threads", "archiveNotes"] as const;
@@ -230,12 +256,12 @@ function assign(cp: Checkpoint, tasks: Task[], archive: Set<string>, fresh: bool
     }
     check(Object.keys(records).length === keys[group].length, "Checkpoint row mismatch");
   }
-  check(!Object.values(cp.issues).some((i) => i.state === "quarantined"), "Quarantined checkpoint");
+  check(
+    !Object.values(cp.issues).some((i) => i.state === "quarantining" || i.state === "quarantined"),
+    "Quarantined checkpoint",
+  );
   for (const [id, f] of Object.entries(cp.files))
-    check(
-      (f.state !== "archived" || archive.has(id)) && (f.state !== "uploaded" || f.assetUrl),
-      "Invalid file checkpoint",
-    );
+    check(f.state !== "archived" || archive.has(id), "Invalid file checkpoint");
 }
 export function summary(cp: Checkpoint, plan: Plan) {
   let complete = Object.keys(cp.issues).length === plan.migrated.length;

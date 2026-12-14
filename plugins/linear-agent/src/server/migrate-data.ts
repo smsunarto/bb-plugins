@@ -19,18 +19,29 @@ export class Pause extends Error {
 }
 export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flush: () => void) {
   const api = data.handlers;
-  const upstream = new UpstreamBudget();
-  const ctx = {
+  const budgets = new Map<string, UpstreamBudget>();
+  function upstreamFor(org: string) {
+    let budget = budgets.get(org);
+    if (!budget) {
+      budget = new UpstreamBudget();
+      budgets.set(org, budget);
+    }
+    return budget;
+  }
+  const ctx = (organizationId: string) => ({
     experimental_caller: { kind: "plugin", pluginId: "linear-agent" } as const,
     experimental_signal: signal,
-    observe: (_: string, h: Headers) => upstream.observe(h),
-  };
-  type Write = { organizationId: string; intent?: { state: string } };
-  async function beforeWrite({ organizationId, intent }: Write) {
-    const room = Math.min(await data.headroom(organizationId), upstream.headroom());
+    observe: (_: string, h: Headers) => upstreamFor(organizationId).observe(h),
+  });
+  type Write = { organizationId: string; intent: { state: string }; quarantine?: boolean };
+  async function beforeWrite({ organizationId, intent, quarantine }: Write) {
+    const room = Math.min(
+      await data.headroom(organizationId),
+      upstreamFor(organizationId).headroom(),
+    );
     signal.throwIfAborted();
     if (!(room >= 10)) throw new Pause();
-    if (intent) intent.state = "unknown_outcome";
+    intent.state = quarantine ? "quarantining" : "unknown_outcome";
     flush();
   }
   async function call<T>(send: () => Result<T> | Promise<Result<T>>, write?: Write): Promise<T> {
@@ -75,13 +86,13 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
   }
   async function grants(plan: Plan) {
     const maps = new Map<string, Record<string, string>>();
-    const { organizations } = await call(() => api.dataWorkspaces({}, ctx));
+    const { organizations } = await call(() => api.dataWorkspaces({}, ctx("")));
     const installed = new Map(organizations.map((org) => [org.id, org]));
     for (const organizationId of new Set(plan.migrated.map((t) => t.organizationId))) {
       const org = installed.get(organizationId);
       check(org && org.scopes.includes("read") && org.scopes.includes("write"), "missing_grant");
       const teams = await pages((after) =>
-        call(() => api.dataTeams({ organizationId, first: 100, after }, ctx)),
+        call(() => api.dataTeams({ organizationId, first: 100, after }, ctx(organizationId))),
       );
       for (const { teamId, teamKey } of plan.migrated.filter(
         (t) => t.organizationId === organizationId,
@@ -93,7 +104,7 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
         const key = organizationId + "/" + teamId;
         if (maps.has(key)) continue;
         const { destinations } = await call(() =>
-          api.dataStateMap({ organizationId, teamId }, ctx),
+          api.dataStateMap({ organizationId, teamId }, ctx(organizationId)),
         );
         for (const status of taskSchema.shape.status.options)
           check(z.uuid().safeParse(destinations[status]).success, "invalid_state_map");
@@ -103,7 +114,9 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
     return maps;
   }
   async function findIssue(team: Team, id: string) {
-    const page = await call(() => api.dataIssues({ ...team, ids: [id], first: 1 }, ctx));
+    const page = await call(() =>
+      api.dataIssues({ ...team, ids: [id], first: 1 }, ctx(team.organizationId)),
+    );
     if (page.nodes.length) {
       const i = page.nodes[0]!;
       check(i.id === id && i.team.id === team.teamId, "wrong_team");
@@ -111,7 +124,7 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
     }
     check(!page.pageInfo.hasNextPage, "Incomplete issue lookup");
     try {
-      return await call(() => api.dataIssue({ ...team, id }, ctx));
+      return await call(() => api.dataIssue({ ...team, id }, ctx(team.organizationId)));
     } catch (e) {
       if (missingGrant(e)) return null;
       throw e;
@@ -120,7 +133,7 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
   async function hasComment(target: Target, id: string) {
     const { organizationId, teamId, issueId } = target;
     try {
-      const c = await call(() => api.dataComment({ organizationId, id }, ctx));
+      const c = await call(() => api.dataComment({ organizationId, id }, ctx(organizationId)));
       check(c.id === id && c.issue.id === issueId && c.issue.team.id === teamId, "wrong_team");
       return true;
     } catch (e) {
@@ -130,7 +143,7 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
     let continuation: string | undefined;
     for (;;) {
       const result: Extract<DataResult<"dataComments">, { ok: true }>["value"] = await call(() =>
-        api.dataComments({ ...target, continuation }, ctx),
+        api.dataComments({ ...target, continuation }, ctx(organizationId)),
       );
       if (result.nodes.some((c) => c.id === id && c.issueId === issueId)) return true;
       if (result.continuation === null) return false;
@@ -140,14 +153,19 @@ export function plane(data: ProbeData, signal: AbortSignal, maxWait: number, flu
     }
   }
   async function attachments(target: Target): Promise<Attachment[]> {
-    return pages((after) => call(() => api.dataAttachments({ ...target, first: 100, after }, ctx)));
+    return pages((after) =>
+      call(() => api.dataAttachments({ ...target, first: 100, after }, ctx(target.organizationId))),
+    );
   }
-  async function archive(target: Target) {
-    await call(async () => {
-      await data.archive(target, ctx);
-      return { ok: true, value: true } as const;
-    }, target);
+  async function archive(target: Target, intent: { state: string }) {
+    await call(
+      async () => {
+        await data.archive(target, ctx(target.organizationId));
+        return { ok: true, value: true } as const;
+      },
+      { ...target, intent, quarantine: true },
+    );
   }
-  return { api, ctx, call, grants, findIssue, hasComment, attachments, archive, flush };
+  return { api, signal, ctx, call, grants, findIssue, hasComment, attachments, archive, flush };
 }
 export type Plane = ReturnType<typeof plane>;

@@ -38,6 +38,7 @@ export function fake(team: { organizationId: string; teamId: string; teamKey: st
   function issue(row: DataInput<"dataIssueCreate">) {
     return {
       ...row,
+      archivedAt: archives.includes(row.id!) ? "2024-02-29T00:00:00Z" : null,
       identifier: team.teamKey + "-" + (issues.indexOf(row) + 1),
       team: { id: team.teamId },
       url: "https://linear.app/" + row.id,
@@ -53,7 +54,10 @@ export function fake(team: { organizationId: string; teamId: string; teamKey: st
       }),
     dataTeams: () =>
       page([{ id: team.teamId, key: control.grant === "team" ? "NO" : team.teamKey }]),
-    dataStateMap: (_: unknown, ctx: { observe: (endpoint: string, h: Headers) => void }) => {
+    dataStateMap: (
+      _: DataInput<"dataStateMap">,
+      ctx: { observe: (endpoint: string, h: Headers) => void },
+    ) => {
       if (control.lowBudget)
         ctx.observe("states", new Headers({ "x-ratelimit-requests-remaining": "1" }));
       return control.grant === "map" ? fail("invalid_state_map") : ok({ destinations });
