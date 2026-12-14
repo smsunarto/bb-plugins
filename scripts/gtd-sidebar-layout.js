@@ -2,7 +2,7 @@
 // Studio Captain, Shared parent and the Next Action project. Keep the pointer off the list for timestamps.
 // Repeat during a long press on a uniquely titled remote row to check the lift.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
-(() => {
+(async () => {
   const lift = document.querySelector(".gtd-sheet-lift");
   if (lift) return checkLift(lift);
   function checkLift(lift) {
@@ -153,8 +153,32 @@
     if (touch && !hitWidths.length) throw new Error("Show a disclosure to check its hit area");
     return { rows, trailing };
   }
+  async function checkArms() {
+    const list = pinned.closest("[data-gtd-thread-scroll]");
+    const top = list.scrollTop;
+    // Children first: folding a parent can remount its descendants.
+    const buttons = [...list.querySelectorAll("button.gtd-disclosure")].reverse();
+    for (const button of buttons) {
+      for (const dx of [-2, 2]) {
+        button.scrollIntoView({ block: "center", behavior: "instant" });
+        const glyph = button.querySelector("svg").getBoundingClientRect();
+        const x = center(glyph) + dx;
+        const y = glyph.top + glyph.height / 2 - 1;
+        const hit = document.elementFromPoint(x, y);
+        if (hit?.closest("button") !== button)
+          throw new Error(`${button.ariaLabel} missed at ${x},${y}`);
+        const before = button.ariaExpanded;
+        hit.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: x, clientY: y }));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (button.ariaExpanded === before) throw new Error(`${button.ariaLabel} did not toggle`);
+      }
+    }
+    list.scrollTop = top;
+    return buttons.length * 2;
+  }
   const { rows, trailing } = checkRows();
   return {
+    armClicks: await checkArms(),
     hitWidths,
     grouped: Boolean(project),
     rows,

@@ -689,11 +689,20 @@ button.gtd-disclosure {
 button.gtd-root-disclosure svg {
   margin-left: var(--gtd-column-shift);
 }
-/* Center the glyph on the previous level's guide without moving the hit box. */
+/* Keep the full touch target inside the row. */
 button.gtd-nested-disclosure svg {
   pointer-events: none;
   position: relative;
   left: -6px;
+}
+/* With a mouse, move the button with the glyph so both strokes toggle. */
+@media not (pointer: coarse) {
+  .gtd-thread-row .gtd-nested-disclosure {
+    margin-left: -6px;
+  }
+  .gtd-thread-row .gtd-nested-disclosure svg {
+    left: 0;
+  }
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and
