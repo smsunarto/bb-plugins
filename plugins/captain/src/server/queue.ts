@@ -178,6 +178,7 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     detail: ask.detail,
     options: ask.options,
     task: ask.taskKey,
+    ...(ask.issueId ? { issueId: ask.issueId } : {}),
     since: ask.askedAt,
     answer: ask.answer,
     ...optional,
@@ -276,7 +277,13 @@ export async function crewRead(
       const pending = interactions.get(member.thread.id) ?? [];
       items.push(...blockedItems(deps, member.thread.id, { task, role, browser }, pending));
     }
-    const session = taskSession(member.thread.id, task, held, needing);
+    const session = taskSession(
+      member.thread.id,
+      task,
+      held,
+      needing,
+      deps.store.native ? member.rows[0]?.task.id : undefined,
+    );
     if (session !== null) taskSessions.push(session);
     const comment = member.rows[0]?.lastNotifyingComment;
     if (state === "undeliverable" && comment) {
@@ -297,15 +304,21 @@ function taskSession(
   task: string | null,
   held: ThreadSessions | undefined,
   needing: ReadonlyMap<string, SessionNeed>,
+  issueId: string | undefined,
 ): TaskSession | null {
   if (task === null || held === undefined) return null;
-  const need = needing.get(task);
+  const need = needing.get(issueId ?? task);
   if (need === undefined) return null;
   const replaces = need.stored
     .filter((ref) => ref.threadId === threadId && !held.open.has(ref.sessionId))
     .map((ref) => ref.sessionId);
   if (!need.bare && replaces.length === 0) return null;
-  return { task, browser: held.best, ...(replaces.length === 0 ? {} : { replaces }) };
+  return {
+    task,
+    ...(issueId ? { issueId } : {}),
+    browser: held.best,
+    ...(replaces.length === 0 ? {} : { replaces }),
+  };
 }
 
 /** Tasks with an open access ask or blocker note, and the open browser sessions their crew holds. */
@@ -326,13 +339,17 @@ async function collectTaskSessions(
   };
   for (const ask of deps.store.pendingAsksOf(captainId)) {
     if (ask.answer === null && ask.kind === "access" && ask.steps === null)
-      add(ask.taskKey, ask.browser);
+      add(ask.issueId ?? ask.taskKey, ask.browser);
   }
   for (const note of deps.notes.onBannerOf(captainId, now)) {
-    if (note.kind === "blocker") add(note.taskKey, note.browser);
+    if (note.kind === "blocker") add(note.issueId ?? note.taskKey, note.browser);
   }
   const threadIds = members
-    .filter((m) => crewState(m, now) === "blocked" || needing.has(m.rows[0]?.task.key ?? ""))
+    .filter(
+      (m) =>
+        crewState(m, now) === "blocked" ||
+        needing.has(m.rows[0] ? deps.store.taskRef(m.rows[0].task) : ""),
+    )
     .map((member) => member.thread.id);
   return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
 }

@@ -1,3 +1,4 @@
+import { referenceStore } from "./references.ts";
 import { maintenanceTables } from "../maintenance.ts";
 import { switchTables } from "./switch.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -57,13 +58,14 @@ export function openStore(bb: Pick<BbPluginApi, "storage">, native = false) {
 
   return {
     ...maintenanceTables(db),
+    ...referenceStore(db, native),
     ...captainsTables(db, native),
     ...switchTables(db),
-    ...taskOwnersTables(db),
-    ...crewTables(db),
-    ...asksTables(db),
-    ...noticesTables(db),
-    ...issuesTables(db),
+    ...taskOwnersTables(db, native),
+    ...crewTables(db, native),
+    ...asksTables(db, native),
+    ...noticesTables(db, native),
+    ...issuesTables(db, native),
     ...routinesTables(db),
   };
 }

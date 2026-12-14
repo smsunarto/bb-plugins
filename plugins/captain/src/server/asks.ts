@@ -320,7 +320,7 @@ async function supersedeMatchingShipAsks(
 ): Promise<string[]> {
   const notes: string[] = [];
   const owners = new Set<string>();
-  for (const ask of deps.store.openAsksOnTask(task.key)) {
+  for (const ask of deps.store.openAsksOnTask(deps.store.taskRef(task))) {
     if (ask.kind !== "ship" || keep?.(ask) === true) continue;
     if (await supersedeOne(deps, captain, task.id, ask, recorded, notes)) owners.add(ask.captainId);
   }
@@ -395,7 +395,13 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const options = fixed ? [...fixed] : draft.options.map((o) => o.trim());
   const optionDetails = fixed ? [] : (draft.optionDetails ?? []);
   const existing = resolved
-    ? findMatchingOpenAsk(deps.store, captain.threadId, draft, taskKey, text)
+    ? findMatchingOpenAsk(
+        deps.store,
+        captain.threadId,
+        draft,
+        task ? deps.store.taskRef(task) : null,
+        text,
+      )
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
   if (!resolved) blockers.push(target);
@@ -426,6 +432,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       browser,
       steps,
       taskKey,
+      issueId: deps.store.native ? (task?.id ?? null) : null,
       text,
       options,
       optionDetails,
@@ -503,7 +510,12 @@ function openAskNotes(
     }
     const match =
       ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
-    const dismissed = deps.store.findDismissedAsk(ask.captainId, ask.kind, ask.taskKey, match);
+    const dismissed = deps.store.findDismissedAsk(
+      ask.captainId,
+      ask.kind,
+      ask.issueId ?? ask.taskKey,
+      match,
+    );
     if (dismissed !== null && dismissed.id !== ask.id) {
       notes.push(
         `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
@@ -898,9 +910,10 @@ export async function postAnsweredComment(
   replay = false,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
-  const task = await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks)
-    .getTaskByKey(ask.taskKey)
-    .catch(() => null);
+  const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
+  const task = await (
+    ask.issueId ? tasks.getTask(ask.issueId) : tasks.getTaskByKey(ask.taskKey)
+  ).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
   const answered = answerLine(answer).full
     ? `Answered: ${answer} (${ask.id})`

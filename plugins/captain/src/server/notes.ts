@@ -1,3 +1,5 @@
+import { ensureColumns } from "./store/migrations.ts";
+import { visibleReference, referenceColumns } from "./store/references.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   NOTE_KINDS,
@@ -47,6 +49,7 @@ export type Note = {
   id: string;
   captainId: string;
   kind: NoteKind;
+  issueId?: string | null;
   taskKey: string | null;
   text: string;
   detail: string;
@@ -92,7 +95,7 @@ const ON_BANNER = `dismissed_at IS NULL AND (kind = 'blocker'
  * The `notes` table in `captain/data.db`. Created on its own, like
  * `pending_adoptions`, so it takes no slot in the numbered migrations.
  */
-export function openNotes(bb: Pick<BbPluginApi, "storage">) {
+export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
   const db: Database = bb.storage.database();
   db.exec(`CREATE TABLE IF NOT EXISTS notes (
     id TEXT PRIMARY KEY,
@@ -112,45 +115,60 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     WHERE dismissed_at IS NULL`);
   // A blocker's direct action (BBP-210), added to a table that may predate it.
   addActionColumns(db, "notes");
+  ensureColumns(db, "notes", [
+    "linear_issue_id TEXT",
+    "linear_issue_key TEXT",
+    "excluded_archive_locator TEXT",
+  ]);
+  db.exec("CREATE INDEX IF NOT EXISTS notes_native ON notes(captain_id,kind,linear_issue_id)");
+  const visible = visibleReference(native),
+    { keyColumn } = referenceColumns(native);
+  const columns = native
+    ? NOTE_COLS.replace("task_key", "linear_issue_id AS issueId,linear_issue_key")
+    : NOTE_COLS;
   const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
-  const select = db.prepare<[string], RawNote>(`SELECT ${NOTE_COLS} FROM notes WHERE id = ?`);
+  const select = db.prepare<[string], RawNote>(
+    `SELECT ${columns} FROM notes WHERE ${visible} AND id = ?`,
+  );
   const onBanner = db.prepare<[string, number, number], RawNote>(
-    `SELECT ${NOTE_COLS} FROM notes WHERE captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
+    `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
   );
   const unlinked = db.prepare<[string, number, number], RawNote>(
-    `SELECT ${NOTE_COLS} FROM notes WHERE captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
+    `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
      ORDER BY posted_at, rowid`,
   );
   const findOnBanner = db.prepare<
     [string, NoteKind, string | null, string, number, number],
     RawNote
   >(
-    `SELECT ${NOTE_COLS} FROM notes WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
+    `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND kind = ? AND ${native ? "linear_issue_id" : "task_key"} IS ? AND text = ?
        AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
   );
   const openBlockers = db.prepare<[string], { count: number }>(
     `SELECT COUNT(*) AS count FROM notes
-     WHERE captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
+     WHERE ${visible} AND captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
   );
   const insert = db.prepare(
-    `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at,
+    `INSERT INTO notes (id, captain_id, kind, ${keyColumn}, linear_issue_id, text, detail, posted_at,
        link_url, link_label, link_bb_browser, browser_session)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const prune = db.prepare(
-    `DELETE FROM notes WHERE posted_at < ? AND id != ?
+    `DELETE FROM notes WHERE ${visible} AND posted_at < ? AND id != ?
        AND NOT (kind = 'blocker' AND dismissed_at IS NULL)`,
   );
   const setDetailStmt = db.prepare(
     `UPDATE notes SET detail = ?, link_url = ?, link_label = ?, link_bb_browser = ?,
-       browser_session = ? WHERE id = ? AND dismissed_at IS NULL`,
+       browser_session = ? WHERE ${visible} AND id = ? AND dismissed_at IS NULL`,
   );
   const dismissStmt = db.prepare(
-    "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
+    `UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE ${visible} AND id = ? AND dismissed_at IS NULL`,
   );
-  const seeStmt = db.prepare("UPDATE notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL");
+  const seeStmt = db.prepare(
+    `UPDATE notes SET seen_at = ? WHERE ${visible} AND id = ? AND seen_at IS NULL`,
+  );
   const setSeqStmt = db.prepare(
-    "UPDATE notes SET message_seq = ? WHERE id = ? AND message_seq IS NULL",
+    `UPDATE notes SET message_seq = ? WHERE ${visible} AND id = ? AND message_seq IS NULL`,
   );
   return {
     note(id: string): Note | null {
@@ -173,9 +191,14 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
       return row === undefined ? null : toNote(row);
     },
     post(
-      note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt"> &
+      note: Pick<
+        Note,
+        "captainId" | "kind" | "issueId" | "taskKey" | "text" | "detail" | "postedAt"
+      > &
         Partial<Action>,
     ): Note {
+      if (native && Boolean(note.taskKey) !== Boolean(note.issueId))
+        throw new Error("Native note needs an issue UUID and identifier");
       return db.transaction(() => {
         const id = nextPrefixedId(db, "notes", "n");
         insert.run(
@@ -183,6 +206,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
           note.captainId,
           note.kind,
           note.taskKey,
+          native ? (note.issueId ?? null) : null,
           note.text,
           note.detail,
           note.postedAt,
@@ -256,6 +280,7 @@ export function postNote(
   draft: {
     kind: NoteKind;
     text: string;
+    issueId?: string | null;
     taskKey: string | null;
     detail: string;
   } & Partial<Action>,
@@ -273,7 +298,13 @@ export function postNote(
   }
   if (blockers.length > 0) throw new Refusal(blockers);
   const now = deps.now();
-  const existing = deps.notes.findOnBanner(captainId, draft.kind, taskKey, text, now);
+  const existing = deps.notes.findOnBanner(
+    captainId,
+    draft.kind,
+    draft.issueId ?? taskKey,
+    text,
+    now,
+  );
   if (existing !== null) {
     // Each half of the action a rerun leaves out is kept, as an ask's is.
     const action = mergeAction(existing, draftAction);
@@ -288,6 +319,7 @@ export function postNote(
     captainId,
     kind: draft.kind,
     taskKey,
+    issueId: draft.issueId ?? null,
     text,
     detail,
     postedAt: now,
@@ -341,6 +373,7 @@ export function toNoteItem(note: Note, captainProjectId: string | null): NoteIte
     text: note.text,
     detail: note.detail,
     task: note.taskKey,
+    ...(note.issueId ? { issueId: note.issueId } : {}),
     since: note.postedAt,
     messageSeq: visibleMessageSeq(note.messageSeq),
     captainProjectId: captainProjectId === "" ? null : captainProjectId,

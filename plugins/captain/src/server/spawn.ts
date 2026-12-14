@@ -384,8 +384,8 @@ function verifyOwnedProject(
   return { project: result.project, linkedBbProjectId: result.linkedBbProjectId };
 }
 
-function requireCaptainRepo(captain: Pick<Captain, "repos">, taskKey: string): Repo {
-  const repo = findCaptainRepo(captain, taskKey);
+function requireCaptainRepo(captain: Captain, taskKey: string, projectId?: string): Repo {
+  const repo = findCaptainRepo(captain, taskKey, projectId);
   if (repo === undefined) {
     throw new SpawnError("spawn_failed", `${taskKey} is not in this Captain's repos`);
   }
@@ -539,7 +539,8 @@ export function isNeverAttachedCrew(
   threadId: string,
   meta: CrewMetadata | null,
 ): boolean {
-  if (meta === null || meta.captainId !== captainId) return false;
+  if (meta === null || meta.captainId !== captainId || (deps.store.native && !meta.issueId))
+    return false;
   if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
   const existing = deps.store.crewRole(threadId);
   if (existing !== null) return existing.captainId === captainId && existing.attachedAt === null;
@@ -560,7 +561,7 @@ export function findExistingCrewForTask(
   taskKey: string,
   role: Role,
 ): CrewThread | undefined {
-  const attached = crewOnTask(crew, taskKey, role)[0];
+  const attached = crewOnTask(crew, deps.store.native ? { id: taskId } : taskKey, role)[0];
   if (attached !== undefined) return attached;
   const matched = crew
     .filter((member) => {
@@ -649,7 +650,12 @@ export async function reconcileCrewMember(
   }
   const { signal } = options;
   signal?.throwIfAborted();
-  const repo = requireCaptainRepo(captain, meta.taskKey);
+  const nativeTask = deps.store.native
+    ? await deps.tasks.forCaptain?.(captain.threadId).getTask(meta.taskId)
+    : undefined;
+  if (deps.store.native && !nativeTask)
+    throw new SpawnError("task_not_found", "Missing native issue");
+  const repo = requireCaptainRepo(captain, meta.taskKey, nativeTask?.projectId);
   if (deps.tasks.forCaptain)
     deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
 
@@ -692,9 +698,10 @@ export async function reconcileCrewMember(
   }
 
   const [task, projects] = await Promise.all([
-    options.knownTasks?.has(meta.taskId)
-      ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
-      : deps.tasks.getTask(meta.taskId),
+    nativeTask ??
+      (options.knownTasks?.has(meta.taskId)
+        ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
+        : deps.tasks.getTask(meta.taskId)),
     readProjects(),
   ]);
   signal?.throwIfAborted();
@@ -809,7 +816,7 @@ export async function spawnCrew(
 ): Promise<{ threadId: string; notes: string[] }> {
   const { signal } = start;
   signal?.throwIfAborted();
-  const repo = requireCaptainRepo(captain, start.taskKey);
+  const repo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
   if (deps.tasks.forCaptain)
     deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
   // Read before the spawn: the new session's CREW.md holds at least these rules.
@@ -852,6 +859,7 @@ export async function spawnCrew(
       captainId: captain.threadId,
       taskId: context.task.id,
       taskKey: context.task.key,
+      ...(deps.store.native ? { issueId: context.task.id, issueKey: context.task.key } : {}),
       role: start.role,
       rung: start.rung,
       baseBranch: start.baseBranch ?? null,

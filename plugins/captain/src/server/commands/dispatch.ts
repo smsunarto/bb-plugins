@@ -1,3 +1,10 @@
+import {
+  ISSUE_OPTION,
+  batchTargets,
+  CAPTAIN_OPTION,
+  JSON_OPTION,
+  type CommandDeps,
+} from "./deps.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread, crewResultItem } from "../adopt.ts";
@@ -35,7 +42,6 @@ import {
   spawnCrew,
 } from "../spawn.ts";
 import { TasksError, type TasksProject, type TasksTask } from "../tasks-client.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
@@ -62,6 +68,7 @@ type Plan = {
 };
 
 type Flags = {
+  issue?: string | undefined;
   again: boolean;
   dryRun: boolean;
   baseBranch: string | undefined;
@@ -77,12 +84,13 @@ export function dispatchCommand(deps: CommandDeps) {
     positionals: [
       {
         name: "task",
-        required: true,
+        required: false,
         variadic: true,
         description: "Task keys, such as PLUG-14; case-insensitive",
       },
     ],
     options: {
+      issue: ISSUE_OPTION,
       role: {
         type: "string",
         required: true,
@@ -122,7 +130,9 @@ export function dispatchCommand(deps: CommandDeps) {
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain dispatch", json, async () => {
+        const targets = batchTargets(input.positionals.task, input.options.issue);
         const flags: Flags = {
+          issue: input.options.issue,
           again: input.options.again,
           dryRun: input.options["dry-run"],
           baseBranch: input.options["base-branch"]?.trim() || undefined,
@@ -135,17 +145,11 @@ export function dispatchCommand(deps: CommandDeps) {
         const threadId = flags.thread;
         if (threadId !== undefined) {
           const adopted = await deps.taskGuard(`adopt:${threadId}`, () =>
-            adoptThread(deps, captain, input.positionals.task, input.options.role, threadId, flags),
+            adoptThread(deps, captain, targets, input.options.role, threadId, flags),
           );
           return render([adopted.item], json, adopted.notes);
         }
-        const plan = await validateDispatch(
-          deps,
-          captain,
-          input.positionals.task,
-          input.options.role,
-          flags,
-        );
+        const plan = await validateDispatch(deps, captain, targets, input.options.role, flags);
         if ("blockers" in plan) return refuse("captain dispatch", plan.blockers, json);
         const notes: string[] = [];
         const refused = plan.units.filter((unit) => unit.blockers.length > 0);
@@ -166,9 +170,9 @@ export function dispatchCommand(deps: CommandDeps) {
         if (plan.poolUnread) notes.push(POOL_UNREAD);
         const byTask = new Map<string, Unit[]>();
         for (const unit of plan.units) {
-          const list = byTask.get(unit.task.key);
+          const list = byTask.get(deps.store.taskRef(unit.task));
           if (list) list.push(unit);
-          else byTask.set(unit.task.key, [unit]);
+          else byTask.set(deps.store.taskRef(unit.task), [unit]);
         }
         const results = await Promise.all(
           [...byTask].map(([key, units]) =>
@@ -182,7 +186,7 @@ export function dispatchCommand(deps: CommandDeps) {
                   const message = errorMessage(error);
                   const blocker = {
                     ...(error instanceof TasksError ? tasksBlocker(error) : { reason: message }),
-                    fix: `rerun bb captain dispatch ${key}`,
+                    fix: `rerun bb captain dispatch ${units[0]!.task.key}`,
                   };
                   return units.map((unit) =>
                     unitItem(unit, "failed", { detail: message, blockers: [blocker] }),
@@ -233,7 +237,8 @@ async function planUnitRung(
   now: number,
 ): Promise<void> {
   const { role } = unit;
-  const bbProjectId = findCaptainRepo(captain, unit.task.key)?.bbProjectId ?? null;
+  const bbProjectId =
+    findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ?? null;
   const check = (rung: number, spec: Rung) =>
     reader.rungCheck({
       role,
@@ -278,7 +283,7 @@ async function validateDispatch(
   try {
     [presets, loaded, pool] = await Promise.all([
       roleSources(deps),
-      readCrewAndTasks(deps, captain, uniqueKeys),
+      readCrewAndTasks(deps, captain, uniqueKeys, flags.issue),
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
   } catch (error) {
@@ -349,7 +354,7 @@ function requires(
 ): Unit {
   const unit: Unit = { task, role, choice: null, baseBranch, blockers: [] };
   if (role !== "review" || baseBranch !== undefined) return unit;
-  const [implement] = crewOnTask(crew, task.key, "implement");
+  const [implement] = crewOnTask(crew, task, "implement");
   const fix = `bb captain dispatch ${task.key} --role Review --base-branch <task branch>`;
   if (implement === undefined) {
     unit.blockers.push({

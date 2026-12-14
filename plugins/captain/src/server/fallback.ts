@@ -186,7 +186,7 @@ async function advanceOpenFallbacks(
   try {
     for (const fallback of deps.store.openFallbacks(captain.threadId)) {
       signal?.throwIfAborted();
-      await deps.taskGuard(fallback.taskKey, (waited) =>
+      await deps.taskGuard(deps.store.native ? fallback.taskId : fallback.taskKey, (waited) =>
         advance(pass, fallback, waited ? null : passCrew),
       );
       signal?.throwIfAborted();
@@ -484,7 +484,7 @@ async function ownedBbProjectId(
   task: { key: string; projectId?: string },
 ): Promise<OwnershipCheck> {
   const { deps, captain, reads, signal } = pass;
-  const repo = findCaptainRepo(captain, task.key);
+  const repo = findCaptainRepo(captain, task.key, task.projectId);
   if (repo === undefined) {
     return refuseFallbackOwnership(pass, member, `${task.key} is not in this Captain's repos`);
   }
@@ -545,15 +545,15 @@ async function resolveUnattachedTask(
   heldSeq: number | null,
 ): Promise<{ kind: "ok"; taskKey: string; projectId: string | undefined } | { kind: "stop" }> {
   const { deps, captain, signal } = pass;
-  const repo = findCaptainRepo(captain, binding.taskKey);
-  if (repo === undefined) {
+  const repo = deps.store.native ? undefined : findCaptainRepo(captain, binding.taskKey);
+  if (!deps.store.native && repo === undefined) {
     refuseFallbackOwnership(pass, member, `${binding.taskKey} is not in this Captain's repos`);
     return { kind: "stop" };
   }
   let task: TasksTask | null;
   try {
     task = await (
-      deps.tasks.forCaptain?.(captain.threadId, repo.bbProjectId) ?? deps.tasks
+      deps.tasks.forCaptain?.(captain.threadId, repo?.bbProjectId) ?? deps.tasks
     ).getTask(binding.taskId);
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -655,7 +655,7 @@ function findExistingFallbackRestart(
       member.meta?.rung === fallback.toRung
     );
   };
-  const attached = crewOnTask(crew, fallback.taskKey, role).find(
+  const attached = crewOnTask(crew, { id: fallback.taskId }, role).find(
     (member) => member.thread.id !== fallback.failedThreadId && isAfterFailure(member),
   );
   if (attached !== undefined) return attached;
@@ -670,6 +670,16 @@ function findExistingFallbackRestart(
   );
 }
 
+async function fallbackTask({ deps, captain }: FallbackPass, fallback: Fallback) {
+  const nativeTask = deps.store.native
+    ? await deps.tasks.forCaptain?.(captain.threadId).getTask(fallback.taskId)
+    : undefined;
+  if (deps.store.native && !nativeTask) throw new Error("Missing native fallback issue");
+  if (findCaptainRepo(captain, fallback.taskKey, nativeTask?.projectId) === undefined) {
+    throw new Error(`${fallback.taskKey} is not in this Captain's repos`);
+  }
+  return nativeTask;
+}
 async function restartOrRetryFallback(
   pass: FallbackPass,
   fallback: Fallback,
@@ -677,9 +687,7 @@ async function restartOrRetryFallback(
   passCrew: readonly CrewThread[] | null,
 ): Promise<string> {
   const { deps, captain, reads, signal } = pass;
-  if (findCaptainRepo(captain, fallback.taskKey) === undefined) {
-    throw new Error(`${fallback.taskKey} is not in this Captain's repos`);
-  }
+  const nativeTask = await fallbackTask(pass, fallback);
   const crew = passCrew ?? (await readCrew(deps, captain.threadId, signal));
   const existing = findExistingFallbackRestart(deps, captain.threadId, crew, fallback, role);
   if (existing !== undefined) {
@@ -705,7 +713,8 @@ async function restartOrRetryFallback(
   signal?.throwIfAborted();
   const started = await spawnCrew(deps, captain, {
     taskId: fallback.taskId,
-    taskKey: fallback.taskKey,
+    taskKey: nativeTask?.key ?? fallback.taskKey,
+    ...(nativeTask ? { task: nativeTask } : {}),
     role,
     rung: toRung,
     spec,

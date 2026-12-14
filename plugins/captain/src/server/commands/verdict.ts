@@ -1,3 +1,10 @@
+import {
+  ISSUE_OPTION,
+  CAPTAIN_JSON_OPTIONS,
+  runCaptainCommand,
+  TASK_KEY_POSITIONAL,
+  type CommandDeps,
+} from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { FULL_SHA_RE } from "../../contract/ship.ts";
 import {
@@ -20,12 +27,6 @@ import {
 import type { ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, type TasksTask } from "../tasks-client.ts";
-import {
-  CAPTAIN_JSON_OPTIONS,
-  runCaptainCommand,
-  TASK_KEY_POSITIONAL,
-  type CommandDeps,
-} from "./deps.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
 const BEFORE_REVIEW: ReadonlySet<string> = new Set(["backlog", "todo", "in_progress"]);
@@ -105,7 +106,12 @@ async function prepareShipAsk(
   verdict: "passed" | "skipped",
   reason: string | null,
 ): Promise<{ existing: Ask | null; prepared: Extract<ShipPrepared, { ok: true }> | null }> {
-  const existing = deps.store.findShipAskForHead(captain.threadId, task.key, head, verdict);
+  const existing = deps.store.findShipAskForHead(
+    captain.threadId,
+    deps.store.taskRef(task),
+    head,
+    verdict,
+  );
   if (existing !== null) return { existing, prepared: null };
   const prepared = await deps.ship.prepare(deps, captain, { task, head, verdict, reason });
   if (!prepared.ok) throw new Refusal(prepared.blockers);
@@ -185,6 +191,7 @@ export function verdictCommand(deps: CommandDeps) {
       },
     ],
     options: {
+      issue: ISSUE_OPTION,
       reason: {
         type: "string",
         placeholder: "why",
@@ -224,7 +231,7 @@ export function verdictCommand(deps: CommandDeps) {
           ship: input.options.ship === true,
         });
         const resolved = await tasksOrRefuse(() =>
-          resolveTask(deps, captain, input.positionals.task),
+          resolveTask(deps, captain, input.positionals.task, input.options.issue),
         );
         if ("blocker" in resolved) blockers.push(resolved.blocker);
         if (input.options.ship && field === "review" && "task" in resolved) {

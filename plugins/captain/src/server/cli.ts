@@ -1,3 +1,4 @@
+import { migrateCommand } from "./commands/migrate.ts";
 import { dropCommentCommand, maintenanceCommand, type Policy } from "./maintenance.ts";
 import {
   roleShowCommand,
@@ -5,7 +6,7 @@ import {
   roleImportCommand,
   roleRollbackCommand,
 } from "./commands/role.ts";
-import { guard } from "./output.ts";
+import { guard, refuseWith } from "./output.ts";
 import { switchModelCommand } from "./commands/switch-model.ts";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { archiveCommand } from "./commands/archive.ts";
@@ -46,6 +47,8 @@ export function captainCli(deps: CommandDeps) {
     keyof typeof commandPolicies,
     import("@get-bb/plugin-sdk").PluginCliCommand
   > = {
+    "migrate dry-run": migrateCommand(deps, false),
+    "migrate apply": migrateCommand(deps, true),
     "maintenance drop-comment": dropCommentCommand(deps),
     "maintenance status": maintenanceCommand(deps, "status"),
     "maintenance on": maintenanceCommand(deps, "on"),
@@ -97,7 +100,11 @@ export function captainCli(deps: CommandDeps) {
     const policy = commandPolicies[name as keyof typeof commands];
     command.run = (input, ctx) =>
       guard("captain " + name, Boolean(input.options.json), () =>
-        deps.store.guarded(policy, () => run(input, ctx)),
+        deps.store.guarded(policy, () => {
+          if (input.options.issue !== undefined && !deps.native)
+            refuseWith("--issue is native mode only", "use a task key");
+          return run(input, ctx);
+        }),
       );
   }
   return defineCli({
@@ -107,6 +114,8 @@ export function captainCli(deps: CommandDeps) {
   });
 }
 export const commandPolicies = {
+  "migrate dry-run": "allow",
+  "migrate apply": "allow",
   "maintenance drop-comment": "freeze",
   "maintenance status": "allow",
   "maintenance on": "allow",

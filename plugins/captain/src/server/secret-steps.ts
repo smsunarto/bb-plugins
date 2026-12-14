@@ -175,7 +175,11 @@ async function threadProblem(
     return `${ask.id} has no task, so only its Captain (${ask.captainId}) holds its secret request`;
   }
   const meta = (await listCrewMetadata(deps.bb, ask.captainId, [threadId])).get(threadId);
-  if (meta?.taskKey?.toUpperCase() !== ask.taskKey.toUpperCase()) {
+  if (
+    ask.issueId
+      ? meta?.issueId !== ask.issueId
+      : meta?.taskKey?.toUpperCase() !== ask.taskKey.toUpperCase()
+  ) {
     return `${threadId} is neither ${ask.id}'s Captain nor crew on ${ask.taskKey}`;
   }
   return null;

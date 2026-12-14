@@ -155,7 +155,7 @@ export function bindings(
       (t) => t.teamId === linearTeamId && t.organizationId === linearOrganizationId,
     );
     if (!team) pause("grant lost for " + bbProjectId);
-    return { team, mapping };
+    return { team, mapping, items };
   }
   async function refreshKeys(scopes: readonly Scope[]) {
     const first = scopes[0];
@@ -176,7 +176,7 @@ export function bindings(
       linearTeamId: teamId,
     } = current(scope);
     if (!teamId || !organizationId) pause(bbProjectId + " is unbound");
-    const { team, mapping } = await granted(scope);
+    const { team, mapping, items } = await granted(scope);
     if (mapping?.kind === "ambiguous" || (mapping?.kind === "mapped" && mapping.teamId !== teamId))
       pause(
         "projectMap conflict for " +
@@ -199,6 +199,7 @@ export function bindings(
       organizationId: team.organizationId,
       teamId: team.teamId,
       mapRevision: map.mapRevision,
+      grants: items,
     };
   }
   return { plan, validate, refresh, refreshKeys, current, isCurrent };

@@ -113,22 +113,28 @@ async function readCaptainTasks(
       const review = (fields.get(task.id) ?? []).find(
         (field) => field.key === "review" && SHIP_READY_REVIEWS.has(field.value),
       );
-      return review === undefined ? [] : [[task.key, review] as const];
+      return review === undefined ? [] : [[deps.store.taskRef(task), review] as const];
     }),
   );
+  const refs = new Map<CaptainTaskItem, string>();
   const ranked = mine
-    .map((task): CaptainTaskItem => ({
-      key: task.key,
-      title: task.title,
-      status: task.status,
-      ready: readyReviews.has(task.key),
-      crew: crewOf.get(task.key) ?? null,
-      updatedAt: Date.parse(task.updatedAt) || 0,
-    }))
+    .map((task): CaptainTaskItem => {
+      const item = {
+        key: task.key,
+        title: task.title,
+        status: task.status,
+        ready: readyReviews.has(deps.store.taskRef(task)),
+        crew: crewOf.get(task.id) ?? null,
+        updatedAt: Date.parse(task.updatedAt) || 0,
+      };
+      refs.set(item, deps.store.taskRef(task));
+      return item;
+    })
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
   const shown = ranked.slice(0, TASKS_SHOWN);
   return {
-    tasks: scope === "active" ? withSourceControl(deps, captainId, shown, readyReviews) : shown,
+    tasks:
+      scope === "active" ? withSourceControl(deps, captainId, shown, readyReviews, refs) : shown,
     total: ranked.length,
     truncated: read.truncated,
     crewError: joined.error,
@@ -148,20 +154,21 @@ function withSourceControl(
   captainId: string,
   tasks: CaptainTaskItem[],
   readyReviews: ReadonlyMap<string, TaskFieldValue>,
+  refs: Map<CaptainTaskItem, string>,
 ): CaptainTaskItem[] {
   const heads = new Map<string, string>();
   for (const task of tasks) {
-    const head = readyReviews.get(task.key)?.head?.toLowerCase() ?? null;
+    const head = readyReviews.get(refs.get(task)!)?.head?.toLowerCase() ?? null;
     if (isWaitingOnShip(task) && head !== null && FULL_SHA_RE.test(head)) {
-      heads.set(task.key, head);
+      heads.set(refs.get(task)!, head);
     }
   }
   const snapshots = deps.store.shipSnapshotsAt(captainId, heads);
   if (snapshots.size === 0) return tasks;
   return tasks.map((task) => {
-    const head = heads.get(task.key);
-    if (head === undefined || !snapshots.has(task.key)) return task;
-    const source = parseStoredShipSummary(snapshots.get(task.key) ?? null, head);
+    const head = heads.get(refs.get(task)!);
+    if (head === undefined || !snapshots.has(refs.get(task)!)) return task;
+    const source = parseStoredShipSummary(snapshots.get(refs.get(task)!) ?? null, head);
     const sourceControl = buildSourceControlLink(source);
     const pr = source !== null && source.path !== "direct" ? source.pr : null;
     if (sourceControl === null && pr === null) return task;
@@ -326,7 +333,7 @@ function crewByTask(
   const best = new Map<string, { member: CrewThread; attachedAt: string }>();
   for (const member of crew) {
     for (const row of member.rows) {
-      const current = best.get(row.task.key);
+      const current = best.get(row.task.id);
       const busier =
         current === undefined
           ? 1
@@ -335,7 +342,7 @@ function crewByTask(
         busier > 0 ||
         (busier === 0 && current !== undefined && row.attachedAt > current.attachedAt)
       ) {
-        best.set(row.task.key, { member, attachedAt: row.attachedAt });
+        best.set(row.task.id, { member, attachedAt: row.attachedAt });
       }
     }
   }

@@ -339,12 +339,12 @@ function Banner({ captainId, layoutCache }: { captainId: string; layoutCache: La
  * read found it. Other items, and
  * every item when nothing was found, are returned as they are.
  */
-function withTaskSessions<T extends QueueItem>(
+export function withTaskSessions<T extends QueueItem>(
   items: readonly T[],
   sessions: readonly TaskSession[] | undefined,
 ): readonly T[] {
   if (!sessions?.length) return items;
-  const byTask = new Map(sessions.map((each) => [each.task, each]));
+  const byTask = new Map(sessions.map((each) => [each.issueId ?? each.task, each]));
   return items.map((item) => {
     if (
       item.task === null ||
@@ -354,7 +354,7 @@ function withTaskSessions<T extends QueueItem>(
       )
     )
       return item;
-    const held = byTask.get(item.task);
+    const held = byTask.get(item.issueId ?? item.task);
     if (held === undefined) return item;
     // An attached session that has ended counts as none: the crew's new one shows.
     const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;

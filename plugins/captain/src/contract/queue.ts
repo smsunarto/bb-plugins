@@ -63,6 +63,7 @@ export type SudoRequestRef = z.infer<typeof sudoRequestSchema>;
 /** A browser-automation session found open in a crew thread, for the item about its task. */
 export const taskSessionSchema = z
   .object({
+    issueId: z.uuid().optional(),
     task: z.string(),
     browser: browserSessionRefSchema,
     /** Sessions stored on this task's items that have ended; `browser` takes their place. */
@@ -74,6 +75,7 @@ export type TaskSession = z.infer<typeof taskSessionSchema>;
 /** An open ask, or one answered and still `Sending…` to the Captain. */
 export const askItemSchema = z
   .object({
+    issueId: z.uuid().optional(),
     kind: z.literal("ask"),
     key: z.string(),
     id: askIdSchema,
@@ -163,6 +165,7 @@ export const noteIdSchema = z.string().regex(/^n\d+$/u);
  */
 export const noteItemSchema = z
   .object({
+    issueId: z.uuid().optional(),
     kind: z.literal("note"),
     key: z.string(),
     id: noteIdSchema,

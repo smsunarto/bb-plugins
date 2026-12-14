@@ -174,6 +174,7 @@ export async function readCallerFile(
   bb: Pick<BbPluginApi, "sdk">,
   ctx: PluginCliContext,
   path: string,
+  maxBytes = DRIVE_FILE_MAX_BYTES,
 ): Promise<string> {
   // Resolved as the caller's machine reads paths, not the server's.
   const absolute = experimental_resolveHostPath({ rootPath: ctx.cwd ?? "", path });
@@ -196,7 +197,7 @@ export async function readCallerFile(
   if (file.contentEncoding !== "utf8") {
     refuseWith(`${absolute} is not UTF-8 text`, "pass a text file");
   }
-  if (Buffer.byteLength(file.content) > DRIVE_FILE_MAX_BYTES) {
+  if (Buffer.byteLength(file.content) > maxBytes) {
     refuseWith(`${absolute} is over ${DRIVE_FILE_MAX_BYTES} bytes`, "pass a smaller file");
   }
   return file.content;

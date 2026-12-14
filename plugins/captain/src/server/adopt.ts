@@ -1,7 +1,7 @@
 import { repoKey } from "./store/captains.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import type { CommandDeps } from "./commands/deps.ts";
+import { requireTask, type CommandDeps } from "./commands/deps.ts";
 import {
   crewMetadataPayload,
   crewOnTask,
@@ -33,6 +33,7 @@ import { tasksFor, TasksError, type TasksProject, type TasksTask } from "./tasks
 export const ADOPT_TASKS_PER_REPO = 100;
 
 export type AdoptFlags = {
+  issue?: string | undefined;
   again: boolean;
   dryRun: boolean;
   baseBranch: string | undefined;
@@ -181,7 +182,7 @@ async function validateAdoption(
     baseBranch: flags.baseBranch,
   });
   if (blockers.length > 0) return { blockers };
-  const loaded = await readCrewAndTasks(deps, captain, uniqueKeys);
+  const loaded = await readCrewAndTasks(deps, captain, uniqueKeys, flags.issue);
   if ("blockers" in loaded) return loaded;
   return { crew: loaded.crew, task: loaded.tasks[0], role: roles[0] as Role };
 }
@@ -244,6 +245,7 @@ async function writeAdoptionMetadata(
       captainId,
       taskId: task.id,
       taskKey: task.key,
+      ...(deps.native ? { issueId: task.id, issueKey: task.key } : {}),
       role,
       rung: null,
       baseBranch: null,
@@ -375,7 +377,7 @@ async function adopt(
     flags.moveFrom,
   );
   if (blockers.length > 0) throw new Refusal(blockers);
-  const other = crewOnTask(crew, task.key, role).find((member) => member.thread.id !== threadId);
+  const other = crewOnTask(crew, task, role).find((member) => member.thread.id !== threadId);
   if (other !== undefined && !flags.again) {
     return {
       item: crewResultItem(task.key, role, "exists", {
@@ -476,6 +478,7 @@ async function pendingTaskId(
 ): Promise<string | null> {
   const pending = deps.store.pendingAdoption(threadId, captainId);
   if (pending === null) return null;
+  if (deps.store.native) return pending.taskId;
   // A marker written before task IDs were stored can still resolve through a former key.
   return (
     pending.taskId ??
@@ -625,11 +628,11 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
             name: projectFor(repo)?.name ?? repoKey(repo)!,
             bbProjectId: repo.bbProjectId,
           })),
-        tasks: lists.flat().map(({ key, title, status }) => ({
+        tasks: lists.flat().map(({ id, key, title, status }) => ({
           key,
           title,
           status,
-          held: heldRoles(crew, key, thread.id),
+          held: heldRoles(crew, id, thread.id),
         })),
         blockers: dedupe(blockers),
       };
@@ -645,18 +648,30 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
 }
 
 /** The roles live threads other than this one hold on the task. */
-const heldRoles = (
-  crew: readonly CrewThread[],
-  taskKey: string,
-  threadId: string,
-): LadderRole[] => {
+const heldRoles = (crew: readonly CrewThread[], taskId: string, threadId: string): LadderRole[] => {
   const held = new Set(
-    crewOnTask(crew, taskKey)
+    crewOnTask(crew, { id: taskId })
       .filter((member) => member.thread.id !== threadId)
       .map((member) => member.role),
   );
   return LADDER_ROLES.filter((role) => held.has(role));
 };
+async function createMenuTask(
+  deps: CommandDeps,
+  captain: Captain,
+  project: TasksProject,
+  threadId: string,
+  title: string,
+) {
+  return await tasksOrRefuse(() =>
+    tasksFor(deps.tasks, captain.threadId).createTask({
+      projectId: project.id,
+      title,
+      description: `Brought in from thread ${threadId} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(threadId, captain.threadId)} -->`,
+      status: "todo",
+    }),
+  );
+}
 
 /**
  * Adopt from the dialog. Every refusal check runs before anything is written,
@@ -674,6 +689,10 @@ export async function adoptFromMenu(
   return await deps.taskGuard(`adopt:${input.threadId}`, async () => {
     const thread = await readAdoptee(deps, input.threadId);
     const { task } = input;
+    let issue =
+      deps.native && task.kind === "existing"
+        ? (await requireTask(deps, captain, task.key)).id
+        : undefined;
     const from = moveSource(deps, captain, thread, input.moveFrom);
     // The tasks it leaves: detached once the move passes every check, and named to the old Captain.
     const leaving: ReadonlyMap<string, string> =
@@ -690,6 +709,7 @@ export async function adoptFromMenu(
       thread.parentThreadId ?? null,
       async (live) => {
         if (task.kind === "new") return (await marked()).earlier?.id ?? null;
+        if (issue) return issue;
         for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
         return (await tasksFor(deps.tasks, captain.threadId).getTaskByKey(task.key))?.id ?? null;
       },
@@ -705,27 +725,18 @@ export async function adoptFromMenu(
       const blockers = await checkAdoption(deps, captain, role, thread.id, from?.threadId);
       if (blockers.length > 0) throw new Refusal(dedupe(blockers));
       const { project, earlier } = await marked();
-      if (earlier !== null) {
-        key = earlier.key;
-      } else {
-        key = (
-          await tasksOrRefuse(() =>
-            tasksFor(deps.tasks, captain.threadId).createTask({
-              projectId: project.id,
-              title: task.title,
-              description: `Brought in from thread ${thread.id} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(thread.id, captain.threadId)} -->`,
-              status: "todo",
-            }),
-          )
-        ).key;
-        created = true;
-      }
+      const selected =
+        earlier ?? (await createMenuTask(deps, captain, project, thread.id, task.title));
+      key = selected.key;
+      if (deps.native) issue = selected.id;
+      created = earlier === null;
     }
     // One start per task at a time, with dispatch: a second adopt onto the
     // same task and role then sees the first one's thread and is refused.
-    const { item, notes } = await deps.taskGuard(key.toUpperCase(), () =>
+    const { item, notes } = await deps.taskGuard(issue ?? key.toUpperCase(), () =>
       adoptThread(deps, captain, [key], [role], thread.id, {
         ...DEFAULT_ADOPT_FLAGS,
+        issue,
         ...(from === null
           ? {}
           : {

@@ -120,10 +120,10 @@ test("dry run, transactional rollback and retry across a failed archive", async 
  INSERT INTO crew_rules(captain_id,text,created_at) VALUES('${id}','rule',1);
  INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at) VALUES('thr_bad','${id}','task','P-1','implement',1,'test','[]',1);
  INSERT INTO served_instructions VALUES('${id}','${id}','{}','text','hash',1);
- INSERT INTO task_owners VALUES('${id}','task','P-1','claimed',1);
+ INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES('${id}','task','P-1','claimed',1);
  INSERT INTO issue_threads(thread_id,task_id,task_key,captain_id,source,attached_at,updated_at) VALUES('thr_member','task','P-1','${id}','dispatch',1,1);
  INSERT INTO crew_reports(thread_id,task_id,task_key,captain_id,notify,created_at) VALUES('thr_member','task','P-1','${id}',1,1);
- INSERT INTO pending_adoptions VALUES('thr_other','${id}','P-2',NULL);
+ INSERT INTO pending_adoptions(thread_id,captain_id,task_key,task_id) VALUES('thr_other','${id}','P-2',NULL);
  INSERT INTO notices(key,first_seen) VALUES('health:${id}:123',1);
  CREATE TRIGGER fail_move BEFORE UPDATE ON asks BEGIN SELECT RAISE(ABORT,'reject move'); END;
  `);

@@ -136,19 +136,24 @@ export function deriveStatus(input: StatusInput): Status {
   const reviewing = new Set(
     input.crew
       .filter((member) => member.role === "review" && crewState(member, input.now) === "working")
-      .flatMap((member) => member.rows.map((row) => row.task.key)),
+      .flatMap((member) => member.rows.map((row) => row.task.id)),
   );
   for (const member of input.crew) rows.push(threadRow(member, input, reviewing));
   for (const member of input.archived) {
     rows.push({ ...threadRow(member, input, reviewing), state: "archived" });
   }
 
+  rows.push(...readyRows(input.taskRows));
+  return visibleRows(input, rows);
+}
+function readyRows(taskRows: StatusInput["taskRows"]) {
+  const rows: StatusRow[] = [];
   // Ready to ship is a task's state, one row per task whatever its thread count.
   const tasks = new Map<string, CrewRow>();
-  for (const row of input.taskRows) {
-    const current = tasks.get(row.task.key);
+  for (const row of taskRows) {
+    const current = tasks.get(row.task.id);
     if (current === undefined || ms(row.task.updatedAt) > ms(current.task.updatedAt)) {
-      tasks.set(row.task.key, row);
+      tasks.set(row.task.id, row);
     }
   }
   for (const row of tasks.values()) {
@@ -168,6 +173,9 @@ export function deriveStatus(input: StatusInput): Status {
     });
   }
 
+  return rows;
+}
+function visibleRows(input: StatusInput, rows: StatusRow[]): Status {
   const counts = Object.fromEntries(ROW_STATES.map((state) => [state, 0])) as Record<
     RowState,
     number
@@ -251,15 +259,23 @@ export function reportedSince(member: CrewThread, due: number): boolean {
   );
 }
 
-function threadRow(
-  member: CrewThread,
-  input: StatusInput,
-  reviewing: ReadonlySet<string>,
-): StatusRow {
+function backgroundActivity(thread: CrewThread["thread"]) {
+  const {
+    activeBackgroundAgentCount: agents,
+    activeWorkflowCount: flows,
+    activeBackgroundCommandCount: commands,
+  } = thread.activity;
+  return [
+    agents > 0 ? `${agents} background agent${agents === 1 ? "" : "s"}` : null,
+    flows > 0 ? `${flows} workflow${flows === 1 ? "" : "s"}` : null,
+    commands > 0 ? `${commands} background command${commands === 1 ? "" : "s"}` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<typeof crewState>) {
   const { thread } = member;
   const row = member.rows[0];
-  const state = crewState(member, input.now);
-  const role = member.role === null ? null : ROLE_SPECS[member.role].label;
   const parts: string[] = [];
   let since: number | null = thread.updatedAt;
   switch (state) {
@@ -280,20 +296,7 @@ function threadRow(
       );
       break;
     case "waiting": {
-      const {
-        activeBackgroundAgentCount: agents,
-        activeWorkflowCount: flows,
-        activeBackgroundCommandCount: commands,
-      } = thread.activity;
-      parts.push(
-        [
-          agents > 0 ? `${agents} background agent${agents === 1 ? "" : "s"}` : null,
-          flows > 0 ? `${flows} workflow${flows === 1 ? "" : "s"}` : null,
-          commands > 0 ? `${commands} background command${commands === 1 ? "" : "s"}` : null,
-        ]
-          .filter(Boolean)
-          .join(", "),
-      );
+      parts.push(backgroundActivity(thread));
       break;
     }
     case "stalled":
@@ -308,11 +311,23 @@ function threadRow(
       if (row?.lastNotifyingComment)
         parts.push(`reported ${age(input.now, ms(row.lastNotifyingComment.createdAt))} ago`);
   }
+  return { parts, since };
+}
+function threadRow(
+  member: CrewThread,
+  input: StatusInput,
+  reviewing: ReadonlySet<string>,
+): StatusRow {
+  const { thread } = member;
+  const row = member.rows[0];
+  const state = crewState(member, input.now);
+  const role = member.role === null ? null : ROLE_SPECS[member.role].label;
+  const { parts, since } = threadNotes(member, input, state);
   if (row !== undefined) {
     parts.push(row.task.status);
     const review = row.fields.find((field) => field.key === "review");
     if (review !== undefined) parts.push(`review ${review.value}`);
-    if (member.role !== "review" && reviewing.has(row.task.key)) parts.push("review running");
+    if (member.role !== "review" && reviewing.has(row.task.id)) parts.push("review running");
   } else parts.push("on no task");
   return {
     id: row?.task.key ?? thread.id,

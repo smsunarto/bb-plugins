@@ -105,6 +105,7 @@ export type FakeComment = {
 };
 
 export type FakeOptions = Omit<StartOptions, "captainsDir" | "now"> & {
+  manifest?: null;
   tasksProjects?: TasksProject[];
   v2?: import("./tasks-v2-fake.ts").V2Fake;
   presets?: Preset[];
@@ -1435,6 +1436,20 @@ export async function captainHost(options: FakeOptions = {}) {
     await server.defaultsReady;
   }
   await boot(host.bb);
+  if (options.tasksMode === "v2" && options.manifest !== null)
+    server.store.migrateReferences(
+      JSON.stringify({
+        version: 1,
+        export: {
+          digest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          pages: [],
+        },
+        tasks: [],
+        dependencies: [],
+      }),
+      "",
+      true,
+    );
 
   async function reload(duringGap?: () => Promise<void>): Promise<void> {
     if (duringGap !== undefined) {

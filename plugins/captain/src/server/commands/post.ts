@@ -1,9 +1,16 @@
+import {
+  ISSUE_OPTION,
+  requireTask,
+  CAPTAIN_JSON_OPTIONS,
+  runCaptainCommand,
+  textOption,
+  type CommandDeps,
+} from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";
 import { render } from "../output.ts";
-import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, textOption, type CommandDeps } from "./deps.ts";
 
 export const detailOptions = (description: string) =>
   ({
@@ -39,6 +46,7 @@ export function postCommand(deps: CommandDeps) {
       },
     ],
     options: {
+      issue: ISSUE_OPTION,
       kind: {
         type: "enum",
         values: NOTE_KINDS,
@@ -60,6 +68,10 @@ export function postCommand(deps: CommandDeps) {
     constraints: [{ kind: "at-most-one", options: ["detail", "detail-file"] }],
     run(input, ctx) {
       return runCaptainCommand(deps, "captain post", ctx, input.options, async ({ captain }) => {
+        const task =
+          deps.native && (input.options.task !== undefined || input.options.issue !== undefined)
+            ? await requireTask(deps, captain, input.options.task ?? "", input.options.issue)
+            : null;
         const action = await parseScopedAction(
           deps,
           captain.threadId,
@@ -77,7 +89,8 @@ export function postCommand(deps: CommandDeps) {
         const { note, state } = postNote(deps, captain.threadId, {
           kind: input.options.kind as NoteKind,
           text: input.positionals.text,
-          taskKey: input.options.task ?? null,
+          taskKey: task?.key ?? input.options.task ?? null,
+          issueId: task?.id ?? null,
           detail,
           ...action,
         });

@@ -1,3 +1,11 @@
+import {
+  ISSUE_OPTION,
+  CAPTAIN_JSON_OPTIONS,
+  requireTask,
+  runCaptainCommand,
+  TASK_KEY_POSITIONAL,
+  type CommandDeps,
+} from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
@@ -12,13 +20,6 @@ import {
 } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
 import { oneLine, PRIORITIES } from "./create.ts";
-import {
-  CAPTAIN_JSON_OPTIONS,
-  requireTask,
-  runCaptainCommand,
-  TASK_KEY_POSITIONAL,
-  type CommandDeps,
-} from "./deps.ts";
 
 /** Statuses `task status` sets; the rest follow dispatch, verdicts and shipping. */
 const SETTABLE = ["done", "canceled"] as const;
@@ -164,8 +165,8 @@ export function taskShowCommand(deps: CommandDeps) {
     summary: "Show a task: its brief, status, comments, pull requests and crew reports",
     description:
       "--json prints what bb tasks show --json does for task, attachments, pullRequests and comments (each with source.threadId), plus reports[] from Captain's own record: every report and milestone, with each wake's delivery. Fetch a listed file with bb tasks attachment get <id> --out <path>.",
-    positionals: [TASK_KEY_POSITIONAL],
-    options: CAPTAIN_JSON_OPTIONS,
+    positionals: [{ ...TASK_KEY_POSITIONAL, required: false }],
+    options: { ...CAPTAIN_JSON_OPTIONS, issue: ISSUE_OPTION },
     run(input, ctx) {
       const json = input.options.json;
       return runCaptainCommand(
@@ -174,7 +175,12 @@ export function taskShowCommand(deps: CommandDeps) {
         ctx,
         { ...input.options, crew: true, action: "read tasks" },
         async ({ captain }) => {
-          const task = await requireTask(deps, captain, input.positionals.task);
+          const task = await requireTask(
+            deps,
+            captain,
+            input.positionals.task ?? "",
+            input.options.issue,
+          );
           const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
           const notes: string[] = [];
           const [comments, attachments, prs] = await tasksOrRefuse(() =>
@@ -266,6 +272,7 @@ export function taskStatusCommand(deps: CommandDeps) {
       { name: "status", required: true, description: SETTABLE.join(" or ") },
     ],
     options: {
+      issue: ISSUE_OPTION,
       reason: {
         type: "string",
         placeholder: "why",
@@ -291,7 +298,7 @@ export function taskStatusCommand(deps: CommandDeps) {
                 },
               ];
           const resolved = await tasksOrRefuse(() =>
-            resolveTask(deps, captain, input.positionals.task),
+            resolveTask(deps, captain, input.positionals.task, input.options.issue),
           );
           if ("blocker" in resolved) blockers.push(resolved.blocker);
           if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
