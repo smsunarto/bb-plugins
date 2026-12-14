@@ -361,6 +361,9 @@ function InboxList({
     }
     return (
       <ThreadCard
+        leadHost={
+          shelf === "captains" && row.depth === 0 && !shelvedIds.has(thread.id) ? null : thread.host
+        }
         isUnread={row.isUnread}
         thread={thread}
         shelf={shelf}

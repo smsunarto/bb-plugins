@@ -2003,6 +2003,31 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
     });
 
+    it.each([false, true])(
+      "omits machines only on Captain roots and leads crew titles (compact %s)",
+      (isCompactViewport) => {
+        const host = { id: "remote", name: "Remote", experimental_icon: "machine:unknown" };
+        const view = mount(
+          hostState([
+            thread("leaf", { host, originPluginId: "captain" }),
+            thread("parent", { host, originPluginId: "captain" }),
+            thread("crew", { host, originPluginId: "captain", parentThreadId: "parent" }),
+            thread("child", { host, parentThreadId: "crew" }),
+          ]),
+          { isCompactViewport },
+          "local",
+        );
+        for (const id of ["leaf", "parent"]) {
+          assert.equal(row(view.slot, id).parentElement!.querySelector(".gtd-host-lead"), null);
+        }
+        for (const id of ["crew", "child"]) {
+          assert.ok(
+            row(view.slot, id).parentElement!.querySelector(".gtd-host-lead + .gtd-thread-title"),
+          );
+        }
+      },
+    );
+
     // The first paint lands before bb's primary host does. It must not draw a
     // globe it then takes away.
     it.each([

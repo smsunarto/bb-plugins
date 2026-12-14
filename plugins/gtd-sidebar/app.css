@@ -305,8 +305,8 @@
 .gtd-fading-text[data-overflowing="true"] {
   mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
 }
-/* Leaf marks occupy the disclosure column. On a parent, the disclosure
-   owns it, so the machine mark follows the title instead. */
+/* Reserve the same title column with or without a machine. The 16px
+   mark and 4px flex gap take no space beyond the row's existing inset. */
 .gtd-host-lead {
   display: inline-flex;
   flex: none;
@@ -315,14 +315,13 @@
   align-items: center;
   justify-content: center;
   pointer-events: none;
+  margin-left: calc(-4px - var(--gtd-icon-center));
+  margin-right: calc(var(--gtd-icon-center) - 16px);
 }
-.gtd-leaf .gtd-host-lead {
-  --gtd-lead-offset: calc(var(--gtd-shelf-inset, 40px) - var(--gtd-icon-center, 20px));
-  margin-left: calc(-8px - var(--gtd-lead-offset));
-  margin-right: calc(var(--gtd-lead-offset) - 12px);
-}
-.gtd-parent .gtd-host-lead + span {
-  order: -1;
+/* Share the gutter on remote parents. Move only the glyph, keeping the
+   disclosure's hit area intact and the trailing controls in place. */
+.gtd-parent:has(.gtd-host-lead) > .gtd-disclosure > svg {
+  translate: -10px 0;
 }
 .gtd-host-lead svg {
   width: 12px;
