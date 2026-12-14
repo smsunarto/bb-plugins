@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { migrate, migrateApply } from "../src/server/migrate.ts";
 import {
   checkpointSchema,
@@ -542,3 +542,31 @@ test("timer can abort during blob validation before checkpoint or grants", async
     clearTimeout(timer);
   }
 });
+
+test.each(["both", "checkpoint", "manifest", "cross-role"])(
+  "concurrent different plans cannot share %s outputs",
+  async (mode) => {
+    const x = fixture();
+    const raw = readFileSync(x.options.plan, "utf8") + "\n";
+    const next = {
+      ...x.options,
+      plan: x.options.plan + "2",
+      "confirm-plan": hash(raw).slice(0, 12),
+    };
+    writeFileSync(next.plan, raw);
+    const alias = join(dirname(x.options.plan), "alias");
+    symlinkSync(dirname(x.options.plan), alias, "dir");
+    if (mode !== "both") {
+      next.checkpoint = join(alias, mode === "checkpoint" ? "cp" : "other-cp");
+      next.manifest = join(
+        alias,
+        mode === "manifest" ? "manifest" : mode === "cross-role" ? "cp" : "other-manifest",
+      );
+    }
+    const [first, second] = await Promise.all([x.apply(), migrateApply(x.deps, next)]);
+    expect([first.exitCode, second.exitCode]).toEqual([0, 1]);
+    expect(second.stderr).toContain("Migration already running");
+    expect((await x.apply()).exitCode).toBe(0);
+    expect(x.issues.map((i) => i.id)).toEqual([x.cp().issues.p!.id, x.cp().issues.a!.id]);
+  },
+);

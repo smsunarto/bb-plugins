@@ -9,6 +9,7 @@ import {
 import type { CliDeps } from "./cli.ts";
 import {
   blob,
+  canonicalOutput,
   check,
   load,
   prepare,
@@ -369,6 +370,17 @@ async function quarantine(o: Quarantine, { cp, targets }: ReturnType<typeof load
   });
 }
 const running = new Set<string>();
+// Reserve every key together before preflight yields. Both output roles share a namespace.
+function reserve(o: Apply | Quarantine, digest: string) {
+  const keys = [digest, canonicalOutput(o.checkpoint)];
+  if ("manifest" in o) keys.push(canonicalOutput(o.manifest));
+  check(
+    keys.every((key) => !running.has(key)),
+    "Migration already running",
+  );
+  for (const key of keys) running.add(key);
+  return keys;
+}
 export async function migrate(
   deps: Deps,
   o: Apply | Base | Quarantine,
@@ -377,14 +389,12 @@ export async function migrate(
   function output(exitCode: number, value: object, stderr = "") {
     return { exitCode, stdout: JSON.stringify(value, null, o.json ? 0 : 2) + "\n", stderr };
   }
-  let locked: string | undefined;
+  let locked: string[] = [];
   try {
     const state = load(o);
     const { cp, plan } = state;
     if (!("export" in o) && !("confirm-quarantine" in o)) return output(0, summary(cp, plan));
-    check(!running.has(cp.planDigest), "Migration already running");
-    running.add(cp.planDigest);
-    locked = cp.planDigest;
+    locked = reserve(o, cp.planDigest);
     const flush = () => save(o.checkpoint, checkpointSchema.parse(cp));
     const p = plane(deps.data, signal, o["max-wait-ms"] ?? 0, flush);
     try {
@@ -408,7 +418,7 @@ export async function migrate(
     const error = e instanceof Error ? e.message : "Migration failed";
     return output(1, { status: "failed", error }, error + "\n");
   } finally {
-    if (locked) running.delete(locked);
+    for (const key of locked) running.delete(key);
   }
 }
 export function migrateApply(

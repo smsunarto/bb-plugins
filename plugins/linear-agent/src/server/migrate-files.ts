@@ -143,18 +143,20 @@ function ordered(tasks: Task[], targets: ReturnType<typeof load>["targets"]) {
   check(result.length === tasks.length, "Parent cycle");
   return result;
 }
+export function canonicalOutput(path: string) {
+  return join(realpathSync(dirname(path)), basename(path));
+}
 function checkOutputs(o: Apply, fresh: boolean) {
   const dir = realpathSync(dirname(o.export)),
     metaPath = o.meta ?? join(dir, "export-meta.json");
   const meta = exportMetaSchema.parse(JSON.parse(read(metaPath))),
     root = resolve(dir, meta.blobsDir);
 
-  const canonical = (path: string) => join(realpathSync(dirname(path)), basename(path));
-  const paths = [o.plan, o.export, metaPath, o.checkpoint, o.manifest].map(canonical);
+  const paths = [o.plan, o.export, metaPath, o.checkpoint, o.manifest].map(canonicalOutput);
   check(new Set(paths).size === paths.length, "Overlapping paths");
   const blobs = existsSync(root) ? realpathSync(root) : root;
   for (const path of [o.checkpoint, o.manifest]) {
-    const entry = canonical(path);
+    const entry = canonicalOutput(path);
     const rel = relative(blobs, entry);
     check(
       (rel === ".." || rel.startsWith(".." + sep)) && entry !== root,
