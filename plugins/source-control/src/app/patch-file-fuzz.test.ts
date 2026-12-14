@@ -406,6 +406,27 @@ test("the review's 302 real patches draw or fall back at the byte decoder", asyn
   ]);
 }, 30_000);
 
+test("every drawable input in the review's 302 real patches draws faithfully", async () => {
+  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
+  const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
+  let faithful = 0;
+  for (const [name, base64] of Object.entries(inputs)) {
+    const response = new Response(Buffer.from(base64, "base64"));
+    const decoded = await readCapped(response, MAX_PATCH_BYTES);
+    if (decoded === NOT_UTF8) continue;
+    if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
+    const result = readPatchFile(decoded);
+    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
+    try {
+      checkFaithful(decoded);
+    } catch (error) {
+      throw new Error(`${name}:\n${String(error)}`, { cause: error });
+    }
+    faithful++;
+  }
+  expect(faithful).toBe(299);
+}, 60_000);
+
 /** Finite ReadableStream emitting `totalBytes` ASCII bytes in `chunkSize` chunks and closing. */
 function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint8Array> {
   const full = new Uint8Array(chunkSize).fill(0x61);
