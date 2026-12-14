@@ -143,7 +143,13 @@ async function applyVerdict(
   }
   if (reason !== null) {
     const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
-    const commentNote = await captainCommentOnce(deps, captain, task.id, body);
+    const commentNote = await captainCommentOnce(deps, captain, task.id, body, {
+      kind: "verdict",
+      field,
+      value,
+      head,
+      reason,
+    });
     if (commentNote !== null) notes.push(commentNote);
   }
   const items: Item[] = [

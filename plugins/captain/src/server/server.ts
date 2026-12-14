@@ -21,6 +21,7 @@ import { bindings } from "./native-bindings.ts";
 import { nativeTasks } from "./native-tasks.ts";
 
 export type StartOptions = {
+  expectedActorId?: string;
   tasksMode?: "v1" | "v2";
   captainsDir?: string;
   now?: () => number;
@@ -100,7 +101,11 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const native = client && bindings(client, store, registry, (message) => bb.log.warn(message));
   const tasks =
     client && native
-      ? nativeTasks(client, native, store)
+      ? nativeTasks(client, native, store, {
+          expectedActorId: options.expectedActorId,
+          now: options.now ?? Date.now,
+          warn: (message) => bb.log.warn(message),
+        })
       : selectTasksClient(bb, "v1", options.tasksDeadlineMs);
   const now = options.now ?? Date.now;
   const issues = createIssues({ bb, store, tasks, now });

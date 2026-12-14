@@ -256,6 +256,13 @@ export function issuesTables(db: Database, native = false) {
     mirrorIssueThread: (binding: IssueThread): void => {
       mirrorStmt.run(...issueThreadValues(binding));
     },
+    threadsOnIssue: (taskId: string) =>
+      db
+        .prepare<[string], RawIssueThread>(
+          `SELECT ${ISSUE_THREAD_COLS} FROM issue_threads WHERE ${idColumn}=?`,
+        )
+        .all(taskId)
+        .map(toIssueThread),
     issueThreadsOf: (threadIds: readonly string[]): IssueThread[] =>
       threadsOfStmt.all(idList(threadIds)).map(toIssueThread),
     putVerdict(v: IssueVerdict, at: number): void {

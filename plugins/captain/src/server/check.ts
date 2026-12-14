@@ -128,6 +128,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     // Retry the wakes of `bb captain report` reports a send missed. A report
     // that turns undeliverable pushes from its settle, whatever its crew is doing.
+    await deps.tasks.recoverWrites?.(signal);
     await retryReports(deps, signal);
     signal?.throwIfAborted();
     const captains = deps.store
@@ -176,6 +177,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     }
     signal?.throwIfAborted();
     const busy =
+      (deps.store.native && deps.store.pendingIntents().length > 0) ||
       deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
@@ -462,7 +464,8 @@ async function checkCaptain(
   signal.throwIfAborted();
 
   const rows = sharedRows ?? [];
-  if (rows.length > 0 && needRows.length > 0) backfillRoles(deps, captain, needRows, rows);
+  if (!deps.store.native && rows.length > 0 && needRows.length > 0)
+    backfillRoles(deps, captain, needRows, rows);
   recordCommandWaits(deps, threads, now);
   await wakeForStalls(deps, captain, collectStalls(deps, threads, rows, metaByThread, now), now);
   signal.throwIfAborted();

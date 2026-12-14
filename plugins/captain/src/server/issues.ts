@@ -191,6 +191,7 @@ function carry(
   at: number,
 ): IssueThread[] {
   const threadIds = [...new Set([...rows.map((row) => row.threadId), ...options.full])];
+  if (store.native) return store.issueThreadsOf(threadIds);
   const known = new Map(
     store
       .issueThreadsOf(threadIds)

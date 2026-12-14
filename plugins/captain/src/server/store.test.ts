@@ -616,3 +616,17 @@ test("56 preserves report high water, pending adoptions, fallback holds and lega
   ).toBe(89);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
 });
+
+test("slot 57 upgrades existing reports without inventing provenance", () => {
+  const { bb, db } = rawHost();
+  bb.storage.migrate(db, MIGRATIONS.slice(0, 57));
+  db.exec(
+    "INSERT INTO crew_reports(thread_id,task_id,task_key,notify,created_at) VALUES ('thr_old','task','KEY-1',0,1)",
+  );
+  const store = openStore(bb);
+  expect(store.pendingIntents()).toEqual([]);
+  expect(
+    db.prepare("SELECT author_name,role,organization_id,team_id FROM crew_reports").get(),
+  ).toEqual({ author_name: null, role: null, organization_id: null, team_id: null });
+  expect(db.prepare("SELECT * FROM captain_comments").all()).toEqual([]);
+});

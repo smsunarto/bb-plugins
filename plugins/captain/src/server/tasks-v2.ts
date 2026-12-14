@@ -270,11 +270,7 @@ function nativeClient(bb: Host): TasksClientV2 {
         ? result
         : failed("aborted", "Superseded", contract[method].write);
     if (!result.ok) {
-      if (
-        ["timeout", "invalid_response", "incompatible", "unavailable", "unknown_outcome"].includes(
-          result.error.code,
-        )
-      )
+      if (["invalid_response", "incompatible", "unavailable"].includes(result.error.code))
         reset(blocked ?? method);
       return result;
     }

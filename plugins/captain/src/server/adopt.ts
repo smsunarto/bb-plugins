@@ -75,7 +75,9 @@ export function adoptionContract(
 /** The thread to bring in, or a refusal naming it when bb has none. */
 export async function readAdoptee(deps: CommandDeps, threadId: string): Promise<Adoptee> {
   try {
-    return await deps.bb.sdk.threads.get({ threadId });
+    const thread = await deps.bb.sdk.threads.get({ threadId });
+    if (deps.store.native && thread.deletedAt != null) throw new Error("deleted");
+    return thread;
   } catch (error) {
     refuseWith(`no thread ${threadId}: ${errorMessage(error)}`, "bb thread list");
   }
@@ -312,7 +314,8 @@ async function attachAndRecordAdoption(
       presetName: ROLE_SPECS[role].label,
     });
   } catch (error) {
-    await restoreAdoptionMetadata(deps, threadId, metaWrite.previous);
+    if (!(deps.store.native && error instanceof TasksError && error.timedOut))
+      await restoreAdoptionMetadata(deps, threadId, metaWrite.previous);
     if (!(error instanceof TasksError)) throw error;
     return failedAdoption(
       task.key,
@@ -377,7 +380,9 @@ async function adopt(
     flags.moveFrom,
   );
   if (blockers.length > 0) throw new Refusal(blockers);
-  const other = crewOnTask(crew, task, role).find((member) => member.thread.id !== threadId);
+  const other = adoptionCrew(crew, task.id, deps.store.native).find(
+    (member) => member.role === role && member.thread.id !== threadId,
+  );
   if (other !== undefined && !flags.again) {
     return {
       item: crewResultItem(task.key, role, "exists", {
@@ -459,6 +464,22 @@ async function liveTasks(
 ): Promise<Map<string, Map<string, string>>> {
   const live = new Map<string, Map<string, string>>();
   if (threadIds.length === 0) return live;
+  if (deps.store.native) {
+    const roles = deps.store.crewRolesFor(threadIds);
+    const bindings = deps.store.issueThreadsOf(threadIds);
+    await mapLimit([...new Set(threadIds)], 4, async (threadId) => {
+      const role = roles.get(threadId);
+      if (!role || (captainId && role.captainId !== captainId)) return;
+      const thread = await deps.bb.sdk.threads.get({ threadId });
+      if (thread.archivedAt != null || thread.deletedAt != null) return;
+      for (const b of bindings)
+        if (b.threadId === threadId && b.captainId === role.captainId && b.role === role.role) {
+          const tasks = live.get(threadId) ?? new Map();
+          live.set(threadId, tasks.set(b.taskId, b.taskKey));
+        }
+    });
+    return live;
+  }
   try {
     for (const row of await deps.issues.read(threadIds, undefined, undefined, captainId)) {
       if (!LIVE_STATUSES.has(row.liveStatus)) continue;
@@ -501,6 +522,14 @@ export async function crewOf(
   const crew: Record<string, string | null> = {};
   const unrecorded: string[] = [];
   const roles = deps.store.crewRolesFor(threadIds);
+  if (deps.store.native) {
+    const active = await liveTasks(deps, threadIds);
+    for (const id of threadIds)
+      crew[id] = active.has(id)
+        ? (deps.registry.get(roles.get(id)?.captainId ?? null)?.threadId ?? null)
+        : null;
+    return crew;
+  }
   for (const id of new Set(threadIds)) {
     const captain = deps.registry.get(roles.get(id)?.captainId ?? null);
     crew[id] = captain?.threadId ?? null;
@@ -632,7 +661,7 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
           key,
           title,
           status,
-          held: heldRoles(crew, id, thread.id),
+          held: heldRoles(crew, id, thread.id, deps.store.native),
         })),
         blockers: dedupe(blockers),
       };
@@ -647,10 +676,28 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
   };
 }
 
+function adoptionCrew(crew: readonly CrewThread[], id: string, native: boolean) {
+  if (!native) return crewOnTask(crew, { id });
+  // readCrew already listed live bb children. Linear links can disappear independently.
+  return crew.filter(
+    (m) =>
+      m.thread.archivedAt == null &&
+      m.thread.deletedAt == null &&
+      m.meta?.issueId === id &&
+      m.crewRole?.captainId === m.meta.captainId &&
+      m.crewRole.role === m.meta.role,
+  );
+}
+
 /** The roles live threads other than this one hold on the task. */
-const heldRoles = (crew: readonly CrewThread[], taskId: string, threadId: string): LadderRole[] => {
+const heldRoles = (
+  crew: readonly CrewThread[],
+  taskId: string,
+  threadId: string,
+  native: boolean,
+): LadderRole[] => {
   const held = new Set(
-    crewOnTask(crew, { id: taskId })
+    adoptionCrew(crew, taskId, native)
       .filter((member) => member.thread.id !== threadId)
       .map((member) => member.role),
   );
@@ -667,7 +714,10 @@ async function createMenuTask(
     tasksFor(deps.tasks, captain.threadId).createTask({
       projectId: project.id,
       title,
-      description: `Brought in from thread ${threadId} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(threadId, captain.threadId)} -->`,
+      ...(deps.store.native ? { adoptThread: threadId } : {}),
+      description: deps.store.native
+        ? `Brought in from thread ${threadId} through Adopt into Captain.`
+        : `Brought in from thread ${threadId} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(threadId, captain.threadId)} -->`,
       status: "todo",
     }),
   );
@@ -908,6 +958,13 @@ async function markedTask(
     );
     if (project === undefined) {
       refuseWith(`Tasks has no ${projectKey} project`, "bb tasks list");
+    }
+    if (deps.store.native) {
+      const id = await pendingTaskId(deps, threadId, captain.threadId);
+      const earlier = id ? await tasksFor(deps.tasks, captain.threadId).getTask(id) : null;
+      if (earlier && earlier.projectId !== project.id)
+        refuseWith("pending adoption in another team", "finish that adoption first");
+      return { project, earlier };
     }
     const { tasks: marked } = await tasksFor(deps.tasks, captain.threadId).listOpenTasks({
       projectId: project.id,

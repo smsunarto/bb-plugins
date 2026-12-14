@@ -72,7 +72,8 @@ export type SeedPromptInput = {
   project: Pick<TasksProject, "name" | "linkedBbProjectId">;
   subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[];
   attachments: readonly TasksAttachment[];
-  recentComments: readonly Pick<TasksComment, "authorName" | "kind" | "body" | "createdAt">[];
+  recentComments: readonly (Partial<TasksComment> &
+    Pick<TasksComment, "authorName" | "kind" | "body" | "createdAt">)[];
   presetInstructions: string;
   extraInstructions?: string;
   reportContract: string;
@@ -102,7 +103,8 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
       "Recent comments",
       joinOrNone(
         input.recentComments,
-        (c) => `### ${c.authorName} · ${c.kind} · ${c.createdAt ?? ""}\n\n${c.body}`,
+        (c) =>
+          `### ${c.authorName} · ${c.kind}${c.parentId === undefined ? "" : ` · ${c.threadId ?? "external"} · ${c.id}${c.parentId ? " reply to " + c.parentId : ""}`} · ${c.createdAt ?? ""}\n\n${c.body}`,
         "\n\n",
       ),
     ],
@@ -510,7 +512,7 @@ export async function attachKnownThread(
     return [];
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (!(error instanceof TasksError) || !error.timedOut) throw error;
+    if (deps.tasks.recoverWrites || !(error instanceof TasksError) || !error.timedOut) throw error;
     const rows = await deps.issues
       .read([threadId], undefined, signal, binding.captainId)
       .catch((snapshotError: unknown) => {

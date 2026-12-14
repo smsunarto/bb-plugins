@@ -512,10 +512,10 @@ type CandidateBinding = {
   fromPresetName: string;
 };
 
-function candidateBinding(member: CrewThread): CandidateBinding | null {
+function candidateBinding(member: CrewThread, native: boolean): CandidateBinding | null {
   const role = member.crewRole?.role ?? member.meta?.role ?? null;
   if (role === null) return null;
-  const row = member.rows[0];
+  const row = native ? undefined : member.rows[0];
   const taskId = row?.task.id ?? member.meta?.taskId;
   const taskKey = row?.task.key ?? member.meta?.taskKey;
   if (taskId === undefined || taskKey === undefined) return null;
@@ -585,10 +585,10 @@ async function resolveUnattachedTask(
  */
 async function open(pass: FallbackPass, member: CrewThread, heldSeq: number | null): Promise<void> {
   const { deps, reads, now, signal } = pass;
-  const binding = candidateBinding(member);
+  const binding = candidateBinding(member, deps.store.native);
   if (binding === null) return;
   let { taskKey, projectId } = binding;
-  if (member.rows[0] === undefined) {
+  if (deps.store.native || member.rows[0] === undefined) {
     const resolved = await resolveUnattachedTask(pass, member, binding, heldSeq);
     if (resolved.kind !== "ok") return;
     ({ taskKey, projectId } = resolved);

@@ -81,7 +81,7 @@ test("dispatch finds a renamed team before any refresh, despite an unrelated los
   expect((await as(["dispatch", "NEW-3", "--role", "Implement"])).exitCode).toBe(0);
   expect(host.server.store.captain(captainId)?.repos[0]?.linearTeamKey).toBe("NEW");
 });
-test("unrelated thread headers skip Linear and siblings read only their parent Captain's team", async () => {
+test("native thread headers ignore Linear links without local bindings", async () => {
   const v2 = new V2Fake();
   const { host, rpc, captainId } = await captainSession({ tasksMode: "v2", v2 });
   const second = await newCaptain(host, secondArgs);
@@ -94,8 +94,8 @@ test("unrelated thread headers skip Linear and siblings read only their parent C
     host.addThread({ id, status: "idle", parentThreadId: captainId });
   v2.links[0]!.liveStatus = "idle";
   expect(await rpc("crewOf", { keys: ["thr_a", "thr_b"] })).toEqual({
-    thr_a: captainId,
+    thr_a: null,
     thr_b: null,
   });
-  expect(snapshots(v2)).toBe(1);
+  expect(snapshots(v2)).toBe(0);
 });

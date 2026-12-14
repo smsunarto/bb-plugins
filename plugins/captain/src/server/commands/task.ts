@@ -29,12 +29,15 @@ type Settable = (typeof SETTABLE)[number];
 function commentJson(comment: TasksComment) {
   return {
     id: comment.id,
+    ...(comment.parentId === undefined ? {} : { parentId: comment.parentId }),
     body: comment.body,
     authorName: comment.authorName,
     createdAt: comment.createdAt ?? "",
     source: {
       kind: comment.kind,
-      ...(comment.threadId === null ? {} : { threadId: comment.threadId }),
+      ...(comment.threadId === null && comment.parentId === undefined
+        ? {}
+        : { threadId: comment.threadId }),
     },
     attachments: [...(comment.attachments ?? [])],
   };
@@ -314,7 +317,13 @@ export function taskStatusCommand(deps: CommandDeps) {
           const reason = input.options.reason?.trim() || null;
           if (reason !== null) {
             const label = status === "done" ? "Done" : "Canceled";
-            const warning = await captainCommentOnce(deps, captain, task.id, `${label}: ${reason}`);
+            const warning = await captainCommentOnce(
+              deps,
+              captain,
+              task.id,
+              `${label}: ${reason}`,
+              { kind: status as Settable, reason },
+            );
             if (warning !== null) notes.push(warning);
           }
           // A closed task has nothing left to ship.

@@ -1,5 +1,5 @@
 import { mapLimit } from "./deadline.ts";
-import { randomUUID } from "node:crypto";
+import { nativeWrites, type WriteOptions } from "./native-writes.ts";
 import { pause, projectId, unwrap, type Scope, type Bindings } from "./native-bindings.ts";
 import {
   SNAPSHOT_MAX_THREADS,
@@ -23,7 +23,13 @@ function one(options: Scope[]) {
 }
 const noPresets = async () => [];
 const disabled = async () => pause("legacy provisioning unavailable in v2");
-export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: Store): TasksClient {
+export function nativeTasks(
+  client: TasksClientV2,
+  bindings: Bindings,
+  store: Store,
+  options?: WriteOptions,
+): TasksClient {
+  const writes = nativeWrites(client, bindings, store, options);
   // A detail call must retain the team of the preceding lookup. Never retry an issue on a different team.
   const seen = new Map<string, Map<string, Scope>>();
   function remember(scope: Scope, task: NativeTask): TasksTask {
@@ -134,6 +140,7 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
 
     return {
       forCaptain: scoped,
+      recoverWrites: writes.recover,
       listPresets: noPresets,
       createPreset: disabled,
       createProject: disabled,
@@ -197,7 +204,7 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
           ? [one(scopes().filter((s) => projectId(s) === q.projectId))]
           : scopes();
         // Overview and adopt menus cap the number of rows they display. Preserve their cursor.
-        if (q.projectId && !q.search && !q.taskIds) {
+        if (q.projectId && !q.taskIds) {
           const scope = one(selected);
           const { organizationId, teamId } = await bindings.validate(scope);
           const args = contract.listTasks.input.parse({
@@ -221,24 +228,26 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
               ...(q.taskIds ? { taskIds: q.taskIds } : {}),
             };
             const page = await rows("listTasks", { organizationId, teamId, filter });
-            return page
-              .filter((t) => !q.search || t.description.includes(q.search))
-              .map((t) => remember(scope, t));
+            return page.map((t) => remember(scope, t));
           }),
         );
         return { tasks: lists.flat(), nextCursor: null };
       },
       async createTask(input) {
         const scope = one(scopes().filter((s) => projectId(s) === input.projectId));
-        const { grants: _, ...bound } = await bindings.validate(scope);
-        const { projectId: _project, ...fields } = input;
-        const args = contract.createTask.input.parse({
-          ...bound,
-          ...fields,
-          priority: input.priority ?? "none",
-          id: randomUUID(),
-        });
-        return remember(scope, unwrap(await client.createTask(args)).task);
+        const { organizationId, teamId } = await bindings.validate(scope);
+        const { projectId: _project, adoptThread, ...fields } = input;
+        const task = contract.createTask.input
+          .omit({ id: true, mapRevision: true })
+          .parse({ organizationId, teamId, ...fields, priority: input.priority ?? "none" });
+        const row = await writes.submit(
+          scope,
+          { task, adopt: adoptThread },
+          adoptThread ?? scope.captainId,
+          store.captain(scope.captainId)?.name ?? scope.captainId,
+        );
+        if (!("title" in row) || row.title === undefined) pause("missing task");
+        return remember(scope, row);
       },
       async updateTaskStatus({ taskId, status }) {
         const t = await target(taskId);
@@ -248,7 +257,15 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
           mapRevision: t.mapRevision,
           expectedStateId: t.task.stateId,
         });
-        return remember(t.scope, unwrap(await client.updateTask(args)).task);
+        for (let attempt = 0; ; attempt++) {
+          const r = await client.updateTask(args);
+          if (r.ok || r.error.outcome !== "unknown") return remember(t.scope, unwrap(r).task);
+          const current = unwrap(await client.getTask(t.detail)).task;
+          if (current.status === status) return remember(t.scope, current);
+          if (current.stateId !== args.expectedStateId)
+            pause("conflict: intervening status change");
+          if (attempt) pause("status change unconfirmed");
+        }
       },
       async listSubtasks(taskId) {
         const { scope, id } = await target(taskId);
@@ -278,48 +295,78 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
         return unwrap(await client.listTaskPullRequests((await target(taskId)).detail));
       },
       async attachThread({ taskId, ...fields }, signal) {
-        const { id } = await target(taskId);
-        unwrap(
-          await client.taskThreadsAttach(
-            contract.taskThreadsAttach.input.parse({ ...id, ...fields }),
-            signal,
-          ),
+        const { id, detail } = await target(taskId);
+        if (
+          (await rows("listTaskThreads", detail, signal)).some(
+            (l) => l.threadId === fields.threadId,
+          )
+        )
+          return;
+        const r = await client.taskThreadsAttach(
+          contract.taskThreadsAttach.input.parse({ ...id, ...fields }),
+          signal,
         );
+        if (!r.ok && r.error.outcome === "unknown") {
+          const links = await rows("listTaskThreads", detail, signal).catch(() => unwrap(r));
+          if (links.some((l) => l.threadId === fields.threadId)) return;
+          pause("attach not confirmed");
+        }
+        unwrap(r);
       },
       async detachThread({ taskId, threadId }) {
         const { detail, id } = await target(taskId);
         const links = await rows("listTaskThreads", detail);
         const [link, duplicate] = links.filter((l) => l.threadId === threadId);
         if (duplicate) pause("ambiguous thread attachment");
-        if (link)
-          unwrap(
-            await client.taskThreadsDetach({
-              ...id,
-              threadId: link.threadId,
-              attachmentId: link.id,
-            }),
-          );
+        if (link) {
+          const r = await client.taskThreadsDetach({
+            ...id,
+            threadId: link.threadId,
+            attachmentId: link.id,
+          });
+          if (
+            !r.ok &&
+            r.error.outcome === "unknown" &&
+            !(await rows("listTaskThreads", detail)).some((l) => l.threadId === threadId)
+          )
+            return;
+          unwrap(r);
+        }
       },
-      async createComment({ taskId, body }) {
+      async createComment({ taskId, body, evidence, author, threadId }) {
+        if (!evidence) pause("missing comment provenance");
         const t = await target(taskId);
-        return unwrap(
-          await client.createComment(
-            contract.createComment.input.parse({ ...t.id, id: randomUUID(), body }),
-          ),
-        ).comment;
+        return writes.submit(
+          t.scope,
+          { body, taskId, taskKey: t.task.key, evidence },
+          threadId,
+          author,
+        );
       },
       async listComments(taskId, signal) {
         const { detail } = await target(taskId);
         const files = await rows("listAttachments", detail, signal);
-        return (await rows("listComments", detail, signal)).map((c) => ({
-          id: c.id,
-          body: c.body,
-          authorName: c.authorName,
-          createdAt: c.createdAt,
-          kind: c.source.kind,
-          threadId: c.source.threadId,
-          attachments: files.filter((a) => a.commentId === c.id),
-        }));
+        const comments = await rows("listComments", detail, signal);
+        const ids = new Set(comments.map((c) => c.id));
+        if (files.some((f) => f.commentId !== null && !ids.has(f.commentId)))
+          pause("incomplete comments: dangling attachment");
+        const owned = new Map(
+          store.evidence(detail.organizationId, detail.teamId, taskId).map((e) => [e.id, e]),
+        );
+        return comments
+          .sort(
+            (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+          )
+          .map((c) => ({
+            parentId: c.parentId,
+            id: c.id,
+            body: c.body,
+            authorName: owned.get(c.id)?.authorName ?? c.authorName,
+            createdAt: c.createdAt,
+            kind: owned.has(c.id) ? "agent" : "external",
+            threadId: owned.get(c.id)?.threadId ?? null,
+            attachments: files.filter((a) => a.commentId === c.id),
+          }));
       },
       nativeCrew,
       async crewSnapshot(threadIds, _since, signal) {

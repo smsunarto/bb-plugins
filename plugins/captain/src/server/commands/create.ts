@@ -133,13 +133,14 @@ export function createCommand(deps: CommandDeps) {
             status: input.options.status,
             priority: input.options.priority,
           });
-          deps.store.recordTaskOwner({
-            captainId: captain.threadId,
-            taskId: task.id,
-            taskKey: task.key,
-            source: "created",
-            at: deps.now(),
-          });
+          if (!deps.store.native)
+            deps.store.recordTaskOwner({
+              captainId: captain.threadId,
+              taskId: task.id,
+              taskKey: task.key,
+              source: "created",
+              at: deps.now(),
+            });
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
           return render(
             [
@@ -178,7 +179,7 @@ async function createOrRefuse(deps: CommandDeps, input: CreateTasksTaskInput): P
     return await deps.tasks.createTask(input);
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
-    if (!error.timedOut) throw new Refusal([tasksBlocker(error)]);
+    if (deps.store.native || !error.timedOut) throw new Refusal([tasksBlocker(error)]);
     refuseWith(
       `${error.message}; Tasks may still have created the task`,
       `look for it first with bb tasks list --search ${JSON.stringify(input.title)}; if it is there, bb captain claim <key> instead of rerunning`,
