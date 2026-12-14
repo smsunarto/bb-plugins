@@ -1,6 +1,6 @@
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { expect, test } from "vitest";
-import { captainSession } from "../../test/test-host.ts";
+import { expect, test, vi } from "vitest";
+import { captainSession, deferred } from "../../test/test-host.ts";
 import { uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import { liveStatusFromThread } from "./issues.ts";
 
@@ -27,6 +27,59 @@ for (const tasksMode of ["v1", "v2"] as const) {
     }
     return { host, captainId, as, store, check, bind };
   }
+  async function archivedChild() {
+    const session = await setup();
+    const { host, captainId, store, bind } = session;
+    const id = "thr_old";
+    host.addThread({ id, parentThreadId: captainId, archivedAt: 5, status: "idle" });
+    bind(id, "idle");
+    const read = () => store.issueThreadsOf([id])[0]!;
+    const unarchive = async () => {
+      host.updateThread(id, { archivedAt: null, status: "active" });
+      await host.harness.behavior.emitThreadEvent("thread.unarchived", {
+        thread: makeThreadResponse({ id, archivedAt: null, status: "active" }),
+      });
+      expect(read().liveStatus).toBe("working");
+    };
+    return { ...session, id, read, unarchive };
+  }
+
+  test(tasksMode + " unarchive wins over a same-millisecond archived thread lookup", async () => {
+    const { host, check, id, read, unarchive } = await archivedChild();
+    let captured = false;
+    host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => {
+      const snapshot = host.threads.get(threadId);
+      if (threadId === id && !captured) {
+        captured = true;
+        await unarchive();
+      }
+      return snapshot as never;
+    });
+    await check.pass();
+    expect(captured).toBe(true);
+    expect(read().liveStatus).toBe("working");
+    if (tasksMode === "v2") {
+      await check.pass();
+      expect(read().liveStatus).toBe("working");
+    }
+  });
+
+  if (tasksMode === "v1")
+    test("v1 unarchive wins over a same-millisecond Tasks snapshot while metadata still carries", async () => {
+      const { host, id, read, unarchive } = await archivedChild();
+      host.tasks.taskThreads.find((row) => row.threadId === id)!.liveStatus = "archived";
+      const held = deferred();
+      host.crewSnapshotHold.afterCapture = held.promise;
+      const snapshots = () => host.tasks.calls.filter((c) => c.method === "crewSnapshot").length;
+      const before = snapshots();
+      const pending = host.server.issues.carryCrew([id]);
+      await vi.waitFor(() => expect(snapshots()).toBe(before + 1));
+      await unarchive();
+      held.resolve();
+      await pending;
+      expect(read()).toMatchObject({ liveStatus: "working", presetName: "Implement" });
+    });
+
   test(
     tasksMode + " lifecycle updates continue during freeze and preserve detached links",
     async () => {

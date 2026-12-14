@@ -424,6 +424,7 @@ async function reconcileIssueThreads(deps: CheckDeps, seen: Set<string>, signal?
     staleIds.filter((id) => active.has(id)),
     4,
     async (threadId) => {
+      const version = deps.issues.lifecycleVersion(threadId);
       let status;
       try {
         const thread = await withDeadline(
@@ -440,7 +441,8 @@ async function reconcileIssueThreads(deps: CheckDeps, seen: Set<string>, signal?
         }
         status = "completed";
       }
-      if (!signal?.aborted) store.setIssueThreadLiveStatus(threadId, status, deps.now());
+      if (!signal?.aborted && deps.issues.lifecycleVersion(threadId) === version)
+        store.setIssueThreadLiveStatus(threadId, status, deps.now());
     },
     signal,
   );

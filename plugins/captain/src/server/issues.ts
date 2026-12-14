@@ -109,6 +109,7 @@ type CarryOptions = {
   full: readonly string[];
   /** Whether Captain bound this `<thread> <task>` after the read began, so the read predates it. */
   boundSince: (key: string) => boolean;
+  lifecycleSince: (threadId: string) => boolean;
 };
 
 /** A Tasks attachment as Captain mirrors it, with the role row on record. */
@@ -168,6 +169,10 @@ function rowWrites(
 ): (() => void)[] {
   const writes: (() => void)[] = [];
   if (!options.boundSince(bindingKey(row.threadId, row.task.id))) {
+    if (existing.binding && options.lifecycleSince(row.threadId)) {
+      next.liveStatus = existing.binding.liveStatus;
+      next.updatedAt = existing.binding.updatedAt;
+    }
     if (mirrorChanges(existing.binding, next)) writes.push(() => store.mirrorIssueThread(next));
   }
   const comment = row.lastNotifyingComment;
@@ -237,7 +242,12 @@ function carry(
   const full = new Set(options.full);
   for (const [key, binding] of known) {
     if (seen.has(key) || !full.has(binding.threadId)) continue;
-    if (binding.liveStatus === DETACHED || options.boundSince(key)) continue;
+    if (
+      binding.liveStatus === DETACHED ||
+      options.boundSince(key) ||
+      options.lifecycleSince(binding.threadId)
+    )
+      continue;
     writes.push(() => store.mirrorIssueThread({ ...binding, liveStatus: DETACHED, updatedAt: at }));
   }
   if (writes.length === 0) return [...known.values()];
@@ -367,6 +377,10 @@ export function createIssues(deps: IssuesDeps) {
   /** Each Captain bind's sequence number, by `<thread> <task>`, so a read begun before it leaves it alone. */
   let binds = 0;
   const boundAt = new Map<string, number>();
+  // Events can land in the same millisecond as a snapshot, even without changing the stored status.
+  let lifecycleSeq = 0;
+  const lifecycleAt = new Map<string, number>();
+  const lifecycleVersion = (threadId: string) => lifecycleAt.get(threadId) ?? 0;
   deps.bb.onDispose(() => {
     disposed = true;
   });
@@ -393,6 +407,7 @@ export function createIssues(deps: IssuesDeps) {
   ): Promise<Synced> {
     if (threadIds.length === 0) return { rows: [], bindings: [] };
     const began = binds;
+    const beganLifecycle = lifecycleSeq;
     const tasks = (captainId && deps.tasks.forCaptain?.(captainId)) || deps.tasks;
     const native = await tasks.nativeCrew?.(threadIds, signal, deniedProjects);
     const rows = native?.rows ?? (await tasks.crewSnapshot(threadIds, changedSince, signal));
@@ -406,6 +421,7 @@ export function createIssues(deps: IssuesDeps) {
             source: "tasks",
             full: changedSince === undefined && native?.complete !== false ? threadIds : [],
             boundSince: (key) => (boundAt.get(key) ?? 0) > began,
+            lifecycleSince: (threadId) => lifecycleVersion(threadId) > beganLifecycle,
           },
           deps.now(),
         );
@@ -413,9 +429,11 @@ export function createIssues(deps: IssuesDeps) {
   }
 
   return {
+    lifecycleVersion,
     register(bb: Pick<BbPluginApi, "events">) {
       // Local bookkeeping continues while maintenance drains crew.
       const set = (id: string, status: string) => {
+        lifecycleAt.set(id, ++lifecycleSeq);
         deps.store.setIssueThreadLiveStatus(id, status, deps.now());
       };
       bb.events.on("thread.archived", ({ thread }) => set(thread.id, "archived"));
