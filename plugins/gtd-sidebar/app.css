@@ -317,7 +317,7 @@
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  margin-left: calc(var(--gtd-machine-shift, 0px) - 4px - var(--gtd-icon-center));
+  margin-left: calc(-4px - var(--gtd-icon-center));
   margin-right: calc(var(--gtd-icon-center) - 16px);
 }
 .gtd-host-lead svg {
@@ -661,16 +661,18 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* In flat mode reserve the machine slot across the entire list, including
-   Shelved. Move each family as a unit so the touch lift keeps its origin. */
-.gtd-flat-rows {
-  padding-left: var(--gtd-column-shift);
+/* Reserve both slots for an entire family. A lift already starts at the
+   measured row edge, so only apply this margin inside the list. */
+[data-gtd-row] [data-gtd-columns="flat"],
+[data-gtd-row] [data-gtd-columns="shared"] {
+  margin-left: var(--gtd-column-shift);
 }
-[data-gtd-flat="true"] .gtd-project-group-rows {
-  padding-left: calc(var(--gtd-column-shift) + var(--gtd-depth-step));
+/* Shared families still follow the grouped disclosure and guide columns. */
+[data-gtd-columns="shared"] {
+  --gtd-guide-offset: calc(-1 * var(--gtd-column-shift));
 }
 button.gtd-disclosure {
-  left: calc(var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
+  left: calc(var(--gtd-guide-offset, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
   justify-content: flex-start;
 }
 .gtd-disclosure.gtd-disclosure-touch {
@@ -687,9 +689,11 @@ button.gtd-disclosure {
 button.gtd-root-disclosure svg {
   margin-left: var(--gtd-column-shift);
 }
-/* A non-Captain parent in a Captain project can still have a machine. */
-.gtd-root-disclosure ~ * .gtd-host-lead {
-  --gtd-machine-shift: var(--gtd-column-shift);
+/* Center the glyph on the previous level's guide without moving the hit box. */
+button.gtd-nested-disclosure svg {
+  pointer-events: none;
+  position: relative;
+  left: -6px;
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and
@@ -777,7 +781,7 @@ button.gtd-root-disclosure svg {
 }
 .gtd-tree-guides {
   position: absolute;
-  inset: 0;
+  inset: 0 0 0 var(--gtd-guide-offset, 0px);
 
   pointer-events: none;
 }

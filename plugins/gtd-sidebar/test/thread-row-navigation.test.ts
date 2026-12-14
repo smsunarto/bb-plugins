@@ -4122,6 +4122,30 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(view.slot.queryByRole("button", { name: /^Captains project/ }), null);
     });
 
+    it("reserves both lead slots through a remote shelf parent's entire family", () => {
+      const projectId = "proj_captains";
+      const host = { id: "remote", name: "Remote", experimental_icon: "machine:unknown" };
+      const state = captainHostState([
+        thread("captain", { projectId, originPluginId: "captain" }),
+        thread("parent", { projectId, host }),
+        thread("child", { projectId, parentThreadId: "parent" }),
+        thread("grandchild", { projectId, parentThreadId: "child" }),
+        thread("one", { projectId: "one" }),
+        thread("two", { projectId: "two" }),
+      ]);
+      const view = mount(state, {}, "local");
+      const columns = () =>
+        ["parent", "child", "grandchild"].map((id) =>
+          row(view.slot, id).parentElement!.getAttribute("data-gtd-columns"),
+        );
+      assert.deepEqual(columns(), ["shared", "shared", "shared"]);
+      assert.ok(row(view.slot, "parent").parentElement!.querySelector(".gtd-root-disclosure"));
+      assert.ok(row(view.slot, "child").parentElement!.querySelector(".gtd-nested-disclosure"));
+      view.setGrouping(false);
+      assert.deepEqual(columns(), ["flat", "flat", "flat"]);
+      assert.equal(view.slot.container.querySelector(".gtd-nested-disclosure"), null);
+    });
+
     it("places Captains on a flat shelf with no Captains folder on any shelf including Settled, and shows summed Needs-you cue when folded", async () => {
       const threads = [
         thread("thr_c1", {
@@ -4254,7 +4278,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const flat = view.slot.getByRole("region", { name: "Captains" });
       assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));
       assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
-      assert.ok(flat.querySelector(".gtd-flat-rows button.gtd-disclosure"));
+      assert.ok(flat.querySelector('[data-gtd-columns="flat"] button.gtd-disclosure'));
       assert.equal(flat.querySelector(".gtd-root-disclosure"), null);
     });
 

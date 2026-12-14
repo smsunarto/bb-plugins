@@ -137,7 +137,13 @@ export function familyPanelId(threadId: string): string {
 }
 
 // In grouped mode only families directly on the shelf start in the folder column.
-export const ShelfRootContext = createContext(false);
+export const FamilyColumns = createContext<"flat" | "shelf" | "shared" | "project">("flat");
+
+function useDisclosureColumn(depth: number) {
+  const columns = useContext(FamilyColumns);
+  if (columns === "flat") return undefined;
+  return depth === 0 && columns !== "project" ? "gtd-root-disclosure" : "gtd-nested-disclosure";
+}
 
 export function ThreadHierarchy({
   threadId,
@@ -160,7 +166,7 @@ export function ThreadHierarchy({
   mobile: boolean;
   toggleThread: (threadId: string) => void;
 }) {
-  const shelfRoot = useContext(ShelfRootContext) && depth === 0;
+  const disclosureColumn = useDisclosureColumn(depth);
   const guideOffsets: number[] = [];
   for (let level = 0; level < guides.length; level++) {
     if (guides[level] === "1") guideOffsets.push(depthStep + level * depthStep);
@@ -181,11 +187,7 @@ export function ThreadHierarchy({
       {childCount > 0 ? (
         <button
           type="button"
-          className={cn(
-            "gtd-disclosure",
-            shelfRoot && "gtd-root-disclosure",
-            mobile && "gtd-disclosure-touch",
-          )}
+          className={cn("gtd-disclosure", disclosureColumn, mobile && "gtd-disclosure-touch")}
           aria-label={`${expanded ? "Collapse" : "Expand"} children of ${title}`}
           aria-expanded={expanded}
           aria-controls={familyPanelId(threadId)}
@@ -299,12 +301,14 @@ export function ThreadRowFrame({
   children,
 }: ThreadRowFrameProps) {
   const { title, rename, shortcut, unreadId, describedBy } = rowState;
+  const columns = useContext(FamilyColumns);
   return (
     <div
       ref={containerRef}
       {...containerProps}
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
       data-sidebar-rename-row=""
+      data-gtd-columns={columns}
       data-action-count={actionCount}
       className={className}
       style={threadRowStyle(depth, isCompactViewport)}

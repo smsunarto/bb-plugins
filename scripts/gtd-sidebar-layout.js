@@ -1,5 +1,5 @@
 // Run with mixed.py in grouped and flat modes. Expand Rampage, Shelved,
-// Studio Captain and the Next Action project. Keep the pointer off the list for timestamps.
+// Studio Captain, Shared parent and the Next Action project. Keep the pointer off the list for timestamps.
 // Repeat during a long press on a uniquely titled remote row to check the lift.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
 (() => {
@@ -62,6 +62,8 @@
     throw new Error("Show a Captain parent");
   fixture(captains, "Personal", false);
   fixture(pinned, "Update docs", true);
+  fixture(document, "Shared parent", true);
+  fixture(document, "Shared child", true);
   for (const row of [
     fixture(pinned, "Release checklist", true),
     fixture(pinned, "Local parent", false),
@@ -90,21 +92,33 @@
       throw new Error(`${button.ariaLabel} hit area is ${width}×${box.height}`);
     hitWidths.push(width);
   }
+  const titleSteps = {};
+  const titleAtDepth = [];
+  function expectedTitle(depth, level, icon, button, title, x) {
+    titleAtDepth[depth] = x;
+    if (depth === 0) {
+      const machineShift = project && level === 0 && icon && button ? 10 : 0;
+      return threadRoot + 16 * level + machineShift;
+    }
+    const parent = titleAtDepth[depth - 1];
+    titleSteps[title.textContent] = x - parent;
+    return parent + 16;
+  }
   function checkLead(row, title) {
     const x = title.getBoundingClientRect().left;
     const depth = Number(row.style.getPropertyValue("--gtd-depth"));
     const level = depth + Number(Boolean(row.closest(".gtd-project-group-rows")));
     const icon = row.querySelector(".gtd-host-lead svg")?.getBoundingClientRect();
     const button = row.querySelector("button.gtd-disclosure");
-    // An ordinary parent in a Captain project needs the flat machine slot.
-    const machineShift = project && level === 0 && icon && button ? 10 : 0;
-    const expected = threadRoot + 16 * level + machineShift;
+    const expected = expectedTitle(depth, level, icon, button, title, x);
     if (x !== expected) throw new Error(`${title.textContent} at ${x}, expected ${expected}`);
     if (icon && (icon.left !== x - iconOffset || icon.right > x))
       throw new Error(`Machine shifted on ${title.textContent}`);
     if (!button) return;
     const glyph = button.querySelector("svg").getBoundingClientRect();
-    const expectedCenter = level === 0 ? column : x - chevronOffset + glyph.width / 2;
+    const expectedCenter = project
+      ? column + 16 * Math.max(0, level - 1)
+      : x - chevronOffset + glyph.width / 2;
     if (center(glyph) !== expectedCenter || glyph.right > (icon?.left ?? x))
       throw new Error(
         `${button.ariaLabel} centered at ${center(glyph)}, expected ${expectedCenter}`,
@@ -147,6 +161,7 @@
     threadRoot,
     column,
     chevronsByTitle,
+    titleSteps,
     iconOffset,
     trailing,
   };

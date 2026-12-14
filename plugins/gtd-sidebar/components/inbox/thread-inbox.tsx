@@ -1,6 +1,6 @@
 import { requestNewThread } from "../../lib/new-thread";
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { familyPanelId, ShelfRootContext } from "./thread-row-frame";
+import { familyPanelId, FamilyColumns } from "./thread-row-frame";
 import {
   Fragment,
   useCallback,
@@ -108,7 +108,7 @@ import { NewCaptainDialog, type NewCaptainRequest } from "./new-captain-dialog";
 import { useCaptainRoster } from "../../hooks/use-captain";
 import { useAutomationThreadIds } from "../../hooks/use-automation-threads";
 import { repoChoices } from "../../lib/new-captain";
-import { MachineAppearanceProvider } from "./machine-appearance";
+import { MachineAppearanceProvider, useRemoteMachine } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
 import {
   CompactViewportOverrideProvider,
@@ -388,7 +388,14 @@ function InboxList({
     const start = windowLayout.rowsStart.get(key);
     return start === undefined
       ? null
-      : windowedRows(inboxWindow, start, rows, foldingThreads, (row) => renderRow(shelf, row));
+      : windowedRows(
+          inboxWindow,
+          start,
+          rows,
+          foldingThreads,
+          { grouped, onShelf: key === shelfKey(shelf), captainIds },
+          (row) => renderRow(shelf, row),
+        );
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {
@@ -403,9 +410,7 @@ function InboxList({
       const { flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
       return (
         <>
-          <ul className="gtd-flat-rows flex flex-col">
-            {renderRows(shelf, shelfKey(shelf), flat)}
-          </ul>
+          <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), flat)}</ul>
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
         </>
       );
@@ -421,9 +426,9 @@ function InboxList({
       if (group.shelved === true) return renderShelvedGroup(shelf, group, shelvedContext);
       if (group.ungrouped) {
         return (
-          <ShelfRootContext key={shelfKey(shelf)} value={true}>
-            <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), group.rows)}</ul>
-          </ShelfRootContext>
+          <ul key={shelfKey(shelf)} className="flex flex-col">
+            {renderRows(shelf, shelfKey(shelf), group.rows)}
+          </ul>
         );
       }
       const key = groupCollapseKey(shelf, group.projectId);
@@ -498,7 +503,6 @@ function InboxList({
         <DndContext {...sidebarDrag.contextProps}>
           <div
             data-gtd-sidebar-thread-list=""
-            data-gtd-flat={!grouped}
             style={
               {
                 "--gtd-shelf-inset": `${isCompactViewport ? compactShelfInset : shelfInset}px`,
@@ -910,6 +914,37 @@ function useShelfWindow(
   return { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen };
 }
 
+interface FamilyLayout {
+  grouped: boolean;
+  onShelf: boolean;
+  captainIds: ReadonlySet<string>;
+}
+
+// The root can be windowed out while its children are still visible. Decide
+// once for the whole segment, using the same host identity as HostLead.
+function Family({
+  layout,
+  root,
+  children,
+}: {
+  layout: FamilyLayout;
+  root: InboxThreadNode;
+  children: React.ReactNode;
+}) {
+  const remote = useRemoteMachine(root.thread.host);
+  const hasMachine = remote && !layout.captainIds.has(root.thread.id);
+  const needsBothSlots =
+    !layout.grouped || (layout.onShelf && hasMachine && root.children.length > 0);
+  const columns = needsBothSlots
+    ? layout.grouped
+      ? "shared"
+      : "flat"
+    : layout.onShelf
+      ? "shelf"
+      : "project";
+  return <FamilyColumns value={columns}>{children}</FamilyColumns>;
+}
+
 /**
  * A container's rows, windowed: the rows in and near view mount in their
  * wrappers, and each run between them collapses into one placeholder as tall
@@ -923,6 +958,7 @@ function windowedRows(
   start: number,
   rows: readonly VisibleInboxRow[],
   foldingThreads: ReadonlySet<string>,
+  layout: FamilyLayout,
   renderRow: (row: VisibleInboxRow) => React.ReactNode,
 ) {
   const placeholder = (from: number, to: number) => (
@@ -939,7 +975,7 @@ function windowedRows(
       if (segment.kind === "placeholder") return placeholder(segment.from, segment.to);
       const row = rows[segment.offset]!;
       const threadId = row.node.thread.id;
-      return (
+      const content = (
         <Fragment key={threadId}>
           {segment.mounted ? (
             <li
@@ -971,6 +1007,13 @@ function windowedRows(
             </li>
           )}
         </Fragment>
+      );
+      return row.depth === 0 ? (
+        <Family key={threadId} root={row.node} layout={layout}>
+          {content}
+        </Family>
+      ) : (
+        content
       );
     });
   return draw(
