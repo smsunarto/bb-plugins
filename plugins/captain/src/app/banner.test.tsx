@@ -12,53 +12,29 @@ import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
 import { takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
-import { toShipPreview, type ShipReviewResult } from "../contract/ship.ts";
+import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
-import {
-  CAPTAIN,
-  EMPTY_TASKS,
-  cleanupBannerTest,
-  deferred,
-  fileChange,
-  loadCaptainSlots,
-  makeAsk,
-  makeBlocked,
-  makeHealth,
-  makeShipAsk,
-  makeShipChecks,
-  makeShipSummary,
-  makeTaskItem,
-  mockMatchMedia,
-  renderCaptainBanner,
-} from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
+
+const { CAPTAIN, EMPTY_TASKS } = A;
+const U = A.ui;
 
 const sdkHooks = vi.hoisted(() => {
-  let panelTabsOverride: import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null = null;
-  const panelTabsListeners = new Set<() => void>();
+  type PanelTabs = import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null;
+  let panelTabsOverride: PanelTabs = null;
+  const listeners = new Set<() => void>();
   let rpcQueryHook: ((method: string, result: unknown) => void) | null = null;
   return {
     getPanelTabs: () => panelTabsOverride,
-    setPanelTabs(next: import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null) {
-      panelTabsOverride = next;
-      for (const listener of panelTabsListeners) listener();
-    },
-    subscribePanelTabs(listener: () => void) {
-      panelTabsListeners.add(listener);
-      return () => {
-        panelTabsListeners.delete(listener);
-      };
-    },
-    onRpcQuery(fn: ((method: string, result: unknown) => void) | null) {
-      rpcQueryHook = fn;
-    },
-    recordRpcQuery(method: string, result: unknown) {
-      rpcQueryHook?.(method, result);
-    },
+    setPanelTabs: (next: PanelTabs) => ((panelTabsOverride = next), listeners.forEach((l) => l())),
+    subscribePanelTabs: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)),
+    onRpcQuery: (fn: typeof rpcQueryHook) => void (rpcQueryHook = fn),
+    recordRpcQuery: (method: string, result: unknown) => rpcQueryHook?.(method, result),
   };
 });
 
@@ -66,55 +42,51 @@ const sdkHooks = vi.hoisted(() => {
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
   const { createElement, useSyncExternalStore } = await import("react");
-  const SdkUrlLink: typeof sdk.UrlLink = (props) =>
-    createElement(sdk.UrlLink, { ...props, "data-sdk-url-link": "" } as typeof props);
-  const usePanelTabs: typeof sdk.experimental_usePanelTabs = () => {
-    const fallback = sdk.experimental_usePanelTabs();
-    const override = useSyncExternalStore(sdkHooks.subscribePanelTabs, sdkHooks.getPanelTabs);
-    return override ?? fallback;
-  };
-  const useRpcQuery: typeof sdk.experimental_useRpcQuery = ((options: { method: string }) => {
-    const result = sdk.experimental_useRpcQuery(options as never);
-    sdkHooks.recordRpcQuery(options.method, result);
-    return result;
-  }) as typeof sdk.experimental_useRpcQuery;
   return {
     ...sdk,
-    UrlLink: SdkUrlLink,
-    experimental_usePanelTabs: usePanelTabs,
-    experimental_useRpcQuery: useRpcQuery,
+    UrlLink: ((p) =>
+      createElement(sdk.UrlLink, {
+        ...p,
+        "data-sdk-url-link": "",
+      } as typeof p)) as typeof sdk.UrlLink,
+    experimental_usePanelTabs: (() => {
+      const fallback = sdk.experimental_usePanelTabs();
+      return useSyncExternalStore(sdkHooks.subscribePanelTabs, sdkHooks.getPanelTabs) ?? fallback;
+    }) as typeof sdk.experimental_usePanelTabs,
+    experimental_useRpcQuery: ((options: { method: string }) => {
+      const result = sdk.experimental_useRpcQuery(options as never);
+      sdkHooks.recordRpcQuery(options.method, result);
+      return result;
+    }) as typeof sdk.experimental_useRpcQuery,
   };
 });
 
 /** Whether `element` is rendered by the SDK's UrlLink, not a plain anchor. */
-function isSdkUrlLink(element: HTMLElement): boolean {
-  return element.tagName === "A" && element.hasAttribute("data-sdk-url-link");
-}
-
-const { banner } = await loadCaptainSlots();
+const isSdkUrlLink = (el: HTMLElement) =>
+  el.tagName === "A" && el.hasAttribute("data-sdk-url-link");
+const { banner } = await A.loadCaptainSlots();
 
 /** Open a Remind me later menu from the keyboard and pick one of its presets. */
 function snoozeWith(trigger: HTMLElement, preset: string): void {
   act(() => trigger.focus());
-  fireEvent.keyDown(trigger, { key: "Enter" });
+  U.key(trigger, "Enter");
   const item = within(document.body)
     .getAllByRole("menuitem")
-    .find((entry) => entry.textContent?.startsWith(preset));
-  if (item === undefined) throw new Error(`no ${preset} in the snooze menu`);
+    .find((e) => e.textContent?.startsWith(preset));
+  if (!item) throw new Error(`no ${preset} in the snooze menu`);
   fireEvent.click(item);
 }
 
 const layoutCleanups: (() => void)[] = [];
-
 afterEach(() => {
   sdkHooks.onRpcQuery(null);
   sdkHooks.setPanelTabs(null);
   while (layoutCleanups.length > 0) layoutCleanups.pop()!();
-  cleanupBannerTest();
+  A.cleanupBannerTest();
 });
 
 const NOW = Date.now();
-const decision: QueueItem = makeAsk({
+const decision: QueueItem = A.makeAsk({
   options: ["Redis", "SQLite", "No cache"],
   since: NOW - 40 * 60_000,
 });
@@ -126,56 +98,76 @@ const access: QueueItem = {
   text: "Grant the crew a deploy key",
   options: ["Grant read-only", "Grant read-write"],
 };
+const planDecision = {
+  ...decision,
+  text: "Approve the plan · Board drag reorder",
+  options: ["Approve", "Revise"],
+};
 
 type ActiveTasksListing = typeof EMPTY_TASKS;
+type Slot = ReturnType<typeof render>["slot"];
+type InputsOf = ReturnType<typeof render>["inputsOf"];
 
 function mockScrollTop(el: HTMLElement) {
   let value = 0;
   Object.defineProperty(el, "scrollTop", {
     configurable: true,
     get: () => value,
-    set: (next: number) => {
-      value = next;
+    set(v: number) {
+      value = v;
     },
   });
-  return {
-    get: () => value,
-    set: (next: number) => {
-      value = next;
-    },
-  };
+  return { get: () => value, set: (v: number) => void (value = v) };
 }
 
-type RenderResult = ReturnType<typeof render>;
-type OfFn = RenderResult["of"];
+const byId = (s: Slot, id: string) => s.getByTestId(id);
+const findId = (s: Slot, id: string) => s.findByTestId(id);
+const queryId = (s: Slot, id: string) => s.queryByTestId(id);
+const link = (s: Slot, name: string | RegExp) => s.getByRole("link", { name });
+const inv = (s: Slot, tag = asksTag(CAPTAIN)) => s.behavior.experimental_invalidateRpc([tag]);
+const taskHref = (k: string) => `/plugins/scott-tasks/tasks/task/${k}`;
+const taskRow = (
+  key: string,
+  title: string,
+  crew: CaptainTaskItem["crew"],
+  extra?: Partial<CaptainTaskItem>,
+) => A.makeTaskItem({ key, title, crew, updatedAt: NOW, ...extra });
+const expectResolve = (inputsOf: InputsOf, ...expected: unknown[]) =>
+  U.rpcInputs(inputsOf, "resolveAsk", expected);
+const expectDefer = (inputsOf: InputsOf, ...entries: Record<string, unknown>[]) =>
+  U.rpcInputs(
+    inputsOf,
+    "defer",
+    entries.map((e) => Object.assign({ captainId: CAPTAIN }, e)),
+  );
+const expectToThread = (s: Slot, threadId: string) =>
+  expect(s.inspection.navigateCalls).toEqual([
+    expect.objectContaining({ method: "toThread", threadId }),
+  ]);
 
-async function openOther(slot: RenderResult["slot"]) {
-  fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
-  return slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
-}
-
-const expectRpcInputs = (of: OfFn, method: string, expected: unknown[]) =>
-  waitFor(() => expect(of(method).map(({ input }) => input)).toEqual(expected));
-
+const otherBox = (s: Slot) =>
+  s.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+const openOther = async (s: Slot) => (await U.clickFound(s, "Other…"), otherBox(s));
+const submitOther = (box: HTMLTextAreaElement, value: string) => (
+  U.change(box, value),
+  fireEvent.submit(box.form!)
+);
 const expectBrowserLink = (el: HTMLElement, url: string) => {
   expect(isSdkUrlLink(el)).toBe(true);
-  expect(el.getAttribute("href")).toBe(url);
-  expect(el.getAttribute("target")).toBe("_blank");
+  expect([el.getAttribute("href"), el.getAttribute("target")]).toEqual([url, "_blank"]);
   expect(el.getAttribute("rel")).toContain("noopener");
 };
-
-const activeListing = (overrides: Partial<ActiveTasksListing> = {}): ActiveTasksListing => ({
+const activeListing = (o: Partial<ActiveTasksListing> = {}): ActiveTasksListing => ({
   ...EMPTY_TASKS,
-  ...overrides,
+  ...o,
 });
 
 function watchLiveHead() {
   let latest: string | undefined;
-  sdkHooks.onRpcQuery((method, result) => {
-    if (method === "shipReview") {
-      latest = (result as { data?: ShipReviewResult }).data?.liveHead;
-    }
-  });
+  sdkHooks.onRpcQuery(
+    (m, r) =>
+      void (m === "shipReview" && (latest = (r as { data?: ShipReviewResult }).data?.liveHead)),
+  );
   return () => latest;
 }
 
@@ -185,10 +177,7 @@ async function withSourceControl(
 ) {
   const taken: PullRequestReviewRequest[] = [];
   const controller = new AbortController();
-  takePullRequestReviews((request) => {
-    taken.push(request);
-    return true;
-  }, controller.signal);
+  takePullRequestReviews((req) => (taken.push(req), true), controller.signal);
   try {
     await run(taken);
   } finally {
@@ -201,164 +190,173 @@ const OVERVIEW_OPEN_CALL = {
   method: "openTab",
   options: { tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" } },
 };
+const delayedAnswer = () => A.deferred<{ state: "answered"; warnings: string[] }>();
+const ANSWERED = { state: "answered" as const, warnings: [] as string[] };
+const PR_285_URL = "https://github.com/smsunarto/bb-plugins/pull/285";
+const pr285 = (headSha: string, o: Partial<NonNullable<ShipSummary["pr"]>> = {}) => ({
+  number: 285,
+  title: "Live-head gated PR ask",
+  url: PR_285_URL,
+  state: "open" as const,
+  baseBranch: "main",
+  headSha,
+  ...o,
+});
 
-const expectFollows = (before: Node, after: Node) =>
-  expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-const delayedAnswer = () => deferred<{ state: "answered"; warnings: string[] }>();
-
-function submitOther(box: HTMLTextAreaElement, value: string) {
-  fireEvent.change(box, { target: { value } });
-  fireEvent.submit(box.form!);
-}
-
-function directShipSummary(overrides: Parameters<typeof makeShipSummary>[0] = {}) {
-  const head = overrides.head ?? "a".repeat(40);
-  return makeShipSummary({
+function directShipSummary(o: Partial<ShipSummary> = {}) {
+  const head = o.head ?? "a".repeat(40);
+  return A.makeShipSummary({
     path: "direct",
     head,
     mergeBase: "0".repeat(40),
     crewBranch: "scott/direct",
     pr: null,
     commits: [{ sha: head, subject: "feat: direct ship change" }],
-    files: [fileChange("src/index.ts", 5, 1)],
+    files: [A.fileChange("src/index.ts", 5, 1)],
     totalAdditions: 5,
     totalDeletions: 1,
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
-    ...overrides,
+    ...o,
   });
 }
 
-function render(
-  threadId: string,
-  asks: QueueItem[] | (() => QueueItem[]),
-  options: {
-    captains?: string[];
-    crew?: QueueItem[];
-    crewFails?: boolean;
-    tasks?: CaptainTaskItem[] | (() => CaptainTaskItem[]);
-    tasksFails?: boolean | (() => boolean);
-    tasksListing?: () => ActiveTasksListing | Promise<ActiveTasksListing>;
-    sdk?: unknown;
-    resolve?: (input: {
-      askId: string;
-      answer: string;
-    }) => Promise<{ state: "answered"; warnings: string[] }>;
-    panelTabs?: unknown;
-    shipReview?: (input: {
-      captainId: string;
-      askId: string;
-    }) => ShipReviewResult | Promise<ShipReviewResult>;
-  } = {},
-) {
-  return renderCaptainBanner(banner, {
+type RenderOpts = Pick<
+  NonNullable<Parameters<typeof A.renderCaptainBanner>[1]>,
+  "captains" | "tasks" | "sdk" | "panelTabs"
+> & {
+  crew?: QueueItem[];
+  crewFails?: boolean;
+  tasksFails?: boolean | (() => boolean);
+  tasksListing?: () => ActiveTasksListing | Promise<ActiveTasksListing>;
+  resolve?: (i: {
+    askId: string;
+    answer: string;
+  }) => Promise<{ state: "answered"; warnings: string[] }>;
+  shipReview?: (i: {
+    captainId: string;
+    askId: string;
+  }) => ShipReviewResult | Promise<ShipReviewResult>;
+};
+
+function render(threadId: string, asks: QueueItem[] | (() => QueueItem[]), o: RenderOpts = {}) {
+  const { crew, crewFails, tasksFails, tasksListing, resolve, shipReview, ...base } = o;
+  return A.renderCaptainBanner(banner, {
     threadId,
-    captains: options.captains,
     asks,
-    tasks: options.tasks,
-    sdk: options.sdk,
-    panelTabs: options.panelTabs,
+    ...base,
     rpc: {
       crew: () => {
-        if (options.crewFails) throw new Error("bb did not answer");
-        return { items: options.crew ?? [] };
+        if (crewFails) throw new Error("bb did not answer");
+        return { items: crew ?? [] };
       },
-      ...(options.tasksListing || options.tasksFails
-        ? {
-            activeTasks: () => {
-              if (options.tasksListing) return options.tasksListing();
-              if (
-                typeof options.tasksFails === "function" ? options.tasksFails() : options.tasksFails
-              ) {
-                throw new Error("Tasks did not answer");
-              }
-              const list =
-                typeof options.tasks === "function" ? options.tasks() : (options.tasks ?? []);
-              return activeListing({ tasks: list, total: list.length });
-            },
-          }
-        : {}),
-      ...(options.resolve && { resolveAsk: options.resolve }),
-      ...(options.shipReview && { shipReview: options.shipReview }),
+      ...((tasksListing || tasksFails) && {
+        activeTasks: () => {
+          if (tasksListing) return tasksListing();
+          if (typeof tasksFails === "function" ? tasksFails() : tasksFails)
+            throw new Error("Tasks did not answer");
+          const list = typeof o.tasks === "function" ? o.tasks() : (o.tasks ?? []);
+          return activeListing({ tasks: list, total: list.length });
+        },
+      }),
+      ...(resolve && { resolveAsk: resolve }),
+      ...(shipReview && { shipReview }),
     },
   });
 }
 
+const renderTasks = (tasks: RenderOpts["tasks"], extra?: RenderOpts) =>
+  render(CAPTAIN, [], { tasks, ...extra });
+async function renderList(tasks: RenderOpts["tasks"], extra?: RenderOpts) {
+  const view = renderTasks(tasks, extra);
+  return { ...view, list: await findId(view.slot, "captain-in-progress-list") };
+}
 const renderShipAsk = (
-  summary: Parameters<typeof makeShipAsk>[0],
-  shipReview?: NonNullable<Parameters<typeof render>[2]>["shipReview"],
+  summary: Parameters<typeof A.makeShipAsk>[0],
+  shipReview?: RenderOpts["shipReview"],
 ) =>
-  render(CAPTAIN, [makeShipAsk(summary, { task: "PLUG-8", since: decision.since })], {
+  render(CAPTAIN, [A.makeShipAsk(summary, { task: "PLUG-8", since: decision.since })], {
     shipReview: shipReview ?? (() => ({ summary, unavailableReason: null })),
   });
+const expectShipDemoted = (s: Slot) => (
+  U.noBtns(s, "Ship Recommended"),
+  expect(U.btn(s, "Ship")).toBeTruthy()
+);
 
-const expectShipDemoted = (slot: RenderResult["slot"]) => {
-  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
-  expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
-};
-
-async function renderCard(
-  items: Parameters<typeof render>[1] = [decision],
-  options?: Parameters<typeof render>[2],
-) {
+async function renderCard(items: Parameters<typeof render>[1] = [decision], options?: RenderOpts) {
   const view = render(CAPTAIN, items, options);
-  const card = await view.slot.findByTestId("captain-needs-you");
-  return { ...view, card };
+  return { ...view, card: await findId(view.slot, "captain-needs-you") };
+}
+
+async function startOtherSubmit(
+  asks: Parameters<typeof render>[1],
+  answer: string,
+  resolve?: RenderOpts["resolve"],
+) {
+  const response = delayedAnswer();
+  const view = render(CAPTAIN, asks, { resolve: resolve ?? (() => response.promise) });
+  submitOther(await openOther(view.slot), answer);
+  await waitFor(() => expect(view.of("resolveAsk")).toHaveLength(1));
+  return { ...view, response };
 }
 
 test("on a thread that is not a Captain, the banner reads only the Captain list and draws nothing", async () => {
   const { slot, calls } = render("thr_other", [decision]);
-  await waitFor(() => expect(calls.map((call) => call.method)).toEqual(["captains"]));
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(slot.queryByTestId("captain-needs-you")).toBeNull();
-  expect(calls.map((call) => call.method)).toEqual(["captains"]);
+  await waitFor(() => expect(calls.map((c) => c.method)).toEqual(["captains"]));
+  await U.settle();
+  expect(queryId(slot, "captain-needs-you")).toBeNull();
+  expect(calls.map((c) => c.method)).toEqual(["captains"]);
 });
 
 test("two items show readable tabs in queue order and one answer panel", async () => {
-  const { slot, of } = render(CAPTAIN, [decision, access]);
+  const { slot, of, inputsOf } = render(CAPTAIN, [decision, access]);
   const tabs = await slot.findAllByRole("tab");
-  expect(tabs.map((tab) => tab.textContent)).toEqual([
+  expect(tabs.map((t) => t.textContent)).toEqual([
     "Grant the crew a deploy key40m",
     "Pick the cache backend40m",
   ]);
   expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
-  expect(slot.getByRole("tabpanel").textContent).toContain("PLUG-8");
-  expect(slot.getByRole("button", { name: "Grant read-only Recommended" })).toBeDefined();
+  U.hasText(slot.getByRole("tabpanel"), "PLUG-8");
+  expect(U.btn(slot, "Grant read-only Recommended")).toBeDefined();
   expect(of("crew")).toHaveLength(1);
 
-  act(() => tabs[1]!.click());
+  fireEvent.click(tabs[1]!);
   expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
-  expect(slot.queryByRole("button", { name: /Grant read-only/u })).toBeNull();
-  act(() => slot.getByRole("button", { name: "SQLite" }).click());
-  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "SQLite" }]);
+  U.noBtns(slot, /Grant read-only/u);
+  U.clickBtn(slot, "SQLite");
+  await expectResolve(inputsOf, { askId: "a1", answer: "SQLite" });
 });
 
-test("a lone item has no header: no tabs, counts or age, and its title once", async () => {
+test("a lone item has no header unless something is snoozed, when header shows age and N later", async () => {
   const { slot, card } = await renderCard();
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(slot.queryByRole("tab")).toBeNull();
   expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
-  expect(card.textContent).not.toContain("waiting");
-  expect(card.textContent).not.toContain("40m");
+  U.noText(card, "waiting", "40m");
   // The panel is the banner's first row, with no divider above it.
   expect(card.firstElementChild?.id).toMatch(/-panel$/u);
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item");
+  expect(U.attr(card, "aria-label")).toBe("Needs you, 1 item");
+  cleanup();
+
+  const snoozed = await renderCard([
+    decision,
+    { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 },
+  ]);
+  expect(snoozed.slot.queryByRole("tablist")).toBeNull();
+  expect(snoozed.slot.getByText("1 later")).toBeDefined();
+  expect(snoozed.card.firstElementChild!.id).not.toMatch(/-panel$/u);
+  expect(snoozed.card.firstElementChild!.textContent).toBe("40m1 later");
 });
 
 test("an item's task key sits on its title's line unless omitted or already in the title", async () => {
   const { slot } = await renderCard();
-  const row = slot.getByTestId("captain-title-row");
-  const key = slot.getByTestId("captain-task-key");
-  expect([...row.children].map((child) => child.textContent)).toEqual([
-    "Pick the cache backend",
-    "PLUG-8",
-  ]);
-  expect(row.lastElementChild).toBe(key);
+  const [row, taskKey] = [byId(slot, "captain-title-row"), byId(slot, "captain-task-key")];
+  expect([...row.children].map((c) => c.textContent)).toEqual(["Pick the cache backend", "PLUG-8"]);
+  expect(row.lastElementChild).toBe(taskKey);
   expect(row.firstElementChild?.getAttribute("title")).toBe("Pick the cache backend");
-  expect(key.getAttribute("title")).toBe("PLUG-8");
+  expect(taskKey.getAttribute("title")).toBe("PLUG-8");
   cleanup();
 
-  const hiddenKeyItems: QueueItem[] = [
+  for (const item of [
     { ...decision, task: null },
     { ...decision, key: "ask:a2", id: "a2", text: "Merge PLUG-8 into main" },
     {
@@ -367,15 +365,12 @@ test("an item's task key sits on its title's line unless omitted or already in t
       text: "Ship PLUG-8: Pick the cache backend",
       options: ["Ship", "Hold"],
     },
-  ];
-  for (const item of hiddenKeyItems) {
-    const view = render(CAPTAIN, [item]);
-    await view.slot.findByTestId("captain-needs-you");
-    expect(view.slot.queryByTestId("captain-title-row")).toBeNull();
-    expect(view.slot.queryByTestId("captain-task-key")).toBeNull();
-    if (item.kind === "ask" && item.askKind !== "ship") {
+  ] as QueueItem[]) {
+    const view = await renderCard([item]);
+    expect(queryId(view.slot, "captain-title-row")).toBeNull();
+    expect(queryId(view.slot, "captain-task-key")).toBeNull();
+    if (item.kind === "ask" && item.askKind !== "ship")
       expect(view.slot.getByText(item.text).getAttribute("title")).toBe(item.text);
-    }
     cleanup();
   }
 
@@ -383,297 +378,236 @@ test("an item's task key sits on its title's line unless omitted or already in t
   const shipNoKey = render(CAPTAIN, [
     { ...decision, askKind: "ship", text: "Pick the cache backend", options: ["Ship", "Hold"] },
   ]);
-  const title = await shipNoKey.slot.findByTestId("ship-title");
-  const shipRow = shipNoKey.slot.getByTestId("captain-title-row");
-  const shipKey = shipNoKey.slot.getByTestId("captain-task-key");
-  expect([...shipRow.children]).toEqual([title, shipKey]);
+  const title = await findId(shipNoKey.slot, "ship-title");
+  const shipKey = byId(shipNoKey.slot, "captain-task-key");
+  expect([...byId(shipNoKey.slot, "captain-title-row").children]).toEqual([title, shipKey]);
   expect(shipKey.textContent).toBe("PLUG-8");
   expect(shipKey.getAttribute("title")).toBe("PLUG-8");
   expect(title.getAttribute("id")).toBeTruthy();
   expect(shipNoKey.slot.getAllByText("PLUG-8")).toHaveLength(1);
 });
 
-test("a lone item with something snoozed keeps a header for its age and N later", async () => {
-  const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;
-  const { slot, card } = await renderCard([decision, later]);
-  expect(slot.queryByRole("tablist")).toBeNull();
-  expect(slot.getByText("1 later")).toBeDefined();
-  const header = card.firstElementChild!;
-  expect(header.id).not.toMatch(/-panel$/u);
-  expect(header.textContent).toBe("40m1 later");
-});
-
 test("arrow keys choose among three or more asks and keep tab focus", async () => {
-  const third = { ...decision, key: "ask:a3", id: "a3", text: "Third ask" } as const;
-  const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;
-  const { slot } = render(CAPTAIN, [decision, access, third, later]);
+  const { slot } = render(CAPTAIN, [
+    decision,
+    access,
+    { ...decision, key: "ask:a3", id: "a3", text: "Third ask" },
+    { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 },
+  ]);
   const tabs = await slot.findAllByRole("tab");
   expect(tabs).toHaveLength(3);
   expect(slot.getByText("1 later")).toBeDefined();
   act(() => tabs[0]!.focus());
-  fireEvent.keyDown(tabs[0]!, { key: "ArrowLeft" });
+  U.key(tabs[0]!, "ArrowLeft");
   expect(document.activeElement).toBe(tabs[2]);
   expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
-  expect(slot.getByRole("tabpanel").textContent).toContain("Third ask");
-  fireEvent.keyDown(tabs[2]!, { key: "ArrowRight" });
+  U.hasText(slot.getByRole("tabpanel"), "Third ask");
+  U.key(tabs[2]!, "ArrowRight");
   expect(document.activeElement).toBe(tabs[0]);
 });
 
 test("keys: a number answers, S skips, L hides it, Enter on the banner picks the recommended", async () => {
-  const { of, card } = await renderCard();
+  const { inputsOf, card } = await renderCard();
   act(() => card.focus());
-  fireEvent.keyDown(card, { key: "s" });
-  fireEvent.keyDown(card, { key: "L" });
-  await expectRpcInputs(of, "defer", [
-    { captainId: CAPTAIN, key: "ask:a1", action: "skip" },
-    { captainId: CAPTAIN, key: "ask:a1", action: "later" },
-  ]);
+  U.key(card, "s");
+  U.key(card, "L");
+  await expectDefer(
+    inputsOf,
+    { key: "ask:a1", action: "skip" },
+    { key: "ask:a1", action: "later" },
+  );
   // Later hid the only item, so a number has nothing left to answer.
-  fireEvent.keyDown(card, { key: "2" });
-  expect(of("resolveAsk")).toEqual([]);
+  U.key(card, "2");
+  expect(inputsOf("resolveAsk")).toEqual([]);
   cleanup();
-  const again = render(CAPTAIN, [decision]);
-  const fresh = await again.slot.findByTestId("captain-needs-you");
-  act(() => fresh.focus());
-  fireEvent.keyDown(fresh, { key: "2" });
-  await expectRpcInputs(again.of, "resolveAsk", [{ askId: "a1", answer: "SQLite" }]);
+  const again = await renderCard();
+  act(() => again.card.focus());
+  U.key(again.card, "2");
+  await expectResolve(again.inputsOf, { askId: "a1", answer: "SQLite" });
 });
 
 test("answer shortcuts use accessible attributes, with a labeled Remind me later and no visible Skip", async () => {
   const { slot } = await renderCard();
-  ["Redis", "SQLite", "No cache"].forEach((name, index) => {
-    const button = slot.getByRole("button", { name: new RegExp(name, "u") });
-    expect(button.getAttribute("aria-keyshortcuts")).toBe(String(index + 1));
-    expect(button.getAttribute("title")).toContain(`(${index + 1})`);
+  ["Redis", "SQLite", "No cache"].forEach((name, i) => {
+    const button = U.btn(slot, new RegExp(name, "u"));
+    expect(button.getAttribute("aria-keyshortcuts")).toBe(String(i + 1));
+    expect(button.getAttribute("title")).toContain(`(${i + 1})`);
     expect(button.textContent).not.toMatch(/\d/u);
   });
-  const later = slot.getByRole("button", { name: "Remind me later" });
+  const later = U.btn(slot, "Remind me later");
   expect(later.getAttribute("aria-keyshortcuts")).toBe("L");
   expect(later.getAttribute("title")).toContain("(L: in 1 hour)");
   expect(later.textContent).toBe("Remind me later");
-  expect(slot.queryByRole("button", { name: "Skip" })).toBeNull();
+  U.noBtns(slot, "Skip");
 });
 
-test("unfocused and pointer-focused controls do not arm letter or number shortcuts", async () => {
-  const { slot, of, card } = await renderCard();
-  fireEvent.keyDown(card, { key: "1" });
-  const later = slot.getByRole("button", { name: "Remind me later" });
+test("unfocused, pointer-focused, child-focused, and repeated Enter never fire shortcuts; banner Enter picks recommended", async () => {
+  const { slot, inputsOf, card } = await renderCard();
+  U.key(card, "1");
+  const later = U.btn(slot, "Remind me later");
   fireEvent.pointerDown(later);
   const matches = later.matches.bind(later);
-  const pointerFocus = vi
+  const spy = vi
     .spyOn(later, "matches")
-    .mockImplementation((selector) => (selector === ":focus-visible" ? false : matches(selector)));
+    .mockImplementation((s) => (s === ":focus-visible" ? false : matches(s)));
   act(() => later.focus());
-  fireEvent.keyDown(later, { key: "L" });
-  fireEvent.keyDown(later, { key: "2" });
-  pointerFocus.mockRestore();
-  expect(of("resolveAsk")).toEqual([]);
-  expect(of("defer")).toEqual([]);
-});
-
-test("Enter picks the recommended option only when the banner itself has focus", async () => {
-  const { slot, of, card } = await renderCard();
-  fireEvent.keyDown(slot.getByRole("button", { name: "Other…" }), { key: "Enter" });
+  U.key(later, "L");
+  U.key(later, "2");
+  spy.mockRestore();
+  U.key(U.btn(slot, "Other…"), "Enter");
   act(() => card.focus());
-  fireEvent.keyDown(card, { key: "Enter" });
-  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "Redis" }]);
+  U.key(card, "Enter", { repeat: true });
+  await U.settle();
+  expect(inputsOf("resolveAsk")).toEqual([]);
+  expect(inputsOf("defer")).toEqual([]);
+  U.key(card, "Enter");
+  await expectResolve(inputsOf, { askId: "a1", answer: "Redis" });
 });
 
-test("Other… answers in words; typing in it is not a key shortcut", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
+test("Other… answers in words without firing shortcuts; Sending… hides answer buttons", async () => {
+  const { slot, inputsOf } = render(CAPTAIN, [decision]);
   const box = await openOther(slot);
-  fireEvent.keyDown(box, { key: "1" });
+  U.key(box, "1");
   submitOther(box, "Use the shared cache");
-  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "Use the shared cache" }]);
-});
+  await expectResolve(inputsOf, { askId: "a1", answer: "Use the shared cache" });
+  cleanup();
 
-test("an answer the Captain does not have yet shows Sending… and no answer buttons", async () => {
-  const { slot, card } = await renderCard([{ ...decision, answer: "SQLite" } as QueueItem]);
-  expect(card.textContent).toContain('Answered "SQLite" · Sending…');
-  expect(slot.queryByRole("button", { name: /Redis/u })).toBeNull();
-  expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
+  const sent = await renderCard([{ ...decision, answer: "SQLite" } as QueueItem]);
+  U.hasText(sent.card, 'Answered "SQLite" · Sending…');
+  U.noBtns(sent.slot, /Redis/u, "Remind me later");
 });
 
 test("a ship ask offers no Other…, shows its reviewable work, and opens diffs in bb", async () => {
   const head = "99067ca2ac4a992b01eaef221a8728122aad0213";
-  const summary = makeShipSummary({
+  const summary = A.makeShipSummary({
     head,
     mergeBase: "0".repeat(40),
     crewBranch: "scott/bbp-155",
-    pr: {
-      number: 285,
+    pr: pr285(head, {
       title: "fix(captain): direct-ship script follow-ups (BBP-155)",
-      url: "https://github.com/smsunarto/bb-plugins/pull/285",
       state: "draft",
-      baseBranch: "main",
-      headSha: head,
-    },
+    }),
     reviewRounds: 1,
     commits: [{ sha: head, subject: "fix(captain): address direct-ship follow-ups" }],
     files: [
-      fileChange("plugins/captain/skills/captain-ship/SKILL.md", 3, 3),
-      fileChange("plugins/captain/skills/captain-ship/scripts/direct-ship.mjs", 132, 39),
+      A.fileChange("plugins/captain/skills/captain-ship/SKILL.md", 3, 3),
+      A.fileChange("plugins/captain/skills/captain-ship/scripts/direct-ship.mjs", 132, 39),
     ],
     totalAdditions: 135,
     totalDeletions: 42,
-    checks: {
-      status: "passed",
-      passed: 4,
-      pending: 0,
-      failed: 0,
-      total: 4,
-      items: [{ name: "Test", state: "passed", url: null }],
-    },
+    checks: A.makeShipChecks({ passed: 4 }),
     checksCapturedAt: NOW - 60_000,
   });
-  const shipItem = makeShipAsk(summary, {
+  const shipItem = A.makeShipAsk(summary, {
     task: "PLUG-8",
     since: decision.since,
     text: "Ship BBP-155: Direct-ship script follow-ups",
     detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
   });
   const liveHead = watchLiveHead();
-  const { slot } = render(CAPTAIN, [shipItem], {
+  const { slot, card } = await renderCard([shipItem], {
     shipReview: () => ({ summary, unavailableReason: null, liveHead: "matched" }),
   });
-  const card = await slot.findByTestId("captain-needs-you");
-  expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
+  U.noBtns(slot, "Other…");
   // Slim preview renders immediately before shipReview resolves.
-  expect(card.textContent).not.toContain("Ship lets the Captain ship it");
-  const pathLine = slot.getByTestId("ship-path-line");
-  expect(pathLine.textContent).toContain("Ships PR #285 into main");
+  U.noText(card, "Ship lets the Captain ship it", "checks passed");
+  const pathLine = byId(slot, "ship-path-line");
+  U.hasText(pathLine, "Ships PR #285 into main");
   const prLink = within(pathLine).getByRole("link", { name: "Open PR #285 on GitHub" });
   // The same GitHub PR link the in-progress rows use: browser-owned, so bb opens github.com outside bb.
   expect(prLink.getAttribute("data-testid")).toBe("ship-pr-link");
-  expectBrowserLink(prLink, "https://github.com/smsunarto/bb-plugins/pull/285");
+  expectBrowserLink(prLink, PR_285_URL);
   expect(prLink.textContent).toBe("PR #285");
-  expect(card.textContent).toContain("Review passed · 1 round");
+  U.hasText(card, "Review passed · 1 round", "+135", "−42");
   // A clean CI pass is the expected case, so the ask does not say it.
-  expect(card.textContent).not.toContain("checks passed");
-  expect(slot.queryByTestId("ship-checks-badge")).toBeNull();
+  expect(queryId(slot, "ship-checks-badge")).toBeNull();
   // The counts row has no commit count: View diff opens the PR in Source Control once live head matches.
-  expect(slot.getByTestId("ship-work-summary").textContent).not.toMatch(/commit/u);
-  expect(card.textContent).toContain("+135");
-  expect(card.textContent).toContain("−42");
+  U.noText(byId(slot, "ship-work-summary"), /commit/u);
 
   await waitFor(() => expect(liveHead()).toBe("matched"));
 
   // View diff asks Source Control to open the PR's Review tab beside the Captain thread once live head matches.
   await withSourceControl(async (taken) => {
-    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-    expect(taken).toEqual([
-      {
-        url: "https://github.com/smsunarto/bb-plugins/pull/285",
-        threadId: CAPTAIN,
-        navigating: false,
-      },
-    ]);
+    U.clickBtn(slot, "View diff");
+    expect(taken).toEqual([{ url: PR_285_URL, threadId: CAPTAIN, navigating: false }]);
     expect(slot.inspection.navigateCalls).toEqual([]);
   }, false);
 
   // When Source Control is unavailable and live head matched, View diff falls back to opening the PR on GitHub.
-  fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-  expect(slot.inspection.navigateCalls).toEqual([
-    { method: "openUrl", url: "https://github.com/smsunarto/bb-plugins/pull/285" },
-  ]);
+  U.clickBtn(slot, "View diff");
+  U.openUrls(slot, PR_285_URL);
 });
 
 test("View diff on a PR opens Source Control only when live head matches; pending, failed, and moved open pinned compare", async () => {
-  const reviewedHead = "a".repeat(40);
-  const movedHead = "b".repeat(40);
-  const mergeBase = "0".repeat(40);
+  const [reviewedHead, movedHead, mergeBase] = ["a".repeat(40), "b".repeat(40), "0".repeat(40)];
   const pinnedCompareUrl = `https://github.com/smsunarto/bb-plugins/compare/${mergeBase}...${reviewedHead}`;
-  const prUrl = "https://github.com/smsunarto/bb-plugins/pull/285";
-  const baseSummary = makeShipSummary({
+  const baseSummary = A.makeShipSummary({
     head: reviewedHead,
     mergeBase,
     crewBranch: "scott/bbp-155",
-    pr: {
-      number: 285,
-      title: "Live-head gated PR ask",
-      url: prUrl,
-      state: "open",
-      baseBranch: "main",
-      headSha: reviewedHead,
-    },
-    commits: [
-      { sha: "c".repeat(40), subject: "feat: first" },
-      { sha: reviewedHead, subject: "feat: second" },
-    ],
-    files: [fileChange("plugins/captain/src/app/ship-ask.tsx", 12, 4)],
-    totalAdditions: 12,
-    totalDeletions: 4,
+    pr: pr285(reviewedHead),
   });
-  const renderShip = (
-    summary: typeof baseSummary,
-    shipReview: NonNullable<Parameters<typeof render>[2]>["shipReview"],
-  ) => render(CAPTAIN, [makeShipAsk(summary, { since: decision.since })], { shipReview });
+  const renderShip = (summary: ShipSummary, shipReview: RenderOpts["shipReview"]) =>
+    render(CAPTAIN, [A.makeShipAsk(summary, { since: decision.since })], { shipReview });
+  const reviewOf = (summary: ShipSummary, liveHead: ShipReviewResult["liveHead"]) => ({
+    summary,
+    unavailableReason: null,
+    liveHead,
+  });
+  const expectSc = (taken: PullRequestReviewRequest[]) =>
+    expect(taken).toEqual([{ url: PR_285_URL, threadId: CAPTAIN, navigating: false }]);
 
   // 1. Lookup pending -> opens pinned compare, then switches to Source Control once live head matches.
   await withSourceControl(async (taken) => {
     const liveHead = watchLiveHead();
-    const pendingReview = deferred<ShipReviewResult>();
+    const pendingReview = A.deferred<ShipReviewResult>();
     const { slot, of } = renderShip(baseSummary, () => pendingReview.promise);
-    await slot.findByTestId("ship-work-summary");
+    await findId(slot, "ship-work-summary");
     await waitFor(() => expect(of("shipReview").length).toBe(1));
-
-    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+    U.clickBtn(slot, "View diff");
     expect(taken).toEqual([]);
-    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+    U.openUrls(slot, pinnedCompareUrl);
 
     // 4. Head matched -> opens Source Control for the live PR.
-    pendingReview.resolve({ summary: baseSummary, unavailableReason: null, liveHead: "matched" });
+    pendingReview.resolve(reviewOf(baseSummary, "matched"));
     await waitFor(() => expect(liveHead()).toBe("matched"));
-    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-    expect(taken).toEqual([{ url: prUrl, threadId: CAPTAIN, navigating: false }]);
+    U.clickBtn(slot, "View diff");
+    expectSc(taken);
     expect(slot.inspection.navigateCalls).toHaveLength(1);
     sdkHooks.onRpcQuery(null);
   });
 
-  const movedSummary = {
-    ...baseSummary,
-    headMoved: { currentHead: movedHead, source: "pr" as const },
-  };
+  const moved = { currentHead: movedHead, source: "pr" as const };
+  const movedSummary = { ...baseSummary, headMoved: moved };
   expect(toShipPreview(movedSummary).mergeBase).toBe(mergeBase);
-  for (const scenario of [
+  for (const [shipReview, ready] of [
     // 2a. Lookup failed on server (liveHead: "unknown") -> opens pinned compare, never Source Control.
-    {
-      shipReview: () => ({
-        summary: baseSummary,
-        unavailableReason: null,
-        liveHead: "unknown" as const,
-      }),
-      ready: async (slot: RenderResult["slot"], liveHead: () => string | undefined) => {
-        await slot.findByTestId("ship-work-summary");
-        await waitFor(() => expect(liveHead()).toBe("unknown"));
-      },
-    },
+    [
+      () => reviewOf(baseSummary, "unknown"),
+      async (slot: Slot, lh: () => string | undefined) => (
+        await findId(slot, "ship-work-summary"),
+        await waitFor(() => expect(lh()).toBe("unknown"))
+      ),
+    ],
     // 2b. Lookup failed with RPC error -> opens pinned compare, never Source Control.
-    {
-      shipReview: () => Promise.reject(new Error("gh pr view failed")),
-      ready: (slot: RenderResult["slot"]) => slot.findByTestId("ship-error-reason"),
-    },
+    [
+      () => Promise.reject(new Error("gh pr view failed")),
+      (slot: Slot) => findId(slot, "ship-error-reason"),
+    ],
     // 3. Head moved -> opens pinned compare, never Source Control or live PR.
-    {
-      shipReview: () => ({
-        summary: movedSummary,
-        unavailableReason: null,
-        liveHead: "moved" as const,
-      }),
-      ready: async (slot: RenderResult["slot"]) => {
-        expect((await slot.findByTestId("ship-head-moved")).textContent).toContain(
-          "showing reviewed aaaaaaa only",
-        );
-      },
-    },
-  ]) {
+    [
+      () => reviewOf(movedSummary, "moved"),
+      async (slot: Slot) =>
+        U.hasText(await findId(slot, "ship-head-moved"), "showing reviewed aaaaaaa only"),
+    ],
+  ] as const) {
     await withSourceControl(async (taken) => {
       const liveHead = watchLiveHead();
-      const { slot } = renderShip(baseSummary, scenario.shipReview);
-      await scenario.ready(slot, liveHead);
-      fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+      const { slot } = renderShip(baseSummary, shipReview);
+      await ready(slot, liveHead);
+      U.clickBtn(slot, "View diff");
       expect(taken).toEqual([]);
-      expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+      U.openUrls(slot, pinnedCompareUrl);
       sdkHooks.onRpcQuery(null);
     });
   }
@@ -681,75 +615,48 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
   // 5. Warm Retry after a matched head -> pinned compare while refetch is in flight, never stale Source Control match.
   await withSourceControl(async (taken) => {
     let reads = 0;
-    const slowRefresh = deferred<ShipReviewResult>();
-    const staleChecksMatched = { ...baseSummary, checksStale: true };
+    const slowRefresh = A.deferred<ShipReviewResult>();
+    const staleChecks = { ...baseSummary, checksStale: true };
     const { slot } = renderShip(baseSummary, () =>
-      ++reads === 1
-        ? { summary: staleChecksMatched, liveHead: "matched", unavailableReason: null }
-        : slowRefresh.promise,
+      ++reads === 1 ? reviewOf(staleChecks, "matched") : slowRefresh.promise,
     );
-    const retry = await slot.findByRole("button", { name: "Retry" });
-    const clickDiff = () => fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-
-    clickDiff();
-    expect(taken).toEqual([{ url: prUrl, threadId: CAPTAIN, navigating: false }]);
+    const retry = await U.findBtn(slot, "Retry");
+    U.clickBtn(slot, "View diff");
+    expectSc(taken);
     expect(slot.inspection.navigateCalls).toEqual([]);
 
     fireEvent.click(retry);
     await waitFor(() => expect(reads).toBe(2));
-    clickDiff();
+    U.clickBtn(slot, "View diff");
     expect(taken).toHaveLength(1);
-    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+    U.openUrls(slot, pinnedCompareUrl);
 
-    slowRefresh.resolve({
-      summary: { ...staleChecksMatched, headMoved: { currentHead: movedHead, source: "pr" } },
-      liveHead: "moved",
-      unavailableReason: null,
-    });
-    await slot.findByTestId("ship-head-moved");
-    clickDiff();
+    slowRefresh.resolve(reviewOf({ ...staleChecks, headMoved: moved }, "moved"));
+    await findId(slot, "ship-head-moved");
+    U.clickBtn(slot, "View diff");
     expect(taken).toHaveLength(1);
-    expect(slot.inspection.navigateCalls).toEqual([
-      { method: "openUrl", url: pinnedCompareUrl },
-      { method: "openUrl", url: pinnedCompareUrl },
-    ]);
+    U.openUrls(slot, pinnedCompareUrl, pinnedCompareUrl);
   });
 
   // Single-commit moved PR without mergeBase opens that reviewed commit on the PR, never the live PR.
-  const singleCommitMoved = makeShipSummary({
+  const single = A.makeShipSummary({
     head: reviewedHead,
     mergeBase: null,
-    pr: { ...baseSummary.pr!, title: "Single commit moved PR", headSha: movedHead },
-    headMoved: { currentHead: movedHead, source: "pr" },
+    pr: pr285(movedHead, { title: "Single commit moved PR" }),
+    headMoved: moved,
     commits: [{ sha: reviewedHead, subject: "feat: only commit" }],
-    files: [fileChange("plugins/captain/src/app/ship-ask.tsx", 4, 1)],
-    totalAdditions: 4,
-    totalDeletions: 1,
   });
-  const singleSlot = renderShip(singleCommitMoved, () => ({
-    summary: singleCommitMoved,
-    unavailableReason: null,
-    liveHead: "moved",
-  })).slot;
-  await singleSlot.findByTestId("ship-head-moved");
-  fireEvent.click(singleSlot.getByRole("button", { name: "View diff" }));
-  expect(singleSlot.inspection.navigateCalls).toEqual([
-    {
-      method: "openUrl",
-      url: `https://github.com/smsunarto/bb-plugins/pull/285/commits/${reviewedHead}`,
-    },
-  ]);
+  const singleSlot = renderShip(single, () => reviewOf(single, "moved")).slot;
+  await findId(singleSlot, "ship-head-moved");
+  U.clickBtn(singleSlot, "View diff");
+  U.openUrls(singleSlot, `${PR_285_URL}/commits/${reviewedHead}`);
   cleanup();
 
   // Multi-commit moved PR without mergeBase hides View diff rather than opening the live PR.
-  const noBaseMoved = { ...movedSummary, mergeBase: null };
-  const noBaseSlot = renderShip(noBaseMoved, () => ({
-    summary: noBaseMoved,
-    unavailableReason: null,
-    liveHead: "moved",
-  })).slot;
-  await noBaseSlot.findByTestId("ship-head-moved");
-  expect(noBaseSlot.queryByRole("button", { name: "View diff" })).toBeNull();
+  const noBase = { ...movedSummary, mergeBase: null };
+  const noBaseSlot = renderShip(noBase, () => reviewOf(noBase, "moved")).slot;
+  await findId(noBaseSlot, "ship-head-moved");
+  U.noBtns(noBaseSlot, "View diff");
 });
 
 /**
@@ -759,241 +666,180 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
  * layout, as the browser's does.
  */
 function layOut(layout: { lines: number; content: number; horizontalOverflow?: boolean }) {
-  const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>();
-  const box = (element: Element) =>
-    element.hasAttribute("data-detail-box")
-      ? element.parentElement?.querySelector("[aria-expanded=true]")
+  const box = (el: Element) =>
+    el.hasAttribute("data-detail-box")
+      ? el.parentElement?.querySelector("[aria-expanded=true]")
         ? layout.content
         : Math.min(layout.lines, layout.content)
       : null;
-  const report = (observer: { callback: ResizeObserverCallback; targets: Set<Element> }) =>
-    observer.callback(
-      [...observer.targets].map((target) => ({ target }) as ResizeObserverEntry),
-      {} as ResizeObserver,
-    );
-  const previous = globalThis.ResizeObserver;
   // jsdom lays nothing out; these stand in for its zero heights on `Element` until `restore`.
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
+  const props: Record<string, (this: HTMLElement) => number> = {
+    clientHeight() {
       return (box(this) ?? 0) * 16;
     },
-  });
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
+    scrollHeight() {
       return box(this) === null ? 0 : layout.content * 16;
     },
-  });
-  Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-    configurable: true,
-    get(this: HTMLElement) {
+    scrollWidth() {
       return box(this) !== null && layout.horizontalOverflow ? 480 : 280;
     },
-  });
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-    configurable: true,
-    get: () => 280,
-  });
-  globalThis.ResizeObserver = class {
-    readonly entry: { callback: ResizeObserverCallback; targets: Set<Element> };
-    constructor(callback: ResizeObserverCallback) {
-      this.entry = { callback, targets: new Set() };
-      observers.add(this.entry);
-    }
-    observe(target: Element) {
-      this.entry.targets.add(target);
-      report(this.entry);
-    }
-    unobserve() {}
-    disconnect() {
-      observers.delete(this.entry);
-    }
+    clientWidth: () => 280,
   };
+  for (const [k, get] of Object.entries(props))
+    Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get });
+  const ro = A.mockResizeObserver({
+    onObserve: (target, cb, obs) => cb([{ target } as ResizeObserverEntry], obs),
+  });
+  const restore = () => {
+    vi.unstubAllGlobals();
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    for (const k of Object.keys(props)) delete proto[k];
+  };
+  layoutCleanups.push(restore);
   return {
     /** Lay out again at a new width or with new content, and report it. */
-    relayout(next: { lines: number; content: number }) {
-      Object.assign(layout, next);
-      act(() => observers.forEach(report));
-    },
+    relayout: (next: { lines: number; content: number }) => (
+      Object.assign(layout, next),
+      ro.notify()
+    ),
     /** Report as the browser does, between layout and paint: outside React, with no render after. */
-    measure(next: { lines: number; content: number }) {
-      Object.assign(layout, next);
-      observers.forEach(report);
-    },
+    measure: (next: { lines: number; content: number }) => (
+      Object.assign(layout, next),
+      ro.notify(undefined, false)
+    ),
     /** Lay out anew without reporting, as content that leaves the box its size. */
-    resize(next: { lines: number; content: number }) {
-      Object.assign(layout, next);
-    },
-    restore() {
-      globalThis.ResizeObserver = previous;
-      const prototype = HTMLElement.prototype as Partial<
-        Record<"clientHeight" | "scrollHeight" | "clientWidth" | "scrollWidth", number>
-      >;
-      delete prototype.clientHeight;
-      delete prototype.scrollHeight;
-      delete prototype.clientWidth;
-      delete prototype.scrollWidth;
-    },
+    resize: (next: { lines: number; content: number }) => void Object.assign(layout, next),
+    restore,
   };
 }
 
-function autoLayOut(initial: Parameters<typeof layOut>[0]) {
-  const layout = layOut(initial);
-  layoutCleanups.push(() => layout.restore());
-  return layout;
-}
-
-test("More shows only when the two-line box cuts the detail off, and follows new content", async () => {
-  const layout = autoLayOut({ lines: 2, content: 2 });
-  const { slot, card } = await renderCard();
-  // The detail shows collapsed, with nothing to open.
-  expect(card.textContent).toContain("Builds re-download deps.");
-  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-  // Content grows under a box that stays two lines tall.
-  layout.relayout({ lines: 2, content: 4 });
-  const more = slot.getByRole("button", { name: "More" });
-  act(() => more.click());
-  expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
-  expect(card.textContent).toContain("Redis is shared.");
-});
-
-test("More shows in the same paint as clipped text, and stays hidden with nothing to measure by", async () => {
-  const plain = render(CAPTAIN, [decision]);
-  expect((await plain.slot.findByTestId("captain-needs-you")).textContent).toContain(
-    "Builds re-download deps.",
-  );
-  expect(plain.slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
+test("More shows only when clipped, follows growth, same-paint measure, and refetched detail", async () => {
+  const plain = await renderCard();
+  U.hasText(plain.card, "Builds re-download deps.");
+  U.noBtns(plain.slot, /More|Less/u);
   cleanup();
-  const layout = autoLayOut({ lines: 0, content: 0 });
-  const { slot } = await renderCard();
-  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+
+  const samePaint = layOut({ lines: 0, content: 0 });
+  const zero = await renderCard();
+  U.noBtns(zero.slot, "More");
   // bb's renderer fills the box after the first commit; the browser measures before it paints.
-  layout.measure({ lines: 2, content: 4 });
-  expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
-});
+  samePaint.measure({ lines: 2, content: 4 });
+  expect(U.btn(zero.slot, "More")).not.toBeNull();
+  samePaint.restore();
+  cleanup();
 
-test("a code block, diagram, table or image in two lines that fit still offers More", async () => {
-  /** bb's renderer frames code and diagrams with a header of buttons. */
-  const blocks: Record<string, () => Element> = {
-    framed: () => {
-      const frame = document.createElement("div");
-      frame.innerHTML =
-        "<div><span>sh</span><div><button>Copy code</button></div></div><pre><code>bun test</code></pre>";
-      return frame;
-    },
-    table: () => document.createElement("table"),
-    image: () => document.createElement("img"),
-  };
-  for (const [kind, block] of Object.entries(blocks)) {
-    const layout = layOut({ lines: 2, content: 2 });
-    try {
-      const { slot, card } = await renderCard();
-      expect(slot.queryByRole("button", { name: "More" }), kind).toBeNull();
-      // The block arrives with bb's renderer, after the first commit; the box takes its size.
-      card.querySelector("[data-detail-box] [data-testid=bb-markdown]")!.append(block());
-      layout.relayout({ lines: 2, content: 2 });
-      expect(slot.queryByRole("button", { name: "More" }), kind).not.toBeNull();
-    } finally {
-      layout.restore();
-      cleanup();
-    }
-  }
-});
-
-test("new detail text under a box that keeps its size is measured afresh", async () => {
-  const layout = autoLayOut({ lines: 2, content: 2 });
+  const layout = layOut({ lines: 2, content: 2 });
   let detail = decision.detail;
   const { slot, card } = await renderCard(() => [{ ...decision, detail } as QueueItem]);
-  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // The detail shows collapsed, with nothing to open.
+  U.hasText(card, "Builds re-download deps.");
+  U.noBtns(slot, "More");
+  // Content grows under a box that stays two lines tall.
+  layout.relayout({ lines: 2, content: 4 });
+  U.clickBtn(slot, "More");
+  expect(U.expanded(U.btn(slot, "Less"))).toBe("true");
+  U.hasText(card, "Redis is shared.");
+  U.clickBtn(slot, "Less");
+  layout.relayout({ lines: 2, content: 2 });
+  U.noBtns(slot, "More");
   // A refetch brings a longer detail for the same ask; the two-line box stays two lines tall.
   detail =
     "Builds re-download deps. Redis is shared. SQLite is per runner, and it needs no network.";
   layout.resize({ lines: 2, content: 4 });
   await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  await waitFor(() => expect(card.textContent).toContain("needs no network"));
-  expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
+  await waitFor(() => U.hasText(card, "needs no network"));
+  expect(U.btn(slot, "More")).not.toBeNull();
+});
+
+test.each([
+  // bb's renderer frames code and diagrams with a header of buttons.
+  [
+    "framed",
+    () =>
+      Object.assign(document.createElement("div"), {
+        innerHTML:
+          "<div><span>sh</span><div><button>Copy code</button></div></div><pre><code>bun test</code></pre>",
+      }),
+  ],
+  ["table", () => document.createElement("table")],
+  ["image", () => document.createElement("img")],
+] as const)("a %s block in two lines that fit still offers More", async (kind, block) => {
+  const layout = layOut({ lines: 2, content: 2 });
+  const { slot, card } = await renderCard();
+  expect(U.queryBtn(slot, "More"), kind).toBeNull();
+  // The block arrives with bb's renderer, after the first commit; the box takes its size.
+  card.querySelector("[data-detail-box] [data-testid=bb-markdown]")!.append(block());
+  layout.relayout({ lines: 2, content: 2 });
+  expect(U.queryBtn(slot, "More"), kind).not.toBeNull();
 });
 
 test("scrolling the open detail keeps its place, and collapsing resets scroll to the top", async () => {
-  autoLayOut({ lines: 2, content: 12 });
+  layOut({ lines: 2, content: 12 });
   const { slot, card } = await renderCard();
   const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
   const scroll = mockScrollTop(box);
-  act(() => slot.getByRole("button", { name: "More" }).click());
+  U.clickBtn(slot, "More");
   scroll.set(120);
   fireEvent.scroll(box);
   expect(scroll.get()).toBe(120);
-  const less = slot.getByRole("button", { name: "Less" });
-  expect(less).not.toBeNull();
-  act(() => less.click());
+  U.clickBtn(slot, "Less");
   expect(scroll.get()).toBe(0);
 });
 
-test("Less keeps focus: the open detail fits its box, yet the toggle stays and reads More", async () => {
-  const layout = autoLayOut({ lines: 2, content: 4 });
-  const { slot } = await renderCard();
-  act(() => slot.getByRole("button", { name: "More" }).click());
-  // Open, the box holds every line, as it does in a browser.
-  layout.relayout({ lines: 2, content: 4 });
-  const less = slot.getByRole("button", { name: "Less" });
-  act(() => less.focus());
-  act(() => less.click());
-  expect(document.activeElement).toBe(less);
-  expect(less.textContent).toBe("More");
-  expect(less.getAttribute("aria-expanded")).toBe("false");
-});
-
-test("More is a plain text disclosure at the text's start: hover lightens, a press dims and never fills", async () => {
-  autoLayOut({ lines: 2, content: 4 });
-  const { slot } = await renderCard();
-  const more = slot.getByRole("button", { name: "More" });
-  const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
-  for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
+test("More disclosure styling, Less focus retention, and focus return when preview now fits", async () => {
+  const layout = layOut({ lines: 2, content: 4 });
+  const { slot, inputsOf, card } = await renderCard();
+  const more = U.btn(slot, "More");
+  U.tokens(more, `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`);
   // Not the old centred, full-width row.
   expect(more.classList.contains("w-full")).toBe(false);
   expect(more.textContent).toBe("More");
-  const box = document.getElementById(more.getAttribute("aria-controls")!);
-  expect(box?.hasAttribute("data-detail-box")).toBe(true);
-  act(() => more.click());
-  expect(more.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    document.getElementById(more.getAttribute("aria-controls")!)?.hasAttribute("data-detail-box"),
+  ).toBe(true);
+  fireEvent.click(more);
+  expect(U.expanded(more)).toBe("true");
   expect(more.textContent).toBe("Less");
-});
+  // Open, the box holds every line, as it does in a browser.
+  layout.relayout({ lines: 2, content: 4 });
+  act(() => more.focus());
+  fireEvent.click(more);
+  expect(document.activeElement).toBe(more);
+  expect(more.textContent).toBe("More");
+  expect(U.expanded(more)).toBe("false");
 
-test("when Less finds the preview now fits, More goes and focus moves to the banner", async () => {
-  const layout = autoLayOut({ lines: 2, content: 4 });
-  const { slot, of, card } = await renderCard();
-  act(() => slot.getByRole("button", { name: "More" }).click());
   // Wider while open, or shorter after a refetch: two lines now hold it all.
+  fireEvent.click(more);
   layout.relayout({ lines: 4, content: 4 });
-  const less = slot.getByRole("button", { name: "Less" });
+  const less = U.btn(slot, "Less");
   act(() => less.focus());
-  act(() => less.click());
-  expect(slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
+  fireEvent.click(less);
+  U.noBtns(slot, /More|Less/u);
   expect(document.activeElement).toBe(card);
   // The next Enter was meant for the toggle: it answers nothing.
-  fireEvent.keyDown(card, { key: "Enter" });
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(of("resolveAsk")).toEqual([]);
-});
-
-test("a held Enter that repeats onto the banner answers nothing", async () => {
-  const { of, card } = await renderCard();
-  act(() => card.focus());
-  fireEvent.keyDown(card, { key: "Enter", repeat: true });
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(of("resolveAsk")).toEqual([]);
+  U.key(card, "Enter");
+  await U.settle();
+  expect(inputsOf("resolveAsk")).toEqual([]);
 });
 
 test("the next item starts collapsed, whatever the last one showed", async () => {
-  autoLayOut({ lines: 2, content: 4 });
+  layOut({ lines: 2, content: 4 });
   const { slot, card } = await renderCard([decision, access]);
-  expect(card.textContent).toContain("Grant the crew a deploy key");
-  act(() => slot.getByRole("button", { name: "More" }).click());
-  act(() => slot.getByRole("tab", { name: /Pick the cache backend/u }).click());
-  await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-  expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
+  U.hasText(card, "Grant the crew a deploy key");
+  U.clickBtn(slot, "More");
+  fireEvent.click(slot.getByRole("tab", { name: /Pick the cache backend/u }));
+  await waitFor(() => U.hasText(card, "Pick the cache backend"));
+  expect(U.expanded(U.btn(slot, "More"))).toBe("false");
 });
+
+function makeFocusableLink(text: string, href: string, how: "keyboard" | "pointer") {
+  const anchor = Object.assign(document.createElement("a"), { href, textContent: text });
+  const matches = anchor.matches.bind(anchor);
+  Object.defineProperty(anchor, "matches", {
+    value: (s: string) => (s === ":focus-visible" ? how === "keyboard" : matches(s)),
+  });
+  return anchor;
+}
 
 /**
  * A link past the shown lines of a collapsed detail, focused by `how`. `box`
@@ -1005,52 +851,17 @@ function focusHiddenLink(
   how: "keyboard" | "pointer",
   box = card.querySelector<HTMLElement>("[data-detail-box]")!,
 ) {
-  const link = document.createElement("a");
-  link.href = "#thread";
-  link.textContent = "thr_crew";
-  const matches = link.matches.bind(link);
-  Object.defineProperty(link, "matches", {
-    value: (selector: string) =>
-      selector === ":focus-visible" ? how === "keyboard" : matches(selector),
-  });
+  const anchor = makeFocusableLink("thr_crew", "#thread", how);
   const scrollIntoView = vi.fn();
-  link.scrollIntoView = scrollIntoView;
-  box.append(link);
+  anchor.scrollIntoView = scrollIntoView;
+  box.append(anchor);
   const scroll = mockScrollTop(box);
-  act(() => link.focus());
+  act(() => anchor.focus());
   // The browser scrolls the clipped box to bring the focused link into view.
   scroll.set(32);
   fireEvent.scroll(box);
-  return { link, scrollTop: scroll.get, scrollIntoView };
+  return { link: anchor, scrollTop: scroll.get, scrollIntoView };
 }
-
-test("Tab onto a link hidden in the collapsed detail opens it", async () => {
-  autoLayOut({ lines: 2, content: 4 });
-  const { slot, card } = await renderCard();
-  focusHiddenLink(card, "keyboard");
-  expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
-});
-
-test("a click on a chip in the collapsed detail acts and leaves the detail as it was", async () => {
-  autoLayOut({ lines: 2, content: 4 });
-  const { slot, card } = await renderCard();
-  const { link, scrollTop } = focusHiddenLink(card, "pointer");
-  const clicks: Event[] = [];
-  link.addEventListener("click", (event) => {
-    event.preventDefault();
-    clicks.push(event);
-  });
-  act(() => link.click());
-  expect(clicks).toHaveLength(1);
-  expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
-  expect(scrollTop()).toBe(0);
-});
-
-const planDecision = {
-  ...decision,
-  text: "Approve the plan · Board drag reorder",
-  options: ["Approve", "Revise"],
-};
 
 /** The collapsed plan's line-clamped text, which scrolls apart from its wrapper. */
 function clampedPlan(card: HTMLElement) {
@@ -1059,97 +870,111 @@ function clampedPlan(card: HTMLElement) {
   return clamp!;
 }
 
-test("Tab onto a link hidden in the collapsed plan opens it and scrolls the link into view", async () => {
-  const detail = Array.from({ length: 40 }, (_, index) => `Step ${index + 1}.`).join("\n\n");
-  const { slot, card } = await renderCard([{ ...planDecision, detail }]);
-  const read = slot.getByRole("button", { name: "Read plan" });
-  expect(read.getAttribute("aria-expanded")).toBe("false");
-  const { link, scrollIntoView } = focusHiddenLink(card, "keyboard", clampedPlan(card));
-  expect(read.getAttribute("aria-expanded")).toBe("true");
-  expect(document.activeElement).toBe(link);
-  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
-  // The open plan scrolls in its own box, which now holds the link.
-  const box = document.getElementById(read.getAttribute("aria-controls")!)!;
-  expect(box.contains(link)).toBe(true);
-  expect(scrollIntoView.mock.contexts).toEqual([link]);
-});
+test("collapsed detail: Tab onto hidden link opens it; pointer click acts and keeps it closed", async () => {
+  layOut({ lines: 2, content: 4 });
+  const kb = await renderCard();
+  focusHiddenLink(kb.card, "keyboard");
+  expect(U.expanded(U.btn(kb.slot, "Less"))).toBe("true");
+  cleanup();
 
-test("a table scrolling sideways inside the collapsed plan leaves it closed", async () => {
-  const { slot, card } = await renderCard([planDecision]);
-  const clamp = clampedPlan(card);
-  const table = document.createElement("div");
-  table.style.overflowX = "auto";
-  const link = document.createElement("a");
-  link.href = "#cell";
-  link.textContent = "cell";
-  const matches = link.matches.bind(link);
-  Object.defineProperty(link, "matches", {
-    value: (selector: string) => (selector === ":focus-visible" ? true : matches(selector)),
-  });
-  table.append(link);
-  clamp.prepend(table);
-  act(() => link.focus());
-  table.scrollLeft = 40;
-  fireEvent.scroll(table);
-  expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
-    "false",
-  );
-});
-
-test("a pointer focus on a link in the collapsed plan leaves it closed at its first lines", async () => {
-  const { slot, card } = await renderCard([planDecision]);
-  const { scrollTop } = focusHiddenLink(card, "pointer", clampedPlan(card));
-  expect(slot.getByRole("button", { name: "Read plan" }).getAttribute("aria-expanded")).toBe(
-    "false",
-  );
+  const ptr = await renderCard();
+  const { link: chip, scrollTop } = focusHiddenLink(ptr.card, "pointer");
+  const clicks: Event[] = [];
+  chip.addEventListener("click", (e) => (e.preventDefault(), clicks.push(e)));
+  act(() => chip.click());
+  expect(clicks).toHaveLength(1);
+  expect(U.expanded(U.btn(ptr.slot, "More"))).toBe("false");
   expect(scrollTop()).toBe(0);
 });
 
-test("an item that arrives while the snooze menu is open is not the one snoozed", async () => {
-  let asks: QueueItem[] = [decision];
-  const { slot, of } = render(CAPTAIN, () => asks);
-  await slot.findByText("Pick the cache backend");
-  const trigger = slot.getByRole("button", { name: "Remind me later" });
-  act(() => trigger.focus());
-  fireEvent.keyDown(trigger, { key: "Enter" });
-  await within(document.body).findAllByRole("menuitem");
-  // An access ask outranks the decision, so it takes the banner while the menu is open.
-  asks = [decision, access];
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  await waitFor(() =>
-    expect(slot.getByTestId("captain-needs-you").textContent).toContain("deploy key"),
+test("collapsed plan: Read plan opens detail; Tab opens and scrolls hidden link; sideways table and pointer keep closed", async () => {
+  const detail = Array.from({ length: 40 }, (_, i) => `Step ${i + 1}.`).join("\n\n");
+  const kb = await renderCard([{ ...planDecision, detail }]);
+  const read = U.btn(kb.slot, "Read plan");
+  expect(kb.slot.queryByRole("tablist")).toBeNull();
+  expect(U.expanded(read)).toBe("false");
+  const { link: anchor, scrollIntoView } = focusHiddenLink(
+    kb.card,
+    "keyboard",
+    clampedPlan(kb.card),
   );
-  const item = within(document.body)
-    .getAllByRole("menuitem")
-    .find((entry) => entry.textContent?.startsWith("In 1 hour"))!;
-  fireEvent.click(item);
-  await waitFor(() =>
-    expect(of("defer").map((call) => (call.input as { key: string }).key)).toEqual(["ask:a1"]),
-  );
+  expect(U.expanded(read)).toBe("true");
+  U.focused(anchor);
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  // The open plan scrolls in its own box, which now holds the link.
+  expect(document.getElementById(U.attr(read, "aria-controls")!)!.contains(anchor)).toBe(true);
+  expect(scrollIntoView.mock.contexts).toEqual([anchor]);
+  cleanup();
+
+  const { slot, card } = await renderCard([planDecision]);
+  const table = Object.assign(document.createElement("div"), { style: "overflow-x:auto" });
+  const cell = makeFocusableLink("cell", "#cell", "keyboard");
+  table.append(cell);
+  clampedPlan(card).prepend(table);
+  act(() => cell.focus());
+  table.scrollLeft = 40;
+  fireEvent.scroll(table);
+  expect(U.expanded(U.btn(slot, "Read plan"))).toBe("false");
+  const { scrollTop } = focusHiddenLink(card, "pointer", clampedPlan(card));
+  const readBtn = U.btn(slot, "Read plan");
+  expect([U.expanded(readBtn), scrollTop()]).toEqual(["false", 0]);
+  fireEvent.click(readBtn);
+  expect(U.expanded(readBtn)).toBe("true");
+  U.hasText(document.getElementById(U.attr(readBtn, "aria-controls")!)!, planDecision.detail);
 });
 
-test("Remind me later's menu snoozes the item on show until the picked preset", async () => {
-  const { slot, of } = await renderCard();
+test("Remind me later menu snoozes by preset or Pick a time…, and ignores arriving higher-rank items", async () => {
+  const preset = await renderCard();
   const before = Date.now();
-  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "Tomorrow 9 AM");
-  await waitFor(() =>
-    expect(of("defer").map((call) => call.input)).toEqual([
-      { captainId: CAPTAIN, key: "ask:a1", action: "later", until: expect.any(Number) },
-    ]),
-  );
-  const until = (of("defer")[0]!.input as { until: number }).until;
+  snoozeWith(U.btn(preset.slot, "Remind me later"), "Tomorrow 9 AM");
+  await expectDefer(preset.inputsOf, { key: "ask:a1", action: "later", until: expect.any(Number) });
   const tomorrow = new Date(before);
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(9, 0, 0, 0);
-  expect(until).toBe(tomorrow.getTime());
+  expect((preset.inputsOf("defer")[0] as { until: number }).until).toBe(tomorrow.getTime());
+  cleanup();
+
+  const pick = await renderCard();
+  snoozeWith(U.btn(pick.slot, "Remind me later"), "Pick a time…");
+  const dialog = await within(document.body).findByTestId("captain-snooze-pick");
+  const next = new Date();
+  next.setDate(next.getDate() + 2);
+  next.setHours(14, 30, 0, 0);
+  const pad = (v: number) => String(v).padStart(2, "0");
+  U.change(
+    within(dialog).getByLabelText("Until"),
+    `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T14:30`,
+  );
+  U.clickBtn(dialog, "Snooze");
+  await expectDefer(pick.inputsOf, { key: "ask:a1", action: "later", until: next.getTime() });
+  cleanup();
+
+  let asks: QueueItem[] = [decision];
+  const { slot, inputsOf } = render(CAPTAIN, () => asks);
+  await slot.findByText("Pick the cache backend");
+  const trigger = U.btn(slot, "Remind me later");
+  act(() => trigger.focus());
+  U.key(trigger, "Enter");
+  await within(document.body).findAllByRole("menuitem");
+  // An access ask outranks the decision, so it takes the banner while the menu is open.
+  asks = [decision, access];
+  await inv(slot);
+  await waitFor(() => U.hasText(byId(slot, "captain-needs-you"), "deploy key"));
+  fireEvent.click(
+    within(document.body)
+      .getAllByRole("menuitem")
+      .find((e) => e.textContent?.startsWith("In 1 hour"))!,
+  );
+  await waitFor(() =>
+    expect(inputsOf("defer").map((i) => (i as { key: string }).key)).toEqual(["ask:a1"]),
+  );
 });
 
-test("an empty queue is one clear line with an action that opens Captain Overview", async () => {
+test("an empty queue opens Overview; failing crew never reports All clear and still lets asks skip", async () => {
   const { slot, calls } = render(CAPTAIN, []);
-  const overview = await slot.findByRole("button", { name: "Overview" });
-  const row = overview.parentElement!;
-  expect(row.textContent).toBe("All clearOverview");
-  expect(row.querySelector("ul")).toBeNull();
+  const overview = await U.findBtn(slot, "Overview");
+  expect(overview.parentElement!.textContent).toBe("All clearOverview");
+  expect(overview.parentElement!.querySelector("ul")).toBeNull();
   fireEvent.click(overview);
   expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
   expect(calls.map(({ method }) => method).sort()).toEqual([
@@ -1159,48 +984,47 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
     "crew",
     "notes",
   ]);
+  cleanup();
+
+  const emptyFail = render(CAPTAIN, [], { crewFails: true }).slot;
+  await emptyFail.findByText("Crew status unavailable");
+  expect(emptyFail.queryByText("All clear")).toBeNull();
+  expect(U.btn(emptyFail, "Overview")).toBeDefined();
+  cleanup();
+
+  const askFail = await renderCard([decision], { crewFails: true });
+  await waitFor(() => U.hasText(askFail.card, "crew not read"));
+  U.hasText(askFail.card, "Pick the cache backend");
+  act(() => askFail.card.focus());
+  U.key(askFail.card, "s");
+  await expectDefer(askFail.inputsOf, { key: "ask:a1", action: "skip" });
+  U.hasText(askFail.card, "Pick the cache backend");
 });
 
-test("unavailable crew does not report All clear", async () => {
-  const { slot } = render(CAPTAIN, [], { crewFails: true });
-  await slot.findByText("Crew status unavailable");
-  expect(slot.queryByText("All clear")).toBeNull();
-  expect(slot.getByRole("button", { name: "Overview" })).toBeDefined();
-});
-
-test("when the crew read fails, asks still show, the card says so, and Skip still works", async () => {
-  const { of, card } = await renderCard([decision], { crewFails: true });
-  await waitFor(() => expect(card.textContent).toContain("crew not read"));
-  expect(card.textContent).toContain("Pick the cache backend");
-  act(() => card.focus());
-  fireEvent.keyDown(card, { key: "s" });
-  await waitFor(() =>
-    expect(of("defer").map((call) => call.input)).toEqual([
-      { captainId: CAPTAIN, key: "ask:a1", action: "skip" },
-    ]),
-  );
-  expect(card.textContent).toContain("Pick the cache backend");
-});
-
-test("an errored Captain thread's Retry re-submits its failed turn", async () => {
+test("health rows Retry an errored Captain turn or an undelivered answer by ask id", async () => {
   const retried: unknown[] = [];
   const { slot } = render(CAPTAIN, [decision], {
-    crew: [makeHealth({})],
-    sdk: {
-      threads: {
-        retry: async (args: unknown) => {
-          retried.push(args);
-          return {};
-        },
-      },
-    },
+    crew: [A.makeHealth({})],
+    sdk: { threads: { retry: async (args: unknown) => (retried.push(args), {}) } },
   });
-  await slot.findByRole("button", { name: "Retry" });
-  const retry = slot.getByRole("button", { name: /Retry/u });
+  const retry = await U.findBtn(slot, "Retry");
   // Retry is the only action, not a recommendation among options.
-  expect(retry.textContent).not.toContain("Recommended");
-  act(() => retry.click());
+  U.noText(retry, "Recommended");
+  fireEvent.click(retry);
   await waitFor(() => expect(retried).toEqual([{ threadId: CAPTAIN }]));
+  cleanup();
+
+  const ans = render(CAPTAIN, [
+    A.makeHealth({
+      key: "health:answer:a1",
+      title: "Answer not delivered",
+      detail: "Pick the cache backend · aaaa… · 6 sends failed",
+      task: "PLUG-8",
+      action: { kind: "retry-answer", askId: "a1" },
+    }),
+  ]);
+  await U.clickFound(ans.slot, /Retry/u);
+  await expectResolve(ans.inputsOf, { askId: "a1" });
 });
 
 test.each([
@@ -1218,113 +1042,86 @@ test.each([
 ])("a Captain's panel %s", async (_label, panelTabs) => {
   const { slot, of } = render(CAPTAIN, [decision], { panelTabs });
   await waitFor(() => expect(of("asks").length).toBeGreaterThan(0));
-  await new Promise((settle) => setTimeout(settle, 30));
+  await U.settle();
   expect(slot.inspection.experimental_panelCalls).toEqual([]);
 });
 
 test("changing the selected side-panel tab does not rerender CaptainGate or Banner", async () => {
+  const mkTab = (
+    key: string,
+    title: string,
+    detail: Record<string, unknown>,
+    closable = false,
+  ) => ({
+    key,
+    title,
+    status: null,
+    closable,
+    detail: detail as never,
+  });
   const tabs = [
-    {
-      key: "info",
-      title: "Info",
-      status: null,
-      closable: false,
-      detail: { kind: "info" as const },
-    },
-    {
-      key: "source-control:changes",
-      title: "Changes",
-      status: null,
-      closable: false,
-      detail: {
-        kind: "plugin" as const,
-        pluginId: "source-control",
-        tab: {
-          id: "changes",
-          context: { kind: "thread" as const },
-          availability: "fixed" as const,
-        },
-        params: null,
-      },
-    },
-    {
-      key: "file:README.md",
-      title: "README.md",
-      status: null,
-      closable: true,
-      detail: { kind: "file" as const, path: "README.md" } as never,
-    },
+    mkTab("info", "Info", { kind: "info" }),
+    mkTab("source-control:changes", "Changes", {
+      kind: "plugin",
+      pluginId: "source-control",
+      tab: { id: "changes", context: { kind: "thread" }, availability: "fixed" },
+      params: null,
+    }),
+    mkTab("file:README.md", "README.md", { kind: "file", path: "README.md" }, true),
   ];
   sdkHooks.setPanelTabs({ open: true, selectedKey: "info", tabs });
 
   const renderCounts = { captains: 0, asks: 0 };
-  sdkHooks.onRpcQuery((method) => {
-    if (method === "captains") renderCounts.captains += 1;
-    if (method === "asks") renderCounts.asks += 1;
-  });
+  sdkHooks.onRpcQuery((m) => void ((m === "captains" || m === "asks") && (renderCounts[m] += 1)));
 
   const { slot } = await renderCard();
   const before = { ...renderCounts };
   expect(before.captains).toBeGreaterThan(0);
   expect(before.asks).toBeGreaterThan(0);
 
-  act(() => {
-    sdkHooks.setPanelTabs({ open: true, selectedKey: "source-control:changes", tabs });
-  });
-  act(() => {
-    sdkHooks.setPanelTabs({ open: true, selectedKey: "file:README.md", tabs });
-  });
+  for (const selectedKey of ["source-control:changes", "file:README.md"])
+    act(() => sdkHooks.setPanelTabs({ open: true, selectedKey, tabs }));
   expect(renderCounts).toEqual(before);
 
   // OverviewOnOpen itself is still subscribed: closing and reopening onto Info opens Overview without rerendering the gate.
-  act(() => {
-    sdkHooks.setPanelTabs({ open: false, selectedKey: "file:README.md", tabs });
-  });
-  act(() => {
-    sdkHooks.setPanelTabs({ open: true, selectedKey: "info", tabs });
-  });
+  act(() => sdkHooks.setPanelTabs({ open: false, selectedKey: "file:README.md", tabs }));
+  act(() => sdkHooks.setPanelTabs({ open: true, selectedKey: "info", tabs }));
   expect(slot.inspection.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
   expect(renderCounts).toEqual(before);
 });
 
-test("a ship panel does not answer on implicit Enter, uses plain action labels with tooltips, and Ship/Don't ship + shortcuts work", async () => {
-  const ship = { ...decision, askKind: "ship", options: ["Ship", "Hold"] } as const;
-  const { slot, of, card } = await renderCard([{ ...ship, options: [...ship.options] }]);
+test("a ship panel ignores implicit Enter, labels actions with tooltips, submits Hold, and accepts legacy Merge", async () => {
+  const { slot, inputsOf, card } = await renderCard([
+    { ...decision, askKind: "ship", options: ["Ship", "Hold"] },
+  ]);
   act(() => card.focus());
-  fireEvent.keyDown(card, { key: "Enter" });
-  expect(of("resolveAsk")).toEqual([]);
-  const shipBtn = slot.getByRole("button", { name: "Ship Recommended" });
-  const dontShipBtn = slot.getByRole("button", { name: "Don’t ship" });
-  const remindBtn = slot.getByRole("button", { name: "Remind me later" });
-  expect(shipBtn.getAttribute("title")).toContain("(1)");
-  expect(dontShipBtn.getAttribute("title")).toContain("(2)");
-  expect(remindBtn.getAttribute("title")).toContain("(L: in 1 hour)");
-  fireEvent.click(dontShipBtn);
-  await waitFor(() =>
-    expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "Hold" }]),
-  );
-});
+  U.key(card, "Enter");
+  expect(inputsOf("resolveAsk")).toEqual([]);
+  expect(U.btn(slot, "Ship Recommended").getAttribute("title")).toContain("(1)");
+  expect(U.btn(slot, "Don’t ship").getAttribute("title")).toContain("(2)");
+  expect(U.btn(slot, "Remind me later").getAttribute("title")).toContain("(L: in 1 hour)");
+  U.clickBtn(slot, "Don’t ship");
+  await expectResolve(inputsOf, { askId: "a1", answer: "Hold" });
+  cleanup();
 
-test("compatibility: a pre-rename ship ask with legacy option renders Ship and submits Ship", async () => {
-  const legacy = { ...decision, askKind: "ship" as const, options: ["Merge", "Hold"] };
-  const { slot, of } = render(CAPTAIN, [legacy]);
-  const shipBtn = await slot.findByRole("button", { name: "Ship Recommended" });
-  fireEvent.click(shipBtn);
-  await waitFor(() =>
-    expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a1", answer: "Ship" }]),
-  );
+  // Compatibility: a pre-rename ship ask with legacy option renders Ship and submits Ship.
+  const legacy = render(CAPTAIN, [
+    { ...decision, askKind: "ship" as const, options: ["Merge", "Hold"] },
+  ]);
+  await U.clickFound(legacy.slot, "Ship Recommended");
+  await expectResolve(legacy.inputsOf, { askId: "a1", answer: "Ship" });
 });
 
 test.each([
-  { status: "passed" as const, expectedText: null, variantStatus: "passed" },
-  { status: "pending" as const, expectedText: "1/3 checks pending", variantStatus: "pending" },
-  { status: "failed" as const, expectedText: "1 check failed (Test)", variantStatus: "failed" },
-])(
-  "ship ask says CI only when it is not a clean pass ($status) and demotes Ship on failure",
-  async ({ status, expectedText, variantStatus }) => {
+  ["passed", null],
+  ["pending", "1/3 checks pending"],
+  ["failed", "1 check failed (Test)"],
+] as const)(
+  "ship ask says CI only when it is not a clean pass (%s) and demotes Ship on failure",
+  async (status, expectedText) => {
     const summary = directShipSummary({
       reviewRounds: status === "passed" ? 2 : null,
-      checks: makeShipChecks({
+      checks: A.makeShipChecks({
         status,
         passed: status === "passed" ? 3 : 2,
         pending: status === "pending" ? 1 : 0,
@@ -1339,50 +1136,64 @@ test.each([
       checksCapturedAt: NOW - 30_000,
     });
     const { slot } = renderShipAsk(summary);
-    await slot.findByTestId("ship-work-summary");
-    const badge = slot.queryByTestId("ship-checks-badge");
+    await findId(slot, "ship-work-summary");
+    const [badge, askCard, pathLine] = [
+      queryId(slot, "ship-checks-badge"),
+      byId(slot, "captain-ship-ask"),
+      byId(slot, "ship-path-line"),
+    ];
     if (expectedText === null) {
       expect(badge).toBeNull();
-      expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("checks passed");
+      U.noText(askCard, "checks passed");
     } else {
-      expect(badge?.getAttribute("data-check-status")).toBe(variantStatus);
-      expect(badge?.textContent).toContain(expectedText);
+      expect(badge?.getAttribute("data-check-status")).toBe(status);
+      U.hasText(badge!, expectedText);
     }
-    const pathLine = slot.getByTestId("ship-path-line");
-    expect(pathLine.textContent).toContain("Ships directly to main, no PR");
+    U.hasText(pathLine, "Ships directly to main, no PR");
     expect(within(pathLine).queryByRole("link")).toBeNull();
-    const shipText = slot.getByTestId("captain-ship-ask").textContent ?? "";
     if (status === "passed") {
-      expect(shipText).toContain("Review passed · 2 rounds");
-      expect(slot.getByRole("button", { name: "Ship Recommended" })).toBeTruthy();
+      U.hasText(askCard, "Review passed · 2 rounds");
+      expect(U.btn(slot, "Ship Recommended")).toBeTruthy();
     } else if (status === "failed") {
-      expect(shipText).toContain("Review passed");
-      expect(shipText).not.toContain("rounds");
+      U.hasText(askCard, "Review passed");
+      U.noText(askCard, "rounds");
       expectShipDemoted(slot);
     }
   },
 );
 
-test("ship ask labels stale snapshot checks and demotes Ship when head moved", async () => {
-  const head = "1".repeat(40);
-  const summary = directShipSummary({
-    head,
-    crewBranch: "scott/moved",
-    commits: [{ sha: head, subject: "reviewed commit" }],
-    files: [fileChange("src/reviewed.ts", 12, 0, "added")],
-    totalAdditions: 12,
-    totalDeletions: 0,
-    checks: makeShipChecks({ passed: 2 }),
-    checksStale: true,
-    headMoved: { currentHead: "9".repeat(40), source: "branch" },
-  });
+test.each([
+  [
+    "ship ask labels stale snapshot checks and demotes Ship when head moved",
+    directShipSummary({
+      head: "1".repeat(40),
+      checks: A.makeShipChecks({ passed: 2 }),
+      checksStale: true,
+      headMoved: { currentHead: "9".repeat(40), source: "branch" },
+    }),
+    "stale",
+    ["Branch moved to 9999999", "showing reviewed 1111111 only"],
+    false,
+  ],
+  [
+    "r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship",
+    directShipSummary({
+      head: "4".repeat(40),
+      mergeBase: "3".repeat(40),
+      checks: A.makeShipChecks({ status: "none", total: 0, items: [] }),
+      checksStale: true,
+    }),
+    "No CI checks (stale",
+    [],
+    true,
+  ],
+] as const)("%s", async (_name, summary, badgeText, cardTexts, expectRetry) => {
   const { slot } = renderShipAsk(summary);
-  const card = await slot.findByTestId("captain-ship-ask");
-  expect(card.textContent).toContain("Branch moved to 9999999");
-  expect(card.textContent).toContain("showing reviewed 1111111 only");
-  const checksBadge = await slot.findByTestId("ship-checks-badge");
-  expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
-  expect(checksBadge.textContent).toContain("stale");
+  const badge = await findId(slot, "ship-checks-badge");
+  expect(badge.getAttribute("data-check-stale")).toBe("true");
+  U.hasText(badge, badgeText);
+  if (cardTexts.length) U.hasText(byId(slot, "captain-ship-ask"), ...cardTexts);
+  if (expectRetry) expect(U.btn(slot, "Retry")).toBeTruthy();
   expectShipDemoted(slot);
 });
 
@@ -1391,327 +1202,242 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   const summary = directShipSummary({
     head,
     mergeBase: "1".repeat(40),
-    crewBranch: "crew/m7",
     note: "Ships PR #999 into main.",
-    commits: [
-      { sha: head, subject: "feat: first" },
-      { sha: "3".repeat(40), subject: "feat: second" },
-    ],
-    files: [fileChange("src/a.ts", 5, 1), fileChange("src/b.ts", 10, 0, "added")],
-    totalAdditions: 15,
-    totalDeletions: 1,
-    checks: makeShipChecks({ passed: 6 }),
+    checks: A.makeShipChecks({ passed: 6 }),
   });
-  const pending = deferred<ShipReviewResult>();
+  const pending = A.deferred<ShipReviewResult>();
   const { slot } = renderShipAsk(summary, () => pending.promise);
-  await slot.findByTestId("ship-work-summary");
+  await findId(slot, "ship-work-summary");
 
   pending.reject(new Error("gh auth expired"));
-  expect((await slot.findByTestId("ship-error-reason")).textContent).toContain("gh auth expired");
-  const checksBadge = slot.getByTestId("ship-checks-badge");
+  U.hasText(await findId(slot, "ship-error-reason"), "gh auth expired");
+  const checksBadge = byId(slot, "ship-checks-badge");
   expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
-  expect(checksBadge.textContent).toContain("stale");
+  U.hasText(checksBadge, "stale");
   expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
   expectShipDemoted(slot);
-  expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("PR #999");
+  U.noText(byId(slot, "captain-ship-ask"), "PR #999");
 
   // Direct-ship View diff compares the captured mergeBase against the reviewed head, never the moving target branch.
   expect(toShipPreview(summary).mergeBase).toBe("1".repeat(40));
-  fireEvent.click(slot.getByRole("button", { name: "View diff" }));
-  expect(slot.inspection.navigateCalls).toEqual([
-    {
-      method: "openUrl",
-      url: `https://github.com/smsunarto/bb-plugins/compare/${"1".repeat(40)}...${head}`,
-    },
-  ]);
+  U.clickBtn(slot, "View diff");
+  U.openUrls(slot, `https://github.com/smsunarto/bb-plugins/compare/${"1".repeat(40)}...${head}`);
   cleanup();
 
   // Direct ship without a captured mergeBase hides View diff rather than comparing the moving target branch.
-  const withoutMergeBase = directShipSummary({
-    head,
-    mergeBase: null,
-    commits: [{ sha: head, subject: "feat: unpinned" }],
-    files: [fileChange("src/a.ts", 5, 1)],
-    totalAdditions: 5,
-    totalDeletions: 1,
-  });
-  const unpinnedSlot = renderShipAsk(withoutMergeBase).slot;
-  await unpinnedSlot.findByTestId("ship-work-summary");
-  expect(unpinnedSlot.queryByRole("button", { name: "View diff" })).toBeNull();
-});
-
-test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship", async () => {
-  const head = "4".repeat(40);
-  const summary = directShipSummary({
-    head,
-    mergeBase: "3".repeat(40),
-    crewBranch: "crew/no-ci",
-    commits: [{ sha: head, subject: "chore: no-ci repo change" }],
-    files: [fileChange("src/no-ci.ts", 3, 1)],
-    totalAdditions: 3,
-    totalDeletions: 1,
-    checks: makeShipChecks({ status: "none", total: 0, items: [] }),
-    checksStale: true,
-  });
-  const { slot } = renderShipAsk(summary);
-  const checksBadge = await slot.findByTestId("ship-checks-badge");
-  expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
-  expect(checksBadge.textContent).toContain("No CI checks (stale");
-  expect(slot.getByRole("button", { name: "Retry" })).toBeTruthy();
-  expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
-});
-
-test("a Plan decision opens its full detail from the action row", async () => {
-  const plan = {
-    ...decision,
-    text: "Approve the plan · Board drag reorder",
-    options: ["Approve", "Revise"],
-  };
-  const { slot } = render(CAPTAIN, [plan]);
-  const read = await slot.findByRole("button", { name: "Read plan" });
-  expect(read.getAttribute("aria-expanded")).toBe("false");
-  expect(slot.queryByRole("tablist")).toBeNull();
-  act(() => read.click());
-  expect(read.getAttribute("aria-expanded")).toBe("true");
-  const details = document.getElementById(read.getAttribute("aria-controls")!);
-  expect(details?.textContent).toContain(plan.detail);
+  const unpinnedSlot = renderShipAsk(directShipSummary({ head, mergeBase: null })).slot;
+  await findId(unpinnedSlot, "ship-work-summary");
+  U.noBtns(unpinnedSlot, "View diff");
 });
 
 test("two in-flight answers each have a selectable Sending panel until delivered", async () => {
   const delivered = new Set<string>();
   const release = new Map<string, () => void>();
-  const { slot } = render(
-    CAPTAIN,
-    () => [decision, access].filter((item) => !delivered.has(item.id)),
-    {
-      resolve: ({ askId }) =>
-        new Promise((done) => {
-          release.set(askId, () => {
-            delivered.add(askId);
-            done({ state: "answered", warnings: [] });
-          });
-        }),
-    },
-  );
-  fireEvent.click(await slot.findByRole("button", { name: "Grant read-write" }));
-  fireEvent.click(await slot.findByRole("button", { name: "SQLite" }));
+  const { slot } = render(CAPTAIN, () => [decision, access].filter((i) => !delivered.has(i.id)), {
+    resolve: ({ askId }) =>
+      new Promise((done) => release.set(askId, () => (delivered.add(askId), done(ANSWERED)))),
+  });
+  await U.clickFound(slot, "Grant read-write");
+  await U.clickFound(slot, "SQLite");
   const decisionTab = await slot.findByRole("tab", { name: /Pick the cache/u });
   const accessTab = slot.getByRole("tab", { name: /Grant the crew/u });
   fireEvent.click(decisionTab);
   const panel = slot.getByRole("tabpanel");
-  expect(panel.textContent).toContain('Answered "SQLite"');
+  U.hasText(panel, 'Answered "SQLite"');
   expect(panel.getAttribute("aria-labelledby")).toBe(decisionTab.id);
 
   act(() => decisionTab.focus());
-  fireEvent.keyDown(decisionTab, { key: "ArrowRight" });
+  U.key(decisionTab, "ArrowRight");
   expect(document.activeElement).toBe(accessTab);
   expect(accessTab.getAttribute("aria-selected")).toBe("true");
   expect(panel.getAttribute("aria-labelledby")).toBe(accessTab.id);
-  expect(panel.textContent).toContain('Answered "Grant read-write"');
+  U.hasText(panel, 'Answered "Grant read-write"');
 
   await act(async () => release.get("a2")!());
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+  await inv(slot);
   await waitFor(() => expect(slot.queryByRole("tablist")).toBeNull());
-  expect(slot.getByTestId("captain-needs-you").textContent).toContain('Answered "SQLite"');
+  U.hasText(byId(slot, "captain-needs-you"), 'Answered "SQLite"');
   await act(async () => release.get("a1")!());
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  await waitFor(() => expect(slot.queryByTestId("captain-needs-you")).toBeNull());
-});
-
-test("a short plain line has neither fade nor More", async () => {
-  autoLayOut({ lines: 1, content: 1 });
-  const { slot, card } = await renderCard();
-  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-  expect(card.querySelector("[data-preview-fade]")).toBeNull();
+  await inv(slot);
+  await waitFor(() => expect(queryId(slot, "captain-needs-you")).toBeNull());
 });
 
 test.each([
-  ["Mermaid", "<div><div><button>Expand diagram</button></div></div>"],
-  ["code", "<button>Copy</button><pre><code>bun test</code></pre>"],
-])("a single-line %s preview that hides part of the block offers More", async (_kind, markup) => {
-  const layout = autoLayOut({ lines: 1, content: 1 });
+  ["a short plain line has neither fade nor More", { lines: 1, content: 1 }, null, false],
+  [
+    "a single-line Mermaid preview that hides part of the block offers More",
+    { lines: 1, content: 1 },
+    "<div><div><button>Expand diagram</button></div></div>",
+    true,
+  ],
+  [
+    "a single-line code preview that hides part of the block offers More",
+    { lines: 1, content: 1 },
+    "<button>Copy</button><pre><code>bun test</code></pre>",
+    true,
+  ],
+  [
+    "a single line clipped horizontally offers More",
+    { lines: 1, content: 1, horizontalOverflow: true },
+    null,
+    true,
+  ],
+] as const)("%s", async (_name, cfg, markup, expectMore) => {
+  const layout = layOut({ ...cfg });
   const { slot, card } = await renderCard();
-  const frame = document.createElement("div");
-  frame.innerHTML = markup;
-  card.querySelector("[data-detail-box]")!.append(frame);
-  layout.relayout({ lines: 1, content: 1 });
-  expect(slot.getByRole("button", { name: "More" })).toBeDefined();
-  expect(card.querySelector("[data-preview-fade]")).toBeNull();
+  if (markup) {
+    card
+      .querySelector("[data-detail-box]")!
+      .append(Object.assign(document.createElement("div"), { innerHTML: markup }));
+    layout.relayout({ lines: 1, content: 1 });
+  }
+  if (!expectMore) {
+    U.noBtns(slot, "More");
+    expect(card.querySelector("[data-preview-fade]")).toBeNull();
+  } else {
+    expect(U.btn(slot, "More")).toBeDefined();
+    if (markup) expect(card.querySelector("[data-preview-fade]")).toBeNull();
+    else {
+      U.clickBtn(slot, "More");
+      expect(U.btn(slot, "Less")).toBeDefined();
+    }
+  }
 });
 
-test("a single line clipped horizontally offers More", async () => {
-  autoLayOut({ lines: 1, content: 1, horizontalOverflow: true });
-  const { slot } = await renderCard();
-  fireEvent.click(slot.getByRole("button", { name: "More" }));
-  expect(slot.getByRole("button", { name: "Less" })).toBeDefined();
-});
-
-test("Remind me later and Dismiss come before the accessible pen button and Other replaces the action row", async () => {
+test("Remind me later and Dismiss come before pen button; Other replaces row, keeps rejected draft, and sends long/4,000-char answers", async () => {
   const { slot } = render(CAPTAIN, [decision]);
-  const trigger = await slot.findByRole("button", { name: "Other…" });
-  const later = slot.getByRole("button", { name: "Remind me later" });
-  const dismiss = slot.getByRole("button", { name: "Dismiss" });
-  expect(later.nextElementSibling).toBe(dismiss);
-  expect(dismiss.nextElementSibling).toBe(trigger);
+  const trigger = await U.findBtn(slot, "Other…");
+  const [later, dismiss] = [U.btn(slot, "Remind me later"), U.btn(slot, "Dismiss")];
+  expect([later.nextElementSibling, dismiss.nextElementSibling]).toEqual([dismiss, trigger]);
   expect(trigger.querySelector("svg[aria-hidden=true]")).not.toBeNull();
   fireEvent.click(trigger);
-  const input = slot.getByRole("textbox", { name: "Your answer" });
-  expect(document.activeElement).toBe(input);
-  expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
-  expect(slot.queryByRole("button", { name: "SQLite" })).toBeNull();
-  fireEvent.keyDown(input, { key: "Escape" });
-  const returned = slot.getByRole("button", { name: "Other…" });
-  expect(document.activeElement).toBe(returned);
+  const input = otherBox(slot);
+  U.focused(input);
+  U.noBtns(slot, "Remind me later", "SQLite");
+  U.key(input, "Escape");
+  const returned = U.btn(slot, "Other…");
+  U.focused(returned);
   fireEvent.click(returned);
-  fireEvent.click(slot.getByRole("button", { name: "Cancel" }));
-  expect(document.activeElement).toBe(slot.getByRole("button", { name: "Other…" }));
-});
+  U.clickBtn(slot, "Cancel");
+  U.focused(U.btn(slot, "Other…"));
+  cleanup();
 
-test("a rejected typed answer leaves the draft focused in the answer row", async () => {
   const response = delayedAnswer();
-  const { slot } = render(CAPTAIN, [decision], { resolve: () => response.promise });
-  const input = await openOther(slot);
-  submitOther(input, "Keep it local");
-  expect(input.readOnly).toBe(true);
-  expect(document.activeElement).toBe(input);
+  const rej = render(CAPTAIN, [decision], { resolve: () => response.promise });
+  const rejBox = await openOther(rej.slot);
+  submitOther(rejBox, "Keep it local");
+  expect(rejBox.readOnly).toBe(true);
+  U.focused(rejBox);
   await act(async () => response.reject(new Error("Try again")));
-  await slot.findByText("Try again");
-  expect(input.value).toBe("Keep it local");
-  expect(input.readOnly).toBe(false);
-  expect(document.activeElement).toBe(input);
-});
+  await rej.slot.findByText("Try again");
+  expect([rejBox.value, rejBox.readOnly]).toEqual(["Keep it local", false]);
+  U.focused(rejBox);
+  cleanup();
 
-test("a long typed answer over several lines goes whole, with a count and no cut", async () => {
-  const { slot, of } = render(CAPTAIN, [decision]);
-  const box = await openOther(slot);
-  expect(box.tagName).toBe("TEXTAREA");
-  expect(box.hasAttribute("maxlength")).toBe(false);
-  const answer = Array.from({ length: 50 }, (_, line) => `Line ${line}: ${"why ".repeat(14)}`)
+  const multi = render(CAPTAIN, [decision]);
+  const box = await openOther(multi.slot);
+  expect([box.tagName, box.hasAttribute("maxlength")]).toEqual(["TEXTAREA", false]);
+  const answer = Array.from({ length: 50 }, (_, l) => `Line ${l}: ${"why ".repeat(14)}`)
     .join("\n")
     .slice(0, 3_000);
-  fireEvent.change(box, { target: { value: answer } });
+  U.change(box, answer);
   expect(box.value).toBe(answer);
-  expect(slot.getByText(`${answer.length.toLocaleString("en-US")} / 4,000`)).toBeDefined();
-  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
-  expect(of("resolveAsk")).toHaveLength(0);
-  fireEvent.keyDown(box, { key: "Enter" });
-  await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
-});
+  expect(multi.slot.getByText(`${answer.length.toLocaleString("en-US")} / 4,000`)).toBeDefined();
+  U.key(box, "Enter", { shiftKey: true });
+  expect(multi.of("resolveAsk")).toHaveLength(0);
+  U.key(box, "Enter");
+  await waitFor(() =>
+    expect(multi.of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }),
+  );
+  cleanup();
 
-test("Retry on an undelivered answer's health row sends the recorded answer by the ask's id", async () => {
-  const undelivered = makeHealth({
-    key: "health:answer:a1",
-    title: "Answer not delivered",
-    detail: "Pick the cache backend · aaaa… · 6 sends failed",
-    task: "PLUG-8",
-    action: { kind: "retry-answer", askId: "a1" },
-  });
-  const { slot, of } = render(CAPTAIN, [undelivered]);
-  const retry = await slot.findByRole("button", { name: /Retry/u });
-  act(() => retry.click());
-  await expectRpcInputs(of, "resolveAsk", [{ askId: "a1" }]);
+  const restore = A.mockMatchMedia((q) => q.includes("coarse"));
+  try {
+    const touch = render(CAPTAIN, [decision]);
+    const tBox = await openOther(touch.slot);
+    const maxAnswer = "b".repeat(4_000);
+    U.change(tBox, maxAnswer);
+    expect(touch.slot.getByText("4,000 / 4,000")).toBeDefined();
+    expect(tBox.hasAttribute("aria-invalid")).toBe(false);
+    expect(U.key(tBox, "Enter")).toBe(true);
+    expect(touch.of("resolveAsk")).toHaveLength(0);
+    U.clickBtn(touch.slot, "Send");
+    await waitFor(() =>
+      expect(touch.of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer: maxAnswer }),
+    );
+  } finally {
+    restore();
+  }
 });
 
 describe("Other… applies the answer rule", () => {
   test.each(ANSWER_CASES)("$name", async (each) => {
     const { slot, of } = render(CAPTAIN, [decision]);
     const box = await openOther(slot);
-    fireEvent.change(box, { target: { value: each.raw } });
-    const send = slot.getByRole("button", { name: "Send" });
+    U.change(box, each.raw);
+    const send = U.btn(slot, "Send");
     if ("stored" in each) {
       expect(box.hasAttribute("aria-invalid")).toBe(false);
       fireEvent.click(send);
       await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
-      const sent = of("resolveAsk")[0]?.input as { answer: string } | undefined;
-      expect(normalizeAnswer(sent?.answer ?? "")).toBe(each.stored);
+      expect(
+        normalizeAnswer(
+          (of("resolveAsk")[0]?.input as { answer: string } | undefined)?.answer ?? "",
+        ),
+      ).toBe(each.stored);
       return;
     }
-    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(send.disabled).toBe(true);
     if (each.cut !== null) {
       expect(box.getAttribute("aria-invalid")).toBe("true");
       expect(slot.getByText(new RegExp(`Too long to send: ${each.cut}$`, "u"))).toBeDefined();
     }
-    fireEvent.keyDown(box, { key: "Enter" });
+    U.key(box, "Enter");
     fireEvent.submit(box.form!);
-    fireEvent.keyDown(box, { key: "1" });
+    U.key(box, "1");
     expect(of("resolveAsk")).toHaveLength(0);
     expect(box.value).toBe(each.raw.replace(/\r\n?/gu, "\n"));
   });
 });
 
-test("exactly 4,000 characters sends; on a touch keyboard Return is a new line", async () => {
-  const restore = mockMatchMedia((query) => query.includes("coarse"));
-  try {
-    const { slot, of } = render(CAPTAIN, [decision]);
-    const box = await openOther(slot);
-    const answer = "b".repeat(4_000);
-    fireEvent.change(box, { target: { value: answer } });
-    expect(slot.getByText("4,000 / 4,000")).toBeDefined();
-    expect(box.hasAttribute("aria-invalid")).toBe(false);
-    expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(true);
-    expect(of("resolveAsk")).toHaveLength(0);
-    fireEvent.click(slot.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
-  } finally {
-    restore();
-  }
-});
-
 test("refreshing the final ask away keeps focus on the banner through All clear", async () => {
-  const response = delayedAnswer();
   let items = [decision];
-  const { slot, of } = render(CAPTAIN, () => items, { resolve: () => response.promise });
-  submitOther(await openOther(slot), "Use the shared cache");
-  await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
+  const { slot, response } = await startOtherSubmit(() => items, "Use the shared cache");
   items = [];
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+  await inv(slot);
   const status = await slot.findByText("All clear");
   expect(document.activeElement).not.toBe(document.body);
   expect(document.activeElement?.contains(status)).toBe(true);
-  await act(async () => response.resolve({ state: "answered", warnings: [] }));
+  await act(async () => response.resolve(ANSWERED));
 });
 
 test("revisiting a typed answer blocks a second answer until the refreshed queue arrives", async () => {
-  const response = delayedAnswer();
-  const { slot, of } = render(CAPTAIN, [decision, access], { resolve: () => response.promise });
-  submitOther(await openOther(slot), "Read-only for a day");
-  await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
+  const { slot, of, response } = await startOtherSubmit([decision, access], "Read-only for a day");
   fireEvent.click(slot.getByRole("tab", { name: /Pick the cache/u }));
-  expect(slot.getByRole("button", { name: "SQLite" })).toBeDefined();
+  expect(U.btn(slot, "SQLite")).toBeDefined();
   fireEvent.click(slot.getByRole("tab", { name: /Grant the crew/u }));
-  expect(slot.queryByRole("button", { name: /Grant read-only/u })).toBeNull();
-  await act(async () => response.resolve({ state: "answered", warnings: [] }));
-  expect(slot.queryByRole("button", { name: /Grant read-only/u })).toBeNull();
+  U.noBtns(slot, /Grant read-only/u);
+  await act(async () => response.resolve(ANSWERED));
+  U.noBtns(slot, /Grant read-only/u);
   expect(of("resolveAsk")).toHaveLength(1);
 });
 
 test.each(["answered", "failed"] as const)(
   "Other on a second ask stays editable and focused when the first submit is %s",
   async (result) => {
-    const response = delayedAnswer();
-    const { slot, of } = render(CAPTAIN, [decision, access], {
-      resolve: () => response.promise,
-    });
-    submitOther(await openOther(slot), "Read-only, for one day");
-    await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
-
+    const { slot, response } = await startOtherSubmit([decision, access], "Read-only, for one day");
     fireEvent.click(slot.getByRole("tab", { name: /Pick the cache/u }));
     const second = await openOther(slot);
-    fireEvent.change(second, { target: { value: "Use the shared cache" } });
-    const editableWhileFirstPending = !second.readOnly;
-    const canCancelWhileFirstPending = !slot
-      .getByRole("button", { name: "Cancel" })
-      .hasAttribute("disabled");
-    await act(async () => {
-      if (result === "failed") response.reject(new Error("Access answer failed"));
-      else response.resolve({ state: "answered", warnings: [] });
-    });
-
-    expect(document.activeElement).toBe(second);
-    expect(second.value).toBe("Use the shared cache");
+    U.change(second, "Use the shared cache");
+    const [editable, cancelable] = [!second.readOnly, !U.btn(slot, "Cancel").disabled];
+    await act(async () =>
+      result === "failed"
+        ? response.reject(new Error("Access answer failed"))
+        : response.resolve(ANSWERED),
+    );
+    U.focused(second);
+    expect([second.value, editable, cancelable]).toEqual(["Use the shared cache", true, true]);
     expect(slot.queryByText("Access answer failed")).toBeNull();
-    expect(editableWhileFirstPending).toBe(true);
-    expect(canCancelWhileFirstPending).toBe(true);
   },
 );
 
@@ -1719,78 +1445,77 @@ test("refresh removing the submitting editor restores focus and arms the next as
   const response = delayedAnswer();
   let recorded = false;
   const { slot, of } = render(CAPTAIN, () => [decision, ...(recorded ? [] : [access])], {
-    resolve: ({ askId }) =>
-      askId === access.id ? response.promise : Promise.resolve({ state: "answered", warnings: [] }),
+    resolve: ({ askId }) => (askId === access.id ? response.promise : Promise.resolve(ANSWERED)),
   });
   submitOther(await openOther(slot), "Read-only, for one day");
   await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
   recorded = true;
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+  await inv(slot);
   await waitFor(() => expect(slot.queryByRole("textbox")).toBeNull());
 
-  const next = slot.getByTestId("captain-needs-you");
-  expect(document.activeElement).toBe(next);
-  fireEvent.keyDown(next, { key: "2" });
+  const next = byId(slot, "captain-needs-you");
+  U.focused(next);
+  U.key(next, "2");
   await waitFor(() =>
     expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer: "SQLite" }),
   );
-  await act(async () => response.resolve({ state: "answered", warnings: [] }));
+  await act(async () => response.resolve(ANSWERED));
 });
 
 test.each([
-  { state: "empty", items: [] },
-  { state: "populated", items: [decision] },
-])("an asks refresh error reports stale status and keeps the $state queue", async ({ items }) => {
-  let failing = false;
-  const { slot } = render(CAPTAIN, () => {
-    if (failing) throw new Error("Asks RPC unavailable");
-    return items;
-  });
-  if (items.length) await slot.findByText("Pick the cache backend");
-  else await slot.findByText("All clear");
+  ["empty", []],
+  ["populated", [decision]],
+] as [string, QueueItem[]][])(
+  "an asks refresh error reports stale status and keeps the %s queue",
+  async (_state, items) => {
+    let failing = false;
+    const { slot } = render(CAPTAIN, () => {
+      if (failing) throw new Error("Asks RPC unavailable");
+      return items;
+    });
+    await slot.findByText(items.length ? "Pick the cache backend" : "All clear");
 
-  failing = true;
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  const stale = await slot.findByText("Couldn’t refresh asks");
-  expect(slot.queryByText("All clear")).toBeNull();
-  if (items.length) {
-    expect(slot.getByText("Pick the cache backend")).toBeDefined();
-  } else {
-    const icon = stale.parentElement?.querySelector("[data-icon]");
-    expect(icon?.getAttribute("data-icon")).toBe("AlertTriangle");
-    expect(icon?.className).toContain("text-warning-text");
-    expect(stale.className).toContain("font-medium");
-  }
+    failing = true;
+    await inv(slot);
+    const stale = await slot.findByText("Couldn’t refresh asks");
+    expect(slot.queryByText("All clear")).toBeNull();
+    if (items.length) {
+      expect(slot.getByText("Pick the cache backend")).toBeDefined();
+    } else {
+      const icon = stale.parentElement?.querySelector("[data-icon]");
+      expect(U.attr(icon, "data-icon")).toBe("AlertTriangle");
+      expect(icon?.className).toContain("text-warning-text");
+      expect(stale.className).toContain("font-medium");
+    }
 
-  failing = false;
-  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-  await waitFor(() => expect(slot.queryByText("Couldn’t refresh asks")).toBeNull());
-  if (!items.length) {
-    const label = await slot.findByText("All clear");
-    expect(label.parentElement?.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe(
-      DEFAULT_ICON_GLYPH,
-    );
-  }
-});
+    failing = false;
+    await inv(slot);
+    await waitFor(() => expect(slot.queryByText("Couldn’t refresh asks")).toBeNull());
+    if (!items.length) {
+      const label = await slot.findByText("All clear");
+      expect(U.attr(label.parentElement?.querySelector("[data-icon]"), "data-icon")).toBe(
+        DEFAULT_ICON_GLYPH,
+      );
+    }
+  },
+);
 
 test("clearing the final ask while crew is still loading leaves only an empty frame that overview-default hides", async () => {
   const { watchNewTabClicks } = await import("./overview-default.ts");
-  const controller = new AbortController();
-  const dispose = watchNewTabClicks(document, controller.signal);
-
-  const crewPromise = deferred<{ items: QueueItem[] }>();
+  const dispose = watchNewTabClicks(document, new AbortController().signal);
+  const crewPromise = A.deferred<{ items: QueueItem[] }>();
   let currentAsks: QueueItem[] = [decision];
-  const { slot } = renderCaptainBanner(banner, {
+  const { slot } = A.renderCaptainBanner(banner, {
     asks: () => currentAsks,
     rpc: { crew: () => crewPromise.promise },
   });
 
   // Ask renders while crew is still pending, mounting Queue and setting root.
-  await slot.findByTestId("captain-needs-you");
+  await findId(slot, "captain-needs-you");
   // Deferring the final ask clears items while crew has not resolved yet.
   currentAsks = [];
-  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "In 1 hour");
-  await waitFor(() => expect(slot.queryByTestId("captain-needs-you")).toBeNull());
+  snoozeWith(U.btn(slot, "Remind me later"), "In 1 hour");
+  await waitFor(() => expect(queryId(slot, "captain-needs-you")).toBeNull());
 
   // Wrap rendered children in BB's host <section aria-label="captain"> to verify
   // the overview-default CSS rule hides the card while only the hidden anchor and
@@ -1818,136 +1543,110 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
 test("useNow gates its 30s interval on document.visibilityState and active flag", () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);
-  let visibility: DocumentVisibilityState = "visible";
-  const original = Object.getOwnPropertyDescriptor(document, "visibilityState");
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    get: () => visibility,
-  });
-  function Clock({ active }: { active: boolean }) {
-    const now = useNow([], active);
-    return <span data-testid="now">{now}</span>;
-  }
+  const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const Clock = ({ active }: { active: boolean }) => (
+    <span data-testid="now">{useNow([], active)}</span>
+  );
   try {
     const view = rtlRender(<Clock active={true} />);
     const shown = () => Number(view.getByTestId("now").textContent);
-    const advance = (ms: number, nextVis?: DocumentVisibilityState) =>
+    const step = (ms: number, next?: DocumentVisibilityState) =>
       act(() => {
-        if (nextVis) {
-          visibility = nextVis;
+        if (next) {
+          vis.mockReturnValue(next);
           document.dispatchEvent(new Event("visibilitychange"));
         }
         if (ms) vi.advanceTimersByTime(ms);
       });
     expect(shown()).toBe(1_000_000);
     // Visible + active: ticks every 30s.
-    advance(30_000);
+    step(30_000);
     expect(shown()).toBe(1_030_000);
     // Hidden: stops ticking while hidden.
-    advance(120_000, "hidden");
+    step(120_000, "hidden");
     expect(shown()).toBe(1_030_000);
     // Becoming visible again refreshes immediately and resumes 30s interval.
-    advance(0, "visible");
+    step(0, "visible");
     expect(shown()).toBe(1_150_000);
-    advance(30_000);
+    step(30_000);
     expect(shown()).toBe(1_180_000);
     // Inactive surface: stops ticking even when document is visible.
     view.rerender(<Clock active={false} />);
-    advance(120_000);
+    step(120_000);
     expect(shown()).toBe(1_180_000);
     view.unmount();
   } finally {
-    if (original) Object.defineProperty(document, "visibilityState", original);
-    else delete (document as { visibilityState?: unknown }).visibilityState;
+    vis.mockRestore();
     vi.useRealTimers();
   }
 });
 
-const activeTasksFixture: CaptainTaskItem[] = [
-  makeTaskItem({
-    key: "BBP-155",
-    title: "Direct-ship script follow-ups",
-    status: "in_review",
-    ready: true,
-    crew: null,
-    updatedAt: NOW - 10_000,
-  }),
-  makeTaskItem({
-    key: "BBP-158",
-    title: "Ship asks show reviewable work",
-    status: "in_review",
-    crew: { threadId: "thr_review_158", role: "Review", state: "working" },
-    updatedAt: NOW - 20_000,
-  }),
-  makeTaskItem({
-    key: "BBP-162",
-    title: "Captain banner mobile layout",
-    crew: { threadId: "thr_impl_162", role: "Implement", state: "working" },
-    updatedAt: NOW - 30_000,
-  }),
-  makeTaskItem({
-    key: "BBP-170",
-    title: "Backlog item stays out of banner",
-    status: "todo",
-    crew: null,
-    updatedAt: NOW - 40_000,
-  }),
-];
+const crewRef = (
+  threadId: string,
+  state: NonNullable<CaptainTaskItem["crew"]>["state"],
+  role: "Implement" | "Review" = "Implement",
+  extra: Partial<NonNullable<CaptainTaskItem["crew"]>> = {},
+) => ({ threadId, role, state, ...extra });
 
-test("with no open ask and only todo/backlog tasks, the banner still reads All clear", async () => {
-  const { slot } = render(CAPTAIN, [], { tasks: [activeTasksFixture[3]!] });
+const activeTasksFixture: CaptainTaskItem[] = (
+  [
+    ["BBP-155", "Direct-ship script follow-ups", { status: "in_review", ready: true, crew: null }],
+    [
+      "BBP-158",
+      "Ship asks show reviewable work",
+      { status: "in_review", crew: crewRef("thr_review_158", "working", "Review") },
+    ],
+    ["BBP-162", "Captain banner mobile layout", { crew: crewRef("thr_impl_162", "working") }],
+    ["BBP-170", "Backlog item stays out of banner", { status: "todo", crew: null }],
+  ] as [string, string, Partial<CaptainTaskItem>][]
+).map(([k, title, extra], i) =>
+  A.makeTaskItem({ key: k, title, updatedAt: NOW - (i + 1) * 10_000, ...extra }),
+);
+
+test("todo-only tasks read All clear; open asks take priority over in-progress rows", async () => {
+  const { slot } = renderTasks([activeTasksFixture[3]!]);
   await slot.findByText("All clear");
-  expect(slot.queryByTestId("captain-in-progress")).toBeNull();
+  expect(queryId(slot, "captain-in-progress")).toBeNull();
+  cleanup();
+
+  const open = await renderCard([decision], { tasks: activeTasksFixture });
+  expect(open.slot.getByText("Pick the cache backend")).toBeDefined();
+  U.noBtns(open.card, /in progress/u);
+  expect(queryId(open.slot, "captain-in-progress-list")).toBeNull();
 });
 
 test("with no open ask, in-progress and in-review tasks replace All clear and open their task or crew thread", async () => {
-  const { slot } = render(CAPTAIN, [], { tasks: activeTasksFixture });
-  const section = await slot.findByTestId("captain-in-progress");
+  const { slot, list } = await renderList(activeTasksFixture);
   expect(slot.queryByText("All clear")).toBeNull();
-  expect(section.textContent).toContain("In progress");
-  expect(section.textContent).toContain("3");
-
-  const list = slot.getByTestId("captain-in-progress-list");
-  expect(list.textContent).toContain("BBP-155");
+  U.hasText(byId(slot, "captain-in-progress"), "In progress", "3");
+  U.hasText(list, "BBP-155", "BBP-158", "Reviewing", "BBP-162", "Working");
   expect(within(list).getByTitle("Waiting on ship").textContent).toBe("Ready");
-  expect(list.textContent).toContain("BBP-158");
-  expect(list.textContent).toContain("Reviewing");
-  expect(list.textContent).toContain("BBP-162");
-  expect(list.textContent).toContain("Working");
-  expect(list.textContent).not.toContain("BBP-170");
+  U.noText(list, "BBP-170");
 
-  // Task link opens the task in Tasks.
-  const taskLink = slot.getByRole("link", { name: /BBP-162/u });
-  expect(taskLink.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-162");
-
-  // Crew button opens the crew thread.
-  fireEvent.click(slot.getByRole("button", { name: /open BBP-162's Implement thread/u }));
-  expect(slot.inspection.navigateCalls).toEqual([
-    expect.objectContaining({ method: "toThread", threadId: "thr_impl_162" }),
-  ]);
+  // Task link opens the task in Tasks; crew button opens the crew thread.
+  expect(link(slot, /BBP-162/u).getAttribute("href")).toBe(taskHref("BBP-162"));
+  U.clickBtn(slot, /open BBP-162's Implement thread/u);
+  expectToThread(slot, "thr_impl_162");
 
   // Header collapses and re-expands the list; Overview still opens the Overview tab.
-  const toggle = slot.getByRole("button", { name: /In progress 3/u });
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const toggle = U.btn(slot, /In progress 3/u);
+  expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
+  expect(U.expanded(toggle)).toBe("false");
+  expect(queryId(slot, "captain-in-progress-list")).toBeNull();
   fireEvent.click(toggle);
-  expect(slot.getByTestId("captain-in-progress-list")).toBeDefined();
-
-  fireEvent.click(slot.getByRole("button", { name: "Overview" }));
+  expect(byId(slot, "captain-in-progress-list")).toBeDefined();
+  U.clickBtn(slot, "Overview");
   expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
 });
 
-const PR_CHANGE_KEY = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-203";
 const PR_CHANGE_HREF =
   "/plugins/source-control/source-control/c/gh%253Asmsunarto%252Fbb-plugins%253Asmsunarto%253Ascott%252Fbbp-203/overview";
 const DIRECT_COMPARE_HREF =
   "https://github.com/smsunarto/bb-plugins/compare/main...0123456789abcdef0123456789abcdef01234567";
-
 const PR_LINK = {
   kind: "change",
-  key: PR_CHANGE_KEY,
+  key: "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-203",
   href: PR_CHANGE_HREF,
   label: "PR #42",
 } as const;
@@ -1956,43 +1655,35 @@ const DIRECT_LINK = {
   href: DIRECT_COMPARE_HREF,
   label: "main...0123456",
 } as const;
+const [PR_42, PR_43] = [U.pr(42), U.pr(43)];
 
-function waitingOnShip(key: string, overrides: Partial<CaptainTaskItem> = {}): CaptainTaskItem {
-  return {
-    key,
-    title: `${key} waits on ship`,
-    status: "in_review",
-    ready: true,
-    crew: null,
-    updatedAt: NOW - 5_000,
-    ...overrides,
-  };
-}
+const waitingOnShip = (k: string, o: Partial<CaptainTaskItem> = {}): CaptainTaskItem => ({
+  key: k,
+  title: `${k} waits on ship`,
+  status: "in_review",
+  ready: true,
+  crew: null,
+  updatedAt: NOW - 5_000,
+  ...o,
+});
 
 test("a waiting-on-ship row opens its change: the Source Control page for a PR, the pinned compare for a direct ship", async () => {
-  const { slot } = render(CAPTAIN, [], {
-    tasks: [
-      waitingOnShip("BBP-301", { sourceControl: PR_LINK }),
-      waitingOnShip("BBP-302", {
-        crew: { threadId: "thr_impl_302", role: "Implement", state: "idle" },
-        sourceControl: DIRECT_LINK,
-      }),
-    ],
-  });
-  await slot.findByTestId("captain-in-progress-list");
-
-  const pr = slot.getByRole("link", { name: /BBP-301/u });
-  expect(pr.getAttribute("href")).toBe(PR_CHANGE_HREF);
-  expect(pr.getAttribute("title")).toContain("Open PR #42 in Source Control");
-  const direct = slot.getByRole("link", { name: /BBP-302/u });
-  expect(direct.getAttribute("href")).toBe(DIRECT_COMPARE_HREF);
+  const { slot } = await renderList([
+    waitingOnShip("BBP-301", { sourceControl: PR_LINK }),
+    waitingOnShip("BBP-302", { crew: crewRef("thr_impl_302", "idle"), sourceControl: DIRECT_LINK }),
+  ]);
+  const [prRow, direct] = [link(slot, /BBP-301/u), link(slot, /BBP-302/u)];
+  expect([prRow.getAttribute("href"), direct.getAttribute("href")]).toEqual([
+    PR_CHANGE_HREF,
+    DIRECT_COMPARE_HREF,
+  ]);
+  expect(prRow.getAttribute("title")).toContain("Open PR #42 in Source Control");
   expect(direct.getAttribute("title")).toContain("Compare main...0123456 on GitHub");
 
-  // Each opens through bb, so the external compare never navigates bb away.
-  fireEvent.click(pr);
+  // Each opens through bb, so the external compare never navigates bb away; crew control still opens crew thread.
+  fireEvent.click(prRow);
   fireEvent.click(direct);
-  // The crew control still opens the crew thread.
-  fireEvent.click(slot.getByRole("button", { name: /open BBP-302's Implement thread/u }));
+  U.clickBtn(slot, /open BBP-302's Implement thread/u);
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "openUrl", url: PR_CHANGE_HREF },
     { method: "openUrl", url: DIRECT_COMPARE_HREF },
@@ -2001,220 +1692,180 @@ test("a waiting-on-ship row opens its change: the Source Control page for a PR, 
 });
 
 test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link and open their task or compare", async () => {
-  const { slot } = render(CAPTAIN, [], {
-    tasks: [
-      waitingOnShip("BBP-341", { sourceControl: DIRECT_LINK }),
-      waitingOnShip("BBP-342"),
-      waitingOnShip("BBP-312", {
-        crew: { threadId: "thr_impl_312", role: "Implement", state: "working" },
-        sourceControl: PR_LINK,
-        pullRequests: [PR_42],
-      }),
-      waitingOnShip("BBP-314", {
-        crew: { threadId: "thr_impl_314", role: "Implement", state: "needs-input" },
-        sourceControl: PR_LINK,
-      }),
-      waitingOnShip("BBP-315", {
-        crew: { threadId: "thr_impl_315", role: "Implement", state: "errored" },
-        sourceControl: DIRECT_LINK,
-      }),
-      waitingOnShip("BBP-344", {
-        ready: false,
-        status: "in_progress",
-        sourceControl: PR_LINK,
-        pullRequests: [PR_42],
-      }),
-    ],
-  });
-  await slot.findByTestId("captain-in-progress-list");
-  expect(slot.queryByTestId("captain-task-pr-link")).toBeNull();
+  const { slot } = await renderList([
+    waitingOnShip("BBP-341", { sourceControl: DIRECT_LINK }),
+    waitingOnShip("BBP-342"),
+    waitingOnShip("BBP-312", {
+      crew: crewRef("thr_impl_312", "working"),
+      sourceControl: PR_LINK,
+      pullRequests: [PR_42],
+    }),
+    waitingOnShip("BBP-314", {
+      crew: crewRef("thr_impl_314", "needs-input"),
+      sourceControl: PR_LINK,
+    }),
+    waitingOnShip("BBP-315", {
+      crew: crewRef("thr_impl_315", "errored"),
+      sourceControl: DIRECT_LINK,
+    }),
+    waitingOnShip("BBP-344", {
+      ready: false,
+      status: "in_progress",
+      sourceControl: PR_LINK,
+      pullRequests: [PR_42],
+    }),
+  ]);
+  expect(queryId(slot, "captain-task-pr-link")).toBeNull();
   expect(slot.queryByRole("link", { name: /on GitHub/u })).toBeNull();
 
-  const expected = {
-    "BBP-341": DIRECT_COMPARE_HREF,
-    "BBP-342": "/plugins/scott-tasks/tasks/task/BBP-342",
-    "BBP-312": "/plugins/scott-tasks/tasks/task/BBP-312",
-    "BBP-314": "/plugins/scott-tasks/tasks/task/BBP-314",
-    "BBP-315": "/plugins/scott-tasks/tasks/task/BBP-315",
-    "BBP-344": "/plugins/scott-tasks/tasks/task/BBP-344",
-  };
-  for (const [key, href] of Object.entries(expected)) {
-    const row = slot.getByRole("link", { name: new RegExp(key, "u") });
-    expect(row.getAttribute("href")).toBe(href);
+  const keys = ["BBP-341", "BBP-342", "BBP-312", "BBP-314", "BBP-315", "BBP-344"];
+  const urls = keys.map((k) => (k === "BBP-341" ? DIRECT_COMPARE_HREF : taskHref(k)));
+  keys.forEach((k, i) => {
+    const row = link(slot, new RegExp(k, "u"));
+    expect(row.getAttribute("href")).toBe(urls[i]);
     fireEvent.click(row);
-  }
-  expect(slot.inspection.navigateCalls).toEqual(
-    Object.values(expected).map((url) => ({ method: "openUrl", url })),
-  );
+  });
+  U.openUrls(slot, ...urls);
 });
 
-test("the waiting-on-ship tooltip names the change without advertising a task destination", async () => {
-  const { slot } = render(CAPTAIN, [], {
-    tasks: [
-      waitingOnShip("BBP-321", {
-        sourceControl: PR_LINK,
-        taskUrl: "https://linear.app/example/issue/BBP-321",
-      }),
-    ],
-  });
+test("waiting-on-ship row keeps focus when its change link arrives, and its tooltip names the change", async () => {
+  let changeLink: CaptainTaskItem["sourceControl"];
+  const { slot } = renderTasks(() => [
+    waitingOnShip(
+      "BBP-321",
+      changeLink === undefined
+        ? {}
+        : { sourceControl: changeLink, taskUrl: "https://linear.app/example/issue/BBP-321" },
+    ),
+  ]);
   const row = await slot.findByRole("link", { name: /BBP-321/u });
-  expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF);
+  expect(U.attr(row, "href")).toBe(taskHref("BBP-321"));
+  row.focus();
+  U.focused(row);
+
+  changeLink = PR_LINK;
+  await inv(slot, activeTasksTag(CAPTAIN));
+  await waitFor(() => expect(U.attr(row, "href")).toBe(PR_CHANGE_HREF));
+  expect(link(slot, /BBP-321/u)).toBe(row);
+  U.focused(row);
   expect(row.title).not.toMatch(/Open BBP-321 in (Linear|Tasks)/u);
   expect(row.title).toContain("Source Control");
 });
-test("a focused waiting-on-ship row keeps focus when its change link arrives", async () => {
-  let link: CaptainTaskItem["sourceControl"];
-  const { slot } = render(CAPTAIN, [], {
-    tasks: () => [waitingOnShip("BBP-321", link === undefined ? {} : { sourceControl: link })],
-  });
-  const row = await slot.findByRole("link", { name: /BBP-321/u });
-  expect(row.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-321");
-  row.focus();
-  expect(document.activeElement).toBe(row);
-
-  link = PR_LINK;
-  await slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
-  await waitFor(() => expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF));
-  expect(slot.getByRole("link", { name: /BBP-321/u })).toBe(row);
-  expect(document.activeElement).toBe(row);
-});
-
-const PR_42 = { number: 42, url: "https://github.com/smsunarto/bb-plugins/pull/42" } as const;
 
 test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, beside the row link", async () => {
-  const { slot } = render(CAPTAIN, [], {
-    tasks: [
-      waitingOnShip("BBP-331", { sourceControl: PR_LINK, pullRequests: [PR_42] }),
-      waitingOnShip("BBP-332", {
-        crew: { threadId: "thr_impl_332", role: "Implement", state: "idle" },
-        sourceControl: PR_LINK,
-        pullRequests: [{ number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" }],
-      }),
-    ],
-  });
-  await slot.findByTestId("captain-in-progress-list");
-
-  const row = slot.getByRole("link", { name: /BBP-331/u });
-  const pr = slot.getByRole("link", { name: "PR #42 on GitHub" });
-  expect(pr.getAttribute("data-testid")).toBe("captain-task-pr-link");
+  const { slot } = await renderList([
+    waitingOnShip("BBP-331", { sourceControl: PR_LINK, pullRequests: [PR_42] }),
+    waitingOnShip("BBP-332", {
+      crew: crewRef("thr_impl_332", "idle"),
+      sourceControl: PR_LINK,
+      pullRequests: [U.pr(377)],
+    }),
+  ]);
+  const [row, prLink] = [link(slot, /BBP-331/u), link(slot, "PR #42 on GitHub")];
+  expect(prLink.getAttribute("data-testid")).toBe("captain-task-pr-link");
   // One PR: no overflow.
-  expect(slot.queryByTestId("captain-task-pr-overflow")).toBeNull();
+  expect(queryId(slot, "captain-task-pr-overflow")).toBeNull();
   // An explicit target keeps the anchor browser-owned: github.com opens in the browser, not in bb.
-  expectBrowserLink(pr, PR_42.url);
-  expect(pr.textContent).toBe("PR #42");
+  expectBrowserLink(prLink, PR_42.url);
+  expect(prLink.textContent).toBe("PR #42");
   // The row still opens its change.
   expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF);
   // A sibling after the row link, never nested in it: its own focus stop, in reading order.
-  expect(row.contains(pr)).toBe(false);
-  expect(pr.parentElement).toBe(row.parentElement);
-  expectFollows(row, pr);
-  pr.focus();
-  expect(document.activeElement).toBe(pr);
+  expect(row.contains(prLink)).toBe(false);
+  expect(prLink.parentElement).toBe(row.parentElement);
+  U.follows(row, prLink);
+  prLink.focus();
+  expect(document.activeElement).toBe(prLink);
   row.focus();
   expect(document.activeElement).toBe(row);
 
   // The PR link uses the banner's press/hover tokens and stays shrink-0 beside the truncating title.
-  for (const token of `${TEXT_ACTION_PRESS} ${TAP} shrink-0`.split(" ")) {
-    expect(pr.classList.contains(token)).toBe(true);
-  }
+  U.tokens(prLink, `${TEXT_ACTION_PRESS} ${TAP} shrink-0`);
   expect(slot.getByText("BBP-331 waits on ship").classList.contains("truncate")).toBe(true);
   // Clicking the PR link opens no row: bb records no navigation of its own.
-  fireEvent.click(pr);
+  fireEvent.click(prLink);
   expect(slot.inspection.navigateCalls).toEqual([]);
 
   // With a crew, the PR link still ends the row, after the crew control.
-  const crewRow = slot.getByRole("link", { name: /BBP-332/u });
-  const crewPr = slot.getByRole("link", { name: "PR #377 on GitHub" });
-  const crewButton = slot.getByRole("button", { name: /open BBP-332's Implement thread/u });
-  expectFollows(crewRow, crewButton);
-  expectFollows(crewButton, crewPr);
+  const [crewRow, crewPr, crewButton] = [
+    link(slot, /BBP-332/u),
+    link(slot, "PR #377 on GitHub"),
+    U.btn(slot, /open BBP-332's Implement thread/u),
+  ];
+  U.follows(crewRow, crewButton);
+  U.follows(crewButton, crewPr);
   expect(crewPr.parentElement?.lastElementChild).toBe(crewPr);
   fireEvent.click(crewPr);
   fireEvent.click(crewRow);
-  expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: PR_CHANGE_HREF }]);
+  U.openUrls(slot, PR_CHANGE_HREF);
 });
 
-const PR_43 = { number: 43, url: "https://github.com/smsunarto/bb-plugins/pull/43" } as const;
-
 test("a row with several candidate PRs links the first and lists every one behind +N", async () => {
-  const { slot } = render(CAPTAIN, [], {
-    tasks: [waitingOnShip("BBP-335", { sourceControl: PR_LINK, pullRequests: [PR_42, PR_43] })],
-  });
-  await slot.findByTestId("captain-in-progress-list");
-
-  const row = slot.getByRole("link", { name: /BBP-335/u });
-  const first = slot.getByRole("link", { name: "PR #42 on GitHub" });
+  const { slot } = await renderList([
+    waitingOnShip("BBP-335", { sourceControl: PR_LINK, pullRequests: [PR_42, PR_43] }),
+  ]);
+  const [row, first, more] = [
+    link(slot, /BBP-335/u),
+    link(slot, "PR #42 on GitHub"),
+    U.btn(slot, "+1 more PR: #43"),
+  ];
   expect(isSdkUrlLink(first)).toBe(true);
   expect(first.textContent).toBe("PR #42");
   expect(slot.queryByRole("link", { name: "PR #43 on GitHub" })).toBeNull();
-
-  const more = slot.getByRole("button", { name: "+1 more PR: #43" });
   expect(more.textContent).toBe("+1");
   expect(more.getAttribute("aria-haspopup")).toBe("menu");
-  for (const token of `${TEXT_ACTION_PRESS} ${TAP}`.split(" ")) {
-    expect(more.classList.contains(token)).toBe(true);
-  }
+  U.tokens(more, `${TEXT_ACTION_PRESS} ${TAP}`);
   // Both are siblings after the row link, in reading order, each its own focus stop.
   expect(row.contains(first) || row.contains(more)).toBe(false);
-  expectFollows(first, more);
+  U.follows(first, more);
   expect(more.parentElement?.lastElementChild).toBe(more);
 
   act(() => more.focus());
-  fireEvent.keyDown(more, { key: "Enter" });
+  U.key(more, "Enter");
   const items = within(document.body).getAllByRole("menuitem");
-  expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
+  expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([
     "PR #42 on GitHub",
     "PR #43 on GitHub",
   ]);
-  for (const [item, pr] of items.map((item, index) => [item, [PR_42, PR_43][index]!] as const)) {
-    expectBrowserLink(item, pr.url);
-  }
+  items.forEach((item, i) => expectBrowserLink(item, [PR_42, PR_43][i]!.url));
   // Each opens in the browser: bb records no navigation, and the row does not open.
   fireEvent.click(items[1]!);
   fireEvent.click(first);
   expect(slot.inspection.navigateCalls).toEqual([]);
 });
 
-test("when an ask is open, it takes priority and the header offers no in-progress toggle; Overview keeps the tasks", async () => {
-  const { slot, card } = await renderCard([decision], { tasks: activeTasksFixture });
-  expect(slot.getByText("Pick the cache backend")).toBeDefined();
-  expect(within(card).queryByRole("button", { name: /in progress/u })).toBeNull();
-  expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
-});
-
 test("loading, failed, and incomplete activeTasks states never falsely report All clear", async () => {
+  const fromListing = (tasksListing: NonNullable<RenderOpts["tasksListing"]>) =>
+    render(CAPTAIN, [], { tasksListing }).slot;
   // Loading state reserves the row with aria-busy and never shows All clear.
-  const pendingTasks = deferred<ActiveTasksListing>();
-  const loadingView = render(CAPTAIN, [], { tasksListing: () => pendingTasks.promise });
-  expect(
-    (await loadingView.slot.findByTestId("captain-tasks-loading")).getAttribute("aria-busy"),
-  ).toBe("true");
-  expect(loadingView.slot.queryByText("All clear")).toBeNull();
+  const pendingTasks = A.deferred<ActiveTasksListing>();
+  const loadingSlot = fromListing(() => pendingTasks.promise);
+  expect(U.attr(await findId(loadingSlot, "captain-tasks-loading"), "aria-busy")).toBe("true");
+  expect(loadingSlot.queryByText("All clear")).toBeNull();
   pendingTasks.resolve(activeListing());
-  await loadingView.slot.findByText("All clear");
+  await loadingSlot.findByText("All clear");
   cleanup();
 
   // Failed initial read (including unknown_method from a stale server) shows error with Retry and recovers.
   let shouldFail: "error" | "unknown_method" | false = "unknown_method";
-  const failedView = render(CAPTAIN, [], {
-    tasksListing: () => {
-      if (shouldFail === "unknown_method") {
-        throw Object.assign(new Error('rpc method "activeTasks" is not registered'), {
-          code: "unknown_method",
-        });
-      }
-      if (shouldFail === "error") throw new Error("Tasks did not answer");
-      return activeListing();
-    },
+  const failedSlot = fromListing(() => {
+    if (shouldFail === "unknown_method")
+      throw Object.assign(new Error('rpc method "activeTasks" is not registered'), {
+        code: "unknown_method",
+      });
+    if (shouldFail === "error") throw new Error("Tasks did not answer");
+    return activeListing();
   });
-  await failedView.slot.findByText("Couldn’t load tasks");
-  expect(failedView.slot.queryByText("All clear")).toBeNull();
-  shouldFail = "error";
-  fireEvent.click(failedView.slot.getByRole("button", { name: "Retry" }));
-  await failedView.slot.findByText("Couldn’t load tasks");
-  shouldFail = false;
-  fireEvent.click(failedView.slot.getByRole("button", { name: "Retry" }));
-  await failedView.slot.findByText("All clear");
+  await failedSlot.findByText("Couldn’t load tasks");
+  expect(failedSlot.queryByText("All clear")).toBeNull();
+  for (const [nextFail, expected] of [
+    ["error", "Couldn’t load tasks"],
+    [false, "All clear"],
+  ] as const) {
+    shouldFail = nextFail;
+    U.clickBtn(failedSlot, "Retry");
+    await failedSlot.findByText(expected);
+  }
   cleanup();
 
   // Incomplete states with no active tasks never claim All clear.
@@ -2222,187 +1873,131 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
     [activeListing({ unavailable: ["WebApp"] }), "Couldn’t load WebApp"],
     [activeListing({ crewError: "crew snapshot timed out" }), "Crew unavailable"],
   ] as const) {
-    const view = render(CAPTAIN, [], { tasksListing: () => listing });
-    await view.slot.findByText(expected);
-    expect(view.slot.queryByText("All clear")).toBeNull();
+    const view = fromListing(() => listing);
+    await view.findByText(expected);
+    expect(view.queryByText("All clear")).toBeNull();
     cleanup();
   }
 
   // Active tasks with crewError still list the tasks and label Crew unavailable.
-  const partialView = render(CAPTAIN, [], {
-    tasksListing: () =>
-      activeListing({
-        tasks: [{ ...activeTasksFixture[2]!, crew: null }],
-        total: 1,
-        crewError: "bb threads offline",
-      }),
-  });
-  const list = await partialView.slot.findByTestId("captain-in-progress-list");
-  expect(list.textContent).toContain("Crew unavailable");
-  expect(list.textContent).toContain("BBP-162");
+  const partialSlot = fromListing(() =>
+    activeListing({
+      tasks: [{ ...activeTasksFixture[2]!, crew: null }],
+      total: 1,
+      crewError: "bb threads offline",
+    }),
+  );
+  U.hasText(await findId(partialSlot, "captain-in-progress-list"), "Crew unavailable", "BBP-162");
 });
 
 test("active tasks preserve server order and label errored, needs-input, ship, and working states", async () => {
-  const orderedFromServer: CaptainTaskItem[] = [
+  const ordered: CaptainTaskItem[] = (
     [
-      "BBP-205",
-      "Errored crew run",
-      { crew: { threadId: "thr_err", role: "Implement", state: "errored" } },
-    ],
-    [
-      "BBP-204",
-      "Needs user input",
-      { crew: { threadId: "thr_ni", role: "Implement", state: "needs-input" } },
-    ],
-    ["BBP-203", "Ready to ship", { status: "in_review", ready: true, crew: null }],
-    [
-      "BBP-202",
-      "Implement running",
-      { crew: { threadId: "thr_w", role: "Implement", state: "working" } },
-    ],
-    ["BBP-201", "Plain in progress", { crew: null }],
-  ].map(([key, title, extra], i) =>
-    makeTaskItem({
-      key: key as string,
-      title: title as string,
-      updatedAt: NOW - (5 - i) * 1_000,
-      ...(extra as Partial<CaptainTaskItem>),
-    }),
+      ["BBP-205", "Errored crew run", { crew: crewRef("thr_err", "errored") }],
+      ["BBP-204", "Needs user input", { crew: crewRef("thr_ni", "needs-input") }],
+      ["BBP-203", "Ready to ship", { status: "in_review", ready: true, crew: null }],
+      ["BBP-202", "Implement running", { crew: crewRef("thr_w", "working") }],
+      ["BBP-201", "Plain in progress", { crew: null }],
+    ] as [string, string, Partial<CaptainTaskItem>][]
+  ).map(([k, title, extra], i) =>
+    A.makeTaskItem({ key: k, title, updatedAt: NOW - (5 - i) * 1_000, ...extra }),
   );
-  const { slot } = render(CAPTAIN, [], { tasks: orderedFromServer });
-  const list = await slot.findByTestId("captain-in-progress-list");
-  const links = Array.from(list.querySelectorAll("a"));
-  expect(links.map((link) => link.getAttribute("href"))).toEqual([
-    "/plugins/scott-tasks/tasks/task/BBP-205",
-    "/plugins/scott-tasks/tasks/task/BBP-204",
-    "/plugins/scott-tasks/tasks/task/BBP-203",
-    "/plugins/scott-tasks/tasks/task/BBP-202",
-    "/plugins/scott-tasks/tasks/task/BBP-201",
-  ]);
-  expect(
-    slot.getByRole("button", { name: "Errored: open BBP-205's Implement thread" }),
-  ).toBeDefined();
-  expect(
-    slot.getByRole("button", { name: "Needs you: open BBP-204's Implement thread" }),
-  ).toBeDefined();
+  const { slot, list } = await renderList(ordered);
+  expect([...list.querySelectorAll("a")].map((a) => U.attr(a, "href"))).toEqual(
+    ordered.map((t) => taskHref(t.key)),
+  );
+  expect(U.btn(slot, "Errored: open BBP-205's Implement thread")).toBeDefined();
+  expect(U.btn(slot, "Needs you: open BBP-204's Implement thread")).toBeDefined();
   // The short status shows; the full wording stays in its tooltip.
   expect(slot.getByTitle("Waiting on ship").textContent).toBe("Ready");
-  expect(
-    slot.getByRole("link", { name: /^BBP-203 Ready to ship ?Ready$/u }).getAttribute("href"),
-  ).toBe("/plugins/scott-tasks/tasks/task/BBP-203");
-  fireEvent.click(slot.getByRole("button", { name: "Working: open BBP-202's Implement thread" }));
-  expect(slot.inspection.navigateCalls).toEqual([
-    expect.objectContaining({ method: "toThread", threadId: "thr_w" }),
-  ]);
+  expect(U.attr(link(slot, /^BBP-203 Ready to ship ?Ready$/u), "href")).toBe(taskHref("BBP-203"));
+  U.clickBtn(slot, "Working: open BBP-202's Implement thread");
+  expectToThread(slot, "thr_w");
 });
 
-test("collapsed list header surfaces degraded cues and Retry", async () => {
+test("collapsed list header surfaces degraded cues and Retry, and unmounting a focused row returns focus", async () => {
   // 1. Collapsed idle list still surfaces a refresh failure cue in the header.
   let failRefresh = false;
-  const idle = render(CAPTAIN, [], {
-    tasks: activeTasksFixture,
-    tasksFails: () => failRefresh,
-  });
-  const headerToggle = await idle.slot.findByRole("button", { name: /In progress 3/u });
+  let idleTasks: CaptainTaskItem[] = activeTasksFixture;
+  const { slot } = renderTasks(() => idleTasks, { tasksFails: () => failRefresh });
+  const headerToggle = await U.findBtn(slot, /In progress 3/u);
   fireEvent.click(headerToggle);
-  expect(headerToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(U.expanded(headerToggle)).toBe("false");
   failRefresh = true;
-  await idle.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
-  await waitFor(() => expect(headerToggle.textContent).toContain("Couldn’t refresh tasks"));
+  await inv(slot, activeTasksTag(CAPTAIN));
+  await waitFor(() => U.hasText(headerToggle, "Couldn’t refresh tasks"));
   // Expanding shows the Retry control and recovers.
   fireEvent.click(headerToggle);
   failRefresh = false;
-  fireEvent.click(idle.slot.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(headerToggle.textContent).not.toContain("Couldn’t refresh tasks"));
+  U.clickBtn(slot, "Retry");
+  await waitFor(() => U.noText(headerToggle, "Couldn’t refresh tasks"));
+
+  const rowLink = await slot.findByRole("link", { name: /BBP-162/u });
+  const bannerFrame = slot.container.querySelector('[data-bb-plugin="captain"]')!;
+  rowLink.focus();
+  U.focused(rowLink);
+  idleTasks = [];
+  await inv(slot, activeTasksTag(CAPTAIN));
+  await slot.findByText("All clear");
+  U.focused(bannerFrame);
 });
 
 test("loading placeholder reserves rows using saved collapse state and last known count", async () => {
-  const pendingListing = () => new Promise<ActiveTasksListing>(() => undefined);
+  const pending = () => new Promise<ActiveTasksListing>(() => undefined);
   // First load records 3 active tasks; collapse then expand preserves lastCount=3.
-  const first = render(CAPTAIN, [], { tasks: activeTasksFixture });
-  const toggle = await first.slot.findByRole("button", { name: /In progress 3/u });
+  const toggle = await U.findBtn(renderTasks(activeTasksFixture).slot, /In progress 3/u);
   fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(U.expanded(toggle)).toBe("false");
   fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(U.expanded(toggle)).toBe("true");
   cleanup();
 
   // Next mount while loading reserves 3 shimmer rows (matching expanded state).
-  const loadingExpanded = render(CAPTAIN, [], { tasksListing: pendingListing });
-  const expandedRows = await loadingExpanded.slot.findByTestId("captain-tasks-loading-rows");
-  expect(expandedRows.querySelectorAll("li")).toHaveLength(3);
+  const exp = await findId(
+    render(CAPTAIN, [], { tasksListing: pending }).slot,
+    "captain-tasks-loading-rows",
+  );
+  expect(exp.querySelectorAll("li")).toHaveLength(3);
   cleanup();
 
   // Collapsing saves open=false; next mount while loading reserves only the header row.
-  const collapse = render(CAPTAIN, [], { tasks: activeTasksFixture });
-  fireEvent.click(await collapse.slot.findByRole("button", { name: /In progress 3/u }));
+  await U.clickFound(renderTasks(activeTasksFixture).slot, /In progress 3/u);
   cleanup();
-
-  const loadingCollapsed = render(CAPTAIN, [], { tasksListing: pendingListing });
-  await loadingCollapsed.slot.findByTestId("captain-tasks-loading");
-  expect(loadingCollapsed.slot.queryByTestId("captain-tasks-loading-rows")).toBeNull();
+  const loadingCollapsed = render(CAPTAIN, [], { tasksListing: pending }).slot;
+  await findId(loadingCollapsed, "captain-tasks-loading");
+  expect(queryId(loadingCollapsed, "captain-tasks-loading-rows")).toBeNull();
 });
 
 test("in-progress collapse state persists per Captain thread across count changes and remounts", async () => {
+  const captains = [CAPTAIN, "thr_other_cap"];
   let currentTasks: CaptainTaskItem[] = activeTasksFixture;
-  const first = render(CAPTAIN, [], {
-    captains: [CAPTAIN, "thr_other_cap"],
-    tasks: () => currentTasks,
-  });
-  const toggle = await first.slot.findByRole("button", { name: /In progress 3/u });
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const first = renderTasks(() => currentTasks, { captains });
+  const toggle = await U.findBtn(first.slot, /In progress 3/u);
+  expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(U.expanded(toggle)).toBe("false");
 
   // Repro B: receiving a new active task count after collapse must not restore open=true.
   currentTasks = [
     ...activeTasksFixture,
     { ...activeTasksFixture[2]!, key: "BBP-199", title: "Fourth active task" },
   ];
-  await first.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
-  await first.slot.findByRole("button", { name: /In progress 4/u });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await inv(first.slot, activeTasksTag(CAPTAIN));
+  await U.findBtn(first.slot, /In progress 4/u);
+  expect(U.expanded(toggle)).toBe("false");
   cleanup();
 
   // Remounting the same Captain keeps the list collapsed; another Captain starts expanded.
-  const remount = render(CAPTAIN, [], {
-    captains: [CAPTAIN, "thr_other_cap"],
-    tasks: () => currentTasks,
-  });
-  expect(
-    (await remount.slot.findByRole("button", { name: /In progress 4/u })).getAttribute(
-      "aria-expanded",
-    ),
-  ).toBe("false");
-  expect(remount.slot.queryByTestId("captain-in-progress-list")).toBeNull();
+  const remount = renderTasks(() => currentTasks, { captains }).slot;
+  expect(U.expanded(await U.findBtn(remount, /In progress 4/u))).toBe("false");
+  expect(queryId(remount, "captain-in-progress-list")).toBeNull();
   cleanup();
-
-  const other = render("thr_other_cap", [], {
-    captains: [CAPTAIN, "thr_other_cap"],
-    tasks: activeTasksFixture,
-  });
-  expect(
-    (await other.slot.findByRole("button", { name: /In progress 3/u })).getAttribute(
-      "aria-expanded",
-    ),
-  ).toBe("true");
-});
-
-test("a focused task row unmounting returns focus to the banner frame", async () => {
-  let idleTasks: CaptainTaskItem[] = activeTasksFixture;
-  const rowFocus = render(CAPTAIN, [], { tasks: () => idleTasks });
-  const rowLink = await rowFocus.slot.findByRole("link", { name: /BBP-162/u });
-  const bannerFrame = rowFocus.slot.container.querySelector('[data-bb-plugin="captain"]')!;
-  rowLink.focus();
-  expect(document.activeElement).toBe(rowLink);
-  idleTasks = [];
-  await rowFocus.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
-  await rowFocus.slot.findByText("All clear");
-  expect(document.activeElement).toBe(bannerFrame);
+  const other = render("thr_other_cap", [], { captains, tasks: activeTasksFixture }).slot;
+  expect(U.expanded(await U.findBtn(other, /In progress 3/u))).toBe("true");
 });
 
 test("blocked crew item outranks asks, opens its thread, and exposes Remind me later without Other", async () => {
-  const blocked = makeBlocked({
+  const blocked = A.makeBlocked({
     key: "blocked:int_mobile",
     threadId: "thr_crew_m",
     title: "secrets request: API_KEY",
@@ -2410,32 +2005,23 @@ test("blocked crew item outranks asks, opens its thread, and exposes Remind me l
     task: "BBP-162",
     since: NOW - 10_000,
   });
-  const { slot, calls } = await renderCard([decision], { crew: [blocked] });
-  expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
-  fireEvent.click(slot.getByRole("button", { name: "Open thread" }));
-  expect(slot.inspection.navigateCalls).toEqual([
-    expect.objectContaining({ method: "toThread", threadId: "thr_crew_m" }),
-  ]);
-  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "In 1 hour");
-  await waitFor(() =>
-    expect(calls).toContainEqual({
-      method: "defer",
-      input: {
-        captainId: CAPTAIN,
-        key: "blocked:int_mobile",
-        action: "later",
-        until: expect.any(Number),
-      },
-    }),
-  );
+  const { slot, inputsOf } = await renderCard([decision], { crew: [blocked] });
+  U.noBtns(slot, "Other…");
+  U.clickBtn(slot, "Open thread");
+  expectToThread(slot, "thr_crew_m");
+  snoozeWith(U.btn(slot, "Remind me later"), "In 1 hour");
+  await expectDefer(inputsOf, {
+    key: "blocked:int_mobile",
+    action: "later",
+    until: expect.any(Number),
+  });
 });
 
 test("with everything snoozed, All clear keeps an `N later` chip that opens Overview's Snoozed", async () => {
-  const snoozed = { ...decision, snoozedUntil: Date.now() + 3_600_000 };
-  const { slot } = render(CAPTAIN, [snoozed]);
+  const { slot } = render(CAPTAIN, [{ ...decision, snoozedUntil: Date.now() + 3_600_000 }]);
   await slot.findByText("All clear");
-  const chip = await slot.findByTestId("captain-later-chip");
-  expect(chip.textContent).toContain("1 later");
+  const chip = await findId(slot, "captain-later-chip");
+  U.hasText(chip, "1 later");
   fireEvent.click(chip);
   expect(slot.experimental_panelCalls).toEqual([
     expect.objectContaining({
@@ -2445,190 +2031,147 @@ test("with everything snoozed, All clear keeps an `N later` chip that opens Over
   ]);
 });
 
-test("Pick a time… snoozes until the local date and time typed", async () => {
-  const { slot, of } = await renderCard();
-  snoozeWith(slot.getByRole("button", { name: "Remind me later" }), "Pick a time…");
-  const dialog = await within(document.body).findByTestId("captain-snooze-pick");
-  const input = within(dialog).getByLabelText("Until");
-  const next = new Date();
-  next.setDate(next.getDate() + 2);
-  next.setHours(14, 30, 0, 0);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  fireEvent.change(input, {
-    target: {
-      value: `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T14:30`,
-    },
-  });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Snooze" }));
-  await waitFor(() =>
-    expect(of("defer").map((call) => call.input)).toEqual([
-      { captainId: CAPTAIN, key: "ask:a1", action: "later", until: next.getTime() },
-    ]),
-  );
-});
-
 describe("Other… drafts", () => {
   test("a half-typed answer survives a remount and a reload, and goes once sent", async () => {
-    const first = render(CAPTAIN, [decision]);
-    fireEvent.change(await openOther(first.slot), { target: { value: "Valkey, if" } });
+    U.change(await openOther(render(CAPTAIN, [decision]).slot), "Valkey, if");
     cleanup();
     // A reload: nothing kept in memory, only what localStorage holds.
     resetDraftCache();
     const second = render(CAPTAIN, [decision]);
-    const other = await second.slot.findByRole("button", { name: "Other…" });
-    expect(other.hasAttribute("data-captain-other-draft")).toBe(true);
+    expect((await U.findBtn(second.slot, "Other…")).hasAttribute("data-captain-other-draft")).toBe(
+      true,
+    );
     const box = await openOther(second.slot);
     expect(box.value).toBe("Valkey, if");
     submitOther(box, "Valkey, if it is free");
-    await expectRpcInputs(second.of, "resolveAsk", [
-      { askId: "a1", answer: "Valkey, if it is free" },
-    ]);
+    await expectResolve(second.inputsOf, { askId: "a1", answer: "Valkey, if it is free" });
     await waitFor(() =>
-      expect(Object.keys(window.localStorage).some((key) => key.includes("other-draft"))).toBe(
-        false,
-      ),
+      expect(Object.keys(window.localStorage).some((k) => k.includes("other-draft"))).toBe(false),
     );
   });
 
-  test("Alt-click and Shift-click put an option in Other… instead of sending it", async () => {
-    const { slot, of } = await renderCard();
-    const sqlite = slot.getByRole("button", { name: /SQLite/u });
-    expect(sqlite.getAttribute("title")).toContain("Alt- or Shift-click");
+  test("Alt/Shift-click prefills Other… on decisions; on a ship ask Shift-click prefills Hold, never Ship", async () => {
+    const { slot, inputsOf } = await renderCard();
+    const sqlite = U.btn(slot, /SQLite/u);
+    expect(U.attr(sqlite, "title")).toContain("Alt- or Shift-click");
     fireEvent.click(sqlite, { altKey: true });
-    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
-    expect(box.value).toBe("SQLite ");
-    expect(document.activeElement).toBe(box);
-    expect(box.selectionStart).toBe("SQLite ".length);
-    fireEvent.keyDown(box, { key: "Escape" });
-    fireEvent.click(slot.getByRole("button", { name: /Redis/u }), { shiftKey: true });
-    expect((slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement).value).toBe(
-      "Redis ",
-    );
-    expect(of("resolveAsk")).toEqual([]);
-  });
+    const box = otherBox(slot);
+    expect([box.value, box.selectionStart]).toEqual(["SQLite ", "SQLite ".length]);
+    U.focused(box);
+    U.key(box, "Escape");
+    fireEvent.click(U.btn(slot, /Redis/u), { shiftKey: true });
+    expect(otherBox(slot).value).toBe("Redis ");
+    expect(inputsOf("resolveAsk")).toEqual([]);
+    cleanup();
 
-  test("on a ship ask Shift-click prefills Hold, never Ship, and typed words never ship", async () => {
-    const ship = { ...decision, askKind: "ship" as const, options: ["Ship", "Hold"] };
-    const { slot, of } = await renderCard([ship]);
-    expect(
-      slot.getByRole("button", { name: "Ship Recommended" }).getAttribute("title"),
-    ).not.toContain("Shift-click");
-    fireEvent.click(slot.getByRole("button", { name: "Don’t ship" }), { shiftKey: true });
-    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
-    expect(box.value).toBe("Hold ");
-    submitOther(box, "Ship");
-    await slot.findByText(/Ship only with the Ship button/u);
-    expect(of("resolveAsk")).toEqual([]);
-    submitOther(box, "Hold until CI is green");
-    await expectRpcInputs(of, "resolveAsk", [{ askId: "a1", answer: "Hold until CI is green" }]);
+    const ship = await renderCard([
+      { ...decision, askKind: "ship" as const, options: ["Ship", "Hold"] },
+    ]);
+    expect(U.attr(U.btn(ship.slot, "Ship Recommended"), "title")).not.toContain("Shift-click");
+    fireEvent.click(U.btn(ship.slot, "Don’t ship"), { shiftKey: true });
+    const shipBox = otherBox(ship.slot);
+    expect(shipBox.value).toBe("Hold ");
+    submitOther(shipBox, "Ship");
+    await ship.slot.findByText(/Ship only with the Ship button/u);
+    expect(ship.inputsOf("resolveAsk")).toEqual([]);
+    submitOther(shipBox, "Hold until CI is green");
+    await expectResolve(ship.inputsOf, { askId: "a1", answer: "Hold until CI is green" });
   });
 });
 
 test("an option's detail is in its tooltip, and each tab previews its whole line, task, kind and age", async () => {
-  const detailed = { ...decision, optionDetails: ["Shared by every builder", null, null] };
-  const later = { ...decision, key: "ask:a9", id: "a9", text: "Pick the queue backend for builds" };
-  const { slot } = await renderCard([detailed, { ...later, since: NOW - 5 * 60_000 }]);
-  const redis = slot.getByRole("button", { name: /Redis/u });
-  expect(redis.getAttribute("title")).toContain("Redis — Shared by every builder (1)");
+  const { slot } = await renderCard([
+    { ...decision, optionDetails: ["Shared by every builder", null, null] },
+    {
+      ...decision,
+      key: "ask:a9",
+      id: "a9",
+      text: "Pick the queue backend for builds",
+      since: NOW - 5 * 60_000,
+    },
+  ]);
+  expect(U.btn(slot, /Redis/u).getAttribute("title")).toContain(
+    "Redis — Shared by every builder (1)",
+  );
   const tab = slot.getAllByRole("tab")[1]!;
   act(() => tab.focus());
   fireEvent.pointerMove(tab);
   fireEvent.focus(tab);
-  const preview = await within(document.body).findByTestId("captain-tab-preview", undefined, {
-    timeout: 2_000,
-  });
-  expect(preview.textContent).toContain("Pick the queue backend for builds");
-  expect(preview.textContent).toMatch(/PLUG-8 · decision ask · 5m ago/u);
+  U.hasText(
+    await within(document.body).findByTestId("captain-tab-preview", undefined, { timeout: 2_000 }),
+    "Pick the queue backend for builds",
+    /PLUG-8 · decision ask · 5m ago/u,
+  );
 });
 
-test("in the banner a working crew shows its elapsed time and a reported crew waits on the Captain", async () => {
-  const tasks: CaptainTaskItem[] = [
-    makeTaskItem({
-      key: "BBP-301",
-      title: "Port the build",
-      crew: { threadId: "thr_w", role: "Implement", state: "working", since: Date.now() - 125_000 },
-      updatedAt: NOW,
-    }),
-    makeTaskItem({
-      key: "BBP-302",
-      title: "Fix the flake",
-      crew: { threadId: "thr_r", role: "Review", state: "idle", since: NOW, reportedAt: NOW },
-      updatedAt: NOW,
-    }),
-  ];
-  const { slot } = render(CAPTAIN, [], { tasks });
-  const list = await slot.findByTestId("captain-in-progress-list");
-  expect(list.querySelector("[data-captain-elapsed]")?.textContent).toMatch(/^2m 0\ds$/u);
-  const reported = within(list).getByRole("button", {
-    name: "Needs Captain: open BBP-302's Review thread",
-  });
-  // Short status with a compact age: "Needs Captain · 5m", never "5m ago".
-  expect(reported.textContent).toMatch(/^Needs Captain·(now|\d+[smhd])$/u);
-});
-
-test("each in-progress row is one line: key beside title, a short status, full wording in its label", async () => {
+test("in the banner, crew rows stay one line with elapsed time, compact Needs Captain age, full tooltips, and PR links", async () => {
   const long =
     "Convex P0: foundations, auth bridge, and the schema migration that every later Convex task waits on";
-  const tasks: CaptainTaskItem[] = [
-    makeTaskItem({
-      key: "GAMESTUDIO-37",
-      title: long,
-      status: "in_review",
-      ready: true,
-      crew: { threadId: "thr_ship", role: "Implement", state: "idle", since: NOW, reportedAt: NOW },
-      updatedAt: NOW,
-      pullRequests: [
-        { number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" },
-        { number: 378, url: "https://github.com/smsunarto/bb-plugins/pull/378" },
-      ],
-    }),
-    makeTaskItem({
-      key: "GAMESTUDIO-13",
-      title: "Agents can obtain a provider key without the user pasting it",
-      crew: {
-        threadId: "thr_cap",
-        role: "Implement",
-        state: "idle",
+  const { list } = await renderList([
+    taskRow(
+      "BBP-301",
+      "Port the build",
+      crewRef("thr_w", "working", "Implement", { since: Date.now() - 125_000 }),
+    ),
+    taskRow(
+      "BBP-302",
+      "Fix the flake",
+      crewRef("thr_r", "idle", "Review", { since: NOW, reportedAt: NOW }),
+    ),
+    taskRow(
+      "GAMESTUDIO-37",
+      long,
+      crewRef("thr_ship", "idle", "Implement", { since: NOW, reportedAt: NOW }),
+      { status: "in_review", ready: true, pullRequests: [U.pr(377), U.pr(378)] },
+    ),
+    taskRow(
+      "GAMESTUDIO-13",
+      "Agents can obtain a provider key without the user pasting it",
+      crewRef("thr_cap", "idle", "Implement", {
         since: NOW - 6 * 86_400_000,
         reportedAt: NOW - 6 * 86_400_000,
-      },
-      updatedAt: NOW,
-    }),
-  ];
-  const { slot } = render(CAPTAIN, [], { tasks });
-  const list = await slot.findByTestId("captain-in-progress-list");
-  const lines = within(list).getAllByTestId("captain-task-row-line");
-  expect(lines.map((line) => line.textContent)).toEqual([
+      }),
+    ),
+  ]);
+  expect(list.querySelector("[data-captain-elapsed]")?.textContent).toMatch(/^2m 0\ds$/u);
+  // Short status with a compact age: "Needs Captain · 5m", never "5m ago".
+  expect(U.btn(list, "Needs Captain: open BBP-302's Review thread").textContent).toMatch(
+    /^Needs Captain·(now|\d+[smhd])$/u,
+  );
+  expect(
+    within(list)
+      .getAllByTestId("captain-task-row-line")
+      .map((l) => l.textContent)
+      .slice(2),
+  ).toEqual([
     `GAMESTUDIO-37${long}`,
     "GAMESTUDIO-13Agents can obtain a provider key without the user pasting it",
   ]);
   // Whether they fit on one line is measured in Chromium: oneline-layout.test.tsx.
   // Each control's name starts with its visible label; the full wording is its tooltip.
-  const ship = within(list).getByRole("button", {
-    name: "Ready: open GAMESTUDIO-37's Implement thread",
-  });
+  const ship = U.btn(list, "Ready: open GAMESTUDIO-37's Implement thread");
   expect(ship.textContent).toBe("Ready");
-  expect(ship.getAttribute("title")).toMatch(
+  expect(U.attr(ship, "title")).toMatch(
     /^Ready: open GAMESTUDIO-37's Implement thread · Waiting on ship/u,
   );
-  const captain = within(list).getByRole("button", {
-    name: "Needs Captain: open GAMESTUDIO-13's Implement thread",
-  });
+  const captain = U.btn(list, "Needs Captain: open GAMESTUDIO-13's Implement thread");
   expect(captain.textContent).toMatch(/^Needs Captain·\d+d$/u);
-  expect(captain.getAttribute("title")).toMatch(
+  expect(U.attr(captain, "title")).toMatch(
     /^Needs Captain: open GAMESTUDIO-13's Implement thread · Implement waiting on Captain/u,
   );
   for (const control of within(list).getAllByRole("button")) {
     const visible = control.textContent!.split("·")[0]!.trim();
-    expect(control.getAttribute("aria-label")?.startsWith(visible), visible).toBe(true);
-    expect(control.getAttribute("title")?.startsWith(visible), visible).toBe(true);
+    expect(U.attr(control, "aria-label")?.startsWith(visible), visible).toBe(true);
+    expect(U.attr(control, "title")?.startsWith(visible), visible).toBe(true);
   }
-  expect(within(list).getByRole("button", { name: "+1 more PR: #378" })).toBeDefined();
+  expect(U.btn(list, "+1 more PR: #378")).toBeDefined();
   const prLink = within(list).getByTestId("captain-task-pr-link");
-  expect(prLink.getAttribute("aria-label")).toBe("PR #377 on GitHub");
-  expect(prLink.getAttribute("title")).toBe("Open PR #377 on GitHub");
+  expect([U.attr(prLink, "aria-label"), U.attr(prLink, "title")]).toEqual([
+    "PR #377 on GitHub",
+    "Open PR #377 on GitHub",
+  ]);
   // The PR link and its +N overflow still sit on the ready row.
-  expect(within(list).getByTestId("captain-task-pr-link").textContent).toContain("PR #377");
+  U.hasText(prLink, "PR #377");
   expect(within(list).getByTestId("captain-task-pr-overflow").textContent).toBe("+1");
 });
 
@@ -2643,143 +2186,124 @@ describe("a plan ask", () => {
     options: ["Approve", "Request changes", "Hold"],
     task: "BBP-268",
   };
+  const planBox = (s: Slot) =>
+    s.getByRole("textbox", { name: "What should change in the plan" }) as HTMLTextAreaElement;
+
+  async function openPlanFeedback(options?: RenderOpts) {
+    const view = render(CAPTAIN, [planAsk], options);
+    await U.clickFound(view.slot, "Request changes");
+    return { ...view, box: planBox(view.slot) };
+  }
 
   test("shows its title, task key and plan, with Approve, Request changes and Hold and no Other…", async () => {
     const { slot, card } = await renderCard([planAsk]);
-    expect(card.textContent).toContain("Approve the plan for plan asks");
-    expect(card.textContent).toContain("BBP-268");
+    U.hasText(card, "Approve the plan for plan asks", "BBP-268");
     const preview = card.querySelector<HTMLElement>("[data-plan-preview]");
-    expect(preview?.textContent).toContain("Add the kind.");
+    U.hasText(preview!, "Add the kind.");
     // While bb's Markdown loads, a hidden copy of the shown lines holds the box's
     // height; the browser wraps it at the box's width under the same clamp.
     const reserve = preview?.querySelector("[data-plan-reserve]");
     expect(reserve?.getAttribute("aria-hidden")).toBe("true");
-    expect(
-      [...(reserve?.firstElementChild?.children ?? [])].map((line) => line.textContent),
-    ).toEqual(["Plan", "1. Add the kind.", "2. Render the banner.", "3. Write the docs."]);
-    for (const name of ["Approve", "Request changes", "Hold", "Read plan"]) {
-      expect(slot.getByRole("button", { name })).toBeDefined();
-    }
-    expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
+    expect([...(reserve?.firstElementChild?.children ?? [])].map((l) => l.textContent)).toEqual([
+      "Plan",
+      "1. Add the kind.",
+      "2. Render the banner.",
+      "3. Write the docs.",
+    ]);
+    for (const name of ["Approve", "Request changes", "Hold", "Read plan"])
+      expect(U.btn(slot, name)).toBeDefined();
+    U.noBtns(slot, "Other…");
     expect(slot.queryByText("Recommended")).toBeNull();
     expect(card.getAttribute("aria-keyshortcuts")).toBe("1 2 3 L");
   });
 
-  test("Approve and Hold answer at once", async () => {
+  test("Approve and Hold answer at once, and a refused send keeps the box and its text", async () => {
     for (const answer of ["Hold", "Approve"]) {
-      const { slot, of } = render(CAPTAIN, [planAsk]);
-      const button = await slot.findByRole("button", { name: answer });
-      act(() => button.click());
-      await expectRpcInputs(of, "resolveAsk", [{ askId: "a9", answer }]);
+      const { slot, inputsOf } = render(CAPTAIN, [planAsk]);
+      await U.clickFound(slot, answer);
+      await expectResolve(inputsOf, { askId: "a9", answer });
       cleanup();
     }
+    const { slot, box } = await openPlanFeedback({
+      resolve: () => Promise.reject(new Error('a9 was already answered "Approve"')),
+    });
+    U.change(box, "Keep it");
+    U.clickBtn(slot, "Send changes");
+    await waitFor(() => U.hasText(byId(slot, "captain-needs-you"), "already answered"));
+    expect(planBox(slot).value).toBe("Keep it");
   });
 
-  async function openPlanFeedback(options?: Parameters<typeof render>[2]) {
-    const view = render(CAPTAIN, [planAsk], options);
-    const changes = await view.slot.findByRole("button", { name: "Request changes" });
-    act(() => changes.click());
-    const box = view.slot.getByRole("textbox", {
-      name: "What should change in the plan",
-    }) as HTMLTextAreaElement;
-    return { ...view, box };
-  }
-
   test("Request changes validates empty input, toggles plan keeping draft, cancels on Escape, and submits via Ctrl/⌘-Enter", async () => {
-    const { slot, of, box } = await openPlanFeedback();
+    const { slot, inputsOf, box } = await openPlanFeedback();
     expect(document.activeElement).toBe(box);
     // Empty feedback is refused; typing clears the alert.
-    fireEvent.change(box, { target: { value: "   \n " } });
-    expect(slot.getByRole("button", { name: "Send changes" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    U.change(box, "   \n ");
+    expect(U.btn(slot, "Send changes").disabled).toBe(true);
+    U.key(box, "Enter", { ctrlKey: true });
     expect(slot.getByRole("alert").textContent).toBe("Say what should change before sending.");
     expect(box.getAttribute("aria-invalid")).toBe("true");
     expect(document.activeElement).toBe(box);
     // Toggling the plan keeps the draft; Escape cancels and returns focus to Request changes.
-    fireEvent.change(box, { target: { value: "Step 3 first." } });
+    U.change(box, "Step 3 first.");
     expect(slot.queryByRole("alert")).toBeNull();
-    const read = slot.getByRole("button", { name: "Read plan" });
-    act(() => read.click());
-    expect(read.getAttribute("aria-expanded")).toBe("true");
+    const read = U.btn(slot, "Read plan");
+    fireEvent.click(read);
+    expect(U.expanded(read)).toBe("true");
     expect(document.getElementById(read.getAttribute("aria-controls")!)).not.toBeNull();
     expect(box.value).toBe("Step 3 first.");
-    fireEvent.keyDown(box, { key: "Escape" });
+    U.key(box, "Escape");
     expect(slot.queryByRole("textbox")).toBeNull();
-    expect(document.activeElement).toBe(slot.getByRole("button", { name: "Request changes" }));
-    expect(of("resolveAsk")).toEqual([]);
-    expect(of("defer")).toEqual([]);
+    expect(document.activeElement).toBe(U.btn(slot, "Request changes"));
+    expect(inputsOf("resolveAsk")).toEqual([]);
+    expect(inputsOf("defer")).toEqual([]);
 
     // Reopen: plain Enter inserts newline, Ctrl-Enter submits trimmed feedback.
-    act(() => slot.getByRole("button", { name: "Request changes" }).click());
-    const reopened = slot.getByRole("textbox", {
-      name: "What should change in the plan",
-    }) as HTMLTextAreaElement;
-    fireEvent.change(reopened, {
-      target: { value: "  Split the store change\ninto its own commit.  " },
+    U.clickBtn(slot, "Request changes");
+    const reopened = planBox(slot);
+    U.change(reopened, "  Split the store change\ninto its own commit.  ");
+    U.key(reopened, "Enter");
+    expect(inputsOf("resolveAsk")).toEqual([]);
+    U.key(reopened, "Enter", { ctrlKey: true });
+    await expectResolve(inputsOf, {
+      askId: "a9",
+      answer: "Request changes",
+      feedback: "Split the store change\ninto its own commit.",
     });
-    fireEvent.keyDown(reopened, { key: "Enter" });
-    expect(of("resolveAsk")).toEqual([]);
-    fireEvent.keyDown(reopened, { key: "Enter", ctrlKey: true });
-    await expectRpcInputs(of, "resolveAsk", [
-      {
-        askId: "a9",
-        answer: "Request changes",
-        feedback: "Split the store change\ninto its own commit.",
-      },
-    ]);
     await waitFor(() =>
-      expect(slot.getByTestId("captain-needs-you").textContent).toContain(
-        'Answered "Request changes" · Sending…',
-      ),
+      U.hasText(byId(slot, "captain-needs-you"), 'Answered "Request changes" · Sending…'),
     );
     cleanup();
 
     // ⌘-Enter from the Send button row submits too.
     const meta = await openPlanFeedback();
-    fireEvent.change(meta.box, { target: { value: "Drop step 3." } });
-    fireEvent.keyDown(meta.slot.getByRole("button", { name: "Send changes" }), {
-      key: "Enter",
-      metaKey: true,
+    U.change(meta.box, "Drop step 3.");
+    U.key(U.btn(meta.slot, "Send changes"), "Enter", { metaKey: true });
+    await expectResolve(meta.inputsOf, {
+      askId: "a9",
+      answer: "Request changes",
+      feedback: "Drop step 3.",
     });
-    await expectRpcInputs(meta.of, "resolveAsk", [
-      { askId: "a9", answer: "Request changes", feedback: "Drop step 3." },
-    ]);
   });
 
   test("keys: 2 opens the box, 1 approves, 3 holds; Enter on the banner never approves", async () => {
-    const { slot, of, card } = await renderCard([planAsk]);
+    const { slot, inputsOf, card } = await renderCard([planAsk]);
     act(() => card.focus());
-    fireEvent.keyDown(card, { key: "Enter" });
-    expect(of("resolveAsk")).toEqual([]);
-    fireEvent.keyDown(card, { key: "2" });
-    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    U.key(card, "Enter");
+    expect(inputsOf("resolveAsk")).toEqual([]);
+    U.key(card, "2");
+    const box = planBox(slot);
     expect(document.activeElement).toBe(box);
-    fireEvent.keyDown(box, { key: "1" });
-    expect(of("resolveAsk")).toEqual([]);
-    fireEvent.keyDown(box, { key: "Escape" });
+    U.key(box, "1");
+    expect(inputsOf("resolveAsk")).toEqual([]);
+    U.key(box, "Escape");
     act(() => card.focus());
-    fireEvent.keyDown(card, { key: "3" });
-    await expectRpcInputs(of, "resolveAsk", [{ askId: "a9", answer: "Hold" }]);
-  });
-
-  test("a refused send keeps the box and its text", async () => {
-    const { slot, box } = await openPlanFeedback({
-      resolve: () => Promise.reject(new Error('a9 was already answered "Approve"')),
-    });
-    fireEvent.change(box, { target: { value: "Keep it" } });
-    act(() => slot.getByRole("button", { name: "Send changes" }).click());
-    await waitFor(() =>
-      expect(slot.getByTestId("captain-needs-you").textContent).toContain("already answered"),
-    );
-    expect(
-      (slot.getByRole("textbox", { name: "What should change in the plan" }) as HTMLTextAreaElement)
-        .value,
-    ).toBe("Keep it");
+    U.key(card, "3");
+    await expectResolve(inputsOf, { askId: "a9", answer: "Hold" });
   });
 });
 
-describe("a crew thread's plan-mode request", () => {
-  const planReview: QueueItem = makeBlocked({
+test("a crew thread's plan-mode request shows its plan inline with a button to the thread's form, and no answers", async () => {
+  const planReview: QueueItem = A.makeBlocked({
     key: "blocked:pint_plan",
     title: "approval: plan",
     interactionKind: "approval",
@@ -2788,47 +2312,38 @@ describe("a crew thread's plan-mode request", () => {
     since: NOW - 5 * 60_000,
     formIndex: 0,
   });
-
-  test("shows the plan inline with a button to the thread's own form, and no answers", async () => {
-    const { slot, of, card } = await renderCard([], { crew: [planReview] });
-    expect(card.textContent).toContain("Implement plan waits for your review");
-    expect(card.textContent).toContain("BBP-268");
-    expect(card.querySelector("[data-plan-preview]")?.textContent).toContain("Write the code.");
-    expect(card.textContent).toContain("Captain never answers it");
-    expect(slot.getByRole("button", { name: "Review in thread" })).toBeDefined();
-    expect(slot.getByRole("button", { name: "Read plan" })).toBeDefined();
-    expect(slot.queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(of("resolveAsk")).toEqual([]);
-  });
+  const { slot, inputsOf, card } = await renderCard([], { crew: [planReview] });
+  U.hasText(card, "Implement plan waits for your review", "BBP-268", "Captain never answers it");
+  U.hasText(card.querySelector("[data-plan-preview]")!, "Write the code.");
+  expect(U.btn(slot, "Review in thread")).toBeDefined();
+  expect(U.btn(slot, "Read plan")).toBeDefined();
+  U.noBtns(slot, "Approve");
+  expect(inputsOf("resolveAsk")).toEqual([]);
 });
 
-describe("a plan's loading reserve", () => {
-  test("holds the shown lines, headings marked so they keep bb's heading margins", () => {
-    const plan = "\n## Goal\n\nShip it.\n\n## Steps\n\n1. One\n2. Two\n3. Three\n4. Four\n";
-    expect(planReserve(plan, 5).map(({ text, heading }) => ({ text, heading }))).toEqual([
-      { text: "Goal", heading: true },
-      { text: "Ship it.", heading: false },
-      { text: "Steps", heading: true },
-      { text: "1. One", heading: false },
-      { text: "2. Two", heading: false },
-    ]);
-    // A long paragraph stays one line here; the browser wraps it at the box's width.
-    const long = "word ".repeat(200);
-    expect(planReserve(long, 5)).toEqual([{ at: 0, text: long.trim(), heading: false }]);
-  });
+test("planReserve holds shown lines with heading flags and reads only the shown prefix", () => {
+  const plan = "\n## Goal\n\nShip it.\n\n## Steps\n\n1. One\n2. Two\n3. Three\n4. Four\n";
+  expect(planReserve(plan, 5).map(({ text, heading }) => [text, heading])).toEqual([
+    ["Goal", true],
+    ["Ship it.", false],
+    ["Steps", true],
+    ["1. One", false],
+    ["2. Two", false],
+  ]);
+  // A long paragraph stays one line here; the browser wraps it at the box's width.
+  const long = "word ".repeat(200);
+  expect(planReserve(long, 5)).toEqual([{ at: 0, text: long.trim(), heading: false }]);
 
-  test("reads only the shown prefix, so a huge detail costs what a short one does", () => {
-    const head = "## Plan\n\n1. Add the kind.\n2. Render the banner.\n3. Write the docs.\n";
-    const huge = head + "- item\n".repeat(600_000); // about 4 MiB, the detail limit
-    expect(planReserve(huge, 6)).toEqual([
-      ...planReserve(head, 6),
-      { at: head.length, text: "- item", heading: false },
-      { at: head.length + 7, text: "- item", heading: false },
-    ]);
-    // One huge line is cut at the read budget instead of being copied whole.
-    expect(planReserve("x".repeat(4 * 1024 * 1024), 6)[0]?.text.length).toBeLessThanOrEqual(4000);
-    const started = performance.now();
-    for (let run = 0; run < 100; run += 1) planReserve(huge, 12);
-    expect((performance.now() - started) / 100).toBeLessThan(1);
-  });
+  const head = "## Plan\n\n1. Add the kind.\n2. Render the banner.\n3. Write the docs.\n";
+  const huge = head + "- item\n".repeat(600_000); // about 4 MiB, the detail limit
+  expect(planReserve(huge, 6)).toEqual([
+    ...planReserve(head, 6),
+    { at: head.length, text: "- item", heading: false },
+    { at: head.length + 7, text: "- item", heading: false },
+  ]);
+  // One huge line is cut at the read budget instead of being copied whole.
+  expect(planReserve("x".repeat(4 * 1024 * 1024), 6)[0]?.text.length).toBeLessThanOrEqual(4000);
+  const started = performance.now();
+  for (let run = 0; run < 100; run += 1) planReserve(huge, 12);
+  expect((performance.now() - started) / 100).toBeLessThan(1);
 });

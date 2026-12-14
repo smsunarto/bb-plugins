@@ -6,12 +6,11 @@ import {
 import { useCallback, useEffect, type ReactNode, type RefCallback } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
+import { BANNER_CONTROL, BannerButton, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
 import { TAP } from "./banner-tokens.ts";
 import { readStoredJson, useStoredThreadState } from "./collapsed-storage.ts";
 import { Badge } from "@bb-plugins/ui/badge";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 import { TaskRow } from "./task-status.tsx";
 
@@ -79,14 +78,12 @@ export type InProgressBannerState = {
 const IN_PROGRESS_STORAGE_SCOPE = "banner-in-progress";
 
 /** Read-only snapshot of persisted `{ open, lastCount }` for pre-confirmation placeholders. */
-export function useInProgressStoredSnapshot(threadId: string): InProgressStorage {
-  const pluginId = usePluginId();
-  return readStoredJson(
-    `${pluginId}:${IN_PROGRESS_STORAGE_SCOPE}:${threadId}`,
+export const useInProgressStoredSnapshot = (threadId: string): InProgressStorage =>
+  readStoredJson(
+    `${usePluginId()}:${IN_PROGRESS_STORAGE_SCOPE}:${threadId}`,
     parseInProgressStorage,
     DEFAULT_IN_PROGRESS_STORAGE,
   );
-}
 
 /**
  * Single owner of per-Captain `{ open, lastCount }` banner storage. Only `Banner`
@@ -104,14 +101,15 @@ export function useInProgressBannerState(
     DEFAULT_IN_PROGRESS_STORAGE,
   );
   useEffect(() => {
-    if (activeCount === null) return;
-    setStored((current) =>
-      current.lastCount === activeCount ? current : { ...current, lastCount: activeCount },
-    );
+    if (activeCount !== null)
+      setStored((cur) =>
+        cur.lastCount === activeCount ? cur : { ...cur, lastCount: activeCount },
+      );
   }, [activeCount, setStored]);
-  const onToggleOpen = useCallback(() => {
-    setStored((current) => ({ ...current, open: !current.open }));
-  }, [setStored]);
+  const onToggleOpen = useCallback(
+    () => setStored((cur) => ({ ...cur, open: !cur.open })),
+    [setStored],
+  );
   return { open: stored.open, lastCount: stored.lastCount, onToggleOpen };
 }
 
@@ -119,24 +117,43 @@ export function useInProgressBannerState(
 export function OverviewButton({ className }: { className?: string }) {
   const panel = useAppPanel();
   return (
-    <Button
-      type="button"
+    <TapButton
       size="xs"
-      variant="ghost"
       tone="muted"
       className={cn(
-        TAP,
-        "max-md:min-h-11",
         surface.bannerHover,
-        "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
+        "max-md:min-h-11 h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
         className,
       )}
       onClick={() => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB })}
     >
       Overview
-    </Button>
+    </TapButton>
   );
 }
+
+/** Shared retry ghost button for banner status rows. */
+export const BannerRetryButton = ({
+  retrying,
+  onRetry,
+  className,
+}: {
+  retrying: boolean;
+  onRetry: () => void;
+  className?: string;
+}) => (
+  <BannerButton
+    tone="muted"
+    className={cn("h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset", className)}
+    disabled={retrying}
+    onClick={onRetry}
+  >
+    {retrying ? "Retrying…" : "Retry"}
+  </BannerButton>
+);
+
+const LIST_BASE =
+  "m-0 flex max-h-44 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden list-none flex-col p-0 max-sm:max-h-48";
 
 /**
  * Reserved-height loading skeleton shown while active tasks first load. Uses the
@@ -163,13 +180,13 @@ export function InProgressLoadingRow({
           Loading active tasks
         </span>
         <span aria-hidden className="flex min-w-0 flex-1 items-center">
-          <Skeleton className="h-3 w-24 rounded motion-reduce:animate-none" />
+          <StillSkeleton className="h-3 w-24 rounded" />
         </span>
         {showOverview ? (
           <OverviewButton className="-mr-1.5" />
         ) : (
           <span aria-hidden className="flex h-5 items-center pointer-coarse:min-h-11">
-            <Skeleton className="h-3.5 w-14 shrink-0 rounded motion-reduce:animate-none" />
+            <StillSkeleton className="h-3.5 w-14 shrink-0 rounded" />
           </span>
         )}
       </div>
@@ -177,27 +194,23 @@ export function InProgressLoadingRow({
         <ul
           aria-hidden
           data-testid="captain-tasks-loading-rows"
-          className={cn(
-            surface.divider,
-            "m-0 flex max-h-44 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden list-none flex-col overflow-hidden bg-popover p-0 max-sm:max-h-48",
-          )}
+          className={cn(surface.divider, LIST_BASE, "overflow-hidden bg-popover")}
         >
           {Array.from({ length: rows }, (_, index) => (
             <li
               key={index}
               className={cn(
                 TAP,
-                "max-md:min-h-11",
-                "flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
+                "max-md:min-h-11 flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
                 index > 0 && surface.divider,
               )}
             >
-              <Skeleton className="size-3.5 shrink-0 rounded-full motion-reduce:animate-none" />
+              <StillSkeleton className="size-3.5 shrink-0 rounded-full" />
               <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                <Skeleton className="h-3.5 w-12 shrink-0 rounded motion-reduce:animate-none" />
-                <Skeleton className="h-4 w-3/5 rounded motion-reduce:animate-none" />
+                <StillSkeleton className="h-3.5 w-12 shrink-0 rounded" />
+                <StillSkeleton className="h-4 w-3/5 rounded" />
               </span>
-              <Skeleton className="h-3.5 w-20 shrink-0 rounded motion-reduce:animate-none" />
+              <StillSkeleton className="h-3.5 w-20 shrink-0 rounded" />
             </li>
           ))}
         </ul>
@@ -212,15 +225,7 @@ export function InProgressLoadingRow({
  * remembers its folded state per Captain thread, and keeps any degraded cue
  * visible in the header when collapsed.
  */
-export function InProgressBanner({
-  id,
-  tasks,
-  open,
-  onToggleOpen,
-  notices,
-  focusReturnRef,
-  extra,
-}: {
+export function InProgressBanner(props: {
   id: string;
   tasks: readonly CaptainTaskItem[];
   open: boolean;
@@ -230,6 +235,7 @@ export function InProgressBanner({
   /** A control beside Overview, such as the banner's `N later`. */
   extra?: ReactNode;
 }) {
+  const { id, tasks, open, onToggleOpen, notices, focusReturnRef, extra } = props;
   const listId = `${id}-tasks`;
   const items = activeTaskNoticeItems(notices);
   const cue: ActiveTasksDegradedCue | null =
@@ -251,10 +257,8 @@ export function InProgressBanner({
           aria-controls={listId}
           title={cue?.title}
           className={cn(
-            TAP,
-            "max-md:min-h-11",
-            surface.bannerHover,
-            "flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-start outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5",
+            BANNER_CONTROL,
+            "max-md:min-h-11 flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-start outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5",
           )}
           onClick={onToggleOpen}
         >
@@ -272,13 +276,11 @@ export function InProgressBanner({
           {cue === null ? null : (
             <>
               <Icon name="AlertTriangle" aria-hidden className={cn("size-3.5 shrink-0", cueTone)} />
-              {open ? (
-                <span className="sr-only">{cue.label}</span>
-              ) : (
-                <span className={cn("min-w-0 truncate text-2xs font-normal", cueTone)}>
-                  {cue.label}
-                </span>
-              )}
+              <span
+                className={open ? "sr-only" : cn("min-w-0 truncate text-2xs font-normal", cueTone)}
+              >
+                {cue.label}
+              </span>
             </>
           )}
           <Icon
@@ -309,14 +311,7 @@ export function InProgressBanner({
  * task (or, waiting on ship, its change) or crew thread, and a row waiting on
  * ship with a PR also links that PR on GitHub.
  */
-function InProgressTaskList({
-  id,
-  tasks,
-  items,
-  cue,
-  notices,
-  rowRef,
-}: {
+function InProgressTaskList(props: {
   id: string;
   tasks: readonly CaptainTaskItem[];
   items: readonly NoticeItem[];
@@ -324,6 +319,7 @@ function InProgressTaskList({
   notices?: ActiveTasksNotices;
   rowRef?: RefCallback<HTMLElement>;
 }) {
+  const { id, tasks, items, cue, notices, rowRef } = props;
   return (
     <div
       id={id}
@@ -341,17 +337,11 @@ function InProgressTaskList({
             {items.map((entry) => entry.text).join(" · ")}
           </output>
           {items.some((entry) => entry.retryable) && notices !== undefined ? (
-            <CompactButton
-              type="button"
-              size="xs"
-              variant="ghost"
-              tone="muted"
-              className={cn(TAP, surface.bannerHover, "h-5 shrink-0 px-1.5 text-2xs font-normal")}
-              disabled={notices.isFetching}
-              onClick={notices.onRetry}
-            >
-              {notices.isFetching ? "Retrying…" : "Retry"}
-            </CompactButton>
+            <BannerRetryButton
+              retrying={notices.isFetching}
+              onRetry={notices.onRetry}
+              className="text-2xs"
+            />
           ) : null}
         </div>
       )}
@@ -359,7 +349,8 @@ function InProgressTaskList({
         <ul
           className={cn(
             items.length > 0 && surface.divider,
-            "m-0 flex max-h-44 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden list-none flex-col overflow-y-auto overscroll-contain p-0 max-sm:max-h-48",
+            LIST_BASE,
+            "overflow-y-auto overscroll-contain",
           )}
         >
           {tasks.map((task, index) => (

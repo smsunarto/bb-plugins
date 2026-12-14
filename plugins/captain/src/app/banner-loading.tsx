@@ -45,26 +45,17 @@ export const BANNER_REVEAL_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 function parseBannerLayout(raw: unknown): CachedBannerLayout | null {
   if (raw === null || typeof raw !== "object") return null;
-  const stored = raw as Record<string, unknown>;
-  if (
-    typeof stored.askCount !== "number" ||
-    !Number.isInteger(stored.askCount) ||
-    stored.askCount < 0
-  ) {
+  const s = raw as Record<string, unknown>;
+  if (typeof s.askCount !== "number" || !Number.isInteger(s.askCount) || s.askCount < 0)
     return null;
-  }
-  const height =
-    typeof stored.height === "number" && Number.isFinite(stored.height) && stored.height >= 0
-      ? Math.round(stored.height)
-      : 0;
-  const hasHeader = typeof stored.hasHeader === "boolean" ? stored.hasHeader : true;
   return {
-    askCount: stored.askCount,
-    height,
-    hasHeader,
-    ...(typeof stored.inProgressOpen === "boolean"
-      ? { inProgressOpen: stored.inProgressOpen }
-      : {}),
+    askCount: s.askCount,
+    height:
+      typeof s.height === "number" && Number.isFinite(s.height) && s.height >= 0
+        ? Math.round(s.height)
+        : 0,
+    hasHeader: typeof s.hasHeader === "boolean" ? s.hasHeader : true,
+    ...(typeof s.inProgressOpen === "boolean" ? { inProgressOpen: s.inProgressOpen } : {}),
   };
 }
 
@@ -82,24 +73,23 @@ const sameLayout = (a: CachedBannerLayout | null, b: CachedBannerLayout | null):
  * without calling `Storage.prototype.getItem`, so non-Captain threads never
  * trigger storage reads even when other keys exist in localStorage.
  */
-function hasStoredKey(key: string): boolean {
-  try {
-    return Object.prototype.hasOwnProperty.call(window.localStorage, key);
-  } catch {
-    return false;
-  }
-}
-
 function readLayoutIfPresent(key: string, enabled: boolean): CachedBannerLayout | null {
-  if (!enabled || !hasStoredKey(key)) return null;
+  if (!enabled) return null;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(window.localStorage, key)) return null;
+  } catch {
+    return null;
+  }
   return readStoredJson(key, parseBannerLayout, null);
 }
 
 /** Reserved CSS pixel height for a cached ask card; restores valid measured heights verbatim. */
-export function reservedAskHeight(layout: CachedBannerLayout): number {
-  const fallback = layout.hasHeader ? DEFAULT_HEADER_ASK_HEIGHT : MIN_RESERVED_ASK_HEIGHT;
-  return layout.height > 0 ? Math.max(MIN_RESERVED_ASK_HEIGHT, layout.height) : fallback;
-}
+export const reservedAskHeight = (layout: CachedBannerLayout): number =>
+  layout.height > 0
+    ? Math.max(MIN_RESERVED_ASK_HEIGHT, layout.height)
+    : layout.hasHeader
+      ? DEFAULT_HEADER_ASK_HEIGHT
+      : MIN_RESERVED_ASK_HEIGHT;
 
 /** Reserved CSS pixel height for a cached idle/in-progress card, matching its measured height. */
 export function reservedIdleHeight(
@@ -111,20 +101,16 @@ export function reservedIdleHeight(
   return layout.height;
 }
 
-function matchesMedia(query: string): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia(query).matches
-  );
-}
+const matchesMedia = (query: string): boolean =>
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia(query).matches;
 
 function observeBlockHeight(node: HTMLElement, onHeight: (height: number) => void): () => void {
   const observer = new ResizeObserver((entries) => {
-    const entry = entries[entries.length - 1];
-    if (!entry) return;
+    const entry = entries.at(-1);
     const measured = Math.round(
-      entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0,
+      entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height ?? 0,
     );
     if (measured > 0) onHeight(measured);
   });
@@ -137,21 +123,9 @@ function observeBlockHeight(node: HTMLElement, onHeight: (height: number) => voi
  * Only reads localStorage when `enabled` is true and an entry exists for this
  * exact thread id, so ordinary non-Captain threads trigger zero `getItem` reads.
  */
-export function useBannerLayoutCache(
-  threadId: string,
-  enabled: boolean,
-): {
-  layout: CachedBannerLayout | null;
-  save: (next: CachedBannerLayout) => void;
-  clear: () => void;
-} {
-  const pluginId = usePluginId();
-  const key = `${pluginId}:${LAYOUT_SCOPE}:${threadId}`;
-  const [state, setState] = useState<{
-    key: string;
-    enabled: boolean;
-    value: CachedBannerLayout | null;
-  }>(() => ({
+export function useBannerLayoutCache(threadId: string, enabled: boolean) {
+  const key = `${usePluginId()}:${LAYOUT_SCOPE}:${threadId}`;
+  const [state, setState] = useState(() => ({
     key,
     enabled,
     value: readLayoutIfPresent(key, enabled),
@@ -160,28 +134,23 @@ export function useBannerLayoutCache(
     state.key === key && (state.enabled || !enabled)
       ? state.value
       : readLayoutIfPresent(key, enabled);
-
   const save = useCallback(
     (next: CachedBannerLayout) => {
-      setState((previous) => {
-        const current = previous.key === key ? previous.value : readLayoutIfPresent(key, true);
-        if (sameLayout(current, next) && previous.key === key) return previous;
+      setState((prev) => {
+        const current = prev.key === key ? prev.value : readLayoutIfPresent(key, true);
+        if (sameLayout(current, next) && prev.key === key) return prev;
         writeStoredJson(key, next);
         return { key, enabled: true, value: next };
       });
     },
     [key],
   );
-
   const clear = useCallback(() => {
     removeStoredKey(key);
-    setState((previous) =>
-      previous.key === key && previous.value === null
-        ? previous
-        : { key, enabled: false, value: null },
+    setState((prev) =>
+      prev.key === key && prev.value === null ? prev : { key, enabled: false, value: null },
     );
   }, [key]);
-
   return { layout, save, clear };
 }
 
@@ -190,22 +159,7 @@ export function useBannerLayoutCache(
  * without synchronous geometry reads. Waits for asks, crew, notes, and tasks
  * before treating an empty queue as settled.
  */
-export function useRecordBannerLayout({
-  root,
-  hasItem,
-  waitingCount,
-  showHeader,
-  inProgressOpen,
-  asksError,
-  crewError,
-  notesError,
-  crewReady,
-  notesReady,
-  tasksReady,
-  layout,
-  save,
-  paused = false,
-}: {
+export function useRecordBannerLayout(p: {
   root: HTMLElement | null;
   hasItem: boolean;
   waitingCount: number;
@@ -222,10 +176,24 @@ export function useRecordBannerLayout({
   /** A passing row shows, such as Undo after a Dismiss: keep the layout recorded before it. */
   paused?: boolean;
 }): void {
-  const noErrors = asksError === undefined && crewError === undefined && notesError === undefined;
-  const settled = !paused && noErrors && (hasItem || (crewReady && notesReady && tasksReady));
-  const askCount = hasItem ? waitingCount : 0;
-  const hasHeader = hasItem ? showHeader : false;
+  const { root, hasItem, inProgressOpen, layout, save } = p;
+  const settled =
+    !p.paused &&
+    p.asksError === undefined &&
+    p.crewError === undefined &&
+    p.notesError === undefined &&
+    (hasItem || (p.crewReady && p.notesReady && p.tasksReady));
+  const askCount = hasItem ? p.waitingCount : 0;
+  const hasHeader = hasItem && p.showHeader;
+  const build = useCallback(
+    (height: number): CachedBannerLayout => ({
+      askCount,
+      height,
+      hasHeader,
+      ...(askCount === 0 ? { inProgressOpen } : {}),
+    }),
+    [askCount, hasHeader, inProgressOpen],
+  );
   useEffect(() => {
     if (!settled) return;
     const sameMode =
@@ -236,20 +204,12 @@ export function useRecordBannerLayout({
       (askCount > 0 ||
         layout.inProgressOpen === undefined ||
         layout.inProgressOpen === inProgressOpen);
-    save({
-      askCount,
-      height: sameMode ? layout.height : 0,
-      hasHeader,
-      ...(askCount === 0 ? { inProgressOpen } : {}),
-    });
-  }, [askCount, hasHeader, inProgressOpen, layout, save, settled]);
-
+    save(build(sameMode ? layout.height : 0));
+  }, [askCount, build, hasHeader, inProgressOpen, layout, save, settled]);
   useEffect(() => {
     if (!settled || root === null || typeof ResizeObserver === "undefined") return;
-    return observeBlockHeight(root, (height) =>
-      save({ askCount, height, hasHeader, ...(askCount === 0 ? { inProgressOpen } : {}) }),
-    );
-  }, [askCount, hasHeader, inProgressOpen, root, save, settled]);
+    return observeBlockHeight(root, (height) => save(build(height)));
+  }, [build, root, save, settled]);
 }
 
 /**
@@ -266,13 +226,12 @@ export function useBannerRevealAnimation(
   fromHeightRef: RefObject<PlaceholderHeightRecord>,
 ): void {
   useLayoutEffect(() => {
-    if (!ready || root === null) return;
-    const record = fromHeightRef.current;
-    if (record === null) return;
+    const record = ready && root ? fromHeightRef.current : null;
+    if (!record || !root) return;
     fromHeightRef.current = null;
-    if (record.threadId !== threadId) return;
     const from = record.height;
     if (
+      record.threadId !== threadId ||
       from <= 0 ||
       matchesMedia("(prefers-reduced-motion: reduce)") ||
       typeof root.animate !== "function"
@@ -303,28 +262,23 @@ type PreConfirmationProps = {
  * storage when the cached layout is idle (`askCount === 0`), so non-Captain
  * threads and cached ask cards never touch `banner-in-progress` localStorage.
  */
-export function PreConfirmationPlaceholder(props: PreConfirmationProps) {
-  return props.layout.askCount > 0 ? (
+export const PreConfirmationPlaceholder = (props: PreConfirmationProps) =>
+  props.layout.askCount > 0 ? (
     <BannerLoadingPlaceholder {...props} inProgress={{ open: false, lastCount: 0 }} />
   ) : (
     <PreConfirmationIdlePlaceholder {...props} />
   );
-}
 
-function PreConfirmationIdlePlaceholder(props: PreConfirmationProps) {
-  return (
-    <BannerLoadingPlaceholder {...props} inProgress={useInProgressStoredSnapshot(props.threadId)} />
-  );
-}
+const PreConfirmationIdlePlaceholder = (props: PreConfirmationProps) => (
+  <BannerLoadingPlaceholder {...props} inProgress={useInProgressStoredSnapshot(props.threadId)} />
+);
 
-function PulseBar({ className, ariaHidden }: { className: string; ariaHidden?: boolean }) {
-  return (
-    <span
-      aria-hidden={ariaHidden}
-      className={cn("animate-pulse bg-muted motion-reduce:animate-none", className)}
-    />
-  );
-}
+const PulseBar = ({ className, ariaHidden }: { className: string; ariaHidden?: boolean }) => (
+  <span
+    aria-hidden={ariaHidden}
+    className={cn("animate-pulse bg-muted motion-reduce:animate-none", className)}
+  />
+);
 
 /**
  * Reserved-height loading banner rendered while `asks`, `crew`, `notes`, or
@@ -332,14 +286,7 @@ function PulseBar({ className, ariaHidden }: { className: string; ariaHidden?: b
  * Always sets a non-zero inline `minHeight` matching either the cached ask card
  * height, the saved idle height, or the single-row idle bar (32px desktop / 44px touch).
  */
-export function BannerLoadingPlaceholder({
-  id,
-  threadId,
-  layout,
-  inProgress,
-  className,
-  heightRef,
-}: {
+export function BannerLoadingPlaceholder(props: {
   id: string;
   threadId: string;
   layout: CachedBannerLayout | null;
@@ -347,6 +294,7 @@ export function BannerLoadingPlaceholder({
   className: string;
   heightRef?: RefObject<PlaceholderHeightRecord>;
 }) {
+  const { id, threadId, layout, inProgress, className, heightRef } = props;
   const [node, setNode] = useState<HTMLElement | null>(null);
   // Tracks the loading placeholder's rendered height for the owning thread.
   useEffect(() => {

@@ -34,7 +34,7 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { listCrewMetadata, secretRequestOf } from "./crew.ts";
 import { isNotFound } from "./audience.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
-import { Refusal } from "./output.ts";
+import { refuseWith } from "./output.ts";
 import type { QueueDeps } from "./queue.ts";
 import { bindProgress, settleProgress } from "./steps.ts";
 import type { Ask } from "./store/asks.ts";
@@ -47,10 +47,10 @@ export const SECRET_STEP_READ_MS = 2_500;
 const STATUS_READS = 4;
 
 /** The key two host paths compare by, or null for a relative or unusable one. */
-function pathKey(path: string): string | null {
+const pathKey = (path: string): string | null => {
   const normal = normalizeHostPath(path);
   return normal === null ? null : comparisonKey(normal);
-}
+};
 
 type Interaction = { id: string; status: string; resolution?: unknown };
 
@@ -59,24 +59,6 @@ function statusOf(record: Interaction): SecretStepStatus {
   if (record.status === "resolving") return "checking";
   const kind = (record.resolution as { kind?: unknown } | null | undefined)?.kind;
   return record.status === "resolved" && kind === "plugin_submitted" ? "sent" : "cancelled";
-}
-
-function settle(
-  deps: Pick<QueueDeps, "store" | "bb">,
-  askId: string,
-  index: number,
-  interaction: string,
-  status: "sent" | "cancelled",
-): void {
-  const saved = deps.store.updateStepProgress(askId, (ask) =>
-    ask.steps === null || ask.stepProgress === null
-      ? null
-      : settleProgress(ask.steps, ask.stepProgress, index, interaction, status),
-  );
-  if (saved?.changed) {
-    const captainId = deps.store.ask(askId)?.captainId;
-    if (captainId !== undefined) deps.bb.rpc.experimental_invalidate([asksTag(captainId)]);
-  }
 }
 
 export async function secretStepStates(
@@ -89,7 +71,7 @@ export async function secretStepStates(
     (ask.steps ?? []).flatMap((step, index) => {
       const binding = stepBinding(ask.stepProgress, index);
       return step.action.kind === "secret" &&
-        binding !== null &&
+        binding &&
         binding.cancelled !== true &&
         ask.stepProgress?.outcomes[index] == null
         ? [{ ask, index, binding }]
@@ -102,26 +84,20 @@ export async function secretStepStates(
       .filter((item): item is BlockedItem => item.kind === "blocked")
       .map((item) => [item.key.slice("blocked:".length), item]),
   );
-  const make = (
+  const toState = (
     askId: string,
     step: number,
-    b: { threadId: string; interaction: string },
+    { threadId, interaction }: { threadId: string; interaction: string },
     status: SecretStepStatus,
-  ): SecretStepState => ({
-    askId,
-    step,
-    threadId: b.threadId,
-    interaction: b.interaction,
-    status,
-  });
+  ): SecretStepState => ({ askId, step, threadId, interaction, status });
   const states = await mapLimit(
     bound,
     STATUS_READS,
     async ({ ask, index, binding }): Promise<SecretStepState> => {
       const row = listed.get(binding.interaction);
-      if (row !== undefined && row.threadId === binding.threadId) {
+      if (row && row.threadId === binding.threadId) {
         row.claim = { askId: ask.id, step: index };
-        return make(ask.id, index, binding, "pending");
+        return toState(ask.id, index, binding, "pending");
       }
       const status = await withDeadline(
         (sig) =>
@@ -134,29 +110,35 @@ export async function secretStepStates(
         signal,
       ).then(statusOf, (error) => (isNotFound(error) ? "cancelled" : "checking"));
       if (status === "sent" || status === "cancelled") {
-        settle(deps, ask.id, index, binding.interaction, status);
+        const saved = deps.store.updateStepProgress(ask.id, (cur) =>
+          cur.steps && cur.stepProgress
+            ? settleProgress(cur.steps, cur.stepProgress, index, binding.interaction, status)
+            : null,
+        );
+        if (saved?.changed) {
+          const owner = deps.store.ask(ask.id)?.captainId;
+          if (owner !== undefined) deps.bb.rpc.experimental_invalidate([asksTag(owner)]);
+        }
       }
-      return make(ask.id, index, binding, status);
+      return toState(ask.id, index, binding, status);
     },
     signal,
   );
   return bound.map(
-    ({ ask, index, binding }, at) => states[at] ?? make(ask.id, index, binding, "checking"),
+    ({ ask, index, binding }, at) => states[at] ?? toState(ask.id, index, binding, "checking"),
   );
 }
 
 /** Where a thread's files are: its checkout's path and its host's name, or null when bb does not say. */
-async function checkoutOf(
-  deps: Pick<CommandDeps, "bb">,
-  threadId: string,
-): Promise<{ cwd: string; host: string } | null> {
+async function checkoutOf(deps: Pick<CommandDeps, "bb">, threadId: string) {
   const thread = await deps.bb.sdk.threads.get({ threadId }).catch(() => null);
   const environmentId = (thread as { environmentId?: string | null } | null)?.environmentId;
-  if (!environmentId) return null;
-  const environment = await deps.bb.sdk.environments.get({ environmentId }).catch(() => null);
+  const environment = environmentId
+    ? await deps.bb.sdk.environments.get({ environmentId }).catch(() => null)
+    : null;
   if (!environment?.path) return null;
   // bb's name for the host, or its id when bb gives none: never a label bb did not give.
-  const hostId = environment.hostId;
+  const { hostId } = environment;
   const host = await deps.bb.sdk.hosts
     .get({ hostId })
     .then((each) => each.name || hostId)
@@ -165,39 +147,28 @@ async function checkoutOf(
 }
 
 /** Why `threadId` may not hold `ask`'s secret request, or null: it is the ask's Captain or its task's crew. */
-async function threadProblem(
-  deps: Pick<CommandDeps, "bb">,
-  ask: Ask,
-  threadId: string,
-): Promise<string | null> {
+async function threadProblem(deps: Pick<CommandDeps, "bb">, ask: Ask, threadId: string) {
   if (threadId === ask.captainId) return null;
-  if (ask.taskKey === null) {
+  if (ask.taskKey === null)
     return `${ask.id} has no task, so only its Captain (${ask.captainId}) holds its secret request`;
-  }
   const meta = (await listCrewMetadata(deps.bb, ask.captainId, [threadId])).get(threadId);
-  if (
-    ask.issueId
-      ? meta?.issueId !== ask.issueId
-      : meta?.taskKey?.toUpperCase() !== ask.taskKey.toUpperCase()
-  ) {
-    return `${threadId} is neither ${ask.id}'s Captain nor crew on ${ask.taskKey}`;
-  }
-  return null;
+  const matches = ask.issueId
+    ? meta?.issueId === ask.issueId
+    : meta?.taskKey?.toUpperCase() === ask.taskKey.toUpperCase();
+  return matches ? null : `${threadId} is neither ${ask.id}'s Captain nor crew on ${ask.taskKey}`;
 }
 
 /** Why a pending interaction cannot fill `action` from a checkout at `cwd`, or null. */
 function requestProblem(interaction: unknown, action: SecretAction, cwd: string): string | null {
   const request = secretRequestOf(interaction);
   if (request === null) return "it is not a bb secret request";
-  if (request.count !== 1 || request.names[0] !== action.name) {
+  if (request.count !== 1 || request.names[0] !== action.name)
     return `it asks for ${request.names.join(", ")}; the step takes ${action.name} alone`;
-  }
   const want = resolveHostPath({ rootPath: cwd, path: action.env });
   const wantKey = want === null ? null : pathKey(want);
-  if (wantKey === null || request.path === undefined || pathKey(request.path) !== wantKey) {
-    return `it writes ${request.path ?? "no file"}; the step writes ${want ?? action.env}`;
-  }
-  return null;
+  return wantKey === null || request.path === undefined || pathKey(request.path) !== wantKey
+    ? `it writes ${request.path ?? "no file"}; the step writes ${want ?? action.env}`
+    : null;
 }
 
 export type BindInput = {
@@ -221,23 +192,20 @@ async function findRequest(
   interaction: string | undefined,
   fits: (pending: unknown) => string | null,
 ): Promise<{ id: string; submitted: boolean }> {
-  const refuse = (reason: string, fix: string) => new Refusal([{ reason, fix }]);
   if (interaction !== undefined) {
     const record = (await deps.bb.sdk.threads.interactions
       .get({ threadId, interactionId: interaction })
       .catch(() => null)) as Interaction | null;
-    if (record === null) {
-      throw refuse(`${threadId} has no interaction ${interaction}`, "check the id and the thread");
-    }
+    if (record === null)
+      refuseWith(`${threadId} has no interaction ${interaction}`, "check the id and the thread");
     const status = statusOf(record);
-    if (status !== "pending" && status !== "sent") {
-      throw refuse(
+    if (status !== "pending" && status !== "sent")
+      refuseWith(
         `${interaction} is ${record.status}, neither pending nor submitted`,
         "run a new bb secret request",
       );
-    }
     const problem = fits(record);
-    if (problem !== null) throw refuse(`${interaction} does not fit: ${problem}`, FIT_FIX);
+    if (problem !== null) refuseWith(`${interaction} does not fit: ${problem}`, FIT_FIX);
     return { id: interaction, submitted: status === "sent" };
   }
   const list = (await deps.bb.sdk.threads.interactions.list({
@@ -249,7 +217,7 @@ async function findRequest(
   const fitting = pending.filter((each) => fits(each) === null);
   if (fitting.length === 1) return { id: (fitting[0] as Interaction).id, submitted: false };
   if (fitting.length > 1) {
-    throw refuse(
+    refuseWith(
       `${threadId} has ${fitting.length} pending secret requests that fit: ${fitting.map((each) => each.id).join(", ")}`,
       "pass --interaction <id> to pick one",
     );
@@ -258,12 +226,12 @@ async function findRequest(
   // One the user already submitted in bb's own form binds by id: name it, since bb secret request prints none.
   const submitted = (await submittedRequests(deps, threadId)).filter((each) => fits(each) === null);
   if (submitted.length > 0) {
-    throw refuse(
+    refuseWith(
       `${threadId} has no pending secret request that fits, but the user already submitted ${submitted.map((each) => each.id).join(", ")}`,
       `bind it with --interaction ${(submitted[0] as Interaction).id}; the step then reads sent`,
     );
   }
-  throw refuse(
+  refuseWith(
     `${threadId} has no pending secret request that fits${why === "" ? "" : ` (${why})`}`,
     "start bb secret request in the background first, then bind; a request just started may take a moment to show",
   );
@@ -327,33 +295,29 @@ export async function bindSecretStep(
   binding: StepBinding;
   submitted: boolean;
 }> {
-  const refuse = (reason: string, fix: string) => new Refusal([{ reason, fix }]);
   const ask = askOrRefuse(deps.store, input.address);
   const steps = ask.steps;
-  if (steps === null) throw refuse(`${ask.id} has no steps`, "bind a steps ask's secret step");
-  if (ask.answer !== null) throw refuse(`${ask.id} is already answered`, "nothing to bind");
+  if (steps === null) refuseWith(`${ask.id} has no steps`, "bind a steps ask's secret step");
+  if (ask.answer !== null) refuseWith(`${ask.id} is already answered`, "nothing to bind");
   const index = input.step - 1;
   const action = steps[index]?.action;
-  if (action?.kind !== "secret") {
-    throw refuse(`step ${input.step} of ${ask.id} is not a secret step`, "name a secret step");
-  }
+  if (action?.kind !== "secret")
+    refuseWith(`step ${input.step} of ${ask.id} is not a secret step`, "name a secret step");
   const threadId = input.thread ?? input.caller;
-  if (threadId === null) {
-    throw refuse("not run from a bb thread", "run it from the thread that ran bb secret request");
-  }
+  if (threadId === null)
+    refuseWith("not run from a bb thread", "run it from the thread that ran bb secret request");
   // Another thread's request is bound only by the ask's Captain; a thread binds its own.
   if (threadId !== input.caller && input.caller !== ask.captainId) {
-    throw refuse(
+    refuseWith(
       `only ${ask.id}'s Captain binds a request in another thread`,
       "run bind from the thread that ran bb secret request, without --thread",
     );
   }
   const notYours = await threadProblem(deps, ask, threadId);
-  if (notYours !== null) throw refuse(notYours, FIT_FIX);
+  if (notYours !== null) refuseWith(notYours, FIT_FIX);
   const place = await checkoutOf(deps, threadId);
-  if (place === null) {
-    throw refuse(`bb gave no checkout for ${threadId}`, "retry; bind needs the thread's checkout");
-  }
+  if (place === null)
+    refuseWith(`bb gave no checkout for ${threadId}`, "retry; bind needs the thread's checkout");
   const path = resolveHostPath({ rootPath: place.cwd, path: action.env }) ?? action.env;
   // A request any step ever held, of any ask, is no candidate for the pick.
   const found = await findRequest(deps, threadId, input.interaction, (each) => {
@@ -367,24 +331,23 @@ export async function bindSecretStep(
   const saved = deps.store.updateStepProgress(ask.id, (current) => {
     // Any step that ever held it, sent ones included, so two binds of one submitted request cannot both land.
     const holder = deps.store.askHoldingInteraction(interaction, current.id, index);
-    if (holder !== null) {
-      throw refuse(
+    if (holder !== null)
+      refuseWith(
         `${interaction} already fills ${holder}`,
         "run a new bb secret request for this step",
       );
-    }
     const progress: StepProgress = current.stepProgress ?? {
       at: 0,
       outcomes: steps.map(() => null),
     };
     const next = bindProgress(steps, progress, index, binding);
-    if (typeof next === "string") throw refuse(next, "nothing to bind");
+    if (typeof next === "string") refuseWith(next, "nothing to bind");
     // Already submitted through bb's own form: the step is sent as it binds.
     return found.submitted
       ? (settleProgress(steps, next, index, interaction, "sent") ?? next)
       : next;
   });
-  if (saved === null) throw refuse(`${ask.id} is already answered`, "nothing to bind");
+  if (saved === null) refuseWith(`${ask.id} is already answered`, "nothing to bind");
   // The step's progress, and the crew read that says what its request is now.
   deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId), crewTag(ask.captainId)]);
   return { ask, step: input.step, binding, submitted: found.submitted };

@@ -1,5 +1,5 @@
-import { act, cleanup } from "@testing-library/react";
-import { vi } from "vitest";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { expect, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import {
   noteExpiresAt,
@@ -22,7 +22,7 @@ import { resetDraftCache } from "../src/app/other-drafts.ts";
 
 export const CAPTAIN = "thr_captain";
 export const SHIP_HEAD = "a".repeat(40);
-const SHIP_MERGE_BASE = "b".repeat(40);
+const BASE_QUEUE = { snoozedUntil: null, skipOrder: null } as const;
 
 export const EMPTY_TASKS = {
   tasks: [] as CaptainTaskItem[],
@@ -31,7 +31,6 @@ export const EMPTY_TASKS = {
   crewError: null as string | null,
   unavailable: [] as string[],
 };
-
 export const EMPTY_DRIVE = {
   total: 0,
   truncated: false,
@@ -39,30 +38,26 @@ export const EMPTY_DRIVE = {
   folder: null as string | null,
 };
 
-export function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
-  const id = overrides.id ?? "a1";
-  return {
-    kind: "ask",
-    key: `ask:${id}`,
-    id,
-    askKind: "decision",
-    text: "Pick the cache backend",
-    detail: "Builds re-download deps. Redis is shared.",
-    options: ["Redis", "SQLite"],
-    task: "PLUG-8",
-    since: Date.now() - 40 * 60_000,
-    answer: null,
-    snoozedUntil: null,
-    skipOrder: null,
-    ...overrides,
-  };
-}
+export const makeAsk = (o: Partial<AskItem> = {}): AskItem => ({
+  kind: "ask",
+  key: `ask:${o.id ?? "a1"}`,
+  id: o.id ?? "a1",
+  askKind: "decision",
+  text: "Pick the cache backend",
+  detail: "Builds re-download deps. Redis is shared.",
+  options: ["Redis", "SQLite"],
+  task: "PLUG-8",
+  since: Date.now() - 40 * 60_000,
+  answer: null,
+  ...BASE_QUEUE,
+  ...o,
+});
 
-export function makeNote(overrides: Partial<NoteItem> = {}): NoteItem {
-  const id = overrides.id ?? "n1";
-  const noteKind = overrides.noteKind ?? "answer";
-  const since = overrides.since ?? Date.now() - 5 * 60_000;
-  const seenAt = overrides.seenAt ?? null;
+export function makeNote(o: Partial<NoteItem> = {}): NoteItem {
+  const id = o.id ?? "n1";
+  const noteKind = o.noteKind ?? "answer";
+  const since = o.since ?? Date.now() - 5 * 60_000;
+  const seenAt = o.seenAt ?? null;
   return {
     kind: "note",
     key: `note:${id}`,
@@ -76,42 +71,35 @@ export function makeNote(overrides: Partial<NoteItem> = {}): NoteItem {
     captainProjectId: "proj_cap",
     seenAt,
     expiresAt: noteExpiresAt(noteKind, since, seenAt),
-    snoozedUntil: null,
-    skipOrder: null,
-    ...overrides,
+    ...BASE_QUEUE,
+    ...o,
   };
 }
 
-export function makeBlocked(overrides: Partial<BlockedItem> = {}): BlockedItem {
-  return {
-    kind: "blocked",
-    key: "blocked:int_1",
-    threadId: "thr_crew",
-    title: "approval: command execution",
-    interactionKind: "approval",
-    task: "PLUG-19",
-    role: "Implement",
-    since: Date.now(),
-    snoozedUntil: null,
-    skipOrder: null,
-    ...overrides,
-  };
-}
+export const makeBlocked = (o: Partial<BlockedItem> = {}): BlockedItem => ({
+  kind: "blocked",
+  key: "blocked:int_1",
+  threadId: "thr_crew",
+  title: "approval: command execution",
+  interactionKind: "approval",
+  task: "PLUG-19",
+  role: "Implement",
+  since: Date.now(),
+  ...BASE_QUEUE,
+  ...o,
+});
 
-export function makeHealth(overrides: Partial<HealthItem> = {}): HealthItem {
-  return {
-    kind: "health",
-    key: `health:${CAPTAIN}:7000`,
-    title: "Captain thread errored",
-    detail: null,
-    task: null,
-    since: Date.now(),
-    action: { kind: "retry-thread", threadId: CAPTAIN },
-    snoozedUntil: null,
-    skipOrder: null,
-    ...overrides,
-  };
-}
+export const makeHealth = (o: Partial<HealthItem> = {}): HealthItem => ({
+  kind: "health",
+  key: `health:${CAPTAIN}:7000`,
+  title: "Captain thread errored",
+  detail: null,
+  task: null,
+  since: Date.now(),
+  action: { kind: "retry-thread", threadId: CAPTAIN },
+  ...BASE_QUEUE,
+  ...o,
+});
 
 export const fileChange = (
   path: string,
@@ -120,20 +108,20 @@ export const fileChange = (
   status: "added" | "modified" | "deleted" | "renamed" = "modified",
 ) => ({ path, previousPath: null, status, additions, deletions, binary: false });
 
-export function makeShipChecks(overrides: Partial<ShipChecks> = {}): ShipChecks {
-  const status = overrides.status ?? "passed";
-  const passed = overrides.passed ?? (status === "passed" ? 3 : 0);
-  const pending = overrides.pending ?? 0;
-  const failed = overrides.failed ?? 0;
+export function makeShipChecks(o: Partial<ShipChecks> = {}): ShipChecks {
+  const status = o.status ?? "passed";
+  const [passed, pending, failed] = [
+    o.passed ?? (status === "passed" ? 3 : 0),
+    o.pending ?? 0,
+    o.failed ?? 0,
+  ];
   return {
     status,
     passed,
     pending,
     failed,
-    total: overrides.total ?? passed + pending + failed,
-    items:
-      overrides.items ??
-      (status === "passed" ? [{ name: "Test", state: "passed", url: null }] : []),
+    total: o.total ?? passed + pending + failed,
+    items: o.items ?? (status === "passed" ? [{ name: "Test", state: "passed", url: null }] : []),
   };
 }
 
@@ -145,40 +133,38 @@ export const SAMPLE_STEPS: Step[] = [
   { title: "Click Create key", action: { kind: "confirm", label: "Created" } },
 ];
 
-export function makeTaskItem(overrides: Partial<CaptainTaskItem> = {}): CaptainTaskItem {
-  return {
-    key: "GAME-5",
-    title: "Verify Unity builds",
-    status: "in_progress",
-    ready: false,
-    crew: { threadId: "thr_crew1", role: "Implement", state: "idle" },
-    updatedAt: Date.now() - 3 * 86_400_000,
-    ...overrides,
-  };
-}
+export const makeTaskItem = (o: Partial<CaptainTaskItem> = {}): CaptainTaskItem => ({
+  key: "GAME-5",
+  title: "Verify Unity builds",
+  status: "in_progress",
+  ready: false,
+  crew: { threadId: "thr_crew1", role: "Implement", state: "idle" },
+  updatedAt: Date.now() - 3 * 86_400_000,
+  ...o,
+});
 
 export function makeDriveFile(
   path: string,
   excerpt: string | null = `# ${path}\n\nBody`,
-  overrides: Partial<DriveFileItem> = {},
+  o: Partial<DriveFileItem> = {},
 ): DriveFileItem {
-  const segments = path.split("/");
+  const parts = path.split("/");
   return {
     path,
-    name: segments.at(-1)!,
-    folder: segments.length > 1 ? segments.slice(0, -1).join("/") : null,
+    name: parts.at(-1)!,
+    folder: parts.length > 1 ? parts.slice(0, -1).join("/") : null,
     modifiedAt: Date.now(),
     excerpt,
-    ...overrides,
+    ...o,
   };
 }
 
-export function makeShipSummary(overrides: Partial<ShipSummary> = {}): ShipSummary {
-  const head = overrides.head ?? SHIP_HEAD;
+export function makeShipSummary(o: Partial<ShipSummary> = {}): ShipSummary {
+  const head = o.head ?? SHIP_HEAD;
   return {
     path: "pr",
     head,
-    mergeBase: SHIP_MERGE_BASE,
+    mergeBase: "b".repeat(40),
     targetBranch: "main",
     repo: "smsunarto/bb-plugins",
     crewBranch: "scott/bbp-282",
@@ -210,17 +196,14 @@ export function makeShipSummary(overrides: Partial<ShipSummary> = {}): ShipSumma
     headMoved: null,
     unavailableReason: null,
     diffAvailable: true,
-    ...overrides,
+    ...o,
   };
 }
 
-export function makeShipAsk(
-  summary: ShipSummary | null,
-  overrides: Partial<AskItem> = {},
-): AskItem {
-  return makeAsk({
+export const makeShipAsk = (summary: ShipSummary | null, o: Partial<AskItem> = {}): AskItem =>
+  makeAsk({
     askKind: "ship",
-    text: `Ship ${overrides.task ?? "BBP-282"}: Ship ask banner layout`,
+    text: `Ship ${o.task ?? "BBP-282"}: Ship ask banner layout`,
     detail: "Review passed.",
     options: ["Ship", "Hold"],
     task: "BBP-282",
@@ -230,11 +213,10 @@ export function makeShipAsk(
     shipPath: summary?.path ?? "pr",
     ship: summary === null ? null : toShipPreview(summary),
     captainProjectId: "proj_home",
-    ...overrides,
+    ...o,
   });
-}
 
-export function makeRoutine(overrides: Partial<RoutineRow> = {}): RoutineRow {
+export function makeRoutine(o: Partial<RoutineRow> = {}): RoutineRow {
   const now = Date.now();
   return {
     id: "r1",
@@ -254,22 +236,24 @@ export function makeRoutine(overrides: Partial<RoutineRow> = {}): RoutineRow {
     missed: false,
     lastRun: null,
     scheduleLoading: false,
-    ...overrides,
+    ...o,
   };
 }
 
 export async function loadCaptainSlots() {
   const app = await loadPluginApp(() => import("../src/app/app.tsx"));
+  const byId = <T extends { id: string }>(xs: readonly T[], id: string) =>
+    xs.find((e) => e.id === id)!;
   return {
     app,
-    banner: app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!,
-    overview: app.tabs.find((each) => each.id === "overview")!,
-    headerRow: app.threadHeaderRows.find((each) => each.id === "captain-crew")!,
-    adoptOverlay: app.appOverlays.find((each) => each.id === "adopt")!,
-    adoptAction: app.threadActions.find((each) => each.id === "adopt")!,
-    hideAction: app.threadActions.find((each) => each.id === "hide")!,
-    crewModels: app.settingsSections.find((each) => each.id === "crew-models")!,
-    captainIcons: app.settingsSections.find((each) => each.id === "captain-icons")!,
+    banner: byId(app.composerCustomizations, "needs-you").banners![0]!,
+    overview: byId(app.tabs, "overview"),
+    headerRow: byId(app.threadHeaderRows, "captain-crew"),
+    adoptOverlay: byId(app.appOverlays, "adopt"),
+    adoptAction: byId(app.threadActions, "adopt"),
+    hideAction: byId(app.threadActions, "hide"),
+    crewModels: byId(app.settingsSections, "crew-models"),
+    captainIcons: byId(app.settingsSections, "captain-icons"),
   };
 }
 
@@ -284,13 +268,14 @@ export function cleanupBannerTest(): void {
   resetDraftCache();
 }
 
+type ListOf<T> = T[] | (() => T[]);
 type RenderBannerOptions = {
   threadId?: string;
   captains?: string[];
-  asks?: QueueItem[] | (() => QueueItem[]);
-  crew?: QueueItem[] | (() => QueueItem[]);
-  notes?: QueueItem[] | (() => QueueItem[]);
-  tasks?: CaptainTaskItem[] | (() => CaptainTaskItem[]);
+  asks?: ListOf<QueueItem>;
+  crew?: ListOf<QueueItem>;
+  notes?: ListOf<QueueItem>;
+  tasks?: ListOf<CaptainTaskItem>;
   rpc?: Record<string, (...args: never[]) => unknown>;
   sdk?: unknown;
   openUrl?: (url: string) => boolean;
@@ -300,65 +285,50 @@ type RenderBannerOptions = {
   pluginId?: string;
 };
 
-const readList = <T>(source?: T[] | (() => T[])): T[] =>
-  typeof source === "function" ? source() : (source ?? []);
+const readList = <T>(src?: ListOf<T>): T[] => (typeof src === "function" ? src() : (src ?? []));
 
-export function buildBannerRpc(options: RenderBannerOptions) {
-  return {
-    captains: () => ({ ids: options.captains ?? [CAPTAIN] }),
-    asks: () => ({ items: readList(options.asks) }),
-    crew: () => ({ items: readList(options.crew) }),
-    notes: () => ({ items: readList(options.notes) }),
-    activeTasks: () => {
-      const list = readList(options.tasks);
-      return {
-        tasks: list,
-        total: list.length,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-      };
-    },
-    resolveAsk: () => ({ state: "answered", warnings: [] }),
-    defer: () => ({ snoozedUntil: null, skipOrder: null }),
-    dismiss: () => ({ dismissedAt: Date.now() }),
-    seeNote: () => ({ seenAt: Date.now() }),
-    reopenBrowser: () => ({ state: "sent" }),
-    shipReview: () => ({ summary: null, unavailableReason: "no test fixture" }),
-    ...options.rpc,
+export const buildBannerRpc = (o: RenderBannerOptions) => ({
+  captains: () => ({ ids: o.captains ?? [CAPTAIN] }),
+  asks: () => ({ items: readList(o.asks) }),
+  crew: () => ({ items: readList(o.crew) }),
+  notes: () => ({ items: readList(o.notes) }),
+  activeTasks: () => {
+    const tasks = readList(o.tasks);
+    return { ...EMPTY_TASKS, tasks, total: tasks.length };
+  },
+  resolveAsk: () => ({ state: "answered", warnings: [] }),
+  defer: () => ({ snoozedUntil: null, skipOrder: null }),
+  dismiss: () => ({ dismissedAt: Date.now() }),
+  seeNote: () => ({ seenAt: Date.now() }),
+  reopenBrowser: () => ({ state: "sent" }),
+  shipReview: () => ({ summary: null, unavailableReason: "no test fixture" }),
+  ...o.rpc,
+});
+
+export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBannerOptions = {}) {
+  const scope = {
+    kind: "thread" as const,
+    threadId: o.threadId ?? CAPTAIN,
+    projectId: o.context?.projectId ?? "proj_home",
+    environmentId: null,
   };
-}
-
-export function renderCaptainBanner(
-  banner: CaptainSlots["banner"],
-  options: RenderBannerOptions = {},
-) {
-  const extra: Record<string, unknown> = {};
-  if (options.pluginId !== undefined) extra["pluginId"] = options.pluginId;
-  if (options.context !== undefined) extra["context"] = options.context;
-  if (options.sdk !== undefined) extra["sdk"] = options.sdk;
-  if (options.panelTabs !== undefined) extra["experimental_panelTabs"] = options.panelTabs;
-  if (options.sidebarSplitLayout !== undefined) {
-    extra["sidebarSplitLayout"] = options.sidebarSplitLayout;
-  }
   const slot = renderSlot(banner as never, {} as never, {
     experimental_rpcContract: captainContract,
-    composer: {
-      scope: {
-        kind: "thread",
-        threadId: options.threadId ?? CAPTAIN,
-        projectId: options.context?.projectId ?? "proj_home",
-        environmentId: null,
-      },
-    },
+    composer: { scope },
     experimental_panel: { openTab: () => true },
-    openUrl: options.openUrl ?? (() => true),
-    rpc: buildBannerRpc(options) as never,
-    ...extra,
+    openUrl: o.openUrl ?? (() => true),
+    rpc: buildBannerRpc(o) as never,
+    ...(o.pluginId !== undefined && { pluginId: o.pluginId }),
+    ...(o.context !== undefined && { context: o.context }),
+    ...(o.sdk !== undefined && { sdk: o.sdk as never }),
+    ...(o.panelTabs !== undefined && { experimental_panelTabs: o.panelTabs as never }),
+    ...(o.sidebarSplitLayout !== undefined && {
+      sidebarSplitLayout: o.sidebarSplitLayout as never,
+    }),
   });
   const calls = slot.inspection.rpcCalls;
-  const of = (method: string) => calls.filter((call) => call.method === method);
-  const inputsOf = (method: string) => of(method).map((call) => call.input);
+  const of = (method: string) => calls.filter((c) => c.method === method);
+  const inputsOf = (method: string) => of(method).map((c) => c.input);
   return { slot, calls, of, inputsOf };
 }
 
@@ -372,50 +342,46 @@ type RenderOverviewOptions = {
   rpc: Record<string, (...args: never[]) => unknown>;
 };
 
-export function renderCaptainOverview(
+export const renderCaptainOverview = (
   overview: CaptainSlots["overview"],
-  options: RenderOverviewOptions,
-) {
-  const threadId = options.threadId ?? CAPTAIN;
-  return renderSlot(overview as never, { threadId, environment: null } as never, {
+  o: RenderOverviewOptions,
+) =>
+  renderSlot(overview as never, { threadId: o.threadId ?? CAPTAIN, environment: null } as never, {
     experimental_rpcContract: captainContract,
-    ...(options.pluginId === null ? {} : { pluginId: options.pluginId ?? "captain" }),
-    ...(options.tabVisible === undefined ? {} : { tabVisible: options.tabVisible }),
-    ...(options.connection === undefined ? {} : { realtimeConnectionState: options.connection }),
+    ...(o.pluginId === null ? {} : { pluginId: o.pluginId ?? "captain" }),
+    ...(o.tabVisible !== undefined && { tabVisible: o.tabVisible }),
+    ...(o.connection !== undefined && { realtimeConnectionState: o.connection }),
     openFilePreview: () => true,
     openFileExternally: () => true,
-    canOpenFileExternally: () => options.external ?? true,
+    canOpenFileExternally: () => o.external ?? true,
     experimental_panel: { selectTab: () => true },
-    experimental_panelTabs: (options.panelTabs ?? {
+    experimental_panelTabs: (o.panelTabs ?? {
       open: true,
       selectedKey: "overview",
       tabs: [
         { key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } },
       ],
     }) as never,
-    rpc: options.rpc as never,
+    rpc: o.rpc as never,
   });
-}
 
 export function mockMatchMedia(matches: boolean | ((query: string) => boolean)) {
-  const fn = typeof matches === "function" ? matches : () => matches;
-  const original = window.matchMedia;
-  window.matchMedia = ((query: string) => ({
-    matches: fn(query),
-    media: query,
+  const orig = window.matchMedia;
+  const noop = () => {};
+  window.matchMedia = ((media: string) => ({
+    matches: typeof matches === "function" ? matches(media) : matches,
+    media,
     onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
+    addEventListener: noop,
+    removeEventListener: noop,
+    addListener: noop,
+    removeListener: noop,
     dispatchEvent: () => false,
   })) as typeof window.matchMedia;
-  return () => {
-    window.matchMedia = original;
-  };
+  return () => void (window.matchMedia = orig);
 }
 
-export function mockResizeObserver(options?: {
+export function mockResizeObserver(o?: {
   onObserve?: (target: Element, notify: ResizeObserverCallback, observer: ResizeObserver) => void;
 }) {
   const subs = new Map<ResizeObserverCallback, Element[]>();
@@ -426,9 +392,9 @@ export function mockResizeObserver(options?: {
       constructor(cb: ResizeObserverCallback) {
         subs.set((this.#cb = cb), []);
       }
-      observe(target: Element) {
-        subs.get(this.#cb)?.push(target);
-        options?.onObserve?.(target, this.#cb, this as never);
+      observe(t: Element) {
+        subs.get(this.#cb)?.push(t);
+        o?.onObserve?.(t, this.#cb, this as never);
       }
       unobserve() {}
       disconnect() {
@@ -436,29 +402,71 @@ export function mockResizeObserver(options?: {
       }
     },
   );
-  return {
-    subs,
-    notify(entryFor: (target: Element) => Partial<ResizeObserverEntry> = (target) => ({ target })) {
-      act(() => {
-        for (const [cb, targets] of subs) {
-          cb(
-            targets.map(
-              (target) => Object.assign({ target }, entryFor(target)) as ResizeObserverEntry,
-            ),
-            {} as ResizeObserver,
-          );
-        }
-      });
-    },
-  };
+  const fire = (entryFor: (t: Element) => Partial<ResizeObserverEntry>) =>
+    subs.forEach((ts, cb) =>
+      cb(
+        ts.map((t) => Object.assign({ target: t }, entryFor(t)) as ResizeObserverEntry),
+        {} as ResizeObserver,
+      ),
+    );
+  const notify = (
+    entryFor: (t: Element) => Partial<ResizeObserverEntry> = (t) => ({ target: t }),
+    wrapAct = true,
+  ) => (wrapAct ? act(() => fire(entryFor)) : fire(entryFor));
+  return { subs, notify };
 }
 
 export function deferred<T = void>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
   return { promise, resolve, reject };
 }
+
+type Queries = Pick<ReturnType<typeof within>, "getByRole" | "findByRole" | "queryByRole">;
+type Root = HTMLElement | Queries;
+type Name = string | RegExp;
+const qOf = (r: Root): Queries => (r instanceof HTMLElement ? within(r) : r);
+const checkText = (node: Node, parts: Name[], want: boolean) => {
+  const text = node.textContent ?? "";
+  for (const p of parts) {
+    const a = want ? expect(text) : expect(text).not;
+    if (typeof p === "string") a.toContain(p);
+    else a.toMatch(p);
+  }
+};
+
+export const ui = {
+  btn: (r: Root, name: Name) => qOf(r).getByRole("button", { name }) as HTMLButtonElement,
+  findBtn: (r: Root, name: Name) =>
+    qOf(r).findByRole("button", { name }) as Promise<HTMLButtonElement>,
+  queryBtn: (r: Root, name: Name) =>
+    qOf(r).queryByRole("button", { name }) as HTMLButtonElement | null,
+  clickBtn: (r: Root, name: Name) => fireEvent.click(ui.btn(r, name)),
+  clickFound: async (r: Root, name: Name) => void fireEvent.click(await ui.findBtn(r, name)),
+  noBtns: (r: Root, ...names: Name[]) => names.forEach((n) => expect(ui.queryBtn(r, n)).toBeNull()),
+  attr: (el: Element | null | undefined, name: string) => el?.getAttribute(name),
+  expanded: (el: Element) => el.getAttribute("aria-expanded"),
+  checked: (el: Element) => el.getAttribute("aria-checked"),
+  focused: (el: Element | null) => expect(document.activeElement).toBe(el),
+  waitFocused: (el: Element) => waitFor(() => expect(document.activeElement).toBe(el)),
+  settle: (ms = 30) => new Promise<void>((res) => setTimeout(res, ms)),
+  pr: (n: number) => ({ number: n, url: `https://github.com/smsunarto/bb-plugins/pull/${n}` }),
+  openTrigger: (el: HTMLElement) => (
+    fireEvent.pointerDown(el, { button: 0, pointerType: "mouse" }),
+    fireEvent.keyDown(el, { key: "Enter" })
+  ),
+  follows: (before: Node, after: Node) =>
+    expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(),
+  tokens: (el: Element, tokens: string) =>
+    tokens.split(/\s+/u).forEach((t) => t && expect(el.classList.contains(t)).toBe(true)),
+  rpcInputs: (inputsOf: (m: string) => unknown[], m: string, expected: unknown[]) =>
+    waitFor(() => expect(inputsOf(m)).toEqual(expected)),
+  hasText: (node: Node, ...parts: Name[]) => checkText(node, parts, true),
+  noText: (node: Node, ...parts: Name[]) => checkText(node, parts, false),
+  openUrls: (slot: { inspection: { navigateCalls: unknown[] } }, ...urls: string[]) =>
+    expect(slot.inspection.navigateCalls).toEqual(urls.map((url) => ({ method: "openUrl", url }))),
+  key: (el: Element, key: string, init?: KeyboardEventInit) =>
+    fireEvent.keyDown(el, { key, ...init }),
+  change: (el: Element, value: string) => fireEvent.change(el, { target: { value } }),
+};

@@ -5,7 +5,6 @@ import { crewTag } from "../contract/rpc.ts";
 import { captainSession, newCaptain } from "../../test/test-host.ts";
 
 type Listing = { tasks: { key: string; status: string }[]; total: number };
-
 const ATTACHED_CASES = [
   ["check", false, "BBPLUGINS-77", "thr_lost", "Review", "review"],
   ["check", true, "BBPLUGINS-78", "thr_adopting", "Review", null],
@@ -17,24 +16,28 @@ const ATTACHED_CASES = [
 async function twoCaptains() {
   const s = await captainSession();
   const second = await newCaptain(s.host, ["--name", "Second", "--repo", "bb-plugins"]);
-  const create = async (captainId: string, title: string, extra: string[] = []) => {
-    const { result, json } = await s.asJson(
-      ["create", "--project", "bbplugins", "--title", title, ...extra],
-      captainId,
-    );
-    if (result.exitCode !== 0) throw new Error(`${result.stdout}${result.stderr}`);
-    return String(json.results[0]?.["id"] ?? "");
-  };
-  return {
-    ...s,
+  const as = (id: string, argv: string[]) => s.run(argv, id);
+  return Object.assign(s, {
     first: s.captainId,
     second,
-    as: (captainId: string, argv: string[]) => s.run(argv, captainId),
+    as,
+    fail: async (id: string, argv: string[], ...errs: (string | RegExp)[]) => {
+      const r = await as(id, argv);
+      expect(r.exitCode).toBe(1);
+      for (const e of errs) expect(r.stderr).toMatch(e);
+    },
     task: (key: string) => s.host.tasks.tasks.find((t) => t.key === key),
     listed: async (captainId: string) =>
       (await s.rpc<Listing>("tasks", { captainId })).tasks.map((t) => t.key),
-    create,
-  };
+    create: async (captainId: string, title: string, extra: string[] = []) => {
+      const { result, json } = await s.asJson(
+        ["create", "--project", "bbplugins", "--title", title, ...extra],
+        captainId,
+      );
+      if (result.exitCode !== 0) throw new Error(`${result.stdout}${result.stderr}`);
+      return String(json.results[0]?.["id"] ?? "");
+    },
+  });
 }
 
 describe("the Overview's tasks are the Captain's own", () => {
@@ -53,8 +56,8 @@ describe("the Overview's tasks are the Captain's own", () => {
     expect((await listed(second)).sort()).toEqual(["BBPLUGINS-9", theirs].sort());
   });
 
-  test("a task created but not dispatched shows in backlog or todo", async () => {
-    const { first, rpc, listed, create, task } = await twoCaptains();
+  test("create sets status/priority, reads --description-file, and refreshes watched tasks read", async () => {
+    const { host, first, rpc, listed, create, invalidations, task } = await twoCaptains();
     const backlog = await create(first, "Later");
     const todo = await create(first, "Next", ["--status", "todo", "--priority", "low"]);
     const listing = await rpc<Listing>("tasks", { captainId: first });
@@ -64,12 +67,8 @@ describe("the Overview's tasks are the Captain's own", () => {
     ]);
     expect(listing.total).toBe(2);
     expect(await listed(first)).toEqual([todo, backlog]);
-    expect(task(todo)?.priority).toBe("low");
-    expect(task(backlog)?.priority).toBe("none");
-  });
+    expect([task(todo)?.priority, task(backlog)?.priority]).toEqual(["low", "none"]);
 
-  test("create reads the brief from a file and refreshes the Captain's watched tasks read", async () => {
-    const { host, first, create, invalidations, task } = await twoCaptains();
     const brief = join(mkdtempSync(join(host.root, "brief-")), "brief.md");
     writeFileSync(brief, "You are a crew thread for the Plugins Captain.\n\nDo the thing.\n");
     const before = invalidations().length;
@@ -78,35 +77,40 @@ describe("the Overview's tasks are the Captain's own", () => {
     expect(invalidations().slice(before)).toContain(crewTag(first));
   });
 
-  test("create refuses a project outside the Captain's repos and creates nothing", async () => {
-    const { host, first, as } = await twoCaptains();
+  test("create refuses foreign projects and crew threads, and a refused dispatch spawn leaves tasks unowned", async () => {
+    const { host, first, fail, dispatch, listed } = await twoCaptains();
     const count = host.tasks.tasks.length;
-    const result = await as(first, ["create", "--project", "rampage", "--title", "x"]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("RAMPAGE is not in this Captain's repos (BBPLUGINS)");
-    expect(result.stderr).toContain("bb captain repo add <project> --tasks RAMPAGE");
-    expect(host.tasks.tasks.length).toBe(count);
-  });
-
-  test("create refuses a crew thread", async () => {
-    const { host, run, dispatch } = await twoCaptains();
-    host.addTask("BBPLUGINS-1", { status: "todo" });
-    const result = await run(
-      ["create", "--project", "BBPLUGINS", "--title", "x"],
-      await dispatch("BBPLUGINS-1"),
+    await fail(
+      first,
+      ["create", "--project", "rampage", "--title", "x"],
+      "RAMPAGE is not in this Captain's repos (BBPLUGINS)",
+      "bb captain repo add <project> --tasks RAMPAGE",
     );
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toMatch(/crew cannot create tasks/u);
+    expect(host.tasks.tasks.length).toBe(count);
+
+    host.addTask("BBPLUGINS-1", { status: "todo" });
+    await fail(
+      await dispatch("BBPLUGINS-1"),
+      ["create", "--project", "BBPLUGINS", "--title", "x"],
+      /crew cannot create tasks/u,
+    );
+
+    host.addTask("BBPLUGINS-2", { status: "todo" });
+    host.spawn.mode = "refuse";
+    await fail(first, ["dispatch", "BBPLUGINS-2", "--role", "Implement"]);
+    expect(await listed(first)).toEqual(["BBPLUGINS-1"]);
   });
 
   test("a create Tasks answers after the deadline says to look for the task before a rerun", async () => {
-    const { host, first, as, listed } = await twoCaptains();
+    const { host, first, fail, listed } = await twoCaptains();
     host.tasks.createTaskHangs = true;
-    const result = await as(first, ["create", "--project", "BBPLUGINS", "--title", "Slow one"]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("Tasks may still have created the task");
-    expect(result.stderr).toContain('bb tasks list --search "Slow one"');
-    expect(result.stderr).toContain("bb captain claim <key>");
+    await fail(
+      first,
+      ["create", "--project", "BBPLUGINS", "--title", "Slow one"],
+      "Tasks may still have created the task",
+      'bb tasks list --search "Slow one"',
+      "bb captain claim <key>",
+    );
     // Tasks made it, unowned; claim is the way back.
     expect(host.tasks.tasks.map((t) => t.title)).toContain("Slow one");
     expect(await listed(first)).toEqual([]);
@@ -118,16 +122,16 @@ describe("the Overview's tasks are the Captain's own", () => {
     const stop = host.harness.behavior.experimental_watchRpc("tasks", {
       input: { captainId: first },
     });
-    const refreshes = () => invalidations().filter((tag) => tag === crewTag(first)).length;
+    const refreshes = () => invalidations().filter((t) => t === crewTag(first)).length;
     const edit = (key: string) =>
       Object.assign(task(key)!, {
         status: "in_progress",
         updatedAt: new Date(Date.now() + 5_000).toISOString(),
       });
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((r) => setTimeout(r, 120));
     const before = refreshes();
     edit(theirs);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((r) => setTimeout(r, 200));
     expect(refreshes()).toBe(before);
     edit(mine);
     await vi.waitFor(() => expect(refreshes()).toBeGreaterThan(before));
@@ -135,49 +139,22 @@ describe("the Overview's tasks are the Captain's own", () => {
   });
 });
 
-describe("dispatch", () => {
-  test("a refused spawn leaves the task unowned", async () => {
-    const { host, first, as, listed } = await twoCaptains();
-    host.addTask("BBPLUGINS-1", { status: "todo" });
-    host.spawn.mode = "refuse";
-    expect((await as(first, ["dispatch", "BBPLUGINS-1", "--role", "Implement"])).exitCode).toBe(1);
-    expect(await listed(first)).toEqual([]);
-  });
-});
-
-describe("claim", () => {
-  test("claims an existing task for the calling Captain only, and refuses an unknown key", async () => {
-    const { host, first, second, as, listed } = await twoCaptains();
-    host.addTask("BBPLUGINS-4", { status: "backlog" });
-    expect(await listed(first)).toEqual([]);
-    const claimed = await as(first, ["claim", "bbplugins-4"]);
-    expect(claimed.exitCode).toBe(0);
-    expect(claimed.stdout).toMatch(/^BBPLUGINS-4 {2}claimed/u);
-    expect(await listed(first)).toEqual(["BBPLUGINS-4"]);
-    expect(await listed(second)).toEqual([]);
-    const refused = await as(first, ["claim", "BBPLUGINS-404"]);
-    expect(refused.exitCode).toBe(1);
-    expect(refused.stderr).toMatch(/no task BBPLUGINS-404/u);
-  });
-
-  test("dedupes keys after upper-casing, and prints a title on one line", async () => {
-    const { host, first, as } = await twoCaptains();
+describe("claim & release", () => {
+  test("claims for the calling Captain, dedupes and single-lines titles, refuses unknown keys, and releases only own", async () => {
+    const { host, first, second, as, fail, listed } = await twoCaptains();
     host.addTask("BBPLUGINS-4", { status: "backlog", title: "Two\nBBPLUGINS-9  claimed  lines" });
-    expect((await as(first, ["claim", "bbplugins-4", "BBPLUGINS-4"])).stdout).toBe(
-      "BBPLUGINS-4  claimed  Two BBPLUGINS-9  claimed  lines\n",
-    );
-  });
+    expect(await listed(first)).toEqual([]);
+    const claimed = await as(first, ["claim", "bbplugins-4", "BBPLUGINS-4"]);
+    expect(claimed.exitCode).toBe(0);
+    expect(claimed.stdout).toBe("BBPLUGINS-4  claimed  Two BBPLUGINS-9  claimed  lines\n");
+    expect([await listed(first), await listed(second)]).toEqual([["BBPLUGINS-4"], []]);
+    await fail(first, ["claim", "BBPLUGINS-404"], /no task BBPLUGINS-404/u);
 
-  test("release drops only this Captain's ownership", async () => {
-    const { host, first, second, as, listed } = await twoCaptains();
-    host.addTask("BBPLUGINS-4", { status: "backlog" });
-    await as(first, ["claim", "BBPLUGINS-4"]);
     await as(second, ["claim", "BBPLUGINS-4"]);
     expect((await as(first, ["release", "bbplugins-4"])).stdout).toMatch(
       /^BBPLUGINS-4 {2}released/u,
     );
-    expect(await listed(first)).toEqual([]);
-    expect(await listed(second)).toEqual(["BBPLUGINS-4"]);
+    expect([await listed(first), await listed(second)]).toEqual([[], ["BBPLUGINS-4"]]);
     expect((await as(first, ["release", "BBPLUGINS-4"])).stdout).toMatch(
       /^BBPLUGINS-4 {2}not owned/u,
     );

@@ -105,12 +105,6 @@ type DeliveryState = {
 const processState: typeof globalThis & { captainRoutineDeliveries?: Map<string, DeliveryState> } =
   globalThis;
 
-const namesKey = (captainId: string) => `names:${captainId}`;
-const ownerFromRow = ({ threadId, name, homeProjectId }: RoutineOwner): RoutineOwner => ({
-  threadId,
-  name,
-  homeProjectId,
-});
 const seedResult = (complete: boolean, warnings: string[] = []): SeedResult => ({
   complete,
   warnings,
@@ -120,16 +114,9 @@ const nullIfMissing = <T>(p: Promise<T>): Promise<T | null> =>
     if (isMissing(e)) return null;
     throw e;
   });
-const ignoreMissing = (p: Promise<unknown>): Promise<void> =>
-  p.then(
-    () => undefined,
-    (e: unknown) => {
-      if (!isMissing(e)) throw e;
-    },
-  );
 
-function automationsRefused(error: unknown): Refusal {
-  return error instanceof Refusal
+const automationsRefused = (error: unknown): Refusal =>
+  error instanceof Refusal
     ? error
     : new Refusal([
         {
@@ -137,24 +124,24 @@ function automationsRefused(error: unknown): Refusal {
           fix: "check `bb plugin list` shows automations running, then rerun",
         },
       ]);
-}
 
-function mergeResults(results: readonly (SeedResult | undefined)[], expected: number): SeedResult {
-  return {
-    complete: results.length === expected && results.every((r) => r?.complete === true),
-    warnings: results.flatMap((r) => r?.warnings ?? []),
-  };
-}
+const mergeResults = (
+  results: readonly (SeedResult | undefined)[],
+  expected: number,
+): SeedResult => ({
+  complete: results.length === expected && results.every((r) => r?.complete === true),
+  warnings: results.flatMap((r) => r?.warnings ?? []),
+});
 
 function createCtx(deps: RoutinesDeps) {
   const { bb, store } = deps;
   const dataDir = bb.server.experimental_dataDir;
   const deliveries = (processState.captainRoutineDeliveries ??= new Map<string, DeliveryState>());
-  const deliveryState = deliveries.get(dataDir) ?? {
-    pending: new Set<string>(),
-    recorders: new Set<RecordDelivery>(),
-  };
-  deliveries.set(dataDir, deliveryState);
+  let deliveryState = deliveries.get(dataDir);
+  if (!deliveryState) {
+    deliveryState = { pending: new Set(), recorders: new Set() };
+    deliveries.set(dataDir, deliveryState);
+  }
   // A live upgrade can inherit this process state from an older generation.
   const waiting = (deliveryState.waiting ??= []);
   const ctx = {
@@ -176,9 +163,8 @@ function createCtx(deps: RoutinesDeps) {
         deliveries.get(dataDir) === deliveryState &&
         deliveryState.pending.size === 0 &&
         deliveryState.recorders.size === 0
-      ) {
+      )
         deliveries.delete(dataDir);
-      }
     },
     disposed: false,
     reconciled: false,
@@ -220,6 +206,8 @@ const boundedThread = <T>(c: Ctx, work: () => Promise<T>, what: string) =>
     undefined,
     `bb did not answer ${what} in ${c.threadDeadlineMs / 1000}s`,
   );
+const getCaptainThread = (c: Ctx, threadId: string) =>
+  boundedThread(c, () => c.bb.sdk.threads.get({ threadId }), "reading the Captain");
 const makeAutomation = async (c: Ctx, owner: RoutineOwner, routine: Routine, enabled: boolean) =>
   (await c.automations.create(owner.homeProjectId, owner.name, routine, enabled)).id;
 const isLiveInStore = (c: Ctx, id: string) => {
@@ -231,47 +219,33 @@ const maintainedCaptains = (c: Ctx) =>
     .liveCaptainIdentities()
     .filter((x) => !c.removing.has(x.threadId) && !c.archived.has(x.threadId));
 
-function requireActive(c: Ctx): void {
-  if (c.disposed) {
+const requireActive = (c: Ctx): void => {
+  if (c.disposed)
     refuseWith("Captain was reloaded before the operation finished", "the next run tries again");
-  }
-}
-
-function ownerOf(c: Ctx, routine: Routine): RoutineOwner {
-  const row = c.store.captain(routine.captainId);
-  if (row === null) refuseWith(`routine ${routine.id} has no Captain`, "bb captain routine list");
-  return ownerFromRow(row);
-}
-
-function targetOf(c: Ctx, routine: Routine): AutomationTarget | null {
-  return routine.automationId === null
+};
+const ownerOf = (c: Ctx, r: Routine): RoutineOwner =>
+  c.store.captain(r.captainId) ??
+  refuseWith(`routine ${r.id} has no Captain`, "bb captain routine list");
+const targetOf = (c: Ctx, r: Routine): AutomationTarget | null =>
+  r.automationId === null
     ? null
-    : { projectId: ownerOf(c, routine).homeProjectId, automationId: routine.automationId };
-}
-
-function requireTarget(c: Ctx, routine: Routine): AutomationTarget {
-  const found = targetOf(c, routine);
-  if (found !== null) return found;
+    : { projectId: ownerOf(c, r).homeProjectId, automationId: r.automationId };
+const requireTarget = (c: Ctx, r: Routine): AutomationTarget =>
+  targetOf(c, r) ??
   refuseWith(
-    `routine ${routine.id} has no schedule`,
-    `bb captain routine update ${routine.id} --cron <cron> to schedule it again`,
+    `routine ${r.id} has no schedule`,
+    `bb captain routine update ${r.id} --cron <cron> to schedule it again`,
   );
-}
-
-function currentRoutine(c: Ctx, routineId: string): Routine {
-  const found = c.store.routine(routineId);
-  if (found !== null) return found;
-  refuseWith(`routine ${routineId} was removed`, "bb captain routine list");
-}
+const currentRoutine = (c: Ctx, id: string): Routine =>
+  c.store.routine(id) ?? refuseWith(`routine ${id} was removed`, "bb captain routine list");
 
 async function settleDelete(c: Ctx, key: string, found: AutomationTarget): Promise<void> {
   try {
-    await ignoreMissing(c.automations.delete(found));
+    await nullIfMissing(c.automations.delete(found));
+    c.store.removeCleanup(key);
   } catch (error) {
     c.store.setCleanupError(key, errorMessage(error));
-    return;
   }
-  c.store.removeCleanup(key);
 }
 
 async function retireRoutine(c: Ctx, routine: Routine): Promise<void> {
@@ -307,20 +281,14 @@ function parseFields(
 
 async function view(c: Ctx, routine: Routine): Promise<RoutineView> {
   const tz = "at" in routine.schedule ? c.defaultTimezone : routine.schedule.timezone;
-  const base = {
-    ...routine,
-    when: describeSchedule(routine.schedule, tz),
-    lastRun: c.store.routineRuns(routine.id, 1)[0] ?? null,
-  };
   const found = targetOf(c, routine);
   let automation: RoutineView["automation"] = null;
-  let automationError: string | null = null;
+  let automationError: string | null =
+    found === null && !oneShotFired(routine)
+      ? "no schedule; update the routine to schedule it again"
+      : null;
   let stopped = found === null;
-  if (found === null) {
-    if (!oneShotFired(routine)) {
-      automationError = "no schedule; update the routine to schedule it again";
-    }
-  } else {
+  if (found !== null) {
     try {
       const { enabled, nextRunAt, lastRunAt } = await c.automations.get(found);
       automation = { enabled, nextRunAt, lastRunAt };
@@ -333,7 +301,9 @@ async function view(c: Ctx, routine: Routine): Promise<RoutineView> {
   }
   const delivered = oneShotDelivered(routine);
   return {
-    ...base,
+    ...routine,
+    when: describeSchedule(routine.schedule, tz),
+    lastRun: c.store.routineRuns(routine.id, 1)[0] ?? null,
     automation,
     automationError,
     done: stopped && delivered,
@@ -352,16 +322,10 @@ async function createRoutine(
   const fields = parseFields(c, input);
   // Name changes run one at a time per Captain, so a reservation another
   // operation later releases never refuses this one.
-  return c.serial(namesKey(captain.threadId), async () => {
+  return c.serial(`names:${captain.threadId}`, async () => {
     c.store.requireAvailable(captain.threadId);
     // Native archive does not archive the registry row. Check after waiting for the name lock.
-    const thread = await nullIfMissing(
-      boundedThread(
-        c,
-        () => c.bb.sdk.threads.get({ threadId: captain.threadId }),
-        "reading the Captain",
-      ),
-    );
+    const thread = await nullIfMissing(getCaptainThread(c, captain.threadId));
     if (
       !isLiveInStore(c, captain.threadId) ||
       thread === null ||
@@ -376,16 +340,15 @@ async function createRoutine(
       ...fields,
       captainId: captain.threadId,
       at: c.now(),
-      ...(options.defaultSeed === undefined ? {} : { defaultSeed: options.defaultSeed }),
+      defaultSeed: options.defaultSeed,
     });
     return lockRoutine(c, draft.id, async () => {
-      let automationId: string;
-      try {
-        automationId = await makeAutomation(c, captain, draft, options.paused !== true);
-      } catch (error) {
-        c.store.deleteRoutine(draft.id);
-        throw automationsRefused(error);
-      }
+      const automationId = await makeAutomation(c, captain, draft, options.paused !== true).catch(
+        (error: unknown) => {
+          c.store.deleteRoutine(draft.id);
+          throw automationsRefused(error);
+        },
+      );
       const saved = c.store.updateRoutine(draft.id, { automationId }, c.now());
       changed(c, captain.threadId);
       return view(c, saved);
@@ -398,22 +361,23 @@ async function syncRoutineAutomation(
   before: Routine,
   owner: RoutineOwner,
   fields: RoutineFields,
-  flags: { nameChanged: boolean; scheduleChanged: boolean; rearm: boolean },
+  nameChanged: boolean,
+  scheduleChanged: boolean,
 ): Promise<string | null> {
   const found = targetOf(c, before);
   const remake = async () =>
     isSpent(c, fields.schedule) ? null : makeAutomation(c, owner, { ...before, ...fields }, true);
   if (found === null) return remake();
   try {
-    if (flags.nameChanged || flags.scheduleChanged) {
+    if (nameChanged || scheduleChanged) {
       await c.automations.update(found, owner.name, {
-        ...(flags.nameChanged ? { name: fields.name } : {}),
-        ...(flags.scheduleChanged ? { schedule: fields.schedule } : {}),
+        ...(nameChanged ? { name: fields.name } : {}),
+        ...(scheduleChanged ? { schedule: fields.schedule } : {}),
       });
     } else {
       await c.automations.get(found);
     }
-    if (flags.rearm) await c.automations.resume(found);
+    if (scheduleChanged && oneShotFired(before)) await c.automations.resume(found);
     return before.automationId;
   } catch (error) {
     if (!isMissing(error)) throw error;
@@ -455,31 +419,31 @@ async function writeRoutineUpdate<T>(
     const apply = async () => {
       // Reserve the name now: a concurrent rename to it fails here, before any remote write.
       if (nameChanged) c.store.updateRoutine(before.id, { name: fields.name }, before.updatedAt);
-      let automationId: string | null;
-      try {
-        automationId = await syncRoutineAutomation(c, before, owner, fields, {
-          nameChanged,
-          scheduleChanged,
-          rearm: scheduleChanged && oneShotFired(before),
-        });
-      } catch (error) {
+      const automationId = await syncRoutineAutomation(
+        c,
+        before,
+        owner,
+        fields,
+        nameChanged,
+        scheduleChanged,
+      ).catch((error: unknown) => {
         if (nameChanged) c.store.updateRoutine(before.id, { name: before.name }, before.updatedAt);
         throw automationsRefused(error);
-      }
+      });
       const saved = c.store.updateRoutine(
         before.id,
         {
           ...fields,
           automationId,
-          ...(patch.defaultKey === undefined ? {} : { defaultKey: patch.defaultKey }),
-          ...(patch.seededHash === undefined ? {} : { seededHash: patch.seededHash }),
+          defaultKey: patch.defaultKey,
+          seededHash: patch.seededHash,
         },
         Math.max(c.now(), before.updatedAt + 1),
       );
       return finish(saved);
     };
     // Lock order is routine, then names; create takes names, then a routine no one else holds.
-    return nameChanged ? c.serial(namesKey(owner.threadId), apply) : apply();
+    return nameChanged ? c.serial(`names:${owner.threadId}`, apply) : apply();
   });
 }
 
@@ -501,8 +465,7 @@ async function act(
     const found = requireTarget(c, latest);
     let runId: string | null = null;
     try {
-      if (action === "pause") await c.automations.pause(found);
-      else if (action === "resume") await c.automations.resume(found);
+      if (action === "pause" || action === "resume") await c.automations[action](found);
       else {
         runId = (await c.automations.run(found)).run.id;
         requireActive(c);
@@ -563,11 +526,7 @@ async function ensureLiveCaptainForFire(
   delivery: DeliveryRecord,
 ): Promise<void> {
   const captainRow = c.store.captain(routine.captainId);
-  const thread = await boundedThread(
-    c,
-    () => c.bb.sdk.threads.get({ threadId: routine.captainId }),
-    "reading the Captain",
-  ).catch((error: unknown) => {
+  const thread = await getCaptainThread(c, routine.captainId).catch((error: unknown) => {
     requireActive(c);
     if (isMissing(error)) return null;
     // Recorded, so a spent one-shot shows as missed with this reason.
@@ -619,8 +578,8 @@ async function sendRoutineWake(
       input: [{ type: "text", text, mentions: [] }],
     })
     .then(
-      (result) => ({
-        status: result.delivery === "queued" ? ("queued" as const) : ("sent" as const),
+      ({ delivery: mode }) => ({
+        status: mode === "queued" ? ("queued" as const) : ("sent" as const),
         reason: null,
       }),
       (error: unknown) => ({ status: "failed" as const, reason: errorMessage(error) }),
@@ -631,21 +590,17 @@ async function sendRoutineWake(
       run: await recordSettled(status, reason),
     }))
     .finally(release);
-  let settled: Awaited<typeof outcome>;
-  try {
-    settled = await boundedThread(c, () => outcome, "sending the wake");
-  } catch (error) {
-    refuseWith(
-      `no answer yet: ${errorMessage(error)}`,
-      "Captain records the run when bb answers; runs until then are skipped",
-    );
-  }
-  if (settled.status === "failed") {
+  const settled = await boundedThread(c, () => outcome, "sending the wake").catch(
+    (error: unknown) =>
+      refuseWith(
+        `no answer yet: ${errorMessage(error)}`,
+        "Captain records the run when bb answers; runs until then are skipped",
+      ),
+  );
+  if (settled.status === "failed")
     refuseWith(`not sent to the Captain: ${settled.reason}`, "the next run tries again");
-  }
-  if (settled.run === null) {
+  if (settled.run === null)
     refuseWith(`routine ${routine.id} was retired during delivery`, "bb captain routine list");
-  }
   return { state: settled.status, run: settled.run };
 }
 
@@ -656,13 +611,12 @@ async function fire(
 ): Promise<FireResult> {
   return lockRoutine(c, routineId, async () => {
     requireActive(c);
-    const routine = c.store.routine(routineId);
-    if (routine === null) {
+    const routine =
+      c.store.routine(routineId) ??
       refuseWith(
         `no routine ${routineId}`,
         "nothing to run; Captain deletes the automation on its next start",
       );
-    }
     c.store.requireAvailable(routine.captainId);
     if (call.automationId !== routine.automationId) {
       refuseWith(
@@ -690,11 +644,12 @@ async function fire(
     if (c.store.maintenance().enabled) return skip("Captain maintenance");
     await ensureLiveCaptainForFire(c, routine, delivery);
     if (c.delivering.has(routine.id)) return skip("previous delivery in flight");
-    const wake = `${wakeToken(routine.id)}${JSON.stringify(routine.name)} · ${trigger === "test" ? "test" : "scheduled"}`;
+    const isTest = trigger === "test";
+    const wake = `${wakeToken(routine.id)}${JSON.stringify(routine.name)} · ${isTest ? "test" : "scheduled"}`;
     const text = `${wake}\n\n${c.files.read("routine", {
       id: routine.id,
       instruction: routine.instruction,
-      why: trigger === "test" ? "as a test run" : "on its schedule",
+      why: isTest ? "as a test run" : "on its schedule",
     })}`;
     // Claim before reading the queue, so reload cannot create a second reader
     // with the same empty snapshot. Keep the claim through the send's settlement.
@@ -703,14 +658,12 @@ async function fire(
       c.forgetDeliveryState();
     };
     c.delivering.add(routine.id);
-    let queued: boolean | "unreadable";
-    try {
-      queued = await alreadyQueued(c, routine);
-      requireActive(c);
-    } catch (error) {
-      release();
-      throw error;
-    }
+    const queued = await alreadyQueued(c, routine)
+      .then((result) => (requireActive(c), result))
+      .catch((error: unknown) => {
+        release();
+        throw error;
+      });
     if (queued !== false) {
       release();
       return skip(queued === "unreadable" ? "queue unreadable" : "previous run still queued");
@@ -754,8 +707,7 @@ async function pauseOne(c: Ctx, routine: Routine): Promise<boolean | "retry"> {
   const found = targetOf(c, routine);
   if (found === null) return false;
   try {
-    const status = await c.automations.get(found);
-    if (!status.enabled) return false;
+    if (!(await c.automations.get(found)).enabled) return false;
     await c.automations.pause(found);
     return true;
   } catch (error) {
@@ -793,62 +745,56 @@ async function removeCaptain(c: Ctx, captainId: string): Promise<void> {
   // Creates still queued are refused. One already running inserted its row
   // and holds that routine's lock, so the loop below waits for it.
   c.removing.add(captainId);
-  for (const routine of c.store.routinesOf(captainId)) {
-    await lockRoutine(c, routine.id, async () => {
-      const latest = c.store.routine(routine.id);
-      if (latest !== null) await retireRoutine(c, latest);
+  for (const { id } of c.store.routinesOf(captainId)) {
+    await lockRoutine(c, id, async () => {
+      const latest = c.store.routine(id);
+      if (latest) await retireRoutine(c, latest);
     });
   }
   changed(c, captainId);
 }
 
-async function rescheduleRoutine(
-  c: Ctx,
-  routineId: string,
-  known?: ReadonlySet<string>,
-): Promise<void> {
+async function rescheduleRoutine(c: Ctx, routineId: string, known?: ReadonlySet<string>) {
   const routine = c.store.routine(routineId);
   // During cutover only switchSchedules knows which targets must stay paused.
   if (
-    routine === null ||
+    !routine ||
     c.store.isMoving(routine.captainId) ||
-    (routine.automationId !== null && c.store.deletePending(routineId, routine.automationId))
-  ) {
+    (routine.automationId && c.store.deletePending(routineId, routine.automationId))
+  )
     return;
-  }
   const owner = c.store.captain(routine.captainId);
-  if (owner === null || owner.archivedAt !== null) return;
-  if (routine.automationId !== null && known?.has(routine.automationId) === true) return;
+  if (!owner || owner.archivedAt !== null) return;
+  if (routine.automationId && known?.has(routine.automationId)) return;
   const found = targetOf(c, routine);
   // Made after the list was read, or not listed: ask for it directly.
-  if (found !== null && (await nullIfMissing(c.automations.get(found))) !== null) return;
+  if (found && (await nullIfMissing(c.automations.get(found)))) return;
   if (isSpent(c, routine.schedule)) {
     if (routine.automationId !== null)
       c.store.updateRoutine(routine.id, { automationId: null }, c.now());
     return;
   }
-  const automationId = await makeAutomation(c, ownerFromRow(owner), routine, true);
+  const automationId = await makeAutomation(c, owner, routine, true);
   c.store.updateRoutine(routine.id, { automationId }, c.now());
   changed(c, routine.captainId);
 }
 
 async function reconcile(c: Ctx, signal?: AbortSignal): Promise<boolean> {
   if (c.reconciled) return true;
-  const projects = new Set<string>(c.store.liveCaptainIdentities().map((x) => x.homeProjectId));
-  for (const routine of c.store.allRoutines()) {
-    const owner = c.store.captain(routine.captainId);
-    if (owner !== null) projects.add(owner.homeProjectId);
-  }
-  for (const cleanup of c.store.cleanups()) {
-    if (cleanup.kind === "delete") projects.add(cleanup.projectId);
-  }
+  const projects = new Set<string>([
+    ...c.store.liveCaptainIdentities().map((x) => x.homeProjectId),
+    ...c.store.allRoutines().flatMap((r) => {
+      const owner = c.store.captain(r.captainId);
+      return owner ? [owner.homeProjectId] : [];
+    }),
+    ...c.store.cleanups().flatMap((item) => (item.kind === "delete" ? [item.projectId] : [])),
+  ]);
   const listed: { projectId: string; automationId: string; routineId: string }[] = [];
   try {
     for (const projectId of projects) {
-      if (signal?.aborted === true) return false;
-      for (const row of await c.automations.listRoutineAutomations(projectId)) {
+      if (signal?.aborted) return false;
+      for (const row of await c.automations.listRoutineAutomations(projectId))
         listed.push({ projectId, ...row });
-      }
     }
   } catch (error) {
     if (!c.reconcileWarned) c.bb.log.warn(`routines not reconciled yet: ${errorMessage(error)}`);
@@ -896,8 +842,7 @@ async function reconcile(c: Ctx, signal?: AbortSignal): Promise<boolean> {
     signal,
   );
   // A stopped pass skipped items, so it proves nothing.
-  c.reconciled = signal?.aborted !== true && orphans.every(Boolean);
-  return c.reconciled;
+  return (c.reconciled = signal?.aborted !== true && orphans.every(Boolean));
 }
 
 async function drainCleanup(c: Ctx, signal?: AbortSignal): Promise<void> {
@@ -913,10 +858,9 @@ async function drainCleanup(c: Ctx, signal?: AbortSignal): Promise<void> {
             cleanup.routineId === null
               ? false
               : await nullIfMissing(c.automations.ownedBy(found, cleanup.routineId));
-          if (owned === true) await ignoreMissing(c.automations.delete(found));
-          else if (owned === false) {
+          if (owned === true) await nullIfMissing(c.automations.delete(found));
+          else if (owned === false)
             c.bb.log.warn(`delete of ${cleanup.automationId} dropped: it is no longer Captain's`);
-          }
         } else {
           await lockRoutine(c, cleanup.routineId, () => rescheduleRoutine(c, cleanup.routineId));
         }
@@ -937,10 +881,9 @@ const seedDeps = (c: Ctx): Parameters<typeof seedCaptainDefaults>[0] => ({
   isDisposed: () => c.disposed,
   isLiveInStore: (id) => isLiveInStore(c, id),
   markArchived: (id) => void c.archived.add(id),
-  getThread: (threadId) =>
-    boundedThread(c, () => c.bb.sdk.threads.get({ threadId }), "reading the Captain"),
+  getThread: (threadId) => getCaptainThread(c, threadId),
   createRoutine: (captain, fields, defaultSeed) =>
-    createRoutine(c, captain, fields, defaultSeed === undefined ? {} : { defaultSeed }),
+    createRoutine(c, captain, fields, { defaultSeed }),
 });
 
 async function seedDefaults(c: Ctx, captain: RoutineOwner): Promise<SeedResult> {
@@ -963,14 +906,15 @@ async function refreshStaleDefault(
       () => {},
     );
   } catch (error) {
-    if (error instanceof StaleRoutine) return { ...seedResult(false), moved: false };
+    if (error instanceof StaleRoutine) return { complete: false, warnings: [], moved: false };
     // Retry a first failure at the next 60 s pass; a repeat waits for the 15-minute one.
     const repeat = c.refreshFailed.has(routine.id);
     c.refreshFailed.add(routine.id);
     return {
-      ...seedResult(repeat, [
+      complete: repeat,
+      warnings: [
         `routine ${routine.id} of ${owner.name} not moved to the current ${JSON.stringify(spec.name)} default: ${errorMessage(error)}`,
-      ]),
+      ],
       moved: false,
     };
   }
@@ -978,7 +922,7 @@ async function refreshStaleDefault(
   c.bb.log.info(
     `routine ${routine.id} of Captain ${owner.name} (${owner.threadId}) moved to the current ${JSON.stringify(spec.name)} default`,
   );
-  return { ...seedResult(true), moved: true };
+  return { complete: true, warnings: [], moved: true };
 }
 
 /**
@@ -993,8 +937,7 @@ async function refreshStaleDefaults(c: Ctx, signal?: AbortSignal): Promise<SeedR
     for (const item of plan.adopt) {
       c.store.setRoutineDefaultSeed(item.routineId, item.defaultKey, item.seededHash);
     }
-    if (plan.refresh.length > 0)
-      captains.push({ owner: ownerFromRow(captain), stale: plan.refresh });
+    if (plan.refresh.length > 0) captains.push({ owner: captain, stale: plan.refresh });
   }
   if (captains.length === 0) return seedResult(true);
   const results = await runMaintenanceItems(
@@ -1028,21 +971,16 @@ async function refreshStaleDefaults(c: Ctx, signal?: AbortSignal): Promise<SeedR
  * defaults, then move unedited routines whose default file changed. Runs at
  * start and on each maintenance pass; both halves are idempotent.
  */
-async function backfillDefaults(c: Ctx, signal?: AbortSignal): Promise<SeedResult> {
+function backfillDefaults(c: Ctx, signal?: AbortSignal): Promise<SeedResult> {
   const stopped = () => signal?.aborted === true || c.disposed;
-  if (stopped()) return seedResult(false);
+  if (stopped()) return Promise.resolve(seedResult(false));
   if (c.backfillInFlight !== null) return c.backfillInFlight;
   const pass = (async () => {
     const unseeded = maintainedCaptains(c).filter(
       (captain) => unseededSpecs(c.store, captain.threadId).length > 0,
     );
     const seeded = mergeResults(
-      await runMaintenanceItems(
-        c,
-        unseeded,
-        (captain) => seedDefaults(c, ownerFromRow(captain)),
-        signal,
-      ),
+      await runMaintenanceItems(c, unseeded, (captain) => seedDefaults(c, captain), signal),
       unseeded.length,
     );
     const refreshed = stopped() ? seedResult(false) : await refreshStaleDefaults(c, signal);
@@ -1053,13 +991,10 @@ async function backfillDefaults(c: Ctx, signal?: AbortSignal): Promise<SeedResul
       c.backfillWarned = !complete;
     }
     return seedResult(complete, warnings);
-  })();
-  c.backfillInFlight = pass;
-  try {
-    return await pass;
-  } finally {
+  })().finally(() => {
     if (c.backfillInFlight === pass) c.backfillInFlight = null;
-  }
+  });
+  return (c.backfillInFlight = pass);
 }
 
 async function applyCleanup(c: Ctx, id: string, action: "pause" | "remove") {
@@ -1229,10 +1164,13 @@ export function createRoutines(deps: RoutinesDeps) {
       patchFrom: RoutinePatch | ((committed: Routine) => RoutinePatch),
       expectedUpdatedAt?: number,
     ) =>
-      writeRoutineUpdate(c, routine, patchFrom, expectedUpdatedAt, (saved) => {
-        changed(c, saved.captainId);
-        return view(c, saved);
-      }),
+      writeRoutineUpdate(
+        c,
+        routine,
+        patchFrom,
+        expectedUpdatedAt,
+        (saved) => (changed(c, saved.captainId), view(c, saved)),
+      ),
     act: bind(act),
     fire: bind(fire),
     preflightSchedules: bind(preflightSchedules),

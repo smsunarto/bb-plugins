@@ -16,9 +16,9 @@ import {
   snoozeProblem,
   SNOOZE_DEFAULT_MS,
 } from "../contract/snooze.ts";
+import { TapButton } from "./banner-dismiss.tsx";
 import { TAP } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
-import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -102,13 +102,8 @@ export function useOnRevealSnoozed(captainId: string, onReveal: () => void): voi
  * current as the menu opens, so an item that arrives meanwhile is not the one
  * snoozed.
  */
-export function SnoozeMenu({
-  onSnooze,
-  trigger,
-}: {
-  onSnooze: (until: number) => void;
-  trigger: ReactNode;
-}) {
+export function SnoozeMenu(props: { onSnooze: (until: number) => void; trigger: ReactNode }) {
+  const { onSnooze, trigger } = props;
   const [now, setNow] = useState(Date.now);
   const [picking, setPicking] = useState(false);
   const target = useRef(onSnooze);
@@ -161,13 +156,8 @@ export function SnoozeMenu({
 }
 
 /** Snooze until a local date and time; tomorrow 9 AM to start. */
-export function PickTimeDialog({
-  onSnooze,
-  onClose,
-}: {
-  onSnooze: (until: number) => void;
-  onClose: () => void;
-}) {
+export function PickTimeDialog(props: { onSnooze: (until: number) => void; onClose: () => void }) {
+  const { onSnooze, onClose } = props;
   const id = useId();
   const [opened] = useState(Date.now);
   // The clock as of the last edit: the problem line and Snooze judge the time typed against it.
@@ -206,12 +196,12 @@ export function PickTimeDialog({
             </FieldDescription>
           </Field>
           <DialogFooter>
-            <Button type="button" variant="outline" className={TAP} onClick={onClose}>
+            <TapButton size="default" variant="outline" onClick={onClose}>
               Cancel
-            </Button>
-            <Button type="submit" className={TAP} disabled={problem !== null}>
+            </TapButton>
+            <TapButton type="submit" size="default" variant="default" disabled={problem !== null}>
               Snooze
-            </Button>
+            </TapButton>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -230,16 +220,13 @@ export function itemTitle(item: QueueItem): string {
  * comes back and Unsnooze; Unsnooze all with two or more. Renders nothing
  * when none is snoozed.
  */
-export function SnoozedList({
-  captainId,
-  items,
-  now,
-}: {
+export function SnoozedList(props: {
   captainId: string;
   /** Snoozed items, the soonest back first. */
   items: readonly QueueItem[];
   now: number;
 }) {
+  const { captainId, items, now } = props;
   const open = useSnoozedOpen(captainId);
   const body = useId();
   const { later } = useDefer(captainId);
@@ -247,39 +234,32 @@ export function SnoozedList({
   if (items.length === 0) return null;
   const unsnooze = (keys: readonly string[]) => {
     setError(null);
-    for (const key of keys) {
+    for (const key of keys)
       void later(key, null).catch((failure: unknown) => setError((failure as Error).message));
-    }
   };
   return (
     <div data-testid="captain-snoozed" className="flex min-w-0 flex-col">
       <div className="flex min-w-0 items-center gap-1 pe-1">
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
+        <TapButton
           tone="muted"
           aria-expanded={open}
           aria-controls={body}
-          className={cn(TAP, "min-w-0 flex-1 justify-start gap-1.5 px-2")}
+          className="min-w-0 flex-1 justify-start gap-1.5 px-2"
           onClick={() => setSnoozedOpen(captainId, !open)}
         >
           <Icon name={open ? "ChevronDown" : "ChevronRight"} aria-hidden className="size-4" />
           <Icon name="Clock" aria-hidden className="size-3.5" />
           <span className="truncate">Snoozed</span>
           <span className="tabular-nums">{items.length}</span>
-        </Button>
+        </TapButton>
         {open && items.length >= 2 ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
+          <TapButton
             tone="muted"
-            className={cn(TAP, "shrink-0 px-2")}
+            className="shrink-0 px-2"
             onClick={() => unsnooze(items.map((item) => item.key))}
           >
             Unsnooze all
-          </Button>
+          </TapButton>
         ) : null}
       </div>
       {open ? (
@@ -298,16 +278,14 @@ export function SnoozedList({
                       .join(" · ")}
                   </span>
                 </span>
-                <Button
-                  type="button"
-                  size="sm"
+                <TapButton
                   variant="outline"
-                  className={cn(TAP, "shrink-0 px-2")}
+                  className="shrink-0 px-2"
                   aria-label={`Unsnooze ${title}`}
                   onClick={() => unsnooze([item.key])}
                 >
                   Unsnooze
-                </Button>
+                </TapButton>
               </li>
             );
           })}

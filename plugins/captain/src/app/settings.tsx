@@ -10,11 +10,10 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useCallback } from "react";
 import { MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
@@ -43,9 +42,7 @@ export function CrewModelsSettings() {
   });
   const { mutate } = save;
   const write = useCallback(
-    (role: LadderRole, rungs: Rung[] | null) => {
-      mutate({ role, rungs }).catch(() => {});
-    },
+    (role: LadderRole, rungs: Rung[] | null) => void mutate({ role, rungs }).catch(() => {}),
     [mutate],
   );
 
@@ -57,13 +54,11 @@ export function CrewModelsSettings() {
     >
       {ladders.data === undefined ? (
         ladders.error === null ? (
-          [0, 1, 2].map((index) => (
-            <Skeleton key={index} className="h-24 motion-reduce:animate-none" />
-          ))
+          [0, 1, 2].map((index) => <StillSkeleton key={index} className="h-24" />)
         ) : (
-          <Alert variant="destructive" role="none">
-            <AlertDescription>Ladders not loaded: {ladders.error.message}</AlertDescription>
-          </Alert>
+          <ErrorAlert descriptionClassName="">
+            Ladders not loaded: {ladders.error.message}
+          </ErrorAlert>
         )
       ) : (
         <>
@@ -77,9 +72,7 @@ export function CrewModelsSettings() {
             <RoleSection key={entry.role} ladder={entry} onChange={write} />
           ))}
           {save.error === null ? null : (
-            <Alert variant="destructive" role="none">
-              <AlertDescription>Not saved: {save.error.message}</AlertDescription>
-            </Alert>
+            <ErrorAlert descriptionClassName="">Not saved: {save.error.message}</ErrorAlert>
           )}
         </>
       )}
@@ -87,13 +80,11 @@ export function CrewModelsSettings() {
   );
 }
 
-function RoleSection({
-  ladder,
-  onChange,
-}: {
+function RoleSection(props: {
   ladder: RoleLadder;
   onChange: (role: LadderRole, rungs: Rung[] | null) => void;
 }) {
+  const { ladder, onChange } = props;
   const { role, rungs } = ladder;
   const set = (next: Rung[]) => onChange(role, next);
   const move = (from: number, to: number) => {
@@ -192,18 +183,13 @@ function RoleSection({
   );
 }
 
-const toPicker = (rung: Rung): ExperimentalProviderModelPickerValue => ({
-  providerId: rung.providerId,
-  model: rung.model,
-  reasoningLevel: rung.reasoningLevel as ExperimentalProviderModelPickerValue["reasoningLevel"],
-  ...(rung.serviceTier === undefined
-    ? {}
-    : {
-        serviceTier: rung.serviceTier as NonNullable<
-          ExperimentalProviderModelPickerValue["serviceTier"]
-        >,
-      }),
-});
+const toPicker = (r: Rung) =>
+  ({
+    providerId: r.providerId,
+    model: r.model,
+    reasoningLevel: r.reasoningLevel,
+    ...(r.serviceTier === undefined ? {} : { serviceTier: r.serviceTier }),
+  }) as ExperimentalProviderModelPickerValue;
 
 const sameRung = (a: Rung, b: Rung) =>
   a.providerId === b.providerId &&
@@ -211,11 +197,9 @@ const sameRung = (a: Rung, b: Rung) =>
   a.reasoningLevel === b.reasoningLevel &&
   a.serviceTier === b.serviceTier;
 
-const fromPicker = (value: ExperimentalProviderModelPickerValue): Rung => ({
-  providerId: value.providerId,
-  model: value.model,
-  reasoningLevel: value.reasoningLevel,
-  ...(value.serviceTier === undefined || value.serviceTier === "default"
-    ? {}
-    : { serviceTier: value.serviceTier }),
+const fromPicker = (v: ExperimentalProviderModelPickerValue): Rung => ({
+  providerId: v.providerId,
+  model: v.model,
+  reasoningLevel: v.reasoningLevel,
+  ...(v.serviceTier && v.serviceTier !== "default" ? { serviceTier: v.serviceTier } : {}),
 });

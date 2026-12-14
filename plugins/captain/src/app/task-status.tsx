@@ -9,10 +9,10 @@ import {
   type ShipPullRequestLink,
 } from "../contract/ship.ts";
 import { crewWaitingOn } from "../contract/queue.ts";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { BANNER_ACTION, BANNER_CONTROL, BannerButton, TapButton } from "./banner-dismiss.tsx";
+import { TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -186,13 +186,8 @@ const NARROW = {
  * compact `+N` menu of named links. They never shrink; see NARROW for how
  * they give way on a narrow row.
  */
-function RowPrLinks({
-  first,
-  prs,
-}: {
-  first: ShipPullRequestLink;
-  prs: readonly ShipPullRequestLink[];
-}) {
+function RowPrLinks(props: { first: ShipPullRequestLink; prs: readonly ShipPullRequestLink[] }) {
+  const { first, prs } = props;
   const rest = prs.slice(1);
   return (
     <>
@@ -201,9 +196,7 @@ function RowPrLinks({
         {...rowPrLinkNames(first)}
         data-testid="captain-task-pr-link"
         className={cn(
-          TAP,
-          surface.bannerHover,
-          TEXT_ACTION_PRESS,
+          BANNER_ACTION,
           ROW_PR_LINK,
           rest.length === 0 ? "me-1.5" : cn("me-0.5", NARROW.overflowGoneEdge),
         )}
@@ -223,37 +216,30 @@ function RowPrLinks({
  * A row PR link's name starts with its visible label, `PR #1234`, so voice
  * control finds it; the tooltip keeps the shared "Open PR #1234 on GitHub".
  */
-function rowPrLinkNames(pr: ShipPullRequestLink) {
-  return { "aria-label": `PR #${pr.number} on GitHub`, title: githubPrLinkName(pr.number) };
-}
+const rowPrLinkNames = (pr: ShipPullRequestLink) => ({
+  "aria-label": `PR #${pr.number} on GitHub`,
+  title: githubPrLinkName(pr.number),
+});
 
 /** `+N` opening every candidate PR as its own named link, a drawer on phones. */
 function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; more: number }) {
-  const label = `${more} more ${more === 1 ? "PR" : "PRs"}: ${prs
+  const label = `+${more} more ${more === 1 ? "PR" : "PRs"}: ${prs
     .slice(1)
     .map((pr) => `#${pr.number}`)
     .join(", ")}`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <CompactButton
-          type="button"
-          size="xs"
+        <BannerButton
+          action
           variant="plain"
-          aria-label={`+${label}`}
-          title={`+${label}`}
+          aria-label={label}
+          title={label}
           data-testid="captain-task-pr-overflow"
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            TEXT_ACTION_PRESS,
-            ROW_PR_LINK,
-            "me-1.5 font-normal",
-            NARROW.hideOverflow,
-          )}
+          className={cn(ROW_PR_LINK, "me-1.5 font-normal", NARROW.hideOverflow)}
         >
           +{more}
-        </CompactButton>
+        </BannerButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" mobileTitle="Pull requests" className="min-w-40">
         {prs.map((pr) => (
@@ -286,30 +272,20 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
  * is icon-only, the label the glyph stands for), so voice control finds it;
  * the tooltip, also its description, adds the full wording.
  */
-function RowCrewButton({
-  task,
-  crew,
-  crowded,
-  onOpen,
-}: {
+function RowCrewButton(props: {
   task: CaptainTaskItem;
   crew: NonNullable<CaptainTaskItem["crew"]>;
   crowded: boolean;
   onOpen: () => void;
 }) {
-  const role = crew.role ?? "Crew";
+  const { task, crew, crowded, onOpen } = props;
   const state = formatActiveTaskState(task);
-  const name = `${state.label}: open ${task.key}'s ${role} thread`;
+  const name = `${state.label}: open ${task.key}'s ${crew.role ?? "Crew"} thread`;
   return (
-    <CompactButton
-      type="button"
-      size="xs"
-      variant="ghost"
+    <BannerButton
       aria-label={name}
       title={`${name} · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
       className={cn(
-        TAP,
-        surface.bannerHover,
         "me-1.5 min-w-0 shrink gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
         ACTIVE_TONE_CLASS[state.tone],
         crowded && NARROW.tightControl,
@@ -325,32 +301,27 @@ function RowCrewButton({
       {isWaitingOnShip(task) ? null : (
         <CrewClock crew={crew} compact className={cn("opacity-75", NARROW.iconOnly)} />
       )}
-    </CompactButton>
+    </BannerButton>
   );
 }
 
-function BannerTaskRow({
-  task,
-  divider,
-  rowRef,
-  onOpenCrew,
-}: {
+function BannerTaskRow(props: {
   task: CaptainTaskItem;
   divider: boolean;
   rowRef?: RefCallback<HTMLElement>;
   onOpenCrew: (threadId: string) => void;
 }) {
-  const crew = task.crew;
+  const { task, divider, rowRef, onOpenCrew } = props;
+  const { crew } = task;
   const state = formatActiveTaskState(task);
-  const toneClass = ACTIVE_TONE_CLASS[state.tone];
   const destination = taskLink(task.key, task.taskUrl);
   const waitingOnShip = isWaitingOnShip(task);
   // A task waiting on ship opens its change, as the ship ask's links card does.
   // One element either way, so a focused row keeps focus when its link arrives.
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
-  const tooltip = `${change === null && task.taskUrl && destination ? openTitle(task.key, destination) + "\n" : ""}${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
   const opens =
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
+  const tooltip = `${change === null && task.taskUrl && destination ? `${openTitle(task.key, destination)}\n` : ""}${task.key} ${task.title}\n${state.full}${waitingLine(task)}${opens}`;
   const prs = waitingOnShip ? (task.pullRequests ?? []) : [];
   const firstPr = prs[0] ?? null;
   // A crew button and a PR link: the row that runs out of width first.
@@ -362,10 +333,9 @@ function BannerTaskRow({
     >
       <TaskLink
         href={change?.href ?? destination}
-        title={`${tooltip}${opens}`}
+        title={tooltip}
         className={cn(
-          TAP,
-          surface.bannerHover,
+          BANNER_CONTROL,
           "max-md:min-h-11 flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
           crowded && NARROW.tightEdge,
@@ -401,7 +371,7 @@ function BannerTaskRow({
             title={state.full}
             className={cn(
               "ms-2 shrink-0 text-2xs whitespace-nowrap",
-              toneClass,
+              ACTIVE_TONE_CLASS[state.tone],
               NARROW.iconOnlySrOnly,
             )}
           >
@@ -431,17 +401,13 @@ function BannerTaskRow({
  * crew glyph only on an icon-only row) on one line: key, title, state, PR. The title truncates
  * first; the full state wording is in the tooltip and accessible name.
  */
-export function TaskRow({
-  task,
-  variant = "overview",
-  divider = false,
-  rowRef,
-}: {
+export function TaskRow(props: {
   task: CaptainTaskItem;
   variant?: "overview" | "banner";
   divider?: boolean;
   rowRef?: RefCallback<HTMLElement>;
 }) {
+  const { task, variant = "overview", divider = false, rowRef } = props;
   const navigate = useBbNavigate();
   if (variant === "banner") {
     return (
@@ -453,15 +419,14 @@ export function TaskRow({
       />
     );
   }
-  const crew = task.crew;
+  const { crew } = task;
   const role = crew?.role ?? "Crew";
   const status = task.ready ? "Ready to ship" : (STATUS_LABEL[task.status] ?? task.status);
   const onCaptain = taskWaitingOn(task) === "captain";
-  const crewText =
-    crew === null ? null : `${role} ${onCaptain ? "waiting on Captain" : CREW_LABEL[crew.state]}`;
-  const sub = crewText === null ? status : `${status} · ${crewText}`;
+  const crewStatus = onCaptain ? "waiting on Captain" : crew ? CREW_LABEL[crew.state] : "";
+  const sub = crew === null ? status : `${status} · ${role} ${crewStatus}`;
   const destination = taskLink(task.key, task.taskUrl);
-  const tooltip = `${task.taskUrl && destination ? openTitle(task.key, destination) + "\n" : ""}${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
+  const tooltip = `${task.taskUrl && destination ? `${openTitle(task.key, destination)}\n` : ""}${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
   return (
     <li ref={rowRef} className="flex min-w-0 items-center">
       <Item
@@ -486,13 +451,10 @@ export function TaskRow({
       {crew === null ? null : (
         // Button takes no title, so this wrapper gives the button the row's tooltip.
         <span title={tooltip} className="me-1 flex shrink-0">
-          <Button
-            type="button"
+          <TapButton
             size="icon"
-            variant="ghost"
             aria-label={`Open ${task.key}'s ${role} thread, ${onCaptain ? "waiting on Captain" : CREW_LABEL[crew.state]}`}
             className={cn(
-              TAP,
               "size-8",
               onCaptain ? "text-timeline-accent" : CREW_GLYPH[crew.state].tone,
             )}
@@ -503,27 +465,25 @@ export function TaskRow({
               aria-hidden
               className="size-4"
             />
-          </Button>
+          </TapButton>
         </span>
       )}
     </li>
   );
 }
 
+const GLYPH_ARCS: Record<string, { tone: string; path?: string }> = {
+  in_progress: { tone: "text-attention", path: "M8 8 L8 3.5 A4.5 4.5 0 0 1 12.5 8 Z" },
+  in_review: { tone: "text-timeline-accent", path: "M8 8 L8 3.5 A4.5 4.5 0 1 1 3.5 8 Z" },
+};
+
 /**
  * A task's status in Tasks' own glyphs: a dashed ring for backlog, a ring for
  * todo, a quarter for in progress, three quarters for in review. Ready to ship
  * shows the merge mark the ship ask uses.
  */
-export function TaskStatusGlyph({
-  status,
-  ready,
-  size = "md",
-}: {
-  status: string;
-  ready: boolean;
-  size?: "sm" | "md";
-}) {
+export function TaskStatusGlyph(props: { status: string; ready: boolean; size?: "sm" | "md" }) {
+  const { status, ready, size = "md" } = props;
   const sizeClass = size === "sm" ? "size-3.5" : "size-4";
   const box = cn("flex shrink-0 items-center justify-center", sizeClass);
   if (ready) {
@@ -533,33 +493,24 @@ export function TaskStatusGlyph({
       </span>
     );
   }
-  const ring = (dashed: boolean) => (
-    <circle
-      cx="8"
-      cy="8"
-      r="6"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      {...(dashed ? { strokeDasharray: "2 2.2" } : {})}
-    />
-  );
-  const tone =
-    status === "in_progress"
-      ? "text-attention"
-      : status === "in_review"
-        ? "text-timeline-accent"
-        : "text-muted-foreground";
+  const arc = GLYPH_ARCS[status];
   return (
     <span className={box}>
-      <svg viewBox="0 0 16 16" aria-hidden className={cn(sizeClass, tone)}>
-        {ring(status === "backlog")}
-        {status === "in_progress" ? (
-          <path d="M8 8 L8 3.5 A4.5 4.5 0 0 1 12.5 8 Z" fill="currentColor" />
-        ) : null}
-        {status === "in_review" ? (
-          <path d="M8 8 L8 3.5 A4.5 4.5 0 1 1 3.5 8 Z" fill="currentColor" />
-        ) : null}
+      <svg
+        viewBox="0 0 16 16"
+        aria-hidden
+        className={cn(sizeClass, arc?.tone ?? "text-muted-foreground")}
+      >
+        <circle
+          cx="8"
+          cy="8"
+          r="6"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeDasharray={status === "backlog" ? "2 2.2" : undefined}
+        />
+        {arc?.path ? <path d={arc.path} fill="currentColor" /> : null}
       </svg>
     </span>
   );

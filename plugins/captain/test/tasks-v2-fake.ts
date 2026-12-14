@@ -1,8 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { contract, type Failure } from "../src/server/tasks-v2-contract.ts";
+import { expect, vi } from "vitest";
+import { bindings } from "../src/server/native-bindings.ts";
+import { nativeSnapshots } from "../src/server/native-snapshots.ts";
+import { nativeTasks } from "../src/server/native-tasks.ts";
+import type { Store } from "../src/server/store.ts";
+import {
+  contract,
+  type Failure,
+  type Input,
+  type Method,
+} from "../src/server/tasks-v2-contract.ts";
+import { selectTasksClient } from "../src/server/tasks-v2.ts";
+import {
+  captainHost,
+  captainSession,
+  deferred,
+  newCaptain,
+  queuedRow,
+  type CaptainHost,
+  type FakeOptions,
+} from "./test-host.ts";
 
+export const sha256 = (data: string | Uint8Array) =>
+  createHash("sha256").update(data).digest("hex");
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 export const bound = { organizationId: uuid(1), teamId: uuid(2) };
 export const target = { ...bound, taskId: uuid(3) };
@@ -19,7 +42,7 @@ export const version = {
   ok: true,
   major: 2,
   minor: 0,
-  capabilities: ["issue-id", "comment-id", "team-map", "snapshot-watch", "thread-pr", "files"],
+  capabilities: "issue-id comment-id team-map snapshot-watch thread-pr files".split(" "),
 };
 export const refusal = (
   code: Failure["error"]["code"],
@@ -28,7 +51,6 @@ export const refusal = (
   ok: false,
   error: { code, message: code, retryAfterMs, outcome: "no_write" },
 });
-
 const types = {
   triage: "backlog",
   backlog: "backlog",
@@ -37,7 +59,7 @@ const types = {
   completed: "done",
   canceled: "canceled",
 };
-const workflow = [
+const workflow: [keyof typeof types, string, number][] = [
   ["triage", "Triage", 2],
   ["backlog", "Backlog", 1],
   ["unstarted", "Ready", 3],
@@ -46,8 +68,7 @@ const workflow = [
   ["completed", "Done", 6],
   ["canceled", "Canceled", 7],
   ["canceled", "Duplicate", 8],
-] satisfies [keyof typeof types, string, number][];
-
+];
 function stateMap(rows: typeof workflow) {
   const states = rows
     .map(([type, name, position]) => ({
@@ -58,16 +79,12 @@ function stateMap(rows: typeof workflow) {
     }))
     .sort((a, b) => a.position - b.position);
   const destinations: Record<string, string> = {};
-  for (const state of states) destinations[state.status] ??= state.id;
-  if (
-    Object.keys(destinations).length !== 6 ||
-    states.filter((s) => s.status === "in_review").length !== 1
-  ) {
-    return refusal("invalid_state_map");
-  }
-  return { ok: true, states, destinations, mapRevision: JSON.stringify(rows) };
+  for (const s of states) destinations[s.status] ??= s.id;
+  const reviews = states.filter((s) => s.status === "in_review").length;
+  return Object.keys(destinations).length !== 6 || reviews !== 1
+    ? refusal("invalid_state_map")
+    : { ok: true, states, destinations, mapRevision: JSON.stringify(rows) };
 }
-
 export const initialRevision = JSON.stringify(workflow);
 export const task = (n: number, parentId: string | null = null) => ({
   ...bound,
@@ -105,24 +122,11 @@ const link = {
   updatedAt: now,
 };
 
-const CONTRACT_KEY: Record<string, keyof typeof contract> = {
-  v2ListTeams: "listTeams",
-  v2GetStateMap: "getStateMap",
-  v2WatchChanges: "watchChanges",
-  v2GetTaskByKey: "getTaskByKey",
-  v2GetTask: "getTask",
-  v2ListTasks: "listTasks",
-  v2ListAttachments: "listAttachments",
-  v2ListTaskThreads: "listTaskThreads",
-  v2ListTaskPullRequests: "listTaskPullRequests",
-  v2CrewSnapshot: "crewSnapshot",
-  v2ListComments: "listComments",
-  v2GetComment: "getComment",
-  v2CreateTask: "createTask",
-  v2UpdateTask: "updateTask",
-  v2CreateComment: "createComment",
-  v2TaskThreadsAttach: "taskThreadsAttach",
-  v2TaskThreadsDetach: "taskThreadsDetach",
+type RpcKey = Exclude<Method, "version">;
+type FakeTaskRow = ReturnType<typeof task> & {
+  sortOrder?: number;
+  archivedAt?: string | null;
+  trashed?: boolean;
 };
 
 export class V2Fake {
@@ -150,14 +154,55 @@ export class V2Fake {
     string,
     { taskId: string; commentId: string | null; bytes: Buffer; sha256: string }
   >();
+  tasks: FakeTaskRow[] = [task(3), task(4, target.taskId), task(5, target.taskId)];
+  comments = [comment(6), comment(7, uuid(6))];
+  links = [structuredClone(link)];
+  loseReply = false;
+  overrides = new Map<string, () => unknown>();
+  cursors = new Map<string, { offset: number; args: string }>();
+
+  callsOf(method: string) {
+    return this.calls.filter((c) => c === method);
+  }
+  pageOf<T>(items: T[], extra: Record<string, unknown> = {}) {
+    return { ...this.success, items, nextCursor: null, truncated: false, ...extra };
+  }
+  fail(method: string, code: Failure["error"]["code"], retryAfterMs: number | null = null) {
+    this.overrides.set(method, () => refusal(code, retryAfterMs));
+  }
+  hang(method: string) {
+    this.overrides.set(method, () => new Promise(() => {}));
+  }
+  defer(method: string) {
+    const d = deferred<unknown>();
+    this.overrides.set(method, () => d.promise);
+    return d;
+  }
+  addTeam(key = "ALT", projectId?: string, map?: unknown, n = 40) {
+    const team = { organizationId: uuid(n), teamId: uuid(n + 1), key, name: "Other" };
+    this.teams.push(team);
+    this.maps.set(team.teamId, structuredClone(this.maps.get(bound.teamId)!));
+    if (projectId)
+      this.projectMaps.set(
+        projectId,
+        map === undefined ? { kind: "mapped", teamId: team.teamId } : map,
+      );
+    return team;
+  }
+  intercept(fn: (method: string, input: unknown, next: () => unknown) => unknown) {
+    const orig = this.handle.bind(this);
+    this.handle = (m, input) => fn(m, input, () => orig(m, input));
+    return () => {
+      this.handle = orig;
+    };
+  }
   add(targetId: string, source: string | Uint8Array, fileName: string) {
-    const comment = this.comments.find((c) => c.id === targetId);
-    const taskId = comment?.taskId ?? targetId;
+    const found = this.comments.find((c) => c.id === targetId);
+    const taskId = found?.taskId ?? targetId;
     if (!this.tasks.some((t) => t.id === taskId)) throw new Error("unknown attachment target");
     const bytes = typeof source === "string" ? readFileSync(source) : Buffer.from(source);
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const item = { id: randomUUID(), fileName, commentId: comment?.id ?? null };
-    this.files.set(item.id, { taskId, commentId: item.commentId, bytes, sha256 });
+    const item = { id: randomUUID(), fileName, commentId: found?.id ?? null };
+    this.files.set(item.id, { taskId, commentId: item.commentId, bytes, sha256: sha256(bytes) });
     this.attachments.set(taskId, [...(this.attachments.get(taskId) ?? []), item]);
     this.revision++;
     return item;
@@ -169,26 +214,15 @@ export class V2Fake {
     writeFileSync(outPath, file.bytes);
     return { sha256: file.sha256, taskId: file.taskId, commentId: file.commentId };
   }
-  private visibleTeam(args: { teamId: string; organizationId: string }) {
+  private visibleTeam(a: { teamId: string; organizationId: string }) {
     return this.tasks.filter(
       (t) =>
         !t.archivedAt &&
         !t.trashed &&
-        t.teamId === args.teamId &&
-        t.organizationId === args.organizationId,
+        t.teamId === a.teamId &&
+        t.organizationId === a.organizationId,
     );
   }
-  tasks: (ReturnType<typeof task> & {
-    sortOrder?: number;
-    archivedAt?: string | null;
-    trashed?: boolean;
-  })[] = [task(3), task(4, target.taskId), task(5, target.taskId)];
-  comments = [comment(6), comment(7, uuid(6))];
-  links = [structuredClone(link)];
-  loseReply = false;
-  overrides = new Map<string, () => unknown>();
-  cursors = new Map<string, { offset: number; args: string }>();
-
   page(input: { limit: number; cursor?: string }, items: unknown[]) {
     const { limit, cursor, ...rest } = input;
     const args = JSON.stringify([
@@ -203,7 +237,7 @@ export class V2Fake {
     const end = token.offset + limit;
     const nextCursor = end < items.length ? "page-" + this.cursors.size : null;
     if (nextCursor) this.cursors.set(nextCursor, { offset: end, args });
-    return { ...this.success, items: items.slice(token.offset, end), truncated: false, nextCursor };
+    return this.pageOf(items.slice(token.offset, end), { nextCursor });
   }
   reply(value: unknown) {
     this.revision++;
@@ -218,69 +252,60 @@ export class V2Fake {
         ? map
         : refusal("conflict");
   }
-  private readonly handlers: Record<string, (args: never) => unknown> = {
-    v2ListTeams: (args: ReturnType<typeof contract.listTeams.input.parse>) => ({
-      ...this.page(args, this.teams),
-      projectMap: this.projectMaps.has(args.bbProjectId)
-        ? this.projectMaps.get(args.bbProjectId)
+  private readonly handlers: { [K in RpcKey]: (a: Input<K>) => unknown } = {
+    listTeams: (a) => ({
+      ...this.page(a, this.teams),
+      projectMap: this.projectMaps.has(a.bbProjectId)
+        ? this.projectMaps.get(a.bbProjectId)
         : this.projectMap,
     }),
-    v2GetStateMap: (args: ReturnType<typeof contract.getStateMap.input.parse>) => ({
+    getStateMap: (a) => ({ ...this.success, ...stateMap(this.maps.get(a.teamId) ?? []) }),
+    watchChanges: (a) => ({
       ...this.success,
-      ...stateMap(this.maps.get(args.teamId) ?? []),
+      snapshot: { ...this.success.snapshot, complete: this.visibleTeam(a).length <= 2000 },
+      kind: a.since === this.success.snapshot.revision ? "unchanged" : "reset",
     }),
-    v2WatchChanges: (args: ReturnType<typeof contract.watchChanges.input.parse>) => ({
-      ...this.success,
-      snapshot: { ...this.success.snapshot, complete: this.visibleTeam(args).length <= 2000 },
-      kind: args.since === this.success.snapshot.revision ? "unchanged" : "reset",
-    }),
-    v2GetTaskByKey: ({
-      taskKey,
-      teamId,
-      organizationId,
-    }: ReturnType<typeof contract.getTaskByKey.input.parse>) => {
-      const found = this.tasks.find(
-        (t) => t.key === taskKey && t.teamId === teamId && t.organizationId === organizationId,
+    getTaskByKey: (a) => {
+      const f = this.tasks.find(
+        (t) =>
+          t.key === a.taskKey && t.teamId === a.teamId && t.organizationId === a.organizationId,
       );
-      return found ? { ...this.success, task: found } : refusal("not_found");
+      return f ? { ...this.success, task: f } : refusal("not_found");
     },
-    v2GetTask: ({ taskId, teamId }: ReturnType<typeof contract.getTask.input.parse>) => {
-      const found = this.tasks.find((t) => t.id === taskId);
-      return !found
+    getTask: (a) => {
+      const f = this.tasks.find((t) => t.id === a.taskId);
+      return !f
         ? refusal("not_found")
-        : found.teamId === teamId
-          ? { ...this.success, task: found }
+        : f.teamId === a.teamId
+          ? { ...this.success, task: f }
           : refusal("wrong_team");
     },
-    v2ListTasks: (args: ReturnType<typeof contract.listTasks.input.parse>) => {
-      const f = args.filter;
-      const team = this.visibleTeam(args).sort(
-        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id),
+    listTasks: (a) => {
+      const f = a.filter;
+      const team = this.visibleTeam(a).sort(
+        (x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.id.localeCompare(y.id),
       );
       const partial = f.kind !== "ids" && team.length > 2000;
-      const result = this.page(
-        args,
-        (partial ? team.slice(0, 2000) : team).filter((t) =>
-          f.kind === "children"
-            ? t.parentId === f.parentTaskId
-            : f.statuses.some((s) => s === t.status) &&
-              (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
-        ),
+      const rows = (partial ? team.slice(0, 2000) : team).filter((t) =>
+        f.kind === "children"
+          ? t.parentId === f.parentTaskId
+          : f.statuses.some((s) => s === t.status) &&
+            (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
       );
-      if (partial && "snapshot" in result) {
-        result.snapshot.complete = false;
-        result.truncated = result.nextCursor === null;
+      const res = this.page(a, rows);
+      if (partial && "snapshot" in res) {
+        res.snapshot.complete = false;
+        res.truncated = res.nextCursor === null;
       }
-      return result;
+      return res;
     },
-    v2ListAttachments: (args: ReturnType<typeof contract.listAttachments.input.parse>) =>
-      this.page(args, this.attachments.get(args.taskId) ?? []),
-    v2ListTaskThreads: (args: ReturnType<typeof contract.listTaskThreads.input.parse>) =>
+    listAttachments: (a) => this.page(a, this.attachments.get(a.taskId) ?? []),
+    listTaskThreads: (a) =>
       this.page(
-        args,
-        this.links.flatMap(({ taskId, ...item }) => (taskId === args.taskId ? [item] : [])),
+        a,
+        this.links.flatMap(({ taskId, ...item }) => (taskId === a.taskId ? [item] : [])),
       ),
-    v2ListTaskPullRequests: () => ({
+    listTaskPullRequests: () => ({
       ...this.success,
       pullRequests: [
         {
@@ -293,118 +318,82 @@ export class V2Fake {
       ],
       unavailableThreadIds: ["thr_b"],
     }),
-    v2CrewSnapshot: (args: ReturnType<typeof contract.crewSnapshot.input.parse>) => {
-      const requested = new Set<string>(args.threadIds);
-      const tasks = new Map(
+    crewSnapshot: (a) => {
+      const req = new Set<string>(a.threadIds);
+      const byId = new Map(
         this.tasks
-          .filter((t) => t.teamId === args.teamId && t.organizationId === args.organizationId)
+          .filter((t) => t.teamId === a.teamId && t.organizationId === a.organizationId)
           .map((t) => [t.id, t]),
       );
-      const rows = this.links
-        .flatMap(({ taskId, ...item }) => {
-          const found = tasks.get(taskId);
-          if (!found || !requested.has(item.threadId)) return [];
-          return [
-            {
-              ...item,
-              task: found,
-              parentTask: found.parentId ? (tasks.get(found.parentId) ?? null) : null,
-              lastNotifyingComment: null,
-            },
-          ];
-        })
-        .sort(
-          (a, b) =>
-            a.threadId.localeCompare(b.threadId) ||
-            a.task.id.localeCompare(b.task.id) ||
-            a.id.localeCompare(b.id),
-        );
-      return this.page(args, rows);
+      const rows = this.links.flatMap(({ taskId, ...item }) => {
+        const found = byId.get(taskId);
+        return found && req.has(item.threadId)
+          ? [
+              {
+                ...item,
+                task: found,
+                parentTask: found.parentId ? (byId.get(found.parentId) ?? null) : null,
+                lastNotifyingComment: null,
+              },
+            ]
+          : [];
+      });
+      rows.sort(
+        (x, y) =>
+          x.threadId.localeCompare(y.threadId) ||
+          x.task.id.localeCompare(y.task.id) ||
+          x.id.localeCompare(y.id),
+      );
+      return this.page(a, rows);
     },
-    v2ListComments: (args: ReturnType<typeof contract.listComments.input.parse>) =>
+    listComments: (a) =>
       this.page(
-        args,
-        this.comments.filter((c) => c.taskId === args.taskId),
+        a,
+        this.comments.filter((c) => c.taskId === a.taskId),
       ),
-    v2GetComment: ({ commentId }: ReturnType<typeof contract.getComment.input.parse>) => {
-      const found = this.comments.find((c) => c.id === commentId);
-      return found ? { ...this.success, comment: found } : refusal("not_found");
+    getComment: (a) => {
+      const f = this.comments.find((c) => c.id === a.commentId);
+      return f ? { ...this.success, comment: f } : refusal("not_found");
     },
-    v2CreateTask: ({
-      id,
-      title,
-      status,
-      description,
-      priority,
-      teamId,
-      organizationId,
-      mapRevision,
-    }: ReturnType<typeof contract.createTask.input.parse>) => {
-      const map = this.currentMap(teamId, mapRevision);
+    createTask: ({ mapRevision, ...a }) => {
+      const map = this.currentMap(a.teamId, mapRevision);
       if (!("destinations" in map)) return map;
-      const created = {
-        ...task(30),
-        key: (this.teams.find((t) => t.teamId === teamId)?.key ?? "BBP") + "-30",
-        id,
-        title,
-        status,
-        description,
-        priority,
-        teamId,
-        organizationId,
-        stateId: map.destinations[status]!,
-      };
+      const key = (this.teams.find((t) => t.teamId === a.teamId)?.key ?? "BBP") + "-30";
+      const created = { ...task(30), ...a, key, stateId: map.destinations[a.status]! };
       this.tasks.push(created);
       return this.reply({ ok: true, task: created });
     },
-    v2UpdateTask: ({
-      taskId,
-      teamId,
-      status,
-      expectedStateId,
-      mapRevision,
-    }: ReturnType<typeof contract.updateTask.input.parse>) => {
-      const found = this.tasks.find((t) => t.id === taskId);
-      const map = this.currentMap(teamId, mapRevision);
+    updateTask: (a) => {
+      const found = this.tasks.find((t) => t.id === a.taskId);
+      const map = this.currentMap(a.teamId, a.mapRevision);
       if (!("destinations" in map)) return map;
-      if (!found || found.stateId !== expectedStateId) return refusal("conflict");
+      if (!found || found.stateId !== a.expectedStateId) return refusal("conflict");
+      const statusChangedAt = ["done", "canceled", "in_progress"].includes(a.status) ? now : null;
       Object.assign(found, {
-        status,
-        stateId: map.destinations[status],
-        statusChangedAt: ["done", "canceled", "in_progress"].includes(status) ? now : null,
+        status: a.status,
+        stateId: map.destinations[a.status],
+        statusChangedAt,
       });
       return this.reply({ ok: true, task: found });
     },
-    v2CreateComment: ({
-      id,
-      body,
-      taskId,
-    }: ReturnType<typeof contract.createComment.input.parse>) => {
+    createComment: ({ id, body, taskId }) => {
       const created = { ...comment(31), id, body, taskId };
       this.comments.push(created);
       return this.reply({ ok: true, comment: created });
     },
-    v2TaskThreadsAttach: ({
-      threadId,
-      taskId,
-      presetName,
-    }: ReturnType<typeof contract.taskThreadsAttach.input.parse>) => {
+    taskThreadsAttach: ({ threadId, taskId, presetName }) => {
       const existing = this.links.find((l) => l.taskId === taskId && l.threadId === threadId);
       const id = existing?.id ?? uuid(this.nextLink++);
       if (existing) existing.presetName = presetName;
       else this.links.push({ ...link, id, threadId, presetName, taskId });
       return this.reply({ ok: true, threadId, attachmentId: id });
     },
-    v2TaskThreadsDetach: ({
-      taskId,
-      threadId,
-      attachmentId,
-    }: ReturnType<typeof contract.taskThreadsDetach.input.parse>) => {
-      const index = this.links.findIndex(
+    taskThreadsDetach: ({ taskId, threadId, attachmentId }) => {
+      const i = this.links.findIndex(
         (l) => l.taskId === taskId && l.threadId === threadId && l.id === attachmentId,
       );
-      if (index < 0) return refusal("not_found");
-      this.links.splice(index, 1);
+      if (i < 0) return refusal("not_found");
+      this.links.splice(i, 1);
       return this.reply({ ok: true, threadId });
     },
   };
@@ -413,11 +402,13 @@ export class V2Fake {
     const override = this.overrides.get(method);
     if (override) return override();
     if (method === "version") return version;
-    const handler = this.handlers[method];
-    const key = CONTRACT_KEY[method];
-    if (!handler || !key) throw new Error("Missing RPC " + method);
+    const key = (
+      method.length > 2 && method.startsWith("v2") ? method[2]!.toLowerCase() + method.slice(3) : ""
+    ) as RpcKey;
+    const handler = this.handlers[key];
+    if (!handler) throw new Error("Missing RPC " + method);
     return handler(
-      (method === "v2ListTaskPullRequests" ? input : contract[key].input.parse(input)) as never,
+      (key === "listTaskPullRequests" ? input : contract[key].input.parse(input)) as never,
     );
   }
   host() {
@@ -434,4 +425,227 @@ export class V2Fake {
       },
     });
   }
+}
+
+const toArgs = (cmd: string | string[]) => (typeof cmd === "string" ? cmd.split(" ") : cmd);
+export async function runPasses(host: CaptainHost, n = 1) {
+  for (let i = 0; i < n; i++) await host.server.check.pass();
+}
+export async function otherScope(host: CaptainHost) {
+  const captainId = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+  return { captainId, repo: host.server.store.captain(captainId)!.repos[0]! };
+}
+export const openTestAsk = (
+  store: Store,
+  captainId: string,
+  extra: Partial<Parameters<Store["openAsk"]>[0]> = {},
+) =>
+  store.openAsk({
+    captainId,
+    kind: "access",
+    taskKey: "BBP-3",
+    issueId: uuid(3),
+    text: "Cold",
+    detail: "",
+    options: ["Done", "Later"],
+    askedAt: 1,
+    ...extra,
+  });
+export const migratedEntry = (
+  legacyTaskId: string,
+  legacyKey: string,
+  legacyProject: string,
+  n: number,
+  extra: Record<string, unknown> = {},
+) => ({
+  legacyTaskId,
+  legacyKey,
+  legacyProject,
+  aliases: [] as string[],
+  status: "migrated",
+  ...bound,
+  issueId: uuid(n),
+  identifier: "BBP-" + n,
+  url: task(n).url,
+  comments: [] as unknown[],
+  files: [] as unknown[],
+  ...extra,
+});
+export const excludedEntry = (
+  legacyTaskId: string,
+  legacyKey: string,
+  legacyProject: string,
+  exportDigest: string,
+  page: number,
+  index: number,
+) => ({
+  legacyTaskId,
+  legacyKey,
+  legacyProject,
+  aliases: [] as string[],
+  status: "excluded",
+  archiveLocator: { exportDigest, page, index },
+});
+export function migrationManifest(
+  pages: unknown[][],
+  tasks: unknown[],
+  dependencies: unknown[] = [],
+) {
+  const lines = pages.map((items, i) => JSON.stringify({ page: i + 1, tasks: items }));
+  const raw = lines.join("\n") + "\n";
+  const digest = sha256(raw);
+  const meta = lines.map((l, i) => ({ page: i + 1, count: pages[i]!.length, digest: sha256(l) }));
+  return {
+    raw,
+    digest,
+    manifest: { version: 1, export: { digest, pages: meta }, tasks, dependencies },
+  };
+}
+export async function v2Session(
+  opts: FakeOptions & {
+    captainArgs?: string[];
+    expectedActorId?: string;
+    clearCalls?: boolean;
+  } = {},
+) {
+  const { expectedActorId, clearCalls, ...sessionOpts } = opts;
+  const v2 = sessionOpts.v2 ?? new V2Fake();
+  const session = await captainSession({ tasksMode: "v2", ...sessionOpts, v2 });
+  const { host, captainId, as, rpc } = session;
+  const { store, registry } = host.server;
+  const client = selectTasksClient(host.bb, "v2");
+  const warn = vi.fn();
+  const binds = bindings(client, store, registry, warn);
+  const tasks = nativeTasks(client, binds, store, { warn, expectedActorId }).forCaptain!(captainId);
+  const snapshots = nativeSnapshots(client, binds);
+  const scope = { captainId, repo: store.captain(captainId)!.repos[0]! };
+  if (clearCalls) v2.calls = [];
+  const cli = (cmd: string | string[]) => as(toArgs(cmd));
+  const ok = async (cmd: string | string[]) => {
+    const r = await cli(cmd);
+    expect(r.exitCode, r.stderr).toBe(0);
+    return r;
+  };
+  return Object.assign(session, {
+    v2,
+    store,
+    registry,
+    warn,
+    tasks,
+    snapshots,
+    scope,
+    ok,
+    fail: async (cmd: string | string[]) => {
+      const r = await cli(cmd);
+      expect(r.exitCode).not.toBe(0);
+      return r;
+    },
+    stderr: async (cmd: string | string[], text: string) => {
+      const r = await cli(cmd);
+      expect(r.stderr).toContain(text);
+      return r;
+    },
+    capRpc: (method = "tasks") => rpc(method, { captainId }),
+    adopt: (
+      threadId: string,
+      taskRef: Record<string, unknown>,
+      extra: Record<string, unknown> = {},
+    ) => rpc("adopt", { captainId, threadId, role: "implement", task: taskRef, ...extra }),
+    own: (taskId: string, taskKey: string) =>
+      store.recordTaskOwner({ captainId, taskId, taskKey, source: "created", at: 0 }),
+    passes: (n = 1) => runPasses(host, n),
+    reloadAndPass: async (n = 2) => {
+      await host.reload();
+      await runPasses(host, n);
+    },
+    bindRam: async () => {
+      const other = v2.addTeam("RAM", "proj_rampage", null);
+      await ok("repo add rampage --unbound");
+      await ok(`repo bind rampage --team ${other.teamId}`);
+      return other;
+    },
+    watchRpc: async (fn: () => Promise<void>, method = "tasks", wait = true) => {
+      const stop = host.harness.behavior.experimental_watchRpc(method, { input: { captainId } });
+      try {
+        if (wait) await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+        await fn();
+      } finally {
+        stop();
+      }
+    },
+    watchSnap: async (fn: () => Promise<void>, fakeTimers = false) => {
+      const stop = new AbortController();
+      if (fakeTimers) vi.useFakeTimers();
+      try {
+        snapshots.watch(scope, stop.signal, () => {});
+        await fn();
+      } finally {
+        stop.abort();
+        if (fakeTimers) vi.useRealTimers();
+      }
+    },
+  });
+}
+
+export const SWITCH_ARGS =
+  "switch-model --provider codex --model gpt-6.3-astra --reasoning medium --captain".split(" ");
+export const releasedFor = (host: CaptainHost, threadId: string) =>
+  host.released.filter((r) => r.threadId === threadId);
+export async function switchSession(options: FakeOptions = {}) {
+  const host = await captainHost(options);
+  const id = await newCaptain(host);
+  const { store, registry } = host.server;
+  const move = (target = id, ...extra: string[]) => host.runCli([...SWITCH_ARGS, target, ...extra]);
+  const abort = () => host.runCli(["switch-model", "--captain", id, "--abort"]);
+  return {
+    host,
+    id,
+    store,
+    registry,
+    move,
+    abort,
+    moveOk: async (target = id, ...extra: string[]) => {
+      const r = await move(target, ...extra);
+      expect(r.exitCode, r.stderr).toBe(0);
+      return r;
+    },
+    moveErr: async (text: string, target = id) =>
+      expect((await move(target)).stderr).toContain(text),
+    addMember: (threadId: string, extra: Record<string, unknown> = {}) =>
+      host.addThread({
+        id: threadId,
+        parentThreadId: id,
+        parentNotifications: "stuck",
+        status: "idle",
+        ...extra,
+      }),
+    setMeta: (
+      threadId: string,
+      set: Parameters<typeof host.bb.sdk.threads.updatePluginMetadata>[0]["set"],
+    ) => host.bb.sdk.threads.updatePluginMetadata({ threadId, set }),
+    getMeta: (threadId: string) => host.bb.sdk.threads.getPluginMetadata({ threadId }),
+    writeNotes: (content: string) =>
+      host.runCli(["drive", "write", "NOTES.md", "--content", content, "--captain", id]),
+    auto: (r: { automationId: string | null }) => host.automations.rows.get(r.automationId!)!,
+    failArchive: async () => {
+      host.archiveFails.add(id);
+      return { res: await move(), next: store.modelMove(id)!.successor };
+    },
+    lostAck: (next: string, keys: string[]) => {
+      host.harness.sdk.stub("threads.send", async (req: { input: [{ text: string }] }) => {
+        host.queued.set(
+          next,
+          keys.map((k) => queuedRow(k, req.input[0].text, { kind: "time" })),
+        );
+        throw new Error("lost ack");
+      });
+    },
+  };
+}
+export async function beforeBinding() {
+  const s = await switchSession();
+  s.host.sdkFailing.add("projects.get");
+  expect((await s.move()).exitCode).toBe(1);
+  s.host.sdkFailing.clear();
+  return { ...s, next: s.store.modelMove(s.id)!.successor };
 }

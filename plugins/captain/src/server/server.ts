@@ -49,37 +49,32 @@ export type StartOptions = {
   shipData?: ShipDataProvider;
 };
 
-function buildRoutineConfig(
+function buildTasks(
   bb: BbPluginApi,
   store: ReturnType<typeof openStore>,
-  files: ReturnType<typeof instructionFiles>,
+  registry: ReturnType<typeof createRegistry>,
   now: () => number,
+  warn: (message: string) => void,
   options: StartOptions,
 ) {
-  return {
-    bb,
-    store,
-    files,
+  if (!store.native) {
+    return { tasks: selectTasksClient(bb, "v1", options.tasksDeadlineMs) };
+  }
+  const client = selectTasksClient(bb, "v2");
+  const native = bindings(client, store, registry, warn);
+  const tasks = nativeTasks(client, native, store, {
+    expectedActorId: options.expectedActorId,
     now,
-    automations: createAutomationsClient(bb),
-    ...(options.maintenanceDeadlineMs === undefined
-      ? {}
-      : { maintenanceDeadlineMs: options.maintenanceDeadlineMs }),
-    ...(options.threadDeadlineMs === undefined
-      ? {}
-      : { threadDeadlineMs: options.threadDeadlineMs }),
-    defaultTimezone: options.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-  };
+    warn,
+  });
+  return { tasks, native, client };
 }
 
-function buildCheckOptions(options: StartOptions): CheckOptions {
-  return {
-    ...(options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs }),
-    ...(options.captainDeadlineMs === undefined
-      ? {}
-      : { captainDeadlineMs: options.captainDeadlineMs }),
-    ...(options.fallbackCheck === undefined ? {} : { fallback: options.fallbackCheck }),
-  };
+function warnOn(promise: Promise<unknown>, label: string, warn: (message: string) => void) {
+  return promise.then(
+    () => undefined,
+    (error: unknown) => warn(`${label}: ${(error as Error).message}`),
+  );
 }
 
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
@@ -89,6 +84,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     options.tasksMode === undefined ? undefined : options.tasksMode === "v2",
   );
   const tasksMode = store.native ? "v2" : "v1";
+  const warn = (message: string) => bb.log.warn(message);
   // BB queues assignment notices even for muted children. Hold ordinary dispatch
   // through delivery. Explicit Send-now of the verified continuation bypasses hooks.
   bb.experimental_hooks.on("message.dispatch", ({ thread }) =>
@@ -96,26 +92,26 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
       ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
       : { action: "proceed" },
   );
-  const notes = openNotes(bb, tasksMode === "v2");
+  const notes = openNotes(bb, store.native);
   const registry = createRegistry(store);
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);
-  const client = tasksMode === "v2" ? selectTasksClient(bb, "v2") : null;
-  const native = client && bindings(client, store, registry, (message) => bb.log.warn(message));
-  const tasks =
-    client && native
-      ? nativeTasks(client, native, store, {
-          expectedActorId: options.expectedActorId,
-          now: options.now ?? Date.now,
-          warn: (message) => bb.log.warn(message),
-        })
-      : selectTasksClient(bb, "v1", options.tasksDeadlineMs);
   const now = options.now ?? Date.now;
+  const { tasks, native, client } = buildTasks(bb, store, registry, now, warn, options);
   const issues = createIssues({ bb, store, tasks, now });
-  const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
+  const routines = createRoutines({
+    bb,
+    store,
+    files,
+    now,
+    automations: createAutomationsClient(bb),
+    maintenanceDeadlineMs: options.maintenanceDeadlineMs,
+    threadDeadlineMs: options.threadDeadlineMs,
+    defaultTimezone: options.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
   const deps: CommandDeps = {
     tasksMode,
-    ...(native ? { native, client: client! } : {}),
+    ...(native ? { native, client } : {}),
     bb,
     registry,
     store,
@@ -131,22 +127,19 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     routines,
     ship: createShipService(options.shipData ?? createShipDataProvider()),
   };
-  const check = createCheck(deps, buildCheckOptions(options));
+  const check = createCheck(deps, {
+    pokeDebounceMs: options.pokeDebounceMs,
+    captainDeadlineMs: options.captainDeadlineMs,
+    fallback: options.fallbackCheck,
+  });
 
   bb.agents.configure((context) => {
     // A thread bb is building a session for can take an instruction notice it refused before.
     check.rearm(context.thread.id);
     try {
-      return configure(context, {
-        registry,
-        store,
-        drive,
-        files,
-        now: deps.now,
-        warn: (line) => bb.log.warn(line),
-      });
+      return configure(context, { registry, store, drive, files, now: deps.now, warn });
     } catch (error) {
-      bb.log.warn(`configure failed for ${context.thread.id}: ${(error as Error).message}`);
+      warn(`configure failed for ${context.thread.id}: ${(error as Error).message}`);
       return { tools: [], skills: [] };
     }
   });
@@ -157,19 +150,14 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   routines.register(bb);
 
   // `configure` is synchronous, so the Drive root is read once here and cached.
-  const ready = ensureStorageRoot(deps).then(
-    () => undefined,
-    (error: unknown) =>
-      bb.log.warn(`thread-storage root not read yet: ${(error as Error).message}`),
-  );
+  const ready = warnOn(ensureStorageRoot(deps), "thread-storage root not read yet", warn);
   // Retry unseeded defaults and refresh unedited defaults whose prompt changed.
-  const defaultsReady = (
+  const defaultsReady = warnOn(
     store.maintenance().enabled
       ? Promise.resolve()
-      : store.guarded("freeze", () => routines.backfillDefaults())
-  ).then(
-    () => undefined,
-    (error: unknown) => bb.log.warn(`default routines not synced yet: ${(error as Error).message}`),
+      : store.guarded("freeze", () => routines.backfillDefaults()),
+    "default routines not synced yet",
+    warn,
   );
   return {
     store,

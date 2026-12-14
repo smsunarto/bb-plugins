@@ -12,23 +12,12 @@ import {
   BANNER_REVEAL_EASING,
   BannerLoadingPlaceholder,
 } from "./banner-loading.tsx";
-import {
-  CAPTAIN,
-  EMPTY_TASKS,
-  cleanupBannerTest,
-  deferred,
-  loadCaptainSlots,
-  makeAsk,
-  makeNote,
-  mockMatchMedia,
-  mockResizeObserver,
-  renderCaptainBanner,
-} from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
-const { banner, crewModels, captainIcons } = await loadCaptainSlots();
+const { CAPTAIN, EMPTY_TASKS, deferred } = A;
+const { banner, crewModels, captainIcons } = await A.loadCaptainSlots();
 const NOW = Date.now();
-const noop = () => {};
-HTMLElement.prototype.animate ??= (() => ({ cancel: noop })) as never;
+HTMLElement.prototype.animate ??= (() => ({ cancel: () => {} })) as never;
 
 const rect = (height: number) =>
   ({
@@ -42,7 +31,6 @@ const rect = (height: number) =>
     height,
     toJSON: () => ({}),
   }) as DOMRect;
-
 const layoutKey = (captain = CAPTAIN) => `captain:banner-layout:${captain}`;
 const seedLayout = (
   askCount: number,
@@ -58,31 +46,26 @@ const readLayout = (captain = CAPTAIN) => {
 const expectSavedLayout = (expected: Record<string, unknown>, captain = CAPTAIN) =>
   waitFor(() => expect(readLayout(captain)).toMatchObject(expected));
 
-const decision: QueueItem = makeAsk({ since: NOW - 5 * 60_000 });
-const sampleNote: NoteItem = makeNote({
+const decision: QueueItem = A.makeAsk({ since: NOW - 5 * 60_000 });
+const sampleNote: NoteItem = A.makeNote({
   text: "Only note in queue",
   detail: "Notes loaded last.",
   since: NOW - 2 * 60_000,
 });
 
 const mount = (threadId: string, rpc: Record<string, (...args: never[]) => unknown> = {}) =>
-  renderCaptainBanner(banner, { threadId, pluginId: "captain", rpc }).slot;
+  A.renderCaptainBanner(banner, { threadId, pluginId: "captain", rpc }).slot;
 const switchTo = (slot: ReturnType<typeof mount>, threadId: string) =>
   slot.setComposerScope({ kind: "thread", threadId, projectId: "proj_home", environmentId: null });
 const loadingMinHeight = (slot: ReturnType<typeof mount>) =>
   slot.getByTestId("captain-banner-loading").style.minHeight;
 const isLoading = (el: Element) => el.getAttribute("data-testid") === "captain-banner-loading";
-
-function effectiveReservedHeight(el: HTMLElement): number {
-  const h = Number.parseFloat(el.style.height);
-  if (!Number.isNaN(h)) return h;
-  const min = Number.parseFloat(el.style.minHeight);
-  return Number.isNaN(min) ? 0 : min;
-}
+const effectiveReservedHeight = (el: HTMLElement) =>
+  Number.parseFloat(el.style.height) || Number.parseFloat(el.style.minHeight) || 0;
 
 function installResizeObserver(heightFor: (target: Element) => number) {
-  mockResizeObserver({
-    onObserve: (target, cb, observer) => {
+  A.mockResizeObserver({
+    onObserve: (target, cb, obs) => {
       const h = heightFor(target);
       cb(
         [
@@ -92,7 +75,7 @@ function installResizeObserver(heightFor: (target: Element) => number) {
             contentRect: { height: h, width: 728 },
           } as unknown as ResizeObserverEntry,
         ],
-        observer,
+        obs,
       );
     },
   });
@@ -100,29 +83,25 @@ function installResizeObserver(heightFor: (target: Element) => number) {
 
 function mockLayout(
   cardHeight: number,
-  options: { reduced?: boolean; loadingHeight?: number; anyNonLoading?: boolean } = {},
+  o: { reduced?: boolean; loadingHeight?: number; anyNonLoading?: boolean } = {},
 ) {
-  mockMatchMedia(
-    (media) => media === "(prefers-reduced-motion: reduce)" && (options.reduced ?? false),
-  );
-  const loadingOf = (el: Element) =>
-    options.loadingHeight ?? effectiveReservedHeight(el as HTMLElement);
+  A.mockMatchMedia((media) => media === "(prefers-reduced-motion: reduce)" && (o.reduced ?? false));
+  const loadingOf = (el: Element) => o.loadingHeight ?? effectiveReservedHeight(el as HTMLElement);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       if (isLoading(this)) return rect(loadingOf(this));
       return rect(
-        options.anyNonLoading || this.getAttribute("data-testid") === "captain-needs-you"
+        o.anyNonLoading || this.getAttribute("data-testid") === "captain-needs-you"
           ? cardHeight
           : 0,
       );
     },
   );
   installResizeObserver((el) => (isLoading(el) ? loadingOf(el) : cardHeight));
-
   const calls: { keyframes: Keyframe[]; options: KeyframeAnimationOptions }[] = [];
-  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation((keyframes, opts) => {
+  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation((kf, opts) => {
     calls.push({
-      keyframes: (keyframes ?? []) as Keyframe[],
+      keyframes: (kf ?? []) as Keyframe[],
       options: (opts ?? {}) as KeyframeAnimationOptions,
     });
     return { cancel: vi.fn() } as unknown as Animation;
@@ -130,11 +109,7 @@ function mockLayout(
   return calls;
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  cleanupBannerTest();
-  vi.restoreAllMocks();
-});
+afterEach(() => (vi.unstubAllGlobals(), A.cleanupBannerTest(), vi.restoreAllMocks()));
 
 async function mountDeferredAll() {
   const d = {
@@ -144,43 +119,45 @@ async function mountDeferredAll() {
     activeTasks: deferred<typeof EMPTY_TASKS>(),
   };
   const called = new Set<string>();
-  const rpc = Object.fromEntries(
-    Object.entries(d).map(([name, item]) => [name, () => (called.add(name), item.promise)]),
+  const slot = mount(
+    CAPTAIN,
+    Object.fromEntries(Object.entries(d).map(([n, i]) => [n, () => (called.add(n), i.promise)])),
   );
-  const slot = mount(CAPTAIN, rpc);
   await waitFor(() => expect([...called].sort()).toEqual(["activeTasks", "asks", "crew", "notes"]));
-  const resolveEmpty = async (...keys: (keyof typeof d)[]) => {
-    await act(async () => {
+  const resolveEmpty = async (...keys: (keyof typeof d)[]) =>
+    act(async () => {
       for (const k of keys) {
         if (k === "activeTasks") d.activeTasks.resolve(EMPTY_TASKS);
         else d[k].resolve({ items: [] });
       }
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await A.ui.settle(20);
     });
-  };
   return { slot, ...d, resolveEmpty };
 }
 
-async function coldReveal(
-  options?: Parameters<typeof mockLayout>[1],
-  inspectPlaceholder?: (placeholder: HTMLElement) => void,
-) {
+test.each([
+  [
+    "cold visit reserves a non-zero loading row and smoothly transitions into the ask height",
+    false,
+  ],
+  ["cold visit skips the height transition under prefers-reduced-motion: reduce", true],
+] as const)("%s", async (_name, reduced) => {
   const asks = deferred<{ items: QueueItem[] }>();
-  const animCalls = mockLayout(130, options);
+  const animCalls = mockLayout(130, reduced ? { reduced: true, loadingHeight: 32 } : undefined);
   const slot = mount(CAPTAIN, { asks: () => asks.promise });
-  inspectPlaceholder?.(await slot.findByTestId("captain-banner-loading"));
-  await act(async () => asks.resolve({ items: [decision] }));
-  await slot.findByTestId("captain-needs-you");
-  return animCalls;
-}
-
-test("cold visit reserves a non-zero loading row and smoothly transitions into the ask height", async () => {
-  const animCalls = await coldReveal(undefined, (placeholder) => {
+  const placeholder = await slot.findByTestId("captain-banner-loading");
+  if (!reduced) {
     expect(effectiveReservedHeight(placeholder)).toBeGreaterThanOrEqual(32);
     expect(placeholder.getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
     expect(placeholder.className).toContain("min-h-8");
     expect(placeholder.className).toContain("pointer-coarse:min-h-11");
-  });
+  }
+  await act(async () => asks.resolve({ items: [decision] }));
+  await slot.findByTestId("captain-needs-you");
+  if (reduced) {
+    expect(animCalls).toHaveLength(0);
+    return;
+  }
   expect(animCalls).toHaveLength(1);
   expect(animCalls[0]?.keyframes).toEqual([{ height: "32px" }, { height: "130px" }]);
   expect(animCalls[0]?.options.duration).toBe(BANNER_REVEAL_DURATION_MS);
@@ -188,18 +165,13 @@ test("cold visit reserves a non-zero loading row and smoothly transitions into t
   expect(animCalls[0]?.options.easing).toBe(BANNER_REVEAL_EASING);
 });
 
-test("cold visit skips the height transition under prefers-reduced-motion: reduce", async () => {
-  expect(await coldReveal({ reduced: true, loadingHeight: 32 })).toHaveLength(0);
-});
-
-test("warm visit with a tall 423px card restores its measured height verbatim without clamping or animating", async () => {
+test("warm visit restores tall 423px card and idle 44px placeholder without animating", async () => {
   const animCalls = mockLayout(423, { loadingHeight: 423 });
   await mount(CAPTAIN, { asks: () => ({ items: [decision] }) }).findByTestId("captain-needs-you");
   await expectSavedLayout({ askCount: 1, height: 423 });
   cleanup();
 
-  const captains = deferred<{ ids: string[] }>();
-  const asks = deferred<{ items: QueueItem[] }>();
+  const [captains, asks] = [deferred<{ ids: string[] }>(), deferred<{ items: QueueItem[] }>()];
   const reload = mount(CAPTAIN, { captains: () => captains.promise, asks: () => asks.promise });
   expect(loadingMinHeight(reload)).toBe("423px");
   await act(async () => captains.resolve({ ids: [CAPTAIN] }));
@@ -207,6 +179,22 @@ test("warm visit with a tall 423px card restores its measured height verbatim wi
   await act(async () => asks.resolve({ items: [decision] }));
   await reload.findByTestId("captain-needs-you");
   expect(animCalls).toHaveLength(0);
+  cleanup();
+
+  // Idle placeholder restores its saved measured height (e.g. 44px on touch).
+  installResizeObserver(() => 44);
+  await mount(CAPTAIN).findByText("All clear");
+  await expectSavedLayout({ askCount: 0, height: 44 });
+  cleanup();
+  const placeholder = await mount(CAPTAIN, {
+    asks: () => deferred<{ items: QueueItem[] }>().promise,
+  }).findByTestId("captain-banner-loading");
+  expect([placeholder.getAttribute("data-reserved-asks"), placeholder.style.minHeight]).toEqual([
+    "0",
+    "44px",
+  ]);
+  // Touch stand-in wrapper keeps 44px height even before a saved measurement exists.
+  expect(placeholder.innerHTML).toContain("pointer-coarse:min-h-11");
 });
 
 test("warm reload holds saved placeholder until activeTasks finishes instead of flashing tasks-loading", async () => {
@@ -259,7 +247,6 @@ test("waits for notes to load before showing All clear or persisting an empty la
 
   // Resolve asks, crew, and activeTasks empty and wait for React/Query to settle while notes stays pending.
   await resolveEmpty("asks", "crew", "activeTasks");
-
   expect(loadingMinHeight(slot)).toBe("156px");
   expect(slot.queryByText("All clear")).toBeNull();
   expect(readLayout()).toMatchObject({ askCount: 1, height: 156 });
@@ -276,10 +263,9 @@ test("shows no busy placeholder when the captains RPC fails, and clears cache wh
   const failed = mount(CAPTAIN, { captains: () => captains.promise });
   expect(loadingMinHeight(failed)).toBe("148px");
 
-  await act(async () => {
-    captains.reject(new Error("server unavailable"));
-    await Promise.resolve();
-  });
+  await act(
+    async () => (captains.reject(new Error("server unavailable")), await Promise.resolve()),
+  );
   await waitFor(() => {
     expect(failed.queryByTestId("captain-banner-loading")).toBeNull();
     expect(failed.container.querySelector('[aria-busy="true"]')).toBeNull();
@@ -289,26 +275,12 @@ test("shows no busy placeholder when the captains RPC fails, and clears cache wh
   cleanup();
 
   const archived = mount(CAPTAIN, { captains: () => ({ ids: [] }) });
-  await waitFor(() => {
-    expect(archived.queryByTestId("captain-banner-loading")).toBeNull();
-    expect(readLayout()).toBeNull();
-  });
-});
-
-test("idle placeholder restores its saved measured height (e.g. 44px on touch)", async () => {
-  installResizeObserver(() => 44);
-  await mount(CAPTAIN).findByText("All clear");
-  await expectSavedLayout({ askCount: 0, height: 44 });
-  cleanup();
-
-  const asks = deferred<{ items: QueueItem[] }>();
-  const placeholder = await mount(CAPTAIN, { asks: () => asks.promise }).findByTestId(
-    "captain-banner-loading",
+  await waitFor(
+    () => (
+      expect(archived.queryByTestId("captain-banner-loading")).toBeNull(),
+      expect(readLayout()).toBeNull()
+    ),
   );
-  expect(placeholder.getAttribute("data-reserved-asks")).toBe("0");
-  expect(placeholder.style.minHeight).toBe("44px");
-  // Touch stand-in wrapper keeps 44px height even before a saved measurement exists.
-  expect(placeholder.innerHTML).toContain("pointer-coarse:min-h-11");
 });
 
 test("makes zero localStorage reads on a non-Captain thread even when storage has other keys", async () => {
@@ -336,21 +308,19 @@ test("makes zero localStorage reads on a non-Captain thread even when storage ha
   // 2. Cached ask placeholder on a Captain reads its own layout and skips banner-in-progress while pending.
   seedLayout(1, 130);
   getItem.mockClear();
-  const cachedAsk = mount(CAPTAIN, { captains: () => deferred<{ ids: string[] }>().promise });
-  expect(loadingMinHeight(cachedAsk)).toBe("130px");
-  expect(getItem.mock.calls.filter(([key]) => String(key).includes("banner-in-progress"))).toEqual(
-    [],
-  );
+  expect(
+    loadingMinHeight(mount(CAPTAIN, { captains: () => deferred<{ ids: string[] }>().promise })),
+  ).toBe("130px");
+  expect(getItem.mock.calls.filter(([k]) => String(k).includes("banner-in-progress"))).toEqual([]);
 });
 
-test("rendered Captain loaders opt out of pulse animation under prefers-reduced-motion", () => {
+test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefers-reduced-motion", () => {
   const checkPulses = (container: HTMLElement) => {
-    const pulses = Array.from(container.querySelectorAll(".animate-pulse"));
+    const pulses = [...container.querySelectorAll(".animate-pulse")];
     expect(pulses.length).toBeGreaterThan(0);
     for (const el of pulses) expect(el.className).toContain("motion-reduce:animate-none");
     cleanup();
   };
-
   for (const [id, layout, lastCount] of [
     ["ask-load", { askCount: 1, height: 130, hasHeader: true }, 0],
     ["idle-load", { askCount: 0, height: 120, hasHeader: false }, 3],
@@ -380,9 +350,7 @@ test("rendered Captain loaders opt out of pulse animation under prefers-reduced-
       }).container,
     );
   }
-});
 
-test("every JSX animate-pulse or Skeleton element in captain app code honours prefers-reduced-motion", () => {
   const appDir = join(import.meta.dirname);
   const violations: string[] = [];
   for (const file of readdirSync(appDir).filter(
@@ -398,17 +366,20 @@ test("every JSX animate-pulse or Skeleton element in captain app code honours pr
     const visit = (node: ts.Node) => {
       if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
         const tag = node.tagName.getText(sf);
-        const attr = node.attributes.properties.find(
-          (p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(sf) === "className",
-        );
-        const cls = attr?.initializer ? attr.initializer.getText(sf) : "";
+        const cls =
+          node.attributes.properties
+            .find(
+              (p): p is ts.JsxAttribute =>
+                ts.isJsxAttribute(p) && p.name.getText(sf) === "className",
+            )
+            ?.initializer?.getText(sf) ?? "";
         if (
           (tag === "Skeleton" || cls.includes("animate-pulse")) &&
           !cls.includes("motion-reduce:animate-none")
-        ) {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          violations.push(`${file}:${line + 1} (<${tag}> missing motion-reduce:animate-none)`);
-        }
+        )
+          violations.push(
+            `${file}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1} (<${tag}> missing motion-reduce:animate-none)`,
+          );
       }
       ts.forEachChild(node, visit);
     };

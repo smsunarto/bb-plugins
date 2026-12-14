@@ -13,9 +13,6 @@ import {
 
 const tab = (key: string, detail: ExperimentalPanelTab["detail"], closable = false) =>
   ({ key, title: key, status: null, closable, detail }) as ExperimentalPanelTab;
-const info = tab("info", { kind: "info" });
-const newTab = tab("new-1", { kind: "new-tab" }, true);
-const readme = tab("file:README.md", { kind: "file", path: "README.md" } as never, true);
 const plugin = (pluginId: string, id: string) =>
   tab(`${pluginId}:${id}`, {
     kind: "plugin",
@@ -24,8 +21,13 @@ const plugin = (pluginId: string, id: string) =>
     params: null,
   });
 
-const overview = plugin("captain", "overview");
-const changes = plugin("source-control", "changes");
+const [info, newTab, readme, overview, changes] = [
+  tab("info", { kind: "info" }),
+  tab("new-1", { kind: "new-tab" }, true),
+  tab("file:README.md", { kind: "file", path: "README.md" } as never, true),
+  plugin("captain", "overview"),
+  plugin("source-control", "changes"),
+];
 const STRIP = [info, overview, changes, newTab, readme];
 const [I, N, O, C, R] = [info.key, newTab.key, overview.key, changes.key, readme.key];
 const panel = (open: boolean, selectedKey: string | null, tabs = STRIP): ExperimentalPanelTabs => ({
@@ -49,15 +51,15 @@ type Frame =
   | string
   | { tabs: ExperimentalPanelTabs; isCaptain?: boolean | null; at?: number; press?: symbol };
 
-const wait = (k: string, open = true, p?: symbol): Frame => ({
+const wait = (k: string, open = true, press?: symbol): Frame => ({
   tabs: panel(open, k),
   isCaptain: null,
-  press: p,
+  press,
 });
-const at = (k: string, ms: number, p?: symbol): Frame => ({
+const at = (k: string, ms: number, press?: symbol): Frame => ({
   tabs: panel(true, k),
   at: ms,
-  press: p,
+  press,
 });
 const press = (k: string, p: symbol, open = true): Frame => ({ tabs: panel(open, k), press: p });
 
@@ -97,8 +99,7 @@ const CLASSIFY_CASES: [string, Watch | null, ExperimentalPanelTabs, string][] = 
   ["stays closed -> none", seen(I), panel(false, I), "none"],
 ];
 
-const P1 = Symbol();
-const P2 = Symbol();
+const [P1, P2] = [Symbol(), Symbol()];
 
 const TOGGLE_CASES: RunCase[] = [
   [
@@ -170,12 +171,7 @@ const app = await loadPluginApp(() => import("./app.tsx"));
 describe("the registered New Tab click listener", () => {
   test("uses a single delegated capture click listener with 0 MutationObserver scans, scopes to the matching panel, and disposes", async () => {
     const root = document.createElement("div");
-    root.innerHTML = `
-      <div data-split-pane-id="pane-a"><span id="anchor-a" hidden></span></div>
-      <div data-split-pane-id="pane-b"><span id="anchor-b" hidden></span></div>
-      <section id="thread-detail-secondary-panel-pane-a"></section>
-      <section id="thread-detail-secondary-panel-pane-b"></section>
-    `;
+    root.innerHTML = `<div data-split-pane-id="pane-a"><span id="anchor-a" hidden></span></div><div data-split-pane-id="pane-b"><span id="anchor-b" hidden></span></div><section id="thread-detail-secondary-panel-pane-a"></section><section id="thread-detail-secondary-panel-pane-b"></section>`;
     document.body.append(root);
     const $ = (sel: string) => root.querySelector(sel)!;
     const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
@@ -187,7 +183,6 @@ describe("the registered New Tab click listener", () => {
       expect(observeSpy).not.toHaveBeenCalled();
       expect(docQueryAll).not.toHaveBeenCalled();
       const clickAdd = docAdd.mock.calls.find(([type]) => type === "click");
-      expect(clickAdd).toBeDefined();
       expect(clickAdd?.[2]).toEqual({ capture: true, passive: true });
 
       const [anchorA, anchorB, panelA] = [
@@ -200,7 +195,6 @@ describe("the registered New Tab click listener", () => {
 
       panelA.innerHTML = "<button data-panel-new-tab><span></span></button>";
       const button = panelA.querySelector("button")!;
-      const icon = button.querySelector("span")!;
       const [opening] = steps(seen(I), [wait(I)]);
       const actionWith = (p: symbol | null) =>
         observe("captain", opening!.watch, "t1", panel(true, N), true, 80, p).action;
@@ -213,7 +207,7 @@ describe("the registered New Tab click listener", () => {
       // Trusted click on a nested element inside the + button is matched via target.closest(PLUS).
       (clickAdd?.[1] as ((event: Event) => void) | undefined)?.({
         isTrusted: true,
-        target: icon,
+        target: button.querySelector("span")!,
       } as unknown as Event);
       const pressA = newTabPressFor(anchorA);
       expect(pressA).not.toBeNull();
@@ -235,17 +229,9 @@ describe("the registered New Tab click listener", () => {
 describe("a toggle on a Captain thread lands on Overview", () => {
   test.each(TOGGLE_CASES)("%s", runScenario);
 });
-
 describe("an explicit destination keeps its tab", () => {
   test.each(EXPLICIT_CASES)("%s", runScenario);
 });
-
-test("a thread bb has not named a Captain's never moves", () => {
-  const run = steps(seen(I), [{ tabs: panel(true, I), isCaptain: false }]);
-  expect(actions(run)).toEqual([Z]);
-  expect(run[0]?.watch.pending).toBeNull();
-});
-
 describe("an open before bb says whether this is a Captain thread", () => {
   test.each(BEFORE_CAPTAIN_APPLIED)("%s", runScenario);
   test.each(BEFORE_CAPTAIN_DROPPED)("is dropped: %s", (_, from, frames, pendingNull) => {
@@ -255,7 +241,11 @@ describe("an open before bb says whether this is a Captain thread", () => {
   });
 });
 
-test("a switch to another thread starts over from a baseline", () => {
+test("non-Captain threads never move, and switching threads resets the baseline", () => {
+  const nonCap = steps(seen(I), [{ tabs: panel(true, I), isCaptain: false }]);
+  expect(actions(nonCap)).toEqual([Z]);
+  expect(nonCap[0]?.watch.pending).toBeNull();
+
   const [first] = steps(seen(C), [wait(I)]);
   const other = observe("captain", first?.watch ?? null, "t2", panel(true, I), true, 2);
   expect(other.action).toEqual(Z);

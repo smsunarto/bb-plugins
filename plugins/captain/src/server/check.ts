@@ -11,7 +11,7 @@ import {
   type ListedThread,
   recordCrewTasks,
 } from "./crew.ts";
-import { errorMessage, httpStatus, mapLimit, withDeadline } from "./deadline.ts";
+import { errorMessage, httpStatus, mapLimit, sleep, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
 import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
@@ -100,30 +100,27 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
   const refusals: Refusals = new Map();
 
   /** Run a pass soon, sharing it with every other poke in the debounce window. Never waits for it. */
-  function poke(): void {
+  const poke = () => {
     if (disposed || pokeTimer !== null) return;
     pokeTimer = setTimeout(() => {
       pokeTimer = null;
       poked = true;
       wakeSleep?.();
     }, pokeDebounceMs);
-  }
+  };
 
   /** Let a thread's refused instruction notice be tried again on the next pass. */
-  function rearm(threadId: string): void {
-    refusals.delete(threadId);
-  }
+  const rearm = (threadId: string) => void refusals.delete(threadId);
 
   /** One pass; a call while one runs shares it, so passes never overlap within this instance. */
-  function pass(signal?: AbortSignal): Promise<PassResult> {
-    if (deps.store.maintenance().enabled) return Promise.resolve({ busy: false, skipped: [] });
-    running ??= deps.store
-      .guarded("freeze", () => runPass(signal))
-      .finally(() => {
-        running = null;
-      });
-    return running;
-  }
+  const pass = (signal?: AbortSignal): Promise<PassResult> =>
+    deps.store.maintenance().enabled
+      ? Promise.resolve({ busy: false, skipped: [] })
+      : (running ??= deps.store
+          .guarded("freeze", () => runPass(signal))
+          .finally(() => {
+            running = null;
+          }));
 
   async function runPass(signal: AbortSignal | undefined): Promise<PassResult> {
     signal?.throwIfAborted();
@@ -137,9 +134,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
         : null;
     await retryReports(deps, signal);
     signal?.throwIfAborted();
-    const captains = deps.store
-      .liveCaptains()
-      .map(({ archivedAt: _archived, ...captain }) => captain);
+    const captains = deps.store.liveCaptains();
     const skipped: string[] = [];
     const reconcileBudgetMs = Math.min(
       RECONCILE_BUDGET_MS,
@@ -166,9 +161,10 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
           signal,
         );
       } catch (error) {
-        if (signal?.aborted) return { crew: 0 };
-        deps.bb.log.warn(`check skipped ${captain.threadId}: ${errorMessage(error)}`);
-        skipped.push(captain.threadId);
+        if (!signal?.aborted) {
+          deps.bb.log.warn(`check skipped ${captain.threadId}: ${errorMessage(error)}`);
+          skipped.push(captain.threadId);
+        }
         return { crew: 0 };
       }
     });
@@ -232,17 +228,13 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
               bb.log.warn(`check pass failed: ${errorMessage(error)}`);
             }
             if (poked) continue;
-            await new Promise<void>((resolve) => {
-              const done = () => {
-                clearTimeout(timer);
-                signal.removeEventListener("abort", done);
-                wakeSleep = null;
-                resolve();
-              };
-              const timer = setTimeout(done, busy ? CHECK_INTERVAL_MS : IDLE_INTERVAL_MS);
-              signal.addEventListener("abort", done, { once: true });
-              wakeSleep = done;
-            });
+            const wake = new AbortController();
+            wakeSleep = () => wake.abort();
+            await sleep(
+              busy ? CHECK_INTERVAL_MS : IDLE_INTERVAL_MS,
+              AbortSignal.any([signal, wake.signal]),
+            );
+            wakeSleep = null;
           }
         },
       });
@@ -251,58 +243,48 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
 }
 
 /** Read Captain metadata for all children; a read error logs and degrades instead of skipping the pass. */
-async function readCaptainMetadata(
+const readCaptainMetadata = (
   deps: CheckDeps,
   captain: Captain,
   threads: readonly ListedThread[],
   signal: AbortSignal,
-): Promise<Map<string, CrewMetadata>> {
-  if (threads.length === 0) return new Map();
-  return listCrewMetadata(
-    deps.bb,
-    captain.threadId,
-    threads.map((thread) => thread.id),
-    signal,
-  ).catch((error: unknown) => {
-    if (signal.aborted) throw error;
-    deps.bb.log.warn(`crew metadata read for ${captain.threadId} skipped: ${errorMessage(error)}`);
-    return new Map();
-  });
-}
+): Promise<Map<string, CrewMetadata>> =>
+  threads.length === 0
+    ? Promise.resolve(new Map())
+    : listCrewMetadata(
+        deps.bb,
+        captain.threadId,
+        threads.map((thread) => thread.id),
+        signal,
+      ).catch((error: unknown) => {
+        if (signal.aborted) throw error;
+        deps.bb.log.warn(
+          `crew metadata read for ${captain.threadId} skipped: ${errorMessage(error)}`,
+        );
+        return new Map();
+      });
 
 /** Read the crew rows at most once for the pass; throws only when stall/backfill needs them or signal aborts. */
-async function readPassSnapshot(
+const readPassSnapshot = (
   deps: CheckDeps,
   captainId: string,
   snapshotIds: readonly string[],
   requiredForStalls: boolean,
   signal: AbortSignal,
-): Promise<CrewRow[] | null> {
-  if (snapshotIds.length === 0) return [];
-  return deps.issues.read(snapshotIds, undefined, signal, captainId).catch((error: unknown) => {
-    if (signal.aborted || requiredForStalls) throw error;
-    deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
-    return null;
-  });
-}
+): Promise<CrewRow[] | null> =>
+  snapshotIds.length === 0
+    ? Promise.resolve([])
+    : deps.issues.read(snapshotIds, undefined, signal, captainId).catch((error: unknown) => {
+        if (signal.aborted || requiredForStalls) throw error;
+        deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
+        return null;
+      });
 
 /** Per-read cap and concurrency of the hold checks. */
 export const HOLD_READ_DEADLINE_MS = 3_000;
 const HOLD_READ_CONCURRENCY = 4;
 /** Cap on all of a pass's hold checks, well inside `CAPTAIN_DEADLINE_MS`; the rest wait a pass. */
 export const HOLD_READS_BUDGET_MS = 5_000;
-
-/**
- * Close a released blocked fallback whose wake was sent: its row and wake
- * notice go, and the turns it answered are never judged again, so only a
- * later quota turn opens a fallback and wakes afresh.
- */
-function closeHold(deps: Pick<CheckDeps, "store">, threadId: string): void {
-  const closedSeq = deps.store.closeReleasedFallback(threadId);
-  if (closedSeq === null) return;
-  deps.store.forgetNotice(NOTICE.fallbackWake(threadId));
-  deps.store.setAgyFloorSeq(threadId, closedSeq);
-}
 
 /**
  * Keep fallback holds in step with what each held thread did. One that runs
@@ -365,7 +347,14 @@ async function releaseFallbackHolds(
         if (!later.some((event) => event.type === "turn/completed")) {
           deps.store.setFallbackHoldChecked(thread.id, thread.updatedAt);
         } else if (fallback.wokeAt !== null) {
-          closeHold(deps, thread.id);
+          // Close a released blocked fallback whose wake was sent: its row and wake
+          // notice go, and the turns it answered are never judged again, so only a
+          // later quota turn opens a fallback and wakes afresh.
+          const closedSeq = deps.store.closeReleasedFallback(thread.id);
+          if (closedSeq !== null) {
+            deps.store.forgetNotice(NOTICE.fallbackWake(thread.id));
+            deps.store.setAgyFloorSeq(thread.id, closedSeq);
+          }
         }
       } catch (error) {
         if (signal.aborted) throw error;
@@ -410,14 +399,13 @@ async function reconcileIssueThreads(deps: CheckDeps, seen: Set<string>, signal?
   const { store, bb } = deps;
   const staleIds = store.activeIssueThreadIds().filter((id) => !seen.has(id));
   if (!staleIds.length) return;
-  if (!store.native) {
-    try {
-      await withDeadline((s) => deps.issues.carryCrew(staleIds, undefined, s), 10_000, signal);
-    } catch (error) {
-      signal?.throwIfAborted();
-      bb.log.warn("crew snapshot reconciliation failed: " + errorMessage(error));
-    }
-  }
+  if (!store.native)
+    await withDeadline((s) => deps.issues.carryCrew(staleIds, undefined, s), 10_000, signal).catch(
+      (error: unknown) => {
+        signal?.throwIfAborted();
+        bb.log.warn("crew snapshot reconciliation failed: " + errorMessage(error));
+      },
+    );
   signal?.throwIfAborted();
   const active = new Set(store.activeIssueThreadIds());
   await mapLimit(
@@ -470,8 +458,9 @@ async function checkCaptain(
   const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
   signal.throwIfAborted();
 
+  const threadIds = threads.map((thread) => thread.id);
   // Only an idle thread can stall, and only a thread with no role row needs one backfilled.
-  const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
+  const roles = deps.store.crewRolesFor(threadIds);
   const needRows = threads.filter(
     (thread) =>
       (thread.status === "idle" && !thread.hasPendingInteraction) || !roles.has(thread.id),
@@ -483,7 +472,7 @@ async function checkCaptain(
   );
   const needsFallback = hasFallbackCandidates(deps, captain, threads, metaByThread);
   const snapshotIds = needsFallback
-    ? threads.map((thread) => thread.id)
+    ? threadIds
     : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
   // At most one crew read per pass, shared across fallbacks, stalls, backfill, and reconcile.
   const lease = new AbortController();
@@ -526,12 +515,11 @@ async function checkCaptain(
   signal.throwIfAborted();
   await pushUndeliverable(deps, captain, rows, now, signal);
   signal.throwIfAborted();
-  if (neverAttached.length > 0 && sharedRows !== null) {
+  if (neverAttached.length > 0 && sharedRows !== null)
     await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, sharedRows, metaByThread), {
       signal,
       budgetMs: reconcileBudgetMs,
     });
-  }
   return { crew: threads.length };
 }
 
@@ -585,16 +573,15 @@ async function sendChange(
   signal: AbortSignal,
 ): Promise<void> {
   const refusal = refusals.get(change.threadId);
-  if (refusal !== undefined && (refusal.attempts >= REFUSED_MAX_ATTEMPTS || now < refusal.nextAt)) {
-    return;
-  }
+  if (refusal && (refusal.attempts >= REFUSED_MAX_ATTEMPTS || now < refusal.nextAt)) return;
   // Rendered before the claim, so a broken template leaves the change unclaimed for the next pass.
   const text = deps.files.read("instructions-changed", {
     form: change.form === "diff" ? "diff from your original text to the new" : "full new text",
     change: change.change,
   });
-  const claim = { ...change.to, servedAt: now };
-  if (!deps.store.swapServed(change.threadId, change.from.fingerprint, claim)) return;
+  const swap = (from: string, to: InstructionChange["to"]) =>
+    deps.store.swapServed(change.threadId, from, { ...to, servedAt: now });
+  if (!swap(change.from.fingerprint, change.to)) return;
   try {
     await withDeadline(
       () =>
@@ -615,10 +602,7 @@ async function sendChange(
       return;
     }
     // A send past its deadline may still land; then the next pass repeats it, which is harmless.
-    deps.store.swapServed(change.threadId, change.to.fingerprint, {
-      ...change.from,
-      servedAt: now,
-    });
+    swap(change.to.fingerprint, change.from);
     if (signal.aborted) throw error;
     if (!isRefused(error)) {
       deps.bb.log.warn(
@@ -641,9 +625,8 @@ async function sendChange(
 
 /** A thread bb answered 404 for: drop its served record, so no pass tells it about changes again. */
 function forgetMissing(deps: CheckDeps, threadId: string): void {
-  if (deps.store.forgetServed(threadId)) {
+  if (deps.store.forgetServed(threadId))
     deps.bb.log.info(`instruction notices for ${threadId} stopped: bb no longer has the thread`);
-  }
 }
 
 /** bb's HTTP 409: the thread cannot take a message now for a reason a quick retry does not fix. */
@@ -664,7 +647,7 @@ function backfillRoles(
     const own = rows
       .filter((row) => row.threadId === thread.id)
       .sort((a, b) => b.attachedAt.localeCompare(a.attachedAt));
-    const role = own[0] === undefined ? null : roleOfPreset(own[0].presetName);
+    const role = own[0] ? roleOfPreset(own[0].presetName) : null;
     if (role === null) continue;
     const wrote = deps.store.backfillCrewRole({
       threadId: thread.id,
@@ -688,18 +671,14 @@ function recordCommandWaits(deps: CheckDeps, threads: readonly ListedThread[], n
     const due = roles.get(thread.id)?.reportDueSince ?? null;
     if (due === null) continue;
     const key = NOTICE.command(thread.id, due);
-    const { activeBackgroundAgentCount, activeWorkflowCount, activeBackgroundCommandCount } =
-      thread.activity;
-    if (
-      thread.status === "idle" &&
-      !thread.hasPendingInteraction &&
-      activeBackgroundAgentCount + activeWorkflowCount === 0 &&
-      activeBackgroundCommandCount > 0
-    ) {
+    const {
+      activeBackgroundAgentCount: bg,
+      activeWorkflowCount: wf,
+      activeBackgroundCommandCount: cmd,
+    } = thread.activity;
+    if (thread.status === "idle" && !thread.hasPendingInteraction && bg + wf === 0 && cmd > 0)
       deps.store.noticeFirstSeen(key, now);
-    } else {
-      cleared.push(key);
-    }
+    else cleared.push(key);
   }
   deps.store.clearUnsentNotices(cleared);
 }
@@ -717,7 +696,7 @@ async function wakeForStalls(
     await steer(
       deps.bb,
       captain.threadId,
-      deps.files.read("stall", { stalls: claimed.map((stall) => stall.line).join("; ") }),
+      deps.files.read("stall", { stalls: claimed.map((s) => s.line).join("; ") }),
       null,
     );
   } catch (error) {
@@ -757,12 +736,11 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
   const sendDeps = { ...deps, wakeCheck: () => {} };
   for (const ask of deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS)) {
     signal?.throwIfAborted();
-    const answer = ask.answer;
-    if (answer === null) continue;
-    if (ask.nextDeliveryAt !== null && ask.nextDeliveryAt > deps.now()) continue;
+    if (ask.answer === null || (ask.nextDeliveryAt !== null && ask.nextDeliveryAt > deps.now()))
+      continue;
     // A send past its deadline counts as failed here; it may still land, and then marks delivery.
     const warning = await withDeadline(
-      () => deliverAnswer(sendDeps, { ...ask, answer }),
+      () => deliverAnswer(sendDeps, { ...ask, answer: ask.answer! }),
       SEND_DEADLINE_MS,
       signal,
     ).catch((error: unknown) => {
@@ -771,12 +749,11 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
     });
     if (warning === null) continue;
     const after = deps.store.ask(ask.id);
-    if (after === null || after.deliveryAttempts < ANSWER_MAX_ATTEMPTS) continue;
+    if (!after || after.deliveryAttempts < ANSWER_MAX_ATTEMPTS) continue;
     if (!deps.store.claimNotice(NOTICE.answerPush(ask.id), deps.now())) continue;
-    const captain = deps.registry.get(ask.captainId);
     const pushWarning = await sendPush(deps.bb, {
       title: `Answer not delivered: ${ask.text}`,
-      body: `${captain?.name ?? "A"} Captain · ${ask.id} · retry with bb captain ask resolve`,
+      body: `${deps.registry.get(ask.captainId)?.name ?? "A"} Captain · ${ask.id} · retry with bb captain ask resolve`,
       threadId: ask.captainId,
     });
     if (pushWarning !== null) deps.bb.log.warn(pushWarning);
@@ -796,14 +773,14 @@ async function retryHeldComments(deps: CheckDeps, signal?: AbortSignal) {
     }
     signal?.throwIfAborted();
     const ask = deps.store.ask(id);
-    if (!ask || !ask.answer) {
+    const captain = ask?.answer ? deps.registry.get(ask.captainId) : null;
+    if (
+      !ask?.answer ||
+      (captain &&
+        !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true))) ||
+      (deps.store.native && deps.store.ownsAnswer(id))
+    )
       deps.store.finishComment(id);
-      continue;
-    }
-    const captain = deps.registry.get(ask.captainId);
-    if (captain && !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true)))
-      deps.store.finishComment(id);
-    else if (deps.store.native && deps.store.ownsAnswer(id)) deps.store.finishComment(id);
     else if (deps.store.holdsComment(id) && attempts < ANSWER_MAX_ATTEMPTS)
       deps.store.failComment(id);
   }

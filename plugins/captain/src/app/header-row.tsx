@@ -101,22 +101,20 @@ function crewThreadsSegment(
       glyph: worst.glyph,
       tone: worst.tone,
       heading: `Crew (${members.length})`,
-      items: members.map((member): HeaderBarMenuItem => {
-        const active = member.threadId === currentThreadId;
-        const state = STATE_META[member.state].label;
+      testId: "captain-hb-threads-trigger",
+      items: members.map((m): HeaderBarMenuItem => {
+        const active = m.threadId === currentThreadId;
+        const meta = STATE_META[m.state];
         return {
-          id: member.threadId,
-          keyText: member.task ?? undefined,
-          label: member.title,
-          detail: active ? "Current" : member.role === null ? state : `${member.role} · ${state}`,
-          glyph: STATE_META[member.state].glyph,
+          id: m.threadId,
+          keyText: m.task ?? undefined,
+          label: m.title,
+          detail: active ? "Current" : m.role === null ? meta.label : `${m.role} · ${meta.label}`,
+          glyph: meta.glyph,
           active,
-          onSelect: (options) => {
-            if (!active) onNavigate(member.threadId, options?.split);
-          },
+          onSelect: (opts) => !active && onNavigate(m.threadId, opts?.split),
         };
       }),
-      testId: "captain-hb-threads-trigger",
     },
   });
 }
@@ -167,26 +165,28 @@ function degradedSegments(
   onRetry: () => void,
 ): readonly HeaderBarSegment[] {
   return [
-    mode === "crew"
-      ? captainSeg({
-          slot: "lineage",
-          prefixIcon: "ArrowLeft",
-          glyph: { kind: "icon", name: DEFAULT_ICON_GLYPH, tone: "default" },
-          label: "Captain",
-          tone: "default",
-          ariaLabel: "Back to Captain",
-          title: errorMessage,
-          testId: "captain-hb-lineage",
-          onClick: (options) => onNavigate(captainId, options?.split),
-        })
-      : captainSeg({
-          slot: "lineage",
-          glyph: { kind: "icon", name: "AlertTriangle", tone: "warning" },
-          label: "Crew unavailable",
-          tone: "warning",
-          title: errorMessage,
-          testId: "captain-hb-degraded",
-        }),
+    captainSeg(
+      mode === "crew"
+        ? {
+            slot: "lineage",
+            prefixIcon: "ArrowLeft",
+            glyph: { kind: "icon", name: DEFAULT_ICON_GLYPH, tone: "default" },
+            label: "Captain",
+            tone: "default",
+            ariaLabel: "Back to Captain",
+            title: errorMessage,
+            testId: "captain-hb-lineage",
+            onClick: (opts) => onNavigate(captainId, opts?.split),
+          }
+        : {
+            slot: "lineage",
+            glyph: { kind: "icon", name: "AlertTriangle", tone: "warning" },
+            label: "Crew unavailable",
+            tone: "warning",
+            title: errorMessage,
+            testId: "captain-hb-degraded",
+          },
+    ),
     captainSeg({
       slot: "action",
       label: retrying ? "Retrying…" : "Retry",
@@ -207,15 +207,12 @@ const captainGlyph = (icon: CaptainIcon): HeaderBarGlyph =>
         tone: "default",
       };
 
-function ResolvedHeaderPublisher({
-  mode,
-  captainId,
-  threadId,
-}: {
+function ResolvedHeaderPublisher(props: {
   mode: "captain" | "crew";
   captainId: string;
   threadId: string;
 }) {
+  const { mode, captainId, threadId } = props;
   const input = useMemo(() => ({ captainId }), [captainId]);
   const {
     data: roster,
@@ -247,38 +244,35 @@ function ResolvedHeaderPublisher({
     }
     const { captain, members } = roster;
     if (mode === "crew") {
-      const current = members.find((member) => member.threadId === threadId) ?? null;
-      const out: HeaderBarSegment[] = [
+      const role = members.find((m) => m.threadId === threadId)?.role ?? undefined;
+      return [
         captainSeg({
           slot: "lineage",
           prefixIcon: "ArrowLeft",
           glyph: captainGlyph(captain.icon),
           label: captain.name,
-          tag: current?.role ?? undefined,
+          tag: role,
           tone: "default",
           shrink: true,
           ariaLabel: `Back to ${captain.name}`,
-          title: current?.role
-            ? `Back to ${captain.name} (${current.role})`
-            : `Back to ${captain.name}`,
+          title: `Back to ${captain.name}${role ? ` (${role})` : ""}`,
           testId: "captain-hb-lineage",
-          onClick: (options) => onNavigate(captain.threadId, options?.split),
+          onClick: (opts) => onNavigate(captain.threadId, opts?.split),
         }),
+        ...(members.length > 1
+          ? [
+              crewThreadsSegment(
+                `${captain.name} crew (${members.length})`,
+                `Switch between ${members.length} crew threads`,
+                members,
+                threadId,
+                onNavigate,
+              ),
+            ]
+          : []),
       ];
-      if (members.length > 1) {
-        out.push(
-          crewThreadsSegment(
-            `${captain.name} crew (${members.length})`,
-            `Switch between ${members.length} crew threads`,
-            members,
-            threadId,
-            onNavigate,
-          ),
-        );
-      }
-      return out;
     }
-    const out: HeaderBarSegment[] = [
+    return [
       members.length === 0
         ? captainSeg({
             slot: "lineage",
@@ -293,22 +287,21 @@ function ResolvedHeaderPublisher({
             threadId,
             onNavigate,
           ),
+      ...(showOverview
+        ? [
+            captainSeg({
+              slot: "action",
+              glyph: { kind: "icon", name: "LayoutList", tone: "muted" },
+              label: "Overview",
+              tone: "muted",
+              ariaLabel: "Open Captain Overview",
+              title: "Open Captain Overview",
+              testId: "captain-hb-overview",
+              onClick: () => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
+            }),
+          ]
+        : []),
     ];
-    if (showOverview) {
-      out.push(
-        captainSeg({
-          slot: "action",
-          glyph: { kind: "icon", name: "LayoutList", tone: "muted" },
-          label: "Overview",
-          tone: "muted",
-          ariaLabel: "Open Captain Overview",
-          title: "Open Captain Overview",
-          testId: "captain-hb-overview",
-          onClick: () => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
-        }),
-      );
-    }
-    return out;
   }, [
     mode,
     captainId,

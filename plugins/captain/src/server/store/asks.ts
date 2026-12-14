@@ -1,4 +1,4 @@
-import { visibleReference, referenceColumns } from "./references.ts";
+import { sqlOps, visibleReference, referenceColumns } from "./references.ts";
 import type { z } from "zod";
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
@@ -204,55 +204,42 @@ function askReference(native: boolean) {
   return native ? "linear_issue_id" : "task_key";
 }
 export function asksTables(db: Database, native = false) {
+  const { run, get, all } = sqlOps(db);
   const columns = askCols("", native);
   const visible = visibleReference(native);
   const ref = askReference(native);
-  const selectAsk = db.prepare<[string], RawAsk>(
-    `SELECT ${columns} FROM asks WHERE ${visible} AND id = ?`,
-  );
-  const listAsks = <P extends unknown[]>(sql: string, ...params: P) =>
-    db
-      .prepare<P, RawAsk>(sql)
-      .all(...params)
-      .map(toAsk);
-  const oneAsk = <P extends unknown[]>(sql: string, ...params: P): Ask | null => {
-    const row = db.prepare<P, RawAsk>(sql).get(...params);
+  const from = `SELECT ${columns} FROM asks WHERE ${visible}`;
+  const byIdSql = `${from} AND id = ?`;
+  const whereOpen = `WHERE ${visible} AND id = ? AND answer IS NULL`;
+  const listAsks = (sql: string, params: unknown[]) => all<RawAsk>(sql, params).map(toAsk);
+  const oneAsk = (sql: string, params: unknown[]): Ask | null => {
+    const row = get<RawAsk>(sql, params);
     return row === undefined ? null : toAsk(row);
   };
 
   return {
-    ask(id: string): Ask | null {
-      const row = selectAsk.get(id.trim().toLowerCase());
-      return row === undefined ? null : toAsk(row);
-    },
+    ask: (id: string): Ask | null => oneAsk(byIdSql, [id.trim().toLowerCase()]),
     asksOf: (captainId: string, filter: { open?: boolean } = {}): Ask[] =>
       listAsks(
-        `SELECT ${columns} FROM asks WHERE ${visible} AND captain_id = ?${filter.open === true ? " AND answer IS NULL" : ""} ORDER BY asked_at, rowid`,
-        captainId,
+        `${from} AND captain_id = ?${filter.open === true ? " AND answer IS NULL" : ""} ORDER BY asked_at, rowid`,
+        [captainId],
       ),
     openSecretStepAsks: (captainId: string): Ask[] =>
       listAsks(
         `SELECT ${columns} FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} ORDER BY asked_at,rowid`,
-        captainId,
+        [captainId],
       ),
     hasOpenSecretStep: (captainId: string): boolean =>
-      db
-        .prepare<[string], { one: number }>(
-          `SELECT 1 AS one FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} LIMIT 1`,
-        )
-        .get(captainId) !== undefined,
+      get(`SELECT 1 AS one FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} LIMIT 1`, [
+        captainId,
+      ]) !== undefined,
     pendingAsksOf: (captainId: string): Ask[] =>
       listAsks(
-        `SELECT ${columns} FROM asks
-         WHERE ${visible} AND captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL)
-         ORDER BY asked_at, rowid`,
-        captainId,
+        `${from} AND captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL) ORDER BY asked_at, rowid`,
+        [captainId],
       ),
     openAsksOnTask: (taskKey: string): Ask[] =>
-      listAsks(
-        `SELECT ${columns} FROM asks WHERE ${visible} AND ${ref} = ? AND answer IS NULL ORDER BY asked_at, rowid`,
-        taskKey,
-      ),
+      listAsks(`${from} AND ${ref} = ? AND answer IS NULL ORDER BY asked_at, rowid`, [taskKey]),
     findOpenAsk: (
       captainId: string,
       kind: AskKind,
@@ -260,12 +247,8 @@ export function asksTables(db: Database, native = false) {
       text: string,
     ): Ask | null =>
       oneAsk(
-        `SELECT ${columns} FROM asks WHERE ${visible} AND captain_id = ? AND kind = ? AND ${ref} IS ? AND text = ?
-           AND answer IS NULL ORDER BY rowid LIMIT 1`,
-        captainId,
-        kind,
-        taskKey,
-        text,
+        `${from} AND captain_id = ? AND kind = ? AND ${ref} IS ? AND text = ? AND answer IS NULL ORDER BY rowid LIMIT 1`,
+        [captainId, kind, taskKey, text],
       ),
     findShipAskForHead: (
       captainId: string,
@@ -274,14 +257,8 @@ export function asksTables(db: Database, native = false) {
       verdict: ShipVerdict,
     ): Ask | null =>
       oneAsk(
-        `SELECT ${columns} FROM asks
-         WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND ${ref} = ? AND head = ? AND verdict = ?
-           AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge'))
-         ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
-        captainId,
-        taskKey,
-        head,
-        verdict,
+        `${from} AND captain_id = ? AND kind = 'ship' AND ${ref} = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
+        [captainId, taskKey, head, verdict],
       ),
     shipSnapshotsAt(
       captainId: string,
@@ -289,74 +266,63 @@ export function asksTables(db: Database, native = false) {
     ): Map<string, string | null> {
       const found = new Map<string, string | null>();
       if (heads.size === 0) return found;
-      const rows = db
-        .prepare<
-          [string, string, string],
-          { task_key: string; head: string | null; ship_data: string | null }
-        >(
-          `SELECT ${ref} AS task_key, head, ship_data FROM asks
-           WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?)
-             AND ${ref} ${IN_IDS}
-           ORDER BY asked_at DESC, rowid DESC`,
-        )
-        .all(captainId, SUPERSEDED_ANSWER, idList([...heads.keys()]));
-      for (const row of rows) {
-        if (found.has(row.task_key) || row.head?.toLowerCase() !== heads.get(row.task_key)) {
-          continue;
-        }
-        found.set(row.task_key, row.ship_data);
-      }
+      const rows = all<{ task_key: string; head: string | null; ship_data: string | null }>(
+        `SELECT ${ref} AS task_key, head, ship_data FROM asks WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?) AND ${ref} ${IN_IDS} ORDER BY asked_at DESC, rowid DESC`,
+        [captainId, SUPERSEDED_ANSWER, idList([...heads.keys()])],
+      );
+      for (const row of rows)
+        if (!found.has(row.task_key) && row.head?.toLowerCase() === heads.get(row.task_key))
+          found.set(row.task_key, row.ship_data);
       return found;
     },
-    openAsk(ask: OpenAskInput): Ask {
-      if (native && Boolean(ask.taskKey) !== Boolean(ask.issueId))
+    openAsk(a: OpenAskInput): Ask {
+      if (native && Boolean(a.taskKey) !== Boolean(a.issueId))
         throw new Error("Native ask needs an issue UUID and identifier");
       return db.transaction(() => {
         const id = nextPrefixedId(db, "asks", "a");
-        db.prepare(
+        const details = (a.optionDetails ?? []).some((d) => d !== null)
+          ? JSON.stringify(a.optionDetails)
+          : null;
+        run(
           `INSERT INTO asks (id, captain_id, ${referenceColumns(native).keyColumn},linear_issue_id, kind, head, verdict, ship_path, ship_data, text, detail, options, option_details, asked_at,
              link_url, link_label, link_bb_browser, browser_session, steps)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          id,
-          ask.captainId,
-          ask.taskKey,
-          native ? (ask.issueId ?? null) : null,
-          ask.kind,
-          ask.head ?? null,
-          ask.verdict ?? null,
-          ask.shipPath ?? null,
-          ask.shipData ?? null,
-          ask.text,
-          ask.detail,
-          ask.options.length === 0 ? null : JSON.stringify(ask.options),
-          (ask.optionDetails ?? []).some((detail) => detail !== null)
-            ? JSON.stringify(ask.optionDetails)
-            : null,
-          ask.askedAt,
-          ...actionColumns({ link: ask.link ?? null, browser: ask.browser ?? null }),
-          ask.steps == null ? null : JSON.stringify(ask.steps),
+          [
+            id,
+            a.captainId,
+            a.taskKey,
+            native ? (a.issueId ?? null) : null,
+            a.kind,
+            a.head ?? null,
+            a.verdict ?? null,
+            a.shipPath ?? null,
+            a.shipData ?? null,
+            a.text,
+            a.detail,
+            a.options.length === 0 ? null : JSON.stringify(a.options),
+            details,
+            a.askedAt,
+            ...actionColumns({ link: a.link ?? null, browser: a.browser ?? null }),
+            a.steps == null ? null : JSON.stringify(a.steps),
+          ],
         );
-        return toAsk(selectAsk.get(id) as RawAsk);
+        return oneAsk(byIdSql, [id])!;
       })();
     },
     setAskAction(id: string, action: Action): void {
-      db.prepare(
-        `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ?
-         WHERE ${visible} AND id = ? AND answer IS NULL`,
-      ).run(...actionColumns(action), id);
+      run(
+        `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ? ${whereOpen}`,
+        [...actionColumns(action), id],
+      );
     },
     askHoldingInteraction(interaction: string, askId: string, index: number): string | null {
-      const rows = db
-        .prepare<[string], { id: string; step_progress: string }>(
-          `SELECT id, step_progress FROM asks WHERE ${visible} AND steps IS NOT NULL AND instr(step_progress, ?) > 0`,
-        )
-        .all(`"interaction":${JSON.stringify(interaction)}`);
+      const rows = all<{ id: string; step_progress: string }>(
+        `SELECT id, step_progress FROM asks WHERE ${visible} AND steps IS NOT NULL AND instr(step_progress, ?) > 0`,
+        [`"interaction":${JSON.stringify(interaction)}`],
+      );
       for (const row of rows) {
-        const progress = parseColumn(stepProgressSchema, row.step_progress);
-        const at = (progress?.bindings ?? []).findIndex(
-          (binding, step) =>
-            binding?.interaction === interaction && !(row.id === askId && step === index),
+        const at = (parseColumn(stepProgressSchema, row.step_progress)?.bindings ?? []).findIndex(
+          (b, step) => b?.interaction === interaction && !(row.id === askId && step === index),
         );
         if (at !== -1) return `step ${at + 1} of ${row.id}`;
       }
@@ -366,48 +332,38 @@ export function asksTables(db: Database, native = false) {
       id: string,
       change: (ask: Ask) => StepProgress | null,
     ): { progress: StepProgress | null; changed: boolean } | null {
-      const read = db.prepare<[string], RawAsk>(
-        `SELECT ${columns} FROM asks WHERE ${visible} AND id = ? AND answer IS NULL AND steps IS NOT NULL`,
-      );
-      const write = db.prepare(
-        `UPDATE asks SET step_progress = ? WHERE ${visible} AND id = ? AND answer IS NULL AND step_progress IS ?`,
-      );
+      const readSql = `${from} AND id = ? AND answer IS NULL AND steps IS NOT NULL`;
+      const writeSql = `UPDATE asks SET step_progress = ? ${whereOpen} AND step_progress IS ?`;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const row = read.get(id);
+        const row = get<RawAsk>(readSql, [id]);
         if (row === undefined) return null;
         const ask = toAsk(row);
         const next = change(ask);
         if (next === null) return { progress: ask.stepProgress, changed: false };
-        if (write.run(JSON.stringify(next), id, row.stepProgress).changes > 0) {
+        if (run(writeSql, [JSON.stringify(next), id, row.stepProgress]).changes > 0)
           return { progress: next, changed: true };
-        }
       }
       throw new Error(`the progress of ${id} kept changing; try again`);
     },
     setAskMessageSeqOnce: (id: string, messageSeq: number): boolean =>
-      db
-        .prepare(
-          `UPDATE asks SET message_seq = ? WHERE ${visible} AND id = ? AND message_seq IS NULL`,
-        )
-        .run(messageSeq, id).changes > 0,
-    ...answerWrites(db, visible),
+      run(`UPDATE asks SET message_seq = ? WHERE ${visible} AND id = ? AND message_seq IS NULL`, [
+        messageSeq,
+        id,
+      ]).changes > 0,
+    ...answerWrites(run, visible, whereOpen),
     undeliveredAnswers: (maxAttempts?: number): Ask[] =>
       listAsks(
         `SELECT ${askCols("asks.", native)} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
          WHERE ${visible} AND captains.archived_at IS NULL AND asks.answer IS NOT NULL
            AND asks.answer_delivered_at IS NULL AND asks.delivery_attempts < ?
          ORDER BY asks.answered_at, asks.rowid`,
-        maxAttempts ?? Number.MAX_SAFE_INTEGER,
+        [maxAttempts ?? Number.MAX_SAFE_INTEGER],
       ),
-    deferAsk(id: string, defer: Partial<Defer>): void {
-      db.prepare(
+    deferAsk(id: string, d: Partial<Defer>): void {
+      run(
         `UPDATE asks SET snoozed_until = CASE WHEN ? THEN NULL ELSE COALESCE(?, snoozed_until) END,
            skip_order = COALESCE(?, skip_order) WHERE ${visible} AND id = ?`,
-      ).run(
-        defer.snoozedUntil === null ? 1 : 0,
-        defer.snoozedUntil ?? null,
-        defer.skipOrder ?? null,
-        id,
+        [d.snoozedUntil === null ? 1 : 0, d.snoozedUntil ?? null, d.skipOrder ?? null, id],
       );
     },
     findDismissedAsk(
@@ -418,20 +374,17 @@ export function asksTables(db: Database, native = false) {
     ): Ask | null {
       const [column, value] =
         "head" in match ? (["head", match.head] as const) : (["text", match.text] as const);
-      return oneAsk(dismissedAskSql(column, native), captainId, kind, taskKey, value);
+      return oneAsk(dismissedAskSql(column, native), [captainId, kind, taskKey, value]);
     },
     dismissAsk: (id: string, at: number): boolean =>
-      db
-        .prepare(
-          `UPDATE asks SET answer = ?, feedback = NULL, answered_by = 'user', answered_at = ?,
-             dismissed_at = ?
-           WHERE ${visible} AND id = ? AND answer IS NULL`,
-        )
-        .run(DISMISSED_ANSWER, at, at, id).changes === 1,
+      run(
+        `UPDATE asks SET answer = ?, feedback = NULL, answered_by = 'user', answered_at = ?, dismissed_at = ? ${whereOpen}`,
+        [DISMISSED_ANSWER, at, at, id],
+      ).changes === 1,
   };
 }
 
-function answerWrites(db: Database, visible: string) {
+function answerWrites(run: ReturnType<typeof sqlOps>["run"], visible: string, whereOpen: string) {
   return {
     answerAsk: (
       id: string,
@@ -440,55 +393,47 @@ function answerWrites(db: Database, visible: string) {
       at: number,
       options?: { delivered?: boolean; feedback?: string | null },
     ): boolean =>
-      db
-        .prepare(
-          `UPDATE asks
-           SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
-               answer_delivered_at = COALESCE(answer_delivered_at, ?)
-           WHERE ${visible} AND id = ? AND answer IS NULL`,
-        )
-        .run(answer, options?.feedback ?? null, by, at, options?.delivered === true ? at : null, id)
-        .changes === 1,
+      run(
+        `UPDATE asks SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
+           answer_delivered_at = COALESCE(answer_delivered_at, ?) ${whereOpen}`,
+        [answer, options?.feedback ?? null, by, at, options?.delivered === true ? at : null, id],
+      ).changes === 1,
     markAnswerDelivered(id: string, at: number): void {
-      db.prepare(
+      run(
         `UPDATE asks SET answer_delivered_at = ? WHERE ${visible} AND id = ? AND answer_delivered_at IS NULL`,
-      ).run(at, id);
+        [at, id],
+      );
     },
     claimAnswerAttempt: (id: string, attempts: number, nextAt: number): boolean =>
-      db
-        .prepare(
-          `UPDATE asks SET delivery_attempts = delivery_attempts + 1, next_delivery_at = ?
-           WHERE ${visible} AND id = ? AND delivery_attempts = ? AND answer IS NOT NULL
-             AND answer_delivered_at IS NULL`,
-        )
-        .run(nextAt, id, attempts).changes === 1,
+      run(
+        `UPDATE asks SET delivery_attempts = delivery_attempts + 1, next_delivery_at = ?
+         WHERE ${visible} AND id = ? AND delivery_attempts = ? AND answer IS NOT NULL AND answer_delivered_at IS NULL`,
+        [nextAt, id, attempts],
+      ).changes === 1,
   };
 }
 
 export function noticesTables(db: Database, native = false) {
-  const mapped = db.prepare<[string, string], { key: string }>(
-    "SELECT key FROM notices WHERE linear_comment_id=? AND key LIKE ?",
-  );
+  const { run, get, all } = sqlOps(db);
   function noticeKey(key: string) {
     if (!native) return key;
     const match = /^(health:report:|push:undeliverable:)(.+)$/u.exec(key);
     if (!match) return key;
-    return mapped.get(match[2]!, match[1] + "%")?.key ?? "native:" + key;
+    return (
+      get<{ key: string }>("SELECT key FROM notices WHERE linear_comment_id=? AND key LIKE ?", [
+        match[2]!,
+        match[1] + "%",
+      ])?.key ?? "native:" + key
+    );
   }
-
-  const seen = db.prepare<[string], { key: string; first_seen: number }>(
-    `SELECT key, first_seen FROM notices WHERE key ${IN_IDS}`,
-  );
-  const clearUnsent = db.prepare(`DELETE FROM notices WHERE key ${IN_IDS} AND sent_at IS NULL`);
   const noticeCol = (col: "sent_at" | "first_seen", key: string): number | null =>
-    db
-      .prepare<[string], { v: number | null }>(`SELECT ${col} AS v FROM notices WHERE key = ?`)
-      .get(noticeKey(key))?.v ?? null;
+    get<{ v: number | null }>(`SELECT ${col} AS v FROM notices WHERE key = ?`, [noticeKey(key)])
+      ?.v ?? null;
   const upsertNoticeCol = (col: "sent_at" | "dismissed_at", key: string, at: number): void => {
-    db.prepare(
-      `INSERT INTO notices (key, first_seen, ${col}) VALUES (?, ?, ?)
-       ON CONFLICT (key) DO UPDATE SET ${col} = excluded.${col}`,
-    ).run(noticeKey(key), at, at);
+    run(
+      `INSERT INTO notices (key, first_seen, ${col}) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET ${col} = excluded.${col}`,
+      [noticeKey(key), at, at],
+    );
   };
   const noticeSentAt = (key: string) => noticeCol("sent_at", key);
   const markNoticeSent = (key: string, at: number) => upsertNoticeCol("sent_at", key, at);
@@ -499,16 +444,20 @@ export function noticesTables(db: Database, native = false) {
     markNoticeSent,
     /** When a notice's condition was first seen: recorded once, then only read. */
     noticeFirstSeen(key: string, at: number): number {
-      db.prepare(
-        "INSERT INTO notices (key, first_seen) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
-      ).run(noticeKey(key), at);
+      run("INSERT INTO notices (key, first_seen) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", [
+        noticeKey(key),
+        at,
+      ]);
       return noticeCol("first_seen", key) ?? at;
     },
     noticeTimes(keys: readonly string[]): Map<string, number> {
       const times = new Map<string, number>();
       if (keys.length === 0) return times;
       const lookup = new Map(keys.map((k) => [noticeKey(k), k]));
-      for (const row of seen.all(idList([...lookup.keys()])))
+      for (const row of all<{ key: string; first_seen: number }>(
+        `SELECT key, first_seen FROM notices WHERE key ${IN_IDS}`,
+        [idList([...lookup.keys()])],
+      ))
         times.set(lookup.get(row.key)!, row.first_seen);
       return times;
     },
@@ -519,40 +468,38 @@ export function noticesTables(db: Database, native = false) {
      * set `sent_at`. A send that fails gives the claim back with `releaseNotice`.
      */
     claimNotice: (key: string, at: number): boolean =>
-      db
-        .prepare(
-          `INSERT INTO notices (key, first_seen, sent_at) VALUES (?, ?, ?)
-           ON CONFLICT (key) DO UPDATE SET sent_at = excluded.sent_at
-           WHERE notices.sent_at IS NULL`,
-        )
-        .run(noticeKey(key), at, at).changes === 1,
+      run(
+        `INSERT INTO notices (key, first_seen, sent_at) VALUES (?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET sent_at = excluded.sent_at WHERE notices.sent_at IS NULL`,
+        [noticeKey(key), at, at],
+      ).changes === 1,
     /** Drop a notice, so its condition is seen and sent afresh. */
     forgetNotice: (key: string): void => {
-      db.prepare("DELETE FROM notices WHERE key = ?").run(noticeKey(key));
+      run("DELETE FROM notices WHERE key = ?", [noticeKey(key)]);
     },
     releaseNotice: (key: string, claimedAt: number): void => {
-      db.prepare("UPDATE notices SET sent_at = NULL WHERE key = ? AND sent_at = ?").run(
+      run("UPDATE notices SET sent_at = NULL WHERE key = ? AND sent_at = ?", [
         noticeKey(key),
         claimedAt,
-      );
+      ]);
     },
     /**
      * Later or Skip on a banner row with no ask, kept in `notices` under the row's key;
      * a `snoozedUntil` of null unsnoozes it, an absent one keeps it.
      */
-    deferNotice(key: string, at: number, defer: Partial<Defer>): void {
-      db.prepare(
+    deferNotice(key: string, at: number, d: Partial<Defer>): void {
+      run(
         `INSERT INTO notices (key, first_seen, snoozed_until, skip_order) VALUES (?, ?, ?, ?)
          ON CONFLICT (key) DO UPDATE SET
-           snoozed_until = CASE WHEN ? THEN NULL
-             ELSE COALESCE(excluded.snoozed_until, notices.snoozed_until) END,
+           snoozed_until = CASE WHEN ? THEN NULL ELSE COALESCE(excluded.snoozed_until, notices.snoozed_until) END,
            skip_order = COALESCE(excluded.skip_order, notices.skip_order)`,
-      ).run(
-        noticeKey(key),
-        at,
-        defer.snoozedUntil ?? null,
-        defer.skipOrder ?? null,
-        defer.snoozedUntil === null ? 1 : 0,
+        [
+          noticeKey(key),
+          at,
+          d.snoozedUntil ?? null,
+          d.skipOrder ?? null,
+          d.snoozedUntil === null ? 1 : 0,
+        ],
       );
     },
     /**
@@ -563,22 +510,22 @@ export function noticesTables(db: Database, native = false) {
     dismissNotice: (key: string, at: number): void => upsertNoticeCol("dismissed_at", key, at),
     /** Whether the user dismissed this row. */
     noticeDismissed: (key: string): boolean =>
-      db
-        .prepare<[string], { one: number }>(
-          "SELECT 1 AS one FROM notices WHERE key = ? AND dismissed_at IS NOT NULL",
-        )
-        .get(noticeKey(key)) !== undefined,
+      get("SELECT 1 AS one FROM notices WHERE key = ? AND dismissed_at IS NOT NULL", [
+        noticeKey(key),
+      ]) !== undefined,
     noticeDefer(key: string): Defer {
-      const row = db
-        .prepare<[string], { snoozed_until: number | null; skip_order: number | null }>(
-          "SELECT snoozed_until, skip_order FROM notices WHERE key = ?",
-        )
-        .get(noticeKey(key));
+      const row = get<{ snoozed_until: number | null; skip_order: number | null }>(
+        "SELECT snoozed_until, skip_order FROM notices WHERE key = ?",
+        [noticeKey(key)],
+      );
       return { snoozedUntil: row?.snoozed_until ?? null, skipOrder: row?.skip_order ?? null };
     },
     /** Forget an unsent notice, so its clock starts again the next time its condition is seen. */
     clearUnsentNotices(keys: readonly string[]): void {
-      if (keys.length > 0) clearUnsent.run(idList(keys.map(noticeKey)));
+      if (keys.length > 0)
+        run(`DELETE FROM notices WHERE key ${IN_IDS} AND sent_at IS NULL`, [
+          idList(keys.map(noticeKey)),
+        ]);
     },
     /** Whether one built-in default routine was seeded for a Captain: a `notices` marker. */
     defaultRoutineSeeded: (captainId: string, key: string): boolean =>

@@ -36,7 +36,7 @@ import { ROLE_SPECS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
-import { NOTICE, visibleMessageSeq, type Ask, type Defer } from "./store.ts";
+import { NOTICE, visibleMessageSeq, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError } from "./tasks-client.ts";
 import { refuseWith } from "./output.ts";
@@ -78,26 +78,23 @@ export function readCrewSnapshot(
 ): CrewSnapshot {
   const threads = listChildren(deps.bb, captainId, false, AbortSignal.timeout(READ_DEADLINE_MS));
   const deniedProjects = new Map<string, string>();
-  const read = threads.then((listed) =>
-    listed.length === 0
-      ? { rows: [] as CrewRow[], error: null }
-      : deps.issues
-          .read(
-            listed.map((thread) => thread.id),
-            undefined,
-            undefined,
-            captainId,
-            deniedProjects,
-          )
-          .then(
-            (rows) => ({ rows, error: null }),
-            (error: unknown) => {
-              if (!(error instanceof TasksError)) throw error;
-              deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
-              return { rows: [] as CrewRow[], error: error.message };
-            },
-          ),
-  );
+  const read = threads.then(async (listed) => {
+    if (listed.length === 0) return { rows: [] as CrewRow[], error: null };
+    try {
+      const rows = await deps.issues.read(
+        listed.map((t) => t.id),
+        undefined,
+        undefined,
+        captainId,
+        deniedProjects,
+      );
+      return { rows, error: null };
+    } catch (error) {
+      if (!(error instanceof TasksError)) throw error;
+      deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
+      return { rows: [] as CrewRow[], error: error.message };
+    }
+  });
   const rows = read.then((result) => result.rows);
   const rowsError = read.then((result) => result.error);
   // A caller that stops at a failed listing never awaits the rows; the failure is its.
@@ -122,7 +119,7 @@ export function createCrewReads(
   return {
     read(captainId: string): CrewSnapshot {
       const running = inFlight.get(captainId);
-      if (running !== undefined) return running;
+      if (running) return running;
       const read = readCrewSnapshot(deps, captainId);
       inFlight.set(captainId, read);
       const settle = (available: boolean) => {
@@ -137,7 +134,7 @@ export function createCrewReads(
       );
       return read;
     },
-    changed(captainId: string, keep?: CrewSnapshot): void {
+    changed: (captainId: string, keep?: CrewSnapshot) => {
       if (inFlight.get(captainId) !== keep) inFlight.delete(captainId);
     },
   };
@@ -145,7 +142,11 @@ export function createCrewReads(
 
 export type CrewReads = ReturnType<typeof createCrewReads>;
 
-const ms = (iso: string | undefined | null): number => (iso ? Date.parse(iso) : 0);
+const healthItem = (
+  deps: Pick<QueueDeps, "store">,
+  key: string,
+  fields: Pick<HealthItem, "title" | "detail" | "task" | "since" | "action">,
+): HealthItem => ({ kind: "health", key, ...fields, ...deps.store.noticeDefer(key) });
 
 /** Open asks, and answered ones until the Captain has them: from `data.db` alone. */
 export function askItems(
@@ -155,68 +156,58 @@ export function askItems(
   const captainProjectId = deps.store.captain(captainId)?.homeProjectId ?? null;
   return deps.store.pendingAsksOf(captainId).flatMap((ask): (AskItem | HealthItem)[] => {
     if (ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS) {
-      const health = answerHealth(deps, ask, ask.answer);
-      return deps.store.noticeDismissed(health.key) ? [] : [health];
+      // An answer past its send cap: a health row, retried by answering again.
+      const key = NOTICE.answerHealth(ask.id);
+      return deps.store.noticeDismissed(key)
+        ? []
+        : [
+            healthItem(deps, key, {
+              title: "Answer not delivered",
+              detail: `${ask.text} · ${answerLine(ask.answer).text} · ${ask.deliveryAttempts} sends failed`,
+              task: ask.taskKey,
+              since: ask.answeredAt,
+              action: { kind: "retry-answer", askId: ask.id },
+            }),
+          ];
     }
     // A dismissed ask leaves the banner at once; only its wake is still owed.
-    return ask.dismissedAt === null ? [askItem(ask, captainProjectId)] : [];
+    if (ask.dismissedAt !== null) return [];
+    const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
+    const optional = Object.fromEntries(
+      Object.entries({
+        optionDetails: ask.optionDetails.some((d) => d !== null) ? ask.optionDetails : null,
+        feedback: ask.feedback,
+        head: ask.head,
+        verdict: ask.verdict,
+        shipPath: ask.shipPath,
+        ship: shipSummary && toShipPreview(shipSummary),
+        messageSeq: visibleMessageSeq(ask.messageSeq),
+        captainProjectId,
+        steps: ask.steps,
+        stepProgress: ask.stepProgress,
+      }).filter(([, value]) => value !== null),
+    );
+    return [
+      {
+        kind: "ask",
+        key: `ask:${ask.id}`,
+        id: ask.id,
+        askKind: ask.kind,
+        text: ask.text,
+        detail: ask.detail,
+        options: ask.options,
+        task: ask.taskKey,
+        ...(ask.issueId ? { issueId: ask.issueId } : {}),
+        since: ask.askedAt,
+        answer: ask.answer,
+        ...optional,
+        ...actionFields(ask),
+        snoozedUntil: ask.snoozedUntil,
+        skipOrder: ask.skipOrder,
+      },
+    ];
   });
 }
-
-function askItem(ask: Ask, captainProjectId: string | null): AskItem {
-  const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
-  const ship = shipSummary === null ? null : toShipPreview(shipSummary);
-  const messageSeq = visibleMessageSeq(ask.messageSeq);
-  const optional = Object.fromEntries(
-    Object.entries({
-      optionDetails: ask.optionDetails.some((d) => d !== null) ? ask.optionDetails : null,
-      feedback: ask.feedback,
-      head: ask.head,
-      verdict: ask.verdict,
-      shipPath: ask.shipPath,
-      ship,
-      messageSeq,
-      captainProjectId: captainProjectId || null,
-      steps: ask.steps,
-      stepProgress: ask.stepProgress,
-    }).filter(([, value]) => value !== null),
-  );
-  return {
-    kind: "ask",
-    key: `ask:${ask.id}`,
-    id: ask.id,
-    askKind: ask.kind,
-    text: ask.text,
-    detail: ask.detail,
-    options: ask.options,
-    task: ask.taskKey,
-    ...(ask.issueId ? { issueId: ask.issueId } : {}),
-    since: ask.askedAt,
-    answer: ask.answer,
-    ...optional,
-    ...actionFields(ask),
-    snoozedUntil: ask.snoozedUntil,
-    skipOrder: ask.skipOrder,
-  };
-}
-
-function healthItem(
-  deps: Pick<QueueDeps, "store">,
-  key: string,
-  fields: Pick<HealthItem, "title" | "detail" | "task" | "since" | "action">,
-): HealthItem {
-  return { kind: "health", key, ...fields, ...deps.store.noticeDefer(key) };
-}
-
-/** An answer past its send cap: a health row, retried by answering again. */
-const answerHealth = (deps: Pick<QueueDeps, "store">, ask: Ask, answer: string): HealthItem =>
-  healthItem(deps, NOTICE.answerHealth(ask.id), {
-    title: "Answer not delivered",
-    detail: `${ask.text} · ${answerLine(answer).text} · ${ask.deliveryAttempts} sends failed`,
-    task: ask.taskKey,
-    since: ask.answeredAt,
-    action: { kind: "retry-answer", askId: ask.id },
-  });
 
 /**
  * Crew paused on an interaction, one row per interaction, and the health rows:
@@ -261,7 +252,7 @@ export async function crewRead(
   // costs no read.
   const [rows, interactions] = await Promise.all([
     crew.rows,
-    readInteractions(deps, waitingThreads(deps, captainId, own, threads), signal),
+    readInteractions(deps, waitingThreads(deps.store, captainId, threads, own), signal),
   ]);
   const now = deps.now();
   const members = joinCrew(deps, threads, rows);
@@ -270,7 +261,16 @@ export async function crewRead(
     : { needing: new Map<string, SessionNeed>(), sessions: new Map<string, ThreadSessions>() };
   const items: (BlockedItem | HealthItem)[] = [];
   const taskSessions: TaskSession[] = [];
-  if (own?.status === "error") items.push(captainErrored(deps, captainId, own.updatedAt));
+  if (own?.status === "error")
+    items.push(
+      healthItem(deps, NOTICE.captainHealth(captainId, own.updatedAt), {
+        title: "Captain thread errored",
+        detail: null,
+        task: null,
+        since: own.updatedAt,
+        action: { kind: "retry-thread", threadId: captainId },
+      }),
+    );
   // The Captain's own secret and sudo forms; its other prompts are in front of the user already.
   const ownPending = interactions.get(captainId) ?? [];
   const ownForms = ownPending.filter(
@@ -283,12 +283,15 @@ export async function crewRead(
     const state = crewState(member, now);
     const task = member.rows[0]?.task.key ?? null;
     const held = sessions.get(member.thread.id);
-    const browser = held?.best ?? null;
-    if (state === "blocked") {
-      const role = member.role === null ? null : ROLE_SPECS[member.role].label;
-      const pending = interactions.get(member.thread.id) ?? [];
-      items.push(...blockedItems(deps, member.thread.id, { task, role, browser }, pending));
-    }
+    if (state === "blocked")
+      items.push(
+        ...blockedItems(
+          deps,
+          member.thread.id,
+          { task, role: member.role && ROLE_SPECS[member.role].label, browser: held?.best ?? null },
+          interactions.get(member.thread.id) ?? [],
+        ),
+      );
     const session = taskSession(
       member.thread.id,
       task,
@@ -298,15 +301,51 @@ export async function crewRead(
     );
     if (session !== null) taskSessions.push(session);
     const comment = member.rows[0]?.lastNotifyingComment;
-    if (state === "undeliverable" && comment) {
+    if (state === "undeliverable" && comment)
       items.push(reportHealth(deps, member.thread.id, task, comment));
-    }
   }
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
   // Hidden after the secret steps read, so a step still finds its bound request.
-  const shown = items.filter((item) => !deps.store.noticeDismissed(item.key));
-  return { items: shown, sessions: taskSessions, secretSteps };
+  return {
+    items: items.filter((item) => !deps.store.noticeDismissed(item.key)),
+    sessions: taskSessions,
+    secretSteps,
+  };
 }
+
+/**
+ * The threads whose interactions to read: crew flagged as waiting, and the
+ * Captain mid-turn, or idle while an open steps ask has a secret step, which
+ * a background `bb secret request` fills (bb's thread read has no pending
+ * flag). The store is asked only for an idle Captain, and only whether one
+ * such ask exists.
+ */
+function waitingThreads(
+  store: QueueDeps["store"],
+  captainId: string,
+  threads: readonly ListedThread[],
+  own: { status: string } | null,
+): string[] {
+  const ids = threads.filter((t) => t.hasPendingInteraction).map((t) => t.id);
+  return own !== null && (isActive(own.status) || store.hasOpenSecretStep(captainId))
+    ? [...ids, captainId]
+    : ids;
+}
+
+/** A crew report Tasks gave up delivering: a health row that opens the thread. */
+const reportHealth = (
+  deps: Pick<QueueDeps, "store">,
+  threadId: string,
+  task: string | null,
+  comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
+): HealthItem =>
+  healthItem(deps, NOTICE.reportHealth(comment.id), {
+    title: `Report not delivered${task === null ? "" : `: ${task}`}`,
+    detail: comment.delivery.reason ?? null,
+    task,
+    since: comment.createdAt ? Date.parse(comment.createdAt) : 0,
+    action: { kind: "open-thread", threadId },
+  });
 
 type SessionNeed = { bare: boolean; stored: BrowserSessionRef[] };
 
@@ -349,13 +388,11 @@ async function collectTaskSessions(
     else need.stored.push(browser);
     needing.set(task, need);
   };
-  for (const ask of deps.store.pendingAsksOf(captainId)) {
+  for (const ask of deps.store.pendingAsksOf(captainId))
     if (ask.answer === null && ask.kind === "access" && ask.steps === null)
       add(ask.issueId ?? ask.taskKey, ask.browser);
-  }
-  for (const note of deps.notes.onBannerOf(captainId, now)) {
+  for (const note of deps.notes.onBannerOf(captainId, now))
     if (note.kind === "blocker") add(note.issueId ?? note.taskKey, note.browser);
-  }
   const threadIds = members
     .filter(
       (m) =>
@@ -364,39 +401,6 @@ async function collectTaskSessions(
     )
     .map((member) => member.thread.id);
   return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
-}
-
-/** A crew report Tasks gave up delivering: a health row that opens the thread. */
-const reportHealth = (
-  deps: Pick<QueueDeps, "store">,
-  threadId: string,
-  task: string | null,
-  comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
-): HealthItem =>
-  healthItem(deps, NOTICE.reportHealth(comment.id), {
-    title: `Report not delivered${task === null ? "" : `: ${task}`}`,
-    detail: comment.delivery.reason ?? null,
-    task,
-    since: ms(comment.createdAt),
-    action: { kind: "open-thread", threadId },
-  });
-
-/**
- * The threads whose interactions to read: crew flagged as waiting, and the
- * Captain mid-turn, or idle while an open steps ask has a secret step, which
- * a background `bb secret request` fills (bb's thread read has no pending
- * flag). The store is asked only for an idle Captain, and only whether one
- * such ask exists.
- */
-function waitingThreads(
-  deps: Pick<QueueDeps, "store">,
-  captainId: string,
-  own: { status: string } | null,
-  threads: readonly ListedThread[],
-): string[] {
-  const ids = threads.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id);
-  const waits = own !== null && (isActive(own.status) || deps.store.hasOpenSecretStep(captainId));
-  return waits ? [...ids, captainId] : ids;
 }
 
 /**
@@ -432,20 +436,6 @@ function blockedItems(
   });
 }
 
-/** The health row for an errored Captain thread, retried from the banner. */
-const captainErrored = (
-  deps: Pick<QueueDeps, "store">,
-  captainId: string,
-  updatedAt: number,
-): HealthItem =>
-  healthItem(deps, NOTICE.captainHealth(captainId, updatedAt), {
-    title: "Captain thread errored",
-    detail: null,
-    task: null,
-    since: updatedAt,
-    action: { kind: "retry-thread", threadId: captainId },
-  });
-
 const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
   "needs-input": 0,
   errored: 1,
@@ -468,14 +458,14 @@ export async function crewRoster(
   if (captain === null) throw new Error(`${captainId} is not a live Captain`);
   const snapshot = readCrew(captainId);
   const [threads, rows] = await Promise.all([snapshot.threads, snapshot.rows]);
-  const members: CrewRosterMember[] = joinCrew(deps, threads, rows)
+  const members = joinCrew(deps, threads, rows)
     .map((member): CrewRosterMember => {
       const task = member.rows[0]?.task ?? null;
       const rawTitle = member.thread.title?.trim() ?? "";
       return {
         threadId: member.thread.id,
-        title: rawTitle !== "" ? rawTitle : (task?.title ?? member.thread.id),
-        role: member.role === null ? null : ROLE_SPECS[member.role].label,
+        title: rawTitle || (task?.title ?? member.thread.id),
+        role: member.role && ROLE_SPECS[member.role].label,
         task: task?.key ?? null,
         taskTitle: task?.title ?? null,
         state: crewThreadState(member.thread),
@@ -510,15 +500,16 @@ export async function needsYouCount(
   readCrew: CrewReads["read"],
 ): Promise<number> {
   if (deps.registry.get(captainId) === null) return 0;
-  const asks = askItems(deps, captainId);
   const crew = await crewItems(deps, captainId, readCrew).catch((error: unknown) => {
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
     return [];
   });
   // A secret request a steps ask fills shows once, inside the ask.
   const now = deps.now();
-  const items = foldClaimedSecrets([...asks, ...crew], now);
-  return orderQueue(items, now).length + deps.notes.openBlockerCount(captainId);
+  return (
+    orderQueue(foldClaimedSecrets([...askItems(deps, captainId), ...crew], now), now).length +
+    deps.notes.openBlockerCount(captainId)
+  );
 }
 
 /**
@@ -590,8 +581,10 @@ async function rowProblem(
   threadId: string | undefined,
 ): Promise<string | null> {
   const notOurs = `${key} is not on this Captain's banner`;
-  if (key.startsWith("health:answer:")) {
-    const ask = deps.store.ask(key.slice("health:answer:".length));
+  const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
+  const answerId = strip("health:answer:");
+  if (answerId !== null) {
+    const ask = deps.store.ask(answerId);
     return ask?.captainId === captainId &&
       ask.answer !== null &&
       ask.answerDeliveredAt === null &&
@@ -599,8 +592,8 @@ async function rowProblem(
       ? null
       : notOurs;
   }
-  if (key.startsWith("health:report:")) {
-    const commentId = key.slice("health:report:".length);
+  const commentId = strip("health:report:");
+  if (commentId !== null) {
     const report = deps.store.reportsByComment([commentId]).get(commentId);
     return report !== undefined && (await isCrewOf(deps, captainId, report.threadId))
       ? null

@@ -7,7 +7,7 @@ import { readCallerFile, refuseCrew } from "../caller.ts";
 import { tasksBlocker } from "../crew.ts";
 import { DRIVE_FILES } from "../drive.ts";
 import { withCaptainLock } from "../deadline.ts";
-import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { guard, refuse, Refusal, render, type Blocker } from "../output.ts";
 import type { Repo } from "../store.ts";
 import {
   applyLink,
@@ -121,24 +121,48 @@ export function newCommand(deps: CommandDeps) {
             : { promptFile: { path, read: () => readCallerFile(deps.bb, ctx, path) } }),
         });
         if (!started.ok) return refuse("captain new", started.blockers, json);
-        const { notes, ...captain } = started.captain;
-        const item: Item = {
-          id: captain.threadId,
-          ok: true,
-          state: captain.state,
-          detail: captain.name,
-          data: {
-            name: captain.name,
-            homeProjectId: captain.homeProjectId,
-            repos: captain.repos,
-            presetsCreated: captain.presetsCreated,
-            warnings: captain.warnings,
-          },
-        };
-        return render([item], json, notes);
+        const { notes, threadId, state, ...data } = started.captain;
+        return render([{ id: threadId, ok: true, state, detail: data.name, data }], json, notes);
       });
     },
   });
+}
+
+function resolveUniqueProjects(
+  addresses: readonly string[],
+  bbProjects: readonly BbProject[],
+  blockers: Blocker[],
+) {
+  const seen = new Map<string, BbProject>();
+  for (const address of addresses) {
+    const resolved = resolveBbProject(address, bbProjects);
+    if ("blocker" in resolved) blockers.push(resolved.blocker);
+    else if (!seen.has(resolved.project.id)) seen.set(resolved.project.id, resolved.project);
+  }
+  return [...seen.values()];
+}
+
+async function readPlanPrompt(
+  deps: CommandDeps,
+  args: CaptainRequest,
+  name: string,
+  blockers: Blocker[],
+) {
+  try {
+    const prompt = args.promptFile
+      ? await args.promptFile.read()
+      : deps.files.read("first-turn", { name });
+    if (args.promptFile && prompt.trim() === "")
+      blockers.push({
+        reason: `${args.promptFile.path} is empty`,
+        fix: "write the Captain's purpose into it",
+      });
+    return prompt;
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    blockers.push(...error.blockers);
+    return "";
+  }
 }
 
 /** Read and check everything before changing anything; collect every blocker. */
@@ -148,59 +172,40 @@ async function plan(
 ): Promise<Plan | { blockers: Blocker[] }> {
   const blockers: Blocker[] = [];
   const name = args.name.trim();
-  if (name === "" || name.length > CAPTAIN_NAME_MAX || /[\r\n]/u.test(name)) {
+  if (name === "" || name.length > CAPTAIN_NAME_MAX || /[\r\n]/u.test(name))
     blockers.push({
       reason: `a Captain name is one line of 1 to ${CAPTAIN_NAME_MAX} characters`,
       fix: "pass --name <name>",
     });
-  }
-  if (args.repos.length === 0) {
+  if (args.repos.length === 0)
     blockers.push({ reason: "a Captain directs at least one repo", fix: "pass --repo <project>" });
-  }
   const { primaryHostId } = await deps.bb.sdk.system.config();
   const storageRoot = primaryHostId === null ? null : await ensureStorageRoot(deps);
-  if (primaryHostId === null || storageRoot === null) {
+  if (primaryHostId === null || storageRoot === null)
     blockers.push({
       reason: "the bb server's machine has no thread storage yet",
       fix: "bb host list",
     });
-  }
   const tasksProjects = deps.native
-    ? []
+    ? ([] as TasksProject[])
     : await tasksRead(() => deps.tasks.listProjects(), blockers);
   const presets =
-    tasksProjects === null
-      ? null
+    deps.native || tasksProjects === null
+      ? deps.native
+        ? ([] as TasksPreset[])
+        : null
       : await tasksRead(
           async () =>
-            !deps.native && deps.store.roleExecution().importedAt === null
-              ? deps.tasks.listPresets()
-              : [],
+            deps.store.roleExecution().importedAt === null ? deps.tasks.listPresets() : [],
           blockers,
         );
-  const bbProjects = await listProjects(deps, args.repos);
-  const nativeRepos: Repo[] = [];
-  const links = deps.native ? [] : planLinks(bbProjects, args.repos, tasksProjects, blockers);
-  await planNative(deps, args, bbProjects, blockers, nativeRepos);
-  let prompt = "";
-  try {
-    prompt =
-      args.promptFile === undefined
-        ? deps.files.read("first-turn", { name })
-        : await args.promptFile.read();
-  } catch (error) {
-    if (!(error instanceof Refusal)) throw error;
-    blockers.push(...error.blockers);
-  }
-  if (prompt.trim() === "" && args.promptFile !== undefined) {
-    blockers.push({
-      reason: `${args.promptFile.path} is empty`,
-      fix: "write the Captain's purpose into it",
-    });
-  }
-  if (blockers.length > 0 || primaryHostId === null || storageRoot === null || presets === null) {
+  const bbProjects = args.repos.length === 0 ? [] : await deps.bb.sdk.projects.list();
+  const projects = resolveUniqueProjects(args.repos, bbProjects, blockers);
+  const links = deps.native ? [] : planLinks(projects, tasksProjects, blockers);
+  const nativeRepos = await planNative(deps, args, projects, blockers);
+  const prompt = await readPlanPrompt(deps, args, name, blockers);
+  if (blockers.length > 0 || primaryHostId === null || storageRoot === null || presets === null)
     return { blockers };
-  }
   return {
     name,
     hostId: primaryHostId,
@@ -223,31 +228,20 @@ async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promis
   }
 }
 
-/** bb's projects, read only when there are repos to resolve. */
-async function listProjects(deps: CommandDeps, repos: readonly string[]) {
-  return repos.length === 0 ? [] : deps.bb.sdk.projects.list();
-}
-
 function planLinks(
-  bbProjects: readonly BbProject[],
-  addresses: readonly string[],
+  projects: readonly BbProject[],
   tasksProjects: readonly TasksProject[] | null,
   blockers: Blocker[],
-): { project: BbProject; plan: LinkPlan }[] {
-  const used = new Set(tasksProjects?.map((project) => project.prefix));
-  const links = new Map<string, { project: BbProject; plan: LinkPlan }>();
-  for (const address of addresses) {
-    const resolved = resolveBbProject(address, bbProjects);
-    if ("blocker" in resolved) {
-      blockers.push(resolved.blocker);
-      continue;
-    }
-    if (tasksProjects === null || links.has(resolved.project.id)) continue;
-    const planned = planTasksLink(resolved.project, tasksProjects, undefined, used);
+) {
+  if (tasksProjects === null) return [];
+  const used = new Set(tasksProjects.map((p) => p.prefix));
+  const links: { project: BbProject; plan: LinkPlan }[] = [];
+  for (const project of projects) {
+    const planned = planTasksLink(project, tasksProjects, undefined, used);
     if (isBlocker(planned)) blockers.push(planned);
-    else links.set(resolved.project.id, { project: resolved.project, plan: planned });
+    else links.push({ project, plan: planned });
   }
-  return [...links.values()];
+  return links;
 }
 
 /**
@@ -260,115 +254,117 @@ function planLinks(
  * session's plugin configuration when the turn starts, so a turn started
  * earlier would run without GenUI and without the Captain's own tools.
  */
-async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
-  const found = deps.registry.byName(plan.name);
-  if (found === null) return applyTo(deps, plan, null);
+async function apply(deps: CommandDeps, planned: Plan): Promise<StartedCaptain> {
+  const found = deps.registry.byName(planned.name);
+  if (found === null) return applyTo(deps, planned, null);
   // Converging a live Captain writes its repos: one write at a time, as `repo add` and `remove`.
   return withCaptainLock(found.threadId, async () =>
-    applyTo(deps, plan, deps.registry.get(found.threadId)),
+    applyTo(deps, planned, deps.registry.get(found.threadId)),
   );
+}
+
+async function finalizeCaptain(
+  deps: CommandDeps,
+  captain: Captain,
+  isNew: boolean,
+  existingPresets: readonly TasksPreset[],
+) {
+  const { bb } = deps;
+  bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
+  refreshIcon(deps, captain.threadId);
+  // Also on a rerun, so `new` converges a Captain started before the mark.
+  const stepWarnings = [
+    await setPushLevel(bb, captain.threadId),
+    await markPersonFacing(bb, captain.threadId),
+    ...(isNew ? [await releaseFirstTurn(deps, captain.threadId)] : []),
+  ].filter((w): w is string => w !== null);
+  const seeded = await deps.routines.seedDefaults({
+    threadId: captain.threadId,
+    name: captain.name,
+    homeProjectId: captain.homeProjectId,
+  });
+  const presets = deps.native
+    ? { created: [], warnings: [] }
+    : await createMissingPresets(deps, existingPresets);
+  return {
+    presetsCreated: presets.created,
+    warnings: [...stepWarnings, ...seeded.warnings, ...presets.warnings],
+  };
 }
 
 async function applyTo(
   deps: CommandDeps,
-  plan: Plan,
+  planned: Plan,
   existing: Captain | null,
 ): Promise<StartedCaptain> {
-  const { bb, registry } = deps;
   const notes: string[] = [];
-  const warnings: string[] = [];
-  const { home, ownProject, source } = await homeOf(deps, plan, existing);
+  // A rerun keeps the Captain's home: a thread cannot change project, and one started in the
+  // shared "Captains" project stays there until bb can move a thread between projects. A new Captain gets its own.
+  const home = existing
+    ? { id: existing.homeProjectId, ownProject: existing.ownProject === true, source: null }
+    : await ensureCaptainProject(deps, { name: planned.name, hostId: planned.hostId }).then(
+        (m) => ({
+          id: m.projectId,
+          ownProject: true,
+          source: m.source,
+        }),
+      );
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
-  for (const repo of plan.nativeRepos)
+  for (const repo of planned.nativeRepos)
     if (!repos.has(repo.bbProjectId)) repos.set(repo.bbProjectId, repo);
-  for (const { project, plan: link } of plan.links) {
+  for (const { project, plan: link } of planned.links) {
     const { repo, note } = await applyLink(deps.tasks, project, link);
     repos.set(repo.bbProjectId, repo);
     if (note !== null) notes.push(note);
   }
 
-  const threadId = existing?.threadId ?? (await spawnCaptain(deps, plan, home.id));
+  const threadId = existing?.threadId ?? (await spawnCaptain(deps, planned, home.id));
   const captain = {
     threadId,
-    name: existing?.name ?? plan.name,
+    name: existing?.name ?? planned.name,
     homeProjectId: home.id,
     createdAt: existing?.createdAt ?? deps.now(),
     repos: [...repos.values()],
-    ownProject,
+    ownProject: home.ownProject,
   };
-  registry.put(captain);
-  const driveDir = join(plan.storageRoot, threadId);
-  warnings.push(...createDriveFiles(deps, driveDir));
+  deps.registry.put(captain);
+  const driveDir = join(planned.storageRoot, threadId);
   // Before the first turn is released: bb applies a project's folders when a turn starts.
-  warnings.push(
+  const setupWarnings = [
+    ...createDriveFiles(deps, driveDir),
     ...(await syncCaptainFolders(deps, captain, {
-      hostId: plan.hostId,
+      hostId: planned.hostId,
       driveDir,
-      source,
-      projects: plan.projects,
+      source: home.source,
+      projects: planned.projects,
     })),
-  );
-  bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
-  refreshIcon(deps, threadId);
-  const pushWarning = await setPushLevel(bb, threadId);
-  if (pushWarning !== null) warnings.push(pushWarning);
-  // Also on a rerun, so `new` converges a Captain started before the mark.
-  const audienceWarning = await markPersonFacing(bb, threadId);
-  if (audienceWarning !== null) warnings.push(audienceWarning);
-  if (existing === null) {
-    const releaseWarning = await releaseFirstTurn(deps, threadId);
-    if (releaseWarning !== null) warnings.push(releaseWarning);
-  }
-  const seededRoutines = await deps.routines.seedDefaults({
-    threadId,
-    name: existing?.name ?? plan.name,
-    homeProjectId: home.id,
-  });
-  warnings.push(...seededRoutines.warnings);
-  const presets = deps.native
-    ? { created: [], warnings: [] }
-    : await createMissingPresets(deps, plan.presets);
-  warnings.push(...presets.warnings);
-  if (presets.created.length > 0) notes.push(`created presets ${presets.created.join(", ")}`);
+  ];
+  const finalized = await finalizeCaptain(deps, captain, existing === null, planned.presets);
+  const warnings = [...setupWarnings, ...finalized.warnings];
+  if (finalized.presetsCreated.length > 0)
+    notes.push(`created presets ${finalized.presetsCreated.join(", ")}`);
   notes.push(...warnings.map((warning) => `warning: ${warning}`));
 
   return {
     threadId,
     state: existing === null ? "started" : "exists",
-    name: plan.name,
+    name: planned.name,
     homeProjectId: home.id,
-    repos: [...repos.values()],
-    presetsCreated: presets.created,
+    repos: captain.repos,
+    presetsCreated: finalized.presetsCreated,
     warnings,
     notes,
   };
 }
 
-/**
- * The Captain's project. A rerun keeps the Captain's home: a thread cannot
- * change project, and one started in the shared "Captains" project stays there
- * until bb can move a thread between projects. A new Captain gets its own.
- */
-async function homeOf(deps: CommandDeps, plan: Plan, existing: Captain | null) {
-  if (existing !== null) {
-    return {
-      home: { id: existing.homeProjectId },
-      ownProject: existing.ownProject === true,
-      source: null,
-    };
-  }
-  const made = await ensureCaptainProject(deps, { name: plan.name, hostId: plan.hostId });
-  return { home: { id: made.projectId }, ownProject: true, source: made.source };
-}
-
-async function spawnCaptain(deps: CommandDeps, plan: Plan, projectId: string): Promise<string> {
+async function spawnCaptain(deps: CommandDeps, planned: Plan, projectId: string): Promise<string> {
   const thread = await deps.bb.sdk.threads.spawn({
     projectId,
     // Fixed, not checked: the Drive and `configure` need the server's disk, and
     // the Captain rules need Claude Code's background subagents.
     environment: {
       type: "host",
-      hostId: plan.hostId,
+      hostId: planned.hostId,
       workspace: { type: "unmanaged", path: null },
     },
     providerId: "claude-code",
@@ -376,10 +372,10 @@ async function spawnCaptain(deps: CommandDeps, plan: Plan, projectId: string): P
     // refused their own `bb tasks show`.
     permissionMode: "full",
     // The sidebar icon marks it as a Captain, so the title is the name alone.
-    title: plan.name,
-    prompt: plan.prompt,
+    title: planned.name,
+    prompt: planned.prompt,
     pinned: true,
-    pluginMetadata: { captain: { name: plan.name } },
+    pluginMetadata: { captain: { name: planned.name } },
     // Held so no turn starts before `apply` marks the thread; `releaseFirstTurn` sends it.
     sendAt: deps.now() + FIRST_TURN_HOLD_MS,
   });
@@ -443,40 +439,36 @@ async function createMissingPresets(deps: CommandDeps, existing: readonly TasksP
 async function planNative(
   deps: CommandDeps,
   args: CaptainRequest,
-  bbProjects: readonly BbProject[],
+  projects: readonly BbProject[],
   blockers: Blocker[],
-  nativeRepos: Repo[],
 ) {
-  if (deps.native) {
-    const native = deps.native;
-    const existing = deps.registry.byName(args.name.trim())?.repos ?? [];
-    if (args.team !== undefined && args.repos.length !== 1)
-      blockers.push({
-        reason: "--team selects a single repo",
-        fix: "add others with bb captain repo add",
-      });
-    for (const address of args.repos) {
-      const resolved = resolveBbProject(address, bbProjects);
-      if ("blocker" in resolved) {
-        blockers.push(resolved.blocker);
-        continue;
-      }
-      const id = resolved.project.id;
-      if (existing.some((r) => r.bbProjectId === id)) {
-        if (args.team !== undefined || args.unbound)
-          blockers.push({
-            reason: "repo already registered",
-            fix: "bb captain repo bind " + id + " --team <uuid>",
-          });
-        continue;
-      }
-      if (nativeRepos.some((r) => r.bbProjectId === id)) continue;
-      const repo = await tasksRead(
-        () => native.plan(id, args, [...existing, ...nativeRepos]),
-        blockers,
-      );
-      if (repo) nativeRepos.push(repo);
+  const hasNativeFlags = args.team !== undefined || args.unbound;
+  if (!deps.native) {
+    if (hasNativeFlags)
+      blockers.push({ reason: "native options require v2", fix: "omit --team and --unbound" });
+    return [];
+  }
+  const existing = deps.registry.byName(args.name.trim())?.repos ?? [];
+  if (args.team !== undefined && args.repos.length !== 1)
+    blockers.push({
+      reason: "--team selects a single repo",
+      fix: "add others with bb captain repo add",
+    });
+  const nativeRepos: Repo[] = [];
+  for (const { id } of projects) {
+    if (existing.some((r) => r.bbProjectId === id)) {
+      if (hasNativeFlags)
+        blockers.push({
+          reason: "repo already registered",
+          fix: `bb captain repo bind ${id} --team <uuid>`,
+        });
+      continue;
     }
-  } else if (args.team !== undefined || args.unbound)
-    blockers.push({ reason: "native options require v2", fix: "omit --team and --unbound" });
+    const repo = await tasksRead(
+      () => deps.native!.plan(id, args, [...existing, ...nativeRepos]),
+      blockers,
+    );
+    if (repo) nativeRepos.push(repo);
+  }
+  return nativeRepos;
 }

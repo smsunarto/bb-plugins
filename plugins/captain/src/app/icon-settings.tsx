@@ -13,13 +13,12 @@ import {
   type CaptainIcon,
   type IconChoice,
 } from "../contract/icon.ts";
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { iconImage } from "./icon-image.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
@@ -40,14 +39,15 @@ export function CaptainIconSettings() {
     >
       {list.data === undefined ? (
         list.error === null ? (
-          <Skeleton className="h-12 motion-reduce:animate-none" />
+          <StillSkeleton className="h-12" />
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Alert variant="destructive" role="none" className="w-auto min-w-0 flex-1 basis-48">
-              <AlertDescription className="wrap-anywhere">
-                Captains not loaded: {list.error.message}
-              </AlertDescription>
-            </Alert>
+            <ErrorAlert
+              className="w-auto min-w-0 flex-1 basis-48"
+              descriptionClassName="wrap-anywhere"
+            >
+              Captains not loaded: {list.error.message}
+            </ErrorAlert>
             <Button
               variant="outline"
               size="sm"
@@ -79,15 +79,8 @@ export function CaptainIconSettings() {
   );
 }
 
-function CaptainIconRow({
-  threadId,
-  name,
-  icon,
-}: {
-  threadId: string;
-  name: string;
-  icon: CaptainIcon;
-}) {
+function CaptainIconRow(props: { threadId: string; name: string; icon: CaptainIcon }) {
+  const { threadId, name, icon } = props;
   const save = useCaptainMutation("setIcon", ({ captainId, icon: choice }, cache) => {
     cache.update("captainIcons", NO_INPUT, (current) => ({
       captains: current.captains.map((entry) =>
@@ -117,24 +110,19 @@ function CaptainIconRow({
     setNote(null);
     const submitted = draft;
     // The draft clears only once the save lands, so a failed save keeps what was typed.
-    save
+    void save
       .mutate({ captainId: threadId, icon: choice })
-      .then(() => setDraft((current) => (current === submitted ? null : current)))
+      .then(() => setDraft((cur) => (cur === submitted ? null : cur)))
       .catch(() => {});
   };
   const submit = (event: SyntheticEvent) => {
     event.preventDefault();
     const iconName = normalizeIconName(value);
-    if (iconName === null) {
-      setProblem("Type an icon name such as Star.");
-      return;
-    }
+    if (!iconName) return setProblem("Type an icon name such as Star.");
     // bb marks the icon it drew with its name; the question mark means it has none by this one.
     const drawn = preview.current?.querySelector("[data-icon]")?.getAttribute("data-icon");
-    if (typeof drawn === "string" && drawn !== iconName) {
-      setProblem(`Unknown icon: bb has no icon named ${iconName}.`);
-      return;
-    }
+    if (typeof drawn === "string" && drawn !== iconName)
+      return setProblem(`Unknown icon: bb has no icon named ${iconName}.`);
     write({ kind: "icon", name: iconName });
     if (typeof drawn !== "string")
       setNote(`${iconName} was saved without a check against bb's icon set.`);
@@ -142,7 +130,7 @@ function CaptainIconRow({
   const upload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (file === undefined) return;
+    if (!file) return;
     const edit = ++edits.current;
     try {
       const src = await iconImage(file);
@@ -151,7 +139,7 @@ function CaptainIconRow({
       if (edits.current === edit) setProblem((error as Error).message);
     }
   };
-  const error = problem ?? (save.error === null ? null : `Not saved: ${save.error.message}`);
+  const error = problem ?? (save.error ? `Not saved: ${save.error.message}` : null);
   const typedName = normalizeIconName(value);
 
   return (
@@ -223,9 +211,7 @@ function CaptainIconRow({
         </form>
       </div>
       {error === null ? null : (
-        <Alert variant="destructive" role="none">
-          <AlertDescription className="wrap-anywhere">{error}</AlertDescription>
-        </Alert>
+        <ErrorAlert descriptionClassName="wrap-anywhere">{error}</ErrorAlert>
       )}
       {note === null || error !== null ? null : (
         <p data-captain-prose="" className="text-xs wrap-anywhere text-muted-foreground">

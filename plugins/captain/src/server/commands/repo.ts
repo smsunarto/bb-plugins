@@ -4,7 +4,7 @@ import { withCaptainLock } from "../deadline.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
-import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
+import { applyLink, isBlocker, planTasksLink, resolveBbProject, type BbProject } from "../repos.ts";
 import type { Captain } from "../registry.ts";
 import type { Repo } from "../store.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
@@ -30,9 +30,8 @@ function runLockedRepo(
   return runCaptainCommand(deps, command, ctx, options, ({ captain: acting }) =>
     withCaptainLock(acting.threadId, () => {
       const captain = deps.registry.get(acting.threadId);
-      if (captain === null) {
+      if (captain === null)
         refuseWith(`${acting.name} is no longer a live Captain`, "bb captain status --all");
-      }
       return run(captain);
     }),
   );
@@ -42,50 +41,131 @@ export const bindingOptions = {
   team: { type: "string", description: "Linear team key or UUID (native mode)" },
   unbound: { type: "boolean", description: "Add without a Linear team (native mode)" },
 } as const;
+
+async function findRegisteredRepo(
+  deps: CommandDeps,
+  captain: Captain,
+  address: string,
+  matchKey: boolean,
+): Promise<Repo | undefined> {
+  const upper = address.toUpperCase();
+  const direct = captain.repos.find(
+    (r) => r.bbProjectId === address || (matchKey && repoKey(r) === upper),
+  );
+  if (direct) return direct;
+  const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
+  if ("blocker" in resolved) {
+    if (!matchKey) throw new Refusal([resolved.blocker]);
+    return undefined;
+  }
+  return captain.repos.find((r) => r.bbProjectId === resolved.project.id);
+}
+
+function saveRepos(deps: CommandDeps, captainId: string, repo: Repo, next: Repo[]) {
+  deps.store.putRepo(captainId, repo);
+  deps.registry.setRepos(captainId, next);
+}
+
+type AddCtx = {
+  deps: CommandDeps;
+  captain: Captain;
+  project: BbProject;
+  current: Repo | undefined;
+  options: { tasks?: string; team?: string; unbound?: boolean; json: boolean };
+  projects: readonly ProjectWithSources[];
+};
+
+async function addNative({ deps, captain, project, current, options, projects }: AddCtx) {
+  if (options.tasks !== undefined)
+    refuseWith("--tasks requires legacy mode", "use --team or --unbound");
+  if (current && (options.team !== undefined || options.unbound))
+    refuseWith("repo already registered", `bb captain repo bind ${project.id} --team <uuid>`);
+  const repo =
+    current ?? (await tasksOrRefuse(() => deps.native!.plan(project.id, options, captain.repos)));
+  if (!current) saveRepos(deps, captain.threadId, repo, [...captain.repos, repo]);
+  return render(
+    [repoItem(repo, current ? "exists" : "added", project.name)],
+    options.json,
+    await folderNotes(deps, captain, [repo], projects),
+  );
+}
+
+async function addLegacy({ deps, captain, project, current, options, projects }: AddCtx) {
+  if (options.team !== undefined || options.unbound)
+    refuseWith("native options require v2", "use --tasks");
+  const key = options.tasks?.trim().toUpperCase();
+  if (current !== undefined && (key === undefined || key === repoKey(current))) {
+    // Linked already, but an earlier add may have left its folder off: add it now.
+    return render(
+      [repoItem(current, "exists", project.name)],
+      options.json,
+      await folderNotes(deps, captain, [current], projects),
+    );
+  }
+  const tasksProjects = await tasksOrRefuse(() => deps.tasks.listProjects());
+  const plan = planTasksLink(
+    project,
+    tasksProjects,
+    key,
+    new Set(tasksProjects.map((e) => e.prefix)),
+  );
+  if (isBlocker(plan)) throw new Refusal([plan]);
+  const { repo, note } = await tasksOrRefuse(() => applyLink(deps.tasks, project, plan));
+  saveRepos(deps, captain.threadId, repo, [
+    ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
+    repo,
+  ]);
+  const notes = [
+    ...(note === null ? [] : [note]),
+    ...(await folderNotes(deps, captain, [repo], projects)),
+  ];
+  return render([repoItem(repo, "added", project.name)], options.json, notes);
+}
+
 export function repoListCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "List this Captain’s repositories and bindings",
     options: CAPTAIN_JSON_OPTIONS,
-    run(input, ctx) {
-      return runCaptainCommand(deps, "captain repo list", ctx, input.options, async ({ captain }) =>
+    run: (input, ctx) =>
+      runCaptainCommand(deps, "captain repo list", ctx, input.options, async ({ captain }) =>
         render(
-          captain.repos.map((repo) => repoItem(repo, repoKey(repo) ? "bound" : "unbound", null)),
+          captain.repos.map((r) => repoItem(r, repoKey(r) ? "bound" : "unbound", null)),
           input.options.json,
         ),
-      );
-    },
+      ),
   });
 }
+
 export function repoBindCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Bind a registered bb project to a Linear team",
     positionals: [PROJECT],
     options: { ...CAPTAIN_JSON_OPTIONS, team: { ...bindingOptions.team, required: true } },
-    run(input, ctx) {
-      return runLockedRepo(deps, "captain repo bind", ctx, input.options, async (captain) => {
-        const native = deps.native;
-        if (!native) refuseWith("Binding requires native mode", "bb captain repo list");
-        const address = input.positionals.project.trim();
-        let current = captain.repos.find((r) => r.bbProjectId === address);
-        if (!current) {
-          const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
-          if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
-          current = captain.repos.find((r) => r.bbProjectId === resolved.project.id);
-        }
+    run: (input, ctx) =>
+      runLockedRepo(deps, "captain repo bind", ctx, input.options, async (captain) => {
+        if (!deps.native) refuseWith("Binding requires native mode", "bb captain repo list");
+        const current = await findRegisteredRepo(
+          deps,
+          captain,
+          input.positionals.project.trim(),
+          false,
+        );
         if (!current) refuseWith("Unknown bb project ID", "bb captain repo list");
-        const id = current.bbProjectId;
-        const repo = await tasksOrRefuse(() => native.plan(id, input.options, captain.repos));
+        const repo = await tasksOrRefuse(() =>
+          deps.native!.plan(current.bbProjectId, input.options, captain.repos),
+        );
         const bound = { ...repo, tasksProjectKey: current.tasksProjectKey };
-        deps.store.putRepo(captain.threadId, bound);
-        deps.registry.setRepos(
+        saveRepos(
+          deps,
           captain.threadId,
+          bound,
           captain.repos.map((r) => (r === current ? bound : r)),
         );
         return render([repoItem(bound, "bound", null)], input.options.json);
-      });
-    },
+      }),
   });
 }
+
 export function repoAddCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Add a repo to the Captain, linking or creating its Tasks project",
@@ -100,65 +180,21 @@ export function repoAddCommand(deps: CommandDeps) {
       },
       ...CAPTAIN_JSON_OPTIONS,
     },
-    run(input, ctx) {
-      const json = input.options.json;
-      return runLockedRepo(deps, "captain repo add", ctx, input.options, async (captain) => {
+    run: (input, ctx) =>
+      runLockedRepo(deps, "captain repo add", ctx, input.options, async (captain) => {
         const projects = await deps.bb.sdk.projects.list();
         const resolved = resolveBbProject(input.positionals.project, projects);
         if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
-        const { project } = resolved;
-        const key = input.options.tasks?.trim().toUpperCase();
-        const current = captain.repos.find((repo) => repo.bbProjectId === project.id);
-        if (deps.native) {
-          const native = deps.native;
-          if (key !== undefined)
-            refuseWith("--tasks requires legacy mode", "use --team or --unbound");
-          if (current && (input.options.team !== undefined || input.options.unbound))
-            refuseWith(
-              "repo already registered",
-              "bb captain repo bind " + project.id + " --team <uuid>",
-            );
-          const repo =
-            current ??
-            (await tasksOrRefuse(() => native.plan(project.id, input.options, captain.repos)));
-          if (!current) {
-            deps.store.putRepo(captain.threadId, repo);
-            deps.registry.setRepos(captain.threadId, [...captain.repos, repo]);
-          }
-          return render(
-            [repoItem(repo, current ? "exists" : "added", project.name)],
-            json,
-            await folderNotes(deps, captain, [repo], projects),
-          );
-        }
-        if (input.options.team !== undefined || input.options.unbound)
-          refuseWith("native options require v2", "use --tasks");
-        if (current !== undefined && (key === undefined || key === repoKey(current))) {
-          // Linked already, but an earlier add may have left its folder off: add it now.
-          const notes = await folderNotes(deps, captain, [current], projects);
-          return render([repoItem(current, "exists", project.name)], json, notes);
-        }
-        const tasksProjects = await tasksOrRefuse(() => deps.tasks.listProjects());
-        const plan = planTasksLink(
-          project,
-          tasksProjects,
-          key,
-          new Set(tasksProjects.map((entry) => entry.prefix)),
-        );
-        if (isBlocker(plan)) throw new Refusal([plan]);
-        const { repo, note } = await tasksOrRefuse(() => applyLink(deps.tasks, project, plan));
-        deps.store.putRepo(captain.threadId, repo);
-        deps.registry.setRepos(captain.threadId, [
-          ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
-          repo,
-        ]);
-        const notes = [
-          ...(note === null ? [] : [note]),
-          ...(await folderNotes(deps, captain, [repo], projects)),
-        ];
-        return render([repoItem(repo, "added", project.name)], json, notes);
-      });
-    },
+        const current = captain.repos.find((r) => r.bbProjectId === resolved.project.id);
+        return (deps.native ? addNative : addLegacy)({
+          deps,
+          captain,
+          project: resolved.project,
+          current,
+          options: input.options,
+          projects,
+        });
+      }),
   });
 }
 
@@ -167,45 +203,33 @@ export function repoRemoveCommand(deps: CommandDeps) {
     summary: "Remove a repo from the Captain; its tasks stay in Tasks",
     positionals: [{ ...PROJECT, description: "A bb project id or name, or its Tasks key" }],
     options: CAPTAIN_JSON_OPTIONS,
-    run(input, ctx) {
-      const json = input.options.json;
-      return runLockedRepo(deps, "captain repo remove", ctx, input.options, async (captain) => {
+    run: (input, ctx) =>
+      runLockedRepo(deps, "captain repo remove", ctx, input.options, async (captain) => {
         const address = input.positionals.project.trim();
         if (
           deps.native &&
           captain.repos.filter((r) => repoKey(r) === address.toUpperCase()).length > 1
         )
           refuseWith("ambiguous team key", "pass the bb project ID");
-        let repo = captain.repos.find(
-          (entry) => entry.bbProjectId === address || repoKey(entry) === address.toUpperCase(),
-        );
-        if (repo === undefined) {
-          const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
-          if ("project" in resolved) {
-            repo = captain.repos.find((entry) => entry.bbProjectId === resolved.project.id);
-          }
-        }
-        if (repo === undefined) {
+        const repo = await findRegisteredRepo(deps, captain, address, true);
+        if (repo === undefined)
           return render(
             [{ id: address, ok: true, state: "absent", detail: "not one of this Captain's repos" }],
-            json,
+            input.options.json,
           );
-        }
-        if (!deps.native && captain.repos.length === 1) {
+        if (!deps.native && captain.repos.length === 1)
           refuseWith(
             `${repoKey(repo) ?? repo.bbProjectId} is this Captain's only repo`,
             "bb captain repo add <project> first, or bb captain archive",
           );
-        }
         const rest = captain.repos.filter((entry) => entry.bbProjectId !== repo.bbProjectId);
         // The folder goes first, and the record only once bb confirms it: a
         // record dropped first would leave the checkout writable with nothing to retry.
         await removeRepoFolder(deps, captain, repo, rest);
         deps.store.removeRepo(captain.threadId, repo.bbProjectId);
         deps.registry.setRepos(captain.threadId, rest);
-        return render([repoItem(repo, "removed", null)], json);
-      });
-    },
+        return render([repoItem(repo, "removed", null)], input.options.json);
+      }),
   });
 }
 
@@ -222,16 +246,17 @@ async function removeRepoFolder(
 ): Promise<void> {
   const folder = deps.store.repoFolder(captain.threadId, removed.bbProjectId);
   if (captain.ownProject !== true || folder === null) return;
-  const shared = rest.some(
-    (entry) => deps.store.repoFolder(captain.threadId, entry.bbProjectId)?.path === folder.path,
-  );
-  if (shared) return;
+  if (
+    rest.some((e) => deps.store.repoFolder(captain.threadId, e.bbProjectId)?.path === folder.path)
+  )
+    return;
   const { primaryHostId } = await deps.bb.sdk.system.config();
   const removal = await removeFolder(deps, captain.homeProjectId, primaryHostId ?? "", folder);
   if (!removal.removed) {
+    const label = repoKey(removed) ?? removed.bbProjectId;
     refuseWith(
-      `${repoKey(removed) ?? removed.bbProjectId} is still a folder of the Captain's project: ${removal.warning ?? "not confirmed"}`,
-      `rerun bb captain repo remove ${repoKey(removed) ?? removed.bbProjectId}`,
+      `${label} is still a folder of the Captain's project: ${removal.warning ?? "not confirmed"}`,
+      `rerun bb captain repo remove ${label}`,
     );
   }
 }

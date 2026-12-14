@@ -13,15 +13,98 @@
  * - A refused Dismiss brings the item back (or leaves it gone if it was
  *   answered meanwhile) and shows each item with the server's reason.
  */
-import { CompactButton } from "@bb-plugins/ui/button";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
-import { useMemo } from "react";
+import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
+import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { captainContract } from "../contract/rpc.ts";
+import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import { useCaptainMutation } from "./rpc-hooks.ts";
+
+/** Shared touch-safe banner control surface classes (interactive + text-action press). */
+export const BANNER_CONTROL = cn(TAP, surface.bannerHover);
+export const BANNER_ACTION = cn(BANNER_CONTROL, TEXT_ACTION_PRESS);
+
+/** Touch-safe Button (`type="button"`, `size="sm"`, `variant="ghost"` + `TAP` by default). */
+export const TapButton = ({
+  type = "button",
+  size = "sm",
+  variant = "ghost",
+  className,
+  ...rest
+}: ComponentProps<typeof Button>) => (
+  <Button type={type} size={size} variant={variant} className={cn(TAP, className)} {...rest} />
+);
+
+/** Touch-safe CompactButton for banner surfaces (`type="button"`, `size="xs"`, `variant="ghost"` by default). */
+export const BannerButton = ({
+  action = false,
+  className,
+  type = "button",
+  size = "xs",
+  variant = "ghost",
+  ...rest
+}: ComponentProps<typeof CompactButton> & {
+  /** Include `TEXT_ACTION_PRESS` press styling in addition to `BANNER_CONTROL`. */
+  action?: boolean;
+}) => (
+  <CompactButton
+    type={type}
+    size={size}
+    variant={variant}
+    className={cn(action ? BANNER_ACTION : BANNER_CONTROL, className)}
+    {...rest}
+  />
+);
+
+/** Shared `More` / `Less` plain disclosure button used by Detail and ShipTitle. */
+export const DisclosureToggle = ({
+  open,
+  className,
+  ...rest
+}: Omit<ComponentProps<typeof CompactButton>, "children" | "variant" | "size" | "type"> & {
+  open: boolean;
+}) => (
+  // Plain: an open disclosure turns its ink to foreground, never a selected fill.
+  <BannerButton
+    action
+    variant="plain"
+    hidden
+    aria-expanded={open}
+    className={cn(DISCLOSURE_TOGGLE, className)}
+    {...rest}
+  >
+    {open ? "Less" : "More"}
+    <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3!" />
+  </BannerButton>
+);
+
+/** Reduced-motion-safe skeleton placeholder shared across Captain surfaces. */
+export const StillSkeleton = ({ className, ...props }: ComponentProps<typeof Skeleton>) => (
+  <Skeleton {...props} className={cn("motion-reduce:animate-none", className)} />
+);
+
+/** Inline destructive alert shared across Captain surfaces. */
+export const ErrorAlert = ({
+  children,
+  role = "none",
+  className,
+  descriptionClassName = "break-words",
+}: {
+  children: ReactNode;
+  role?: "none" | "alert";
+  className?: string;
+  descriptionClassName?: string;
+}) => (
+  <Alert variant="destructive" role={role} className={className}>
+    <AlertDescription className={descriptionClassName}>{children}</AlertDescription>
+  </Alert>
+);
 
 /** How long a refused Dismiss's reason stays under the banner. */
 const DISMISS_FAILURE_MS = 10_000;
@@ -60,32 +143,32 @@ function setRefused(captainId: string, refused: readonly DismissRefusal[]): void
 
 function commitDismiss(captainId: string, item: QueueItem, how: DismissSend): void {
   timers.delete(timerKey(captainId, item.key));
-  dismissStore.update(captainId, (state) => ({
-    ...state,
-    pending: state.pending.filter((each) => each.key !== item.key),
-    sending: new Set([...state.sending, item.key]),
+  dismissStore.update(captainId, (s) => ({
+    ...s,
+    pending: s.pending.filter((each) => each.key !== item.key),
+    sending: new Set([...s.sending, item.key]),
   }));
   how
     .send(item)
     .catch((error: unknown) => {
-      const refusal = { label: how.labelOf(item), reason: (error as Error).message };
-      setRefused(captainId, [...dismissStore.get(captainId).refused, refusal]);
+      setRefused(captainId, [
+        ...dismissStore.get(captainId).refused,
+        { label: how.labelOf(item), reason: (error as Error).message },
+      ]);
       how.refused(item);
     })
     .finally(() =>
-      dismissStore.update(captainId, (state) => {
-        const sending = new Set(state.sending);
+      dismissStore.update(captainId, (s) => {
+        const sending = new Set(s.sending);
         sending.delete(item.key);
-        return { ...state, sending };
+        return { ...s, sending };
       }),
     );
 }
 
 function dismissItems(captainId: string, items: readonly QueueItem[], how: DismissSend) {
-  const state = dismissStore.get(captainId);
-  const fresh = items.filter(
-    (item) => !timers.has(timerKey(captainId, item.key)) && !state.sending.has(item.key),
-  );
+  const { sending } = dismissStore.get(captainId);
+  const fresh = items.filter((i) => !timers.has(timerKey(captainId, i.key)) && !sending.has(i.key));
   if (fresh.length === 0) return;
   setRefused(captainId, []);
   for (const item of fresh) {
@@ -94,19 +177,17 @@ function dismissItems(captainId: string, items: readonly QueueItem[], how: Dismi
       window.setTimeout(() => commitDismiss(captainId, item, how), DISMISS_UNDO_MS),
     );
   }
-  dismissStore.update(captainId, (current) => ({
-    ...current,
-    pending: [...current.pending, ...fresh],
-  }));
+  dismissStore.update(captainId, (cur) => ({ ...cur, pending: [...cur.pending, ...fresh] }));
 }
 
 function undoDismissals(captainId: string): readonly QueueItem[] {
   const { pending } = dismissStore.get(captainId);
   for (const item of pending) {
-    window.clearTimeout(timers.get(timerKey(captainId, item.key)));
-    timers.delete(timerKey(captainId, item.key));
+    const k = timerKey(captainId, item.key);
+    window.clearTimeout(timers.get(k));
+    timers.delete(k);
   }
-  dismissStore.update(captainId, (state) => ({ ...state, pending: [] }));
+  dismissStore.update(captainId, (s) => ({ ...s, pending: [] }));
   return pending;
 }
 
@@ -122,17 +203,18 @@ export function resetDismissals(): void {
 export type ItemRead = "asks" | "crew" | "notes";
 
 /** The read a banner item comes from, by its key, so a Dismiss patches only that one. */
-function readOf(key: string): ItemRead {
-  if (key.startsWith("note:")) return "notes";
-  if (key.startsWith("ask:") || key.startsWith("health:answer:")) return "asks";
-  return "crew";
-}
+const readOf = (key: string): ItemRead =>
+  key.startsWith("note:")
+    ? "notes"
+    : key.startsWith("ask:") || key.startsWith("health:answer:")
+      ? "asks"
+      : "crew";
 
 /**
  * The Dismiss button every banner item shows: the text action the note
  * footer has always had, so it looks and presses the same on each kind.
  */
-export function DismissButton({
+export const DismissButton = ({
   onDismiss,
   quiet = false,
   className,
@@ -141,28 +223,23 @@ export function DismissButton({
   /** Borderless, like the ship row's Later and links. */
   quiet?: boolean;
   className?: string;
-}) {
-  return (
-    <CompactButton
-      type="button"
-      size="sm"
-      variant={quiet ? "ghost" : "outline"}
-      className={cn(
-        TAP,
-        surface.bannerHover,
-        TEXT_ACTION_PRESS,
-        "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
-        className,
-      )}
-      title="Dismiss — take this off the banner"
-      data-captain-dismiss=""
-      onClick={onDismiss}
-    >
-      <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-      <span>Dismiss</span>
-    </CompactButton>
-  );
-}
+}) => (
+  <BannerButton
+    action
+    size="sm"
+    variant={quiet ? "ghost" : "outline"}
+    className={cn(
+      "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
+      className,
+    )}
+    title="Dismiss — take this off the banner"
+    data-captain-dismiss=""
+    onClick={onDismiss}
+  >
+    <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
+    <span>Dismiss</span>
+  </BannerButton>
+);
 
 /** What the Undo bar offers: every dismissed item still inside its window. */
 export type Dismissed = { items: readonly QueueItem[]; label: string };
@@ -188,15 +265,21 @@ export function useDismiss(
     refetch: (read: ItemRead) => void;
   },
 ) {
-  const dismissItem = useCaptainMutation("dismiss", ({ key }, cache) => {
-    const drop = <T extends QueueItem, C extends { items: T[] }>(c: C) => ({
-      ...c,
-      items: c.items.filter((item) => item.key !== key),
-    });
-    const read = readOf(key);
-    if (read === "asks") cache.update("asks", { captainId }, drop);
-    else if (read === "crew") cache.update("crew", { captainId }, drop);
-    else cache.update("notes", { captainId }, drop);
+  // Keep `useRpcMutation` direct here rather than importing `rpc-hooks.ts`:
+  // Vitest loads `banner-dismiss.tsx` via `setupFiles` before test-file `vi.mock("@get-bb/plugin-sdk/app")`.
+  const dismissItem = useRpcMutation({
+    contract: captainContract,
+    method: "dismiss",
+    optimistic: ({ key }, cache) => {
+      const drop = <T extends QueueItem, C extends { items: T[] }>(c: C) => ({
+        ...c,
+        items: c.items.filter((item) => item.key !== key),
+      });
+      const read = readOf(key);
+      if (read === "asks") cache.update("asks", { captainId }, drop);
+      else if (read === "crew") cache.update("crew", { captainId }, drop);
+      else cache.update("notes", { captainId }, drop);
+    },
   });
   const state = dismissStore.use(captainId);
   const shown = useMemo(() => {
@@ -205,13 +288,12 @@ export function useDismiss(
     return items.filter((item) => !hidden.has(item.key));
   }, [items, state.pending, state.sending]);
   const first = state.pending[0];
-  const dismissed: Dismissed | null =
-    first === undefined
-      ? null
-      : {
-          items: state.pending,
-          label: state.pending.length === 1 ? labelOf(first) : `${state.pending.length} items`,
-        };
+  const dismissed: Dismissed | null = first
+    ? {
+        items: state.pending,
+        label: state.pending.length === 1 ? labelOf(first) : `${state.pending.length} items`,
+      }
+    : null;
   return {
     dismiss: (list: readonly QueueItem[]) =>
       // The calls are taken at the press, so they still send once the banner is gone.
@@ -232,6 +314,11 @@ export function useDismiss(
     showing: dismissed !== null || state.refused.length > 0,
   };
 }
+
+const FOOT_BAR = cn(
+  surface.divider,
+  "flex min-h-8 min-w-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5",
+);
 
 /**
  * `Dismissed · Undo` while any Dismiss is inside its window, and the reason
@@ -263,10 +350,7 @@ export function UndoBar({
           <output
             key={text}
             data-captain-dismiss-failed=""
-            className={cn(
-              surface.divider,
-              "flex min-h-8 min-w-0 items-start gap-1.5 bg-popover px-3 py-2 text-xs text-destructive max-sm:px-2.5",
-            )}
+            className={cn(FOOT_BAR, "items-start py-2 text-destructive")}
           >
             <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{text}</span>
@@ -276,33 +360,23 @@ export function UndoBar({
       {dismissed === null ? null : (
         <output
           data-captain-undo=""
-          className={cn(
-            surface.divider,
-            "flex min-h-8 min-w-0 items-center gap-1.5 bg-popover px-3 py-1 text-xs text-muted-foreground max-sm:px-2.5",
-          )}
+          className={cn(FOOT_BAR, "items-center py-1 text-muted-foreground")}
         >
           <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate" title={`Dismissed · ${dismissed.label}`}>
             Dismissed
             <span className="text-muted-foreground/80"> · {dismissed.label}</span>
           </span>
-          <CompactButton
-            type="button"
-            size="xs"
-            variant="ghost"
-            className={cn(
-              TAP,
-              surface.bannerHover,
-              TEXT_ACTION_PRESS,
-              "h-6 shrink-0 px-2 font-medium text-foreground",
-            )}
+          <BannerButton
+            action
+            className="h-6 shrink-0 px-2 font-medium text-foreground"
             title="Undo — put it back on the banner"
             data-captain-undo-button=""
             onClick={onUndo}
           >
             <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
             Undo
-          </CompactButton>
+          </BannerButton>
         </output>
       )}
     </>

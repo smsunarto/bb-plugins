@@ -85,19 +85,20 @@ const iso = (at: number): string => new Date(at).toISOString();
 const bindingKey = (threadId: string, taskId: string) => `${threadId} ${taskId}`;
 
 function factsOf(row: TasksCrewRow): TaskFacts {
-  const { task } = row;
+  const { id, key, title, status, updatedAt, projectId, parentId, url, priority, statusChangedAt } =
+    row.task;
   return {
     task: {
-      id: task.id,
-      ...(task.projectId === undefined ? {} : { projectId: task.projectId }),
-      key: task.key,
-      ...(task.parentId ? { parentId: task.parentId } : {}),
-      ...(task.url !== undefined ? { url: task.url } : {}),
-      ...(task.priority ? { priority: task.priority } : {}),
-      title: task.title,
-      status: task.status,
-      ...(task.statusChangedAt === undefined ? {} : { statusChangedAt: task.statusChangedAt }),
-      updatedAt: task.updatedAt,
+      id,
+      key,
+      title,
+      status,
+      updatedAt,
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(parentId ? { parentId } : {}),
+      ...(url !== undefined ? { url } : {}),
+      ...(priority ? { priority } : {}),
+      ...(statusChangedAt === undefined ? {} : { statusChangedAt }),
     },
     parentUpdatedAt: row.parentTask?.updatedAt ?? null,
   };
@@ -113,48 +114,41 @@ type CarryOptions = {
 };
 
 /** A Tasks attachment as Captain mirrors it, with the role row on record. */
-function mirroredBinding(
+const mirroredBinding = (
   row: TasksCrewRow,
   role: CrewRole | null | undefined,
   source: IssueThreadSource,
-): IssueThread {
-  return {
-    threadId: row.threadId,
-    taskId: row.task.id,
-    taskKey: row.task.key,
-    captainId: role?.captainId ?? null,
-    role: role?.role ?? roleOfPreset(row.presetName),
-    rung: presetRung(row.presetName) ?? role?.rung ?? null,
-    presetName: row.presetName,
-    liveStatus: row.liveStatus,
-    source,
-    attachedAt: ms(row.attachedAt),
-    updatedAt: ms(row.updatedAt),
-  };
-}
+): IssueThread => ({
+  threadId: row.threadId,
+  taskId: row.task.id,
+  taskKey: row.task.key,
+  captainId: role?.captainId ?? null,
+  role: role?.role ?? roleOfPreset(row.presetName),
+  rung: presetRung(row.presetName) ?? role?.rung ?? null,
+  presetName: row.presetName,
+  liveStatus: row.liveStatus,
+  source,
+  attachedAt: ms(row.attachedAt),
+  updatedAt: ms(row.updatedAt),
+});
 
 /** Whether mirroring `next` changes `existing`: Tasks' columns differ, or a gap on record would fill. */
-function mirrorChanges(existing: IssueThread | undefined, next: IssueThread): boolean {
-  if (existing === undefined) return true;
-  return (
-    existing.taskKey !== next.taskKey ||
-    existing.presetName !== next.presetName ||
-    existing.liveStatus !== next.liveStatus ||
-    existing.attachedAt !== next.attachedAt ||
-    existing.updatedAt !== next.updatedAt ||
-    (existing.captainId === null && next.captainId !== null) ||
-    (existing.role === null && next.role !== null) ||
-    (existing.rung === null && next.rung !== null)
-  );
-}
+const mirrorChanges = (existing: IssueThread | undefined, next: IssueThread): boolean =>
+  existing === undefined ||
+  existing.taskKey !== next.taskKey ||
+  existing.presetName !== next.presetName ||
+  existing.liveStatus !== next.liveStatus ||
+  existing.attachedAt !== next.attachedAt ||
+  existing.updatedAt !== next.updatedAt ||
+  (existing.captainId === null && next.captainId !== null) ||
+  (existing.role === null && next.role !== null) ||
+  (existing.rung === null && next.rung !== null);
 
 /** Whether carrying `delivery` changes a report on record; a settled delivery never moves back. */
 function deliveryChanges(existing: CrewReport | undefined, delivery: ReportDelivery): boolean {
   if (existing === undefined) return true;
   const was = existing.delivery;
-  if (was !== null && FINAL_DELIVERY.has(was.state) && !FINAL_DELIVERY.has(delivery.state)) {
-    return false;
-  }
+  if (was && FINAL_DELIVERY.has(was.state) && !FINAL_DELIVERY.has(delivery.state)) return false;
   return was?.state !== delivery.state || was?.reason !== delivery.reason;
 }
 
@@ -176,26 +170,26 @@ function rowWrites(
     if (mirrorChanges(existing.binding, next)) writes.push(() => store.mirrorIssueThread(next));
   }
   const comment = row.lastNotifyingComment;
-  if (comment === null) return writes;
+  if (!comment) return writes;
   const delivery: ReportDelivery = {
     state: comment.delivery.state,
     ...(comment.delivery.reason === undefined ? {} : { reason: comment.delivery.reason }),
   };
-  if (!deliveryChanges(existing.report, delivery)) return writes;
-  writes.push(() =>
-    store.mirrorReport(
-      {
-        commentId: comment.id,
-        threadId: row.threadId,
-        taskId: row.task.id,
-        taskKey: row.task.key,
-        createdAt: ms(comment.createdAt),
-        notify: true,
-        delivery,
-      },
-      at,
-    ),
-  );
+  if (deliveryChanges(existing.report, delivery))
+    writes.push(() =>
+      store.mirrorReport(
+        {
+          commentId: comment.id,
+          threadId: row.threadId,
+          taskId: row.task.id,
+          taskKey: row.task.key,
+          createdAt: ms(comment.createdAt),
+          notify: true,
+          delivery,
+        },
+        at,
+      ),
+    );
   return writes;
 }
 
@@ -241,8 +235,9 @@ function carry(
   }
   const full = new Set(options.full);
   for (const [key, binding] of known) {
-    if (seen.has(key) || !full.has(binding.threadId)) continue;
     if (
+      seen.has(key) ||
+      !full.has(binding.threadId) ||
       binding.liveStatus === DETACHED ||
       options.boundSince(key) ||
       options.lifecycleSince(binding.threadId)
@@ -266,48 +261,44 @@ function join(
 ): CrewRow[] {
   const wanted = new Set(threadIds);
   const live = bindings.filter(
-    (binding) =>
-      wanted.has(binding.threadId) && binding.liveStatus !== DETACHED && facts.has(binding.taskId),
+    (b) => wanted.has(b.threadId) && b.liveStatus !== DETACHED && facts.has(b.taskId),
   );
   if (live.length === 0) return [];
-  const verdicts = store.verdictsOf(live.map((binding) => binding.taskId));
+  const verdicts = store.verdictsOf(live.map((b) => b.taskId));
   const reports = new Map(
     store
-      .latestReports(live.map((binding) => binding.threadId))
-      .map((report) => [bindingKey(report.threadId, report.taskId), report]),
+      .latestReports(live.map((b) => b.threadId))
+      .map((r) => [bindingKey(r.threadId, r.taskId), r]),
   );
-  return live.flatMap((binding): CrewRow[] => {
-    const fact = facts.get(binding.taskId);
-    if (fact === undefined) return [];
-    const report = reports.get(bindingKey(binding.threadId, binding.taskId));
+  return live.flatMap((b): CrewRow[] => {
+    const fact = facts.get(b.taskId);
+    if (!fact) return [];
+    const r = reports.get(bindingKey(b.threadId, b.taskId));
     return [
       {
-        threadId: binding.threadId,
-        presetName:
-          binding.presetName ?? (binding.role === null ? "" : ROLE_SPECS[binding.role].label),
-        liveStatus: binding.liveStatus ?? "starting",
-        attachedAt: iso(binding.attachedAt),
-        updatedAt: iso(binding.updatedAt),
+        threadId: b.threadId,
+        presetName: b.presetName ?? (b.role === null ? "" : ROLE_SPECS[b.role].label),
+        liveStatus: b.liveStatus ?? "starting",
+        attachedAt: iso(b.attachedAt),
+        updatedAt: iso(b.updatedAt),
         task: fact.task,
         parentTask: fact.parentUpdatedAt === null ? null : { updatedAt: fact.parentUpdatedAt },
-        fields: (verdicts.get(binding.taskId) ?? []).map(toFieldValue),
+        fields: (verdicts.get(b.taskId) ?? []).map(toFieldValue),
         lastNotifyingComment:
-          report === undefined || report.commentId === null || report.delivery === null
-            ? null
-            : { id: report.commentId, createdAt: iso(report.createdAt), delivery: report.delivery },
+          r?.commentId && r.delivery
+            ? { id: r.commentId, createdAt: iso(r.createdAt), delivery: r.delivery }
+            : null,
       },
     ];
   });
 }
 
-function toFieldValue(verdict: IssueVerdict): TaskFieldValue {
-  return {
-    key: verdict.field,
-    value: verdict.value,
-    head: verdict.head,
-    writtenAt: verdict.writtenAt,
-  };
-}
+const toFieldValue = ({ field: key, value, head, writtenAt }: IssueVerdict): TaskFieldValue => ({
+  key,
+  value,
+  head,
+  writtenAt,
+});
 
 /** One Tasks crew read and the bindings of its threads as stored after it. */
 type Synced = { rows: TasksCrewRow[]; bindings: IssueThread[] };
@@ -366,10 +357,13 @@ export function liveStatusFromThread(thread: {
 }) {
   if (thread.archivedAt != null) return "archived";
   if (thread.deletedAt != null) return "completed";
-  if (thread.status === "error") return "failed";
-  if (thread.status === "active" || thread.status === "stopping") return "working";
-  if (thread.status === "pending" || thread.status === "starting") return "starting";
-  return "idle";
+  return thread.status === "error"
+    ? "failed"
+    : thread.status === "active" || thread.status === "stopping"
+      ? "working"
+      : thread.status === "pending" || thread.status === "starting"
+        ? "starting"
+        : "idle";
 }
 
 export function createIssues(deps: IssuesDeps) {
@@ -486,18 +480,23 @@ export function createIssues(deps: IssuesDeps) {
       for (const row of rows) facts.set(row.task.id, factsOf(row));
       if (deps.store.native && captainId && deps.tasks.forCaptain) {
         const scoped = deps.tasks.forCaptain(captainId);
-        const missing = new Set(
-          bindings
-            .filter(
-              (b) => b.captainId === captainId && b.liveStatus !== DETACHED && !facts.has(b.taskId),
-            )
-            .map((b) => b.taskId),
-        );
+        const fetchTask = (id: string) =>
+          (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask);
+        const missing = [
+          ...new Set(
+            bindings
+              .filter(
+                (b) =>
+                  b.captainId === captainId && b.liveStatus !== DETACHED && !facts.has(b.taskId),
+              )
+              .map((b) => b.taskId),
+          ),
+        ];
         await mapLimit(
-          [...missing],
+          missing,
           4,
           async (id) => {
-            const task = await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask);
+            const task = await fetchTask(id);
             if (task) facts.set(id, { task, parentUpdatedAt: null });
           },
           signal,
@@ -515,9 +514,7 @@ export function createIssues(deps: IssuesDeps) {
           [...parents],
           4,
           async ([id, children]) => {
-            const parent =
-              facts.get(id)?.task ??
-              (await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask));
+            const parent = facts.get(id)?.task ?? (await fetchTask(id));
             if (parent) for (const child of children) child.parentUpdatedAt = parent.updatedAt;
           },
           signal,
@@ -545,13 +542,13 @@ export function createIssues(deps: IssuesDeps) {
       return join(deps.store, threadIds, bindings, facts);
     },
     /** These tasks' verdicts from Captain's store, by task id. */
-    verdicts(tasks: readonly TaskRef[]): Map<string, TaskFieldValue[]> {
-      const verdicts = new Map<string, TaskFieldValue[]>();
-      for (const [taskId, list] of deps.store.verdictsOf(tasks.map((task) => task.id))) {
-        verdicts.set(taskId, list.map(toFieldValue));
-      }
-      return verdicts;
-    },
+    verdicts: (tasks: readonly TaskRef[]): Map<string, TaskFieldValue[]> =>
+      new Map(
+        [...deps.store.verdictsOf(tasks.map((task) => task.id))].map(([taskId, list]) => [
+          taskId,
+          list.map(toFieldValue),
+        ]),
+      ),
     /** Record a verdict in Captain's store; a rerun with the same value and head keeps the first written time. */
     recordVerdict(task: TaskRef, field: string, value: string, head: string | null): void {
       const at = deps.now();

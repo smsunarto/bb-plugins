@@ -41,3 +41,7 @@ export function useIdSet(ids: readonly string[] | undefined): ReadonlySet<string
     [shape],
   );
 }
+
+/** Format `N word` / `N words` for singular/plural UI labels. */
+export const plural = (count: number, word: string): string =>
+  `${count} ${word}${count === 1 ? "" : "s"}`;

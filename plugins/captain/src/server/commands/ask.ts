@@ -29,6 +29,28 @@ import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TasksError } from "../tasks-client.ts";
 import { detailOptions, parseScopedAction } from "./post.ts";
 
+function checkAskKindFlags(
+  kind: AskKind,
+  options: { task?: string; detail?: string; "detail-file"?: string; "plan-file"?: string },
+) {
+  if (kind === "ship") {
+    // A ship ask must name the head its review judged, which only verdict records.
+    refuseWith(
+      "a ship ask opens only with the review verdict that names its head",
+      `once Review has passed: bb captain verdict ${options.task?.trim().toUpperCase() || "<task>"} review passed --head <sha> --ship`,
+    );
+  }
+  // A plan ask takes its plan from --plan-file alone, and --plan-file opens only a plan ask.
+  if (kind === "plan" && (options.detail !== undefined || options["detail-file"] !== undefined)) {
+    refuseWith(
+      "a plan ask's detail is its plan",
+      "pass the plan as Markdown with --plan-file <path>, and drop --detail and --detail-file",
+    );
+  }
+  if (kind !== "plan" && options["plan-file"] !== undefined)
+    refuseWith("--plan-file opens a plan ask", "add --kind plan, or pass --detail-file");
+}
+
 export function askCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Open an ask: a decision for the user, answered with one click",
@@ -66,43 +88,30 @@ export function askCommand(deps: CommandDeps) {
         placeholder: "path",
         description: `A plan ask's plan: a Markdown file of at most ${PLAN_MAX_BYTES / 1024} KB on the invoking machine; only with --kind plan, in place of --detail`,
       },
-      "steps-file": {
-        type: "string",
-        placeholder: "path",
-        description: STEPS_FILE_HELP,
-      },
+      "steps-file": { type: "string", placeholder: "path", description: STEPS_FILE_HELP },
       ...ACTION_OPTIONS,
       ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "at-most-one", options: ["detail", "detail-file", "plan-file"] }],
-    run(input, ctx) {
-      const json = input.options.json;
-      return runCaptainCommand(deps, "captain ask", ctx, input.options, async ({ captain }) => {
-        const kind = input.options.kind as AskKind;
-        if (kind === "ship") {
-          // A ship ask must name the head its review judged, which only verdict records.
-          const key = input.options.task?.trim().toUpperCase() || "<task>";
-          refuseWith(
-            "a ship ask opens only with the review verdict that names its head",
-            `once Review has passed: bb captain verdict ${key} review passed --head <sha> --ship`,
-          );
-        }
-        refusePlanFlags(kind, input.options);
-        const action = await parseScopedAction(deps, captain.threadId, input.options, kind, {
+    run: ({ positionals, options }, ctx) =>
+      runCaptainCommand(deps, "captain ask", ctx, options, async ({ captain }) => {
+        const kind = options.kind as AskKind;
+        checkAskKindFlags(kind, options);
+        const action = await parseScopedAction(deps, captain.threadId, options, kind, {
           kind: "access",
           noun: "an access ask",
         });
         const detail = await textOption(
           deps,
           ctx,
-          input.options.detail,
-          input.options["detail-file"] ?? input.options["plan-file"],
+          options.detail,
+          options["detail-file"] ?? options["plan-file"],
           "--detail-stdin",
-        ).catch((error: unknown) => {
-          if (error instanceof Refusal) return error;
-          throw error;
+        ).catch((e: unknown) => {
+          if (e instanceof Refusal) return e;
+          throw e;
         });
-        const stepsFile = input.options["steps-file"];
+        const stepsFile = options["steps-file"];
         const steps =
           stepsFile === undefined
             ? null
@@ -111,23 +120,21 @@ export function askCommand(deps: CommandDeps) {
                   ? await readDriveText(deps, captain.threadId, stepsFile.slice(DRIVE_REF.length))
                   : await textOption(deps, ctx, undefined, stepsFile, "--steps-file"),
               );
-        const taskKey = input.options.task?.trim().toUpperCase() || null;
+        const taskKey = options.task?.trim().toUpperCase() || null;
         const resolved =
-          taskKey === null && input.options.issue === undefined
+          taskKey === null && options.issue === undefined
             ? { task: null }
-            : await resolveTask(deps, captain, taskKey ?? "", input.options.issue).catch(
-                (error: unknown) => {
-                  if (error instanceof TasksError) return { blocker: tasksBlocker(error) };
-                  throw error;
-                },
-              );
-        const { options, optionDetails } = splitOptions(input.options.option);
+            : await resolveTask(deps, captain, taskKey ?? "", options.issue).catch((e: unknown) => {
+                if (e instanceof TasksError) return { blocker: tasksBlocker(e) };
+                throw e;
+              });
+        const { options: labels, optionDetails } = splitOptions(options.option);
         const { item, notes } = await openAsk(deps, captain, {
           kind,
           task: "task" in resolved ? resolved.task : resolved.blocker,
-          text: input.positionals.text,
+          text: positionals.text,
           detail,
-          options,
+          options: labels,
           optionDetails,
           ...action,
           steps,
@@ -135,28 +142,11 @@ export function askCommand(deps: CommandDeps) {
         // Advice for a new ask only; a rerun keeps the ask as first written.
         const tip =
           item.state === "open" && typeof detail === "string" && kind !== "plan"
-            ? askAdvice(input.positionals.text, detail, options, { steps: steps !== null })
+            ? askAdvice(positionals.text, detail, labels, { steps: steps !== null })
             : null;
-        return render([item], json, tip === null ? notes : [...notes, `tip: ${tip}`]);
-      });
-    },
+        return render([item], options.json, tip === null ? notes : [...notes, `tip: ${tip}`]);
+      }),
   });
-}
-
-/** A plan ask takes its plan from --plan-file alone, and --plan-file opens only a plan ask. */
-function refusePlanFlags(
-  kind: AskKind,
-  options: { detail?: string; "detail-file"?: string; "plan-file"?: string },
-): void {
-  if (kind === "plan" && (options.detail !== undefined || options["detail-file"] !== undefined)) {
-    refuseWith(
-      "a plan ask's detail is its plan",
-      "pass the plan as Markdown with --plan-file <path>, and drop --detail and --detail-file",
-    );
-  }
-  if (kind !== "plan" && options["plan-file"] !== undefined) {
-    refuseWith("--plan-file opens a plan ask", "add --kind plan, or pass --detail-file");
-  }
 }
 
 const STEPS_FILE_HELP = [
@@ -198,19 +188,17 @@ export function askBindCommand(deps: CommandDeps) {
       },
       json: JSON_OPTION,
     },
-    run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain ask bind", json, async () => {
-        const step = Number(input.options.step);
-        if (!Number.isInteger(step) || step < 1) {
+    run: ({ positionals, options }, ctx) =>
+      guard("captain ask bind", options.json, async () => {
+        const step = Number(options.step);
+        if (!Number.isInteger(step) || step < 1)
           refuseWith("--step is not a step number", "pass --step 2");
-        }
         const bound = await bindSecretStep(deps, {
-          address: input.positionals.id,
+          address: positionals.id,
           step,
           caller: ctx.threadId ?? null,
-          thread: input.options.thread,
-          interaction: input.options.interaction,
+          thread: options.thread,
+          interaction: options.interaction,
         });
         return render(
           [
@@ -222,10 +210,9 @@ export function askBindCommand(deps: CommandDeps) {
               data: { step: bound.step, submitted: bound.submitted, ...bound.binding },
             },
           ],
-          json,
+          options.json,
         );
-      });
-    },
+      }),
   });
 }
 
@@ -248,19 +235,17 @@ export function askResolveCommand(deps: CommandDeps) {
       },
       json: JSON_OPTION,
     },
-    run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain ask resolve", json, async () => {
+    run: ({ positionals, options }, ctx) =>
+      guard("captain ask resolve", options.json, async () => {
         const { ask, state, notes } = await resolveAsk(
           deps,
-          input.positionals.id,
-          input.options.answer ?? null,
+          positionals.id,
+          options.answer ?? null,
           ctx.threadId ?? null,
-          input.options.feedback ?? null,
+          options.feedback ?? null,
         );
-        return render([askItem(ask, state)], json, notes);
-      });
-    },
+        return render([askItem(ask, state)], options.json, notes);
+      }),
   });
 }
 
@@ -270,15 +255,14 @@ export function askShowCommand(deps: CommandDeps) {
       "Print one ask's record: its kind, task, head, detail, answer, feedback and who answered it",
     positionals: [ASK_ID],
     options: { json: JSON_OPTION },
-    run(input) {
-      const json = input.options.json;
-      return guard("captain ask show", json, async () => {
-        const ask = askOrRefuse(deps.store, input.positionals.id);
+    run: ({ positionals, options }) =>
+      guard("captain ask show", options.json, async () => {
+        const ask = askOrRefuse(deps.store, positionals.id);
         const item = askItem(ask, askState(ask));
         const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
         const steps = ask.steps === null ? null : stepsReport(ask.steps, ask.stepProgress);
         const detail = [item.detail, by, steps === null ? null : `\n${steps.join("\n")}`]
-          .filter((part) => part !== null)
+          .filter((p) => p !== null)
           .join("  ");
         const data = {
           ...item.data,
@@ -286,11 +270,11 @@ export function askShowCommand(deps: CommandDeps) {
           answeredAt: ask.answeredAt,
           ...(steps === null ? {} : { stepOutcomes: steps }),
         };
-        const result = render([{ ...item, detail, data }], json);
+        const result = render([{ ...item, detail, data }], options.json);
         // The line previews a long answer; the whole answer follows it.
-        if (json || ask.answer === null || answerLine(ask.answer).full) return result;
-        return { ...result, stdout: `${result.stdout}\n${ask.answer}\n` };
-      });
-    },
+        return options.json || ask.answer === null || answerLine(ask.answer).full
+          ? result
+          : { ...result, stdout: `${result.stdout}\n${ask.answer}\n` };
+      }),
   });
 }

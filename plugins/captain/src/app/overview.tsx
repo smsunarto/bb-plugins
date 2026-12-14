@@ -37,6 +37,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
+import { ErrorAlert, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import {
   ActionButton,
@@ -54,11 +55,8 @@ import {
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { createKeyedStore, NO_INPUT, useStoredThreadState } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
@@ -75,6 +73,20 @@ export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): bo
 type SectionId = "needs" | "tasks" | "routines" | "drive";
 type Collapsed = Record<SectionId, boolean>;
 const OPEN: Collapsed = { needs: false, tasks: false, routines: false, drive: false };
+
+const formatCount = (listing: { total: number; truncated: boolean } | undefined) =>
+  listing === undefined ? undefined : `${listing.total}${listing.truncated ? "+" : ""}`;
+
+function overflowLabel(
+  shown: number,
+  total: number,
+  truncated: boolean,
+  where: string,
+): string | null {
+  const more = total - shown;
+  if (more > 0) return `${more}${truncated ? "+" : ""} more in ${where}`;
+  return truncated ? `More in ${where}` : null;
+}
 
 export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const visible = useTabVisible();
@@ -93,19 +105,36 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   // notes only blockers, which need the user, so both count alike.
   const asked = useMemo(
     () =>
-      asks.data === undefined
-        ? undefined
-        : orderQueue([...asks.data.items, ...(notes.data?.items ?? [])], now).filter(needsUser),
+      asks.data &&
+      orderQueue([...asks.data.items, ...(notes.data?.items ?? [])], now).filter(needsUser),
     [asks.data, notes.data, now],
   );
   const snoozed = useMemo(
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
   );
-  const listed = tasks.data;
-  const drived = drive.data;
+  const { data: listed } = tasks;
+  const { data: drived } = drive;
   const openDrive = useOpenDrive(drived?.folder ?? null);
   const stepRequests = useStepRequests(crew, asks);
+  const section = (
+    id: SectionId,
+    title: string,
+    count: number | string | undefined,
+    children: ReactNode,
+    action?: ReactNode,
+  ) => (
+    <Section
+      id={id}
+      title={title}
+      count={count}
+      collapsed={collapsed[id]}
+      onToggle={toggle}
+      action={action}
+    >
+      {children}
+    </Section>
+  );
 
   return (
     // bb's tab container clips; the tab scrolls itself.
@@ -118,13 +147,10 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       <ClockLive value={visible}>
         {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
         <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
-          <Section
-            id="needs"
-            title="Needs you"
-            count={asked?.length}
-            collapsed={collapsed.needs}
-            onToggle={toggle}
-          >
+          {section(
+            "needs",
+            "Needs you",
+            asked?.length,
             <ReadState read={asks} rows={2}>
               {asked === undefined ? null : asked.length === 0 ? (
                 <EmptyState message="Nothing needs you." className="m-2" />
@@ -134,17 +160,12 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
                 </StepRequestsProvider>
               )}
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
-            </ReadState>
-          </Section>
-          <Section
-            id="tasks"
-            title="Tasks"
-            count={
-              listed === undefined ? undefined : `${listed.total}${listed.truncated ? "+" : ""}`
-            }
-            collapsed={collapsed.tasks}
-            onToggle={toggle}
-          >
+            </ReadState>,
+          )}
+          {section(
+            "tasks",
+            "Tasks",
+            formatCount(listed),
             <ReadState
               read={tasks}
               rows={3}
@@ -152,21 +173,12 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
               partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
             >
               {listed === undefined ? null : <TasksBody listing={listed} />}
-            </ReadState>
-          </Section>
-          <Section
-            id="routines"
-            title="Routines"
-            count={scheduled?.routines.length}
-            collapsed={collapsed.routines}
-            onToggle={toggle}
-            action={
-              <NewRoutineButton
-                captainId={threadId}
-                onOpen={() => collapsed.routines && toggle("routines")}
-              />
-            }
-          >
+            </ReadState>,
+          )}
+          {section(
+            "routines",
+            "Routines",
+            scheduled?.routines.length,
             <ReadState read={routines} rows={1}>
               {scheduled === undefined ? null : (
                 <RoutinesBody
@@ -176,40 +188,35 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
                   onRetry={() => void routines.refetch()}
                 />
               )}
-            </ReadState>
-          </Section>
-          <Section
-            id="drive"
-            title="Drive"
-            count={
-              drived === undefined ? undefined : `${drived.total}${drived.truncated ? "+" : ""}`
-            }
-            collapsed={collapsed.drive}
-            onToggle={toggle}
-            // ↗ in the Drive header; its space stays reserved while the Drive loads.
-            action={
-              openDrive === null ? (
-                <span aria-hidden className="size-6 shrink-0" />
-              ) : (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label={openDrive.label}
-                  className={cn(TAP, "size-6 text-muted-foreground")}
-                  onClick={openDrive.run}
-                >
-                  <Icon name="ArrowUpRight" aria-hidden className="size-4" />
-                </Button>
-              )
-            }
-          >
+            </ReadState>,
+            <NewRoutineButton
+              captainId={threadId}
+              onOpen={() => collapsed.routines && toggle("routines")}
+            />,
+          )}
+          {section(
+            "drive",
+            "Drive",
+            formatCount(drived),
             <ReadState read={drive} rows={0} cards>
               {drived === undefined ? null : (
                 <DriveBody threadId={threadId} listing={drived} openDrive={openDrive} />
               )}
-            </ReadState>
-          </Section>
+            </ReadState>,
+            // ↗ in the Drive header; its space stays reserved while the Drive loads.
+            openDrive ? (
+              <TapButton
+                size="icon"
+                aria-label={openDrive.label}
+                className="size-6 text-muted-foreground"
+                onClick={openDrive.run}
+              >
+                <Icon name="ArrowUpRight" aria-hidden className="size-4" />
+              </TapButton>
+            ) : (
+              <span aria-hidden className="size-6 shrink-0" />
+            ),
+          )}
         </div>
       </ClockLive>
     </div>
@@ -222,7 +229,7 @@ function TasksBody({
 }: {
   listing: { tasks: CaptainTaskItem[]; total: number; truncated: boolean; unavailable: string[] };
 }) {
-  const more = listing.total - listing.tasks.length;
+  const more = overflowLabel(listing.tasks.length, listing.total, listing.truncated, "Tasks");
   const notice =
     listing.unavailable.length === 0
       ? null
@@ -252,37 +259,26 @@ function TasksBody({
           ))}
         </ul>
       )}
-      {more <= 0 && !listing.truncated ? null : (
-        <p className="m-0 px-2 py-1 text-xs leading-4 text-muted-foreground">
-          {more > 0 ? `${more}${listing.truncated ? "+" : ""} more in Tasks` : "More in Tasks"}
-        </p>
+      {more === null ? null : (
+        <p className="m-0 px-2 py-1 text-xs leading-4 text-muted-foreground">{more}</p>
       )}
     </>
   );
 }
 
 /** The Drive's cards and the link to what they leave out. */
-function DriveBody({
-  threadId,
-  listing,
-  openDrive,
-}: {
+function DriveBody(props: {
   threadId: string;
   listing: { total: number; truncated: boolean; files: DriveFileItem[] };
   openDrive: { label: string; run: () => void } | null;
 }) {
+  const { threadId, listing, openDrive } = props;
   // A walk that stopped before finding a file is not an empty Drive.
   if (listing.files.length === 0 && !listing.truncated) {
     return <EmptyState message="The Drive is empty." className="m-2" />;
   }
-  const more = listing.total - listing.files.length;
   // A walk that stopped before finding any file knows only that there is more.
-  const label =
-    more > 0 || listing.truncated
-      ? more > 0
-        ? `${more}${listing.truncated ? "+" : ""} more in the Drive`
-        : "More in the Drive"
-      : null;
+  const label = overflowLabel(listing.files.length, listing.total, listing.truncated, "the Drive");
   return (
     <>
       {listing.files.length === 0 ? null : (
@@ -295,16 +291,14 @@ function DriveBody({
       {label === null ? null : openDrive === null ? (
         <p className="m-0 px-2 py-1 text-xs leading-4 text-muted-foreground">{label}</p>
       ) : (
-        <Button
-          type="button"
-          size="sm"
+        <TapButton
           variant="link"
-          className={cn(TAP, "h-auto self-start px-2 py-1 text-xs leading-4 text-muted-foreground")}
+          className="h-auto self-start px-2 py-1 text-xs leading-4 text-muted-foreground"
           aria-label={`${label}: ${openDrive.label.toLowerCase()}`}
           onClick={openDrive.run}
         >
           {label}
-        </Button>
+        </TapButton>
       )}
     </>
   );
@@ -331,14 +325,7 @@ type Read = {
  * the read failed or the connection is down. Loaded rows stay visible under
  * a failed refresh or while offline, labelled as possibly out of date.
  */
-function ReadState({
-  read,
-  rows,
-  line = false,
-  cards = false,
-  partialProblem = null,
-  children,
-}: {
+function ReadState(props: {
   read: Read;
   rows: number;
   /** Rows of one line, as Tasks has; the others have a subline. */
@@ -347,6 +334,7 @@ function ReadState({
   partialProblem?: string | null;
   children: ReactNode;
 }) {
+  const { read, rows, line = false, cards = false, partialProblem = null, children } = props;
   const connection = useRealtimeConnectionState();
   const offline = !useBrowserOnline() || connection !== "connected";
   const loaded = read.data !== undefined;
@@ -356,9 +344,7 @@ function ReadState({
       : "Offline · waiting for bb to reconnect"
     : read.error === null
       ? partialProblem
-      : loaded
-        ? `Couldn't refresh · ${read.error.message}`
-        : `Couldn't load · ${read.error.message}`;
+      : `${loaded ? "Couldn't refresh" : "Couldn't load"} · ${read.error.message}`;
   return (
     <>
       {problem === null ? null : (
@@ -371,16 +357,13 @@ function ReadState({
           <span className="min-w-0 flex-1 truncate" title={problem}>
             {problem}
           </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={cn(TAP, "h-6 shrink-0 px-2")}
+          <TapButton
+            className="h-6 shrink-0 px-2"
             disabled={read.isFetching}
             onClick={() => void read.refetch()}
           >
             {read.isFetching ? "Retrying…" : "Retry"}
-          </Button>
+          </TapButton>
         </output>
       )}
       {loaded ? (
@@ -415,40 +398,31 @@ function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
     OPEN,
   );
   const toggle = useCallback(
-    (id: SectionId) => {
-      setCollapsed((current) => ({ ...current, [id]: !current[id] }));
-    },
+    (id: SectionId) => setCollapsed((cur) => ({ ...cur, [id]: !cur[id] })),
     [setCollapsed],
   );
   // The banner's Later chip shows the snoozed list, which sits under Needs you.
-  const expandNeeds = useCallback(() => {
-    setCollapsed((current) => (current.needs ? { ...current, needs: false } : current));
-  }, [setCollapsed]);
+  const expandNeeds = useCallback(
+    () => setCollapsed((cur) => (cur.needs ? { ...cur, needs: false } : cur)),
+    [setCollapsed],
+  );
   useOnRevealSnoozed(threadId, expandNeeds);
   return [collapsed, toggle];
 }
 
 function parseCollapsed(raw: unknown): Collapsed {
   if (raw === null || typeof raw !== "object") return OPEN;
-  const stored = raw as Partial<Collapsed> & { threads?: unknown };
+  const s = raw as Partial<Collapsed> & { threads?: unknown };
+  // Tasks took the place of Threads: a collapsed Threads stays collapsed.
   return {
-    needs: stored.needs === true,
-    // Tasks took the place of Threads: a collapsed Threads stays collapsed.
-    tasks: stored.tasks === true || stored.threads === true,
-    routines: stored.routines === true,
-    drive: stored.drive === true,
+    needs: s.needs === true,
+    tasks: s.tasks === true || s.threads === true,
+    routines: s.routines === true,
+    drive: s.drive === true,
   };
 }
 
-function Section({
-  id,
-  title,
-  count,
-  collapsed,
-  onToggle,
-  action,
-  children,
-}: {
+function Section(p: {
   id: SectionId;
   title: string;
   /** Undefined while loading: the space stays reserved, so nothing shifts. */
@@ -460,36 +434,36 @@ function Section({
 }) {
   const body = useId();
   return (
-    <section aria-label={title} data-section={id} className="flex min-w-0 flex-col gap-1">
+    <section aria-label={p.title} data-section={p.id} className="flex min-w-0 flex-col gap-1">
       <div className="flex min-h-8 min-w-0 items-center rounded-lg bg-muted/60 pe-1 pointer-coarse:min-h-11">
         <Item asChild size="row" className={cn(TAP, "min-h-8 min-w-0 flex-1")}>
           <button
             type="button"
-            aria-expanded={!collapsed}
+            aria-expanded={!p.collapsed}
             aria-controls={body}
             data-overview-toggle=""
-            onClick={() => onToggle(id)}
+            onClick={() => p.onToggle(p.id)}
           >
-            <span className="truncate leading-5 font-medium text-foreground">{title}</span>
+            <span className="truncate leading-5 font-medium text-foreground">{p.title}</span>
             <span
               className={cn(
                 "leading-5 text-muted-foreground tabular-nums",
-                count === undefined && "invisible",
+                p.count === undefined && "invisible",
               )}
             >
-              {count ?? 0}
+              {p.count ?? 0}
             </span>
             <Icon
-              name={collapsed ? "ChevronRight" : "ChevronDown"}
+              name={p.collapsed ? "ChevronRight" : "ChevronDown"}
               aria-hidden
               className="size-4 shrink-0 text-muted-foreground"
             />
           </button>
         </Item>
-        {action}
+        {p.action}
       </div>
-      <div id={body} hidden={collapsed}>
-        {collapsed ? null : children}
+      <div id={body} hidden={p.collapsed}>
+        {p.collapsed ? null : p.children}
       </div>
     </section>
   );
@@ -524,8 +498,10 @@ function NeedsYouRows({
   now: number;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const open = openAskStore.use(captainId);
-  const { shown, hidden, folds } = foldNeedsYou(items, { expanded, keep: open });
+  const { shown, hidden, folds } = foldNeedsYou(items, {
+    expanded,
+    keep: openAskStore.use(captainId),
+  });
   return (
     <>
       <ul className="m-0 flex list-none flex-col p-0">
@@ -534,18 +510,15 @@ function NeedsYouRows({
         ))}
       </ul>
       {folds ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
+        <TapButton
           tone="muted"
           data-testid="captain-needs-more"
           aria-expanded={expanded}
-          className={cn(TAP, "self-start px-2 tabular-nums")}
+          className="self-start px-2 tabular-nums"
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? "Show fewer" : `Show ${hidden} more`}
-        </Button>
+        </TapButton>
       ) : null}
     </>
   );
@@ -611,33 +584,121 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
 const offersOther = (item: QueueItem) =>
   item.kind === "ask" && item.askKind !== "ship" && !isPlanAsk(item);
 
-function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
+const OverviewOtherButton = ({ hasDraft, onClick }: { hasDraft: boolean; onClick: () => void }) => (
+  <TapButton
+    className="text-muted-foreground"
+    aria-description={hasDraft ? "Your draft answer is kept" : undefined}
+    onClick={onClick}
+  >
+    Other…
+    {hasDraft ? (
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+    ) : null}
+  </TapButton>
+);
+
+function StandardAnswer(p: {
+  captainId: string;
+  item: QueueItem;
+  root: HTMLDivElement | null;
+  sending: boolean;
+  onLater: () => void;
+  onError: (value: string | null) => void;
+  commands: Pick<ReturnType<typeof useItemCommands>, "answer" | "fail" | "pending">;
+}) {
+  const { captainId, item, root, sending, commands } = p;
   const navigate = useBbNavigate();
   const sdk = useSdk();
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
-  const [editing, setEditing] = useState(() => draft !== null);
+  const [editing, setEditing] = useState(draft !== null);
   const other = editing ? (draft ?? "") : null;
   const setOther = (value: string | null) => {
     setDraft(value);
     setEditing(value !== null);
   };
+  const dismiss = useDismissNote(captainId, root, p.onError);
+  const openOther = (text?: string) => setOther(text ?? draft ?? "");
+  const actions = sending
+    ? []
+    : itemActions(item, {
+        answer: commands.answer,
+        navigate,
+        sdk,
+        fail: commands.fail,
+        requestChanges: openOther,
+      });
+  const sendingLabel = sending && item.kind === "ask" ? sendingText(item.answer) : null;
+  return (
+    <>
+      {other !== null && item.kind === "ask" && !sending ? (
+        <ItemAnswerEditor
+          item={item}
+          compact={false}
+          className="gap-2"
+          value={other}
+          pending={commands.pending}
+          onChange={setOther}
+          onCancel={() => {
+            setOther(null);
+            root?.focus();
+          }}
+          onRefused={p.onError}
+          onSend={(text, feedback) => {
+            root?.focus();
+            setEditing(false);
+            void commands.answer(item.id, text, feedback).then((ok) => {
+              if (ok) setDraft(null);
+              return ok;
+            });
+          }}
+        />
+      ) : null}
+      {item.kind === "note" ? (
+        <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
+      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
+        {sendingLabel ? (
+          <output
+            className="block max-w-full min-w-0 truncate text-muted-foreground"
+            title={sendingLabel}
+          >
+            {sendingLabel}
+          </output>
+        ) : null}
+        {actions.map((action, index) => (
+          <ActionButton
+            key={action.label}
+            action={action}
+            index={index}
+            shortcuts={false}
+            className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
+            onPrefill={openOther}
+          />
+        ))}
+        {offersOther(item) && !sending && other === null ? (
+          <OverviewOtherButton hasDraft={draft !== null} onClick={() => openOther()} />
+        ) : null}
+        {item.kind !== "note" && !sending ? (
+          <TapButton className="gap-1.5 text-muted-foreground" onClick={() => p.onLater()}>
+            <Icon name="Clock" aria-hidden className="size-3.5" />
+            Remind me later
+          </TapButton>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
-  const dismiss = useDismissNote(captainId, root, setError);
+  const commands = useItemCommands(captainId, item.key, root, setError);
   const sending = isSending(item);
-  const steps = isStepsAsk(item) && !sending;
-  const actions =
-    sending || steps
-      ? []
-      : itemActions(item, {
-          answer,
-          navigate,
-          sdk,
-          fail,
-          requestChanges: () => setOther(draft ?? ""),
-        });
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
+  const closeLater = (until?: number) => {
+    openAskStore.set(captainId, null);
+    commands.later(until);
+  };
   return (
     <div
       id={id}
@@ -654,100 +715,20 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
           />
         </div>
       ) : null}
-      {steps ? (
-        <GuidedSteps
-          item={item}
-          later={(until) => {
-            openAskStore.set(captainId, null);
-            later(until);
-          }}
-          onError={setError}
-        />
+      {isStepsAsk(item) && !sending ? (
+        <GuidedSteps item={item} later={closeLater} onError={setError} />
       ) : (
-        <>
-          {other !== null && item.kind === "ask" && !sending ? (
-            <ItemAnswerEditor
-              item={item}
-              compact={false}
-              className="gap-2"
-              value={other}
-              pending={pending}
-              onChange={setOther}
-              onCancel={() => {
-                setOther(null);
-                root?.focus();
-              }}
-              onRefused={setError}
-              onSend={(text, feedback) => {
-                root?.focus();
-                setEditing(false);
-                void answer(item.id, text, feedback).then((accepted) => {
-                  if (accepted) setDraft(null);
-                  return accepted;
-                });
-              }}
-            />
-          ) : null}
-          {item.kind === "note" ? (
-            <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
-          ) : null}
-          <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
-            {sending && item.kind === "ask" ? (
-              <output
-                className="block max-w-full min-w-0 truncate text-muted-foreground"
-                title={sendingText(item.answer)}
-              >
-                {sendingText(item.answer)}
-              </output>
-            ) : null}
-            {actions.map((action, index) => (
-              <ActionButton
-                key={action.label}
-                action={action}
-                index={index}
-                shortcuts={false}
-                className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
-                onPrefill={(text) => setOther(text)}
-              />
-            ))}
-            {offersOther(item) && !sending && other === null ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className={cn(TAP, "text-muted-foreground")}
-                aria-description={draft !== null ? "Your draft answer is kept" : undefined}
-                onClick={() => setOther(draft ?? "")}
-              >
-                Other…
-                {draft !== null ? (
-                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
-                ) : null}
-              </Button>
-            ) : null}
-            {item.kind !== "note" && !sending ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className={cn(TAP, "gap-1.5 text-muted-foreground")}
-                onClick={() => {
-                  openAskStore.set(captainId, null);
-                  later();
-                }}
-              >
-                <Icon name="Clock" aria-hidden className="size-3.5" />
-                Remind me later
-              </Button>
-            ) : null}
-          </div>
-        </>
+        <StandardAnswer
+          captainId={captainId}
+          item={item}
+          root={root}
+          sending={sending}
+          onLater={closeLater}
+          onError={setError}
+          commands={commands}
+        />
       )}
-      {error ? (
-        <Alert variant="destructive" role="none">
-          <AlertDescription className="break-words">{error}</AlertDescription>
-        </Alert>
-      ) : null}
+      {error ? <ErrorAlert>{error}</ErrorAlert> : null}
     </div>
   );
 }
@@ -755,16 +736,16 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
 /** One Drive file as a clipped text preview; it opens the file. */
 function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }) {
   const navigate = useBbNavigate();
-  const open = () =>
-    navigate.experimental_openFilePreview({
-      target: { kind: "thread-storage", threadId, path: file.path },
-      location: null,
-    });
   return (
     <li className="min-w-0">
       <button
         type="button"
-        onClick={open}
+        onClick={() =>
+          navigate.experimental_openFilePreview({
+            target: { kind: "thread-storage", threadId, path: file.path },
+            location: null,
+          })
+        }
         aria-label={`Open ${file.path}`}
         className={cn(
           "flex w-full min-w-0 flex-col gap-1 rounded-lg text-start hover:bg-muted/40",
@@ -777,16 +758,12 @@ function DriveCard({ threadId, file }: { threadId: string; file: DriveFileItem }
           aria-hidden
           className="flex h-32 min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-background p-2"
         >
-          {file.excerpt === null ? (
-            <span className="flex h-full items-center justify-center text-muted-foreground">
-              <Icon name="File" className="size-6" />
-            </span>
-          ) : file.excerpt.trim() === "" ? (
-            <span className="flex h-full items-center justify-center text-xs leading-4 text-muted-foreground">
-              Empty
-            </span>
-          ) : (
+          {file.excerpt !== null && file.excerpt.trim() !== "" ? (
             <Preview markdown={file.excerpt} />
+          ) : (
+            <span className="flex h-full items-center justify-center text-xs leading-4 text-muted-foreground">
+              {file.excerpt === null ? <Icon name="File" className="size-6" /> : "Empty"}
+            </span>
           )}
         </span>
         <span className="flex min-w-0 flex-col">
@@ -819,17 +796,16 @@ function useOpenDrive(
     () => ({ kind: "host" as const, hostId: folder?.hostId ?? "", path: folder?.path ?? "/" }),
     [folder?.hostId, folder?.path],
   );
-  const external = useCanOpenFileExternally(target) && folder !== null;
-  const info = tabs.tabs.find((tab) => tab.detail.kind === "info");
-  if (external) {
+  if (useCanOpenFileExternally(target) && folder !== null) {
     return {
       label: "Open the Drive folder",
       run: () => void navigate.experimental_openFileExternally({ target, location: null }),
     };
   }
-  return info === undefined
-    ? null
-    : { label: "Show the Drive in Info", run: () => void panel.selectTab(info.key) };
+  const info = tabs.tabs.find((tab) => tab.detail.kind === "info");
+  return info
+    ? { label: "Show the Drive in Info", run: () => void panel.selectTab(info.key) }
+    : null;
 }
 
 /**
@@ -847,32 +823,26 @@ function Placeholder({
 }) {
   return (
     <div aria-busy className="flex flex-col">
-      {Array.from({ length: rows }, (_, index) =>
-        line ? (
-          // A loaded one-line row: 8 + a 20px line + 8 inside its edge, and 44px on a coarse pointer.
-          <Item key={index} size="xs" className={cn(TAP, "flex-nowrap items-center")}>
-            <Skeleton className="size-4 shrink-0 rounded motion-reduce:animate-none" />
-            <span className="flex h-5 flex-1 items-center">
-              <Skeleton className="h-4 w-3/4 rounded motion-reduce:animate-none" />
-            </span>
-          </Item>
-        ) : (
-          // A loaded two-line row: 8 + a 20px title + a 16px subline + 8 inside its edge.
-          <Item key={index} size="xs" className="flex-nowrap items-start">
-            <Skeleton className="mt-0.5 size-4 shrink-0 rounded motion-reduce:animate-none" />
-            <span className="flex flex-1 flex-col gap-2">
-              <Skeleton className="h-4 w-3/4 rounded motion-reduce:animate-none" />
-              <Skeleton className="h-3 w-1/2 rounded motion-reduce:animate-none" />
-            </span>
-          </Item>
-        ),
-      )}
+      {Array.from({ length: rows }, (_, index) => (
+        // Loaded row: 8 + 20px (+ 16px subline for two-line) + 8 inside its edge, 44px on coarse pointer for one-line.
+        <Item
+          key={index}
+          size="xs"
+          className={cn(line && TAP, "flex-nowrap", line ? "items-center" : "items-start")}
+        >
+          <StillSkeleton className={cn("size-4 shrink-0 rounded", !line && "mt-0.5")} />
+          <span className={line ? "flex h-5 flex-1 items-center" : "flex flex-1 flex-col gap-2"}>
+            <StillSkeleton className="h-4 w-3/4 rounded" />
+            {line ? null : <StillSkeleton className="h-3 w-1/2 rounded" />}
+          </span>
+        </Item>
+      ))}
       {cards ? (
         <div className={cn("px-2 py-1", CARD_GRID)}>
           {[0, 1, 2, 3, 4, 5].map((index) => (
             <span key={index} className="flex flex-col gap-1">
-              <Skeleton className="h-32 rounded-lg motion-reduce:animate-none" />
-              <Skeleton className="h-5 w-1/2 rounded motion-reduce:animate-none" />
+              <StillSkeleton className="h-32 rounded-lg" />
+              <StillSkeleton className="h-5 w-1/2 rounded" />
             </span>
           ))}
         </div>

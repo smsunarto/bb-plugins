@@ -12,34 +12,22 @@ import {
 } from "../contract/rpc.ts";
 import { resetDraftCache } from "./other-drafts.ts";
 import { revealSnoozed } from "./snooze.tsx";
-import {
-  CAPTAIN,
-  deferred,
-  loadCaptainSlots,
-  makeAsk,
-  makeBlocked,
-  makeDriveFile,
-  makeTaskItem,
-  renderCaptainBanner,
-  renderCaptainOverview,
-} from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
-const { banner, overview: tab } = await loadCaptainSlots();
+const { CAPTAIN, ui: U } = A;
+const { banner, overview: tab } = await A.loadCaptainSlots();
 const useVisible = tab.useVisible as (props: { threadId: string; environment: null }) => boolean;
 
-beforeEach(() => {
-  window.localStorage.clear();
-  resetDraftCache();
-});
+beforeEach(() => (window.localStorage.clear(), resetDraftCache()));
 afterEach(cleanup);
 
 const NOW = Date.now();
-const ask = (overrides: Partial<AskItem> = {}): AskItem =>
-  makeAsk({
+const ask = (o: Partial<AskItem> = {}): AskItem =>
+  A.makeAsk({
     detail: "Builds re-download deps.",
     task: "BBP-43",
     since: NOW - 3 * 86_400_000,
-    ...overrides,
+    ...o,
   });
 const decision: QueueItem = ask();
 const ship: QueueItem = ask({
@@ -49,16 +37,23 @@ const ship: QueueItem = ask({
   options: ["Ship it", "Hold"],
   task: "BBP-44",
 });
-const task = (overrides: Partial<CaptainTaskItem> = {}): CaptainTaskItem =>
-  makeTaskItem({ updatedAt: NOW - 3 * 86_400_000, ...overrides });
+const task = (o: Partial<CaptainTaskItem> = {}): CaptainTaskItem =>
+  A.makeTaskItem({ updatedAt: NOW - 3 * 86_400_000, ...o });
+const tRow = (
+  key: string,
+  title: string,
+  c: CaptainTaskItem["crew"],
+  extra?: Partial<CaptainTaskItem>,
+) => task({ key, title, crew: c, ...extra });
 const crew = (
   state: NonNullable<CaptainTaskItem["crew"]>["state"],
   role: "Implement" | "Review" = "Implement",
-  extra: Partial<NonNullable<CaptainTaskItem["crew"]>> = {},
-) => ({ threadId: "thr_c", role, state, ...extra });
+  threadId = "thr_c",
+  extra?: Partial<NonNullable<CaptainTaskItem["crew"]>>,
+) => ({ threadId, role, state, ...extra });
 const reportedCrew = (role: "Implement" | "Review", threadId: string) =>
-  crew("idle", role, { threadId, since: NOW - 600_000, reportedAt: NOW - 600_000 });
-const file = (path: string): DriveFileItem => makeDriveFile(path, undefined, { modifiedAt: NOW });
+  crew("idle", role, threadId, { since: NOW - 600_000, reportedAt: NOW - 600_000 });
+const file = (path: string): DriveFileItem => A.makeDriveFile(path, undefined, { modifiedAt: NOW });
 const snoozed = (item: QueueItem = decision, hours = 1): QueueItem => ({
   ...item,
   snoozedUntil: NOW + hours * 3_600_000,
@@ -87,7 +82,7 @@ type State = {
 
 function render(
   state: Partial<State> = {},
-  options: Omit<Parameters<typeof renderCaptainOverview>[1], "rpc"> = {},
+  options: Omit<Parameters<typeof A.renderCaptainOverview>[1], "rpc"> = {},
 ) {
   const read =
     <T,>(name: string, fn: () => T) =>
@@ -95,7 +90,7 @@ function render(
       if (state.failing?.has(name)) throw new Error(`${name} unavailable`);
       return fn();
     };
-  const slot = renderCaptainOverview(tab, {
+  const slot = A.renderCaptainOverview(tab, {
     ...options,
     rpc: {
       captains: () => ({ ids: [CAPTAIN] }),
@@ -122,16 +117,17 @@ function render(
       }),
       resolveAsk: (arg: unknown) => state.resolveAsk?.(arg) ?? { state: "answered", warnings: [] },
       moveSteps: (arg: { at: number; mark?: { index: number; outcome: unknown } }) => ({
-        progress: {
-          at: arg.at,
-          outcomes: [arg.mark?.index === 0 ? arg.mark.outcome : null, null],
-        },
+        progress: { at: arg.at, outcomes: [arg.mark?.index === 0 ? arg.mark.outcome : null, null] },
       }),
       crew: () => ({ items: state.crew ?? [] }),
       defer: () => ({ snoozedUntil: null, skipOrder: null }),
     },
   });
   const section = (name: string) => slot.findByRole("region", { name });
+  const sec = async (name: string) => {
+    const el = await section(name);
+    return { el, q: within(el) };
+  };
   const invalidate = (...tags: string[]) => slot.behavior.experimental_invalidateRpc(tags);
   const expectRpc = (method: string, expected: unknown[]) =>
     waitFor(() =>
@@ -139,47 +135,36 @@ function render(
         slot.inspection.rpcCalls.filter((c) => c.method === method).map((c) => c.input),
       ).toEqual(expected),
     );
-  const openAsk = async (name: RegExp) => {
-    fireEvent.click(await slot.findByRole("button", { name }));
-    return slot.findByTestId("captain-overview-answer");
-  };
+  const openAsk = async (name: RegExp) => (
+    await U.clickFound(slot, name),
+    slot.findByTestId("captain-overview-answer")
+  );
   const expectClosed = () =>
     waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
-  return { slot, state, section, invalidate, expectRpc, openAsk, expectClosed };
+  return { slot, state, section, sec, invalidate, expectRpc, openAsk, expectClosed };
 }
 
 const seeded: State = {
   asks: [decision, ship],
   tasks: [
-    task({
-      key: "BBP-44",
-      title: "Fix the sidebar",
+    tRow("BBP-44", "Fix the sidebar", crew("working", "Review", "thr_busy"), {
       status: "in_review",
       ready: true,
-      crew: crew("working", "Review", { threadId: "thr_busy" }),
     }),
     task(),
-    task({ key: "BBP-43", title: "Cache the builds", status: "todo", crew: null }),
+    tRow("BBP-43", "Cache the builds", null, { status: "todo" }),
   ],
   files: [file("CAPTAIN.md"), file("CREW.md"), file("briefs/BBP-43.md")],
 };
 
-const btn = (root: HTMLElement, name: string | RegExp) =>
-  within(root).getByRole("button", { name });
-const findBtn = (root: HTMLElement, name: string | RegExp) =>
-  within(root).findByRole("button", { name });
-const clickBtn = (root: HTMLElement, name: string | RegExp) => fireEvent.click(btn(root, name));
-const expanded = (el: Element) => el.getAttribute("aria-expanded");
 const sectionToggle = (sec: HTMLElement, name: string) =>
   within(sec).getAllByRole("button", { name: new RegExp(name, "u") })[0]!;
 const tasksExpanded = async (opts?: Parameters<typeof render>[1]) =>
-  expanded(sectionToggle(await render(seeded, opts).section("Tasks"), "Tasks"));
-const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } });
-
-function openOther(answer: HTMLElement) {
-  clickBtn(answer, "Other…");
-  return within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
-}
+  U.expanded(sectionToggle(await render(seeded, opts).section("Tasks"), "Tasks"));
+const openOther = (answer: HTMLElement) => (
+  U.clickBtn(answer, "Other…"),
+  within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement
+);
 
 /** A tab whose asks and answer replies a test controls. */
 const answering = (rpc: { asks: () => QueueItem[]; resolveAsk?: (input: unknown) => unknown }) =>
@@ -196,10 +181,11 @@ const answering = (rpc: { asks: () => QueueItem[]; resolveAsk?: (input: unknown)
 /** Leave no ask open for the next test: the open ask outlives a remount on purpose. */
 async function closeOpenAsk() {
   cleanup();
-  const row = await answering({ asks: () => [decision] }).slot.findByRole("button", {
-    name: /Pick the cache backend/u,
-  });
-  if (expanded(row) === "true") fireEvent.click(row);
+  const row = await U.findBtn(
+    answering({ asks: () => [decision] }).slot,
+    /Pick the cache backend/u,
+  );
+  if (U.expanded(row) === "true") fireEvent.click(row);
 }
 
 test("the tab shows only on a live Captain's thread", async () => {
@@ -220,49 +206,50 @@ test("the tab shows only on a live Captain's thread", async () => {
   }
 });
 
-test("Needs you, Tasks and Drive list their items with counts and sublines", async () => {
-  const { section } = render(seeded);
+test("Needs you, Tasks and Drive list their items with counts, sublines, and plugin scope", async () => {
+  const { slot, section } = render(seeded);
+  const root = await slot.findByTestId("captain-overview");
+  expect(root.getAttribute("data-bb-plugin")).toBe("captain");
+  expect(root.hasAttribute("data-bb-plugin-scope-captain")).toBe(true);
+
   const needs = await section("Needs you");
   await within(needs).findByText("Pick the cache backend");
-  for (const text of ["Needs you2", "BBP-43 · Decision", "BBP-44 · Ready to ship", "3d"])
-    expect(needs.textContent).toContain(text);
+  U.hasText(needs, "Needs you2", "BBP-43 · Decision", "BBP-44 · Ready to ship", "3d");
 
   const tasks = await section("Tasks");
   await within(tasks).findByText("Fix the sidebar");
-  expect(tasks.textContent).toContain("Tasks3");
+  U.hasText(tasks, "Tasks3", "BBP-43 Cache the builds");
   // One line a task: the status and crew state are in the row's tooltip, not under it.
-  const rowTitle = (key: string) =>
+  const rowTitle = (k: string) =>
     within(tasks)
-      .getByRole("link", { name: new RegExp(`^${key} `, "u") })
+      .getByRole("link", { name: new RegExp(`^${k} `, "u") })
       .getAttribute("title");
   expect(rowTitle("BBP-44")).toBe("BBP-44 Fix the sidebar\nReady to ship · Review working");
   expect(rowTitle("GAME-5")).toBe("GAME-5 Verify Unity builds\nIn progress · Implement idle");
   expect(rowTitle("BBP-43")).toBe("BBP-43 Cache the builds\nTodo");
-  expect(tasks.textContent).not.toContain("Ready to ship");
-  expect(tasks.textContent).not.toContain("In progress");
-  expect(tasks.textContent).toContain("BBP-43 Cache the builds");
+  U.noText(tasks, "Ready to ship", "In progress");
+  expect(
+    within(tasks)
+      .getByRole("link", { name: /BBP-44 Fix the sidebar/u })
+      .getAttribute("href"),
+  ).toBe("/plugins/scott-tasks/tasks/task/BBP-44");
+  // A task without crew has no thread link.
+  expect(U.queryBtn(slot, /BBP-43's/u)).toBeNull();
 
   const drive = await section("Drive");
-  await findBtn(drive, "Open briefs/BBP-43.md");
-  expect(drive.textContent).toContain("Drive3");
-  expect(drive.textContent).toContain("BBP-43.mdbriefs");
+  await U.findBtn(drive, "Open briefs/BBP-43.md");
+  U.hasText(drive, "Drive3", "BBP-43.mdbriefs");
 });
 
-test("a task opens in Tasks, and its crew thread from the row's link", async () => {
+test("rows and cards open their targets, and without an external target ↗ shows Info", async () => {
   const { slot } = render(seeded);
-  const row = await slot.findByRole("link", { name: /BBP-44 Fix the sidebar/u });
-  expect(row.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-44");
-  // A task without crew has no thread link.
-  expect(slot.queryByRole("button", { name: /BBP-43's/u })).toBeNull();
-});
-
-test("rows and cards open their targets", async () => {
-  const { slot } = render(seeded);
-  fireEvent.click(
-    await slot.findByRole("button", { name: "Open BBP-44's Review thread, working" }),
-  );
-  fireEvent.click(await slot.findByRole("button", { name: "Open briefs/BBP-43.md" }));
-  fireEvent.click(await slot.findByRole("button", { name: "Open the Drive folder" }));
+  for (const name of [
+    "Open BBP-44's Review thread, working",
+    "Open briefs/BBP-43.md",
+    "Open the Drive folder",
+  ]) {
+    await U.clickFound(slot, name);
+  }
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "toThread", threadId: "thr_busy" },
     {
@@ -280,6 +267,11 @@ test("rows and cards open their targets", async () => {
       },
     },
   ]);
+  cleanup();
+
+  const noExt = render(seeded, { external: false }).slot;
+  await U.clickFound(noExt, "Show the Drive in Info");
+  expect(noExt.inspection.experimental_panelCalls).toEqual([{ method: "selectTab", key: "info" }]);
 });
 
 test("a steps ask opens the same stepper as the banner, with no Other…", async () => {
@@ -295,58 +287,50 @@ test("a steps ask opens the same stepper as the banner, with no Other…", async
   });
   const { openAsk, expectRpc } = render({ ...seeded, asks: [stepsAsk] });
   const answer = await openAsk(/Set up the Convex project/u);
-  expect(answer.textContent).toContain("Step 1 of 2");
-  expect(within(answer).queryByRole("button", { name: "Other…" })).toBeNull();
-  clickBtn(answer, "Done");
+  U.hasText(answer, "Step 1 of 2");
+  expect(U.queryBtn(answer, "Other…")).toBeNull();
+  U.clickBtn(answer, "Done");
   await expectRpc("moveSteps", [
     { askId: "a9", at: 0, mark: { index: 0, outcome: { kind: "done" } } },
   ]);
 });
 
-test("without an external file target, ↗ shows bb's Info tab instead", async () => {
-  const { slot } = render(seeded, { external: false });
-  fireEvent.click(await slot.findByRole("button", { name: "Show the Drive in Info" }));
-  expect(slot.inspection.experimental_panelCalls).toEqual([{ method: "selectTab", key: "info" }]);
-});
-
-test("an ask opens the banner's answer controls, and answering sends it", async () => {
+test("an ask opens the banner's answer controls, and answering or deferring closes it", async () => {
   const { slot, openAsk, expectRpc, expectClosed } = render(seeded);
   const answer = await openAsk(/Pick the cache backend/u);
-  expect(answer.textContent).toContain("Builds re-download deps.");
-  expect(btn(answer, /Redis/u).textContent).toContain("Recommended");
-  expect(btn(answer, "Other…")).not.toBeNull();
-  clickBtn(answer, /SQLite/u);
+  U.hasText(answer, "Builds re-download deps.");
+  U.hasText(U.btn(answer, /Redis/u), "Recommended");
+  expect(U.btn(answer, "Other…")).not.toBeNull();
+  U.clickBtn(answer, /SQLite/u);
   await expectRpc("resolveAsk", [{ askId: "a1", answer: "SQLite" }]);
-  fireEvent.click(slot.getByRole("button", { name: /Pick the cache backend/u }));
+  U.clickBtn(slot, /Pick the cache backend/u);
   await expectClosed();
+  cleanup();
+
+  const deferred = render(seeded);
+  U.clickBtn(await deferred.openAsk(/Pick the cache backend/u), "Remind me later");
+  await deferred.expectRpc("defer", [{ captainId: CAPTAIN, key: "ask:a1", action: "later" }]);
+  await deferred.expectClosed();
 });
 
-test("Remind me later defers an ask and closes its answer panel", async () => {
-  const { openAsk, expectRpc, expectClosed } = render(seeded);
-  clickBtn(await openAsk(/Pick the cache backend/u), "Remind me later");
-  await expectRpc("defer", [{ captainId: CAPTAIN, key: "ask:a1", action: "later" }]);
-  await expectClosed();
-});
-
-test("sections collapse and stay collapsed for that thread", async () => {
+test("sections collapse and stay collapsed for that thread, including legacy Threads key", async () => {
   const first = render(seeded);
   const toggle = sectionToggle(await first.section("Tasks"), "Tasks");
-  expect(expanded(toggle)).toBe("true");
+  expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
-  expect(expanded(toggle)).toBe("false");
+  expect(U.expanded(toggle)).toBe("false");
   expect(first.slot.queryByText("Fix the sidebar")).toBeNull();
   cleanup();
 
   const again = render(seeded);
-  expect(expanded(sectionToggle(await again.section("Tasks"), "Tasks"))).toBe("false");
+  expect(U.expanded(sectionToggle(await again.section("Tasks"), "Tasks"))).toBe("false");
   await within(await again.section("Needs you")).findByText("Pick the cache backend");
   cleanup();
 
   // Another Captain's Overview keeps its own state.
   expect(await tasksExpanded({ threadId: "thr_other" })).toBe("true");
-});
+  cleanup();
 
-test("a Threads section collapsed before Tasks replaced it stays collapsed", async () => {
   window.localStorage.setItem(
     `captain:overview:${CAPTAIN}`,
     JSON.stringify({ needs: false, threads: true, drive: false }),
@@ -354,84 +338,52 @@ test("a Threads section collapsed before Tasks replaced it stays collapsed", asy
   expect(await tasksExpanded()).toBe("false");
 });
 
-test("an ask or a crew change refreshes its section", async () => {
-  const { state, section, invalidate } = render({ ...seeded, asks: [decision], tasks: [task()] });
-  const needs = await section("Needs you");
-  await within(needs).findByText("Pick the cache backend");
-
-  state.asks = [decision, ship];
-  await invalidate(asksTag(CAPTAIN));
-  await within(needs).findByText("Ship the sidebar fix");
-
-  state.asks = [ship];
-  await invalidate(asksTag(CAPTAIN));
-  await waitFor(() => expect(within(needs).queryByText("Pick the cache backend")).toBeNull());
-});
-
-test("a crew change refreshes the tasks: their order and their crew's state", async () => {
+test("ask and crew changes refresh Needs you and Tasks (order and crew state)", async () => {
   const review = task({ key: "BBP-43", title: "Review the cache", status: "in_review" });
   const work = task({ key: "GAME-5", title: "Verify Unity builds" });
-  const { state, section, invalidate } = render({ ...seeded, tasks: [review, work] });
-  const tasks = await section("Tasks");
-  await within(tasks).findByText("Review the cache");
-  const rowNames = () =>
-    within(tasks)
-      .getAllByRole("link")
-      .map((r) => r.textContent?.slice(0, 6));
-  expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
+  const { state, sec, invalidate } = render({ ...seeded, asks: [decision], tasks: [review, work] });
+  const { q: needs } = await sec("Needs you");
+  await needs.findByText("Pick the cache backend");
+  state.asks = [decision, ship];
+  await invalidate(asksTag(CAPTAIN));
+  await needs.findByText("Ship the sidebar fix");
+  state.asks = [ship];
+  await invalidate(asksTag(CAPTAIN));
+  await waitFor(() => expect(needs.queryByText("Pick the cache backend")).toBeNull());
 
+  const { q: tasks } = await sec("Tasks");
+  await tasks.findByText("Review the cache");
+  const rowNames = () => tasks.getAllByRole("link").map((r) => r.textContent?.slice(0, 6));
+  expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
   // The server orders ready to ship first, then in review.
-  state.tasks = [
-    { ...work, ready: true, crew: crew("working", "Implement", { threadId: "thr_crew1" }) },
-    review,
-  ];
+  state.tasks = [{ ...work, ready: true, crew: crew("working", "Implement", "thr_crew1") }, review];
   await invalidate(crewTag(CAPTAIN));
   await waitFor(() => expect(rowNames()).toEqual(["GAME-5", "BBP-43"]));
-  expect(
-    within(tasks)
-      .getByRole("link", { name: /^GAME-5 /u })
-      .getAttribute("title"),
-  ).toBe("GAME-5 Verify Unity builds\nReady to ship · Implement working");
+  expect(U.attr(tasks.getByRole("link", { name: /^GAME-5 /u }), "title")).toBe(
+    "GAME-5 Verify Unity builds\nReady to ship · Implement working",
+  );
 });
 
-test("a crew that errored or needs input names its state", async () => {
+test("a crew that errored or needs input names its state and puts status in the shared tooltip", async () => {
   const { slot } = render({
     ...seeded,
     tasks: [
-      task({ key: "BBP-50", crew: crew("errored", "Review", { threadId: "thr_err" }) }),
-      task({ key: "BBP-51", crew: crew("needs-input", "Implement", { threadId: "thr_ask" }) }),
+      task({ key: "BBP-50", crew: crew("errored", "Review", "thr_err") }),
+      task({ key: "BBP-51", crew: crew("needs-input", "Implement", "thr_ask") }),
       task({ key: "BBP-52" }),
     ],
   });
-  expect(
-    await slot.findByRole("button", { name: "Open BBP-50's Review thread, errored" }),
-  ).toBeTruthy();
-  expect(
-    slot.getByRole("button", { name: "Open BBP-51's Implement thread, needs input" }),
-  ).toBeTruthy();
-  expect(slot.getByRole("button", { name: "Open BBP-52's Implement thread, idle" })).toBeTruthy();
-});
-
-test("a task's status is the link's description and the crew button's tooltip, not the row's name", async () => {
-  const { slot } = render({
-    ...seeded,
-    tasks: [task({ key: "BBP-50", crew: crew("errored", "Review", { threadId: "thr_err" }) })],
-  });
   const tooltip = "BBP-50 Verify Unity builds\nIn progress · Review errored";
-  const link = await slot.findByRole("link", { name: "BBP-50 Verify Unity builds" });
+  const button = await U.findBtn(slot, "Open BBP-50's Review thread, errored");
+  expect(U.btn(slot, "Open BBP-51's Implement thread, needs input")).toBeTruthy();
+  expect(U.btn(slot, "Open BBP-52's Implement thread, idle")).toBeTruthy();
+  const link = slot.getByRole("link", { name: "BBP-50 Verify Unity builds" });
   expect(link.getAttribute("title")).toBe(tooltip);
-  const button = slot.getByRole("button", { name: "Open BBP-50's Review thread, errored" });
   // Button takes no title; hovering it shows the nearest ancestor's.
   expect(button.closest("[title]")?.getAttribute("title")).toBe(tooltip);
   const row = link.closest("li")!;
   expect(row.hasAttribute("title")).toBe(false);
   expect(row.contains(button.closest("[title]"))).toBe(true);
-});
-
-test("a denied team clears the task list without claiming there are other results", async () => {
-  const tasks = await render({ ...seeded, tasks: [], unavailable: ["rampage"] }).section("Tasks");
-  await within(tasks).findByText("Couldn't load rampage");
-  expect(tasks.querySelector("a")).toBeNull();
 });
 
 test.each([
@@ -453,59 +405,66 @@ test.each([
     "Tasks3",
     "Couldn't load rampage · the other repos are listed",
   ],
-] as [string, Partial<State>, string, string][])(
+  [
+    "a denied team clears the task list without claiming there are other results",
+    { tasks: [], unavailable: ["rampage"] },
+    null,
+    "Couldn't load rampage",
+  ],
+] as [string, Partial<State>, string | null, string][])(
   "%s",
   async (_name, patch, countText, noteText) => {
-    const tasks = await render({ ...seeded, ...patch }).section("Tasks");
-    await within(tasks).findByText("Fix the sidebar");
-    expect(tasks.textContent).toContain(countText);
-    expect(within(tasks).getByText(noteText)).not.toBeNull();
+    const { el, q } = await render({ ...seeded, ...patch }).sec("Tasks");
+    await q.findByText(countText ? "Fix the sidebar" : noteText);
+    if (countText) {
+      U.hasText(el, countText);
+      expect(q.getByText(noteText)).not.toBeNull();
+    } else {
+      expect(el.querySelector("a")).toBeNull();
+    }
   },
 );
 
-test("retrying unavailable crew keeps the tasks listed and restores crew links", async () => {
-  const { state, section } = render({
+test("retrying unavailable crew, failed first read, and failed refresh keep or restore rows", async () => {
+  const crewView = render({
     ...seeded,
-    tasks: seeded.tasks.map((item) => ({ ...item, crew: null })),
+    tasks: seeded.tasks.map((i) => ({ ...i, crew: null })),
     crewError: "bb did not answer",
   });
-  const tasks = await section("Tasks");
-  await within(tasks).findByText("Crew unavailable · bb did not answer");
-  expect(within(tasks).getByText("Fix the sidebar")).not.toBeNull();
-  state.crewError = null;
-  state.tasks = seeded.tasks;
-  clickBtn(tasks, "Retry");
-  await findBtn(tasks, "Open BBP-44's Review thread, working");
-  expect(within(tasks).queryByText(/Crew unavailable/u)).toBeNull();
+  const { el: crewEl, q: crewQ } = await crewView.sec("Tasks");
+  await crewQ.findByText("Crew unavailable · bb did not answer");
+  expect(crewQ.getByText("Fix the sidebar")).not.toBeNull();
+  crewView.state.crewError = null;
+  crewView.state.tasks = seeded.tasks;
+  U.clickBtn(crewEl, "Retry");
+  await U.findBtn(crewEl, "Open BBP-44's Review thread, working");
+  expect(crewQ.queryByText(/Crew unavailable/u)).toBeNull();
+  cleanup();
+
+  const failView = render({ ...seeded, failing: new Set(["tasks"]) });
+  const { el: tasksEl, q: tasksQ } = await failView.sec("Tasks");
+  await tasksQ.findByText(/Couldn't load · tasks unavailable/u);
+  failView.state.failing = new Set();
+  U.clickBtn(tasksEl, "Retry");
+  await tasksQ.findByText("Fix the sidebar");
+  expect(tasksQ.queryByRole("status")).toBeNull();
+  cleanup();
+
+  const refreshView = render({ ...seeded });
+  const { q: needsQ } = await refreshView.sec("Needs you");
+  await needsQ.findByText("Pick the cache backend");
+  refreshView.state.failing = new Set(["asks"]);
+  await refreshView.invalidate(asksTag(CAPTAIN));
+  await needsQ.findByText(/Couldn't refresh · asks unavailable/u);
+  expect(needsQ.getByText("Pick the cache backend")).not.toBeNull();
 });
 
-test("a failed first read says so with Retry, and Retry loads it", async () => {
-  const { state, section } = render({ ...seeded, failing: new Set(["tasks"]) });
-  const tasks = await section("Tasks");
-  await within(tasks).findByText(/Couldn't load · tasks unavailable/u);
-  state.failing = new Set();
-  clickBtn(tasks, "Retry");
-  await within(tasks).findByText("Fix the sidebar");
-  expect(within(tasks).queryByRole("status")).toBeNull();
-});
-
-test("a failed refresh keeps the loaded rows, labelled as not refreshed", async () => {
-  const { state, section, invalidate } = render({ ...seeded });
-  const needs = await section("Needs you");
-  await within(needs).findByText("Pick the cache backend");
-  state.failing = new Set(["asks"]);
-  await invalidate(asksTag(CAPTAIN));
-  await within(needs).findByText(/Couldn't refresh · asks unavailable/u);
-  expect(within(needs).getByText("Pick the cache backend")).not.toBeNull();
-});
-
-test("offline, each section says so instead of pulsing", async () => {
+test("offline, each section says so instead of pulsing; browser offline labels loaded rows", async () => {
   const drive = await render(seeded, { connection: "reconnecting" }).section("Drive");
   await within(drive).findByText(/^Offline/u);
-  expect(btn(drive, "Retry")).not.toBeNull();
-});
+  expect(U.btn(drive, "Retry")).not.toBeNull();
+  cleanup();
 
-test("the browser going offline labels loaded rows before bb's socket notices", async () => {
   const needs = await render(seeded).section("Needs you");
   await within(needs).findByText("Pick the cache backend");
   Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
@@ -521,24 +480,37 @@ test("the browser going offline labels loaded rows before bb's socket notices", 
   await waitFor(() => expect(within(needs).queryByText(/^Offline/u)).toBeNull());
 });
 
-test("Needs you counts and lists the banner's queue: an ask under Later is left out", async () => {
-  const needs = await render({ ...seeded, asks: [decision, snoozed(ship)] }).section("Needs you");
-  await within(needs).findByText("Pick the cache backend");
-  expect(needs.textContent).toContain("Needs you1");
-  expect(within(needs).queryByText("Ship the sidebar fix")).toBeNull();
+test("Needs you excludes Later asks and folds past five calm rows while keeping ship rows visible", async () => {
+  const { el, q } = await render({ ...seeded, asks: [decision, snoozed(ship)] }).sec("Needs you");
+  await q.findByText("Pick the cache backend");
+  U.hasText(el, "Needs you1");
+  expect(q.queryByText("Ship the sidebar fix")).toBeNull();
+  cleanup();
+
+  const many = Array.from({ length: 7 }, (_, i): QueueItem =>
+    ask({ id: `a${i + 10}`, text: `Decide thing ${i}`, since: NOW - (10 - i) * 60_000 }),
+  );
+  const { q: folded } = await render({ asks: [...many, ship] }).sec("Needs you");
+  const more = await folded.findByTestId("captain-needs-more");
+  expect(more.textContent).toBe("Show 3 more");
+  expect(folded.getByText("Ship the sidebar fix")).toBeTruthy();
+  expect(folded.queryByText("Decide thing 6")).toBeNull();
+  fireEvent.click(more);
+  expect(folded.getByText("Decide thing 6")).toBeTruthy();
+  expect(more.textContent).toBe("Show fewer");
 });
 
 test("answering: no number shortcuts, Other… sends once, and focus stays in the panel as the ask leaves", async () => {
-  const pending = deferred<{ state: string; warnings: unknown[] }>();
+  const pending = A.deferred<{ state: string; warnings: unknown[] }>();
   let asks: QueueItem[] = [decision];
   const { section, invalidate, openAsk, expectRpc, expectClosed } = answering({
     asks: () => asks,
     resolveAsk: () => pending.promise,
   });
   const answer = await openAsk(/Pick the cache backend/u);
-  expect(btn(answer, /Redis/u).hasAttribute("aria-keyshortcuts")).toBe(false);
+  expect(U.btn(answer, /Redis/u).hasAttribute("aria-keyshortcuts")).toBe(false);
   const box = openOther(answer);
-  type(box, "Valkey");
+  U.change(box, "Valkey");
   fireEvent.submit(box.closest("form")!);
   fireEvent.submit(box.closest("form") ?? document.createElement("form"));
   await expectRpc("resolveAsk", [{ askId: "a1", answer: "Valkey" }]);
@@ -565,13 +537,13 @@ test("a refused Other… answer keeps its draft for the next try", async () => {
   });
   const answer = await openAsk(/Pick the cache backend/u);
   const box = openOther(answer);
-  type(box, "Valkey");
+  U.change(box, "Valkey");
   fireEvent.submit(box.closest("form")!);
   await within(answer).findByText(/the Captain is not running/u);
   const again = openOther(answer);
   expect(again.value).toBe("Valkey");
   // Escape drops the draft, so no other test starts with it.
-  fireEvent.keyDown(again, { key: "Escape" });
+  U.key(again, "Escape");
   await closeOpenAsk();
 });
 
@@ -592,40 +564,38 @@ test.each([
   ],
 ] as const)("%s", async (_name, state, buttonName, countText, checkNotEmpty) => {
   const drive = await render(state).section("Drive");
-  await findBtn(drive, buttonName);
+  await U.findBtn(drive, buttonName);
   if (checkNotEmpty) expect(within(drive).queryByText("The Drive is empty.")).toBeNull();
-  expect(drive.textContent).toContain(countText);
+  U.hasText(drive, countText);
 });
 
-test("each section has an empty state", async () => {
+test("each section has an empty state, and a hidden tab reads nothing", async () => {
   const { slot } = render();
-  await slot.findByText("Nothing needs you.");
-  await slot.findByText(/No open tasks for this Captain\..*take over one made elsewhere/u);
-  await slot.findByText("The Drive is empty.");
-  await slot.findByText(/Ask the Captain to set a routine/u);
+  for (const text of [
+    "Nothing needs you.",
+    /No open tasks for this Captain\..*take over one made elsewhere/u,
+    "The Drive is empty.",
+    /Ask the Captain to set a routine/u,
+  ]) {
+    await slot.findByText(text);
+  }
+  cleanup();
+
+  const hidden = render({}, { tabVisible: false }).slot;
+  await U.settle();
+  expect(hidden.inspection.rpcCalls).toEqual([]);
 });
 
 test("Routines sits between Tasks and Drive, and a failed routines read leaves the others loaded", async () => {
   const { slot, section } = render({ ...seeded, failing: new Set(["routines"]) });
-  await findBtn(await section("Drive"), "Open briefs/BBP-43.md");
-  const order = [...slot.container.querySelectorAll("section[data-section]")].map((node) =>
-    node.getAttribute("data-section"),
-  );
-  expect(order).toEqual(["needs", "tasks", "routines", "drive"]);
+  await U.findBtn(await section("Drive"), "Open briefs/BBP-43.md");
+  expect(
+    [...slot.container.querySelectorAll("section[data-section]")].map((n) =>
+      n.getAttribute("data-section"),
+    ),
+  ).toEqual(["needs", "tasks", "routines", "drive"]);
   await within(await section("Routines")).findByText(/Couldn't load · routines unavailable/u);
   await within(await section("Tasks")).findByText("Fix the sidebar");
-});
-
-test("a hidden tab reads nothing", async () => {
-  const { slot } = render({}, { tabVisible: false });
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(slot.inspection.rpcCalls).toEqual([]);
-});
-
-test("the root carries the plugin-scope attribute beside its plugin label", async () => {
-  const root = await render(seeded).slot.findByTestId("captain-overview");
-  expect(root.getAttribute("data-bb-plugin")).toBe("captain");
-  expect(root.hasAttribute("data-bb-plugin-scope-captain")).toBe(true);
 });
 
 test("an open ask stays open when bb remounts the tab", async () => {
@@ -633,36 +603,52 @@ test("an open ask stays open when bb remounts the tab", async () => {
   cleanup();
 
   const { slot, expectClosed } = render(seeded);
-  const answer = await slot.findByTestId("captain-overview-answer");
-  expect(answer.closest("li")?.textContent).toContain("Ship the sidebar fix");
+  U.hasText(
+    (await slot.findByTestId("captain-overview-answer")).closest("li")!,
+    "Ship the sidebar fix",
+  );
   // Close it, so no other test starts with it open.
-  fireEvent.click(slot.getByRole("button", { name: /Ship the sidebar fix/u }));
+  U.clickBtn(slot, /Ship the sidebar fix/u);
   await expectClosed();
 });
 
-test("snoozed asks and crew fold under Snoozed, each with its wake time and Unsnooze", async () => {
-  const blocked = makeBlocked({
+test("snoozed asks and crew fold under Snoozed with wake times, Unsnooze, and Unsnooze all", async () => {
+  const blocked = A.makeBlocked({
     threadId: "thr_crew9",
     title: "Approve the deploy",
     task: "BBP-9",
     since: NOW - 60_000,
     snoozedUntil: NOW + 7_200_000,
   });
-  const { section, expectRpc } = render({ asks: [snoozed()], crew: [blocked] });
-  const needs = await section("Needs you");
-  await within(needs).findByText("Nothing needs you.");
-  const toggle = await findBtn(needs, /Snoozed\s*2/u);
-  expect(expanded(toggle)).toBe("false");
-  expect(within(needs).queryByText("Pick the cache backend")).toBeNull();
-  act(() => toggle.click());
-  const rows = within(needs).getAllByRole("listitem");
+  const first = render({ asks: [snoozed()], crew: [blocked] });
+  const { el, q } = await first.sec("Needs you");
+  await q.findByText("Nothing needs you.");
+  const toggle = await U.findBtn(el, /Snoozed\s*2/u);
+  expect(U.expanded(toggle)).toBe("false");
+  expect(q.queryByText("Pick the cache backend")).toBeNull();
+  fireEvent.click(toggle);
+  const rows = q.getAllByRole("listitem");
   // The soonest back first, each saying until when.
-  expect(rows.map((row) => row.textContent)).toEqual([
+  expect(rows.map((r) => r.textContent)).toEqual([
     expect.stringMatching(/Pick the cache backend.*BBP-43 · until/u),
     expect.stringMatching(/Implement needs you: Approve the deploy.*BBP-9 · until/u),
   ]);
-  act(() => btn(rows[0]!, /Unsnooze/u).click());
-  await expectRpc("defer", [{ captainId: CAPTAIN, key: "ask:a1", action: "later", until: null }]);
+  U.clickBtn(rows[0]!, /Unsnooze/u);
+  await first.expectRpc("defer", [
+    { captainId: CAPTAIN, key: "ask:a1", action: "later", until: null },
+  ]);
+  cleanup();
+
+  const all = render({ asks: [snoozed(decision, 1), snoozed(ship, 2)] });
+  const needs = await all.section("Needs you");
+  const allToggle = await U.findBtn(needs, /Snoozed\s*2/u);
+  // Snoozed's open state is kept per Captain across remounts, so an earlier test may have opened it.
+  if (U.expanded(allToggle) === "false") fireEvent.click(allToggle);
+  U.clickBtn(needs, "Unsnooze all");
+  await all.expectRpc("defer", [
+    { captainId: CAPTAIN, key: "ask:a1", action: "later", until: null },
+    { captainId: CAPTAIN, key: "ask:a2", action: "later", until: null },
+  ]);
 });
 
 test.each([
@@ -679,114 +665,41 @@ test.each([
   const needs = await render({ asks: [snoozed()] }).section("Needs you");
   const header = sectionToggle(needs, "Needs you");
   if (!beforeMount) {
-    if (expanded(header) === "true") fireEvent.click(header);
-    expect(expanded(header)).toBe("false");
+    if (U.expanded(header) === "true") fireEvent.click(header);
+    expect(U.expanded(header)).toBe("false");
     act(() => revealSnoozed(CAPTAIN));
   }
-  await waitFor(() => expect(expanded(header)).toBe("true"));
+  await waitFor(() => expect(U.expanded(header)).toBe("true"));
   if (!beforeMount) {
-    expect(expanded(await findBtn(needs, /Snoozed\s*1/u))).toBe("true");
+    expect(U.expanded(await U.findBtn(needs, /Snoozed\s*1/u))).toBe("true");
     expect(within(needs).getByText("Pick the cache backend")).toBeTruthy();
   }
 });
 
-test("Unsnooze all brings every snoozed item back", async () => {
-  const { section, expectRpc } = render({ asks: [snoozed(decision, 1), snoozed(ship, 2)] });
-  const needs = await section("Needs you");
-  const toggle = await findBtn(needs, /Snoozed\s*2/u);
-  // Snoozed's open state is kept per Captain across remounts, so an earlier test may have opened it.
-  if (expanded(toggle) === "false") act(() => toggle.click());
-  act(() => btn(needs, "Unsnooze all").click());
-  await expectRpc("defer", [
-    { captainId: CAPTAIN, key: "ask:a1", action: "later", until: null },
-    { captainId: CAPTAIN, key: "ask:a2", action: "later", until: null },
-  ]);
-});
-
 test("the banner's Other… draft shows in the Overview's Other…, live", async () => {
-  const { slot: bar } = renderCaptainBanner(banner, { asks: [decision] });
+  const { slot: bar } = A.renderCaptainBanner(banner, { asks: [decision] });
   await bar.findByTestId("captain-needs-you");
   const barBox = openOther(bar.container);
-  type(barBox, "Redis, but");
+  U.change(barBox, "Redis, but");
   const answer = await answering({ asks: () => [decision] }).openAsk(/Pick the cache backend/u);
   // A draft opens Other… in place, on the banner's words.
   const box = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
   expect(box.value).toBe("Redis, but");
-  type(box, "Redis, but shared");
+  U.change(box, "Redis, but shared");
   expect(barBox.value).toBe("Redis, but shared");
-  fireEvent.keyDown(box, { key: "Escape" });
+  U.key(box, "Escape");
   await closeOpenAsk();
 });
 
-test("past five calm rows Needs you folds behind Show N more; ship rows never fold", async () => {
-  const many = Array.from({ length: 7 }, (_, index): QueueItem =>
-    ask({
-      id: `a${index + 10}`,
-      text: `Decide thing ${index}`,
-      since: NOW - (10 - index) * 60_000,
-    }),
-  );
-  const needs = await render({ asks: [...many, ship] }).section("Needs you");
-  const more = await within(needs).findByTestId("captain-needs-more");
-  expect(more.textContent).toBe("Show 3 more");
-  expect(within(needs).getByText("Ship the sidebar fix")).toBeTruthy();
-  expect(within(needs).queryByText("Decide thing 6")).toBeNull();
-  act(() => more.click());
-  expect(within(needs).getByText("Decide thing 6")).toBeTruthy();
-  expect(more.textContent).toBe("Show fewer");
-});
-
-test("an option's detail shows under its label in the Overview", async () => {
-  const detailed: QueueItem = { ...decision, optionDetails: ["Shared by every builder", null] };
-  const answer = await answering({ asks: () => [detailed] }).openAsk(/Pick the cache backend/u);
-  const redis = btn(answer, /Redis/u);
-  expect(redis.textContent).toContain("Shared by every builder");
+test("an option's detail shows under its label, and a plan ask shows its plan and sends feedback", async () => {
+  const answer = await answering({
+    asks: () => [{ ...decision, optionDetails: ["Shared by every builder", null] }],
+  }).openAsk(/Pick the cache backend/u);
+  const redis = U.btn(answer, /Redis/u);
+  U.hasText(redis, "Shared by every builder");
   expect(redis.getAttribute("aria-description")).toContain("Shared by every builder");
   await closeOpenAsk();
-});
 
-test("a working crew row ticks its elapsed time; a crew that reported says it waits on the Captain", async () => {
-  const working = task({
-    key: "BBP-60",
-    title: "Port the build",
-    crew: crew("working", "Implement", { threadId: "thr_w", since: Date.now() - 65_000 }),
-  });
-  const reported = task({
-    key: "BBP-61",
-    title: "Fix the flake",
-    crew: reportedCrew("Implement", "thr_r"),
-  });
-  const tasksSection = await render({ tasks: [working, reported] }).section("Tasks");
-  const clock = await waitFor(() => {
-    const found = tasksSection.querySelector("[data-captain-elapsed]");
-    if (found === null) throw new Error("no elapsed time");
-    return found;
-  });
-  expect(clock.textContent).toMatch(/^1m 0\ds$/u);
-  const before = clock.textContent;
-  await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
-  expect(
-    btn(tasksSection, "Open BBP-61's Implement thread, waiting on Captain").className,
-  ).toContain("text-timeline-accent");
-  expect(tasksSection.textContent).toContain("10m ago");
-});
-
-test("a ready task whose crew reported waits on ship, not on the Captain", async () => {
-  const ready = task({
-    key: "BBP-62",
-    title: "Ship the share button",
-    ready: true,
-    status: "in_review",
-    crew: reportedCrew("Review", "thr_s"),
-  });
-  const tasksSection = await render({ tasks: [ready] }).section("Tasks");
-  const crewButton = await findBtn(tasksSection, "Open BBP-62's Review thread, idle");
-  expect(crewButton.className).not.toContain("text-timeline-accent");
-  expect(tasksSection.textContent).not.toContain("waiting on Captain");
-  expect(tasksSection.textContent).not.toContain("ago");
-});
-
-test("a plan ask shows its plan with Approve, Request changes and Hold, and sends feedback", async () => {
   const plan = ask({
     id: "a9",
     askKind: "plan",
@@ -794,17 +707,56 @@ test("a plan ask shows its plan with Approve, Request changes and Hold, and send
     detail: "1. Add the kind.\n2. Render the banner.",
     options: ["Approve", "Request changes", "Hold"],
   });
-  const { openAsk, expectRpc } = answering({ asks: () => [plan] });
-  const answer = await openAsk(/Approve the plan for plan asks/u);
-  expect(answer.textContent).toContain("Render the banner.");
-  expect(within(answer).queryByRole("button", { name: "Other…" })).toBeNull();
-  expect(within(answer).queryByText("Recommended")).toBeNull();
-  clickBtn(answer, "Request changes");
-  const box = within(answer).getByRole("textbox", { name: "What should change in the plan" });
-  type(box, "Render first.");
-  fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
-  await expectRpc("resolveAsk", [
+  const planView = answering({ asks: () => [plan] });
+  const planAnswer = await planView.openAsk(/Approve the plan for plan asks/u);
+  U.hasText(planAnswer, "Render the banner.");
+  U.noBtns(planAnswer, "Other…");
+  expect(within(planAnswer).queryByText("Recommended")).toBeNull();
+  U.clickBtn(planAnswer, "Request changes");
+  const box = within(planAnswer).getByRole("textbox", { name: "What should change in the plan" });
+  U.change(box, "Render first.");
+  U.key(box, "Enter", { ctrlKey: true });
+  await planView.expectRpc("resolveAsk", [
     { askId: "a9", answer: "Request changes", feedback: "Render first." },
   ]);
   await closeOpenAsk();
+});
+
+test("a working crew row ticks its elapsed time; reported waits on Captain unless ready to ship", async () => {
+  const tasksSection = await render({
+    tasks: [
+      tRow(
+        "BBP-60",
+        "Port the build",
+        crew("working", "Implement", "thr_w", { since: Date.now() - 65_000 }),
+      ),
+      tRow("BBP-61", "Fix the flake", reportedCrew("Implement", "thr_r")),
+    ],
+  }).section("Tasks");
+  const clock = await waitFor(() => {
+    const found = tasksSection.querySelector("[data-captain-elapsed]");
+    if (!found) throw new Error("no elapsed time");
+    return found;
+  });
+  expect(clock.textContent).toMatch(/^1m 0\ds$/u);
+  const before = clock.textContent;
+  await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
+  expect(
+    U.btn(tasksSection, "Open BBP-61's Implement thread, waiting on Captain").className,
+  ).toContain("text-timeline-accent");
+  U.hasText(tasksSection, "10m ago");
+  cleanup();
+
+  const readySection = await render({
+    tasks: [
+      tRow("BBP-62", "Ship the share button", reportedCrew("Review", "thr_s"), {
+        ready: true,
+        status: "in_review",
+      }),
+    ],
+  }).section("Tasks");
+  expect(
+    (await U.findBtn(readySection, "Open BBP-62's Review thread, idle")).className,
+  ).not.toContain("text-timeline-accent");
+  U.noText(readySection, "waiting on Captain", "ago");
 });
