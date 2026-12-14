@@ -165,7 +165,9 @@ function returnFormFocus(captainId: string, form: HTMLElement | null): void {
     (
       (opener?.isConnected ? opener : null) ??
       (edit ? section?.querySelector<HTMLElement>(`[data-routine-edit="${edit}"]`) : null) ??
-      section?.querySelector<HTMLElement>('[aria-label="New routine"], [data-overview-toggle]')
+      // Prefer the header New routine button over the section collapse toggle, which precedes it in DOM order.
+      section?.querySelector<HTMLElement>('[aria-label="New routine"]') ??
+      section?.querySelector<HTMLElement>("[data-overview-toggle]")
     )?.focus();
   });
 }

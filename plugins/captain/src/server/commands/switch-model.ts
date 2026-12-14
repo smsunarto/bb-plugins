@@ -21,10 +21,8 @@ type QueueRow = Awaited<
 
 const DELIVER_FIX = "rerun switch-model with the same arguments to deliver the continuation";
 const ONE_YEAR_MS = 365 * 86400000;
-const listAllChildren = async (bb: CommandDeps["bb"], threadId: string) => [
-  ...(await listChildren(bb, threadId, false)),
-  ...(await listChildren(bb, threadId, true)),
-];
+const listAllChildren = async (bb: CommandDeps["bb"], threadId: string) =>
+  (await Promise.all([listChildren(bb, threadId, false), listChildren(bb, threadId, true)])).flat();
 const recheckDispatch = (bb: CommandDeps["bb"]) => {
   void bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
 };
@@ -531,10 +529,9 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   if (old.archivedAt !== null) await threads.unarchive({ threadId: source });
   if (pending.message) {
     // A failed parent update can leave successor metadata on a source child.
-    const crew = [
-      ...(await listAllChildren(bb, source)),
-      ...(await listAllChildren(bb, successor)),
-    ];
+    const crew = (
+      await Promise.all([listAllChildren(bb, source), listAllChildren(bb, successor)])
+    ).flat();
     await moveCrew(deps, crew, successor, source);
     store.bindMove(successor, source, null, from);
     registry.switched(successor, source);

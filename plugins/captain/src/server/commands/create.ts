@@ -25,12 +25,12 @@ export function oneLine(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
 }
 
-async function resolveCreateProject(
+function validateCreateProject(
   deps: CommandDeps,
   captain: { threadId: string; repos: readonly import("../store.ts").Repo[] },
   address: string,
   blockers: Blocker[],
-) {
+): { id: string } | null {
   const prefix = address.toUpperCase();
   if (deps.native) {
     const matches = captain.repos.filter(
@@ -56,16 +56,7 @@ async function resolveCreateProject(
       fix: `bb captain repo add <project> --tasks ${prefix}`,
     });
   }
-  if (blockers.length > 0) return null;
-  const project = (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
-    (entry) => entry.prefix.toUpperCase() === prefix,
-  );
-  if (!project)
-    blockers.push({
-      reason: `Tasks has no project ${prefix}`,
-      fix: `bb captain repo add <project> --tasks ${prefix}`,
-    });
-  return project ?? null;
+  return null;
 }
 
 /**
@@ -114,20 +105,33 @@ export function createCommand(deps: CommandDeps) {
         { ...options, action: "create tasks" },
         async ({ captain }) => {
           const title = options.title.trim();
+          const address = options.project.trim();
+          const prefix = address.toUpperCase();
           const blockers: Blocker[] =
             title === "" ? [{ reason: "the title is empty", fix: 'pass --title "<title>"' }] : [];
-          const project = await resolveCreateProject(
-            deps,
-            captain,
-            options.project.trim(),
-            blockers,
-          );
-          if (blockers.length > 0 || !project)
-            return refuse("captain create", blockers, options.json);
+          const nativeProject = validateCreateProject(deps, captain, address, blockers);
+          if (blockers.length > 0) return refuse("captain create", blockers, options.json);
+          // Read --description-file before calling Tasks so missing-file errors surface ahead of Tasks lookups.
           const description =
             options["description-file"] === undefined
               ? (options.description ?? "")
               : await readCallerFile(deps.bb, ctx, options["description-file"]);
+          const project =
+            nativeProject ??
+            (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
+              (entry) => entry.prefix.toUpperCase() === prefix,
+            );
+          if (!project)
+            return refuse(
+              "captain create",
+              [
+                {
+                  reason: `Tasks has no project ${prefix}`,
+                  fix: `bb captain repo add <project> --tasks ${prefix}`,
+                },
+              ],
+              options.json,
+            );
           // Create the task. A deadline that fires may still have created it, so that
           // refusal says to look for it before a rerun makes a second one.
           let task;

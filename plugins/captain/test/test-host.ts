@@ -1354,6 +1354,15 @@ export function writeDrive(host: CaptainHost, captainId: string, relPath: string
 
 export function expectNoLeakedSecret(host: CaptainHost, secret: string) {
   const db = host.bb.storage.database();
+  // Scan logical rows too: a secret split across a 4KB SQLite overflow page can miss a raw-file scan.
+  for (const { name } of db
+    .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all()) {
+    const quoted = name.replaceAll('"', '""');
+    expect(JSON.stringify(db.prepare(`SELECT * FROM "${quoted}"`).all()), name).not.toContain(
+      secret,
+    );
+  }
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   for (const suffix of ["", "-wal", "-shm"]) {
     let content = "";
@@ -1363,7 +1372,7 @@ export function expectNoLeakedSecret(host: CaptainHost, secret: string) {
       if (suffix !== "" && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") continue;
       throw error;
     }
-    expect(content).not.toContain(secret);
+    expect(content, `${db.name}${suffix}`).not.toContain(secret);
   }
   expect(JSON.stringify(host.sent)).not.toContain(secret);
   expect(JSON.stringify(host.logs())).not.toContain(secret);

@@ -508,7 +508,10 @@ describe("secret and sudo forms on the banner", () => {
     expectNoLeakedSecret(host, secret);
     const db = host.bb.storage.database();
     db.exec("CREATE TABLE leak_probe (val TEXT)");
-    db.prepare("INSERT INTO leak_probe (val) VALUES (?)").run(secret);
+    // Split the sentinel across a 4KB SQLite overflow page so the raw-file scan alone misses it.
+    db.prepare("INSERT INTO leak_probe (val) VALUES (?)").run(
+      `${"a".repeat(461)}${secret}${"b".repeat(4039)}`,
+    );
     expect(() => expectNoLeakedSecret(host, secret)).toThrow(secret);
 
     const dir = join(host.root, "custom-db");
@@ -516,7 +519,11 @@ describe("secret and sudo forms on the banner", () => {
     const dbPath = join(dir, "custom.sqlite");
     const fakeHost = {
       root: host.root,
-      bb: { storage: { database: () => ({ name: dbPath, exec() {} }) } },
+      bb: {
+        storage: {
+          database: () => ({ name: dbPath, exec() {}, prepare: () => ({ all: () => [] }) }),
+        },
+      },
       sent: [],
       logs: () => [],
     } as unknown as CaptainHost;
