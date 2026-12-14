@@ -1,3 +1,5 @@
+import { nativeSnapshots, type LinkBatch } from "./native-snapshots.ts";
+import { linearUrl } from "../contract/task-url.ts";
 import { mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
 import { pause, projectId, unwrap, type Scope, type Bindings } from "./native-bindings.ts";
@@ -37,6 +39,7 @@ export function nativeTasks(
   store: Store,
   options?: WriteOptions,
 ): TasksClient {
+  const snapshots = nativeSnapshots(client, bindings);
   const writes = nativeWrites(client, bindings, store, options);
   // A detail call must retain the team of the preceding lookup. Never retry an issue on a different team.
   const seen = new Map<string, Map<string, Scope>>();
@@ -48,7 +51,7 @@ export function nativeTasks(
       pause("wrong_team: issue moved, rebind before continuing");
     scopes.set(scope.captainId, scope);
     seen.set(task.id, scopes);
-    return { ...task, projectId: projectId(scope) };
+    return { ...task, url: linearUrl(task.url), projectId: projectId(scope) };
   }
   async function rows<M extends Paged>(method: M, input: object, signal?: AbortSignal) {
     const result = await collectEvidence<Row<M>>(async (cursor) => {
@@ -56,6 +59,35 @@ export function nativeTasks(
       return client[method](args as never, signal) as Promise<Result<M>>;
     });
     return unwrap(result).items;
+  }
+  // Incomplete link evidence may enrich local rows but never remove them.
+  async function readLinks(input: object, signal?: AbortSignal): Promise<LinkBatch> {
+    for (let attempt = 0; ; attempt++) {
+      const result: LinkBatch = { items: [], complete: true };
+      let revision: string | undefined;
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await client.crewSnapshot(
+          contract.crewSnapshot.input.parse({ ...input, cursor, limit: 500 }),
+          signal,
+        );
+        if (!page.ok && page.error.code === "stale_cursor" && !attempt) break;
+        const row = unwrap(page);
+        if (revision && revision !== row.snapshot.revision) {
+          if (attempt) pause("inconsistent crew revision");
+          break;
+        }
+        revision = row.snapshot.revision;
+        result.complete &&=
+          row.snapshot.complete && row.snapshot.freshness === "current" && !row.truncated;
+        result.items.push(...row.items);
+        if (!row.nextCursor) return result;
+        if (cursors.has(row.nextCursor)) pause("invalid crew continuation");
+        cursor = row.nextCursor;
+        cursors.add(cursor);
+      } while (cursor);
+    }
   }
   async function discover(candidates: Scope[], taskId: string) {
     // A UUID-only command or a cold restart may have no remembered team. Only
@@ -159,6 +191,46 @@ export function nativeTasks(
 
     return {
       forCaptain: scoped,
+      watchBinding(id, signal, notify) {
+        for (const repo of store.captain(id)?.repos ?? [])
+          if (repo.linearTeamId && repo.linearOrganizationId)
+            snapshots.watch({ captainId: id, repo }, signal, notify);
+      },
+      issueUrl(id, issueId, stored) {
+        let denied = false;
+        for (const repo of store.captain(id)?.repos ?? []) {
+          const entry = snapshots.active({ captainId: id, repo });
+          denied ||= entry?.unavailable() ?? false;
+          const task = entry?.peek()?.items.find((t) => t.id === issueId);
+          if (task) return linearUrl(task.url);
+        }
+        return denied ? null : linearUrl(store.issueScope(issueId)?.url ?? stored);
+      },
+      async projectSnapshot(id, statuses) {
+        const scope = one(scopes().filter((s) => projectId(s) === id));
+        const page = await snapshots.read(scope);
+        return {
+          tasks: page.items
+            .filter((t) => statuses.includes(t.status))
+            .map((t) => remember(scope, t)),
+          truncated:
+            page.truncated || !page.snapshot.complete || page.snapshot.freshness === "stale",
+        };
+      },
+      async snapshotTask(id) {
+        for (const scope of scopes()) {
+          const entry = snapshots.active(scope);
+          if (!entry) continue;
+          const page = entry.peek();
+          if (!page) continue;
+          const task = page.items.find((t) => t.id === id);
+          if (task) return remember(scope, task);
+        }
+        return this.getTask(id);
+      },
+      async allAttachments(id) {
+        return rows("listAttachments", (await target(id)).detail);
+      },
       recoverWrites: writes.recover,
       reserveAskComment: reserveAskComment(scopes),
       listPresets: noPresets,
@@ -187,7 +259,10 @@ export function nativeTasks(
               "; use --issue <uuid> for a current occupant",
           );
         const destination = old
-          ? old.identifier + " " + old.url + "; use --issue <uuid> for a current occupant"
+          ? old.identifier +
+            " " +
+            (linearUrl(old.url) ?? "") +
+            "; use --issue <uuid> for a current occupant"
           : "";
         if (old && old.legacyKey !== taskKey)
           pause("legacy alias " + taskKey + " maps to " + destination);
@@ -363,12 +438,12 @@ export function nativeTasks(
           author,
         );
       },
-      async listComments(taskId, signal) {
+      async listComments(taskId, signal, supplied) {
         const { detail } = await target(taskId);
-        const files = await rows("listAttachments", detail, signal);
+        const files = supplied ?? (await rows("listAttachments", detail, signal));
         const comments = await rows("listComments", detail, signal);
-        const ids = new Set(comments.map((c) => c.id));
-        if (files.some((f) => f.commentId !== null && !ids.has(f.commentId)))
+        const ids = new Set<string>(comments.map((c) => c.id));
+        if (files.some((f) => f.commentId != null && !ids.has(f.commentId)))
           pause("incomplete comments: dangling attachment");
         const owned = new Map(
           store.evidence(detail.organizationId, detail.teamId, taskId).map((e) => [e.id, e]),
@@ -402,25 +477,38 @@ export function nativeTasks(
         batches.push(ids.slice(start, start + SNAPSHOT_MAX_THREADS));
       const groups = await Promise.allSettled(
         scopes().map(async (scope) => {
-          const { organizationId, teamId } = await bindings.validate(scope);
+          const entry = snapshots.active(scope);
+          if (entry) await entry.read();
+          const { organizationId, teamId } = await (entry
+            ? bindings.snapshot(scope)
+            : bindings.validate(scope));
           // Only publish a team after every batch succeeds. A missing batch cannot prove detachment.
           const pages = await mapLimit(
             batches,
             1,
-            (batch) => rows("crewSnapshot", { organizationId, teamId, threadIds: batch }, signal),
+            (batch) => {
+              const load = (abort?: AbortSignal) =>
+                readLinks({ organizationId, teamId, threadIds: batch }, abort);
+              return entry ? entry.crew(batch, load) : load(signal);
+            },
             signal,
           );
           signal?.throwIfAborted();
-          return pages.flat().map((row) => ({
-            threadId: row.threadId,
-            liveStatus: row.liveStatus,
-            attachedAt: row.attachedAt,
-            updatedAt: row.updatedAt,
-            lastNotifyingComment: null,
-            presetName: row.presetName ?? "",
-            task: remember(scope, row.task),
-            parentTask: row.parentTask ? remember(scope, row.parentTask) : null,
-          }));
+          return {
+            complete: pages.every((p) => p.complete),
+            rows: pages
+              .flatMap((p) => p.items)
+              .map((row) => ({
+                threadId: row.threadId,
+                liveStatus: row.liveStatus,
+                attachedAt: row.attachedAt,
+                updatedAt: row.updatedAt,
+                lastNotifyingComment: null,
+                presetName: row.presetName ?? "",
+                task: remember(scope, row.task),
+                parentTask: row.parentTask ? remember(scope, row.parentTask) : null,
+              })),
+          };
         }),
       );
 
@@ -429,8 +517,9 @@ export function nativeTasks(
       if (failed && groups.every((g) => g.status === "rejected")) throw failed.reason;
       // An unavailable team is never evidence of detachment.
       return {
-        rows: groups.flatMap((g) => (g.status === "fulfilled" ? g.value : [])),
-        complete: !failed && groups.length > 0,
+        rows: groups.flatMap((g) => (g.status === "fulfilled" ? g.value.rows : [])),
+        complete:
+          groups.length > 0 && groups.every((g) => g.status === "fulfilled" && g.value.complete),
       };
     }
   }

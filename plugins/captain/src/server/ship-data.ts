@@ -1,3 +1,4 @@
+import { taskDetailUrl } from "../contract/task-url.ts";
 /**
  * Ship-ask review data: classifies PR vs direct ship path and captures a single
  * immutable snapshot pinned to the ask's recorded 40-hex `head` and `mergeBase`.
@@ -1153,6 +1154,7 @@ export function createShipService(provider: ShipDataProvider) {
       diffAvailable: true,
       ...(sourceControlKey === null ? {} : { sourceControlKey }),
       taskTitle: task.title,
+      taskUrl: deps.store.native ? (task.url ?? null) : taskDetailUrl(task.key),
     };
   }
 

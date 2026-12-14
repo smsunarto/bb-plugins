@@ -1,3 +1,4 @@
+import { openTitle } from "../contract/task-url.ts";
 /**
  * The ship ask's two links, a quiet group that trails the banner's answer
  * row and stays while that row swaps for the answer box or Sending…:
@@ -100,7 +101,7 @@ function reviewDestination(review: ShipReviewLink): {
         icon: "MessageSquare",
         title: "Jump to the Captain’s review message",
       }
-    : { href: review.href, icon: "FileText", title: `Open ${review.taskKey} in Tasks` };
+    : { href: review.href, icon: "FileText", title: openTitle(review.taskKey, review.href) };
 }
 
 /**
@@ -195,7 +196,7 @@ export function ShipLinkGroup({
   preview,
 }: {
   captainId: string;
-  item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task" | "shipPath">;
+  item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task" | "shipPath" | "taskUrl">;
   preview: ShipSummary | ShipPreview | null;
 }) {
   const { sourceControl, review } = buildShipLinks({
@@ -203,6 +204,7 @@ export function ShipLinkGroup({
     captainProjectId: item.captainProjectId,
     messageSeq: item.messageSeq,
     taskKey: item.task,
+    taskUrl: item.taskUrl === undefined ? preview?.taskUrl : item.taskUrl,
     summary: preview,
   });
   if (sourceControl === null && review === null) return null;

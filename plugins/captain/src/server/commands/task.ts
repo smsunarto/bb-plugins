@@ -1,3 +1,4 @@
+import { taskDetailUrl } from "../../contract/task-url.ts";
 import {
   ISSUE_OPTION,
   CAPTAIN_JSON_OPTIONS,
@@ -127,6 +128,7 @@ export function taskListCommand(deps: CommandDeps) {
           const tasks = read.tasks
             .map((task) => ({
               key: task.key,
+              url: deps.native ? (task.url ?? null) : taskDetailUrl(task.key),
               status: task.status,
               priority: task.priority ?? "none",
               title: task.title,
@@ -186,10 +188,11 @@ export function taskShowCommand(deps: CommandDeps) {
           );
           const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
           const notes: string[] = [];
+          const files = await tasksOrRefuse(async () => tasks.allAttachments?.(task.id));
           const [comments, attachments, prs] = await tasksOrRefuse(() =>
             Promise.all([
-              tasks.listComments(task.id),
-              tasks.listAttachments(task.id),
+              tasks.listComments(task.id, undefined, files),
+              files?.filter((a) => !a.commentId) ?? tasks.listAttachments(task.id),
               tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
                 if (!(error instanceof TasksError)) throw error;
                 notes.push(`warning: pull requests not read: ${error.message}`);
@@ -198,18 +201,20 @@ export function taskShowCommand(deps: CommandDeps) {
               // Carry the attached crew's reports from Tasks first, so a bb tasks
               // comment --notify-parent report shows at once. A failed carry shows
               // the stored reports with a warning rather than refusing the read.
-              tasks
-                .taskThreads(task.id)
-                .then((threads) =>
-                  deps.issues.carryCrew(
-                    threads.map((thread) => thread.threadId),
-                    captain.threadId,
-                  ),
-                )
-                .catch((error: unknown) => {
-                  if (!(error instanceof TasksError)) throw error;
-                  notes.push(`warning: reports not synced: ${error.message}`);
-                }),
+              deps.native
+                ? undefined
+                : tasks
+                    .taskThreads(task.id)
+                    .then((threads) =>
+                      deps.issues.carryCrew(
+                        threads.map((thread) => thread.threadId),
+                        captain.threadId,
+                      ),
+                    )
+                    .catch((error: unknown) => {
+                      if (!(error instanceof TasksError)) throw error;
+                      notes.push(`warning: reports not synced: ${error.message}`);
+                    }),
             ]),
           );
           const reports = withFirstLines(deps, deps.store.reportsOfTask(task.id), comments);
@@ -218,7 +223,7 @@ export function taskShowCommand(deps: CommandDeps) {
               exitCode: 0,
               stdout: `${JSON.stringify({
                 ok: true,
-                task,
+                task: { ...task, url: deps.native ? (task.url ?? null) : taskDetailUrl(task.key) },
                 attachments,
                 pullRequests: prs.pullRequests,
                 pullRequestUnavailableThreadIds: prs.unavailableThreadIds,

@@ -59,6 +59,8 @@ export type PresetInput = Omit<PresetSpec, "permissionMode" | "environmentKind">
 };
 
 const taskSchema = z.object({
+  url: z.string().nullable().optional(),
+  parentId: z.string().nullable().optional(),
   id: z.string(),
   projectId: z.string().optional(),
   key: z.string(),
@@ -196,6 +198,14 @@ export function isStaleTasksCursor(error: unknown): boolean {
 }
 
 export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
+  watchBinding?: (captainId: string, signal: AbortSignal, notify: () => void) => void;
+  snapshotTask?: (id: string) => Promise<TasksTask | null>;
+  issueUrl?: (captainId: string, id: string, stored?: string | null) => string | null;
+  projectSnapshot?: (
+    projectId: string,
+    statuses: readonly string[],
+  ) => Promise<{ tasks: TasksTask[]; truncated: boolean }>;
+  allAttachments?: (taskId: string) => Promise<TasksAttachment[]>;
   reserveAskComment?: (
     kind: "asked" | "answered",
     task: Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">,
@@ -460,7 +470,11 @@ class TasksRpcClient {
    * A task's comments. `kind` is Tasks' source kind (user, agent or system)
    * and `threadId` the thread that wrote an agent comment, else null.
    */
-  async listComments(taskId: string, signal?: AbortSignal): Promise<TasksComment[]> {
+  async listComments(
+    taskId: string,
+    signal?: AbortSignal,
+    _files?: TasksAttachment[],
+  ): Promise<TasksComment[]> {
     const comments = await this.#callField(
       "listComments",
       { taskId },

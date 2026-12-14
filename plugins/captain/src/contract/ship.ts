@@ -1,3 +1,4 @@
+import { taskHref, taskLink, taskUrlField } from "./task-url.ts";
 /**
  * Shared contract types and schemas for a ship ask's reviewable work: PR or
  * direct-ship path, commits and changed files pinned to the ask's recorded
@@ -160,7 +161,7 @@ export const shipReviewLinkSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("task"),
       taskKey: z.string().min(1),
-      href: z.string().startsWith("/plugins/scott-tasks/"),
+      href: taskHref,
     })
     .strict(),
 ]);
@@ -243,9 +244,7 @@ export function threadMessageUrl(projectId: string | null, threadId: string, seq
 }
 
 /** Internal BB route to a task detail page in Tasks. */
-export function taskDetailUrl(taskKey: string): string {
-  return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(taskKey)}`;
-}
+export { taskDetailUrl } from "./task-url.ts";
 
 /**
  * Deterministic Source Control / GitHub link for a ship ask (used by both server
@@ -304,6 +303,7 @@ export function buildReviewLink(input: {
   captainProjectId: string | null | undefined;
   messageSeq: number | null | undefined;
   taskKey: string | null | undefined;
+  taskUrl?: string | null | undefined;
 }): ShipReviewLink | null {
   if (
     typeof input.messageSeq === "number" &&
@@ -318,7 +318,8 @@ export function buildReviewLink(input: {
   }
   const taskKey = input.taskKey?.trim() ?? "";
   if (taskKey !== "") {
-    return { kind: "task", taskKey, href: taskDetailUrl(taskKey) };
+    const href = taskLink(taskKey, input.taskUrl);
+    return href ? { kind: "task", taskKey, href } : null;
   }
   return null;
 }
@@ -329,6 +330,7 @@ export function buildShipLinks(input: {
   captainProjectId: string | null | undefined;
   messageSeq: number | null | undefined;
   taskKey: string | null | undefined;
+  taskUrl?: string | null | undefined;
   summary:
     | Pick<
         ShipSummary | ShipPreview,
@@ -364,6 +366,7 @@ const shipCommonFields = {
   sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
   /** Whole task title captured at `verdict --ship` time for truncated ship titles. */
   taskTitle: z.string().optional(),
+  taskUrl: taskUrlField,
 };
 
 export const shipSummarySchema = z

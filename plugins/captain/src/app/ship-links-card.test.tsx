@@ -163,3 +163,23 @@ describe("the ship ask's links in its action row", () => {
     expect(none.queryByTestId("ship-jump-to-review")).toBeNull();
   });
 });
+
+test("native task links retain the pinned compare target and name Linear", async () => {
+  const taskUrl = "https://linear.app/acme/issue/NEW-185";
+  const slot = renderShipBanner(makeSummary({ path: "direct", pr: null, taskUrl }), {
+    itemOverrides: { task: "NEW-185", taskUrl },
+  });
+  const link = await slot.findByTestId("ship-jump-to-review");
+  expect(link.getAttribute("href")).toBe(taskUrl);
+  expect(link.getAttribute("title")).toBe("Open NEW-185 in Linear");
+  expect((await slot.findByTestId("ship-source-control-link")).getAttribute("href")).toContain(
+    "/compare/",
+  );
+});
+test("excluded native history keeps the change link without a legacy review link", async () => {
+  const slot = renderShipBanner(makeSummary({ path: "direct", pr: null, taskUrl: null }), {
+    itemOverrides: { taskUrl: null },
+  });
+  await slot.findByTestId("ship-source-control-link");
+  expect(slot.queryByTestId("ship-jump-to-review")).toBeNull();
+});

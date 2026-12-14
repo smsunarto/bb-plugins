@@ -67,7 +67,7 @@ function stateMap(rows: typeof workflow) {
 }
 
 export const initialRevision = JSON.stringify(workflow);
-const task = (n: number, parentId: string | null = null) => ({
+export const task = (n: number, parentId: string | null = null) => ({
   ...bound,
   id: uuid(n),
   key: "BBP-" + n,
@@ -135,7 +135,20 @@ export class V2Fake {
   teams = [{ ...bound, key: "BBP", name: "Plugins" }];
   projectMaps = new Map<string, unknown>();
   projectMap: unknown = { kind: "mapped", teamId: bound.teamId };
-  tasks = [task(3), task(4, target.taskId), task(5, target.taskId)];
+  attachments = new Map<string, { id: string; fileName: string; commentId: string | null }[]>([
+    [
+      target.taskId,
+      [
+        { id: uuid(8), fileName: "direct", commentId: null },
+        { id: uuid(9), fileName: "reply", commentId: uuid(7) },
+      ],
+    ],
+  ]);
+  tasks: (ReturnType<typeof task> & {
+    sortOrder?: number;
+    archivedAt?: string | null;
+    trashed?: boolean;
+  })[] = [task(3), task(4, target.taskId), task(5, target.taskId)];
   comments = [comment(6), comment(7, uuid(6))];
   links = [structuredClone(link)];
   loseReply = false;
@@ -206,23 +219,33 @@ export class V2Fake {
     },
     v2ListTasks: (args: ReturnType<typeof contract.listTasks.input.parse>) => {
       const f = args.filter;
-      return this.page(
+      const team = this.tasks
+        .filter(
+          (t) =>
+            !t.archivedAt &&
+            !t.trashed &&
+            t.teamId === args.teamId &&
+            t.organizationId === args.organizationId,
+        )
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
+      const partial = f.kind !== "ids" && team.length > 2000;
+      const result = this.page(
         args,
-        this.tasks
-          .filter((t) => t.teamId === args.teamId && t.organizationId === args.organizationId)
-          .filter((t) =>
-            f.kind === "children"
-              ? t.parentId === f.parentTaskId
-              : f.statuses.some((s) => s === t.status) &&
-                (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
-          ),
+        (partial ? team.slice(0, 2000) : team).filter((t) =>
+          f.kind === "children"
+            ? t.parentId === f.parentTaskId
+            : f.statuses.some((s) => s === t.status) &&
+              (f.kind === "team" || f.taskIds.some((id) => id === t.id)),
+        ),
       );
+      if (partial && "snapshot" in result) {
+        result.snapshot.complete = false;
+        result.truncated = result.nextCursor === null;
+      }
+      return result;
     },
     v2ListAttachments: (args: ReturnType<typeof contract.listAttachments.input.parse>) =>
-      this.page(args, [
-        { id: uuid(8), fileName: "direct", commentId: null },
-        { id: uuid(9), fileName: "reply", commentId: uuid(7) },
-      ]),
+      this.page(args, this.attachments.get(args.taskId) ?? []),
     v2ListTaskThreads: (args: ReturnType<typeof contract.listTaskThreads.input.parse>) =>
       this.page(
         args,

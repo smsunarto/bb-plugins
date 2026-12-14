@@ -106,6 +106,7 @@ export function NoteFooter({
     captainProjectId: item.captainProjectId,
     messageSeq: item.messageSeq,
     taskKey: item.task,
+    taskUrl: item.taskUrl,
   });
   return (
     <div

@@ -284,7 +284,9 @@ export function crewOnTask(
       const resumable =
         includeErrored &&
         ((row.liveStatus === "failed" && member.thread.status === "error") || member.held);
-      return (LIVE_STATUSES.has(row.liveStatus) && !member.held) || resumable
+      return ((LIVE_STATUSES.has(row.liveStatus) || row.liveStatus === "unknown") &&
+        !member.held) ||
+        resumable
         ? [{ ...member, row }]
         : [];
     })

@@ -1,4 +1,5 @@
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
+import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import {
   describeSchedule,
@@ -9,6 +10,8 @@ import {
 } from "../contract/routines.ts";
 import {
   activeTasksTag,
+  asksTag,
+  notesTag,
   captainContract,
   crewOfTag,
   crewTag,
@@ -244,14 +247,33 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
 }
 
 function askHandlers(deps: CommandDeps, live: LiveCaptain) {
+  function link(
+    captainId: string,
+    item: { task: string | null; issueId?: string | undefined },
+    stored?: string | null,
+  ) {
+    if (!item.task) return null;
+    if (!deps.store.native) return taskDetailUrl(item.task);
+    return item.issueId ? (deps.tasks.issueUrl?.(captainId, item.issueId, stored) ?? null) : null;
+  }
   const ownedAsk = (captainId: string, askId: string) => {
     const ask = deps.store.ask(askId);
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
-    asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
+    asks: ({ captainId }) => ({
+      items: askItems(deps, captainId).map((item) => {
+        if (item.kind !== "ask") return item;
+        const taskUrl = link(captainId, item, item.ship?.taskUrl);
+        item.taskUrl = taskUrl;
+        if (item.ship) item.ship.taskUrl = taskUrl;
+        return item;
+      }),
+    }),
     notes: ({ captainId }) => ({
-      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
+        (item) => Object.assign(item, { taskUrl: link(captainId, item) }),
+      ),
     }),
     reopenBrowser: (input, { experimental_caller: caller }) =>
       asUser(caller, "only the user can ask crew to reopen a browser", () =>
@@ -309,9 +331,15 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     shipReview: async ({ captainId, askId }) => {
       const captain = live(captainId);
       const ask = ownedAsk(captainId, askId);
-      return ask === null
-        ? { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` }
-        : deps.ship.review(deps, captain, ask);
+      if (!ask) return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
+      const review = await deps.ship.review(deps, captain, ask);
+      if (!review.summary || !deps.store.native) return review;
+      const taskUrl = link(
+        captainId,
+        { task: ask.taskKey, issueId: ask.issueId ?? undefined },
+        review.summary.taskUrl,
+      );
+      return { ...review, summary: { ...review.summary, taskUrl } };
     },
     shipTaskTitle: async ({ captainId, askId }) => {
       live(captainId);
@@ -364,6 +392,7 @@ function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: Wat
 
   for (const method of ["crew", "crewRoster", "tasks", "activeTasks"] as const) {
     watchCaptain(method, async (captainId, signal) => {
+      if (deps.tasks.watchBinding) return crewWatch(captainId, signal);
       if (method === "tasks" || method === "activeTasks") {
         await Promise.all([
           crewWatch(captainId, signal),
@@ -535,6 +564,15 @@ function createCrewWatch(
       if (loop === undefined) {
         loop = { watchers: 0, stop: new AbortController() };
         loops.set(captainId, loop);
+        deps.tasks.watchBinding?.(captainId, loop.stop.signal, () => {
+          changed(captainId);
+          bb.rpc.experimental_invalidate([
+            crewTag(captainId),
+            activeTasksTag(captainId),
+            asksTag(captainId),
+            notesTag(captainId),
+          ]);
+        });
         void poll(captainId, loop.stop.signal);
       }
       loop.watchers += 1;

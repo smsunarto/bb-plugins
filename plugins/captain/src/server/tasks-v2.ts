@@ -149,7 +149,7 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
     };
     const start = Date.now();
     const result = await attempt();
-    if (write || result.ok || method === "version") return result;
+    if (write || result.ok || method === "version" || method === "watchChanges") return result;
     const { code, retryAfterMs } = result.error;
     if (
       !["warming", "offline", "rate_limited", "unavailable"].includes(code) ||

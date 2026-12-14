@@ -1,3 +1,4 @@
+import { taskUrlField } from "./task-url.ts";
 /**
  * The Needs you queue as the app and the server share it: the item shapes and
  * the one order every reader shows them in. Pure, so the app bundle imports it
@@ -77,6 +78,7 @@ export const askItemSchema = z
   .object({
     issueId: z.uuid().optional(),
     kind: z.literal("ask"),
+    taskUrl: taskUrlField,
     key: z.string(),
     id: askIdSchema,
     askKind: z.enum(ASK_KINDS),
@@ -167,6 +169,7 @@ export const noteItemSchema = z
   .object({
     issueId: z.uuid().optional(),
     kind: z.literal("note"),
+    taskUrl: taskUrlField,
     key: z.string(),
     id: noteIdSchema,
     noteKind: z.enum(NOTE_KINDS),

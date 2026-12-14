@@ -40,16 +40,20 @@ export function bindings(
   warn: (message: string) => void,
 ) {
   const maps = new Map<string, Workflow>();
-  async function workflow(organizationId: string, teamId: string) {
+  async function workflow(
+    organizationId: string,
+    teamId: string,
+    consistency: "fresh" | "snapshot" = "fresh",
+  ) {
     const input = contract.getStateMap.input.parse({
       organizationId,
       teamId,
-      consistency: "fresh",
+      consistency,
     });
     const result = await client.getStateMap(input);
     if (!result.ok && result.error.code === "invalid_response") pause("invalid_state_map");
     const map = unwrap(result);
-    const key = JSON.stringify([organizationId, teamId, map.mapRevision]);
+    const key = JSON.stringify([organizationId, teamId, map.snapshot.generation, map.mapRevision]);
     const cached = maps.get(key);
     if (cached) return cached;
     if (maps.size >= 128) maps.clear();
@@ -154,7 +158,7 @@ export function bindings(
     const team = items.find(
       (t) => t.teamId === linearTeamId && t.organizationId === linearOrganizationId,
     );
-    if (!team) pause("grant lost for " + bbProjectId);
+    if (!team) pause("grant lost for " + bbProjectId, { code: "unauthorized" });
     return { team, mapping, items };
   }
   async function refreshKeys(scopes: readonly Scope[]) {
@@ -169,7 +173,7 @@ export function bindings(
       if (key !== undefined) refresh(scope, key);
     }
   }
-  async function check(scope: Scope) {
+  async function check(scope: Scope, consistency: "fresh" | "snapshot" = "fresh") {
     const {
       bbProjectId,
       linearOrganizationId: organizationId,
@@ -193,7 +197,7 @@ export function bindings(
           " projectMap; continuing with stored team " +
           teamId,
       );
-    const map = await workflow(organizationId, teamId);
+    const map = await workflow(organizationId, teamId, consistency);
     refresh(scope, team.key);
     return {
       organizationId: team.organizationId,
@@ -202,6 +206,28 @@ export function bindings(
       grants: items,
     };
   }
-  return { plan, validate, refresh, refreshKeys, current, isCurrent };
+  // A watch owns this validation until a reset or workflow change. Project mappings
+  // are project-specific even when two Captains share an installation.
+  const watched = new Map<string, ReturnType<typeof check>>();
+  function snapshotKey({ repo }: Scope) {
+    return [repo.linearOrganizationId, repo.linearTeamId, repo.bbProjectId].join("/");
+  }
+  function snapshot(scope: Scope) {
+    current(scope);
+    const key = snapshotKey(scope);
+    const existing = watched.get(key);
+    if (existing) return existing;
+    const read = check(scope, "snapshot").catch((error) => {
+      if (watched.get(key) === read) watched.delete(key);
+      throw error;
+    });
+    watched.set(key, read);
+    return read;
+  }
+  function invalidateSnapshot(scope: Scope) {
+    const prefix = [scope.repo.linearOrganizationId, scope.repo.linearTeamId, ""].join("/");
+    for (const key of watched.keys()) if (key.startsWith(prefix)) watched.delete(key);
+  }
+  return { plan, validate, refresh, refreshKeys, current, isCurrent, snapshot, invalidateSnapshot };
 }
 export type Bindings = ReturnType<typeof bindings>;

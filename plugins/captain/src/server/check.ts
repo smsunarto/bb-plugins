@@ -430,13 +430,16 @@ async function checkCaptain(
     ? threads.map((thread) => thread.id)
     : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
   // At most one crew read per pass, shared across fallbacks, stalls, backfill, and reconcile.
+  const lease = new AbortController();
+  if (snapshotIds.length)
+    deps.tasks.watchBinding?.(captain.threadId, AbortSignal.any([signal, lease.signal]), () => {});
   const sharedRows = await readPassSnapshot(
     deps,
     captain.threadId,
     snapshotIds,
     needRows.length > 0,
     signal,
-  );
+  ).finally(() => lease.abort());
   signal.throwIfAborted();
 
   if (needsFallback && sharedRows !== null) {

@@ -674,12 +674,15 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
             name: projectFor(repo)?.name ?? repoKey(repo)!,
             bbProjectId: repo.bbProjectId,
           })),
-        tasks: lists.flat().map(({ id, key, title, status }) => ({
-          key,
-          title,
-          status,
-          held: heldRoles(crew, id, thread.id, deps.store.native),
-        })),
+        tasks: lists.flat().map(({ id, key, title, status, url }) => {
+          const option = {
+            key,
+            title,
+            status,
+            held: heldRoles(crew, id, thread.id, deps.store.native),
+          };
+          return deps.native ? Object.assign(option, { taskUrl: url ?? null }) : option;
+        }),
         blockers: dedupe(blockers),
       };
     }),
@@ -756,10 +759,11 @@ export async function adoptFromMenu(
   return await deps.taskGuard(`adopt:${input.threadId}`, async () => {
     const thread = await readAdoptee(deps, input.threadId);
     const { task } = input;
-    let issue =
+    let selectedTask =
       deps.native && task.kind === "existing"
-        ? (await requireTask(deps, captain, task.key)).id
+        ? await requireTask(deps, captain, task.key)
         : undefined;
+    let issue = selectedTask?.id;
     const from = moveSource(deps, captain, thread, input.moveFrom);
     // The tasks it leaves: detached once the move passes every check, and named to the old Captain.
     const leaving: ReadonlyMap<string, string> =
@@ -795,6 +799,7 @@ export async function adoptFromMenu(
       const selected =
         earlier ?? (await createMenuTask(deps, captain, project, thread.id, task.title));
       key = selected.key;
+      selectedTask = selected;
       if (deps.native) issue = selected.id;
       created = earlier === null;
     }
@@ -837,6 +842,7 @@ export async function adoptFromMenu(
     return {
       ok: true,
       task: key,
+      ...(deps.native ? { taskUrl: selectedTask?.url ?? null } : {}),
       created,
       detail: item.detail ?? "",
       warnings: [...notes, ...told],
