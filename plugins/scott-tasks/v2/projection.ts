@@ -61,6 +61,14 @@ function requestedIssues(
   }
   return [...selected.values()].filter((row) => !row.archivedAt && !row.trashed);
 }
+// The team revision only covers cached rows. Use the final sorted order so
+// changing Linear's response order alone doesn't invalidate a continuation.
+function overflowRevision(rows: Issue[], cached: Map<string, Issue>) {
+  const versions = rows
+    .filter((row) => cached.get(row.id) !== row)
+    .map((row) => [row.id, row.updatedAt, row.state.id, row.sortOrder]);
+  return versions.length ? hash(versions) : undefined;
+}
 function comment(row: Comment, taskId: string, appUserId: string) {
   if (row.issueId !== taskId) fail("scope_mismatch");
   const bot = row.botActor ?? (row.user?.id === appUserId ? row.user : null);
@@ -89,6 +97,7 @@ function page<T extends { id: string } | { teamId: string }>(
     freshness: string;
   },
   partial = false,
+  overflowVersions?: string,
 ) {
   const { cursor, ...query } = input;
   // Cached task and crew rows already have a membership revision. Avoid hashing
@@ -97,7 +106,14 @@ function page<T extends { id: string } | { teamId: string }>(
     method === "listTasks" || method === "crewSnapshot"
       ? items.map((row) => ("id" in row ? row.id : row.teamId))
       : items;
-  const token = hash([method, query, snapshot.generation, snapshot.revision, membership]);
+  const token = hash([
+    method,
+    query,
+    snapshot.generation,
+    snapshot.revision,
+    membership,
+    ...(overflowVersions ? [overflowVersions] : []),
+  ]);
   const offset = cursor ? Number(cursor.split(".")[1]) : 0;
   if (
     cursor &&
@@ -288,8 +304,16 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
           f.kind === "children" ? t.parentId === f.parentTaskId : statuses?.has(t.status),
         );
       const stamp = snapshot(true);
-      if (f.kind === "ids") stamp.complete = true;
-      return page("listTasks", i, items, stamp, !stamp.complete);
+      if (f.kind === "ids")
+        return page(
+          "listTasks",
+          i,
+          items,
+          { ...stamp, complete: true },
+          false,
+          overflowRevision(rows, b.issues),
+        );
+      return page("listTasks", i, items, stamp, b.truncated);
     },
     async listAttachments(i) {
       const revision = b.revision;

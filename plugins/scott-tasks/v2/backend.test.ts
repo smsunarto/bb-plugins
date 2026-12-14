@@ -308,6 +308,9 @@ async function truncatedTeam() {
     id: crypto.randomUUID(),
     sortOrder,
   }));
+  // Insert the cached side of the sortOrder tie first, but give it the larger UUID.
+  rows[1].id = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  rows[2000].id = "00000000-0000-4000-8000-000000000010";
   replies.dataIssues = ({ after = "0" }: { after?: string }) =>
     ok(page(rows.slice(+after, +after + 100), +after < 2000 ? String(+after + 100) : null));
   await warm();
@@ -353,15 +356,14 @@ test("truncated team resolves only missing IDs and pages the merged active tasks
     { input: { ...scope, ids: missing } },
     { input: { ...scope, ids: missing, after: "more" } },
   ]);
-  const [a, b] = [cached.id, overflow.id].sort();
   expect(first).toMatchObject({
-    items: [{ id: rows[0].id }, { id: a }],
+    items: [{ id: rows[0].id }, { id: overflow.id }],
     snapshot: { complete: true },
     truncated: false,
   });
   const next = { ...args, cursor: first.nextCursor };
   expect(await client.listTasks(next)).toMatchObject({
-    items: [{ id: b }],
+    items: [{ id: cached.id }],
     nextCursor: null,
     truncated: false,
     snapshot: {
@@ -370,9 +372,31 @@ test("truncated team resolves only missing IDs and pages the merged active tasks
       generation: first.snapshot.generation,
     },
   });
+  replies.dataIssues = ok(page([{ ...overflow, sortOrder: -1 }, archived, trashed, backlog]));
+  expect(await client.listTasks(next)).toMatchObject({ error: { code: "stale_cursor" } });
   replies.dataIssues = ok(page([]));
   expect(await client.listTasks(next)).toMatchObject({ error: { code: "stale_cursor" } });
 });
+test("overflow continuation after same-order status change", async () => {
+  const { client, rows, replies } = await truncatedTeam();
+  const a = { ...rows[2000], sortOrder: -1 };
+  const args = sample("listTasks", {
+    limit: 1,
+    filter: { kind: "ids", taskIds: [a.id, rows[0].id], statuses: ["todo", "backlog"] },
+  });
+  replies.dataIssues = ok(page([a]));
+  const first = await client.listTasks(args);
+  if (!first.ok || !first.nextCursor) throw Error();
+  expect(first.items[0].status).toBe("todo");
+  const next = { ...args, cursor: first.nextCursor };
+  expect(await client.listTasks(next)).toMatchObject({ ok: true });
+  replies.dataIssues = ok(page([{ ...a, sortOrder: 5 }]));
+  expect(await client.listTasks(next)).toMatchObject({ error: { code: "stale_cursor" } });
+  replies.dataIssues = ok(page([{ ...a, state: states[0], updatedAt: "2026-01-03T00:00:00Z" }]));
+  expect(await client.listTasks(args)).toMatchObject({ items: [{ status: "backlog" }] });
+  expect(await client.listTasks(next)).toMatchObject({ error: { code: "stale_cursor" } });
+});
+
 test("cached IDs are complete without a lookup while child lists stay partial", async () => {
   const { client, rows, calls, byIds } = await truncatedTeam();
   const reads = () => calls.filter((c) => c.method === "dataIssues").length;
