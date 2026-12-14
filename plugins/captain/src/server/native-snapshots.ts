@@ -1,3 +1,4 @@
+import { sleep } from "./deadline.ts";
 import { pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { TasksClientV2 } from "./tasks-v2.ts";
@@ -16,17 +17,9 @@ function key(scope: Scope) {
 function problem(error: unknown) {
   return (error as { cause?: { code?: string } })?.cause?.code;
 }
-function delay(ms: number, signal: AbortSignal) {
-  return new Promise<void>((resolve) => {
-    function finish() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    }
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener("abort", finish, { once: true });
-    if (signal.aborted) finish();
-  });
+export function grantDenied(error: unknown) {
+  const code = problem(error);
+  return code === "unauthorized" || code === "scope_mismatch";
 }
 
 export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
@@ -37,42 +30,77 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
   function create(scope: Scope) {
     const stop = new AbortController();
     const { signal } = stop;
-    const viewers = new Set<() => void>();
+    const viewers = new Set<{ scope: Scope; notify: () => void }>();
+    function activeScope() {
+      for (const viewer of viewers) if (bindings.isCurrent(viewer.scope)) return viewer.scope;
+      // Unwatched, one-shot reads have no subscribers.
+      return scope;
+    }
+    let epoch = 0;
+    function checkEpoch(before: number) {
+      signal.throwIfAborted();
+      if (before !== epoch) pause("binding unavailable", denial);
+    }
     let view: View | undefined;
     let pending: Promise<View> | undefined;
-    let unavailable = false;
+    let denial: { code: string } | undefined;
     let reload = false;
     // Link evidence is valid only for this exact projection revision. Local
     // thread state and reports are joined anew on every ten-second tick.
     const links = new Map<string, Promise<LinkBatch>>();
-    function crew(ids: string[], load: (signal: AbortSignal) => Promise<LinkBatch>) {
-      if (unavailable) pause("binding unavailable");
-      const id = JSON.stringify(ids);
-      const previous = links.get(id);
+    const details = new Map<string, Promise<Page["items"][number]>>();
+    function clearDetails() {
+      links.clear();
+      details.clear();
+    }
+    function cached<T>(
+      cache: Map<string, Promise<T>>,
+      limit: number,
+      id: string,
+      load: (signal: AbortSignal) => Promise<T>,
+    ) {
+      if (denial) pause("binding unavailable", denial);
+      const previous = cache.get(id);
       if (previous) return previous;
+      const before = epoch;
       const read = load(signal)
-        .then((items) => {
-          signal.throwIfAborted();
-          if (links.get(id) !== read) pause("crew revision changed");
-          return items;
+        .then((value) => {
+          checkEpoch(before);
+          if (cache.get(id) !== read) pause("snapshot revision changed");
+          return value;
         })
         .catch((error) => {
-          if (links.get(id) === read) {
-            links.delete(id);
-            if (["unauthorized", "scope_mismatch"].includes(problem(error) ?? "")) failed(error);
+          if (cache.get(id) === read) {
+            cache.delete(id);
+            if (grantDenied(error)) failed(error);
           }
           throw error;
         });
-      if (links.size >= 64) links.clear();
-      links.set(id, read);
+      if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+      cache.set(id, read);
       return read;
+    }
+    function crew(ids: string[], load: (signal: AbortSignal) => Promise<LinkBatch>) {
+      return cached(links, 64, JSON.stringify(ids), load);
+    }
+    function detail(taskId: string) {
+      return cached(details, 256, taskId, async (abort) => {
+        const { teamId, organizationId } = await bindings.snapshot(activeScope());
+        const args = contract.getTask.input.parse({
+          teamId,
+          organizationId,
+          taskId,
+          consistency: "snapshot",
+        });
+        return unwrap(await client.getTask(args, abort)).task;
+      });
     }
     const bound = {
       organizationId: scope.repo.linearOrganizationId,
       teamId: scope.repo.linearTeamId,
     };
     function changed() {
-      if (!signal.aborted) for (const notify of viewers) notify();
+      if (!signal.aborted) for (const viewer of viewers) viewer.notify();
     }
     function stale() {
       if (!view || view.snapshot.freshness === "stale") return;
@@ -80,8 +108,10 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       changed();
     }
     function invalidate() {
-      links.clear();
-      bindings.invalidateSnapshot(scope);
+      epoch++;
+      pending = undefined;
+      clearDetails();
+      bindings.invalidateSnapshot(activeScope());
       reload = true;
       stale();
     }
@@ -90,7 +120,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       const code = problem(error);
       if (code === "unauthorized" || code === "scope_mismatch") {
         view = undefined;
-        unavailable = true;
+        denial = { code };
         invalidate();
         changed();
       } else invalidate();
@@ -122,9 +152,9 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
           result.snapshot.generation !== prior.generation ||
           (result.kind === "changed" && result.workflowChanged)
         )
-          bindings.invalidateSnapshot(scope);
+          bindings.invalidateSnapshot(activeScope());
       }
-      await bindings.snapshot(scope);
+      await bindings.snapshot(activeScope());
       signal.throwIfAborted();
       for (let attempt = 0; ; attempt++) {
         try {
@@ -151,26 +181,27 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       }
     }
     function refresh() {
+      const before = epoch;
       return (pending ??= fill()
         .then((next) => {
-          signal.throwIfAborted();
-          if (view) links.clear();
+          checkEpoch(before);
+          if (view) clearDetails();
           view = next;
           reload = false;
-          unavailable = false;
+          denial = undefined;
           return next;
         })
         .catch((error) => {
-          failed(error);
+          if (before === epoch) failed(error);
           throw error;
         })
         .finally(() => {
-          pending = undefined;
+          if (before === epoch) pending = undefined;
         }));
     }
     async function read() {
       if (view) return view;
-      if (unavailable || (reload && !pending)) pause("binding unavailable");
+      if (denial || (reload && !pending)) pause("binding unavailable", denial);
       return refresh();
     }
     function consistent(delta: Page, stamp: View["snapshot"], prior: View) {
@@ -198,6 +229,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       );
     }
     async function poll(waitMs: number) {
+      const before = epoch;
       const since = view?.snapshot.revision ?? null;
       const change = unwrap(
         await client.watchChanges(
@@ -205,7 +237,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
           signal,
         ),
       );
-      signal.throwIfAborted();
+      checkEpoch(before);
       const stamp = change.snapshot;
       if (change.kind === "unchanged" && unchanged(stamp)) return;
       if (
@@ -217,6 +249,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
         invalidate();
       if (!reload && view && change.kind === "changed" && change.issueIds.length) {
         const delta = await page(undefined, change.issueIds);
+        checkEpoch(before);
         if (consistent(delta, stamp, view)) {
           const byId = new Map(delta.items.map((t) => [t.id, t]));
           // A membership change needs the wrapper's ordering. Team pages are cache-only.
@@ -224,7 +257,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
             delta.items.length === change.issueIds.length &&
             view.items.filter((t) => byId.has(t.id)).length === byId.size
           ) {
-            links.clear();
+            clearDetails();
             view = { ...view, snapshot: stamp, items: view.items.map((t) => byId.get(t.id) ?? t) };
             changed();
             return;
@@ -243,27 +276,36 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
         fallback = true;
       }
       while (!signal.aborted) {
-        if (fallback) await delay(30000, signal);
+        if (fallback) await sleep(30000, signal);
         if (signal.aborted) return;
         const start = Date.now();
         try {
           await poll(fallback ? 0 : 7000);
           fallback = false;
           // Bound immediate unchanged replies from a restarting wrapper.
-          if (Date.now() - start < 25) await delay(25, signal);
+          if (Date.now() - start < 25) await sleep(25, signal);
         } catch (error) {
           failed(error);
           fallback = true;
         }
       }
     }
-    return { read, crew, run, viewers, stop, peek: () => view, unavailable: () => unavailable };
+    return {
+      read,
+      crew,
+      detail,
+      run,
+      viewers,
+      stop,
+      peek: () => view,
+      unavailable: () => Boolean(denial),
+    };
   }
   function watch(scope: Scope, signal: AbortSignal, notify: () => void) {
     if (signal.aborted) return;
     const id = key(scope);
     const entry = entries.get(id) ?? create(scope);
-    const callback = () => notify();
+    const callback = { scope, notify };
     entry.viewers.add(callback);
     signal.addEventListener(
       "abort",

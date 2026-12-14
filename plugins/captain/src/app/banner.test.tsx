@@ -2048,6 +2048,20 @@ test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link
   );
 });
 
+test("the waiting-on-ship tooltip names the change without advertising a task destination", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [
+      waitingOnShip("BBP-321", {
+        sourceControl: PR_LINK,
+        taskUrl: "https://linear.app/example/issue/BBP-321",
+      }),
+    ],
+  });
+  const row = await slot.findByRole("link", { name: /BBP-321/u });
+  expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF);
+  expect(row.title).not.toMatch(/Open BBP-321 in (Linear|Tasks)/u);
+  expect(row.title).toContain("Source Control");
+});
 test("a focused waiting-on-ship row keeps focus when its change link arrives", async () => {
   let link: CaptainTaskItem["sourceControl"];
   const { slot } = render(CAPTAIN, [], {

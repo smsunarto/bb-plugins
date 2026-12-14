@@ -1,4 +1,4 @@
-import { TASKS_READ_MAX } from "./native-snapshots.ts";
+import { grantDenied, TASKS_READ_MAX } from "./native-snapshots.ts";
 import { taskDetailUrl } from "../contract/task-url.ts";
 import { repoKey } from "./store/captains.ts";
 import { createHash, type Hash } from "node:crypto";
@@ -258,16 +258,18 @@ async function readScopedTasks(
   );
   const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [] };
   let failure: unknown = null;
+  let denied = false;
   settled.forEach((result, index) => {
     if (result.status === "fulfilled") {
       read.tasks.push(...result.value.tasks);
       read.truncated ||= result.value.truncated;
     } else {
       failure = result.reason;
+      denied ||= Boolean(native) && grantDenied(result.reason);
       read.unavailable.push(projects[index]?.name ?? "");
     }
   });
-  if (projects.length > 0 && read.unavailable.length === projects.length) throw failure;
+  if (!denied && projects.length > 0 && read.unavailable.length === projects.length) throw failure;
   return read;
 }
 

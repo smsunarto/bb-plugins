@@ -226,7 +226,7 @@ function TasksBody({
   const notice =
     listing.unavailable.length === 0
       ? null
-      : `Couldn't load ${listing.unavailable.join(", ")} · the other repos are listed`;
+      : `Couldn't load ${listing.unavailable.join(", ")}${listing.tasks.length ? " · the other repos are listed" : ""}`;
   return (
     <>
       {notice === null ? null : (

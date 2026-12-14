@@ -29,7 +29,7 @@ import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
-import { createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
+import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
@@ -376,7 +376,7 @@ type WatchOptions = {
 
 function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: WatchOptions): void {
   const { bb } = deps;
-  const crewWatch = createCrewWatch(deps, opts.crewPollMs, opts.crewReads.changed, lifetime);
+  const crewWatch = createCrewWatch(deps, opts, lifetime);
   const watchCaptain = (
     method: "crew" | "crewRoster" | "tasks" | "activeTasks" | "drive",
     run: (captainId: string, signal: AbortSignal) => Promise<void>,
@@ -492,6 +492,16 @@ export async function ownPendingShape(
   }
 }
 
+// A local crew failure can clear without a thread event or a Linear revision.
+async function recoverCrew(id: string, signal: AbortSignal, opts: WatchOptions) {
+  while (!signal.aborted) {
+    await sleep(opts.tasksPollMs, signal);
+    if (signal.aborted || !opts.crewUnavailable.has(id)) continue;
+    const error = await opts.crewReads.read(id).rowsError.catch(() => "unavailable");
+    if (!signal.aborted && error === null) opts.crewRecovered(id);
+  }
+}
+
 /**
  * One crew poll per Captain however many of its reads are watched: the first
  * watcher starts it, the last one to leave stops it. Resolves for each
@@ -499,12 +509,11 @@ export async function ownPendingShape(
  * gone (a reload or disable) ends `lifetime`, which stops every loop at once
  * instead of failing on every tick.
  */
-function createCrewWatch(
-  deps: CommandDeps,
-  crewPollMs: number,
-  changed: (captainId: string) => void,
-  lifetime: AbortController,
-) {
+function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortController) {
+  const {
+    crewPollMs,
+    crewReads: { changed },
+  } = opts;
   const { bb } = deps;
   const loops = new Map<string, { watchers: number; stop: AbortController }>();
   lifetime.signal.addEventListener(
@@ -573,6 +582,7 @@ function createCrewWatch(
             notesTag(captainId),
           ]);
         });
+        if (deps.tasks.watchBinding) void recoverCrew(captainId, loop.stop.signal, opts);
         void poll(captainId, loop.stop.signal);
       }
       loop.watchers += 1;

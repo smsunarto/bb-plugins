@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, expect, vi } from "vitest";
 import { issuesTables } from "./store/issues.ts";
 import { encodeCursor } from "./status.ts";
@@ -217,11 +220,13 @@ test("confirmed report retries once to its target with the stored text, mileston
 });
 test("issue and reply files reach the seed and task show once each by UUID", async () => {
   const { v2, dispatch, as, host } = await setup();
-  const files = [
-    { id: uuid(700), fileName: "spec.txt", commentId: null },
-    { id: uuid(701), fileName: "proof.png", commentId: uuid(7) },
-  ];
-  v2.attachments.set(uuid(3), files);
+  v2.attachments.clear();
+  const issue = Buffer.from("task brief\n"),
+    reply = Buffer.from([0, 255, 42, 19]);
+  const input = join(host.root, "spec.txt");
+  writeFileSync(input, issue);
+  const files = [v2.add(uuid(3), input, "spec.txt"), v2.add(uuid(7), reply, "proof.png")];
+  expect(() => v2.add(uuid(999), input, "missing.txt")).toThrow(/target/u);
   await dispatch("BBP-3");
   expect(v2.calls.filter((c) => c === "v2ListAttachments")).toHaveLength(1);
   for (const file of files)
@@ -230,6 +235,20 @@ test("issue and reply files reach the seed and task show once each by UUID", asy
   const json = JSON.parse((await as(["task", "show", "--issue", uuid(3), "--json"])).stdout);
   expect(json.attachments).toMatchObject([files[0]]);
   expect(json.comments[1].attachments).toMatchObject([files[1]]);
+  for (const [file, bytes, targetId] of [
+    [json.attachments[0], issue, uuid(3)],
+    [json.comments[1].attachments[0], reply, uuid(7)],
+  ] as const) {
+    const out = join(host.root, file.id);
+    expect(() => v2.get(file.id, out, uuid(4))).toThrow(/target/u);
+    expect(v2.get(file.id, out, targetId)).toEqual({
+      taskId: uuid(3),
+      commentId: targetId === uuid(3) ? null : targetId,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    expect(readFileSync(out)).toEqual(bytes);
+  }
+  expect(() => v2.get(uuid(999), input)).toThrow(/unknown/u);
   expect(v2.calls.filter((c) => c === "v2ListAttachments")).toHaveLength(1);
 });
 test("legacy delivery must drain before native mode; no legacy carry after drain", async () => {
@@ -332,5 +351,189 @@ test("a cold wrapper generation renegotiates and refills after a feed gap", asyn
   } finally {
     controller.abort();
     vi.useRealTimers();
+  }
+});
+
+test("unchanged ticks on a capped team do not rescan the projection", async () => {
+  const { v2, snapshots, scope } = await setup();
+  v2.tasks = Array.from({ length: 2001 }, (_, i) => task(i + 3));
+  const stop = new AbortController();
+  vi.useFakeTimers();
+  try {
+    snapshots.watch(scope, stop.signal, () => {});
+    await vi.advanceTimersByTimeAsync(150);
+    expect(snapshots.active(scope)?.peek()?.snapshot.complete).toBe(false);
+    expect(v2.calls.filter((m) => m === "v2WatchChanges").length).toBeGreaterThan(2);
+    expect(v2.calls.filter((m) => m === "v2ListTasks")).toHaveLength(4);
+  } finally {
+    stop.abort();
+    vi.useRealTimers();
+  }
+});
+
+test("remaining viewer refreshes after first repo removed", async () => {
+  const { host, v2, scope, snapshots } = await setup();
+  const captainId = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+  const other = { captainId, repo: host.server.store.captain(captainId)!.repos[0]! };
+  const pending = deferred<unknown>();
+  v2.overrides.set("v2WatchChanges", () => pending.promise);
+  const a = new AbortController(),
+    b = new AbortController();
+  snapshots.watch(scope, a.signal, () => {});
+  snapshots.watch(other, b.signal, () => {});
+  try {
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    a.abort();
+    host.server.store.removeRepo(scope.captainId, scope.repo.bbProjectId);
+    host.server.registry.setRepos(scope.captainId, []);
+    v2.tasks[0]!.title = "new title";
+    v2.overrides.delete("v2WatchChanges");
+    pending.resolve({ ...v2.success, kind: "reset" });
+    await vi.waitFor(() =>
+      expect(snapshots.active(other)?.peek()?.items[0]?.title).toBe("new title"),
+    );
+  } finally {
+    a.abort();
+    b.abort();
+  }
+});
+test("repeated reads share overflow parent", async () => {
+  const { v2, host, captainId, dispatch } = await setup();
+  const thread = await dispatch("BBP-4");
+  v2.links = [];
+  v2.tasks[0]!.sortOrder = 99999;
+  v2.tasks.push(...Array.from({ length: 2000 }, (_, i) => task(i + 6)));
+  v2.overrides.set("v2WatchChanges", () => new Promise(() => {}));
+  const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
+  try {
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    v2.calls = [];
+    for (let i = 0; i < 3; i++)
+      expect(
+        (await host.server.issues.read([thread], undefined, undefined, captainId))[0]?.parentTask,
+      ).toBeTruthy();
+    expect(v2.calls).not.toContain("v2ListTeams");
+    expect(v2.calls).not.toContain("v2GetStateMap");
+    expect(v2.calls.filter((c) => c === "v2GetTask")).toHaveLength(1);
+  } finally {
+    stop();
+  }
+});
+test("timeout on one parent should not lose a change", async () => {
+  const { v2, as, dispatch } = await setup();
+  await dispatch("BBP-4");
+  await dispatch("BBP-5");
+  v2.links = [];
+  const t = Date.UTC(2031, 0, 1);
+  v2.tasks[0]!.updatedAt = new Date(t + 2).toISOString();
+  v2.tasks[2]!.parentId = null;
+  v2.tasks[2]!.updatedAt = new Date(t + 3).toISOString();
+  const handle = v2.handle.bind(v2);
+  v2.handle = (m, input) =>
+    m === "v2GetTask" && (input as { taskId: string }).taskId === uuid(3)
+      ? refusal("timeout")
+      : handle(m, input);
+  const read = (cursor: string) => as(["status", "--all", "--json", "--since", cursor]);
+  const result = await read(encodeCursor(t + 1));
+  expect(result.exitCode).not.toBe(0);
+  v2.handle = handle;
+  const control = JSON.parse((await read(encodeCursor(t + 1))).stdout);
+  expect(control.rows).toContainEqual(expect.objectContaining({ changedAt: t + 2 }));
+});
+test("crew recovery invalidates even with stable task revision", async () => {
+  const v2 = new V2Fake();
+  const { host, captainId, invalidations, dispatch, rpc } = await captainSession({
+    tasksMode: "v2",
+    v2,
+    crewPollMs: 25,
+    tasksPollMs: 25,
+  });
+  await dispatch("BBP-4");
+  const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
+  try {
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    v2.overrides.set("v2CrewSnapshot", () => refusal("offline"));
+    expect(await rpc("tasks", { captainId })).toMatchObject({
+      crewError: expect.stringContaining("offline"),
+    });
+    const before = invalidations().length;
+    v2.overrides.delete("v2CrewSnapshot");
+    await vi.waitFor(() => expect(invalidations().slice(before)).toContain("crew:" + captainId));
+    expect(await rpc("tasks", { captainId })).toMatchObject({ crewError: null });
+  } finally {
+    stop();
+  }
+});
+test("binding while watched starts a poll", async () => {
+  const v2 = new V2Fake();
+  const { host, captainId, as, rpc } = await captainSession({
+    tasksMode: "v2",
+    v2,
+    crewPollMs: 25,
+    captainArgs: ["--name", "Test", "--repo", "bb-plugins", "--unbound"],
+  });
+  const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await as(["repo", "bind", "proj_plugins", "--team", uuid(2)])).exitCode).toBe(0);
+    await rpc("tasks", { captainId });
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    host.server.registry.setRepos(captainId, []);
+    const calls = v2.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(v2.calls.slice(calls)).not.toContain("v2WatchChanges");
+  } finally {
+    stop();
+  }
+});
+test.each(["reset", "changed"] as const)("delayed %s cannot undo crew grant loss", async (kind) => {
+  const { snapshots, scope, v2 } = await setup();
+  const watch = deferred<unknown>(),
+    fill = deferred<unknown>();
+  v2.overrides.set("v2WatchChanges", () => watch.promise);
+  const c = new AbortController();
+  snapshots.watch(scope, c.signal, () => {});
+  try {
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    v2.overrides.set("v2ListTasks", () => fill.promise);
+    watch.resolve({ ...v2.success, kind, issueIds: [uuid(3)], workflowChanged: false });
+    await vi.waitFor(() => expect(v2.calls.filter((m) => m === "v2ListTasks")).toHaveLength(2));
+    v2.overrides.set("v2WatchChanges", () => new Promise(() => {}));
+    const e = snapshots.active(scope)!;
+    await expect(
+      e.crew(["thr_a"], async () => {
+        throw new Error("denied", { cause: { code: "scope_mismatch" } });
+      }),
+    ).rejects.toThrow();
+    expect(e.unavailable()).toBe(true);
+    fill.resolve({
+      ...v2.success,
+      items: kind === "reset" ? v2.tasks : [v2.tasks[0]],
+      nextCursor: null,
+      truncated: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(e.peek()).toBeUndefined();
+  } finally {
+    c.abort();
+  }
+});
+test("single team grant loss replaces previously rendered data", async () => {
+  const { v2, host, store, captainId, rpc } = await setup();
+  store.recordTaskOwner({ captainId, taskId: uuid(3), taskKey: "BBP-3", source: "created", at: 0 });
+  const watch = deferred<unknown>();
+  v2.overrides.set("v2WatchChanges", () => watch.promise);
+  const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
+  try {
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    expect(await rpc("tasks", { captainId })).toMatchObject({ total: 1 });
+    watch.resolve(refusal("unauthorized"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await rpc("tasks", { captainId })).toMatchObject({
+      tasks: [],
+      unavailable: [expect.any(String)],
+    });
+  } finally {
+    stop();
   }
 });

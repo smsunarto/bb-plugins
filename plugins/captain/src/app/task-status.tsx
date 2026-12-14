@@ -344,11 +344,11 @@ function BannerTaskRow({
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
   const destination = taskLink(task.key, task.taskUrl);
-  const tooltip = `${task.taskUrl && destination ? openTitle(task.key, destination) + "\n" : ""}${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
   const waitingOnShip = isWaitingOnShip(task);
   // A task waiting on ship opens its change, as the ship ask's links card does.
   // One element either way, so a focused row keeps focus when its link arrives.
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
+  const tooltip = `${change === null && task.taskUrl && destination ? openTitle(task.key, destination) + "\n" : ""}${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
   const opens =
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
   const prs = waitingOnShip ? (task.pullRequests ?? []) : [];

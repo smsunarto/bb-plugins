@@ -228,6 +228,16 @@ export function bindings(
     const prefix = [scope.repo.linearOrganizationId, scope.repo.linearTeamId, ""].join("/");
     for (const key of watched.keys()) if (key.startsWith(prefix)) watched.delete(key);
   }
-  return { plan, validate, refresh, refreshKeys, current, isCurrent, snapshot, invalidateSnapshot };
+  return {
+    plan,
+    validate,
+    refresh,
+    refreshKeys,
+    current,
+    isCurrent,
+    snapshot,
+    invalidateSnapshot,
+    watchRepos: registry.watchRepos,
+  };
 }
 export type Bindings = ReturnType<typeof bindings>;

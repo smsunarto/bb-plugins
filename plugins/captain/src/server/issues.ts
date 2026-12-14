@@ -72,6 +72,14 @@ export type IssuesDeps = {
   now: () => number;
 };
 
+function missingTask(error: unknown) {
+  if (
+    error instanceof Error &&
+    (error.cause as { code?: string } | undefined)?.code === "not_found"
+  )
+    return null;
+  throw error;
+}
 const ms = (iso: string): number => Date.parse(iso) || 0;
 const iso = (at: number): string => new Date(at).toISOString();
 const bindingKey = (threadId: string, taskId: string) => `${threadId} ${taskId}`;
@@ -438,7 +446,7 @@ export function createIssues(deps: IssuesDeps) {
           [...missing],
           4,
           async (id) => {
-            const task = await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(() => null);
+            const task = await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask);
             if (task) facts.set(id, { task, parentUpdatedAt: null });
           },
           signal,
@@ -458,7 +466,7 @@ export function createIssues(deps: IssuesDeps) {
           async ([id, children]) => {
             const parent =
               facts.get(id)?.task ??
-              (await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(() => null));
+              (await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask));
             if (parent) for (const child of children) child.parentUpdatedAt = parent.updatedAt;
           },
           signal,

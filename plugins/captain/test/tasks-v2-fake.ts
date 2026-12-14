@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { contract, type Failure } from "../src/server/tasks-v2-contract.ts";
 
@@ -144,6 +146,38 @@ export class V2Fake {
       ],
     ],
   ]);
+  private files = new Map<
+    string,
+    { taskId: string; commentId: string | null; bytes: Buffer; sha256: string }
+  >();
+  add(targetId: string, source: string | Uint8Array, fileName: string) {
+    const comment = this.comments.find((c) => c.id === targetId);
+    const taskId = comment?.taskId ?? targetId;
+    if (!this.tasks.some((t) => t.id === taskId)) throw new Error("unknown attachment target");
+    const bytes = typeof source === "string" ? readFileSync(source) : Buffer.from(source);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const item = { id: randomUUID(), fileName, commentId: comment?.id ?? null };
+    this.files.set(item.id, { taskId, commentId: item.commentId, bytes, sha256 });
+    this.attachments.set(taskId, [...(this.attachments.get(taskId) ?? []), item]);
+    this.revision++;
+    return item;
+  }
+  get(id: string, outPath: string, targetId?: string) {
+    const file = this.files.get(id);
+    if (!file || (targetId !== undefined && targetId !== (file.commentId ?? file.taskId)))
+      throw new Error("unknown attachment for target");
+    writeFileSync(outPath, file.bytes);
+    return { sha256: file.sha256, taskId: file.taskId, commentId: file.commentId };
+  }
+  private visibleTeam(args: { teamId: string; organizationId: string }) {
+    return this.tasks.filter(
+      (t) =>
+        !t.archivedAt &&
+        !t.trashed &&
+        t.teamId === args.teamId &&
+        t.organizationId === args.organizationId,
+    );
+  }
   tasks: (ReturnType<typeof task> & {
     sortOrder?: number;
     archivedAt?: string | null;
@@ -197,6 +231,7 @@ export class V2Fake {
     }),
     v2WatchChanges: (args: ReturnType<typeof contract.watchChanges.input.parse>) => ({
       ...this.success,
+      snapshot: { ...this.success.snapshot, complete: this.visibleTeam(args).length <= 2000 },
       kind: args.since === this.success.snapshot.revision ? "unchanged" : "reset",
     }),
     v2GetTaskByKey: ({
@@ -219,15 +254,9 @@ export class V2Fake {
     },
     v2ListTasks: (args: ReturnType<typeof contract.listTasks.input.parse>) => {
       const f = args.filter;
-      const team = this.tasks
-        .filter(
-          (t) =>
-            !t.archivedAt &&
-            !t.trashed &&
-            t.teamId === args.teamId &&
-            t.organizationId === args.organizationId,
-        )
-        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
+      const team = this.visibleTeam(args).sort(
+        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id),
+      );
       const partial = f.kind !== "ids" && team.length > 2000;
       const result = this.page(
         args,

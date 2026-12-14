@@ -192,9 +192,27 @@ export function nativeTasks(
     return {
       forCaptain: scoped,
       watchBinding(id, signal, notify) {
-        for (const repo of store.captain(id)?.repos ?? [])
-          if (repo.linearTeamId && repo.linearOrganizationId)
-            snapshots.watch({ captainId: id, repo }, signal, notify);
+        const leases = new Map<string, AbortController>();
+        let initial = true;
+        bindings.watchRepos(id, signal, (repos) => {
+          const removed = new Set(leases.keys());
+          for (const repo of repos) {
+            if (!repo.linearOrganizationId || !repo.linearTeamId) continue;
+            const scope = { captainId: id, repo };
+            const key = projectId(scope);
+            removed.delete(key);
+            if (leases.has(key)) continue;
+            const child = new AbortController();
+            leases.set(key, child);
+            snapshots.watch(scope, AbortSignal.any([signal, child.signal]), notify);
+          }
+          for (const key of removed) {
+            leases.get(key)?.abort();
+            leases.delete(key);
+          }
+          if (!initial) notify();
+          initial = false;
+        });
       },
       issueUrl(id, issueId, stored) {
         let denied = false;
@@ -226,7 +244,10 @@ export function nativeTasks(
           const task = page.items.find((t) => t.id === id);
           if (task) return remember(scope, task);
         }
-        return this.getTask(id);
+        const scope = await byId(id);
+        const entry = snapshots.active(scope);
+        if (!entry) return this.getTask(id);
+        return remember(scope, await entry.detail(id));
       },
       async allAttachments(id) {
         return rows("listAttachments", (await target(id)).detail);
