@@ -126,6 +126,8 @@ const seal = manifestSchema.shape.export
   .pick({ digest: true, pages: true })
   .extend({ pageCount: count, totalTasks: count });
 export const exportMetaSchema = seal.extend({
+  // Copied backups relocate with export.ndjson. Otherwise retain the source root.
+  blobsDir: z.union([z.literal("blobs"), z.string().startsWith("/")]),
   projects: z.array(z.strictObject({ ...project, count })),
   blobManifest: z.array(blob),
 });

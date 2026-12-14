@@ -82,10 +82,11 @@ const args = () => [
   path("out/export-meta.json"),
   "--team-map",
   path("teams"),
-  "--captain-db",
-  path("cap"),
 ];
 function audit(...extra: string[]) {
+  return auditWithoutDb("--captain-db", path("cap"), ...extra);
+}
+function auditWithoutDb(...extra: string[]) {
   const report = run([...args(), ...extra]);
   if (!("blocked" in report)) throw Error("not a report");
   return report;
@@ -183,8 +184,26 @@ test("Captain active predicates and resolved dependencies", () => {
     ),
   ).toBeTrue();
   expect(audit("--include-closed", "P-2").blocked).toBeFalse();
-  write("deps", dependencies);
-  expect(audit("--captain-deps", path("deps")).blocked).toBeTrue();
+});
+test("JSON-only Captain dependencies are re-evaluated against inclusion", () => {
+  dump();
+  const dep: Manifest["dependencies"][number] = {
+    kind: "ask",
+    sourceTaskId: "b",
+    targetTaskId: "b",
+    sourceKey: "P-2",
+    targetKey: "P-2",
+    unresolved: true,
+  };
+  write("deps", [dep]);
+  const input = ["--captain-deps", path("deps")];
+  expect(auditWithoutDb().blocked).toBeFalse();
+  const blocked = auditWithoutDb(...input);
+  expect(blocked.blocked).toBeTrue();
+  expect(blocked.dependencies).toEqual([dep]);
+  const included = auditWithoutDb(...input, "--include-closed", "P-2");
+  expect(included.blocked).toBeFalse();
+  expect(included.dependencies).toEqual([{ ...dep, unresolved: false }]);
 });
 test("report and notice comment ownership", () => {
   edit("tasks", "DELETE FROM comments WHERE id='x'");
@@ -193,7 +212,9 @@ test("report and notice comment ownership", () => {
     "UPDATE crew_reports SET comment_id='x';UPDATE notices SET key='push:undeliverable:x'",
   );
   dump();
-  expect(audit().errors.join()).toMatch(/notices.*crew_reports/);
+  const { errors } = audit();
+  expect(errors).toContainEqual(expect.stringMatching(/comment x notices/));
+  expect(errors).toContainEqual(expect.stringMatching(/comment x crew_reports/));
 });
 test("oversize and missing blobs", () => {
   writeFileSync(path("blobs/f/hi"), Buffer.alloc(10 * 1024 * 1024 + 1));
@@ -298,4 +319,74 @@ test("held and delivered work use Captain's active rules", () => {
   dump();
   expect(audit().dependencies.map((d) => d.targetKey)).toEqual(["P-2", "P-2"]);
   expect(audit("--include-closed", "P-2").blocked).toBeFalse();
+});
+
+for (const copied of [true, false]) {
+  test(`preflight rehashes ${copied ? "copied" : "source"} files and detects deletion`, () => {
+    dump(...(copied ? ["--copy-blobs"] : []));
+    const blob = path(copied ? "out/blobs/f/hi" : "blobs/f/hi");
+    expect(audit().blocked).toBeFalse();
+    writeFileSync(blob, "ho");
+    for (const state of ["changed", "deleted"]) {
+      if (state === "deleted") rmSync(blob);
+      const report = audit();
+      expect(report.blocked).toBeTrue();
+      expect(report.attachments).toEqual([
+        { key: "P-1", id: "f", missingBlob: true, oversize: false },
+      ]);
+      expect(existsSync(path("out/plan.json"))).toBeFalse();
+      expect(audit("--oversize-policy", "archive-note")).toMatchObject({
+        blocked: false,
+        archiveOnly: ["f"],
+      });
+    }
+  });
+}
+
+test("excluded notice needs crew report ownership just as in Captain dry-run", () => {
+  edit(
+    "tasks",
+    "INSERT INTO comments(id,task_id,kind,author_name,body,created_at) VALUES('closed','b','user','X','hello','now')",
+  );
+  dump();
+  audit();
+  const manifest = JSON.stringify(mock());
+  edit("cap", "INSERT INTO notices(key,first_seen) VALUES('health:report:closed',1)");
+  const db = new Database(path("cap"));
+  try {
+    const store = referenceStore(db as unknown as PluginDatabase, false);
+    const dryRun = () => store.migrateReferences(manifest, raw(), false);
+    expect(dryRun).toThrow("orphan or ambiguous notices");
+    const report = audit();
+    expect(report.blocked).toBeTrue();
+    expect(report.errors.join()).toContain("notices");
+    expect(existsSync(path("out/plan.json"))).toBeFalse();
+    expect(audit("--include-closed", "P-2").blocked).toBeFalse();
+    db.exec(
+      "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state) VALUES('thr_b','b','P-2','closed',0,1,'delivered')",
+    );
+    expect(audit().blocked).toBeFalse();
+    expect(dryRun().changed).toBe(4);
+  } finally {
+    db.close();
+  }
+});
+
+test("interrupted upload remains missing even with a pending file", () => {
+  edit("tasks", "UPDATE attachments SET blob_path='blobs/pending/hi'");
+  mkdirSync(path("blobs/pending"));
+  writeFileSync(path("blobs/pending/hi"), "hi");
+  dump("--copy-blobs");
+  expect(
+    exportMetaSchema.parse(JSON.parse(read("out/export-meta.json"))).blobManifest[0],
+  ).toMatchObject({ missingBlob: true, sha256: null, blobPath: "blobs/pending/hi" });
+  expect(audit().blocked).toBeTrue();
+  expect(audit("--oversize-policy", "archive-note")).toMatchObject({
+    blocked: false,
+    archiveOnly: ["f"],
+  });
+  for (const suffix of ["", ".", "..", "../hi", "nested/hi", "..\\hi", "   "]) {
+    edit("tasks", `UPDATE attachments SET blob_path='blobs/pending/${suffix}'`);
+    expect(() => dump()).toThrow("Invalid blob path");
+  }
 });

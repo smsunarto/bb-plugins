@@ -99,6 +99,7 @@ export function run([command, ...args]: string[]) {
       JSON.parse(read(need("export-meta"))),
       JSON.parse(read(need("team-map"))),
       {
+        exportDir: dirname(need("export")),
         policy,
         captainDb: v["captain-db"],
         deps: v["captain-deps"] ? JSON.parse(read(v["captain-deps"])) : undefined,

@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { MAX_UPLOAD_BYTES } from "../../plugins/linear-agent/src/server/data-contract.ts";
-import { snapshot, summarize } from "./export.ts";
+import { resolve } from "node:path";
+import { inspect, snapshot, summarize } from "./export.ts";
 import {
   dependencySchema,
   exportMetaSchema,
@@ -57,21 +58,24 @@ function captainRows(path: string) {
 }
 const closed = (t: Task) => t.status === "done" || t.status === "canceled";
 type Options = {
+  exportDir: string;
   captainDb?: string;
   deps?: unknown;
   include?: string[];
   parents?: boolean;
   policy?: "archive-note" | "fail";
 };
-export function preflight(raw: string, metadata: unknown, map: unknown, options: Options = {}) {
+export function preflight(raw: string, metadata: unknown, map: unknown, options: Options) {
   const meta = exportMetaSchema.parse(metadata);
   if (raw && !raw.endsWith("\n")) throw Error("Missing final LF");
   const pages = raw
     .split("\n")
     .slice(0, -1)
     .map((line) => pageSchema.parse(JSON.parse(line)));
-  if (!isDeepStrictEqual(meta, summarize(raw, pages))) throw Error("Export metadata mismatch");
+  if (!isDeepStrictEqual(meta, summarize(raw, pages, meta.blobsDir)))
+    throw Error("Export metadata mismatch");
   const { digest, pages: summaries, totalTasks, pageCount } = meta;
+  const blobRoot = resolve(options.exportDir, meta.blobsDir);
   const teams = z.record(z.string(), z.unknown()).parse(map);
   const errors: string[] = [],
     dependencies: Dependency[] = [],
@@ -160,7 +164,9 @@ export function preflight(raw: string, metadata: unknown, map: unknown, options:
         function resolveTask() {
           if (id != null) return ids.get(id);
           if (row.task_key != null) return keys.get(row.task_key);
-          if (cid) return comments.get(cid);
+          // Captain indexes comment mappings only for migrated tasks.
+          const owner = cid && comments.get(cid);
+          if (owner && selected.has(owner)) return owner;
         }
         const t = resolveTask();
         if (!t || (row.task_key != null && keys.get(row.task_key) !== t)) {
@@ -229,7 +235,8 @@ export function preflight(raw: string, metadata: unknown, map: unknown, options:
     // Create + rewrite, one comment/thread each, upload ticket + attachment per file.
     calls += 2 + t.comments.length + t.threads.length;
     for (const file of t.attachments) {
-      const missingBlob = file.missingBlob || !file.sha256,
+      const current = inspect(blobRoot, { ...file });
+      const missingBlob = file.missingBlob || !file.sha256 || current.sha256 !== file.sha256,
         oversize = file.sizeBytes > MAX_UPLOAD_BYTES;
       if (!missingBlob && !oversize) {
         calls += 2;

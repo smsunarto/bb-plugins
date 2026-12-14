@@ -29,18 +29,20 @@ export function save(path: string, body: string) {
 }
 export const hash = (body: string) => createHash("sha256").update(body).digest("hex");
 type FileRow = Task["attachments"][number];
-function inspect(root: string, file: FileRow, out?: string) {
+export function inspect(root: string, file: FileRow, out?: string) {
   const { blobPath, id } = file;
   const parts = blobPath.split("/");
   if (
     parts.length !== 3 ||
     parts[0] !== "blobs" ||
-    parts[1] !== id ||
+    (parts[1] !== id && parts[1] !== "pending") ||
+    /[\\\p{Cc}]/u.test(blobPath) ||
+    !parts[2]?.trim() ||
     parts.some((p) => !p || p === "." || p === "..")
   )
     throw Error("Invalid blob path " + blobPath);
   const path = resolve(root, id, parts[2]!);
-  file.missingBlob = !existsSync(path);
+  file.missingBlob = parts[1] === "pending" || !existsSync(path);
   file.sha256 = null;
   if (!file.missingBlob) {
     if (realpathSync(path) !== path) throw Error("Unexpected blob link " + path);
@@ -99,7 +101,11 @@ function readTasks(db: Database) {
   }
   return tasks;
 }
-export function summarize(raw: string, pages: ReturnType<typeof pageSchema.parse>[]) {
+export function summarize(
+  raw: string,
+  pages: ReturnType<typeof pageSchema.parse>[],
+  blobsDir: string,
+) {
   const projects = new Map<string, ExportMeta["projects"][number]>();
   const blobManifest: ExportMeta["blobManifest"] = [];
   const lines = raw.split("\n");
@@ -123,6 +129,7 @@ export function summarize(raw: string, pages: ReturnType<typeof pageSchema.parse
     return { page, count: tasks.length, digest: hash(lines[i]!) };
   });
   return exportMetaSchema.parse({
+    blobsDir,
     digest: hash(raw),
     pages: summaries,
     pageCount: pages.length,
@@ -143,7 +150,7 @@ export function exportTasks(db: string, blobs: string, out: string, size = 100, 
     pages.push(pageSchema.parse({ page: pages.length + 1, tasks: rows }));
   }
   const raw = pages.map((p) => JSON.stringify(p) + "\n").join("");
-  const meta = summarize(raw, pages);
+  const meta = summarize(raw, pages, copy ? "blobs" : root);
   save(join(out, "export.ndjson"), raw);
   save(join(out, "export-meta.json"), JSON.stringify(meta, null, 2));
   return meta;
