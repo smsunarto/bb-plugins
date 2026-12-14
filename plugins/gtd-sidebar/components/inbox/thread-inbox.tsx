@@ -129,6 +129,7 @@ import {
   buildInboxWindow,
   encodeWindowedNav,
   shelfKey,
+  shelfInset,
   windowSegments,
   type InboxWindowSegment,
 } from "../../lib/inbox-window";
@@ -505,6 +506,7 @@ function InboxList({
         <DndContext {...sidebarDrag.contextProps}>
           <div
             data-gtd-sidebar-thread-list=""
+            style={{ "--gtd-shelf-inset": `${shelfInset}px` } as React.CSSProperties}
             className="relative flex min-h-0 flex-1 flex-col"
             onClickCapture={onClickCapture}
           >

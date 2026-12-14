@@ -1,3 +1,4 @@
+import { shelfInset } from "../../lib/inbox-window";
 import { requestNewThread } from "../../lib/new-thread";
 import { RailMenuContent, RailSubContent } from "./rail-menu";
 import { navigationLabel } from "./navigation-label";
@@ -69,9 +70,10 @@ export function RailHeader({
   return (
     <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
       {/* get-bb/bb apps/web/public/brand/bb-logo-flat-black.svg, tinted by the theme. */}
-      {width >= controlSize * 3 + 12 && (
+      {width >= controlSize * 3 + 12 + shelfInset && (
         <svg
           className="pointer-events-none mr-auto shrink-0 text-foreground"
+          style={{ marginLeft: shelfInset }}
           width={controlSize}
           height={controlSize}
           viewBox="-8 -8 507 405"
