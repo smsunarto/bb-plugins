@@ -953,6 +953,7 @@ test.each([
 async function probe(
   mode: "success" | "no costs" | "stall" | "missing" | "lost" | "archive failure" | "partial",
   prior = 0,
+  upstream: { requests?: number; points?: number } = {},
 ) {
   const clock = { now: T0 };
   let row = { ...issue, archivedAt: null as string | null };
@@ -1035,6 +1036,7 @@ async function probe(
     clock.now += 1100;
     const { query, variables } = JSON.parse(String(init.body));
     const data = answer(query, variables);
+    const sent = fetch.mock.calls.length;
     return Response.json(
       { data },
       {
@@ -1044,8 +1046,14 @@ async function probe(
             : {
                 "x-complexity":
                   query.includes("result:issues(") && variables.first === 100 ? "5010" : "15",
-                "x-ratelimit-requests-remaining": "4999",
-                "x-ratelimit-complexity-remaining": "1200000",
+                "x-ratelimit-requests-remaining": String(
+                  upstream.requests === undefined ? 4999 : upstream.requests - sent,
+                ),
+                "x-ratelimit-requests-reset": String(T0 + 3600000),
+                "x-ratelimit-complexity-remaining": String(
+                  upstream.points === undefined ? 1200000 : upstream.points - sent * 10000,
+                ),
+                "x-ratelimit-complexity-reset": String(T0 + 3600000),
                 "x-ratelimit-endpoint-requests-remaining": "300",
                 "x-unrelated": "private",
               },
@@ -1207,4 +1215,40 @@ test("shared headroom reflects request count, updated charges and expiry without
   expect(gate.dataHeadroom("org", 1700000)).toBe(1);
   expect(gate.dataHeadroom("other", 1700000)).toBe(120);
   expect(gate.dataHeadroom("org", 5400000)).toBe(120);
+});
+
+test.each([{ requests: 18 }, { points: 90000 }])(
+  "upstream quota %j refuses before create",
+  async (limits) => {
+    const { report, exit, fetch } = await probe("success", 0, limits);
+    expect(exit).toBe(1);
+    expect(report.error).toContain("dataIssueCreate: shared");
+    expect(
+      fetch.mock.calls.some(([, init]) => JSON.parse(init.body).query.startsWith("mutation")),
+    ).toBe(false);
+  },
+);
+test.each([{ requests: 40 }, { points: 310000 }])(
+  "upstream quota %j preserves list and cleanup calls",
+  async (limits) => {
+    const { report, archived, row } = await probe("success", 0, limits);
+    expect(report.pagination.error).toContain("budget");
+    expect(report.pagination.createdCount).toBeGreaterThan(0);
+    expect(report.pagination.createdCount).toBeLessThan(105);
+    expect(report.pagination).toMatchObject({ pagesFetched: 1, missingNumbers: [] });
+    expect(archived).toEqual([row.id]);
+    expect(report.cleanup[0].archived).toBe(true);
+    expect(report.reads.archived.dataIssue.ok).toBe(true);
+  },
+);
+test("4999 remaining upstream requests allow a complete probe", async () => {
+  const { report, exit } = await probe("success", 0, { requests: 4999 });
+  expect(exit).toBe(0);
+  expect(report.pagination).toMatchObject({
+    createdCount: 105,
+    uniqueReturnedCount: 105,
+    pagesFetched: 2,
+    error: null,
+  });
+  expect(report.cleanup[0].archived).toBe(true);
 });

@@ -1,3 +1,4 @@
+import { UpstreamBudget } from "./rate-gate.ts";
 import type { registerDataRpc } from "./data-rpc.ts";
 import { failure, type DataResult } from "./data-contract.ts";
 
@@ -122,12 +123,14 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
   }
   const api = data.handlers;
   let current = "dataWorkspaces";
-  function ctx(call: string) {
+  let upstream = new UpstreamBudget();
+  function ctx(call: string, budget = upstream) {
     current = call;
     return {
       experimental_caller: { kind: "plugin", pluginId: "linear-agent" } as const,
       experimental_signal: new AbortController().signal,
       observe: (endpoint: string, headers: Headers) => {
+        budget.observe(headers);
         calls.push(measurement(call, endpoint, headers));
       },
     };
@@ -139,14 +142,18 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
     const { organizations } = required(api.dataWorkspaces({}, ctx(current)));
     const matches = [];
     for (const org of organizations) {
+      const budget = new UpstreamBudget();
       let after: string | undefined;
       const seen = new Set<string>();
       do {
         const page = required(
-          await api.dataTeams({ organizationId: org.id, first: 100, after }, ctx("dataTeams")),
+          await api.dataTeams(
+            { organizationId: org.id, first: 100, after },
+            ctx("dataTeams", budget),
+          ),
         );
         for (const team of page.nodes)
-          if (team.key.toUpperCase() === teamKey) matches.push({ org, team });
+          if (team.key.toUpperCase() === teamKey) matches.push({ org, team, budget });
         if (!page.pageInfo.hasNextPage) break;
         const cursor = page.pageInfo.endCursor;
         if (!cursor || seen.has(cursor) || seen.size >= 100)
@@ -158,6 +165,7 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
     const match = matches[0];
     if (!match || matches.length !== 1)
       throw new ProbeFailure("team missing, inaccessible or ambiguous");
+    upstream = match.budget;
     const { id: organizationId, appUserId, scopes } = match.org;
     if (!scopes.includes("write")) throw new ProbeFailure("missing write scope");
     return { organizationId, appUserId, teamId: match.team.id };
@@ -181,7 +189,10 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
       return snapshot.dataIssue;
     }
     async function requireRoom(callsBeforeCleanup: number) {
-      if ((await data.headroom(organizationId)) < cleanupCalls + callsBeforeCleanup)
+      if (
+        Math.min(await data.headroom(organizationId), upstream.headroom()) <
+        cleanupCalls + callsBeforeCleanup
+      )
         throw new ProbeFailure("shared request or complexity budget reserved for cleanup");
     }
     record(await api.dataStateMap(team, ctx("dataStateMap")));

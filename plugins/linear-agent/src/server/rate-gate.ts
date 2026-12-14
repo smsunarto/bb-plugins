@@ -56,6 +56,36 @@ interface Bucket {
 const DATA_REQUESTS = 1500;
 const DATA_POINTS = 1200000;
 const MAX_QUERY_COST = 10000;
+const REQUEST_RESERVE = 10;
+const COMPLEXITY_RESERVE = 10000;
+
+/** Per-run estimate only. Keep the last known limit across missing headers,
+ * charging each intervening response at the worst-case cost. */
+export class UpstreamBudget {
+  private requests = Infinity;
+  private points = Infinity;
+
+  observe(headers: Headers) {
+    const requests = headers.get("x-ratelimit-requests-remaining");
+    const points = headers.get("x-ratelimit-complexity-remaining");
+    this.requests =
+      requests !== null && Number.isFinite(Number(requests)) ? Number(requests) : this.requests - 1;
+    this.points =
+      points !== null && Number.isFinite(Number(points))
+        ? Number(points)
+        : this.points - MAX_QUERY_COST;
+  }
+
+  headroom() {
+    return Math.max(
+      0,
+      Math.min(
+        this.requests - REQUEST_RESERVE,
+        Math.floor((this.points - COMPLEXITY_RESERVE) / MAX_QUERY_COST),
+      ),
+    );
+  }
+}
 
 export class RateGate {
   private readonly buckets = new Map<string, Bucket>();
@@ -133,9 +163,9 @@ export class RateGate {
       const actual = Number(headers.get("x-complexity"));
       if (actual > 0 && Number.isFinite(actual)) charge.points = actual;
       for (const [kind, reserve] of [
-        ["requests", 10],
+        ["requests", REQUEST_RESERVE],
         ["endpoint-requests", 1],
-        ["complexity", 10000],
+        ["complexity", COMPLEXITY_RESERVE],
       ] as const) {
         const prefix = "x-ratelimit-" + kind;
         const remaining = headers.get(prefix + "-remaining");
