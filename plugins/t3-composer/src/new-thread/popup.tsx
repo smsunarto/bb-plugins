@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { type RefObject, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -30,12 +30,14 @@ export function measureSheet(body: HTMLDivElement) {
 export default function Popup({
   draftKey,
   seed,
+  editorRef,
   closing,
   dismiss: beginExit,
   close,
 }: {
   draftKey: string;
   seed: ComposerSelection;
+  editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
   close: (restore: boolean) => void;
@@ -100,6 +102,7 @@ export default function Popup({
   if (sheet)
     return (
       <PersistentResponsiveDrawerShell
+        initialFocusRef={editorRef}
         open={!closing}
         onOpenChange={dismiss}
         motionDurationMs={reduced ? 0 : closing ? 100 : 150}

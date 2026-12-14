@@ -1,4 +1,4 @@
-import { OpeningText } from "./new-thread/overlay";
+import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
   experimental_FailedVoiceRecordings as FailedVoiceRecordings,
@@ -1049,13 +1049,15 @@ export function PromptBoxInternal({
     editor.view.dispatch(editor.state.tr);
   }, [basePlaceholder, editor, editorEnterKeyHint, effectivePlaceholder]);
 
-  const takeOpeningText = useContext(OpeningText);
+  const popupEditor = useContext(PopupEditor);
   useLayoutEffect(() => {
-    if (!editor || typeof takeOpeningText !== "function") return;
-    const text = takeOpeningText();
-    if (!isPointerCoarse || text) focusEditorAtEnd(editor);
-    if (text) editor.view.dispatch(editor.state.tr.insertText(text));
-  }, [editor, takeOpeningText, isPointerCoarse]);
+    if (!editor || !popupEditor || popupEditor === "closing" || isPointerCoarse) return;
+    popupEditor.current = editor.view.dom;
+    focusEditorAtEnd(editor);
+    return () => {
+      popupEditor.current = null;
+    };
+  }, [editor, popupEditor, isPointerCoarse]);
 
   useEffect(() => {
     if (!editor) return;
@@ -1065,7 +1067,7 @@ export function PromptBoxInternal({
       }
       return;
     }
-    if (isPointerCoarse || takeOpeningText) return;
+    if (isPointerCoarse || popupEditor) return;
 
     const focusEditor = () => {
       if (editor.isDestroyed) return;
@@ -1082,7 +1084,7 @@ export function PromptBoxInternal({
     const handle = window.requestAnimationFrame(focusEditor);
     return () => window.cancelAnimationFrame(handle);
   }, [
-    takeOpeningText,
+    popupEditor,
     autoFocus,
     editor,
     focusScopeKey,

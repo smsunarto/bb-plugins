@@ -12,11 +12,9 @@ import type {
 import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
-import { OpeningText } from "./overlay";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
-const receivedText = vi.fn();
 const options = {
   projectId: "proj_b",
   providerId: "codex",
@@ -50,12 +48,6 @@ function TestComposer(props: NewThreadComposerProps) {
   const key = props.draftKey;
   if (!key) throw new Error("No draft key");
   const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
-  const takeText = useContext(OpeningText);
-  useEffect(() => {
-    if (typeof takeText !== "function") return;
-    const buffered = takeText();
-    receivedText(buffered);
-  }, [takeText]);
   useEffect(() => {
     function sync(event: StorageEvent) {
       if (event.key === key) setText(event.newValue ?? "");
@@ -274,29 +266,30 @@ it("reserves the phone toolbar and context rows independently of draft height", 
   expect(disconnect).toHaveBeenCalled();
 });
 
-it("buffers edits until mount, then releases the keyboard", async () => {
-  await mount();
-  act(() => {
-    window.dispatchEvent(
-      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
-    );
-    for (const key of ["x", "Backspace", "a", "b"])
-      expect(fireEvent.keyDown(window, { key })).toBe(false);
-    expect(fireEvent.keyDown(window, { key: "s", ctrlKey: true })).toBe(true);
-  });
-  await waitFor(() => expect(receivedText).toHaveBeenCalledWith("ab"));
-  expect(fireEvent.keyDown(window, { key: "z" })).toBe(true);
-});
-it("cancels before mount without leaking buffered text", async () => {
+it("leaves typing alone and cancels a pending open on Escape", async () => {
   const open = await mount();
-  act(() => {
+  await act(async () => {
     window.dispatchEvent(
       new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
     );
-    fireEvent.keyDown(window, { key: "x" });
-    fireEvent.keyDown(window, { key: "Escape" });
+    for (const key of ["a", "Backspace", "c"])
+      expect(fireEvent.keyDown(window, { key })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(false);
+    await import("./popup");
   });
   expect(screen.queryByRole("dialog")).toBeNull();
   await open();
-  expect(((await screen.findByLabelText("Prompt")) as HTMLTextAreaElement).value).toBe("");
+  const prompt = (await screen.findByLabelText("Prompt")) as HTMLTextAreaElement;
+  expect(prompt.value).toBe("");
+  fireEvent.change(prompt, { target: { value: "ab" } });
+  fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(prompt.isConnected).toBe(false));
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", { detail: { projectId: null } }),
+    );
+  });
+  const restored = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
+  expect(restored).not.toBe(prompt);
+  expect(restored.value).toBe("ab");
 });

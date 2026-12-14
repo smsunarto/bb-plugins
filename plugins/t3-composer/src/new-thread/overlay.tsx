@@ -1,11 +1,11 @@
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { createContext, useEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
 
 type PopupComponent = typeof import("./popup").default;
-const loadPopup = () => import("./popup");
-export const OpeningText = createContext<(() => string) | "closing" | null>(null);
+export const PopupEditor = createContext<RefObject<HTMLElement | null> | "closing" | null>(null);
 const eventName = "t3-composer:new-thread";
 
 export function openNewThread(projectId: string | null) {
@@ -20,22 +20,31 @@ export function NewThreadOverlay() {
   );
   const [selection, setSelection] = useState<ComposerSelection | null>(null);
   const composer = useRef<PluginComposerApi>(null);
-  const [Popup, setPopup] = useState<PopupComponent | null>(null);
+  const editorRef = useRef<HTMLElement>(null);
   const [closing, setClosing] = useState(false);
-  const pending = useRef<AbortController | null>(null);
   const [request, setRequest] = useState<{
     projectId: string | null;
-    takeText: () => string;
+    Popup: PopupComponent;
     opener: HTMLElement | null;
   } | null>(null);
-  useEffect(() => {
-    const preload = () => {
-      void loadPopup().then(
-        (module) => setPopup(() => module.default),
-        () => {},
-      );
-    };
-    const idle = window.requestIdleCallback?.(preload);
+  useLayoutEffect(() => {
+    let Popup: PopupComponent | undefined;
+    let pending: AbortController | undefined;
+    async function loadPopup() {
+      Popup = (await import("./popup")).default;
+      return Popup;
+    }
+    const idle = window.requestIdleCallback?.(
+      () => {
+        // Retry on demand if speculative loading fails.
+        void loadPopup().catch(() => {});
+      },
+      { timeout: 500 },
+    );
+    function cancel() {
+      pending?.abort();
+      pending = undefined;
+    }
     function open(event: Event) {
       if (!(event instanceof CustomEvent) || !event.detail) return;
       event.preventDefault();
@@ -50,80 +59,72 @@ export function NewThreadOverlay() {
         editor.focus({ preventScroll: true });
         return;
       }
+      const { projectId } = event.detail;
       const opener = event.detail.opener ?? document.activeElement;
-      setClosing(false);
-      if (pending.current) return;
-      const controller = new AbortController();
-      pending.current = controller;
-      // A stalled import or unavailable renderer must never own the keyboard indefinitely.
-      const timeout = window.setTimeout(() => controller.abort(), 1000);
-      controller.signal.addEventListener("abort", () => clearTimeout(timeout));
-      let text = "";
-      function takeText() {
-        controller.abort();
-        const value = text;
-        text = "";
-        return value;
+      function show(component: PopupComponent) {
+        flushSync(() => {
+          setClosing(false);
+          setRequest(
+            (current) =>
+              current ?? {
+                Popup: component,
+                projectId,
+                opener: opener instanceof HTMLElement ? opener : null,
+              },
+          );
+        });
       }
-      // Only own keys between the shortcut and the editor's first layout.
+      if (Popup) return show(Popup);
+      if (pending) return;
+      pending = new AbortController();
+      const { signal } = pending;
       window.addEventListener(
         "keydown",
-        (e) => {
-          if (e.target instanceof Element && e.target.closest("[data-t3-new-thread]")) return;
-          if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-          if (e.key === "Escape") {
-            controller.abort();
-            pending.current = null;
-            setRequest(null);
-          } else if (e.key === "Backspace") text = Array.from(text).slice(0, -1).join("");
-          else if (Array.from(e.key).length === 1) text += e.key;
-          else return;
-          e.preventDefault();
-          e.stopImmediatePropagation();
+        (key) => {
+          if (key.key !== "Escape") return;
+          key.preventDefault();
+          key.stopImmediatePropagation();
+          cancel();
         },
-        { capture: true, signal: controller.signal },
+        { capture: true, signal },
       );
-      setRequest({
-        projectId: event.detail.projectId,
-        opener: opener instanceof HTMLElement ? opener : null,
-        takeText,
-      });
       void loadPopup().then(
-        (module) => setPopup(() => module.default),
+        (component) => {
+          if (signal.aborted) return;
+          cancel();
+          return show(component);
+        },
         () => {
-          if (pending.current !== controller) return;
-          controller.abort();
-          pending.current = null;
-          setRequest(null);
+          if (!signal.aborted) cancel();
         },
       );
     }
     window.addEventListener(eventName, open);
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
-      pending.current?.abort();
+      cancel();
       window.removeEventListener(eventName, open);
     };
   }, []);
-  if (!request || !Popup) return null;
+  if (!request) return null;
+  const { Popup } = request;
   return (
-    <OpeningText.Provider value={closing ? "closing" : request.takeText}>
+    <PopupEditor.Provider value={closing ? "closing" : editorRef}>
       <PopupComposer.Provider value={composer}>
         <Popup
           draftKey={draftKey}
+          editorRef={editorRef}
           closing={closing}
           dismiss={() => setClosing(true)}
           seed={selection ?? { projectId: request.projectId ?? undefined }}
           close={(restore) => {
             const current = composer.current;
             setSelection(restore && current && !current.isEmpty ? current.selection : null);
-            pending.current?.abort();
-            pending.current = null;
             setRequest(null);
             if (restore) request.opener?.focus({ preventScroll: true });
           }}
         />
       </PopupComposer.Provider>
-    </OpeningText.Provider>
+    </PopupEditor.Provider>
   );
 }
