@@ -1194,3 +1194,95 @@ test("confirmed attach wins only over the overlapping link scan", async () => {
   await vi.advanceTimersByTimeAsync(31000);
   expect(await crew()).toMatchObject({ items: [] });
 });
+test("page captured before fresh deletion must not restore that link", async () => {
+  vi.useFakeTimers();
+  const { client, replies, links, call } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: epoch,
+      seq: 1,
+      changes: [{ ...scope, entity: "Attachment", id: links[1].id, issueId: taskId }],
+    },
+    "linear-agent",
+  );
+  const gate = deferred();
+  let pageTwo = false;
+  replies.dataAttachments = async ({
+    background,
+    after,
+  }: {
+    background?: boolean;
+    after?: string;
+  }) => {
+    if (!background) return ok(page([]));
+    if (!after) return ok(page(links, "page2"));
+    pageTwo = true;
+    await gate.promise;
+    return ok(page([]));
+  };
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(pageTwo).toBe(true);
+  expect(await client.listTaskThreads(sample("listTaskThreads"))).toMatchObject({ items: [] });
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({ items: [] });
+});
+test("fresh attachment changes survive a stale scan and leave other issues alone", async () => {
+  vi.useFakeTimers();
+  const { client, replies, links, call } = setup();
+  const otherId = crypto.randomUUID();
+  const other = { ...link("thr_b"), issue: { ...issue, id: otherId } };
+  replies.dataIssues = ok(page([issue, other.issue]));
+  replies.dataAttachments = ok(page([...links, other]));
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: epoch,
+      seq: 1,
+      changes: [{ ...scope, entity: "Attachment", id: links[1].id, issueId: taskId }],
+    },
+    "linear-agent",
+  );
+  const gate = deferred();
+  const changed = { ...links[1], metadata: { ...links[1].metadata, bbPresetName: "changed" } };
+  const added = link("thr_c");
+  let pending = false;
+  replies.dataAttachments = async ({
+    background,
+    after,
+  }: {
+    background?: boolean;
+    after?: string;
+  }) => {
+    if (!background) return ok(page([changed, added]));
+    if (!after) return ok(page([...links, other], "page2"));
+    pending = true;
+    await gate.promise;
+    return ok(page([]));
+  };
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(pending).toBe(true);
+  expect(await client.listAttachments(sample("listAttachments"))).toMatchObject({
+    ok: true,
+    items: [],
+  });
+  const crew = () =>
+    client.crewSnapshot(
+      sample("crewSnapshot", { threadIds: ["other", "thr_a", "thr_b", "thr_c"] }),
+    );
+  const expected = {
+    items: [
+      { threadId: "thr_a", presetName: "changed" },
+      { threadId: "thr_b", task: { id: otherId } },
+      { threadId: "thr_c" },
+    ],
+  };
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await crew()).toMatchObject(expected);
+});

@@ -31,9 +31,9 @@ export class Binding {
   waiters = new Set<() => void>();
   issues = new Map<string, Issue>();
   links = new Map<string, Attachment>();
-  // Only one background scan runs per organization. Keep its overlapping
-  // confirmed writes until that scan settles, including deletes of unseen IDs.
-  linkWrites?: Map<string, Attachment | null>;
+  // A single background scan runs per organization. Overlay confirmed writes
+  // and actual changes seen by fresh reads until that scan settles.
+  linkJournal?: Map<string, Attachment | null>;
   dirty = new Map<string, symbol>();
   invalidations = 0;
   uncertain?: { since: number };
@@ -53,7 +53,7 @@ export class Binding {
   confirmLink(issueId: string, id: string, row: Attachment | null) {
     if (row) this.links.set(id, row);
     else this.links.delete(id);
-    this.linkWrites?.set(id, row);
+    this.linkJournal?.set(id, row);
     this.change([issueId]);
   }
   markUncertain(immediate = false) {
@@ -105,7 +105,7 @@ export class Binding {
     this.full = this.delta = 0;
     this.issues.clear();
     this.links.clear();
-    this.linkWrites = undefined;
+    this.linkJournal = undefined;
     this.workflow = undefined;
     this.reconciled = undefined;
     this.dirty.clear();
@@ -187,34 +187,49 @@ function diff<T extends { id: string }>(
   old: Map<string, T>,
   next: Map<string, T>,
   key: (v: T) => string,
+  journal?: Map<string, T | null>,
 ) {
   const ids = new Set<string>();
-  for (const [id, row] of old) if (!next.has(id)) ids.add(key(row));
-  for (const [id, row] of next)
-    if (JSON.stringify(row) !== JSON.stringify(old.get(id))) ids.add(key(row));
+  for (const [id, row] of old) {
+    if (next.has(id)) continue;
+    journal?.set(id, null);
+    ids.add(key(row));
+  }
+  for (const [id, row] of next) {
+    const previous = old.get(id);
+    if (row === previous || JSON.stringify(row) === JSON.stringify(previous)) continue;
+    journal?.set(id, row);
+    ids.add(key(row));
+  }
   return [...ids];
 }
-export function applyLinks(
-  b: Binding,
-  rows: Attachment[],
-  full: boolean,
-  writes?: ReadonlyMap<string, Attachment | null>,
-) {
-  const next = full ? new Map<string, Attachment>() : new Map(b.links);
+type LinkSource = "full" | "delta" | { issueId: string };
+function projectLinks(b: Binding, rows: Attachment[], source: LinkSource) {
+  const fresh = typeof source === "object";
+  const next = source === "full" ? new Map<string, Attachment>() : new Map(b.links);
+  if (fresh) for (const [id, row] of next) if (row.issue.id === source.issueId) next.delete(id);
   for (const row of rows) {
-    if (row.issue.team.id !== b.scope.teamId) continue;
+    if (row.issue.team.id !== b.scope.teamId || (fresh && row.issue.id !== source.issueId))
+      continue;
     const previous = b.links.get(row.id);
     next.set(
       row.id,
       previous && Date.parse(previous.updatedAt) > Date.parse(row.updatedAt) ? previous : row,
     );
   }
-  if (writes)
-    for (const [id, row] of writes) {
+  return next;
+}
+export function applyLinks(b: Binding, rows: Attachment[], source: LinkSource) {
+  const next = projectLinks(b, rows, source);
+  const fresh = typeof source === "object";
+  // Reads contribute only the exact changes they observed. A scan consumes
+  // the journal after its final page and must never journal its own results.
+  if (!fresh && b.linkJournal)
+    for (const [id, row] of b.linkJournal) {
       if (row) next.set(id, row);
       else next.delete(id);
     }
-  const ids = diff(b.links, next, (x) => x.issue.id);
+  const ids = diff(b.links, next, (x) => x.issue.id, fresh ? b.linkJournal : undefined);
   b.links = next;
   if (ids.length) b.change(ids);
 }
@@ -463,7 +478,7 @@ export class Cache {
     const bindings = [...org.bindings.values()];
     const resets = org.resets;
     if (this.prefix && bindings.length) {
-      for (const b of bindings) b.linkWrites = new Map();
+      for (const b of bindings) b.linkJournal = new Map();
       try {
         const rows = await d.pages("dataAttachments", {
           organizationId,
@@ -477,9 +492,9 @@ export class Cache {
           bindings.some((b) => org.bindings.get(b.scope.teamId) !== b)
         )
           return;
-        for (const b of bindings) applyLinks(b, rows, full, b.linkWrites);
+        for (const b of bindings) applyLinks(b, rows, full ? "full" : "delta");
       } finally {
-        for (const b of bindings) b.linkWrites = undefined;
+        for (const b of bindings) b.linkJournal = undefined;
       }
     }
     org.links = now;

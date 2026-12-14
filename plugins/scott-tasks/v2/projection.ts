@@ -246,7 +246,16 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       return page("listTasks", i, items, snapshot(true), b.truncated);
     },
     async listAttachments(i) {
+      const revision = b.revision;
       const rows = await d.pages("dataAttachments", target(i.taskId));
+      if (i.consistency === "fresh" && cache.prefix) {
+        if (revision !== b.revision) fail("stale_cursor");
+        applyLinks(
+          b,
+          rows.filter((row) => row.url.startsWith(cache.prefix)),
+          { issueId: i.taskId },
+        );
+      }
       const items = rows
         .filter((a) => a.metadata.bbKind !== "thread")
         .sort((a, c) => a.createdAt.localeCompare(c.createdAt) || a.id.localeCompare(c.id))
@@ -262,14 +271,16 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       const p = page(
         "listTaskThreads",
         i,
-        (await links(fresh)).filter((l) => l.taskId === i.taskId),
+        (await links(fresh ? i.taskId : undefined)).filter((l) => l.taskId === i.taskId),
         snapshot(!fresh),
       );
       return { ...p, items: await live(p.items) };
     },
     async listTaskPullRequests(i) {
       const fresh = i.consistency === "fresh";
-      const rows = await live((await links(fresh)).filter((l) => l.taskId === i.taskId));
+      const rows = await live(
+        (await links(fresh ? i.taskId : undefined)).filter((l) => l.taskId === i.taskId),
+      );
       const prs = await pullRequestsForThreads(
         d.bb,
         rows.map((r) => ({ ...r, liveStatus: r.liveStatus === "unknown" ? "idle" : r.liveStatus })),
@@ -280,7 +291,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       if (b.problem) fail(b.problem);
       if (!b.full) fail(i.cursor ? "stale_cursor" : "warming", 2000);
       const wanted = new Set<string>(i.threadIds);
-      const rows = (await links(false))
+      const rows = (await links())
         .flatMap((l) => {
           const row = b.issues.get(l.taskId);
           if (!row || !wanted.has(l.threadId)) return [];
@@ -361,7 +372,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       return { ok: true, threadId: i.threadId, attachmentId: row.id };
     },
     async taskThreadsDetach(i) {
-      const link = (await links(true)).find(
+      const link = (await links(i.taskId)).find(
         (l) => l.id === i.attachmentId && l.threadId === i.threadId && l.taskId === i.taskId,
       );
       if (!link) fail("scope_mismatch");
@@ -429,9 +440,9 @@ function details(cache: Cache, d: Data, scope: Scope) {
       (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
     );
   }
-  async function links(fresh: boolean) {
+  async function links(issueId?: string) {
     if (!cache.prefix) fail("unavailable");
-    if (fresh) {
+    if (issueId) {
       const revision = b.revision;
       const rows = await d.pages("dataAttachments", {
         organizationId: scope.organizationId,
@@ -439,7 +450,7 @@ function details(cache: Cache, d: Data, scope: Scope) {
         urlPrefix: cache.prefix,
       });
       if (revision !== b.revision) fail("stale_cursor");
-      applyLinks(b, rows, true);
+      applyLinks(b, rows, { issueId });
     } else if (!org.linkFull) fail("warming", 2000);
     return [...b.links.values()]
       .flatMap((a) => {
