@@ -13,17 +13,23 @@ import {
   PATCH_FIXTURES_DIR,
   listPatchFixtures,
   readPatchFixture,
+  rewriteGitPrefixes,
 } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
 import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
 
-const all = listPatchFixtures();
-/** Real output from this repository, kept as a regression sample: tested below, not mutated. */
-const REAL = "real/corpus/";
-const corpus = all
-  .filter((name) => !name.startsWith(REAL))
-  .map((name) => ({ name, text: readPatchFixture(name) }));
+const gitDiffBase = readPatchFixture("review/git-diff.diff");
+const sortByName = (a: { name: string }, b: { name: string }) =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+const corpus = [
+  ...listPatchFixtures().map((name) => ({ name, text: readPatchFixture(name) })),
+  {
+    name: "review/git-diff-customprefix.diff",
+    text: rewriteGitPrefixes(gitDiffBase, "old/", "new/"),
+  },
+  { name: "review/git-diff-noprefix.diff", text: rewriteGitPrefixes(gitDiffBase, "", "") },
+].sort(sortByName);
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const INSERTS = [
   "+x",
@@ -185,6 +191,7 @@ function count(
 function checkFaithful(text: string): void {
   const read = readPatchFile(text);
   if (!read.ok) return;
+  expect(undrawableFile(read.read)).toBeNull();
   for (const commit of read.read.commits)
     for (const { file, patch } of commit.files) {
       if (patch.patch === "") continue;
@@ -372,18 +379,6 @@ test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
   },
 );
 
-test("every git show, git format-patch and git diff of 20 commits from this repository draws", () => {
-  const real = all.filter((name) => name.startsWith(REAL));
-  expect(real.length).toBe(60);
-  for (const name of real) {
-    const text = readPatchFixture(name);
-    const read = readPatchFile(text);
-    if (!read.ok) throw new Error(`${name}: ${read.reason}`);
-    expect(undrawableFile(read.read), name).toBeNull();
-    checkFaithful(text);
-  }
-});
-
 test("the review's 302 real patches draw or fall back at the byte decoder", async () => {
   // The original review bytes, stored as base64 inside Brotli so this also runs in shallow checkouts.
   const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
@@ -410,6 +405,57 @@ test("the review's 302 real patches draw or fall back at the byte decoder", asyn
     "show-102f8b2892f8.patch",
   ]);
 }, 30_000);
+
+test("every drawable input in the review's 302 real patches draws faithfully", async () => {
+  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
+  const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
+  let faithful = 0;
+  for (const [name, base64] of Object.entries(inputs)) {
+    const response = new Response(Buffer.from(base64, "base64"));
+    const decoded = await readCapped(response, MAX_PATCH_BYTES);
+    if (decoded === NOT_UTF8) continue;
+    if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
+    const result = readPatchFile(decoded);
+    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
+    try {
+      checkFaithful(decoded);
+    } catch (error) {
+      throw new Error(`${name}:\n${String(error)}`, { cause: error });
+    }
+    faithful++;
+  }
+  expect(faithful).toBe(299);
+}, 60_000);
+
+/** Finite ReadableStream emitting `totalBytes` ASCII bytes in `chunkSize` chunks and closing. */
+function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint8Array> {
+  const full = new Uint8Array(chunkSize).fill(0x61);
+  let remaining = totalBytes;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (remaining <= 0) {
+        controller.close();
+        return;
+      }
+      const next = Math.min(remaining, chunkSize);
+      remaining -= next;
+      controller.enqueue(next === chunkSize ? full : full.subarray(0, next));
+    },
+  });
+}
+
+test("readCapped accepts exact MAX_PATCH_BYTES and returns null at MAX_PATCH_BYTES + 1 on finite streams", async () => {
+  const atCap = await readCapped(
+    new Response(streamBytes(MAX_PATCH_BYTES, 1024 * 1024)),
+    MAX_PATCH_BYTES,
+  );
+  expect(typeof atCap === "string" ? atCap.length : atCap).toBe(MAX_PATCH_BYTES);
+  const overCap = await readCapped(
+    new Response(streamBytes(MAX_PATCH_BYTES + 1, 1024 * 1024)),
+    MAX_PATCH_BYTES,
+  );
+  expect(overCap).toBeNull();
+});
 
 test("a blank line standing for context draws as an empty context line", () => {
   const read = readPatchFile(readPatchFixture("review2/gnu-suppress-blank-empty.diff"));
