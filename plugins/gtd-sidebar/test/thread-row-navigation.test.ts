@@ -847,7 +847,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(view.slot.queryByRole("link", { name: "a" }), null);
       view.update({ host });
       assert.equal(view.slot.queryByRole("status", { name: "Loading threads" }), null);
-      assert.ok(view.slot.getByRole("link", { name: "a" }));
+      const first = view.slot.getByRole("link", { name: "a" }).closest("[data-gtd-row]");
+      assert.ok(first?.classList.contains("mt-(--gtd-row-gap)"));
     });
 
     it("sizes desktop placeholder rows from the loaded rows' height, at the same pitch", () => {
@@ -867,7 +868,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
           .filter(([, , body]) => body!.includes(`--gtd-thread-row-height: ${height}`))
           .flatMap(([, selectors]) => selectors!.split(",").map((selector) => selector.trim()));
-      const fine = declaring("35px");
+      const fine = declaring("32px");
       const coarse = declaring("44px");
       for (const row of rows) {
         assert.ok(row.classList.contains("h-(--gtd-thread-row-height)"), row.className);
@@ -881,7 +882,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       // The ghost portals to the body, outside every row: it names the
       // variable itself, at a coarse pointer's 44px too.
       assert.ok(fine.includes(".gtd-nest-ghost") && coarse.includes(".gtd-nest-ghost"));
-      // The 1px gap on top gives the virtualizer's 36px pitch for a loaded row.
+      // The 4px gap on top gives the virtualizer's 36px pitch for a loaded row.
       const row = thread("a");
       assert.equal(
         estimateInboxItemSize(
@@ -893,7 +894,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           },
           { isCompactViewport: false, isCoarsePointer: false },
         ),
-        35 + 1,
+        32 + 4,
       );
     });
 
@@ -1566,9 +1567,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(
         [await lifted("root"), await lifted("child"), await lifted("sleeper")],
         [
-          [true, "calc(40px + var(--gtd-group-indent, 0px))", ["ChevronDown"], picture],
-          [true, "calc(56px + var(--gtd-group-indent, 0px))", [], picture],
-          [true, "calc(24px + var(--gtd-leaf-group-indent, 0px))", ["AlarmClock"], picture],
+          [true, "40px", ["ChevronDown"], picture],
+          [true, "56px", [], picture],
+          [true, "40px", ["AlarmClock"], picture],
         ],
       );
     });
@@ -2036,7 +2037,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("shows no hover, focus, or native title tooltip on any thread row while keeping action-button tooltips", async () => {
+    it("shows no hover, focus, or native title tooltip on untruncated thread rows while keeping action-button tooltips", async () => {
       const host = {
         ...hostState([
           thread("pinned", { isPinned: true }),
@@ -3267,7 +3268,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const placeholder = view.slot.container.querySelector<HTMLElement>(
         "[data-sidebar-windowed-nav]",
       )!;
-      // Unmounted rows stand in at their estimated 35px plus the 1px gap.
+      // Unmounted rows stand in at their estimated 32px plus the 4px gap.
       assert.equal(placeholder.style.height, `${(40 - mounted.length) * 36}px`);
       assert.equal(placeholder.getAttribute("aria-hidden"), "true");
       assert.ok(

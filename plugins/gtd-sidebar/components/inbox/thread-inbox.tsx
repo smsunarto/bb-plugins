@@ -130,6 +130,9 @@ import {
   encodeWindowedNav,
   shelfKey,
   shelfInset,
+  compactShelfInset,
+  grid,
+  depthStep,
   windowSegments,
   type InboxWindowSegment,
 } from "../../lib/inbox-window";
@@ -379,18 +382,11 @@ function InboxList({
       />
     );
   };
-  const renderRows = (
-    shelf: InboxShelf,
-    key: string,
-    rows: readonly VisibleInboxRow[],
-    gapFirst: boolean,
-  ) => {
+  const renderRows = (shelf: InboxShelf, key: string, rows: readonly VisibleInboxRow[]) => {
     const start = windowLayout.rowsStart.get(key);
     return start === undefined
       ? null
-      : windowedRows(inboxWindow, start, rows, gapFirst, foldingThreads, (row) =>
-          renderRow(shelf, row),
-        );
+      : windowedRows(inboxWindow, start, rows, foldingThreads, (row) => renderRow(shelf, row));
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {
@@ -410,7 +406,7 @@ function InboxList({
           <ul
             className={cn("flex flex-col", shelvedGroup !== undefined && "gtd-project-group-rows")}
           >
-            {renderRows(shelf, shelfKey(shelf), flat, false)}
+            {renderRows(shelf, shelfKey(shelf), flat)}
           </ul>
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
         </>
@@ -430,7 +426,7 @@ function InboxList({
         // left column with neighbouring grouped shelves.
         return (
           <ul key={shelfKey(shelf)} className="gtd-project-group-rows flex flex-col">
-            {renderRows(shelf, shelfKey(shelf), group.rows, true)}
+            {renderRows(shelf, shelfKey(shelf), group.rows)}
           </ul>
         );
       }
@@ -453,7 +449,7 @@ function InboxList({
           measureRef={inboxWindow.measureRef}
           measureIndex={windowLayout.headerIndex.get(key)}
         >
-          {renderRows(shelf, key, group.rows, true)}
+          {renderRows(shelf, key, group.rows)}
         </Group>
       );
     };
@@ -506,7 +502,13 @@ function InboxList({
         <DndContext {...sidebarDrag.contextProps}>
           <div
             data-gtd-sidebar-thread-list=""
-            style={{ "--gtd-shelf-inset": `${shelfInset}px` } as React.CSSProperties}
+            style={
+              {
+                "--gtd-shelf-inset": `${isCompactViewport ? compactShelfInset : shelfInset}px`,
+                "--gtd-row-gap": `${grid}px`,
+                "--gtd-depth-step": `${depthStep}px`,
+              } as React.CSSProperties
+            }
             className="relative flex min-h-0 flex-1 flex-col"
             onClickCapture={onClickCapture}
           >
@@ -591,12 +593,7 @@ interface ShelvedGroupContext {
   isCompactViewport: boolean;
   measureRef: (element: Element | null) => void;
   headerIndex: ReadonlyMap<string, number>;
-  renderRows: (
-    shelf: InboxShelf,
-    key: string,
-    rows: readonly VisibleInboxRow[],
-    gapFirst: boolean,
-  ) => React.ReactNode;
+  renderRows: (shelf: InboxShelf, key: string, rows: readonly VisibleInboxRow[]) => React.ReactNode;
 }
 
 /** A shelf's Shelved group, under its own folding header; nothing when the shelf has none. */
@@ -617,7 +614,7 @@ function renderShelvedGroup(
       measureRef={context.measureRef}
       measureIndex={context.headerIndex.get(key)}
     >
-      {context.renderRows(shelf, key, group.rows, true)}
+      {context.renderRows(shelf, key, group.rows)}
     </ShelvedGroup>
   );
 }
@@ -928,7 +925,6 @@ function windowedRows(
   inboxWindow: InboxWindow,
   start: number,
   rows: readonly VisibleInboxRow[],
-  gapFirst: boolean,
   foldingThreads: ReadonlySet<string>,
   renderRow: (row: VisibleInboxRow) => React.ReactNode,
 ) {
@@ -956,7 +952,7 @@ function windowedRows(
               data-gtd-row={threadId}
               // The gap lives on the row, not the list, so a measured row
               // carries it and a placeholder can stand in for it exactly.
-              className={cn("list-none", (gapFirst || segment.offset > 0) && "mt-(--gtd-row-gap)")}
+              className="list-none mt-(--gtd-row-gap)"
             >
               {renderRow(row)}
             </li>
@@ -1044,7 +1040,9 @@ function projectDropAllowed(
 function NestDragGhost({ title }: { title: string }) {
   return (
     <div className="gtd-nest-ghost">
-      <span className="gtd-thread-title text-sidebar-accent-foreground">{title}</span>
+      <span className="gtd-thread-title min-w-0 text-sidebar-accent-foreground">
+        <span className="truncate">{title}</span>
+      </span>
     </div>
   );
 }
@@ -1554,7 +1552,10 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
       <div
         aria-hidden
         // The loaded plain header's height, so the rows land where they load.
-        className={cn("flex items-center pl-2", isCompactViewport ? "h-11" : "h-9 pt-2")}
+        className={cn(
+          "flex items-center pl-(--gtd-shelf-inset)",
+          isCompactViewport ? "h-12 pt-1" : "h-10 pt-2",
+        )}
       >
         <Skeleton className="h-2.5 w-16 motion-reduce:animate-none" />
       </div>
@@ -1566,8 +1567,10 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
           // Loaded rows' height (app.css --gtd-thread-row-height), so the
           // rows land where the placeholders stood.
           className={cn(
-            "mt-(--gtd-row-gap) flex items-center pr-2 pl-7",
-            isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
+            "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-shelf-inset)",
+            isCompactViewport
+              ? "h-10 pointer-coarse:h-11"
+              : "gtd-placeholder-row h-(--gtd-thread-row-height)",
           )}
         >
           <Skeleton className={cn("h-3 motion-reduce:animate-none", width)} />
@@ -1666,7 +1669,7 @@ function ShelfHeader({
         data-index={measureIndex}
         className={cn(
           "gtd-shelf-header flex items-center gap-2 pr-2",
-          isCompactViewport ? "min-h-11" : "h-9 pt-2",
+          isCompactViewport ? "h-12 pt-1" : "h-10 pt-2",
         )}
       >
         {title}
@@ -1681,7 +1684,7 @@ function ShelfHeader({
     <h2
       ref={measureRef}
       data-index={measureIndex}
-      className={cn("gtd-shelf-header group/shelf flex", !isCompactViewport && "pt-2")}
+      className={cn("gtd-shelf-header group/shelf flex", isCompactViewport ? "pt-1" : "pt-2")}
     >
       <button
         type="button"
@@ -1710,23 +1713,19 @@ function ShelfHeader({
         // and the whole header is the hit target for collapsing the shelf.
         className={cn(
           "gtd-shelf-toggle flex min-w-0 cursor-pointer items-center gap-2 pr-2 text-left",
-          isCompactViewport ? "min-h-11" : "h-7 pointer-coarse:h-11",
+          isCompactViewport ? "min-h-11" : "h-8 pointer-coarse:h-11",
         )}
       >
-        <span className="flex min-w-0 items-center gap-0.5">
-          {title}
-          {/* Linear's section disclosure: after the label, pointing down while
-              the shelf is open and turning right as it folds. */}
-          <Icon
-            name="ChevronDown"
-            aria-hidden
-            className={cn(
-              "gtd-chevron-motion gtd-shelf-chevron shrink-0",
-              isCompactViewport ? "size-4" : "size-3",
-              folded && "-rotate-90",
-            )}
-          />
-        </span>
+        <Icon
+          name="ChevronDown"
+          aria-hidden
+          className={cn(
+            "gtd-chevron-motion gtd-shelf-chevron shrink-0",
+            isCompactViewport ? "size-4" : "size-3",
+            folded && "-rotate-90",
+          )}
+        />
+        {title}
         {/* No rule after the label (user feedback on BBP-310): an empty
             spacer keeps a folded shelf's count at the right edge. */}
         <span aria-hidden className="flex-1" />

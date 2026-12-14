@@ -161,16 +161,8 @@
 
 [data-gtd-sidebar-thread-list] {
   background: var(--sidebar);
-}
-
-/* The space above each row and project header: Linear's 1px on desktop and
-   4px between touch rows. estimateInboxItemSize (inbox-window.ts) mirrors
-   both. */
-[data-gtd-thread-scroll] {
-  --gtd-row-gap: 4px;
-}
-[data-gtd-thread-scroll="desktop"] {
-  --gtd-row-gap: 1px;
+  --gtd-icon-center: calc(var(--gtd-shelf-inset) / 2);
+  --gtd-row-padding: calc(2 * var(--gtd-row-gap));
 }
 /* The desktop list scrolls with no native bar, so a classic scrollbar takes
    no width from the rows; overlay-scrollbar.tsx draws a thin themed thumb
@@ -245,30 +237,18 @@
   );
 }
 
-/* A desktop thread row's height: parked rows, the loading placeholder's rows
-   and the drag ghost (portalled to the body, so it is named here) included.
-   Linear's 28px read too compact in bb (user feedback on BBP-310), so rows
-   are 35px: with the 1px gap they keep the 36px pitch they had before the
-   restyle. Headers keep Linear's 28px. A coarse pointer gets 44px at any
-   width (below); compact rows set their own 40/44px (thread-card.tsx).
-   estimateInboxItemSize (inbox-window.ts) mirrors the heights for rows that
-   have not mounted yet. */
+/* Keep the 36px desktop pitch, including placeholders and the portalled
+   drag ghost. estimateInboxItemSize mirrors the row and gap. */
 .gtd-thread-row,
 .gtd-placeholder-row,
 .gtd-nest-ghost {
-  --gtd-thread-row-height: 35px;
+  --gtd-thread-row-height: 32px;
 }
 .gtd-thread-row {
   min-height: var(--gtd-thread-row-height);
-  /* Content starts 28px in: 10px past the disclosure's 12px chevron glyph,
-     which sits centred in its 24px hit area. Each nesting level steps in by
-     --gtd-depth-step; thread-card.tsx mirrors the value for the tree guides. */
-  --gtd-depth-step: 16px;
-  padding: 0 8px 0
-    calc(28px + var(--gtd-group-indent, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
+  padding: 0 var(--gtd-row-padding) 0
+    calc(var(--gtd-shelf-inset) + var(--gtd-depth, 0) * var(--gtd-depth-step));
 }
-/* Other plugins' row badges on a card's title line, after the title; a row
-   with no badges takes no space. */
 .gtd-row-metadata {
   font-size: 11px;
 }
@@ -308,6 +288,7 @@
 .gtd-thread-title {
   display: flex;
   font-size: 13px;
+  line-height: 20px;
 }
 /* The compact viewport keeps the desktop line but at touch size. */
 .gtd-thread-title.gtd-mobile-title {
@@ -323,16 +304,24 @@
 .gtd-fading-text[data-overflowing="true"] {
   mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
 }
-/* The row's leading globe, drawn only on remote threads; local titles start
-   straight after the disclosure column, and the title follows the row's 4px
-   flex gap. */
+/* Leaf marks occupy the disclosure column. On a parent, the disclosure
+   owns it, so the machine or Captain mark follows the title instead. */
 .gtd-host-lead {
   display: inline-flex;
-  flex: 0 0 12px;
-  width: 12px;
-  height: 12px;
+  flex: none;
+  width: 16px;
+  height: 16px;
   align-items: center;
   justify-content: center;
+  pointer-events: none;
+}
+.gtd-leaf .gtd-host-lead {
+  --gtd-lead-offset: calc(var(--gtd-shelf-inset, 40px) - var(--gtd-icon-center, 20px));
+  margin-left: calc(-8px - var(--gtd-lead-offset));
+  margin-right: calc(var(--gtd-lead-offset) - 12px);
+}
+.gtd-parent .gtd-host-lead + span {
+  order: -1;
 }
 .gtd-host-lead svg {
   width: 12px;
@@ -353,7 +342,7 @@
    a pinned header is that edge, so only the header leaving it fades. The
    shelf's view timeline ends when its bottom edge reaches the list's top:
    the push starts one header height before that, and the label goes over
-   the next 14px, about where a 36px header's text begins. A faded toggle
+   the next 14px, about where a 40px header's text begins. A faded toggle
    stops taking pointer hits but stays in the tab order; keyboard focus
    scrolls its header back into view (ShelfHeader's onFocus). Desktop only:
    the compact drawer keeps its plain sticky push. The shelf clips its own
@@ -364,7 +353,7 @@
   view-timeline: --gtd-shelf block;
 }
 [data-gtd-thread-scroll="desktop"] .gtd-shelf-header {
-  --gtd-shelf-header-height: 36px;
+  --gtd-shelf-header-height: 40px;
 }
 @media (pointer: coarse) {
   [data-gtd-thread-scroll="desktop"] .gtd-shelf-toggle {
@@ -431,13 +420,17 @@
   margin-left: calc(-1 * var(--gtd-shelf-inset));
   padding-left: var(--gtd-shelf-inset);
 }
-/* Linear's section header (BBP-310): the 28px row takes the sidebar's hover
-   fill at the rows' radius, and its chevron sits after the label in the
-   subtle tone, lifting with the label on hover. A press paints nothing. */
 .gtd-shelf-toggle {
+  position: relative;
   border-radius: var(--radius-lg);
 }
+[data-gtd-thread-scroll="compact"] .gtd-shelf-toggle {
+  border-radius: 12px;
+}
 .gtd-shelf-chevron {
+  position: absolute;
+  left: var(--gtd-icon-center);
+  translate: -50% 0;
   color: var(--subtle-foreground, var(--muted-foreground));
 }
 .gtd-shelf-toggle:focus {
@@ -492,8 +485,8 @@
   min-width: 0;
   align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 8px 0 28px;
+  height: 32px;
+  padding: 0 var(--gtd-row-padding) 0 var(--gtd-shelf-inset);
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
@@ -504,7 +497,7 @@
 }
 .gtd-project-group-header-touch .gtd-project-group-toggle {
   height: 40px;
-  padding-left: 40px;
+
   font-size: 13px;
 }
 /* Touch rows use rounded-xl (12px); the header must match or the hover fill
@@ -522,24 +515,15 @@
   border-radius: var(--radius-lg);
 }
 .gtd-disclosure.gtd-project-group-icon {
-  /* The folder sits in the same 24px glyph column as thread disclosures, and
-     the name starts at the thread title's 28px. It is the project's icon, not
-     a control: the whole toggle takes the click. */
-  left: 0;
-  width: 24px;
-  height: 28px;
+  height: 32px;
 }
-/* Touch: a 16px glyph in a 24px column, so the folder reads as a target. */
 .gtd-project-group-header-touch .gtd-disclosure.gtd-project-group-icon {
-  /* 8px in from the desktop column's 0: the 16px folder sits 12px from the
-     row edge and 12px from the name, on the thread chevron's column. */
-  left: 8px;
-  width: 24px;
   height: 40px;
 }
 /* The project name steps back to the rows' tone so the titles it holds, not
    the folder, carry the list; weight alone marks it as a header. */
 .gtd-project-group-name {
+  line-height: 20px;
   /* Sized to the name, so the fold chevron sits right after it (Linear's
      team row); a long name shrinks and fades before the chevron. */
   flex: 0 1 auto;
@@ -619,14 +603,9 @@
     position: static;
     transform: none;
     flex: 0 0 auto;
-    /* The header's 28px; a coarse pointer takes 44px (below). */
-    width: 28px;
-    height: 28px;
-    /* The plus's stroke stops 2.5px inside its 16px box and the rows'
-       status dot 0.5px inside its own, so -2px puts the plus on the
-       status column. */
-    margin-right: -2px;
-    border-radius: 6px;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-lg);
     opacity: 1;
   }
   .gtd-project-group-new svg {
@@ -661,19 +640,12 @@
   width: 16px;
   height: 16px;
 }
-/* Move thread content, disclosures, and tree guides together inside groups.
-   The 4px under the header is the first row's own top margin. */
-.gtd-project-group-rows {
-  /* Root threads share the header's glyph and name columns, so a group adds
-     no indent. Touch leaf rows have no disclosure slot: the extra 16px moves
-     their titles from 24px to the header name's 40px. */
-  --gtd-group-indent: 0px;
-  --gtd-leaf-group-indent: 16px;
-}
 .gtd-disclosure {
   position: absolute;
   z-index: 2;
-  left: calc(var(--gtd-group-indent, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
+  left: calc(
+    var(--gtd-icon-center, 20px) - 12px + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px)
+  );
   top: 50%;
   transform: translateY(-50%);
   display: flex;
@@ -687,33 +659,16 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* Touch: the full 40px compact row height (44px on coarse pointers) and a 32px
-   column, a finger-sized target. thread-card.tsx mirrors the width when it pads
-   the row's content. */
+/* Centre the glyph at 20px inside the full touch target. */
 .gtd-disclosure.gtd-disclosure-touch {
-  /* 4px in, so the 16px glyph sits 12px from the row edge and 12px from the title. */
-  left: calc(
-    var(--gtd-group-indent, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px) + 4px
-  );
-  width: 32px;
-  height: 40px;
-}
-@media (pointer: coarse) {
-  .gtd-disclosure.gtd-disclosure-touch {
-    height: 44px;
-  }
-}
-/* The 32px column stays, since the title is laid out against it, but the hit
-   area reaches 4px toward the row edge and 8px toward the title: 44px wide,
-   the HIG minimum. The row's link still opens the thread from the rest. */
-.gtd-disclosure.gtd-disclosure-touch::before {
-  content: "";
-  position: absolute;
-  inset: 0 -8px 0 -4px;
+  left: calc(var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
+  width: 44px;
+  padding-right: 4px;
+  height: 100%;
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and
-   their controls from 35px and Linear's 28px. inbox-window.ts mirrors the heights. */
+   their controls from 32px. inbox-window.ts mirrors the heights. */
 @media (pointer: coarse) {
   .gtd-thread-row,
   .gtd-placeholder-row,
@@ -798,7 +753,7 @@
 .gtd-tree-guides {
   position: absolute;
   inset: 0;
-  left: var(--gtd-group-indent, 0px);
+
   pointer-events: none;
 }
 .gtd-tree-line {
@@ -884,7 +839,7 @@
 /* Compact navigation for touch devices. */
 [data-gtd-phone-nav] {
   --gtd-nav-row-height: 44px;
-  padding: 0 18px 4px;
+  padding: 0 8px 4px;
   color: var(--foreground);
 }
 
@@ -928,8 +883,6 @@
 [data-gtd-phone-nav] [data-sidebar-navigation-item],
 [data-gtd-phone-nav] [data-sidebar-navigation-more] {
   height: var(--gtd-nav-row-height);
-  gap: 12px;
-  padding-inline: 4px 8px;
   border-radius: 12px;
   font-size: 16px;
   font-weight: 500;
@@ -945,9 +898,11 @@
   color: var(--muted-foreground);
 }
 
-[data-gtd-phone-nav] .gtd-nav-icon {
-  width: 20px;
-  height: 20px;
+/* A 16px icon centred 20px into the row, then the title at 40px. */
+[data-gtd-compact-nav] [data-sidebar-navigation-item],
+[data-gtd-compact-nav] [data-sidebar-navigation-more] {
+  padding-left: 12px;
+  gap: 12px;
 }
 
 [data-gtd-phone-nav] .gtd-nav-badge {
@@ -1009,15 +964,18 @@
   }
 }
 
-/* Rail and header share the host's control size, including coarse pointers. */
+/* Only the header follows the host control size. Rail tiles track inbox rows. */
+.gtd-rail-scroll {
+  --gtd-tile-size: 32px;
+}
 .gtd-tile {
   display: flex;
   flex: none;
   position: relative;
   align-items: center;
   justify-content: center;
-  width: var(--bb-sidebar-control-size);
-  height: var(--bb-sidebar-control-size);
+  width: var(--gtd-tile-size, var(--bb-sidebar-control-size));
+  height: var(--gtd-tile-size, var(--bb-sidebar-control-size));
   border-radius: var(--radius-lg);
   color: var(--sidebar-foreground);
   cursor: pointer;

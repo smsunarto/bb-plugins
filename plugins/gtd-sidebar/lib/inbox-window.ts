@@ -1,6 +1,10 @@
 import type { InboxShelf, VisibleInboxRow } from "./inbox-tree.ts";
 import { groupCollapseKey, type ProjectGroup } from "./project-groups.ts";
-export const shelfInset = 8;
+// Shared by the independently mounted navigation header and thread list.
+export const grid = 4;
+export const shelfInset = 8 * grid;
+export const compactShelfInset = 10 * grid;
+export const depthStep = 4 * grid;
 
 /**
  * The list as the window sees it: every shelf header, project header and row
@@ -222,28 +226,26 @@ export function estimateInboxItemSize(
   item: InboxWindowItem,
   { isCompactViewport, isCoarsePointer }: InboxItemSizeContext,
 ): number {
-  // Rows and project headers sit --gtd-row-gap below whatever precedes them:
-  // app.css's 1px on desktop and 4px between touch rows.
-  const gap = isCompactViewport ? 4 : 1;
+  const gap = grid;
   // Compact cards are h-10, h-11 on a coarse pointer; the group header's
   // new-thread button matches that height. In the desktop layout a fine
-  // pointer gets 35px thread rows (app.css --gtd-thread-row-height) under
-  // Linear's 28px headers; a coarse one grows both to 44px.
+  // pointer gets 32px thread rows (app.css --gtd-thread-row-height) under
+  // 32px headers; a coarse one grows both to 44px.
   const compactTarget = isCoarsePointer ? 44 : 40;
-  const desktopTarget = isCoarsePointer ? 44 : 28;
-  const desktopRow = isCoarsePointer ? 44 : 35;
+  const desktopTarget = isCoarsePointer ? 44 : 32;
+
   switch (item.kind) {
     case "shelf":
-      if (isCompactViewport) return 44;
+      if (isCompactViewport) return 44 + gap;
       // 8px above the section row: a folding shelf's toggle is a target, a
-      // plain label stays 28px.
-      return 8 + (shelfFolds(item.shelf) ? desktopTarget : 28);
+      // plain label stays 32px.
+      return 8 + (shelfFolds(item.shelf) ? desktopTarget : 32);
     case "group":
       return (isCompactViewport ? compactTarget : desktopTarget) + gap;
     case "row": {
       const slim = item.shelf === "snoozed" || item.shelf === "settled";
       if (isCompactViewport) return (slim ? 44 : compactTarget) + gap;
-      return desktopRow + gap;
+      return desktopTarget + gap;
     }
   }
 }
