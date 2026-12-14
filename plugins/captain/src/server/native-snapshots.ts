@@ -48,7 +48,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     // Link evidence is valid only for this exact projection revision. Local
     // thread state and reports are joined anew on every ten-second tick.
     const links = new Map<string, Promise<LinkBatch>>();
-    const details = new Map<string, Promise<Page["items"][number]>>();
+    const details = new Map<string, Promise<Page["items"][number] | null>>();
     function clearDetails() {
       links.clear();
       details.clear();
@@ -92,7 +92,10 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
           taskId,
           consistency: "snapshot",
         });
-        return unwrap(await client.getTask(args, abort)).task;
+        const result = await client.getTask(args, abort);
+        // Confirmed absence lasts exactly as long as a positive snapshot read.
+        if (!result.ok && result.error.code === "not_found") return null;
+        return unwrap(result).task;
       });
     }
     const bound = {

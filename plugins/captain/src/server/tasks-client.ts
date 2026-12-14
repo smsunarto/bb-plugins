@@ -199,6 +199,7 @@ export function isStaleTasksCursor(error: unknown): boolean {
 
 export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
   watchBinding?: (captainId: string, signal: AbortSignal, notify: () => void) => void;
+  deniedProjects?: (captainId: string) => Map<string, string>;
   snapshotTask?: (id: string) => Promise<TasksTask | null>;
   issueUrl?: (captainId: string, id: string, stored?: string | null) => string | null;
   projectSnapshot?: (

@@ -89,20 +89,26 @@ export function nativeTasks(
       } while (cursor);
     }
   }
-  async function discover(candidates: Scope[], taskId: string) {
+  async function discover(candidates: Scope[], taskId: string, snapshot: boolean) {
     // A UUID-only command or a cold restart may have no remembered team. Only
     // discover among this Captain's grants. Never rediscover a pinned issue.
     const found = await mapLimit(candidates, 4, async (scope) => {
+      const entry = snapshot ? snapshots.active(scope) : undefined;
+      if (entry) return (await entry.detail(taskId)) ? scope : null;
       const { teamId, organizationId } = await bindings.validate(scope);
       const result = await client.getTask(
         contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
       );
-      if (!result.ok && (result.error.code === "not_found" || result.error.code === "wrong_team"))
-        return [];
+      if (!result.ok && result.error.code === "not_found") return null;
+      if (!result.ok && result.error.code === "wrong_team") return result;
       unwrap(result);
-      return [scope];
+      return scope;
     });
-    return one(found.flat());
+    const matches = found.filter((item): item is Scope => item !== null && "repo" in item);
+    if (matches.length) return one(matches);
+    const moved = found.find((item) => item !== null && "error" in item);
+    if (moved && "error" in moved) unwrap(moved);
+    pause("not_found", { code: "not_found" });
   }
   function reserveAskComment(scopes: () => Scope[]): NonNullable<TasksClient["reserveAskComment"]> {
     return (kind, task, askId, body, author) => {
@@ -127,7 +133,7 @@ export function nativeTasks(
           ) ?? [],
       );
     }
-    async function byId(taskId: string) {
+    async function byId(taskId: string, snapshot = false) {
       if (bbProjectId) return one(scopes());
       const mapped = store.issueScope(taskId);
       if (mapped && captainId)
@@ -144,7 +150,7 @@ export function nativeTasks(
       if (options.length || !captainId) return one(options);
       const candidates = scopes();
       if (candidates.length <= 1) return one(candidates);
-      return discover(candidates, taskId);
+      return discover(candidates, taskId, snapshot);
     }
     async function target(taskId: string) {
       const scope = await byId(taskId);
@@ -235,6 +241,15 @@ export function nativeTasks(
             page.truncated || !page.snapshot.complete || page.snapshot.freshness === "stale",
         };
       },
+      deniedProjects(id) {
+        const denied = new Map<string, string>();
+        for (const repo of store.captain(id)?.repos ?? []) {
+          const scope = { captainId: id, repo };
+          if (snapshots.active(scope)?.unavailable())
+            denied.set(projectId(scope), repo.bbProjectId);
+        }
+        return denied;
+      },
       async snapshotTask(id) {
         for (const scope of scopes()) {
           const entry = snapshots.active(scope);
@@ -244,10 +259,11 @@ export function nativeTasks(
           const task = page.items.find((t) => t.id === id);
           if (task) return remember(scope, task);
         }
-        const scope = await byId(id);
+        const scope = await byId(id, true);
         const entry = snapshots.active(scope);
         if (!entry) return this.getTask(id);
-        return remember(scope, await entry.detail(id));
+        const task = await entry.detail(id);
+        return task ? remember(scope, task) : null;
       },
       async allAttachments(id) {
         return rows("listAttachments", (await target(id)).detail);

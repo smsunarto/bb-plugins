@@ -113,12 +113,19 @@ export function registerRpc(
     if (captain === null) throw new Error(`${captainId} is not a live Captain`);
     return captain;
   };
-  const crewReads = createCrewReads(deps);
-  const readCrew = (captainId: string) => crewReads.read(captainId);
+  // Every watch loop ends with the plugin instance, even one bb never tells to stop.
+  const lifetime = new AbortController();
+  bb.onDispose(() => lifetime.abort());
   const crewUnavailable = new Set<string>();
   const crewRecovered = (captainId: string) => {
     if (crewUnavailable.delete(captainId)) bb.rpc.experimental_invalidate([crewTag(captainId)]);
   };
+  const crewReads = createCrewReads(deps, (id, available) => {
+    if (lifetime.signal.aborted) return;
+    if (available) crewRecovered(id);
+    else crewUnavailable.add(id);
+  });
+  const readCrew = (captainId: string) => crewReads.read(captainId);
   const primaryHost = createPrimaryHost(deps);
   const taskList =
     <T extends { crewError: string | null }>(
@@ -126,10 +133,7 @@ export function registerRpc(
     ) =>
     async ({ captainId }: { captainId: string }) => {
       live(captainId);
-      const listing = await read(deps, readCrew, captainId);
-      if (listing.crewError === null) crewRecovered(captainId);
-      else crewUnavailable.add(captainId);
-      return listing;
+      return read(deps, readCrew, captainId);
     };
   const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
@@ -186,16 +190,12 @@ export function registerRpc(
     ]),
   );
   bb.rpc.register(captainContract, wrapped as typeof handlers);
-  // Every watch loop ends with the plugin instance, even one bb never tells to stop.
-  const lifetime = new AbortController();
-  bb.onDispose(() => lifetime.abort());
   registerWatches(deps, lifetime, {
     crewPollMs,
     driveScanMs,
     tasksPollMs,
     crewReads,
     crewUnavailable,
-    crewRecovered,
   });
   registerEvents(deps, crewReads.changed, lifetime.signal);
 }
@@ -371,7 +371,6 @@ type WatchOptions = {
   tasksPollMs: number;
   crewReads: CrewReads;
   crewUnavailable: ReadonlySet<string>;
-  crewRecovered: (id: string) => void;
 };
 
 function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: WatchOptions): void {
@@ -427,7 +426,7 @@ async function watchTasks(
   deps: CommandDeps,
   captainId: string,
   signal: AbortSignal,
-  { crewReads, crewUnavailable, crewRecovered, tasksPollMs }: WatchOptions,
+  { crewReads, crewUnavailable, tasksPollMs }: WatchOptions,
   { signature, tag }: (typeof TASK_WATCH_POLICIES)[keyof typeof TASK_WATCH_POLICIES],
 ): Promise<void> {
   let recovery: CrewSnapshot | undefined;
@@ -437,16 +436,10 @@ async function watchTasks(
     async () => {
       if (recovery === undefined && crewUnavailable.has(captainId)) {
         recovery = crewReads.read(captainId);
-        void recovery.rowsError.then(
-          (error) => {
-            recovery = undefined;
-            if (!signal.aborted && error === null) crewRecovered(captainId);
-            return undefined;
-          },
-          () => {
-            recovery = undefined;
-          },
-        );
+        const settled = () => {
+          recovery = undefined;
+        };
+        void recovery.rowsError.then(settled, settled);
       }
       return signature(deps, captainId).then(
         (value) => `ok:${value}`,
@@ -497,8 +490,7 @@ async function recoverCrew(id: string, signal: AbortSignal, opts: WatchOptions) 
   while (!signal.aborted) {
     await sleep(opts.tasksPollMs, signal);
     if (signal.aborted || !opts.crewUnavailable.has(id)) continue;
-    const error = await opts.crewReads.read(id).rowsError.catch(() => "unavailable");
-    if (!signal.aborted && error === null) opts.crewRecovered(id);
+    await opts.crewReads.read(id).rowsError.catch(() => undefined);
   }
 }
 

@@ -105,9 +105,16 @@ async function readCaptainTasks(
     (error: unknown) => ({ crew: [] as CrewThread[], error: errorMessage(error) }),
   );
   const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
+  const joined = await crew;
+  // The parallel link read may have revoked access after the project pages
+  // resolved. Recheck synchronously before exposing any of those rows.
+  const denied = deps.tasks.deniedProjects?.(captainId);
+  if (denied?.size) {
+    read.tasks = read.tasks.filter((task) => !task.projectId || !denied.has(task.projectId));
+    read.unavailable = [...new Set([...read.unavailable, ...denied.values()])];
+  }
   const mine = ownedOf(deps, captainId, read.tasks);
   const fields = deps.issues.verdicts(mine);
-  const joined = await crew;
   const crewOf = crewByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
   const readyReviews = new Map(

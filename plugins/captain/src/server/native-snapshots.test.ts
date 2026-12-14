@@ -537,3 +537,128 @@ test("single team grant loss replaces previously rendered data", async () => {
     stop();
   }
 });
+
+test.each(["crew", "crewRoster"])(
+  "%s alone recovers when the revision and threads are stable",
+  async (method) => {
+    const v2 = new V2Fake();
+    const { host, captainId, invalidations, dispatch, rpc } = await captainSession({
+      tasksMode: "v2",
+      v2,
+      crewPollMs: 25,
+      tasksPollMs: 25,
+    });
+    await dispatch("BBP-4");
+    const stop = host.harness.behavior.experimental_watchRpc(method, { input: { captainId } });
+    try {
+      await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+      v2.overrides.set("v2CrewSnapshot", () => refusal("offline"));
+      const roster = () => rpc(method, { captainId });
+      const degraded = JSON.stringify(await roster());
+      const before = invalidations().length;
+      v2.overrides.delete("v2CrewSnapshot");
+      await vi.waitFor(() => expect(invalidations().slice(before)).toContain("crew:" + captainId));
+      const recovered = JSON.stringify(await roster());
+      if (method === "crewRoster") expect(recovered).not.toBe(degraded);
+      expect(v2.calls.filter((m) => m === "v2CrewSnapshot")).toHaveLength(2);
+    } finally {
+      stop();
+    }
+  },
+);
+test.each(["tasks", "activeTasks"])(
+  "a denial during the crew join clears the current %s listing",
+  async (method) => {
+    const { v2, host, store, captainId, rpc, dispatch } = await setup();
+    await dispatch("BBP-4");
+    v2.tasks[0]!.status = "in_progress";
+    store.recordTaskOwner({
+      captainId,
+      taskId: uuid(3),
+      taskKey: "BBP-3",
+      source: "created",
+      at: 0,
+    });
+    const stop = host.harness.behavior.experimental_watchRpc(method, { input: { captainId } });
+    try {
+      await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+      v2.overrides.set("v2CrewSnapshot", () => refusal("unauthorized"));
+      const first = await rpc(method, { captainId });
+      const next = await rpc(method, { captainId });
+      expect(store.ownedTaskIds(captainId).has(uuid(3))).toBe(true);
+      expect(next).toMatchObject({ tasks: [], unavailable: [expect.any(String)] });
+      expect(first).toMatchObject({ tasks: [], unavailable: [expect.any(String)] });
+    } finally {
+      stop();
+    }
+  },
+);
+test.each([1, 2])("absent parent with %i bound teams", async (count) => {
+  const { v2, host, captainId, as, dispatch } = await setup();
+  const thread = await dispatch("BBP-4");
+  v2.links = [];
+  v2.tasks[1]!.parentId = uuid(900);
+  if (count === 2) {
+    const other = { teamId: uuid(41), organizationId: uuid(40), key: "RAM", name: "Other" };
+    v2.teams.push(other);
+    v2.maps.set(other.teamId, structuredClone(v2.maps.get(uuid(2))!));
+    v2.projectMaps.set("proj_rampage", null);
+    expect((await as(["repo", "add", "rampage", "--unbound"])).exitCode).toBe(0);
+    expect((await as(["repo", "bind", "rampage", "--team", other.teamId])).exitCode).toBe(0);
+  }
+  const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
+  try {
+    await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+    v2.calls = [];
+    for (let i = 0; i < 3; i++) {
+      const result = await as(["status", "--all", "--json"]);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain(thread);
+    }
+    expect(v2.calls.filter((m) => m === "v2GetTask")).toHaveLength(count);
+  } finally {
+    stop();
+  }
+  // With no watch, discovery must distinguish confirmed absence from a
+  // moved issue or a transient failure before returning a status cursor.
+  const read = () => as(["status", "--all", "--json"]);
+  expect((await read()).exitCode).toBe(0);
+  const handle = v2.handle.bind(v2);
+  for (const code of ["wrong_team", "unauthorized", "scope_mismatch", "timeout"] as const) {
+    v2.handle = (method, input) => {
+      const args = input as { taskId: string; teamId: string };
+      if (method === "v2GetTask" && args.taskId === uuid(900) && args.teamId === uuid(2))
+        return refusal(code);
+      return handle(method, input);
+    };
+    expect((await read()).exitCode).not.toBe(0);
+  }
+});
+
+test("overflow misses expire on a new revision and transient failures can retry immediately", async () => {
+  const { v2, scope, snapshots } = await setup();
+  const stop = new AbortController();
+  const feed = deferred<unknown>();
+  v2.overrides.set("v2WatchChanges", () => feed.promise);
+  snapshots.watch(scope, stop.signal, () => {});
+  try {
+    const entry = snapshots.active(scope)!;
+    await entry.read();
+    v2.overrides.set("v2GetTask", () => refusal("offline"));
+    await expect(entry.detail(uuid(900))).rejects.toThrow(/offline/u);
+    v2.overrides.delete("v2GetTask");
+    expect(await entry.detail(uuid(900))).toBeNull();
+    expect(await entry.detail(uuid(900))).toBeNull();
+    v2.revision++;
+    v2.tasks.push(task(900));
+    v2.overrides.delete("v2WatchChanges");
+    feed.resolve({ ...v2.success, kind: "changed", issueIds: [uuid(3)], workflowChanged: false });
+    await vi.waitFor(() =>
+      expect(entry.peek()?.snapshot.revision).toBe(v2.success.snapshot.revision),
+    );
+    expect(await entry.detail(uuid(900))).toMatchObject({ id: uuid(900) });
+    expect(v2.calls.filter((m) => m === "v2GetTask")).toHaveLength(3);
+  } finally {
+    stop.abort();
+  }
+});
