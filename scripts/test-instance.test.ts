@@ -39,6 +39,7 @@ import {
   isPortable,
   parseArgs,
   planPluginConfig,
+  planPluginCleanup,
   planPlugins,
   planSettings,
   planUi,
@@ -405,6 +406,45 @@ describe("settings", () => {
     );
   });
 
+  test("cleanup unsets only populated excluded fields, without passing values", () => {
+    const plain = { type: "string" };
+    const secret = { ...plain, secret: true };
+    const schema = {
+      legacy: { type: "secret" },
+      masked: secret,
+      absent: secret,
+      empty: secret,
+      missing: secret,
+      upgraded: plain,
+      clientId: plain,
+      hookdeckSource: { ...plain, default: "source" },
+      ordinary: plain,
+    };
+    const values = {
+      legacy: "fixture",
+      masked: { set: true },
+      absent: { set: false },
+      empty: "",
+      upgraded: "fixture",
+      clientId: "fixture",
+      hookdeckSource: "source",
+      ordinary: "fixture",
+    };
+    const cleanup = planPluginCleanup("linear-agent", { schema, values }, { upgraded: secret });
+    expect(cleanup).toEqual(
+      ["legacy", "masked", "upgraded", "clientId", "hookdeckSource"].map((key) => ({
+        args: ["plugin", "config", "linear-agent", "unset", key],
+        label: `unset linear-agent.${key}`,
+      })),
+    );
+    expect(
+      planPluginCleanup("linear-agent", {
+        schema,
+        values: { masked: { set: false }, clientId: null, ordinary: "fixture" },
+      }),
+    ).toEqual([]);
+  });
+
   test("external service bindings are excluded even for portable values", () => {
     for (const [id, keys] of Object.entries({
       "linear-agent": [
@@ -425,10 +465,20 @@ describe("settings", () => {
       antigravity: ["googleCloudBilling", "googleCloudProject"],
       slopcop: ["botGhPath"],
     })) {
-      const schema = Object.fromEntries(keys.map((key) => [key, { type: "string" }]));
-      const values = Object.fromEntries(keys.map((key) => [key, "production"]));
+      const schema = Object.fromEntries(
+        [...keys, "pollSeconds"].map((key) => [key, { type: "string" }]),
+      );
+      const values = {
+        ...Object.fromEntries(keys.map((key) => [key, "production"])),
+        pollSeconds: "25",
+      };
       const plan = planPluginConfig(id, { schema, values }, { schema, values: {} });
-      expect(plan.writes).toEqual([]);
+      expect(plan.writes.map((write) => write.args)).toEqual([
+        ["plugin", "config", id, "set", "pollSeconds", "25"],
+      ]);
+      expect(planPluginCleanup(id, { schema, values }).map((write) => write.args)).toEqual(
+        keys.map((key) => ["plugin", "config", id, "unset", key]),
+      );
       expect(plan.exceptions).toEqual(
         keys.map((key) => expect.stringContaining(`plugin ${id} setting ${key}: never copied, `)),
       );

@@ -554,6 +554,26 @@ const PLUGIN_CONFIG_SKIP: Record<string, Record<string, string>> = {
   "provider-acp": { customAgents: "agent definitions can hold commands, paths and credentials" },
 };
 
+/** Remove settings left by older launchers. Config reports effective values,
+ * so an explicit override equal to a default also needs an idempotent unset. */
+export function planPluginCleanup(
+  id: string,
+  test: PluginConfig,
+  liveSchema: ConfigSchema = {},
+): SettingWrite[] {
+  const writes: SettingWrite[] = [];
+  for (const [key, field] of Object.entries(test.schema)) {
+    const secret = isSecretField(field) || isSecretField(liveSchema[key]);
+    if (!secret && !PLUGIN_CONFIG_SKIP[id]?.[key]) continue;
+    const value = test.values[key];
+    if (value == null || value === "") continue;
+    // The SDK exposes secret presence without exposing the stored value.
+    if (secret && typeof value === "object" && "set" in value && value.set === false) continue;
+    writes.push({ args: ["plugin", "config", id, "unset", key], label: `unset ${id}.${key}` });
+  }
+  return writes;
+}
+
 export function planPluginConfig(
   id: string,
   live: PluginConfig,
@@ -1063,6 +1083,20 @@ function siblingCheckouts(live: Plugin[]): string[] {
   return [...roots];
 }
 
+function cleanPluginConfig(mirror: Mirror, id: string): PluginConfig {
+  const result = testBb(mirror.state, ["plugin", "config", id, "--json"]);
+  let config: Partial<PluginConfig>;
+  try {
+    config = JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`Cannot read test plugin settings for ${id}`);
+  }
+  if (!result.ok) throw new Error(`Cannot read test plugin settings for ${id}`);
+  const test = { schema: config.schema ?? {}, values: config.values ?? {} };
+  applyWrites(mirror, planPluginCleanup(id, test, mirror.liveConfigs.get(id)?.schema));
+  return test;
+}
+
 /** Same plugins enabled as live, loaded from the test-owned copy. Returns the ids just installed. */
 function mirrorPlugins(mirror: Mirror): Set<string> {
   const { state, report } = mirror;
@@ -1091,6 +1125,8 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
   report.exceptions.push(...plan.exceptions);
   const installed = new Set<string>();
   for (const action of plan.actions) {
+    // Disabled plugins no longer expose their settings to the CLI.
+    if (action.kind === "disable") cleanPluginConfig(mirror, action.id);
     const install = action.kind === "install";
     if (install) assertInstallSource(dirs(state.name).src, action.path);
     const args = install
@@ -1155,15 +1191,9 @@ function mirrorSettings(mirror: Mirror, plugins: Plugin[], testSettings: Setting
   applyWrites(mirror, [...general.writes, ...ui.writes]);
   report.exceptions.push(...general.exceptions, ...ui.exceptions);
   for (const plugin of plugins.filter((entry) => entry.enabled)) {
+    const test = cleanPluginConfig(mirror, plugin.id);
     const liveConfig = mirror.liveConfigs.get(plugin.id);
     if (!liveConfig) continue;
-    const config = testJson<Partial<PluginConfig>>(state, [
-      "plugin",
-      "config",
-      plugin.id,
-      "--json",
-    ]);
-    const test = { schema: config.schema ?? {}, values: config.values ?? {} };
     const planned = planPluginConfig(plugin.id, liveConfig, test);
     applyWrites(mirror, planned.writes);
     report.exceptions.push(...planned.exceptions);
