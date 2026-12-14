@@ -338,11 +338,12 @@ function InboxList({
   });
   const drag = isCompactViewport ? undefined : sidebarDrag.drag;
   const portalScope = usePortalScopeProps();
-  const renderRow = (shelf: InboxShelf, row: VisibleInboxRow) => {
+  const renderRow = (shelf: InboxShelf, row: VisibleInboxRow, level: number) => {
     const thread = row.node.thread;
     if (shelf === "snoozed" || shelf === "settled") {
       return (
         <SlimRow
+          level={level}
           isCaptain={captainIds.has(thread.id)}
           isUnread={row.isUnread}
           thread={thread}
@@ -362,6 +363,7 @@ function InboxList({
     }
     return (
       <ThreadCard
+        level={level}
         isCaptain={captainIds.has(thread.id)}
         isUnread={row.isUnread}
         thread={thread}
@@ -385,10 +387,14 @@ function InboxList({
     );
   };
   const renderRows = (shelf: InboxShelf, key: string, rows: readonly VisibleInboxRow[]) => {
+    // Flat rows start at L1. A group header occupies L1 above its rows.
+    const rootLevel = key === shelfKey(shelf) ? 1 : 2;
     const start = windowLayout.rowsStart.get(key);
     return start === undefined
       ? null
-      : windowedRows(inboxWindow, start, rows, foldingThreads, (row) => renderRow(shelf, row));
+      : windowedRows(inboxWindow, start, rows, foldingThreads, (row) =>
+          renderRow(shelf, row, rootLevel + row.depth),
+        );
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {

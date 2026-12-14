@@ -44,6 +44,7 @@ export {
 } from "./thread-row-frame";
 
 interface ThreadCardProps {
+  level: number;
   isCaptain: boolean;
   thread: PluginSidebarThread;
   isUnread: boolean;
@@ -112,6 +113,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
  * the user or the agent can act next.
  */
 const ThreadCardBody = memo(function ThreadCardBody({
+  level,
   isCaptain,
   thread,
   isUnread,
@@ -237,7 +239,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       onSplitPointerDown={onSplitPointerDown}
       containerRef={setNestRef}
       containerProps={{
-        "data-gtd-captain": String(isCaptain),
+        "data-gtd-level": String(level),
         "data-sidebar-thread-active": isActive ? "true" : undefined,
         "data-sidebar-thread-focused":
           isFocusedInSplit === undefined ? undefined : String(isFocusedInSplit),

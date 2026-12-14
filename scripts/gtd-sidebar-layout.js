@@ -1,6 +1,6 @@
 // Run in a test instance with an expanded Pinned project and a Captain with
 // expanded crew, both leaf and parent Captains, and remote parents and leaves.
-// Include local and remote parents in Pinned and expand Shelved with remote crew.
+// Include local and remote parents in Pinned and expand Shelved with remote "Crew task" and local "Local crew".
 // Repeat during a long press on a uniquely titled remote row to check the lift.
 // Keep the pointer off the list so timestamps are visible.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
@@ -34,7 +34,40 @@
   const shelved = captains.querySelector("[data-gtd-shelved-group]");
   if (!shelved) throw new Error("Show a shelved Captain and its remote crew");
   const parentKinds = new Set();
-  let chevronX;
+  checkMachine(shelved, "Crew task", true);
+  checkMachine(shelved, "Local crew", false);
+  function checkMachine(group, id, remote) {
+    const row = group
+      .querySelector(`[data-sidebar-thread-id="${id}"]`)
+      ?.closest("[data-sidebar-rename-row]");
+    if (!row?.getClientRects().length) throw new Error(`Show ${id} in Shelved`);
+    if (remote && !row.querySelector(".gtd-host-lead + .gtd-thread-title"))
+      throw new Error(`Missing machine on ${id}`);
+    if (!remote && row.querySelector(".gtd-host-lead, [data-machine-id]"))
+      throw new Error(`Unexpected machine on ${id}`);
+  }
+  function checkChevrons() {
+    const columns = {};
+    for (const button of document.querySelectorAll("button.gtd-disclosure")) {
+      if (!button.getClientRects().length) continue;
+      const row = button.closest("[data-sidebar-rename-row]");
+      const title =
+        row.querySelector(".gtd-thread-title") ??
+        row.querySelector(".gtd-fading-text").parentElement;
+      const x = title.getBoundingClientRect().left;
+      const left = button.querySelector("svg").getBoundingClientRect().left;
+      const level = 1 + (x - projectX) / 16;
+      if (!Number.isInteger(level) || level < 1) throw new Error(`Off-grid title at ${x}`);
+      const offset = button.classList.contains("gtd-disclosure-touch") ? 28 : 22;
+      const expected = x - offset - (level > 1 ? 10 : 0);
+      if (left !== expected || (columns[x] !== undefined && columns[x] !== left))
+        throw new Error(
+          `${button.ariaLabel} at L${level} has chevron ${left}, expected ${expected} for title ${x}`,
+        );
+      columns[x] = left;
+    }
+    return columns;
+  }
   const captainKinds = new Set();
   const iconOffset = checkLeads();
   function checkLeads() {
@@ -64,17 +97,8 @@
     const row = title.closest("[data-sidebar-rename-row]");
     const button = row.querySelector("button.gtd-disclosure");
     if (container === project && depth === 0 && button) {
-      const left = button.querySelector("svg").getBoundingClientRect().left;
-      chevronX ??= left;
-      if (left !== chevronX) throw new Error("Pinned sibling chevrons staggered");
       parentKinds.add(Boolean(row.querySelector(".gtd-host-lead")));
     }
-    if (
-      container === shelved &&
-      depth === 1 &&
-      !row.querySelector(".gtd-host-lead + .gtd-thread-title")
-    )
-      throw new Error("Missing remote Shelved crew lead");
     if ((container === captains || container === shelved) && depth === 0) {
       if (row.querySelector(".gtd-host-lead, [data-machine-id]"))
         throw new Error("Captain has a machine icon");
@@ -109,7 +133,7 @@
   const threads = checkRows(project, 0, projectX + 16);
   if (parentKinds.size !== 2) throw new Error("Show local and remote parents in Pinned");
   return {
-    chevronX,
+    chevronsByTitle: checkChevrons(),
     shelvedCaptains: checkRows(shelved, 0, projectX + 16),
     shelvedCrew: checkRows(shelved, 1, projectX + 16),
     iconOffset,

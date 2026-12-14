@@ -320,9 +320,9 @@
   margin-left: calc(-4px - var(--gtd-icon-center));
   margin-right: calc(var(--gtd-icon-center) - 16px);
 }
-/* Reserve the same gutter on local and remote parents. Move only the glyph, keeping the
-   disclosure's hit area intact and the trailing controls in place. */
-.gtd-parent:not([data-gtd-captain="true"]) > .gtd-disclosure > svg {
+/* From L2 on, reserve the machine slot even when empty. Shift the glyph
+   only, keeping the full disclosure target. */
+.gtd-parent:not([data-gtd-level="1"]) > .gtd-disclosure > svg {
   translate: -10px 0;
 }
 .gtd-host-lead svg {

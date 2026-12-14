@@ -4262,6 +4262,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const state = captainHostState([
           thread("hidden-root", { originPluginId: "captain", host }),
           thread("ordinary", { parentThreadId: "hidden-root", host }),
+          thread("local-crew", { parentThreadId: "hidden-root", host: { ...host, id: "local" } }),
         ]);
         const view = mount({ ...state, plugins: CAPTAIN_RUNNING }, { isCompactViewport }, "local", {
           rpc: {
@@ -4279,6 +4280,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const captain = row(view.slot, "hidden-root").parentElement!;
         const crew = row(view.slot, "ordinary").parentElement!;
         assert.ok(group.contains(captain) && group.contains(crew));
+        const local = row(view.slot, "local-crew").parentElement!;
+        assert.ok(group.contains(local));
+        assert.equal(captain.dataset.gtdLevel, "2");
+        assert.equal(crew.dataset.gtdLevel, "3");
+        assert.equal(local.dataset.gtdLevel, "3");
+        assert.equal(local.querySelector(".gtd-host-lead"), null);
         assert.equal(captain.querySelector(".gtd-host-lead"), null);
         assert.ok(crew.querySelector(".gtd-host-lead + .gtd-thread-title"));
       },
