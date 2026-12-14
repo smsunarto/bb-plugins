@@ -31,6 +31,7 @@ const id = z.uuid(),
 const stamps = { createdAt: text, updatedAt: text };
 const issue = owned.extend({
   ...stamps,
+  dueDate: text.nullable(),
   identifier: text,
   title: text,
   description: text.nullable(),
@@ -93,6 +94,9 @@ const values = {
   dataComments: z.object({ nodes: z.array(comment), continuation: id.nullable() }),
   dataComment: comment.extend({ issue: owned }),
   dataCommentCreate: comment,
+  dataAttachment: attachment,
+  dataUpload: z.url(),
+  dataDownload: z.base64(),
   dataAttachments: page(attachment),
   dataAttachmentUpsert: attachment,
   dataAttachmentDelete: z.literal(true),
@@ -135,7 +139,7 @@ export class Data {
     input: object,
   ): Promise<z.output<(typeof values)[K]>> {
     if (this.signal.aborted) fail("aborted");
-    const write = /Create|Update|Upsert|Delete/.test(method);
+    const write = /Create|Update|Upsert|Delete|Upload/.test(method);
     this.submitted = write;
     const result = await this.bb.sdk.plugins
       .callRpc({

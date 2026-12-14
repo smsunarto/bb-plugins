@@ -5,8 +5,8 @@ import { liveStatusFromThread } from "../lifecycle/live-status";
 import { failure, type Input, type Method } from "../shared/v2-contract";
 import { applyLinks, budget, type Cache, type Scope } from "./cache";
 import { MissingGrant, fail, type Comment, type Data, type Issue, type Workflow } from "./data";
-const priorities = ["none", "urgent", "high", "medium", "low"];
-function task(scope: Scope, row: Issue, map?: Workflow) {
+export const priorities = ["none", "urgent", "high", "medium", "low"];
+export function task(scope: Scope, row: Issue, map?: Workflow) {
   if (row.team.id !== scope.teamId) fail("wrong_team");
   const status = map?.states.find((s) => s.id === row.state.id)?.status;
   if (!status) fail("invalid_state_map");
@@ -33,15 +33,16 @@ function task(scope: Scope, row: Issue, map?: Workflow) {
     statusChangedAt,
   };
 }
-function comment(row: Comment, taskId: string) {
+function comment(row: Comment, taskId: string, appUserId: string) {
   if (row.issueId !== taskId) fail("scope_mismatch");
-  const actor = row.botActor ?? row.externalUser ?? row.user;
+  const bot = row.botActor ?? (row.user?.id === appUserId ? row.user : null);
+  const actor = bot ?? row.externalUser ?? row.user;
   return {
     ...row,
     taskId,
     authorName: actor?.name || "Unknown",
     actorId: actor?.id ?? null,
-    actorKind: row.botActor ? "bot" : row.externalUser ? "external" : row.user ? "user" : "unknown",
+    actorKind: bot ? "bot" : row.externalUser ? "external" : row.user ? "user" : "unknown",
     source: { kind: "external", threadId: null },
   };
 }
@@ -157,6 +158,12 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
     }),
     projectMap: resolution,
   };
+}
+async function appActor(d: Data, scope: Scope) {
+  const { organizations } = await d.call("dataWorkspaces", {});
+  const org = organizations.find((o) => o.id === scope.organizationId);
+  if (!org) fail("unauthorized");
+  return org.appUserId;
 }
 export function handlers(cache: Cache, d: Data, scope: Scope) {
   const { b, org } = cache.bind(scope);
@@ -385,15 +392,17 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       return { ok: true, threadId: i.threadId };
     },
     async createComment(i) {
+      const actorId = await appActor(d, scope);
       const row = await d.call("dataCommentCreate", {
         ...target(i.taskId),
         id: i.id,
         body: i.body,
       });
       b.change([i.taskId]);
-      return { ok: true, comment: comment(row, i.taskId) };
+      return { ok: true, comment: comment(row, i.taskId, actorId) };
     },
     async getComment(i) {
+      const actorId = await appActor(d, scope);
       const row = await d
         .call("dataComment", { organizationId: scope.organizationId, id: i.commentId })
         .catch(async (e) => {
@@ -403,13 +412,14 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
           return found;
         });
       if ("issue" in row && row.issue.team.id !== scope.teamId) fail("wrong_team");
-      return { ok: true, snapshot: snapshot(), comment: comment(row, i.taskId) };
+      return { ok: true, snapshot: snapshot(), comment: comment(row, i.taskId, actorId) };
     },
     async listComments(i) {
+      const actorId = await appActor(d, scope);
       return page(
         "listComments",
         i,
-        (await comments(i.taskId)).map((c) => comment(c, i.taskId)),
+        (await comments(i.taskId)).map((c) => comment(c, i.taskId, actorId)),
         snapshot(),
       );
     },
@@ -508,7 +518,7 @@ function details(cache: Cache, d: Data, scope: Scope) {
   }
   return { comments, links, live };
 }
-function recordWrite(b: import("./cache").Binding, row: Issue, map: Workflow) {
+export function recordWrite(b: import("./cache").Binding, row: Issue, map: Workflow) {
   const scope = b.scope;
 
   const previous = b.issues.get(row.id);

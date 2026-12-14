@@ -1,3 +1,4 @@
+import samples from "../shared/v2-fixtures/methods.json";
 import { stateMap } from "../../linear-agent/src/server/state-map";
 import { isStaleTasksCursor } from "../../captain/src/server/tasks-client";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -5,110 +6,54 @@ import { test, expect, onTestFinished, vi } from "vitest";
 import { dataContract } from "../../linear-agent/src/server/data-contract";
 import { selectTasksClient, collectEvidence } from "../../captain/src/server/tasks-v2";
 import { contract, wireName, type Method, type Input } from "../shared/v2-contract";
-import samples from "../shared/v2-fixtures/methods.json";
+import { registerTasksCli } from "../cli";
 import { registerV2 } from "./index";
 import { budget, Binding } from "./cache";
-const sample = <M extends Method>(m: M, extra: object = {}): Input<M> =>
-  contract[m].input.parse({ ...samples.find((s) => s.method === m)?.input, ...extra }) as Input<M>;
-const { organizationId, teamId, taskId } = sample("getTask");
-const scope = { organizationId, teamId };
-const watch = sample("watchChanges", { ...scope, since: null, waitMs: 0 });
-const list = sample("listTeams", { bbProjectId: "p", limit: 10 });
-const workflow = contract.getStateMap.output.parse(samples[0].output);
-if (!workflow.ok) throw Error();
-const states = workflow.states.map((s, position) => ({
-  ...s,
-  position,
-  color: "red",
-  type: s.status,
-}));
-const map = { ...workflow, states };
-const stamps = { createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" };
-const issue = {
-  ...stamps,
-  id: taskId,
-  team: { id: teamId },
-  identifier: "OPS-1",
-  number: 1,
-  title: "task",
-  description: null,
-  priority: 0,
-  parent: null,
-  labelIds: [],
-  state: states[1],
-  sortOrder: 0,
-  subIssueSortOrder: null,
-  startedAt: null,
-  completedAt: null,
-  canceledAt: null,
-  archivedAt: null,
-  trashed: false,
-  dueDate: null,
-  url: "https://linear.app/test",
-};
-const comment = {
-  ...stamps,
-  id: sample("getComment").commentId,
-  issueId: taskId,
-  parentId: null,
-  body: "Hi",
-  user: null,
-  externalUser: null,
-  botActor: null,
-};
-const appUrl = "https://bb.example.org";
-function link(threadId: string, id: string = crypto.randomUUID()) {
-  return {
-    ...stamps,
-    id,
-    title: "link",
-    url: appUrl + "/projects/p/threads/" + threadId,
-    metadata: { bbKind: "thread", bbThreadId: threadId },
-    issue,
-  };
-}
-const file = { ...link("file"), metadata: { bbCommentId: comment.id } };
-const page = (nodes: unknown[], endCursor: string | null = null) => ({
-  nodes,
-  pageInfo: { endCursor, hasNextPage: !!endCursor },
-});
-const ok = (value: unknown) => ({ ok: true, value });
-const denied = (code: string) => ({ ok: false, code, retryAfterMs: null, retryable: false });
-const epoch = crypto.randomUUID();
-const team = { id: teamId, name: "Ops", key: "OPS", color: null };
-const mapping = { workspace: null, team: "OPS", projectId: "p", label: null };
-const discovery = {
-  organizations: [
-    { id: organizationId, name: "org", urlKey: "org", appUserId: "bot", scopes: ["read", "write"] },
-  ],
-  projectMap: [mapping],
-};
-type Key = keyof typeof dataContract;
-function setup(incompatible = false) {
-  const replies: Partial<Record<Key, unknown>> = {
-    dataVersion: ok("1.1"),
-    dataWorkspaces: ok(discovery),
-    dataTeams: ok(page([team])),
-    dataSubscribe: ok({ feedEpoch: epoch }),
-    dataStateMap: ok(map),
-    dataIssue: ok(issue),
-    dataIssues: ok(page([issue])),
-    dataIssueCreate: ok(issue),
-    dataIssueUpdate: ok(issue),
-    dataAttachmentUpsert: ok(link("thr_a", sample("taskThreadsDetach").attachmentId)),
-    dataAttachmentDelete: ok(true),
-    dataComment: ok({ ...comment, issue }),
-    dataCommentCreate: ok(comment),
-    dataComments: ok({ nodes: [comment], continuation: null }),
-  };
-  const links = [link("other"), link("thr_a", sample("taskThreadsDetach").attachmentId)];
+import {
+  organizationId,
+  teamId,
+  taskId,
+  fixtures,
+  sample,
+  scope,
+  watch,
+  list,
+  states,
+  map,
+  stamps,
+  issue,
+  comment,
+  appUrl,
+  link,
+  file,
+  page,
+  ok,
+  denied,
+  epoch,
+  team,
+  mapping,
+  discovery,
+  Key,
+} from "../test/fixtures";
+function setup(incompatible = false, cli = false) {
+  const { replies, links } = fixtures();
   const calls: { method: string; input: Record<string, unknown> }[] = [];
   const errors: unknown[] = [];
   const tasks = createFakePluginHost({
     pluginId: "scott-tasks",
     appUrl,
     sdk: {
+      hosts: { list: async () => [{ id: "host", name: "test" }] as never },
+      files: {
+        read: async ({ path }) =>
+          ({
+            content: path.endsWith("huge") ? "x".repeat(10 * 1024 * 1024 + 1) : "abc",
+            contentEncoding: "utf8",
+          }) as never,
+        write: async () => ({ outcome: "written" }) as never,
+      },
       threads: {
+        spawn: async () => ({ id: "thr_a" }),
         get: async ({ threadId }) => {
           if (threadId === "other") throw Error();
           return { id: threadId, projectId: "p", status: "idle" } as never;
@@ -140,6 +85,20 @@ function setup(incompatible = false) {
   });
   const toggle = registerV2(tasks.bb);
   toggle(true);
+  if (cli)
+    registerTasksCli(
+      tasks.bb,
+      new Proxy(
+        {},
+        {
+          get() {
+            throw Error("Local store accessed");
+          },
+        },
+      ) as never,
+      { name: "Tasks", version: "test" },
+      toggle.current,
+    );
   const call = (method: string, input: unknown, pluginId = "captain") =>
     tasks.harness.callRpc(method, input, { experimental_caller: { kind: "plugin", pluginId } });
   const wire: string[] = [];
@@ -169,6 +128,7 @@ function setup(incompatible = false) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   };
   return {
+    tasks,
     legacy: selectTasksClient(captain.bb as Parameters<typeof selectTasksClient>[0]),
     client,
     replies,
@@ -1285,4 +1245,221 @@ test("fresh attachment changes survive a stale scan and leave other issues alone
   gate.resolve();
   await vi.advanceTimersByTimeAsync(10);
   expect(await crew()).toMatchObject(expected);
+});
+
+test("comment writes, reads and pages agree on installation and actor precedence", async () => {
+  const { client, replies } = setup();
+  const app = { id: "bot", name: "App" },
+    human = { id: "human", name: "Human" },
+    outside = { id: "ext", name: "External" };
+  for (const [actors, actorKind, actorId] of [
+    [{ user: app }, "bot", "bot"],
+    [{ user: app, externalUser: outside }, "bot", "bot"],
+    [{ user: human }, "user", "human"],
+    [{ user: human, externalUser: outside }, "external", "ext"],
+    [{ user: app, botActor: { type: "app", name: "Bot", id: null } }, "bot", null],
+    [{ botActor: { type: "app", name: "Bot", id: "other" } }, "bot", "other"],
+    [{}, "unknown", null],
+  ] as const) {
+    const row = { ...comment, ...actors };
+    replies.dataCommentCreate = ok(row);
+    replies.dataComment = ok({ ...row, issue });
+    replies.dataComments = ok({ nodes: [row], continuation: null });
+    const expected = { actorKind, actorId };
+    expect(await client.createComment(sample("createComment"))).toMatchObject({
+      comment: expected,
+    });
+    expect(await client.getComment(sample("getComment"))).toMatchObject({ comment: expected });
+    expect(await client.listComments(sample("listComments"))).toMatchObject({ items: [expected] });
+  }
+});
+
+function native() {
+  const fixture = setup(false, true);
+  const { tasks } = fixture;
+  const run = (...args: string[]) =>
+    tasks.harness.runCli([...args, "--json"], { projectId: "p", threadId: "thr_a", cwd: "/work" });
+  async function pass(...args: string[]) {
+    const result = await run(...args);
+    expect(result.exitCode, result.stderr).toBe(0);
+    return JSON.parse(result.stdout!);
+  }
+  return { ...fixture, run, pass };
+}
+test("native commands use Linear and never open Tasks storage", async () => {
+  const { pass, run, calls, replies } = native();
+  expect(await pass("project", "list")).toMatchObject({ projectMap: { kind: "mapped", teamId } });
+  expect(await pass("project", "show", "ops")).toMatchObject({ project: { teamId } });
+  await pass("create", "--title", "Test", "--project", "ops");
+  expect(await pass("list", "--status", "todo")).toMatchObject({ tasks: [{ id: taskId }] });
+  for (const address of ["ops-1", taskId]) {
+    expect(await pass("show", address)).toMatchObject({ task: { key: "OPS-1" } });
+    await pass(
+      "update",
+      address,
+      "--title",
+      "hi",
+      "--status",
+      "todo",
+      "--priority",
+      "high",
+      "--description-file",
+      "note",
+      "--due",
+      "2027-01-01",
+      "--parent",
+      "OPS-1",
+    );
+    expect(
+      calls
+        .slice()
+        .reverse()
+        .find((c) => c.method === "dataIssueUpdate")?.input,
+    ).toMatchObject({
+      issueId: taskId,
+      fields: {
+        title: "hi",
+        stateId: states[1].id,
+        priority: 2,
+        description: "abc",
+        dueDate: "2027-01-01",
+        parentId: taskId,
+      },
+    });
+    await pass("update", address, "--no-parent", "--no-due", "--description", "new");
+    expect(
+      calls
+        .slice()
+        .reverse()
+        .find((c) => c.method === "dataIssueUpdate")?.input,
+    ).toMatchObject({ fields: { description: "new", parentId: null, dueDate: null } });
+    await pass("comment", address, "--body", "Hi");
+    await pass("attachment", "list", address);
+    await pass("attach", address);
+    await pass("threads", address);
+    await pass("detach", address);
+    await pass("dispatch", address, "--provider", "codex", "--model", "m");
+  }
+  replies.dataIssue = ok({ ...issue, identifier: "OPS-2" });
+  expect((await run("show", "OPS-1")).exitCode).toBe(1);
+  expect((await run("show", "01ARZ3NDEKTSV4RRFFQ69G5FAV")).exitCode).toBe(1);
+});
+test("retired verbs and flags refuse before discovery", async () => {
+  const { run, calls } = native();
+  for (const args of [
+    "move",
+    "project create",
+    "project update",
+    "project link",
+    "folder list",
+    "preset list",
+    "label list",
+    "seed-demo",
+    "update OPS-1 --add-label a",
+    "update OPS-1 --remove-label b",
+    "dispatch OPS-1 --preset name",
+  ]) {
+    expect(await run(...args.split(" "))).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("managed in Linear"),
+    });
+  }
+  expect(calls).toEqual([]);
+});
+const assetUrl = "https://uploads.linear.app/example/file";
+const integrity = {
+  size: 3,
+  sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+};
+test("client files, comment UUID, verified ownership, and stateless repair", async () => {
+  const { pass, run, calls, replies } = native();
+  replies.dataUpload = ok(assetUrl);
+  replies.dataDownload = ok("YWJj");
+  for (const args of [
+    ["ops-1", "--comment", comment.id],
+    [comment.id],
+    [taskId, "--comment", comment.id],
+  ]) {
+    await pass("attachment", "add", ...args, "--file", "f");
+    expect(
+      calls
+        .slice()
+        .reverse()
+        .find((c) => c.method === "dataAttachmentUpsert")?.input,
+    ).toMatchObject({
+      issueId: taskId,
+      url: assetUrl,
+      metadata: { ...integrity, bbCommentId: comment.id },
+    });
+  }
+  replies.dataComment = denied("missing_grant");
+  await pass("attachment", "add", taskId, "--file", "f");
+  expect(
+    (await run("attachment", "add", "OPS-1", "--comment", comment.id, "--file", "f")).exitCode,
+  ).toBe(1);
+  replies.dataComment = ok({ ...comment, issueId: teamId, issue: { ...issue, id: teamId } });
+  expect(
+    (await run("attachment", "add", "OPS-1", "--comment", comment.id, "--file", "f")).exitCode,
+  ).toBe(1);
+  replies.dataAttachmentUpsert = denied("offline");
+  expect(await run("attachment", "add", "OPS-1", "--file", "f")).toMatchObject({
+    exitCode: 1,
+    stderr: expect.stringContaining(assetUrl),
+  });
+  replies.dataAttachmentUpsert = ok(file);
+  await pass("attachment", "add", "OPS-1", "--asset-url", assetUrl);
+  expect(
+    (
+      await run(
+        "attachment",
+        "add",
+        "OPS-1",
+        "--asset-url",
+        "https://uploads.linear.app.example.org",
+      )
+    ).exitCode,
+  ).toBe(1);
+  expect(calls.filter((c) => c.method === "dataUpload")).toHaveLength(5);
+});
+test("reject oversized files before upload", async () => {
+  const { run, calls } = native();
+  expect((await run("attachment", "add", "OPS-1", "--file", "huge")).stderr).toContain("10 MiB");
+  expect(calls.some((c) => c.method === "dataUpload")).toBe(false);
+});
+test("downloads verify before client write and remove only unlinks", async () => {
+  const { pass, run, tasks, calls, replies } = native();
+  const args = ["attachment", "get", file.id, "--out", "out"];
+  replies.dataDownload = ok("YWJj");
+  for (const metadata of [{ size: 1 }, { sha256: "bad" }]) {
+    replies.dataAttachment = ok({ ...file, url: assetUrl, metadata });
+    expect((await run(...args)).stderr).toContain("mismatch");
+  }
+  replies.dataAttachment = ok(file);
+  expect((await run(...args)).exitCode).toBe(1);
+  expect(tasks.harness.sdk.callsTo("files.write")).toHaveLength(0);
+  replies.dataAttachment = ok({ ...file, url: assetUrl, metadata: integrity });
+  await pass(...args);
+  expect(tasks.harness.sdk.callsTo("files.write")).toMatchObject([
+    [{ hostId: "host", path: "/work/out", content: "YWJj" }],
+  ]);
+  await pass("attachment", "remove", file.id);
+  expect(calls.find((c) => c.method === "dataAttachmentDelete")?.input).toMatchObject({
+    issueId: taskId,
+    id: file.id,
+    url: assetUrl,
+  });
+});
+
+test("native list follows filtered pages and exposes a continuation", async () => {
+  const { pass, replies, calls } = native();
+  replies.dataIssues = ({ after }: { after?: string }) =>
+    after ? ok(page([issue], "more")) : ok(page([{ ...issue, title: "other" }], "second"));
+  expect(await pass("list", "--limit", "1", "--search", "task")).toMatchObject({
+    tasks: [{ id: taskId }],
+    nextCursor: "more",
+  });
+  expect(calls.filter((c) => c.method === "dataIssues")).toMatchObject([
+    { input: { first: 1 } },
+    { input: { first: 1, after: "second" } },
+  ]);
 });

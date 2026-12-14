@@ -96,10 +96,13 @@ export function registerV2(bb: BbPluginApi) {
       return null;
     },
   });
-  return (linear: boolean) => {
-    if (linear) cache ??= new Cache(bb);
-    else dispose();
-  };
+  return Object.assign(
+    (linear: boolean) => {
+      if (linear) cache ??= new Cache(bb);
+      else dispose();
+    },
+    { current: () => cache },
+  );
 }
 function refusal(code: z.infer<typeof failure>["error"]["code"], unknown = false) {
   return failure.parse({

@@ -32,7 +32,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "select",
       label: "Backend",
       description:
-        "Local (default) serves Tasks v1. Linear enables the stateless v2 RPC backend. Existing CLI commands and v1 RPCs stay local.",
+        "Local (default) serves Tasks v1. Linear enables the stateless v2 backend for CLI and RPC. Legacy v1 RPCs stay local.",
       options: ["local", "linear"],
       default: "local",
     },
@@ -45,7 +45,7 @@ export default async function plugin(bb: BbPluginApi) {
   registerTasksApi(bb, store);
   registerCrewApi(bb, store);
   registerAttachments(bb, store.tasks);
-  registerTasksCli(bb, store, statusPayload());
+  registerTasksCli(bb, store, statusPayload(), setBackend.current);
   registerDelegation(bb, store);
   registerParentNotifyRedelivery(bb, store.tasks);
   registerLifecycle(bb, store);
