@@ -1,5 +1,6 @@
 import type { CommandDeps } from "./commands/deps.ts";
 import { listChildren, rawCrewMetadata, parseCrewMetadata, isActive } from "./crew.ts";
+import { isLiveLink } from "./store/issue-thread-status.ts";
 import type { Manifest } from "./store/references.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
@@ -80,6 +81,7 @@ export async function inventory(d: CommandDeps, groups?: Groups, sealed?: Manife
   for (const r of [...rows.links, ...rows.pending_adoptions, ...rows.crew_reports])
     if (r.thread_id) ids.add(r.thread_id);
   const snapshots = store.native ? [] : await tasks.crewSnapshot([...ids]);
+  if (!store.native) checkLinkStatuses(rows.links, snapshots, blockers);
   const pending = snapshots.filter((s) => s.lastNotifyingComment?.delivery.state === "pending");
   collectBlockers(rows, crew, pending, frozen, blockers);
   const { dependencies, add } = edges();
@@ -113,6 +115,24 @@ export async function inventory(d: CommandDeps, groups?: Groups, sealed?: Manife
 type Groups = Awaited<ReturnType<typeof sessions>>;
 type Rows = ReturnType<CommandDeps["store"]["cutover"]["inventory"]>;
 type Add = ReturnType<typeof edges>["add"];
+function checkLinkStatuses(
+  links: Rows["links"],
+  snapshots: Awaited<ReturnType<CommandDeps["tasks"]["crewSnapshot"]>>,
+  blockers: string[],
+) {
+  const statuses = new Map(
+    snapshots.map((s) => [JSON.stringify([s.threadId, s.task.id]), s.liveStatus]),
+  );
+  for (const link of links) {
+    if (!isLiveLink(link.live_status)) continue;
+    const status = statuses.get(JSON.stringify([link.thread_id, link.task_id])) ?? "missing";
+    if (!isLiveLink(status))
+      blockers.push(
+        `stale issue_threads live_status ${link.thread_id} (local=${link.live_status ?? "NULL"}, tasks=${status})`,
+      );
+  }
+}
+
 function collectBlockers(
   rows: Rows,
   crew: Groups[number]["crew"],
@@ -184,9 +204,6 @@ async function closedParents(
         add("closed_parent", t.id, t.key, parent);
     }
   }
-}
-function isLiveLink(status: string | null | undefined) {
-  return ["working", "starting", "idle", "blocked", "errored", "failed"].includes(status ?? "idle");
 }
 function* activeReferences(rows: Rows, crew: Groups[number]["crew"], liveIds: Set<string>) {
   for (const c of crew)

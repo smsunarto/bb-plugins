@@ -1,3 +1,4 @@
+import { activeIssueThreadSql } from "./issue-thread-status.ts";
 import { referenceColumns } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
@@ -263,7 +264,18 @@ export function issuesTables(db: Database, native = false) {
      WHERE ${idColumn} IS NOT NULL AND id = ? AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
   );
 
+  const updateStatus = db.prepare(`UPDATE issue_threads SET live_status = ?, updated_at = ?
+    WHERE thread_id = ? AND COALESCE(live_status, '') NOT IN ('detached', ?)`);
+  const activeThreads = db.prepare<[], { thread_id: string }>(
+    `SELECT DISTINCT thread_id FROM issue_threads WHERE ${activeIssueThreadSql}`,
+  );
   return {
+    setIssueThreadLiveStatus(threadId: string, liveStatus: string, at: number): number {
+      return updateStatus.run(liveStatus, at, threadId, liveStatus).changes;
+    },
+    activeIssueThreadIds(): string[] {
+      return activeThreads.all().map((row) => row.thread_id);
+    },
     transaction: <T>(run: () => T): T => db.transaction(run)(),
     bindIssueThread: (binding: IssueThread): void => {
       bindStmt.run(...issueThreadValues(binding));

@@ -152,6 +152,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   });
   bb.cli.register(captainCli(deps));
   registerRpc(deps, options.crewPollMs, options.driveScanMs, options.tasksPollMs);
+  issues.register(bb);
   check.register(bb);
   routines.register(bb);
 

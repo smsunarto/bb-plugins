@@ -349,6 +349,19 @@ async function withVerdictChanges(
   };
 }
 
+export function liveStatusFromThread(thread: {
+  archivedAt?: unknown;
+  deletedAt?: unknown;
+  status: string;
+}) {
+  if (thread.archivedAt != null) return "archived";
+  if (thread.deletedAt != null) return "completed";
+  if (thread.status === "error") return "failed";
+  if (thread.status === "active" || thread.status === "stopping") return "working";
+  if (thread.status === "pending" || thread.status === "starting") return "starting";
+  return "idle";
+}
+
 export function createIssues(deps: IssuesDeps) {
   let disposed = false;
   /** Each Captain bind's sequence number, by `<thread> <task>`, so a read begun before it leaves it alone. */
@@ -400,14 +413,32 @@ export function createIssues(deps: IssuesDeps) {
   }
 
   return {
+    register(bb: Pick<BbPluginApi, "events">) {
+      // Local bookkeeping continues while maintenance drains crew.
+      const set = (id: string, status: string) => {
+        deps.store.setIssueThreadLiveStatus(id, status, deps.now());
+      };
+      bb.events.on("thread.archived", ({ thread }) => set(thread.id, "archived"));
+      bb.events.on("thread.deleted", ({ thread }) => set(thread.id, "completed"));
+      bb.events.on("thread.unarchived", ({ thread }) =>
+        set(thread.id, liveStatusFromThread(thread)),
+      );
+      bb.events.on("thread.active", ({ thread }) => set(thread.id, "working"));
+      bb.events.on("thread.idle", ({ thread }) => set(thread.id, "idle"));
+      bb.events.on("thread.failed", ({ thread }) => set(thread.id, "failed"));
+    },
     /** Record that Captain attached `threadId` to a task; every Captain attach comes through here. */
     bind(binding: IssueThread): void {
       deps.store.bindIssueThread(binding);
       boundAt.set(bindingKey(binding.threadId, binding.taskId), ++binds);
     },
     /** Carry what Tasks records for these threads into the tables. Throws `TasksError`. */
-    async carryCrew(threadIds: readonly string[], captainId?: string): Promise<void> {
-      if (!deps.store.native) await sync(threadIds, undefined, undefined, captainId);
+    async carryCrew(
+      threadIds: readonly string[],
+      captainId?: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      if (!deps.store.native) await sync(threadIds, undefined, signal, captainId);
     },
     /**
      * The crew rows of `threadIds`: one Tasks sync, then Captain's tables. Takes
