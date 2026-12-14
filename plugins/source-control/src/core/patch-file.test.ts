@@ -1,6 +1,6 @@
 import { getSingularPatch } from "@pierre/diffs";
 import { describe, expect, test } from "vitest";
-import { readPatchFixture } from "../../test/patch-fixtures.ts";
+import { readPatchFixture, rewriteGitPrefixes } from "../../test/patch-fixtures.ts";
 import {
   MAX_FILE_PATCH_CHARS,
   MAX_PATCH_FILES,
@@ -148,6 +148,57 @@ describe("readPatchFile", () => {
         },
       ],
     ]);
+
+    const deltaRead = parsed(fixture("git-binary-delta.diff"));
+    expect(summary(deltaRead)).toEqual([
+      [
+        {
+          path: "blob.bin",
+          kind: "modified",
+          previousPath: null,
+          counts: "+0 -0",
+          binary: true,
+          drawn: null,
+        },
+        {
+          path: "keep.txt",
+          kind: "modified",
+          previousPath: null,
+          counts: "+1 -1",
+          binary: false,
+          drawn: "keep.txt",
+        },
+      ],
+    ]);
+
+    const singleDelta = [
+      "diff --git a/blob.bin b/blob.bin",
+      "index 8d71e6b..c7f741b 100644",
+      "GIT binary patch",
+      "delta 12",
+      "TcmZQzU|<0R000310003100000",
+      "",
+      "",
+    ].join("\n");
+    expect(summary(parsed(singleDelta))).toEqual([
+      [
+        {
+          path: "blob.bin",
+          kind: "modified",
+          previousPath: null,
+          counts: "+0 -0",
+          binary: true,
+          drawn: null,
+        },
+      ],
+    ]);
+
+    expect(rejected("diff --git a/blob.bin b/blob.bin\nGIT binary patch\nnot-a-block\n")).toBe(
+      "Line 3 starts a binary patch without its literal or delta line.",
+    );
+    expect(
+      rejected("diff --git a/blob.bin b/blob.bin\nGIT binary patch\ndelta 12\nTcmZQzU\n+stray\n"),
+    ).toBe("Line 5 breaks off a binary patch.");
   });
 
   test("git diff across commits: a pure rename has no patch, but keeps both paths", () => {
@@ -425,17 +476,16 @@ describe("review fixtures", () => {
   });
 
   test("custom, mnemonic and missing prefixes give the repository path", () => {
-    const paths = (name: string) =>
-      parsed(fixture(`review/${name}`)).commits.flatMap((commit) =>
-        commit.files.map(({ file }) => file.path),
-      );
-    const expected = paths("git-diff.diff");
+    const pathsOfText = (text: string) =>
+      parsed(text).commits.flatMap((commit) => commit.files.map(({ file }) => file.path));
+    const base = fixture("review/git-diff.diff");
+    const expected = pathsOfText(base);
     expect(expected).toHaveLength(19);
-    expect(paths("git-diff-customprefix.diff")).toEqual(expected);
-    expect(paths("git-diff-noprefix.diff")).toEqual(expected);
+    expect(pathsOfText(rewriteGitPrefixes(base, "old/", "new/"))).toEqual(expected);
+    expect(pathsOfText(rewriteGitPrefixes(base, "", ""))).toEqual(expected);
     expect(expected).toEqual(expect.arrayContaining(["a/ina.txt", "b/inb.txt", "dir b/x y.txt"]));
-    expect(paths("git-diff-mnemonic-wt.diff")).toEqual(["keep.txt"]);
-    expect(paths("git-diff.diff")).not.toContain("(unknown file)");
+    expect(pathsOfText(fixture("review/git-diff-mnemonic-wt.diff"))).toEqual(["keep.txt"]);
+    expect(expected).not.toContain("(unknown file)");
     expect(
       parsed("--- /dev/null\n+++ b/x.txt\n@@ -0,0 +1 @@\n+a\n").commits[0]!.files[0]!.file,
     ).toMatchObject({
@@ -446,7 +496,8 @@ describe("review fixtures", () => {
 
   test("a --- / +++ pair in a format-patch message is the author's text, not a file", () => {
     const read = parsed(fixture("review/format-patch-single.patch"));
-    expect(read.files).toBe(19);
+    expect(read.files).toBe(2);
+    expect(read.commits[0]!.files.map(({ file }) => file.path)).toEqual(["a/ina.txt", "b/inb.txt"]);
     expect(read.commits[0]!.files.map(({ file }) => file.path)).not.toContain("new behaviour");
   });
 
@@ -730,10 +781,10 @@ describe("real output from this repository still draws", () => {
 
   test("the task's own patch: git sections with no index lines, a new and a deleted file by /dev/null", () => {
     const [commit] = shown("migration.patch");
-    expect(commit![1]).toHaveLength(11);
-    expect((commit![1] as string[]).filter((file) => !file.startsWith("modified"))).toEqual([
-      "added scripts/lib/browser.mjs +102 -0",
-      "deleted scripts/lib/playwright-loader.mjs +0 -32",
+    expect(commit![1]).toEqual([
+      "modified README.md +2 -2",
+      "added scripts/lib/browser.mjs +2 -0",
+      "deleted scripts/lib/playwright-loader.mjs +0 -2",
     ]);
   });
 
@@ -745,6 +796,21 @@ describe("real output from this repository still draws", () => {
       expect(read.omitted).toBe(0);
     },
   );
+
+  test("folded format-patch subjects join cleanly and repeated paths across git log commits keep unique keys", () => {
+    const mails = parsed(fixture("real/format-patch.patch"));
+    expect(mails.commits.map((commit) => commit.subject)).toEqual([
+      "fix(source-control): draw blank context, read trimmed signatures and diff -r binary names (BBP-51 review 2)",
+      "fix(source-control): let a format-patch MIME boundary end the patch (BBP-51 review 2)",
+    ]);
+    const log = parsed(fixture("real/git-log-p.patch"));
+    expect(log.commits).toHaveLength(3);
+    expect(log.commits.flatMap((commit) => commit.files.map((entry) => entry.key))).toEqual([
+      "1:plugins/source-control/package.json",
+      "2:plugins/source-control/package.json",
+      "3:plugins/source-control/package.json",
+    ]);
+  });
 });
 
 describe("review round 6", () => {
@@ -799,13 +865,55 @@ describe("review round 6", () => {
   test("8: git show's Notes block before the first file", () => {
     const [commit] = shown("notes.patch");
     expect(commit![0]).toMatch(/^fix\(source-control\): read mbox series/);
-    expect(commit![3]).toHaveLength(9);
+    expect(commit![3]).toEqual(["a.txt +1 -1", "b.txt +1 -0"]);
+    // A second commit ending at EOF right after its Notes block has no files and reads as text.
+    const trailingNotesOnly = [
+      fixture("review6/notes.patch").trimEnd(),
+      "",
+      "commit 2222222222222222222222222222222222222222",
+      "Author: Alice <a@example.com>",
+      "Date:   Mon Jan 1 00:00:00 2024 +0000",
+      "",
+      "    trailing empty commit",
+      "",
+      "Notes:",
+      "    note at EOF",
+      "",
+    ].join("\n");
+    expect(rejected(trailingNotesOnly)).toContain(
+      "starts a commit with no files, which the diff view can't show.",
+    );
+  });
+
+  test("an orphan indented line before the first mail header is ignored without crashing", () => {
+    const mail = [
+      "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+      " orphan continuation before any header",
+      "From: Alice <a@example.com>",
+      "Date: Thu, 19 Nov 2026 20:35:53 -0800",
+      "Subject: [PATCH] demo",
+      "",
+      "---",
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "",
+    ].join("\n");
+    expect(parsed(mail).commits[0]!.subject).toBe("demo");
   });
 
   test("9: a --- rule in a format-patch message isn't its separator", () => {
     const [commit] = shown("divider.patch");
     expect(commit![0]).toBe("Document installation");
-    expect(commit![3]).toHaveLength(9);
+    expect(commit![3]).toEqual(["a.txt +1 -1", "b.txt +1 -0"]);
+    // A patch-like line after a body `---` rule (before the real separator) is still rejected as part of the message.
+    const afterRule = fixture("review6/divider.patch").replace("macOS\n", "macOS\nOnly in a: b\n");
+    expect(rejected(afterRule)).toContain(
+      "reads as part of a patch inside the mail's message, before its --- line.",
+    );
   });
 
   test("a trimmed mail signature counts only before git's version line and never drops patch lines", () => {

@@ -5,25 +5,26 @@
  * counted in a card. The reviewer's variations of each fixture draw only
  * what the strict reading lists, file for file.
  */
-import { readFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { brotliDecompressSync } from "node:zlib";
+import { relative } from "node:path";
 import { expect, test } from "vitest";
 import {
-  PATCH_FIXTURES_DIR,
   listPatchFixtures,
   readPatchFixture,
+  rewriteGitPrefixes,
 } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
 import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
 
-const all = listPatchFixtures();
-/** Real output from this repository, kept as a regression sample: tested below, not mutated. */
-const REAL = "real/corpus/";
-const corpus = all
-  .filter((name) => !name.startsWith(REAL))
-  .map((name) => ({ name, text: readPatchFixture(name) }));
+const gitDiffBase = readPatchFixture("review/git-diff.diff");
+const corpus = [
+  ...listPatchFixtures().map((name) => ({ name, text: readPatchFixture(name) })),
+  { name: "review/git-diff-noprefix.diff", text: rewriteGitPrefixes(gitDiffBase, "", "") },
+  {
+    name: "review/git-diff-customprefix.diff",
+    text: rewriteGitPrefixes(gitDiffBase, "old/", "new/"),
+  },
+];
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const INSERTS = [
   "+x",
@@ -185,6 +186,7 @@ function count(
 function checkFaithful(text: string): void {
   const read = readPatchFile(text);
   if (!read.ok) return;
+  expect(undrawableFile(read.read)).toBeNull();
   for (const commit of read.read.commits)
     for (const { file, patch } of commit.files) {
       if (patch.patch === "") continue;
@@ -372,44 +374,127 @@ test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
   },
 );
 
-test("every git show, git format-patch and git diff of 20 commits from this repository draws", () => {
-  const real = all.filter((name) => name.startsWith(REAL));
-  expect(real.length).toBe(60);
-  for (const name of real) {
-    const text = readPatchFixture(name);
-    const read = readPatchFile(text);
-    if (!read.ok) throw new Error(`${name}: ${read.reason}`);
-    expect(undrawableFile(read.read), name).toBeNull();
-    checkFaithful(text);
-  }
-});
-
-test("the review's 302 real patches draw or fall back at the byte decoder", async () => {
-  // The original review bytes, stored as base64 inside Brotli so this also runs in shallow checkouts.
-  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
-  const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
-  const fallback: string[] = [];
-  let draws = 0;
-  for (const [name, base64] of Object.entries(inputs)) {
-    const response = new Response(Buffer.from(base64, "base64"));
-    const decoded = await readCapped(response, MAX_PATCH_BYTES);
-    if (decoded === NOT_UTF8) {
-      fallback.push(name);
-      continue;
+test("generated large multi-file, multi-hunk and binary-delta patches draw, and non-UTF8 or over-cap streams fall back at the byte decoder", async () => {
+  // Replaces the 2.13 MB review-corpus.json.br dump (max 80 files, 28 hunks, 688 KB, 3 non-UTF8 files, 1 delta binary).
+  const largeFileSections: string[] = [];
+  for (let fileIndex = 0; fileIndex < 80; fileIndex++) {
+    const path = `src/mod-${String(fileIndex).padStart(2, "0")}/file.ts`;
+    const hunks: string[] = [
+      `diff --git a/${path} b/${path}`,
+      "index 1111111..2222222 100644",
+      `--- a/${path}`,
+      `+++ b/${path}`,
+    ];
+    const hunkCount = fileIndex === 0 ? 28 : 4;
+    for (let h = 0; h < hunkCount; h++) {
+      const start = h * 40 + 1;
+      const body = `${"x".repeat(460)}_${fileIndex}_${h}`;
+      hunks.push(
+        `@@ -${start},4 +${start},4 @@ export function fn${h}() {`,
+        ` // ctx ${body}`,
+        `-const oldVal_${h} = "${body}";`,
+        `+const newVal_${h} = "${body}";`,
+        ` // end ${body}`,
+        ` return newVal_${h};`,
+      );
     }
-    if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
-    const result = readPatchFile(decoded);
-    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
-    expect(undrawableFile(result.read), name).toBeNull();
-    draws++;
+    largeFileSections.push(hunks.join("\n"));
   }
-  expect(draws).toBe(299);
-  expect(fallback.sort()).toEqual([
-    "diff-102f8b2892f8.patch",
-    "mail-102f8b2892f8.patch",
-    "show-102f8b2892f8.patch",
+  const largeDiff = `${largeFileSections.join("\n")}\n`;
+  expect(largeDiff.length).toBeGreaterThan(680_000);
+
+  const largeMail = [
+    "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+    "From: Ada <ada@example.com>",
+    "Date: Thu, 19 Nov 2026 18:42:00 -0800",
+    "Subject: [PATCH] generated large patch with binary delta and",
+    " folded subject line",
+    "",
+    "---",
+    " blob.bin | Bin 100 -> 114 bytes",
+    "",
+    "diff --git a/blob.bin b/blob.bin",
+    "index 8d71e6b..c7f741b 100644",
+    "GIT binary patch",
+    "delta 14",
+    "VcmZQzU|<0R000310003100000001BW",
+    "",
+    "delta 12",
+    "TcmZQzU|<0R000310003100000",
+    "",
+    largeDiff.trimEnd(),
+    "-- ",
+    "2.56.0",
+    "",
+  ].join("\n");
+
+  const largeShow = [
+    "commit 2222222222222222222222222222222222222222",
+    "Author: Ada <ada@example.com>",
+    "Date:   Thu Nov 19 18:42:00 2026 -0800",
+    "",
+    "    generated large show",
+    "",
+    largeDiff,
+  ].join("\n");
+
+  for (const [label, payload] of [
+    ["large-diff", largeDiff],
+    ["large-mail", largeMail],
+    ["large-show", largeShow],
+  ] as const) {
+    const decoded = await readCapped(new Response(payload), MAX_PATCH_BYTES);
+    if (decoded === null || decoded === NOT_UTF8)
+      throw new Error(`${label}: unexpected decoder fallback`);
+    const result = readPatchFile(decoded);
+    if (!result.ok) throw new Error(`${label}: ${result.reason}`);
+    expect(result.read.files, label).toBeGreaterThanOrEqual(80);
+    expect(undrawableFile(result.read), label).toBeNull();
+    checkFaithful(decoded);
+  }
+
+  // Non-UTF8 payloads in diff, mail, and show forms fall back at the byte decoder.
+  const latin1Hunk = Buffer.concat([
+    Buffer.from("diff --git a/caf.txt b/caf.txt\n--- a/caf.txt\n+++ b/caf.txt\n@@ -1 +1 @@\n-caf"),
+    Buffer.from([0xe9]),
+    Buffer.from("\n+caf"),
+    Buffer.from([0xe8]),
+    Buffer.from("\n"),
   ]);
-}, 30_000);
+  const nonUtf8Forms = [
+    ["diff", latin1Hunk],
+    [
+      "mail",
+      Buffer.concat([
+        Buffer.from(
+          "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\nFrom: A <a@b>\nDate: Thu, 19 Nov 2026 18:42:00 -0800\nSubject: [PATCH] s\n\n---\n",
+        ),
+        latin1Hunk,
+      ]),
+    ],
+    [
+      "show",
+      Buffer.concat([
+        Buffer.from(
+          "commit 1111111111111111111111111111111111111111\nAuthor: A <a@b>\nDate:   Thu Nov 19 18:42:00 2026 -0800\n\n    s\n\n",
+        ),
+        latin1Hunk,
+      ]),
+    ],
+  ] as const;
+  for (const [label, bytes] of nonUtf8Forms) {
+    expect(await readCapped(new Response(bytes), MAX_PATCH_BYTES), label).toBe(NOT_UTF8);
+  }
+
+  // Over-cap streamed payload without Content-Length returns null from readCapped.
+  const overCapChunk = new Uint8Array(1024 * 1024);
+  const overCapStream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(overCapChunk);
+    },
+  });
+  expect(await readCapped(new Response(overCapStream), MAX_PATCH_BYTES)).toBeNull();
+});
 
 test("a blank line standing for context draws as an empty context line", () => {
   const read = readPatchFile(readPatchFixture("review2/gnu-suppress-blank-empty.diff"));
