@@ -320,11 +320,6 @@
   margin-left: calc(-4px - var(--gtd-icon-center));
   margin-right: calc(var(--gtd-icon-center) - 16px);
 }
-/* From L2 on, reserve the machine slot even when empty. Shift the glyph
-   only, keeping the full disclosure target. */
-.gtd-parent:not([data-gtd-level="1"]) > .gtd-disclosure > svg {
-  translate: -10px 0;
-}
 .gtd-host-lead svg {
   width: 12px;
   height: 12px;
@@ -666,11 +661,15 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* Centre the glyph at 20px inside the full touch target. */
-.gtd-disclosure.gtd-disclosure-touch {
+/* The thread gutter starts at the same offset from every title. Keep the
+   glyph inside the button, leaving room for the machine to its right. */
+button.gtd-disclosure {
   left: calc(var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
+  justify-content: flex-start;
+}
+.gtd-disclosure.gtd-disclosure-touch {
   width: 44px;
-  padding-right: 4px;
+  padding-left: 2px;
   height: 100%;
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide

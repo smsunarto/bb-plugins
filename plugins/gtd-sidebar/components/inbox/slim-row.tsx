@@ -23,7 +23,6 @@ import {
 import { useSettleWait } from "./pending-archives";
 
 interface SlimRowProps {
-  level: number;
   isCaptain: boolean;
   thread: PluginSidebarThread;
   isUnread: boolean;
@@ -52,7 +51,6 @@ export const SlimRow = memo(function SlimRow(props: SlimRowProps) {
  * because a `<button>` inside an `<a>` is invalid interactive nesting.
  */
 const SlimRowBody = memo(function SlimRowBody({
-  level,
   isCaptain,
   thread,
   isUnread,
@@ -130,7 +128,6 @@ const SlimRowBody = memo(function SlimRowBody({
       toggleThread={toggleThread}
       command={command}
       actionCount={isCompactViewport ? 0 : 1}
-      containerProps={{ "data-gtd-level": String(level) }}
       className={rowClassName}
       anchorClassName={isCompactViewport ? undefined : "rounded-lg"}
       onSplitPointerDown={onSplitPointerDown}

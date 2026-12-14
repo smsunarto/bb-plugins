@@ -296,7 +296,7 @@ export function ThreadRowFrame({
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
       data-sidebar-rename-row=""
       data-action-count={actionCount}
-      className={cn(className, childCount > 0 ? "gtd-parent" : "gtd-leaf")}
+      className={className}
       style={threadRowStyle(depth, isCompactViewport)}
     >
       <ThreadHierarchy
