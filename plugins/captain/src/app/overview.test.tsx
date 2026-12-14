@@ -428,6 +428,12 @@ test("a task's status is the link's description and the crew button's tooltip, n
   expect(row.contains(button.closest("[title]"))).toBe(true);
 });
 
+test("a denied team clears the task list without claiming there are other results", async () => {
+  const tasks = await render({ ...seeded, tasks: [], unavailable: ["rampage"] }).section("Tasks");
+  await within(tasks).findByText("Couldn't load rampage");
+  expect(tasks.querySelector("a")).toBeNull();
+});
+
 test.each([
   [
     "Tasks counts with + when a repo had more open tasks than were read",

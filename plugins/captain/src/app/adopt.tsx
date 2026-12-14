@@ -12,6 +12,7 @@ import {
   type PluginThreadActionDataInput,
   type PluginThreadActionItemInput,
   useBbNavigate,
+  UrlLink,
 } from "@get-bb/plugin-sdk/app";
 import {
   ADOPT_GOAL_MAX,
@@ -31,7 +32,7 @@ import {
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { taskUrl } from "./task-status.tsx";
+import { openTitle, taskLink } from "../contract/task-url.ts";
 import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import {
@@ -464,12 +465,12 @@ function Adopted({ submitted }: { submitted: Submitted }) {
   useEffect(() => done.current?.focus(), []);
   const { result } = submitted;
   if (!result.ok) return null;
+  const href = taskLink(result.task, result.taskUrl);
+  const summary = `${submitted.moved ? "Moved to" : "Adopted into"} ${submitted.captain} as ${submitted.role} on ${result.task}${result.created ? " (new task)" : ""}.`;
   return (
     <>
-      <output data-captain-prose="" className="block text-sm">
-        {submitted.moved ? "Moved to" : "Adopted into"} {submitted.captain} as {submitted.role} on{" "}
-        {result.task}
-        {result.created ? " (new task)" : ""}.
+      <output title={summary} data-captain-prose="" className="block min-w-0 truncate text-sm">
+        {summary}
       </output>
       {[...adoptedDetail(result.detail), ...result.warnings].map((line) => (
         <p key={line} data-captain-prose="" className="text-xs text-muted-foreground">
@@ -477,11 +478,13 @@ function Adopted({ submitted }: { submitted: Submitted }) {
         </p>
       ))}
       <DialogFooter>
-        <Button variant="outline" className={TOUCH} asChild>
-          <a href={taskUrl(result.task)} onClick={closeAdopt}>
-            Open {result.task}
-          </a>
-        </Button>
+        {href && (
+          <Button variant="outline" className={`min-w-0 ${TOUCH}`} asChild>
+            <UrlLink href={href} title={openTitle(result.task, href)} onClick={closeAdopt}>
+              <span className="truncate">Open {result.task}</span>
+            </UrlLink>
+          </Button>
+        )}
         <Button
           variant="outline"
           className={TOUCH}

@@ -1,3 +1,5 @@
+import { grantDenied, TASKS_READ_MAX } from "./native-snapshots.ts";
+import { taskDetailUrl } from "../contract/task-url.ts";
 import { repoKey } from "./store/captains.ts";
 import { createHash, type Hash } from "node:crypto";
 import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
@@ -34,7 +36,7 @@ import {
 /** Tasks' page size for open tasks, its own cap. */
 const TASKS_PAGE = 500;
 /** Each repo's open tasks are read up to this many, a page at a time; past it `total` is a floor. */
-export const TASKS_READ_MAX = 2_000;
+export { TASKS_READ_MAX };
 /** Rows the section shows, from the top of the ranked set; the count covers the rest. */
 export const TASKS_SHOWN = 100;
 
@@ -103,9 +105,16 @@ async function readCaptainTasks(
     (error: unknown) => ({ crew: [] as CrewThread[], error: errorMessage(error) }),
   );
   const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
+  const joined = await crew;
+  // The parallel link read may have revoked access after the project pages
+  // resolved. Recheck synchronously before exposing any of those rows.
+  const denied = deps.tasks.deniedProjects?.(captainId);
+  if (denied?.size) {
+    read.tasks = read.tasks.filter((task) => !task.projectId || !denied.has(task.projectId));
+    read.unavailable = [...new Set([...read.unavailable, ...denied.values()])];
+  }
   const mine = ownedOf(deps, captainId, read.tasks);
   const fields = deps.issues.verdicts(mine);
-  const joined = await crew;
   const crewOf = crewByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
   const readyReviews = new Map(
@@ -121,6 +130,7 @@ async function readCaptainTasks(
     .map((task): CaptainTaskItem => {
       const item = {
         key: task.key,
+        taskUrl: deps.store.native ? (task.url ?? null) : taskDetailUrl(task.key),
         title: task.title,
         status: task.status,
         ready: readyReviews.has(deps.store.taskRef(task)),
@@ -209,7 +219,9 @@ export async function ownedTasks(
         limit: TASK_IDS_MAX,
         ...(cursor === undefined ? {} : { cursor }),
       });
-      tasks.push(...page.tasks.filter((task) => prefixes.has(taskPrefix(task.key))));
+      tasks.push(
+        ...page.tasks.filter((task) => deps.tasks.forCaptain || prefixes.has(taskPrefix(task.key))),
+      );
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
   }
@@ -253,16 +265,18 @@ async function readScopedTasks(
   );
   const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [] };
   let failure: unknown = null;
+  let denied = false;
   settled.forEach((result, index) => {
     if (result.status === "fulfilled") {
       read.tasks.push(...result.value.tasks);
       read.truncated ||= result.value.truncated;
     } else {
       failure = result.reason;
+      denied ||= Boolean(native) && grantDenied(result.reason);
       read.unavailable.push(projects[index]?.name ?? "");
     }
   });
-  if (projects.length > 0 && read.unavailable.length === projects.length) throw failure;
+  if (!denied && projects.length > 0 && read.unavailable.length === projects.length) throw failure;
   return read;
 }
 
@@ -272,6 +286,7 @@ export async function readProjectTasks(
   projectId: string,
   statuses: readonly string[] = OPEN_STATUSES,
 ): Promise<{ tasks: TasksTask[]; truncated: boolean }> {
+  if (deps.tasks.projectSnapshot) return deps.tasks.projectSnapshot(projectId, statuses);
   const readPages = async () => {
     const tasks: TasksTask[] = [];
     let cursor: string | undefined;

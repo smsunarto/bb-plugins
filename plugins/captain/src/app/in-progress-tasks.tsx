@@ -126,6 +126,7 @@ export function OverviewButton({ className }: { className?: string }) {
       tone="muted"
       className={cn(
         TAP,
+        "max-md:min-h-11",
         surface.bannerHover,
         "h-5 shrink-0 px-1.5 font-normal focus-visible:ring-inset",
         className,
@@ -178,7 +179,7 @@ export function InProgressLoadingRow({
           data-testid="captain-tasks-loading-rows"
           className={cn(
             surface.divider,
-            "m-0 flex max-h-44 list-none flex-col overflow-hidden bg-popover p-0 max-sm:max-h-48",
+            "m-0 flex max-h-44 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden list-none flex-col overflow-hidden bg-popover p-0 max-sm:max-h-48",
           )}
         >
           {Array.from({ length: rows }, (_, index) => (
@@ -186,6 +187,7 @@ export function InProgressLoadingRow({
               key={index}
               className={cn(
                 TAP,
+                "max-md:min-h-11",
                 "flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
                 index > 0 && surface.divider,
               )}
@@ -250,6 +252,7 @@ export function InProgressBanner({
           title={cue?.title}
           className={cn(
             TAP,
+            "max-md:min-h-11",
             surface.bannerHover,
             "flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-start outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:px-2.5",
           )}
@@ -356,7 +359,7 @@ function InProgressTaskList({
         <ul
           className={cn(
             items.length > 0 && surface.divider,
-            "m-0 flex max-h-44 list-none flex-col overflow-y-auto overscroll-contain p-0 max-sm:max-h-48",
+            "m-0 flex max-h-44 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden list-none flex-col overflow-y-auto overscroll-contain p-0 max-sm:max-h-48",
           )}
         >
           {tasks.map((task, index) => (

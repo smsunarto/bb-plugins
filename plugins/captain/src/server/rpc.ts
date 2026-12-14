@@ -1,4 +1,5 @@
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
+import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import {
   describeSchedule,
@@ -9,6 +10,8 @@ import {
 } from "../contract/routines.ts";
 import {
   activeTasksTag,
+  asksTag,
+  notesTag,
   captainContract,
   crewOfTag,
   crewTag,
@@ -26,7 +29,7 @@ import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
-import { createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
+import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
@@ -110,12 +113,19 @@ export function registerRpc(
     if (captain === null) throw new Error(`${captainId} is not a live Captain`);
     return captain;
   };
-  const crewReads = createCrewReads(deps);
-  const readCrew = (captainId: string) => crewReads.read(captainId);
+  // Every watch loop ends with the plugin instance, even one bb never tells to stop.
+  const lifetime = new AbortController();
+  bb.onDispose(() => lifetime.abort());
   const crewUnavailable = new Set<string>();
   const crewRecovered = (captainId: string) => {
     if (crewUnavailable.delete(captainId)) bb.rpc.experimental_invalidate([crewTag(captainId)]);
   };
+  const crewReads = createCrewReads(deps, (id, available) => {
+    if (lifetime.signal.aborted) return;
+    if (available) crewRecovered(id);
+    else crewUnavailable.add(id);
+  });
+  const readCrew = (captainId: string) => crewReads.read(captainId);
   const primaryHost = createPrimaryHost(deps);
   const taskList =
     <T extends { crewError: string | null }>(
@@ -123,10 +133,7 @@ export function registerRpc(
     ) =>
     async ({ captainId }: { captainId: string }) => {
       live(captainId);
-      const listing = await read(deps, readCrew, captainId);
-      if (listing.crewError === null) crewRecovered(captainId);
-      else crewUnavailable.add(captainId);
-      return listing;
+      return read(deps, readCrew, captainId);
     };
   const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
@@ -183,16 +190,12 @@ export function registerRpc(
     ]),
   );
   bb.rpc.register(captainContract, wrapped as typeof handlers);
-  // Every watch loop ends with the plugin instance, even one bb never tells to stop.
-  const lifetime = new AbortController();
-  bb.onDispose(() => lifetime.abort());
   registerWatches(deps, lifetime, {
     crewPollMs,
     driveScanMs,
     tasksPollMs,
     crewReads,
     crewUnavailable,
-    crewRecovered,
   });
   registerEvents(deps, crewReads.changed, lifetime.signal);
 }
@@ -244,14 +247,33 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
 }
 
 function askHandlers(deps: CommandDeps, live: LiveCaptain) {
+  function link(
+    captainId: string,
+    item: { task: string | null; issueId?: string | undefined },
+    stored?: string | null,
+  ) {
+    if (!item.task) return null;
+    if (!deps.store.native) return taskDetailUrl(item.task);
+    return item.issueId ? (deps.tasks.issueUrl?.(captainId, item.issueId, stored) ?? null) : null;
+  }
   const ownedAsk = (captainId: string, askId: string) => {
     const ask = deps.store.ask(askId);
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
-    asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
+    asks: ({ captainId }) => ({
+      items: askItems(deps, captainId).map((item) => {
+        if (item.kind !== "ask") return item;
+        const taskUrl = link(captainId, item, item.ship?.taskUrl);
+        item.taskUrl = taskUrl;
+        if (item.ship) item.ship.taskUrl = taskUrl;
+        return item;
+      }),
+    }),
     notes: ({ captainId }) => ({
-      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
+        (item) => Object.assign(item, { taskUrl: link(captainId, item) }),
+      ),
     }),
     reopenBrowser: (input, { experimental_caller: caller }) =>
       asUser(caller, "only the user can ask crew to reopen a browser", () =>
@@ -309,9 +331,15 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     shipReview: async ({ captainId, askId }) => {
       const captain = live(captainId);
       const ask = ownedAsk(captainId, askId);
-      return ask === null
-        ? { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` }
-        : deps.ship.review(deps, captain, ask);
+      if (!ask) return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
+      const review = await deps.ship.review(deps, captain, ask);
+      if (!review.summary || !deps.store.native) return review;
+      const taskUrl = link(
+        captainId,
+        { task: ask.taskKey, issueId: ask.issueId ?? undefined },
+        review.summary.taskUrl,
+      );
+      return { ...review, summary: { ...review.summary, taskUrl } };
     },
     shipTaskTitle: async ({ captainId, askId }) => {
       live(captainId);
@@ -343,12 +371,11 @@ type WatchOptions = {
   tasksPollMs: number;
   crewReads: CrewReads;
   crewUnavailable: ReadonlySet<string>;
-  crewRecovered: (id: string) => void;
 };
 
 function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: WatchOptions): void {
   const { bb } = deps;
-  const crewWatch = createCrewWatch(deps, opts.crewPollMs, opts.crewReads.changed, lifetime);
+  const crewWatch = createCrewWatch(deps, opts, lifetime);
   const watchCaptain = (
     method: "crew" | "crewRoster" | "tasks" | "activeTasks" | "drive",
     run: (captainId: string, signal: AbortSignal) => Promise<void>,
@@ -364,6 +391,7 @@ function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: Wat
 
   for (const method of ["crew", "crewRoster", "tasks", "activeTasks"] as const) {
     watchCaptain(method, async (captainId, signal) => {
+      if (deps.tasks.watchBinding) return crewWatch(captainId, signal);
       if (method === "tasks" || method === "activeTasks") {
         await Promise.all([
           crewWatch(captainId, signal),
@@ -398,7 +426,7 @@ async function watchTasks(
   deps: CommandDeps,
   captainId: string,
   signal: AbortSignal,
-  { crewReads, crewUnavailable, crewRecovered, tasksPollMs }: WatchOptions,
+  { crewReads, crewUnavailable, tasksPollMs }: WatchOptions,
   { signature, tag }: (typeof TASK_WATCH_POLICIES)[keyof typeof TASK_WATCH_POLICIES],
 ): Promise<void> {
   let recovery: CrewSnapshot | undefined;
@@ -408,16 +436,10 @@ async function watchTasks(
     async () => {
       if (recovery === undefined && crewUnavailable.has(captainId)) {
         recovery = crewReads.read(captainId);
-        void recovery.rowsError.then(
-          (error) => {
-            recovery = undefined;
-            if (!signal.aborted && error === null) crewRecovered(captainId);
-            return undefined;
-          },
-          () => {
-            recovery = undefined;
-          },
-        );
+        const settled = () => {
+          recovery = undefined;
+        };
+        void recovery.rowsError.then(settled, settled);
       }
       return signature(deps, captainId).then(
         (value) => `ok:${value}`,
@@ -463,6 +485,15 @@ export async function ownPendingShape(
   }
 }
 
+// A local crew failure can clear without a thread event or a Linear revision.
+async function recoverCrew(id: string, signal: AbortSignal, opts: WatchOptions) {
+  while (!signal.aborted) {
+    await sleep(opts.tasksPollMs, signal);
+    if (signal.aborted || !opts.crewUnavailable.has(id)) continue;
+    await opts.crewReads.read(id).rowsError.catch(() => undefined);
+  }
+}
+
 /**
  * One crew poll per Captain however many of its reads are watched: the first
  * watcher starts it, the last one to leave stops it. Resolves for each
@@ -470,12 +501,11 @@ export async function ownPendingShape(
  * gone (a reload or disable) ends `lifetime`, which stops every loop at once
  * instead of failing on every tick.
  */
-function createCrewWatch(
-  deps: CommandDeps,
-  crewPollMs: number,
-  changed: (captainId: string) => void,
-  lifetime: AbortController,
-) {
+function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortController) {
+  const {
+    crewPollMs,
+    crewReads: { changed },
+  } = opts;
   const { bb } = deps;
   const loops = new Map<string, { watchers: number; stop: AbortController }>();
   lifetime.signal.addEventListener(
@@ -535,6 +565,16 @@ function createCrewWatch(
       if (loop === undefined) {
         loop = { watchers: 0, stop: new AbortController() };
         loops.set(captainId, loop);
+        deps.tasks.watchBinding?.(captainId, loop.stop.signal, () => {
+          changed(captainId);
+          bb.rpc.experimental_invalidate([
+            crewTag(captainId),
+            activeTasksTag(captainId),
+            asksTag(captainId),
+            notesTag(captainId),
+          ]);
+        });
+        if (deps.tasks.watchBinding) void recoverCrew(captainId, loop.stop.signal, opts);
         void poll(captainId, loop.stop.signal);
       }
       loop.watchers += 1;

@@ -1,3 +1,4 @@
+import { openTitle, taskLink } from "../contract/task-url.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
@@ -101,9 +102,11 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
   return { label: "In progress", full: "In progress", tone: "muted" };
 }
 
-/** Route to a task in the Tasks plugin. */
-export function taskUrl(key: string): string {
-  return `/plugins/scott-tasks/tasks/task/${encodeURIComponent(key)}`;
+function TaskLink({
+  href,
+  ...props
+}: Omit<React.ComponentProps<typeof UrlLink>, "href"> & { href: string | null }) {
+  return href ? <UrlLink {...props} href={href} /> : <span {...props} />;
 }
 
 /**
@@ -340,11 +343,12 @@ function BannerTaskRow({
   const crew = task.crew;
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
-  const tooltip = `${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
+  const destination = taskLink(task.key, task.taskUrl);
   const waitingOnShip = isWaitingOnShip(task);
   // A task waiting on ship opens its change, as the ship ask's links card does.
   // One element either way, so a focused row keeps focus when its link arrives.
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
+  const tooltip = `${change === null && task.taskUrl && destination ? openTitle(task.key, destination) + "\n" : ""}${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
   const opens =
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
   const prs = waitingOnShip ? (task.pullRequests ?? []) : [];
@@ -356,13 +360,13 @@ function BannerTaskRow({
       ref={rowRef}
       className={cn("@container flex min-w-0 items-center", divider && surface.divider)}
     >
-      <UrlLink
-        href={change?.href ?? taskUrl(task.key)}
+      <TaskLink
+        href={change?.href ?? destination}
         title={`${tooltip}${opens}`}
         className={cn(
           TAP,
           surface.bannerHover,
-          "flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "max-md:min-h-11 flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
           crowded && NARROW.tightEdge,
         )}
@@ -381,7 +385,10 @@ function BannerTaskRow({
           data-testid="captain-task-row-line"
           className="flex min-w-0 flex-1 items-baseline gap-1.5 whitespace-nowrap"
         >
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+          <span
+            title={task.key}
+            className="max-w-[24ch] shrink-0 truncate font-mono text-2xs text-muted-foreground tabular-nums"
+          >
             {task.key}
           </span>
           <span className="w-0 min-w-[10ch] flex-1 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext]">
@@ -401,7 +408,7 @@ function BannerTaskRow({
             {state.label}
           </span>
         ) : null}
-      </UrlLink>
+      </TaskLink>
       {crew === null ? null : (
         <RowCrewButton
           task={task}
@@ -453,21 +460,25 @@ export function TaskRow({
   const crewText =
     crew === null ? null : `${role} ${onCaptain ? "waiting on Captain" : CREW_LABEL[crew.state]}`;
   const sub = crewText === null ? status : `${status} · ${crewText}`;
-  const tooltip = `${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
+  const destination = taskLink(task.key, task.taskUrl);
+  const tooltip = `${task.taskUrl && destination ? openTitle(task.key, destination) + "\n" : ""}${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
   return (
     <li ref={rowRef} className="flex min-w-0 items-center">
       <Item
         asChild
         size="xs"
-        className={cn(TAP, "min-w-0 flex-1 flex-nowrap items-center text-start no-underline")}
+        className={cn(
+          TAP,
+          "max-md:min-h-11 min-w-0 flex-1 flex-nowrap items-center text-start no-underline",
+        )}
       >
-        <a href={taskUrl(task.key)} title={tooltip}>
+        <TaskLink href={destination} title={tooltip}>
           <TaskStatusGlyph status={task.status} ready={task.ready} />
           <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
             <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
             <span className="[unicode-bidi:plaintext]">{task.title}</span>
           </span>
-        </a>
+        </TaskLink>
       </Item>
       {crew === null || isWaitingOnShip(task) ? null : (
         <CrewClock crew={crew} className="shrink-0 ps-1 text-xs leading-5 text-muted-foreground" />

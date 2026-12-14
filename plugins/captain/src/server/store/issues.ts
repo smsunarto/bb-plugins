@@ -148,6 +148,17 @@ const issueThreadValues = (b: IssueThread) =>
 
 export function issuesTables(db: Database, native = false) {
   const { idColumn, keyColumn, commentColumn } = referenceColumns(native);
+  // v2 cannot complete the old tracker's notify-parent protocol. Keep v1
+  // responsible until every pending legacy delivery is settled before cutover.
+  if (
+    native &&
+    db
+      .prepare(
+        "SELECT 1 FROM crew_reports WHERE comment_id IS NOT NULL AND delivery_state='pending' LIMIT 1",
+      )
+      .get()
+  )
+    throw new Error("Drain pending legacy crew reports in v1 before enabling native Tasks");
   const ISSUE_THREAD_COLS = `thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
   captain_id AS captainId, role, rung, preset_name AS presetName, live_status AS liveStatus,
   source, attached_at AS attachedAt, updated_at AS updatedAt`;
@@ -208,6 +219,10 @@ export function issuesTables(db: Database, native = false) {
        AND (crew_reports.delivery_state IS NOT excluded.delivery_state
          OR crew_reports.delivery_reason IS NOT excluded.delivery_reason)`,
   );
+  const reportTimesStmt = db.prepare<[string], { threadId: string; taskId: string; at: number }>(`
+    SELECT thread_id AS threadId,${idColumn} AS taskId,
+      MAX(MAX(created_at,COALESCE(delivery_updated_at,0))) AS at FROM crew_reports
+    WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} GROUP BY thread_id,notify,${idColumn}`);
   const latestReportsStmt = db.prepare<[string], RawReport>(
     `SELECT ${REPORT_COLS} FROM crew_reports WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} AND notify = 1
      ORDER BY thread_id DESC, ${idColumn} DESC, created_at DESC, id DESC`,
@@ -228,12 +243,12 @@ export function issuesTables(db: Database, native = false) {
   );
   const dueReportsStmt = db.prepare<[number, number], RawReport>(
     `SELECT ${REPORT_COLS} FROM crew_reports
-     WHERE ${idColumn} IS NOT NULL AND next_attempt_at <= ? AND wake_text IS NOT NULL AND delivery_state = 'pending'
+     WHERE ${idColumn} IS NOT NULL AND notify=1 AND ${commentColumn} IS NOT NULL AND next_attempt_at <= ? AND wake_text IS NOT NULL AND delivery_state = 'pending'
      ORDER BY next_attempt_at, id LIMIT ?`,
   );
   const owedReportStmt = db.prepare<[], { id: number }>(
     `SELECT id FROM crew_reports
-     WHERE ${idColumn} IS NOT NULL AND next_attempt_at >= 0 AND wake_text IS NOT NULL AND delivery_state = 'pending'
+     WHERE ${idColumn} IS NOT NULL AND notify=1 AND ${commentColumn} IS NOT NULL AND next_attempt_at >= 0 AND wake_text IS NOT NULL AND delivery_state = 'pending'
      ORDER BY next_attempt_at LIMIT 1`,
   );
   const claimReportStmt = db.prepare(
@@ -301,6 +316,8 @@ export function issuesTables(db: Database, native = false) {
         r.delivery === null ? null : at,
       );
     },
+    reportTimes: (ids: readonly string[]) =>
+      reportTimesStmt.all(idList(ids)).sort((a, b) => a.at - b.at),
     latestReports(threadIds: readonly string[]): CrewReport[] {
       const latest = new Map<string, CrewReport>();
       for (const row of latestReportsStmt.all(idList(threadIds))) {

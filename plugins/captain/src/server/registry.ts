@@ -30,8 +30,27 @@ export function createRegistry(store: Store) {
    * the scan's own or a CLI write's. Present only while a scan runs.
    */
   const driveBaselines = new Map<string, string>();
+  const listeners = new Map<string, Set<(repos: Repo[]) => void>>();
+  function publish(id: string) {
+    for (const listen of listeners.get(id) ?? []) listen(captains.get(id)?.repos ?? []);
+  }
 
   return {
+    watchRepos(id: string, signal: AbortSignal, listen: (repos: Repo[]) => void) {
+      if (signal.aborted) return;
+      const group = listeners.get(id) ?? new Set();
+      listeners.set(id, group);
+      group.add(listen);
+      signal.addEventListener(
+        "abort",
+        () => {
+          group.delete(listen);
+          if (!group.size) listeners.delete(id);
+        },
+        { once: true },
+      );
+      listen(captains.get(id)?.repos ?? []);
+    },
     get(threadId: string | null): Captain | null {
       return threadId === null ? null : (captains.get(threadId) ?? null);
     },
@@ -49,19 +68,24 @@ export function createRegistry(store: Store) {
       pending.delete(source);
       driveBaselines.delete(source);
       captains.set(successor, withoutArchived(row));
+      publish(source);
+      publish(successor);
     },
     put(captain: Captain): void {
       store.putCaptain(captain);
       captains.set(captain.threadId, captain);
+      publish(captain.threadId);
     },
     setRepos(captainId: string, repos: Repo[]): void {
       const captain = captains.get(captainId);
       if (captain !== undefined) captains.set(captainId, { ...captain, repos });
+      publish(captainId);
     },
     archive(captainId: string, at: number): void {
       store.archiveCaptain(captainId, at);
       captains.delete(captainId);
       pending.delete(captainId);
+      publish(captainId);
     },
 
     /** The Captain's Drive, its thread storage on the server's machine; null until the root is known. */

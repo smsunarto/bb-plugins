@@ -1,3 +1,4 @@
+import { taskUrlField } from "./task-url.ts";
 /**
  * The app ↔ server contract for the Needs you banner. Reads are tagged; the
  * server invalidates the tags wherever the data changes, so a CLI `ask`, the
@@ -117,6 +118,7 @@ const crewRosterSchema = z
 /** One open task of the Captain's repos as the Overview's Tasks section lists it. */
 const captainTask = z
   .object({
+    taskUrl: taskUrlField,
     key: z.string(),
     title: z.string(),
     /** Tasks' status: backlog, todo, in_progress or in_review. */
@@ -219,6 +221,7 @@ const adoptOptionsSchema = z
             z
               .object({
                 key: z.string(),
+                taskUrl: taskUrlField,
                 title: z.string(),
                 status: z.string(),
                 /** Roles another live thread already holds on this task; adopting into one is refused. */
@@ -293,6 +296,7 @@ const resolveOutput = z
   .strict();
 
 const adoptResultSchema = okOrBlockers({
+  taskUrl: taskUrlField,
   task: z.string(),
   created: z.boolean(),
   detail: z.string(),

@@ -110,7 +110,10 @@ export function readCrewSnapshot(
  * read in flight, so a call after a change never gets the read from before it.
  * The Tasks poll can keep its own recovery probe shareable through an invalidation.
  */
-export function createCrewReads(deps: Pick<QueueDeps, "bb" | "issues">) {
+export function createCrewReads(
+  deps: Pick<QueueDeps, "bb" | "issues">,
+  onSettled?: (id: string, available: boolean) => void,
+) {
   const inFlight = new Map<string, CrewSnapshot>();
   return {
     read(captainId: string): CrewSnapshot {
@@ -118,11 +121,16 @@ export function createCrewReads(deps: Pick<QueueDeps, "bb" | "issues">) {
       if (running !== undefined) return running;
       const read = readCrewSnapshot(deps, captainId);
       inFlight.set(captainId, read);
-      const settle = () => {
-        if (inFlight.get(captainId) === read) inFlight.delete(captainId);
+      const settle = (available: boolean) => {
+        if (inFlight.get(captainId) !== read) return;
+        inFlight.delete(captainId);
+        onSettled?.(captainId, available);
       };
-      // The rows settle after the threads, and fail when the listing does.
-      read.rows.then(settle, settle);
+      // Only the current read can schedule or clear a recovery probe.
+      void read.rowsError.then(
+        (error) => settle(error === null),
+        () => settle(false),
+      );
       return read;
     },
     changed(captainId: string, keep?: CrewSnapshot): void {

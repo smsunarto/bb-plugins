@@ -21,7 +21,9 @@ test("a shared-team Overview read cannot break another Captain's milestone, repo
   expect((await run(["report", "BBP-3", "--body", "Final: done"], crew)).exitCode).toBe(0);
   v2.calls = [];
   expect((await as(["task", "show", "BBP-3"])).exitCode).toBe(0);
-  expect(snapshots(v2)).toBe(1);
+  expect(snapshots(v2)).toBe(0);
+  expect(v2.calls.filter((c) => c === "v2ListAttachments")).toHaveLength(1);
+  expect(v2.calls).not.toContain("v2ListTaskThreads");
   host.addThread({ id: "thr_side", status: "idle", title: "Side" });
   expect(
     await rpc("adopt", {

@@ -403,12 +403,13 @@ async function readSpawnContext(
   expectedRepo: Repo,
   input: { taskId: string; task?: TasksTask; listProjects?: () => Promise<TasksProject[]> },
 ) {
+  const files = await deps.tasks.allAttachments?.(input.taskId);
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
     input.task === undefined ? deps.tasks.getTask(input.taskId) : Promise.resolve(input.task),
     input.listProjects ? input.listProjects() : deps.tasks.listProjects(),
     deps.tasks.listSubtasks(input.taskId),
-    deps.tasks.listAttachments(input.taskId),
-    deps.tasks.listComments(input.taskId),
+    files?.filter((a) => !a.commentId) ?? deps.tasks.listAttachments(input.taskId),
+    deps.tasks.listComments(input.taskId, undefined, files),
   ]);
   if (task === null) throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
   const { project, linkedBbProjectId } = verifyOwnedProject(expectedRepo, task, projects);

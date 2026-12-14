@@ -95,7 +95,7 @@ export function nativeWrites(
             commentId: row.id,
             firstLine: line,
             createdAt: i.created_at,
-            wake: e.wake === null ? null : { captainId, text: e.wake },
+            wake: e.kind !== "report" || e.wake === null ? null : { captainId, text: e.wake },
           });
           store.recordProvenance(i);
         } else {

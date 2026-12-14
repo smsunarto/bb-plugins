@@ -33,6 +33,9 @@ export { DETACHED };
 
 /** A task as a crew read shows it, from Tasks. */
 export type CrewTask = {
+  parentId?: string | null;
+  url?: string | null;
+  priority?: string;
   id: string;
   projectId?: string;
   key: string;
@@ -69,6 +72,14 @@ export type IssuesDeps = {
   now: () => number;
 };
 
+function missingTask(error: unknown) {
+  if (
+    error instanceof Error &&
+    (error.cause as { code?: string } | undefined)?.code === "not_found"
+  )
+    return null;
+  throw error;
+}
 const ms = (iso: string): number => Date.parse(iso) || 0;
 const iso = (at: number): string => new Date(at).toISOString();
 const bindingKey = (threadId: string, taskId: string) => `${threadId} ${taskId}`;
@@ -80,6 +91,9 @@ function factsOf(row: TasksCrewRow): TaskFacts {
       id: task.id,
       ...(task.projectId === undefined ? {} : { projectId: task.projectId }),
       key: task.key,
+      ...(task.parentId ? { parentId: task.parentId } : {}),
+      ...(task.url !== undefined ? { url: task.url } : {}),
+      ...(task.priority ? { priority: task.priority } : {}),
       title: task.title,
       status: task.status,
       ...(task.statusChangedAt === undefined ? {} : { statusChangedAt: task.statusChangedAt }),
@@ -192,7 +206,7 @@ function carry(
   at: number,
 ): IssueThread[] {
   const threadIds = [...new Set([...rows.map((row) => row.threadId), ...options.full])];
-  if (store.native) return store.issueThreadsOf(threadIds);
+
   const known = new Map(
     store
       .issueThreadsOf(threadIds)
@@ -369,16 +383,18 @@ export function createIssues(deps: IssuesDeps) {
     const native = await tasks.nativeCrew?.(threadIds, signal);
     const rows = native?.rows ?? (await tasks.crewSnapshot(threadIds, changedSince, signal));
     signal?.throwIfAborted();
-    const bindings = carry(
-      deps.store,
-      rows,
-      {
-        source: "tasks",
-        full: changedSince === undefined && native?.complete !== false ? threadIds : [],
-        boundSince: (key) => (boundAt.get(key) ?? 0) > began,
-      },
-      deps.now(),
-    );
+    const bindings = deps.store.native
+      ? deps.store.issueThreadsOf(threadIds)
+      : carry(
+          deps.store,
+          rows,
+          {
+            source: "tasks",
+            full: changedSince === undefined && native?.complete !== false ? threadIds : [],
+            boundSince: (key) => (boundAt.get(key) ?? 0) > began,
+          },
+          deps.now(),
+        );
     return { rows, bindings };
   }
 
@@ -390,7 +406,7 @@ export function createIssues(deps: IssuesDeps) {
     },
     /** Carry what Tasks records for these threads into the tables. Throws `TasksError`. */
     async carryCrew(threadIds: readonly string[], captainId?: string): Promise<void> {
-      await sync(threadIds, undefined, undefined, captainId);
+      if (!deps.store.native) await sync(threadIds, undefined, undefined, captainId);
     },
     /**
      * The crew rows of `threadIds`: one Tasks sync, then Captain's tables. Takes
@@ -430,18 +446,50 @@ export function createIssues(deps: IssuesDeps) {
           [...missing],
           4,
           async (id) => {
-            const task = await scoped.getTask(id).catch(() => null);
+            const task = await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask);
             if (task) facts.set(id, { task, parentUpdatedAt: null });
           },
           signal,
         );
         signal?.throwIfAborted();
-        return join(
-          deps.store,
-          threadIds,
-          deps.store.issueThreadsOf(threadIds).filter((b) => b.captainId === captainId),
-          facts,
+        const parents = new Map<string, TaskFacts[]>();
+        for (const fact of facts.values()) {
+          const parent = fact.task.parentId;
+          if (!parent || fact.parentUpdatedAt) continue;
+          const children = parents.get(parent) ?? [];
+          children.push(fact);
+          parents.set(parent, children);
+        }
+        await mapLimit(
+          [...parents],
+          4,
+          async ([id, children]) => {
+            const parent =
+              facts.get(id)?.task ??
+              (await (scoped.snapshotTask?.(id) ?? scoped.getTask(id)).catch(missingTask));
+            if (parent) for (const child of children) child.parentUpdatedAt = parent.updatedAt;
+          },
+          signal,
         );
+        signal?.throwIfAborted();
+        const links = new Map(rows.map((row) => [bindingKey(row.threadId, row.task.id), row]));
+        const times = new Map(
+          deps.store
+            .reportTimes(threadIds)
+            .map((row) => [bindingKey(row.threadId, row.taskId), row.at]),
+        );
+        const local = deps.store
+          .issueThreadsOf(threadIds)
+          .filter((b) => b.captainId === captainId)
+          .map((b) => {
+            const key = bindingKey(b.threadId, b.taskId);
+            const link = links.get(key);
+            return Object.assign({}, b, {
+              attachedAt: Math.max(b.attachedAt, link ? ms(link.attachedAt) : 0),
+              updatedAt: Math.max(b.updatedAt, link ? ms(link.updatedAt) : 0, times.get(key) ?? 0),
+            });
+          });
+        return join(deps.store, threadIds, local, facts);
       }
       return join(deps.store, threadIds, bindings, facts);
     },
