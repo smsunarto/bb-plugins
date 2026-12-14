@@ -16,7 +16,15 @@ const RULES = `
 
 const drawer = '[data-sidebar="panel"][data-vaul-drawer-direction]';
 const reserve = `${drawer} [data-testid="app-sidebar-top-reserve-row"]`;
-const rail = `${drawer} [data-sidebar-navigation-placement="rail"]:has([data-bb-plugin="gtd-sidebar"] > [data-testid="app-nav-rail"])`;
+const navigationRail = `[data-sidebar-navigation-placement="rail"]:has([data-bb-plugin="gtd-sidebar"] > [data-testid="app-nav-rail"])`;
+const rail = `${drawer} ${navigationRail}`;
+// The host owns the recessed backing behind the navigation slot and Settings.
+const railSurface = `
+  ${navigationRail},
+  ${navigationRail} + [data-testid="nav-rail-sidebar-body"] + div {
+    background-color: var(--sidebar);
+  }
+`;
 const header = `${reserve}:has(> [data-sidebar-header-slot] > [data-bb-plugin="gtd-sidebar"])`;
 
 // Match Monokai's touch rail and native history gestures in every theme.
@@ -47,7 +55,7 @@ export function mountPhoneDrawerStyle(document: Document, signal: AbortSignal): 
   if (signal.aborted) return () => {};
   const style = document.createElement("style");
   style.setAttribute("data-gtd-phone-drawer-style", "");
-  style.textContent = RULES + touchDrawer;
+  style.textContent = RULES + railSurface + touchDrawer;
   // workaround:gtd-sidebar/compact-chrome begin
   // Compact native Mac windows still need the traffic-light reserve.
   const host = document.defaultView as (Window & { bbDesktop?: { platform?: string } }) | null;

@@ -661,16 +661,48 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
-/* The thread gutter starts at the same offset from every title. Keep the
-   glyph inside the button, leaving room for the machine to its right. */
+/* Reserve both slots for an entire family. A lift already starts at the
+   measured row edge, so only apply this margin inside the list. */
+[data-gtd-row] [data-gtd-columns="flat"],
+[data-gtd-row] [data-gtd-columns="shared"] {
+  margin-left: var(--gtd-column-shift);
+}
+/* Shared families still follow the grouped disclosure and guide columns. */
+[data-gtd-columns="shared"] {
+  --gtd-guide-offset: calc(-1 * var(--gtd-column-shift));
+}
 button.gtd-disclosure {
-  left: calc(var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
+  left: calc(var(--gtd-guide-offset, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px));
   justify-content: flex-start;
 }
 .gtd-disclosure.gtd-disclosure-touch {
   width: 44px;
   padding-left: 2px;
   height: 100%;
+}
+/* The folder center is 10px beyond the two-slot chevron center at both
+   densities. Move only the glyph, keeping the full target inside the row. */
+[data-gtd-sidebar-thread-list],
+.gtd-sheet-lift {
+  --gtd-column-shift: 10px;
+}
+button.gtd-root-disclosure svg {
+  margin-left: var(--gtd-column-shift);
+}
+/* Keep the full touch target inside the row. */
+button.gtd-nested-disclosure svg {
+  pointer-events: none;
+  position: relative;
+  left: -6px;
+}
+/* With a mouse, move the button with the glyph so both strokes toggle. */
+@media not (pointer: coarse) {
+  .gtd-thread-row .gtd-nested-disclosure {
+    margin-left: -6px;
+  }
+  .gtd-thread-row .gtd-nested-disclosure svg {
+    left: 0;
+  }
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and
@@ -758,7 +790,7 @@ button.gtd-disclosure {
 }
 .gtd-tree-guides {
   position: absolute;
-  inset: 0;
+  inset: 0 0 0 var(--gtd-guide-offset, 0px);
 
   pointer-events: none;
 }

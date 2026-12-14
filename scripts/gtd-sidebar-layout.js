@@ -1,8 +1,8 @@
 // Run with mixed.py in grouped and flat modes. Expand Rampage, Shelved,
-// Studio Captain and Core. Keep the pointer off the list for timestamps.
+// Studio Captain, Shared parent and the Next Action project. Keep the pointer off the list for timestamps.
 // Repeat during a long press on a uniquely titled remote row to check the lift.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
-(() => {
+(async () => {
   const lift = document.querySelector(".gtd-sheet-lift");
   if (lift) return checkLift(lift);
   function checkLift(lift) {
@@ -25,14 +25,25 @@
   const shelved = captains?.querySelector("[data-gtd-shelved-group]");
   if (!pinned || !shelved) throw new Error("Show Pinned, Captains and Shelved");
   const compact = Boolean(pinned.querySelector(".gtd-disclosure-touch"));
-  const labelX = (section) =>
-    section.querySelector(".gtd-shelf-label").getBoundingClientRect().left;
-  const rootX = labelX(pinned) + (compact ? 28 : 24);
-  if (labelX(captains) !== labelX(pinned)) throw new Error("Captains header is indented");
-  const project = pinned.querySelector(".gtd-project-group-name");
-  if (project && project.getBoundingClientRect().left !== rootX)
-    throw new Error("Pinned project moved");
+  const center = (box) => box.left + box.width / 2;
+  const { project, column, threadRoot } = checkColumns();
+  function checkColumns() {
+    const labelX = (section) =>
+      section.querySelector(".gtd-shelf-label").getBoundingClientRect().left;
+    const rootX = labelX(pinned) + (compact ? 28 : 24);
+    if (labelX(captains) !== labelX(pinned)) throw new Error("Captains header is indented");
+    const project = pinned.querySelector(".gtd-project-group-name");
+    if (project && project.getBoundingClientRect().left !== rootX)
+      throw new Error("Pinned project moved");
 
+    const folder = pinned.querySelector(".gtd-project-group-icon svg");
+    const column = rootX - (compact ? 20 : 16);
+    if (project && (!folder || center(folder.getBoundingClientRect()) !== column))
+      throw new Error("Pinned folder moved");
+    const threadRoot = rootX + (project ? 0 : 10);
+
+    return { project, column, threadRoot };
+  }
   function fixture(group, id, remote) {
     const row = group
       .querySelector(`[data-sidebar-thread-id="${id}"]`)
@@ -47,9 +58,12 @@
   fixture(shelved, "Crew task", true);
   fixture(shelved, "Local crew", false);
   fixture(shelved, "Studio Captain", false);
-  fixture(captains, "Rampage", false);
+  if (!fixture(captains, "Rampage", false).querySelector("button.gtd-disclosure"))
+    throw new Error("Show a Captain parent");
   fixture(captains, "Personal", false);
   fixture(pinned, "Update docs", true);
+  fixture(document, "Shared parent", true);
+  fixture(document, "Shared child", true);
   for (const row of [
     fixture(pinned, "Release checklist", true),
     fixture(pinned, "Local parent", false),
@@ -78,21 +92,39 @@
       throw new Error(`${button.ariaLabel} hit area is ${width}×${box.height}`);
     hitWidths.push(width);
   }
+  const titleSteps = {};
+  const titleAtDepth = [];
+  function expectedTitle(depth, level, icon, button, title, x) {
+    titleAtDepth[depth] = x;
+    if (depth === 0) {
+      const machineShift = project && level === 0 && icon && button ? 10 : 0;
+      return threadRoot + 16 * level + machineShift;
+    }
+    const parent = titleAtDepth[depth - 1];
+    titleSteps[title.textContent] = x - parent;
+    return parent + 16;
+  }
   function checkLead(row, title) {
     const x = title.getBoundingClientRect().left;
     const depth = Number(row.style.getPropertyValue("--gtd-depth"));
-    const expected = rootX + 16 * (depth + Number(Boolean(row.closest(".gtd-project-group-rows"))));
-    if (x !== expected) throw new Error(`${title.textContent} at ${x}, expected ${expected}`);
+    const level = depth + Number(Boolean(row.closest(".gtd-project-group-rows")));
     const icon = row.querySelector(".gtd-host-lead svg")?.getBoundingClientRect();
+    const button = row.querySelector("button.gtd-disclosure");
+    const expected = expectedTitle(depth, level, icon, button, title, x);
+    if (x !== expected) throw new Error(`${title.textContent} at ${x}, expected ${expected}`);
     if (icon && (icon.left !== x - iconOffset || icon.right > x))
       throw new Error(`Machine shifted on ${title.textContent}`);
-    const button = row.querySelector("button.gtd-disclosure");
     if (!button) return;
     const glyph = button.querySelector("svg").getBoundingClientRect();
-    if (glyph.left !== x - chevronOffset || glyph.right > (icon?.left ?? x))
-      throw new Error(`${button.ariaLabel} at ${glyph.left}, expected ${x - chevronOffset}`);
+    const expectedCenter = project
+      ? column + 16 * Math.max(0, level - 1)
+      : x - chevronOffset + glyph.width / 2;
+    if (center(glyph) !== expectedCenter || glyph.right > (icon?.left ?? x))
+      throw new Error(
+        `${button.ariaLabel} centered at ${center(glyph)}, expected ${expectedCenter}`,
+      );
     if (touch) checkTouchTarget(button);
-    chevronsByTitle[x] = glyph.left;
+    chevronsByTitle[x] = center(glyph);
   }
 
   function checkRows() {
@@ -121,13 +153,39 @@
     if (touch && !hitWidths.length) throw new Error("Show a disclosure to check its hit area");
     return { rows, trailing };
   }
+  async function checkArms() {
+    const list = pinned.closest("[data-gtd-thread-scroll]");
+    const top = list.scrollTop;
+    // Children first: folding a parent can remount its descendants.
+    const buttons = [...list.querySelectorAll("button.gtd-disclosure")].reverse();
+    for (const button of buttons) {
+      for (const dx of [-2, 2]) {
+        button.scrollIntoView({ block: "center", behavior: "instant" });
+        const glyph = button.querySelector("svg").getBoundingClientRect();
+        const x = center(glyph) + dx;
+        const y = glyph.top + glyph.height / 2 - 1;
+        const hit = document.elementFromPoint(x, y);
+        if (hit?.closest("button") !== button)
+          throw new Error(`${button.ariaLabel} missed at ${x},${y}`);
+        const before = button.ariaExpanded;
+        hit.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: x, clientY: y }));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (button.ariaExpanded === before) throw new Error(`${button.ariaLabel} did not toggle`);
+      }
+    }
+    list.scrollTop = top;
+    return buttons.length * 2;
+  }
   const { rows, trailing } = checkRows();
   return {
+    armClicks: await checkArms(),
     hitWidths,
     grouped: Boolean(project),
     rows,
-    rootX,
+    threadRoot,
+    column,
     chevronsByTitle,
+    titleSteps,
     iconOffset,
     trailing,
   };
