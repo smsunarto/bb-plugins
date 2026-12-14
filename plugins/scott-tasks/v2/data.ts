@@ -2,6 +2,16 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { Failure } from "../shared/v2-contract";
 
+// Only an entity lookup with missing_grant may fall back to scoped absence.
+export class MissingGrant {
+  readonly ok = false;
+  readonly error = {
+    code: "unauthorized",
+    message: "Linear Tasks: unauthorized",
+    retryAfterMs: null,
+    outcome: "no_write",
+  } as const;
+}
 type Code = Failure["error"]["code"];
 export function fail(code: Code, retryAfterMs: number | null = null, unknown = false): never {
   throw {
@@ -102,7 +112,6 @@ const response = z.discriminatedUnion("ok", [
   }),
 ]);
 const codes: Record<string, Code> = {
-  missing_grant: "unauthorized",
   uninstalled: "unauthorized",
   wrong_team: "wrong_team",
   invalid_state_map: "invalid_state_map",
@@ -139,6 +148,10 @@ export class Data {
       .catch(() => fail(write ? "unknown_outcome" : "unavailable", null, write));
     this.signal.throwIfAborted();
     if (!result.ok) {
+      if (result.code === "missing_grant") {
+        this.submitted = false;
+        throw new MissingGrant();
+      }
       const code = codes[result.code];
       const unknown = write && (!code || code === "unknown_outcome");
       this.submitted = unknown;

@@ -4,7 +4,7 @@ import { pullRequestsForThreads } from "../api";
 import { liveStatusFromThread } from "../lifecycle/live-status";
 import { failure, type Input, type Method } from "../shared/v2-contract";
 import { applyLinks, budget, type Cache, type Scope } from "./cache";
-import { fail, type Comment, type Data, type Issue, type Workflow } from "./data";
+import { MissingGrant, fail, type Comment, type Data, type Issue, type Workflow } from "./data";
 const priorities = ["none", "urgent", "high", "medium", "low"];
 function task(scope: Scope, row: Issue, map?: Workflow) {
   if (row.team.id !== scope.teamId) fail("wrong_team");
@@ -92,7 +92,7 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
   const { organizations, projectMap } = await d.call("dataWorkspaces", {});
   const items: { organizationId: string; teamId: string; key: string; name: string }[] = [];
   const mapped = new Set<string>();
-  let label = false;
+  const labelProjects = new Set<string>();
   const pending = organizations.values();
   async function discoverNext(): Promise<void> {
     const next = pending.next();
@@ -114,18 +114,22 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
       items.push({ organizationId, teamId: t.id, key: t.key, name: t.name });
       const entries = projectMap.filter(
         (m) =>
-          m.team === t.key &&
+          m.team === t.key.toUpperCase() &&
           (m.workspace === null
             ? organizations.length === 1
             : m.workspace === organizationId ||
               m.workspace.toLowerCase() === org.urlKey.toLowerCase()),
       );
-      const plain = entries
-        .filter((m) => !m.label)
-        .sort((a, b) => Number(!!a.workspace) - Number(!!b.workspace))
-        .at(-1);
-      if (plain?.projectId === input.bbProjectId) mapped.add(t.id);
-      if (entries.some((m) => m.label && m.projectId === input.bbProjectId)) label = true;
+      // Mirror mappedProject: later entries win within a scope, then own
+      // routes override shared ones for the same case-insensitive label.
+      const routes = new Map(
+        entries
+          .sort((a, b) => Number(!!a.workspace) - Number(!!b.workspace))
+          .map((m) => [m.label?.toLowerCase() ?? null, m.projectId]),
+      );
+      if (routes.get(null) === input.bbProjectId) mapped.add(t.id);
+      routes.delete(null);
+      for (const project of routes.values()) labelProjects.add(project);
     }
   }
   for (const [id, o] of cache.orgs)
@@ -140,7 +144,7 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
       ? { kind: "ambiguous", teamIds }
       : teamIds.length
         ? { kind: "mapped", teamId: teamIds[0] }
-        : label
+        : labelProjects.has(input.bbProjectId)
           ? { kind: "labelScoped" }
           : null;
   return {
@@ -162,7 +166,13 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
     asOf: new Date(cached && b.delta ? b.delta : Date.now()).toISOString(),
     complete: !cached || (!!b.full && !b.truncated),
     freshness:
-      cached && (!b.full || org.linkDirty || b.stale || budget(org.level).stale || b.dirty.size)
+      cached &&
+      (!b.full ||
+        b.uncertain ||
+        org.linkDirty ||
+        b.stale ||
+        budget(org.level).stale ||
+        b.dirty.size)
         ? "stale"
         : "current",
   });
@@ -186,7 +196,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
     if (rows.length && rows[0].id !== id) fail("scope_mismatch");
     if (rows.length) return rows[0];
     const row = await d.call("dataIssue", { ...scope, id }).catch((e) => {
-      if (failure.safeParse(e).data?.error.code === "unauthorized") fail("not_found");
+      if (e instanceof MissingGrant) fail("not_found");
       throw e;
     });
     if (row.id !== id) fail("scope_mismatch");
@@ -378,7 +388,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       const row = await d
         .call("dataComment", { organizationId: scope.organizationId, id: i.commentId })
         .catch(async (e) => {
-          if (failure.safeParse(e).data?.error.code !== "unauthorized") throw e;
+          if (!(e instanceof MissingGrant)) throw e;
           const found = (await comments(i.taskId)).find((c) => c.id === i.commentId);
           if (!found) fail("not_found");
           return found;
@@ -492,8 +502,11 @@ function details(cache: Cache, d: Data, scope: Scope) {
 function recordWrite(b: import("./cache").Binding, row: Issue, map: Workflow) {
   const scope = b.scope;
 
-  if (b.issues.has(row.id) || b.issues.size < 2000) b.issues.set(row.id, row);
+  const previous = b.issues.get(row.id);
+  const result = { ok: true, task: task(scope, row, map) };
+  if (previous && Date.parse(previous.updatedAt) > Date.parse(row.updatedAt)) return result;
+  if (previous || b.issues.size < 2000) b.issues.set(row.id, row);
   else b.truncated = true;
   b.change([row.id]);
-  return { ok: true, task: task(scope, row, map) };
+  return result;
 }

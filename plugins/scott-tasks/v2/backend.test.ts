@@ -805,3 +805,283 @@ test("page direct and reply files, then refuse a second stale restart", async ()
   expect(await collectEvidence(read)).toMatchObject({ error: { code: "stale_cursor" } });
   expect(wire.filter((m) => m === "v2ListAttachments")).toHaveLength(4);
 });
+test("links survive team invalidation", async () => {
+  vi.useFakeTimers();
+  const { client, call } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  const crew = () => client.crewSnapshot(sample("crewSnapshot"));
+  expect(await crew()).toMatchObject({ items: [{ threadId: "thr_a" }] });
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: epoch,
+      seq: 1,
+      changes: [{ ...scope, entity: "IssueLabel", id: crypto.randomUUID(), issueId: null }],
+    },
+    "linear-agent",
+  );
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(await crew()).toMatchObject({
+    snapshot: { freshness: "current", complete: true },
+    items: [{ threadId: "thr_a" }],
+  });
+});
+test("overlapping refetch respects the window", async () => {
+  vi.useFakeTimers();
+  const { client, call, calls, replies } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  const notify = (seq: number) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+  await notify(1);
+  let seq = 1;
+  replies.dataIssues = async () => {
+    await notify(++seq);
+    return ok(page([issue]));
+  };
+  await vi.advanceTimersByTimeAsync(34000);
+  expect(calls.filter((c) => c.method === "dataIssues" && c.input.ids)).toHaveLength(1);
+});
+test("archive check distinguishes installation loss", async () => {
+  const { client, replies, warm } = setup();
+  await warm();
+  const before = await client.watchChanges(watch);
+  if (!before.ok) throw Error();
+  replies.dataIssues = ok(page([]));
+  replies.dataIssue = denied("missing_grant");
+  expect(await client.getTask(sample("getTask"))).toMatchObject({ error: { code: "not_found" } });
+  replies.dataIssue = denied("uninstalled");
+  expect(await client.getTask(sample("getTask"))).toMatchObject({
+    error: { code: "unauthorized" },
+  });
+  expect(await client.watchChanges({ ...watch, since: before.snapshot.revision })).toMatchObject({
+    kind: "reset",
+  });
+});
+test("unresolved teamless events coalesce", async () => {
+  vi.useFakeTimers();
+  const { client, call, calls } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  for (let seq = 1; seq <= 3; seq++) {
+    await call(
+      "linearDataChanged",
+      {
+        feedEpoch: epoch,
+        seq,
+        changes: [
+          {
+            organizationId,
+            teamId: null,
+            entity: "Comment",
+            id: crypto.randomUUID(),
+            issueId: crypto.randomUUID(),
+          },
+        ],
+      },
+      "linear-agent",
+    );
+    await vi.advanceTimersByTimeAsync(1100);
+  }
+  expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(1);
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    snapshot: { freshness: "stale" },
+  });
+  await vi.advanceTimersByTimeAsync(29000);
+  expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(2);
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    snapshot: { freshness: "current" },
+  });
+});
+test("late mutation receipt cannot regress newer status", async () => {
+  const { client, replies, warm } = setup();
+  await warm();
+  const first = { ...issue, state: states[2], updatedAt: "2026-02-01T00:00:00Z" };
+  const second = { ...issue, state: states[3], updatedAt: "2026-02-02T00:00:00Z" };
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const sent = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  replies.dataIssueUpdate = async () => {
+    started();
+    await gate;
+    return ok(first);
+  };
+  const slow = client.updateTask(
+    sample("updateTask", { expectedStateId: issue.state.id, status: states[2].status }),
+  );
+  await sent;
+  replies.dataIssue = ok(first);
+  replies.dataIssueUpdate = ok(second);
+  expect(
+    await client.updateTask(
+      sample("updateTask", { expectedStateId: first.state.id, status: states[3].status }),
+    ),
+  ).toMatchObject({ ok: true });
+  release();
+  expect(await slow).toMatchObject({ ok: true });
+  expect(
+    await client.listTasks(
+      sample("listTasks", { filter: { kind: "team", statuses: states.map((s) => s.status) } }),
+    ),
+  ).toMatchObject({ items: [{ updatedAt: second.updatedAt }] });
+});
+test("shadowed label routes are ignored", async () => {
+  const { client, replies } = setup();
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    projectMap: [
+      { ...mapping, label: "bug" },
+      { ...mapping, label: "Bug", projectId: "q" },
+    ],
+  });
+  expect(await client.listTeams(sample("listTeams", { ...list, bbProjectId: "q" }))).toMatchObject({
+    projectMap: { kind: "labelScoped" },
+  });
+  expect(await client.listTeams(list)).toMatchObject({ projectMap: null });
+});
+test("workspace label shadows a later shared route without shadowing different labels", async () => {
+  const { client, replies } = setup();
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    projectMap: [
+      { ...mapping, workspace: "ORG", label: "BUG", projectId: "q" },
+      { ...mapping, label: "Bug" },
+      { ...mapping, label: "docs", projectId: "r" },
+    ],
+  });
+  expect(await client.listTeams(list)).toMatchObject({ projectMap: null });
+  for (const bbProjectId of ["q", "r"])
+    expect(await client.listTeams(sample("listTeams", { ...list, bbProjectId }))).toMatchObject({
+      projectMap: { kind: "labelScoped" },
+    });
+});
+test("issue events racing full and link scans do not cause a one-second retry loop", async () => {
+  vi.useFakeTimers();
+  const { client, replies, calls, call, links } = setup();
+  let seq = 0;
+  const notify = () =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq: ++seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+  replies.dataIssues = async () => {
+    await notify();
+    return ok(page([issue]));
+  };
+  replies.dataAttachments = async () => {
+    await notify();
+    return ok(page(links));
+  };
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(4500);
+  for (const method of ["dataIssues", "dataAttachments"])
+    expect(calls.filter((c) => c.method === method)).toHaveLength(1);
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({
+    items: [{ threadId: "thr_a" }],
+    snapshot: { freshness: "stale" },
+  });
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(calls.filter((c) => c.method === "dataIssues" && c.input.ids)).toHaveLength(1);
+});
+test("delta consumes fetched pending IDs and keeps only events arriving mid-scan", async () => {
+  vi.useFakeTimers();
+  const { client, replies, calls, call } = setup();
+  const id = crypto.randomUUID();
+  const notify = (seq: number, key: string) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: key }] },
+      "linear-agent",
+    );
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(290000);
+  await notify(1, taskId);
+  replies.dataIssues = async ({ since }: { since?: string }) => {
+    if (since) await notify(2, id);
+    return ok(page([issue]));
+  };
+  await vi.advanceTimersByTimeAsync(45000);
+  expect(
+    calls.filter((c) => c.method === "dataIssues" && c.input.ids).map((c) => c.input.ids),
+  ).toEqual([[id]]);
+  expect(calls.filter((c) => c.method === "dataIssues" && c.input.since)).toHaveLength(1);
+});
+test("a repeatedly dirtied first team cannot starve a second due team", async () => {
+  vi.useFakeTimers();
+  const { client, call, calls, replies } = setup();
+  const second = crypto.randomUUID();
+  replies.dataTeams = ok(page([team, { ...team, id: second, key: "TWO" }]));
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(5);
+  await client.watchChanges(sample("watchChanges", { ...watch, teamId: second }));
+  replies.dataIssues = ({ teamId: id }: { teamId: string }) =>
+    ok(page([{ ...issue, team: { id } }]));
+  await vi.advanceTimersByTimeAsync(2000);
+  const send = (seq: number, id: string) =>
+    call(
+      "linearDataChanged",
+      {
+        feedEpoch: epoch,
+        seq,
+        changes: [{ organizationId, teamId: id, entity: "Issue", id: taskId }],
+      },
+      "linear-agent",
+    );
+  await send(1, teamId);
+  await send(2, second);
+  let seq = 2;
+  replies.dataIssues = async ({ teamId: id }: { teamId: string }) => {
+    if (id === teamId) await send(++seq, id);
+    return ok(page([{ ...issue, team: { id } }]));
+  };
+  await vi.advanceTimersByTimeAsync(35000);
+  expect(
+    calls.filter((c) => c.method === "dataIssues" && c.input.ids).map((c) => c.input.teamId),
+  ).toEqual([teamId, second]);
+});
+test("throttled targeted attempts respect the widened window", async () => {
+  vi.useFakeTimers();
+  const { client, call, calls, replies } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq: 1, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+    "linear-agent",
+  );
+  replies.dataIssues = denied("rate_limited");
+  const count = () => calls.filter((c) => c.method === "dataIssues" && c.input.ids).length;
+  await vi.advanceTimersByTimeAsync(149000);
+  expect(count()).toBe(1);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(count()).toBe(2);
+});
+test("an older link scan cannot overwrite a newer confirmed upsert", async () => {
+  const { client, warm, replies, links } = setup();
+  await warm();
+  const latest = {
+    ...links[1],
+    updatedAt: "2026-02-02T00:00:00Z",
+    metadata: { ...links[1].metadata, bbPresetName: "review" },
+  };
+  replies.dataAttachmentUpsert = ok(latest);
+  expect(
+    await client.taskThreadsAttach(sample("taskThreadsAttach", { presetName: "review" })),
+  ).toMatchObject({ attachmentId: latest.id });
+  expect(await client.listTaskThreads(sample("listTaskThreads"))).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ id: latest.id, presetName: "review" }),
+    ]),
+  });
+});

@@ -31,7 +31,12 @@ export class Binding {
   waiters = new Set<() => void>();
   issues = new Map<string, Issue>();
   links = new Map<string, Attachment>();
-  dirty = new Set<string>();
+  dirty = new Map<string, symbol>();
+  invalidations = 0;
+  uncertain?: { since: number };
+  lastAttempt = 0;
+  lastUncertainScan = 0;
+
   workflow?: Workflow;
   reconciled?: string;
   full = 0;
@@ -42,6 +47,28 @@ export class Binding {
   problem?: "invalid_state_map" | "unauthorized";
   truncated = false;
   constructor(readonly scope: Scope) {}
+  markUncertain(immediate = false) {
+    const previous = this.uncertain;
+    this.uncertain = {
+      since: previous?.since ?? (immediate ? this.lastUncertainScan : Date.now()),
+    };
+    if (previous) return;
+    this.change([], false, true);
+  }
+  needsFull(now: number, policy: ReturnType<typeof budget>) {
+    return (
+      now - this.full >= policy.full ||
+      (!!this.uncertain && now - this.uncertain.since >= policy.window)
+    );
+  }
+  due(now: number, policy: ReturnType<typeof budget>) {
+    return (
+      now >= this.retry &&
+      (this.needsFull(now, policy) ||
+        now - this.delta >= policy.delta ||
+        (this.refetch !== 0 && now - this.refetch >= policy.window))
+    );
+  }
   // Every event records the revision it superseded. Dropping the history
   // breaks the chain, so a watcher can never cross a grant or feed gap.
   change(ids: string[], workflowChanged = false, reset = false) {
@@ -61,6 +88,10 @@ export class Binding {
     for (const wake of this.waiters) wake();
   }
   invalidate() {
+    this.invalidations++;
+    this.uncertain = undefined;
+    this.lastUncertainScan = 0;
+
     this.full = this.delta = 0;
     this.issues.clear();
     this.links.clear();
@@ -114,6 +145,7 @@ class Organization {
   level = 0;
   lastLimit = 0;
   linkDirty = 0;
+  resets = 0;
   grant = "";
   nextCold = 0;
   retry = 0;
@@ -133,6 +165,7 @@ class Organization {
       }
   }
   reset() {
+    this.resets++;
     this.nextCold = 0;
     this.linkDirty = 0;
     this.links = this.linkFull = this.teams = 0;
@@ -150,13 +183,36 @@ function diff<T extends { id: string }>(
     if (JSON.stringify(row) !== JSON.stringify(old.get(id))) ids.add(key(row));
   return [...ids];
 }
-export function applyLinks(b: Binding, rows: Attachment[], full: boolean) {
+export function applyLinks(
+  b: Binding,
+  rows: Attachment[],
+  full: boolean,
+  before?: Map<string, Attachment>,
+) {
   const next = full ? new Map<string, Attachment>() : new Map(b.links);
-  for (const row of rows) if (row.issue.team.id === b.scope.teamId) next.set(row.id, row);
+  for (const row of rows) {
+    if (row.issue.team.id !== b.scope.teamId) continue;
+    const previous = b.links.get(row.id);
+    next.set(
+      row.id,
+      previous && Date.parse(previous.updatedAt) > Date.parse(row.updatedAt) ? previous : row,
+    );
+  }
+  // Preserve confirmed upserts and detaches that raced a workspace scan.
+  if (before) {
+    for (const id of before.keys()) if (!b.links.has(id)) next.delete(id);
+    for (const [id, row] of b.links) if (before.get(id) !== row) next.set(id, row);
+  }
   const ids = diff(b.links, next, (x) => x.issue.id);
   b.links = next;
   if (ids.length) b.change(ids);
 }
+type IssueScan = {
+  kind: "full" | "delta" | "targeted";
+  before: Map<string, Issue>;
+  pending: Map<string, symbol>;
+  now: number;
+};
 export class Cache {
   generation = crypto.randomUUID();
   stop = new AbortController();
@@ -211,15 +267,16 @@ export class Cache {
     for (const b of org.bindings.values()) {
       if (c.teamId !== b.scope.teamId && !(key && b.issues.has(key))) continue;
       if (!key || !z.uuid().safeParse(key).success) {
-        b.invalidate();
+        // An issue-only rescan must not clear the independent link index.
+        b.markUncertain(true);
         continue;
       }
-      b.dirty.add(key);
+      b.dirty.set(key, Symbol());
       b.change([key]);
       if (!b.refetch) b.refetch = Date.now();
     }
     if (!c.teamId && (!key || ![...org.bindings.values()].some((b) => b.issues.has(key))))
-      org.reset();
+      for (const b of org.bindings.values()) b.markUncertain();
   }
   tick() {
     const now = Date.now();
@@ -231,14 +288,9 @@ export class Cache {
         org.linkFull = 0;
         org.linkDirty = 0;
       }
-      const due = [...org.bindings.values()].filter(
-        (b) =>
-          (b.full !== 0 || now >= org.nextCold) &&
-          now >= b.retry &&
-          (now - b.full >= policy.full ||
-            now - b.delta >= policy.delta ||
-            (b.refetch && now - b.refetch >= policy.window)),
-      );
+      const due = [...org.bindings.values()]
+        .filter((b) => (b.full !== 0 || now >= org.nextCold) && b.due(now, policy))
+        .sort((a, b) => a.lastAttempt - b.lastAttempt);
       if (
         !due.length &&
         now - org.renewal < 5 * minute &&
@@ -290,6 +342,7 @@ export class Cache {
         const code = failure.safeParse(error).data?.error.code;
         if (code !== "invalid_state_map" && code !== "unauthorized") throw error;
         b.invalidate();
+        org.linkFull = 0;
         b.problem = code;
         b.retry = now + 5 * minute;
       }
@@ -316,18 +369,32 @@ export class Cache {
     org.renewal = now;
   }
   private async refreshTeam(b: Binding, d: Data, now: number, policy: ReturnType<typeof budget>) {
-    const revision = b.revision;
-    const full = now - b.full >= policy.full;
+    b.lastAttempt = now;
+    const invalidations = b.invalidations;
+    const full = b.needsFull(now, policy);
     const delta = now - b.delta >= policy.delta;
+    const scan: IssueScan = {
+      kind: full ? "full" : delta ? "delta" : "targeted",
+      before: new Map(b.issues),
+      pending: new Map(b.dirty),
+      now,
+    };
+    if (full && b.uncertain) b.lastUncertainScan = now;
+    if (b.refetch) b.refetch = now;
+    const workflow = b.workflow;
+    const uncertainty = b.uncertain;
+
     const map = full ? await d.call("dataStateMap", b.scope) : undefined;
-    const ids = [...b.dirty];
+    const ids = [...scan.pending.keys()];
     const query = full ? {} : delta ? { since: new Date(b.delta - minute).toISOString() } : { ids };
     const rows = await d.pages("dataIssues", { ...b.scope, ...query }, 2000);
-    // A newer webhook or confirmed mutation wins over this fill.
-    if (b.revision !== revision) return;
-    if (map) b.setMap(map, true);
+    // Grant loss and feed resets fence old responses. Ordinary webhooks do not:
+    // a new token for the same ID keeps that ID queued for the next window.
+    if (b.invalidations !== invalidations) return;
+    if (map && workflow === b.workflow) b.setMap(map, true);
+    if (full) b.uncertain = b.uncertain === uncertainty ? undefined : { since: now };
     b.problem = undefined;
-    this.merge(b, rows, full, delta, ids, now);
+    this.merge(b, rows, scan);
   }
   private applyRows(b: Binding, next: Map<string, Issue>, rows: Issue[]) {
     for (const row of rows) {
@@ -339,26 +406,37 @@ export class Cache {
       else b.truncated = true;
     }
   }
-  private merge(
+  private consumePending(
     b: Binding,
     rows: Issue[],
-    full: boolean,
-    delta: boolean,
-    ids: string[],
-    now: number,
+    { kind, before, pending }: IssueScan,
+    next: Map<string, Issue>,
   ) {
-    const next = full ? new Map<string, Issue>() : new Map(b.issues);
-    if (!full && !delta) for (const id of ids) next.delete(id);
-    if (full || !delta) {
-      b.dirty.clear();
-      b.refetch = 0;
+    // A delta can confirm a changed row but cannot prove deletion.
+    const fetched = new Set(rows.map((row) => row.id));
+    for (const [id, token] of pending) {
+      if (b.dirty.get(id) !== token) continue;
+      if (kind === "delta" && !fetched.has(id)) continue;
+      b.dirty.delete(id);
+      if (kind === "targeted" && before.get(id) === next.get(id)) next.delete(id);
     }
+    if (kind === "full")
+      for (const [id, row] of b.issues)
+        if (before.get(id) !== row || b.dirty.has(id)) next.set(id, row);
+  }
+  private merge(b: Binding, rows: Issue[], scan: IssueScan) {
+    const { kind, now } = scan;
+    const full = kind === "full";
+    const next = full ? new Map<string, Issue>() : new Map(b.issues);
+    this.consumePending(b, rows, scan, next);
+    b.refetch = b.dirty.size ? now : 0;
+
     if (full) b.truncated = false;
     this.applyRows(b, next, rows);
     const changed = diff(b.issues, next, (x) => x.id);
     b.issues = next;
     if (full) b.full = now;
-    if (full || delta) b.delta = now;
+    if (kind !== "targeted") b.delta = now;
     b.stale = false;
     if (changed.length) b.change(changed);
   }
@@ -372,7 +450,8 @@ export class Cache {
     const full = now - org.linkFull >= policy.full;
     if (full || now - org.links >= policy.delta) {
       const bindings = [...org.bindings.values()];
-      const versions = bindings.map((b) => b.revision);
+      const resets = org.resets;
+      const before = bindings.map((b) => new Map(b.links));
       if (this.prefix && bindings.length) {
         const rows = await d.pages("dataAttachments", {
           organizationId,
@@ -382,10 +461,11 @@ export class Cache {
         });
         if (
           bindings.length !== org.bindings.size ||
-          bindings.some((b, i) => b.revision !== versions[i])
+          resets !== org.resets ||
+          bindings.some((b) => org.bindings.get(b.scope.teamId) !== b)
         )
           return;
-        for (const b of bindings) applyLinks(b, rows, full);
+        bindings.forEach((b, i) => applyLinks(b, rows, full, before[i]));
       }
       org.links = now;
       if (full) org.linkFull = now;
