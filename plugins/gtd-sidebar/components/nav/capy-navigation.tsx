@@ -79,6 +79,7 @@ export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigat
       <ContextMenuTrigger asChild>
         <nav
           aria-label="Navigation"
+          data-gtd-compact-nav={isCompactViewport || undefined}
           data-gtd-phone-nav={isPhone || undefined}
           className={cn("flex shrink-0 flex-col px-2 py-1", !isPhone && "gap-1")}
         >

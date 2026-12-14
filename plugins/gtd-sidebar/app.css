@@ -883,8 +883,6 @@
 [data-gtd-phone-nav] [data-sidebar-navigation-item],
 [data-gtd-phone-nav] [data-sidebar-navigation-more] {
   height: var(--gtd-nav-row-height);
-  gap: 12px;
-  padding-inline: 8px;
   border-radius: 12px;
   font-size: 16px;
   font-weight: 500;
@@ -900,9 +898,11 @@
   color: var(--muted-foreground);
 }
 
-[data-gtd-phone-nav] .gtd-nav-icon {
-  width: 20px;
-  height: 20px;
+/* A 16px icon centred 20px into the row, then the title at 40px. */
+[data-gtd-compact-nav] [data-sidebar-navigation-item],
+[data-gtd-compact-nav] [data-sidebar-navigation-more] {
+  padding-left: 12px;
+  gap: 12px;
 }
 
 [data-gtd-phone-nav] .gtd-nav-badge {
@@ -964,15 +964,18 @@
   }
 }
 
-/* Rail and header share the host's control size, including coarse pointers. */
+/* Only the header follows the host control size. Rail tiles track inbox rows. */
+.gtd-rail-scroll {
+  --gtd-tile-size: 32px;
+}
 .gtd-tile {
   display: flex;
   flex: none;
   position: relative;
   align-items: center;
   justify-content: center;
-  width: var(--bb-sidebar-control-size);
-  height: var(--bb-sidebar-control-size);
+  width: var(--gtd-tile-size, var(--bb-sidebar-control-size));
+  height: var(--gtd-tile-size, var(--bb-sidebar-control-size));
   border-radius: var(--radius-lg);
   color: var(--sidebar-foreground);
   cursor: pointer;

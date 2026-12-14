@@ -847,7 +847,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(view.slot.queryByRole("link", { name: "a" }), null);
       view.update({ host });
       assert.equal(view.slot.queryByRole("status", { name: "Loading threads" }), null);
-      assert.ok(view.slot.getByRole("link", { name: "a" }));
+      const first = view.slot.getByRole("link", { name: "a" }).closest("[data-gtd-row]");
+      assert.ok(first?.classList.contains("mt-(--gtd-row-gap)"));
     });
 
     it("sizes desktop placeholder rows from the loaded rows' height, at the same pitch", () => {

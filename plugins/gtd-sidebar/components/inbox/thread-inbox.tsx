@@ -382,18 +382,11 @@ function InboxList({
       />
     );
   };
-  const renderRows = (
-    shelf: InboxShelf,
-    key: string,
-    rows: readonly VisibleInboxRow[],
-    gapFirst: boolean,
-  ) => {
+  const renderRows = (shelf: InboxShelf, key: string, rows: readonly VisibleInboxRow[]) => {
     const start = windowLayout.rowsStart.get(key);
     return start === undefined
       ? null
-      : windowedRows(inboxWindow, start, rows, gapFirst, foldingThreads, (row) =>
-          renderRow(shelf, row),
-        );
+      : windowedRows(inboxWindow, start, rows, foldingThreads, (row) => renderRow(shelf, row));
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {
@@ -413,7 +406,7 @@ function InboxList({
           <ul
             className={cn("flex flex-col", shelvedGroup !== undefined && "gtd-project-group-rows")}
           >
-            {renderRows(shelf, shelfKey(shelf), flat, false)}
+            {renderRows(shelf, shelfKey(shelf), flat)}
           </ul>
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
         </>
@@ -433,7 +426,7 @@ function InboxList({
         // left column with neighbouring grouped shelves.
         return (
           <ul key={shelfKey(shelf)} className="gtd-project-group-rows flex flex-col">
-            {renderRows(shelf, shelfKey(shelf), group.rows, true)}
+            {renderRows(shelf, shelfKey(shelf), group.rows)}
           </ul>
         );
       }
@@ -456,7 +449,7 @@ function InboxList({
           measureRef={inboxWindow.measureRef}
           measureIndex={windowLayout.headerIndex.get(key)}
         >
-          {renderRows(shelf, key, group.rows, true)}
+          {renderRows(shelf, key, group.rows)}
         </Group>
       );
     };
@@ -600,12 +593,7 @@ interface ShelvedGroupContext {
   isCompactViewport: boolean;
   measureRef: (element: Element | null) => void;
   headerIndex: ReadonlyMap<string, number>;
-  renderRows: (
-    shelf: InboxShelf,
-    key: string,
-    rows: readonly VisibleInboxRow[],
-    gapFirst: boolean,
-  ) => React.ReactNode;
+  renderRows: (shelf: InboxShelf, key: string, rows: readonly VisibleInboxRow[]) => React.ReactNode;
 }
 
 /** A shelf's Shelved group, under its own folding header; nothing when the shelf has none. */
@@ -626,7 +614,7 @@ function renderShelvedGroup(
       measureRef={context.measureRef}
       measureIndex={context.headerIndex.get(key)}
     >
-      {context.renderRows(shelf, key, group.rows, true)}
+      {context.renderRows(shelf, key, group.rows)}
     </ShelvedGroup>
   );
 }
@@ -937,7 +925,6 @@ function windowedRows(
   inboxWindow: InboxWindow,
   start: number,
   rows: readonly VisibleInboxRow[],
-  gapFirst: boolean,
   foldingThreads: ReadonlySet<string>,
   renderRow: (row: VisibleInboxRow) => React.ReactNode,
 ) {
@@ -965,7 +952,7 @@ function windowedRows(
               data-gtd-row={threadId}
               // The gap lives on the row, not the list, so a measured row
               // carries it and a placeholder can stand in for it exactly.
-              className={cn("list-none", (gapFirst || segment.offset > 0) && "mt-(--gtd-row-gap)")}
+              className="list-none mt-(--gtd-row-gap)"
             >
               {renderRow(row)}
             </li>
@@ -1053,7 +1040,9 @@ function projectDropAllowed(
 function NestDragGhost({ title }: { title: string }) {
   return (
     <div className="gtd-nest-ghost">
-      <span className="gtd-thread-title text-sidebar-accent-foreground">{title}</span>
+      <span className="gtd-thread-title min-w-0 text-sidebar-accent-foreground">
+        <span className="truncate">{title}</span>
+      </span>
     </div>
   );
 }
