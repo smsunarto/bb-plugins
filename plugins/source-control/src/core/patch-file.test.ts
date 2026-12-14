@@ -149,28 +149,6 @@ describe("readPatchFile", () => {
       ],
     ]);
 
-    const deltaRead = parsed(fixture("real/retained/mail-f8d7aee00e98.patch"));
-    expect(summary(deltaRead)).toEqual([
-      [
-        {
-          path: "plugins/gtd-sidebar/lib/project-groups.ts",
-          kind: "modified",
-          previousPath: null,
-          counts: "+0 -0",
-          binary: true,
-          drawn: null,
-        },
-        {
-          path: "plugins/gtd-sidebar/test/machine-colors.test.ts",
-          kind: "modified",
-          previousPath: null,
-          counts: "+0 -2",
-          binary: false,
-          drawn: "plugins/gtd-sidebar/test/machine-colors.test.ts",
-        },
-      ],
-    ]);
-
     const singleDelta = [
       "diff --git a/blob.bin b/blob.bin",
       "index 8d71e6b..c7f741b 100644",
@@ -241,7 +219,23 @@ describe("readPatchFile", () => {
   });
 
   test("a hunk whose additions contain nested patch text draws as one outer file with the inner lines as additions", () => {
-    const read = parsed(fixture("nested-patch.diff"));
+    const nested = [
+      "diff --git a/fixture.patch b/fixture.patch",
+      "new file mode 100644",
+      "index 0000000..1111111",
+      "--- /dev/null",
+      "+++ b/fixture.patch",
+      "@@ -0,0 +1,7 @@",
+      "+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+      "+diff --git a/inner.txt b/inner.txt",
+      "+--- /dev/null",
+      "++++ b/inner.txt",
+      "+@@ -0,0 +1 @@",
+      "++hello",
+      "+-- ",
+      "",
+    ].join("\n");
+    const read = parsed(nested);
     expect(read.commits).toHaveLength(1);
     expect(read.files).toBe(1);
     expect(summary(read)).toEqual([

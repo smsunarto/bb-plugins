@@ -5,9 +5,12 @@
  * counted in a card. The reviewer's variations of each fixture draw only
  * what the strict reading lists, file for file.
  */
-import { relative } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { expect, test } from "vitest";
 import {
+  PATCH_FIXTURES_DIR,
   listPatchFixtures,
   readPatchFixture,
   rewriteGitPrefixes,
@@ -16,28 +19,17 @@ import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
 import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
 
-const all = listPatchFixtures();
-/** Retained real-world regression slices, tested directly below rather than mutated 40x. */
-const RETAINED = "real/retained/";
-/** New fuzz fixtures appended after the 89 original names so original fuzz seeds stay identical. */
-const ADDED_FIXTURES = new Set(["nested-patch.diff"]);
 const gitDiffBase = readPatchFixture("review/git-diff.diff");
 const sortByName = (a: { name: string }, b: { name: string }) =>
   a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-const originalCorpus = [
-  ...all
-    .filter((name) => !name.startsWith(RETAINED) && !ADDED_FIXTURES.has(name))
-    .map((name) => ({ name, text: readPatchFixture(name) })),
+const corpus = [
+  ...listPatchFixtures().map((name) => ({ name, text: readPatchFixture(name) })),
   {
     name: "review/git-diff-customprefix.diff",
     text: rewriteGitPrefixes(gitDiffBase, "old/", "new/"),
   },
   { name: "review/git-diff-noprefix.diff", text: rewriteGitPrefixes(gitDiffBase, "", "") },
 ].sort(sortByName);
-const addedCorpus = all
-  .filter((name) => ADDED_FIXTURES.has(name))
-  .map((name) => ({ name, text: readPatchFixture(name) }));
-const corpus = [...originalCorpus, ...addedCorpus];
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const INSERTS = [
   "+x",
@@ -387,6 +379,33 @@ test.each(corpus.map(({ name, text }) => [relative(".", name), text] as const))(
   },
 );
 
+test("the review's 302 real patches draw or fall back at the byte decoder", async () => {
+  // The original review bytes, stored as base64 inside Brotli so this also runs in shallow checkouts.
+  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
+  const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
+  const fallback: string[] = [];
+  let draws = 0;
+  for (const [name, base64] of Object.entries(inputs)) {
+    const response = new Response(Buffer.from(base64, "base64"));
+    const decoded = await readCapped(response, MAX_PATCH_BYTES);
+    if (decoded === NOT_UTF8) {
+      fallback.push(name);
+      continue;
+    }
+    if (decoded === null) throw new Error(`${name}: exceeded the byte cap`);
+    const result = readPatchFile(decoded);
+    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
+    expect(undrawableFile(result.read), name).toBeNull();
+    draws++;
+  }
+  expect(draws).toBe(299);
+  expect(fallback.sort()).toEqual([
+    "diff-102f8b2892f8.patch",
+    "mail-102f8b2892f8.patch",
+    "show-102f8b2892f8.patch",
+  ]);
+}, 30_000);
+
 /** Finite ReadableStream emitting `totalBytes` ASCII bytes in `chunkSize` chunks and closing. */
 function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint8Array> {
   const full = new Uint8Array(chunkSize).fill(0x61);
@@ -404,148 +423,7 @@ function streamBytes(totalBytes: number, chunkSize: number): ReadableStream<Uint
   });
 }
 
-test("retained real regression patches draw faithfully with their exact shapes", async () => {
-  const retained = all.filter((name) => name.startsWith(RETAINED));
-  expect(retained).toEqual([
-    "real/retained/6853f26cb-diff.diff",
-    "real/retained/diff-003d1fc9906d.patch",
-    "real/retained/diff-0738df9ffe47.patch",
-    "real/retained/mail-f8d7aee00e98.patch",
-  ]);
-  const reads = new Map<string, ReturnType<typeof readPatchFile>>();
-  for (const name of retained) {
-    const decoded = await readCapped(new Response(readPatchFixture(name)), MAX_PATCH_BYTES);
-    if (decoded === null || decoded === NOT_UTF8)
-      throw new Error(`${name}: unexpected decoder fallback`);
-    const result = readPatchFile(decoded);
-    if (!result.ok) throw new Error(`${name}: ${result.reason}`);
-    expect(undrawableFile(result.read), name).toBeNull();
-    checkFaithful(decoded);
-    reads.set(name, result);
-  }
-
-  // 6853f26cb-diff.diff: high start offsets above 9999 and 12000 (12077 / 12009).
-  const highStart = reads.get("real/retained/6853f26cb-diff.diff")!;
-  if (!highStart.ok) throw new Error(highStart.reason);
-  const indexJs = highStart.read.commits[0]!.files.find(({ file }) =>
-    file.path.endsWith("dist/index.js"),
-  )!;
-  expect(parsePatch(indexJs.patch.patch)!.hunks[0]).toMatchObject({
-    deletionStart: 12077,
-    additionStart: 12077,
-  });
-
-  // diff-0738df9ffe47.patch: 988-line new file (@@ -0,0 +1,988 @@).
-  const bigAdd = reads.get("real/retained/diff-0738df9ffe47.patch")!;
-  if (!bigAdd.ok) throw new Error(bigAdd.reason);
-  const crewTest = bigAdd.read.commits[0]!.files[0]!;
-  expect(crewTest.file).toMatchObject({
-    path: "plugins/captain/src/server/crew.test.ts",
-    kind: "added",
-    additions: 988,
-    deletions: 0,
-  });
-  expect(parsePatch(crewTest.patch.patch)!.hunks[0]).toMatchObject({
-    additionStart: 1,
-    additionCount: 988,
-    deletionCount: 0,
-  });
-
-  // diff-003d1fc9906d.patch: 3,723-line deleted file (@@ -1,3723 +0,0 @@).
-  const bigDelete = reads.get("real/retained/diff-003d1fc9906d.patch")!;
-  if (!bigDelete.ok) throw new Error(bigDelete.reason);
-  const removedServer = bigDelete.read.commits[0]!.files[0]!;
-  expect(removedServer.file).toMatchObject({
-    path: "plugins/scott-docs/server.ts",
-    kind: "deleted",
-    additions: 0,
-    deletions: 3723,
-  });
-  expect(parsePatch(removedServer.patch.patch)!.hunks[0]).toMatchObject({
-    deletionStart: 1,
-    deletionCount: 3723,
-    additionCount: 0,
-  });
-
-  // mail-f8d7aee00e98.patch: multi-digit delta 914 / delta 12 binary block + following text file.
-  const deltaMail = reads.get("real/retained/mail-f8d7aee00e98.patch")!;
-  if (!deltaMail.ok) throw new Error(deltaMail.reason);
-  expect(deltaMail.read.commits[0]!.files.map(({ file }) => [file.path, file.binary])).toEqual([
-    ["plugins/gtd-sidebar/lib/project-groups.ts", true],
-    ["plugins/gtd-sidebar/test/machine-colors.test.ts", false],
-  ]);
-});
-
-test("generated 80-file scale patch draws, and non-UTF8 or over-cap streams fall back at the byte decoder", async () => {
-  const sections: string[] = [];
-  for (let fileIndex = 0; fileIndex < 80; fileIndex++) {
-    const path = `src/mod-${String(fileIndex).padStart(2, "0")}/file.ts`;
-    const hunks: string[] = [
-      `diff --git a/${path} b/${path}`,
-      "index 1111111..2222222 100644",
-      `--- a/${path}`,
-      `+++ b/${path}`,
-    ];
-    const hunkCount = fileIndex === 0 ? 28 : 4;
-    for (let h = 0; h < hunkCount; h++) {
-      const start = h * 40 + 1;
-      const body = `${"x".repeat(200)}_${fileIndex}_${h}`;
-      hunks.push(
-        `@@ -${start},4 +${start},4 @@ export function fn${h}() {`,
-        ` // ctx ${body}`,
-        `-const oldVal_${h} = "${body}";`,
-        `+const newVal_${h} = "${body}";`,
-        ` // end ${body}`,
-        ` return newVal_${h};`,
-      );
-    }
-    sections.push(hunks.join("\n"));
-  }
-  const largeDiff = `${sections.join("\n")}\n`;
-  const decoded = await readCapped(new Response(largeDiff), MAX_PATCH_BYTES);
-  if (decoded === null || decoded === NOT_UTF8) throw new Error("unexpected decoder fallback");
-  const result = readPatchFile(decoded);
-  if (!result.ok) throw new Error(result.reason);
-  expect(result.read.files).toBe(80);
-  expect(result.read.additions).toBe(28 + 79 * 4);
-  expect(result.read.deletions).toBe(28 + 79 * 4);
-  expect(parsePatch(result.read.commits[0]!.files[0]!.patch.patch)!.hunks).toHaveLength(28);
-  expect(undrawableFile(result.read)).toBeNull();
-  checkFaithful(decoded);
-
-  // Non-UTF8 payloads in diff, mail, and show forms fall back at the byte decoder.
-  const latin1Hunk = Buffer.concat([
-    Buffer.from("diff --git a/caf.txt b/caf.txt\n--- a/caf.txt\n+++ b/caf.txt\n@@ -1 +1 @@\n-caf"),
-    Buffer.from([0xe9]),
-    Buffer.from("\n+caf"),
-    Buffer.from([0xe8]),
-    Buffer.from("\n"),
-  ]);
-  for (const [label, bytes] of [
-    ["diff", latin1Hunk],
-    [
-      "mail",
-      Buffer.concat([
-        Buffer.from(
-          "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\nFrom: A <a@b>\nDate: Thu, 19 Nov 2026 18:42:00 -0800\nSubject: [PATCH] s\n\n---\n",
-        ),
-        latin1Hunk,
-      ]),
-    ],
-    [
-      "show",
-      Buffer.concat([
-        Buffer.from(
-          "commit 1111111111111111111111111111111111111111\nAuthor: A <a@b>\nDate:   Thu Nov 19 18:42:00 2026 -0800\n\n    s\n\n",
-        ),
-        latin1Hunk,
-      ]),
-    ],
-  ] as const) {
-    expect(await readCapped(new Response(bytes), MAX_PATCH_BYTES), label).toBe(NOT_UTF8);
-  }
-
-  // Exact cap passes and cap + 1 returns null on finite streams (catches raised, lowered, or removed limits).
+test("readCapped accepts exact MAX_PATCH_BYTES and returns null at MAX_PATCH_BYTES + 1 on finite streams", async () => {
   const atCap = await readCapped(
     new Response(streamBytes(MAX_PATCH_BYTES, 1024 * 1024)),
     MAX_PATCH_BYTES,

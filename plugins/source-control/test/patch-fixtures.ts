@@ -36,6 +36,9 @@ export function readPatchFixture(name: string): string {
   return Buffer.from(encoded, "base64").toString("utf8");
 }
 
+/** Absolute path to the patch-file fixtures directory (for auxiliary archives such as review-corpus.json.br). */
+export const PATCH_FIXTURES_DIR = FIXTURES_DIR;
+
 /**
  * Rewrite `a/` and `b/` git diff prefixes (e.g. `""`/`""` for `--no-prefix`,
  * or `"old/"`/`"new/"` for `--src-prefix`/`--dst-prefix`) in file headers only.
