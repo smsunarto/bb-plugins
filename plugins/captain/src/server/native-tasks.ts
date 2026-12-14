@@ -1,4 +1,4 @@
-import { nativeSnapshots, type LinkBatch } from "./native-snapshots.ts";
+import { grantDenied, problem, nativeSnapshots, type LinkBatch } from "./native-snapshots.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import { mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
@@ -94,20 +94,24 @@ export function nativeTasks(
     // discover among this Captain's grants. Never rediscover a pinned issue.
     const found = await mapLimit(candidates, 4, async (scope) => {
       const entry = snapshot ? snapshots.active(scope) : undefined;
-      if (entry) return (await entry.detail(taskId)) ? scope : null;
-      const { teamId, organizationId } = await bindings.validate(scope);
-      const result = await client.getTask(
-        contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
-      );
-      if (!result.ok && result.error.code === "not_found") return null;
-      if (!result.ok && result.error.code === "wrong_team") return result;
-      unwrap(result);
-      return scope;
+      try {
+        if (entry) return (await entry.detail(taskId)) ? scope : null;
+        const { teamId, organizationId } = await bindings.validate(scope);
+        const result = await client.getTask(
+          contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
+        );
+        if (!result.ok && result.error.code === "not_found") return null;
+        unwrap(result);
+        return scope;
+      } catch (error) {
+        // Another bound team may own this UUID. Only defer wrong_team.
+        if (problem(error) === "wrong_team") return { error };
+        throw error;
+      }
     });
     const matches = found.filter((item): item is Scope => item !== null && "repo" in item);
     if (matches.length) return one(matches);
-    const moved = found.find((item) => item !== null && "error" in item);
-    if (moved && "error" in moved) unwrap(moved);
+    for (const item of found) if (item && "error" in item) throw item.error;
     pause("not_found", { code: "not_found" });
   }
   function reserveAskComment(scopes: () => Scope[]): NonNullable<TasksClient["reserveAskComment"]> {
@@ -505,15 +509,20 @@ export function nativeTasks(
         return (await nativeCrew(threadIds, signal)).rows;
       },
     };
-    async function nativeCrew(threadIds: readonly string[], signal?: AbortSignal) {
+    async function nativeCrew(
+      threadIds: readonly string[],
+      signal?: AbortSignal,
+      deniedProjects?: Map<string, string>,
+    ) {
       if (!threadIds.length) return { rows: [], complete: true };
       signal?.throwIfAborted();
       const ids = [...new Set(threadIds)];
       const batches: string[][] = [];
       for (let start = 0; start < ids.length; start += SNAPSHOT_MAX_THREADS)
         batches.push(ids.slice(start, start + SNAPSHOT_MAX_THREADS));
+      const candidates = scopes();
       const groups = await Promise.allSettled(
-        scopes().map(async (scope) => {
+        candidates.map(async (scope) => {
           const entry = snapshots.active(scope);
           if (entry) await entry.read();
           const { organizationId, teamId } = await (entry
@@ -550,6 +559,12 @@ export function nativeTasks(
       );
 
       signal?.throwIfAborted();
+      groups.forEach((group, index) => {
+        if (group.status === "rejected" && grantDenied(group.reason)) {
+          const scope = candidates[index]!;
+          deniedProjects?.set(projectId(scope), scope.repo.bbProjectId);
+        }
+      });
       const failed = groups.find((g) => g.status === "rejected");
       if (failed && groups.every((g) => g.status === "rejected")) throw failed.reason;
       // An unavailable team is never evidence of detachment.

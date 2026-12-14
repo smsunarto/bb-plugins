@@ -594,18 +594,12 @@ test.each(["tasks", "activeTasks"])(
   },
 );
 test.each([1, 2])("absent parent with %i bound teams", async (count) => {
-  const { v2, host, captainId, as, dispatch } = await setup();
+  const session = await setup();
+  const { v2, host, captainId, as, dispatch } = session;
   const thread = await dispatch("BBP-4");
   v2.links = [];
   v2.tasks[1]!.parentId = uuid(900);
-  if (count === 2) {
-    const other = { teamId: uuid(41), organizationId: uuid(40), key: "RAM", name: "Other" };
-    v2.teams.push(other);
-    v2.maps.set(other.teamId, structuredClone(v2.maps.get(uuid(2))!));
-    v2.projectMaps.set("proj_rampage", null);
-    expect((await as(["repo", "add", "rampage", "--unbound"])).exitCode).toBe(0);
-    expect((await as(["repo", "bind", "rampage", "--team", other.teamId])).exitCode).toBe(0);
-  }
+  if (count === 2) await bindRam(session);
   const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
   try {
     await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
@@ -661,4 +655,79 @@ test("overflow misses expire on a new revision and transient failures can retry 
   } finally {
     stop.abort();
   }
+});
+
+async function bindRam({ v2, as }: Awaited<ReturnType<typeof setup>>) {
+  const other = { teamId: uuid(41), organizationId: uuid(40), key: "RAM", name: "Other" };
+  v2.teams.push(other);
+  v2.maps.set(other.teamId, structuredClone(v2.maps.get(uuid(2))!));
+  v2.projectMaps.set("proj_rampage", null);
+  expect((await as(["repo", "add", "rampage", "--unbound"])).exitCode).toBe(0);
+  expect((await as(["repo", "bind", "rampage", "--team", other.teamId])).exitCode).toBe(0);
+  return other;
+}
+
+test.each(["tasks", "activeTasks"])("unwatched %s denies during join", async (method) => {
+  const { v2, store, captainId, rpc, dispatch } = await setup();
+  await dispatch("BBP-4");
+  v2.overrides.set("v2CrewSnapshot", () => refusal("unauthorized"));
+  const result = await rpc(method, { captainId });
+  expect(store.ownedTaskIds(captainId).has(uuid(4))).toBe(true);
+  expect(result).toMatchObject({ tasks: [], unavailable: ["proj_plugins"] });
+});
+test.each([true, false])(
+  "one matching overflow parent across two teams watched=%s",
+  async (watched) => {
+    const session = await setup();
+    const { v2, host, captainId, as, dispatch } = session;
+    const thread = await dispatch("BBP-4");
+    v2.links = [];
+    v2.tasks[1]!.parentId = uuid(900);
+    await bindRam(session);
+    v2.tasks.push(...Array.from({ length: 2000 }, (_, i) => task(i + 1000)), {
+      ...task(900),
+      sortOrder: 99999,
+      updatedAt: "2031-01-01T00:00:00Z",
+    });
+    const stop = watched
+      ? host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } })
+      : () => {};
+    try {
+      if (watched)
+        await vi.waitFor(() =>
+          expect(v2.calls.filter((c) => c === "v2WatchChanges").length).toBeGreaterThanOrEqual(2),
+        );
+      const result = await as(["status", "--all", "--json"]);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain(thread);
+      expect(result.stdout).toContain("1924992000000");
+    } finally {
+      stop();
+    }
+  },
+);
+
+test("unwatched crew scope mismatch hides only the denied team's tasks", async () => {
+  const session = await setup();
+  const { v2, store, captainId, rpc, dispatch } = session;
+  await dispatch("BBP-4");
+  const { teamId, organizationId } = await bindRam(session);
+  v2.tasks.push({ ...task(42), key: "RAM-42", teamId, organizationId });
+  store.recordTaskOwner({
+    captainId,
+    taskId: uuid(42),
+    taskKey: "RAM-42",
+    source: "created",
+    at: 0,
+  });
+  const handle = v2.handle.bind(v2);
+  v2.handle = (method, input) =>
+    method === "v2CrewSnapshot" && (input as { teamId: string }).teamId === uuid(2)
+      ? refusal("scope_mismatch")
+      : handle(method, input);
+  expect(await rpc("tasks", { captainId })).toMatchObject({
+    tasks: [{ key: "RAM-42" }],
+    unavailable: ["proj_plugins"],
+  });
+  expect(store.ownedTaskIds(captainId).has(uuid(4))).toBe(true);
 });

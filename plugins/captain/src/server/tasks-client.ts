@@ -218,6 +218,7 @@ export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
   nativeCrew?: (
     threadIds: readonly string[],
     signal?: AbortSignal,
+    deniedProjects?: Map<string, string>,
   ) => Promise<{ rows: CrewRow[]; complete: boolean }>;
   forCaptain?: (captainId: string, bbProjectId?: string) => TasksClient;
 };
