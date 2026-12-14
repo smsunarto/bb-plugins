@@ -5,6 +5,7 @@
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
+import { migrate } from "./migrate.ts";
 import { dataProbe, type ProbeData } from "./data-probe.ts";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
@@ -27,6 +28,8 @@ export interface ReplayStatus {
 
 export interface CliDeps {
   data: ProbeData;
+  appUrl: () => string | null;
+  getThread: (threadId: string) => Promise<{ projectId: string }>;
   runtime: PluginRuntime<Linear>;
   store: Store;
   settings: () => Promise<Settings>;
@@ -365,10 +368,51 @@ function formatStatus(status: Status): string {
 const json = { type: "boolean", description: "Print JSON instead of text." } as const;
 
 export function linearCli(deps: CliDeps) {
+  const required = (description: string) =>
+    ({ type: "string", required: true, description }) as const;
+  const common = {
+    plan: required("Preflight plan path"),
+    checkpoint: required("Checkpoint path"),
+    json: { ...json, description: "Print compact JSON." },
+  };
+  const wait = {
+    type: "integer",
+    min: 0,
+    max: 2147483647,
+    default: 0,
+    description: "Maximum wait in milliseconds per rate-limited call",
+  } as const;
   return defineCli({
     name: "linear",
     summary: "Install bb as a Linear agent and inspect its webhook ingress",
     commands: {
+      "migrate apply": cliCommand({
+        summary: "Import a sealed Tasks export",
+        options: {
+          ...common,
+          export: required("Export NDJSON path"),
+          meta: { type: "string", description: "Export metadata path" },
+          manifest: required("Output manifest path"),
+          "confirm-plan": required("First 12 hex digits of plan SHA-256"),
+          "confirm-teams": required("Sorted comma-separated team keys"),
+          "max-wait-ms": wait,
+        },
+        run: ({ options }, ctx) => migrate(deps, options, ctx.signal),
+      }),
+      "migrate status": cliCommand({
+        summary: "Inspect a Tasks migration checkpoint",
+        options: common,
+        run: ({ options }, ctx) => migrate(deps, options, ctx.signal),
+      }),
+      "migrate quarantine": cliCommand({
+        summary: "Archive imported issues",
+        options: {
+          ...common,
+          "confirm-quarantine": required("First 12 hex digits of plan SHA-256"),
+          "max-wait-ms": wait,
+        },
+        run: ({ options }, ctx) => migrate(deps, options, ctx.signal),
+      }),
       "data-probe": cliCommand({
         summary:
           "Measure Linear data RPCs by creating and archiving a disposable issue (BBP forbidden)",

@@ -287,6 +287,8 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     bb.cli.register(
       linearCli({
         data,
+        appUrl,
+        getThread: threadReader(bb),
         runtime,
         store,
         settings: readSettings,
@@ -302,3 +304,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
 }
 
 export default linearAgentPlugin();
+
+function threadReader(bb: BbPluginApi) {
+  return (threadId: string) => bb.sdk.threads.get({ threadId });
+}

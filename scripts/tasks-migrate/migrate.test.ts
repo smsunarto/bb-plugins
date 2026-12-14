@@ -444,3 +444,20 @@ test("legacy embedded C1 characters survive copying and hashing while ASCII cont
     expect(() => dump()).toThrow("Invalid blob path");
   }
 });
+
+test("sealed export through linear migrate apply passes Captain dry-run", async () => {
+  const { migrateApply } = await import("../../plugins/linear-agent/src/server/migrate.ts");
+  const { fake } = await import("../../plugins/linear-agent/test/migration-fake.ts");
+  dump("--copy-blobs");
+  expect(audit().blocked).toBeFalse();
+  const result = await migrateApply(fake(team).deps, {
+    export: path("out/export.ndjson"),
+    plan: path("out/plan.json"),
+    checkpoint: path("checkpoint"),
+    manifest: path("manifest"),
+    "confirm-plan": hash(read("out/plan.json")).slice(0, 12),
+    "confirm-teams": team.teamKey,
+  });
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(verifyManifest(JSON.parse(read("manifest")), raw())).toMatchObject({ totalTasks: 3 });
+});
