@@ -161,6 +161,7 @@
 
 [data-gtd-sidebar-thread-list] {
   background: var(--sidebar);
+  --gtd-label-inset: calc(var(--gtd-icon-center) - 8px);
   --gtd-icon-center: calc(var(--gtd-shelf-inset) / 2);
   --gtd-row-padding: calc(2 * var(--gtd-row-gap));
 }
@@ -327,10 +328,18 @@
   width: 12px;
   height: 12px;
 }
+/* Shift the family together, including disclosure targets and tree lines.
+   The trailing edge stays pinned to the same column. */
+.gtd-project-group-rows {
+  padding-left: var(--gtd-depth-step);
+}
+[data-gtd-shelved-group] .gtd-project-group-toggle {
+  padding-left: var(--gtd-label-inset);
+}
 /* The shelf header pins to the top of the list while its rows scroll, and
    paints the sidebar ground so they slide under it. */
 .gtd-shelf-header {
-  padding-left: var(--gtd-shelf-inset);
+  padding-left: var(--gtd-label-inset);
   position: sticky;
   top: 0;
   z-index: 3;
@@ -414,11 +423,11 @@
 }
 /* A folding shelf's toggle fills its heading and reaches back over the
    inset, so the whole header takes the click and the focus ring while the
-   title keeps its 8px. */
+   title stays on the icon column. */
 .gtd-shelf-header > button {
   flex: 1;
-  margin-left: calc(-1 * var(--gtd-shelf-inset));
-  padding-left: var(--gtd-shelf-inset);
+  margin-left: calc(-1 * var(--gtd-label-inset));
+  padding-left: var(--gtd-label-inset);
 }
 .gtd-shelf-toggle {
   position: relative;
@@ -428,9 +437,6 @@
   border-radius: 12px;
 }
 .gtd-shelf-chevron {
-  position: absolute;
-  left: var(--gtd-icon-center);
-  translate: -50% 0;
   color: var(--subtle-foreground, var(--muted-foreground));
 }
 .gtd-shelf-toggle:focus {

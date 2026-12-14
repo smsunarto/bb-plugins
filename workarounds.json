@@ -2,6 +2,16 @@
   "$comment": "Plugin code that compensates for a bb defect. `bun scripts/workarounds.ts check` probes the installed bb; `remove <id>` deletes an entry's files and marked blocks. See AGENTS.md, bb workarounds.",
   "workarounds": [
     {
+      "id": "gtd-sidebar/compact-chrome",
+      "defect": "Compact drawers reserve desktop chrome above the rail and an empty navigation header. Monokai also gives the header slot a minimum height.",
+      "verifiedOn": "0.52.0",
+      "upstream": "https://github.com/get-bb/bb/pull/9750",
+      "files": [],
+      "probe": { "needed": null, "fixed": "bb\\.sidebar-header-height" },
+      "afterRemoval": ["cd plugins/gtd-sidebar && bun run typecheck && bun run test"],
+      "verify": "Open the Linear rail drawer on a 390px phone in dark and light. Check that only safe area, row padding and visible controls precede the list, including with Monokai."
+    },
+    {
       "id": "captain/panel-new-tab-intent",
       "defect": "BB reports the same New tab selection for a generic panel open and an explicit press of the panel's New tab button. Captain Overview can take focus back during the opening window because the panel SDK exposes no selection intent.",
       "verifiedOn": "0.50.1",

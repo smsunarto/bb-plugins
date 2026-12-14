@@ -4135,8 +4135,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
       await waitFor(() => assert.equal(countOf(view.slot, "thr_c1"), "3"));
       const captainsRegion = view.slot.getByRole("region", { name: "Captains" });
-      // Listed Captains appear flat (with nested crew child) wrapped in .gtd-project-group-rows
-      // so phone leaf rows align with neighbouring grouped shelves.
+      // Captains share one indentation step, even without a project heading.
       assert.deepEqual(
         [...captainsRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
           el.getAttribute("data-sidebar-thread-id"),
@@ -4155,8 +4154,17 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.ok(within(nextRegion).getByRole("button", { name: /^Two project/ }));
       fireEvent.click(view.slot.getByRole("button", { name: "Settled (2)" }));
       const settledRegion = view.slot.getByRole("region", { name: "Settled" });
-      assert.ok(settledRegion.querySelector('[data-sidebar-thread-id="thr_settled_in_captains"]'));
-      assert.ok(within(settledRegion).getByRole("button", { name: /^One project/ }));
+      const ungrouped = settledRegion.querySelector(
+        '[data-sidebar-thread-id="thr_settled_in_captains"]',
+      );
+      assert.ok(ungrouped);
+      assert.equal(ungrouped.closest(".gtd-project-group-rows"), null);
+      fireEvent.click(within(settledRegion).getByRole("button", { name: /^One project/ }));
+      assert.ok(
+        settledRegion.querySelector(
+          '.gtd-project-group-rows [data-sidebar-thread-id="thr_settled_in_one"]',
+        ),
+      );
       assert.equal(view.slot.queryByRole("button", { name: /^Captains project/ }), null);
       assert.equal(view.slot.queryByRole("button", { name: /^New Captain directing/ }), null);
       // Non-Captain threads keep their shelves and project groups.

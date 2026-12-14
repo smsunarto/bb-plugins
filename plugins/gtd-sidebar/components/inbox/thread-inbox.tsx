@@ -401,11 +401,7 @@ function InboxList({
       const { flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
       return (
         <>
-          {/* Beside a Shelved header, phone leaf rows take the header name's
-              column, as every row does once the list groups by project. */}
-          <ul
-            className={cn("flex flex-col", shelvedGroup !== undefined && "gtd-project-group-rows")}
-          >
+          <ul className={cn("flex flex-col", shelf === "captains" && "gtd-project-group-rows")}>
             {renderRows(shelf, shelfKey(shelf), flat)}
           </ul>
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
@@ -422,10 +418,11 @@ function InboxList({
     const renderGroup = (group: ProjectGroupRows) => {
       if (group.shelved === true) return renderShelvedGroup(shelf, group, shelvedContext);
       if (group.ungrouped) {
-        // Carry `.gtd-project-group-rows` so phone leaf rows share the exact
-        // left column with neighbouring grouped shelves.
         return (
-          <ul key={shelfKey(shelf)} className="gtd-project-group-rows flex flex-col">
+          <ul
+            key={shelfKey(shelf)}
+            className={cn("flex flex-col", shelf === "captains" && "gtd-project-group-rows")}
+          >
             {renderRows(shelf, shelfKey(shelf), group.rows)}
           </ul>
         );
@@ -1553,7 +1550,7 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
         aria-hidden
         // The loaded plain header's height, so the rows land where they load.
         className={cn(
-          "flex items-center pl-(--gtd-shelf-inset)",
+          "flex items-center pl-(--gtd-label-inset)",
           isCompactViewport ? "h-12 pt-1" : "h-10 pt-2",
         )}
       >
@@ -1716,6 +1713,7 @@ function ShelfHeader({
           isCompactViewport ? "min-h-11" : "h-8 pointer-coarse:h-11",
         )}
       >
+        {title}
         <Icon
           name="ChevronDown"
           aria-hidden
@@ -1725,7 +1723,6 @@ function ShelfHeader({
             folded && "-rotate-90",
           )}
         />
-        {title}
         {/* No rule after the label (user feedback on BBP-310): an empty
             spacer keeps a folded shelf's count at the right edge. */}
         <span aria-hidden className="flex-1" />

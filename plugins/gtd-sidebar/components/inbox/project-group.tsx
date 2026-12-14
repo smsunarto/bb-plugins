@@ -172,7 +172,7 @@ export function ShelvedGroup({
         panelId={panelId}
         measureIndex={measureIndex}
         name={SHELVED_LABEL}
-        icon="Archive"
+        icon={null}
         noun="group"
         countNoun={CAPTAINS}
         families={families}
@@ -206,7 +206,7 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   panelId: string;
   name: string;
   /** The glyph before the name, as Linear's team icon; the fold chevron follows the name. */
-  icon?: IconName;
+  icon?: IconName | null;
   /** What the toggle's accessible name calls the group, after its name. */
   noun?: string;
   /** What the folded count counts, singular and plural, for the accessible name. */
@@ -304,9 +304,11 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           aria-label={toggleAriaLabel}
           className="gtd-project-group-toggle"
         >
-          <span className="gtd-disclosure gtd-project-group-icon">
-            <Icon name={icon} className={isCompactViewport ? "size-4" : "size-3"} />
-          </span>
+          {icon !== null && (
+            <span className="gtd-disclosure gtd-project-group-icon">
+              <Icon name={icon} className={isCompactViewport ? "size-4" : "size-3"} />
+            </span>
+          )}
           <FadingText text={name} className="gtd-project-group-name" />
           {/* Linear's team row: the fold triangle follows the name. */}
           <Icon
