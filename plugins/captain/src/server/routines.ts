@@ -59,7 +59,7 @@ const MAINTENANCE_CONCURRENCY = 4;
 const TEST_RUN_TTL_MS = 24 * 60 * 60_000;
 
 /** Queue rows still waiting to reach the Captain; `failed_exhausted` never will. */
-const PENDING_QUEUE_STATES = new Set([
+export const PENDING_QUEUE_STATES: ReadonlySet<string> = new Set([
   "queued",
   "scheduled",
   "waiting",

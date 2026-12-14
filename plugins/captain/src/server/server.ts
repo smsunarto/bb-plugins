@@ -84,8 +84,11 @@ function buildCheckOptions(options: StartOptions): CheckOptions {
 
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
-  const tasksMode = options.tasksMode ?? "v1";
-  const store = openStore(bb, tasksMode === "v2");
+  const store = openStore(
+    bb,
+    options.tasksMode === undefined ? undefined : options.tasksMode === "v2",
+  );
+  const tasksMode = store.native ? "v2" : "v1";
   // BB queues assignment notices even for muted children. Hold ordinary dispatch
   // through delivery. Explicit Send-now of the verified continuation bypasses hooks.
   bb.experimental_hooks.on("message.dispatch", ({ thread }) =>
@@ -112,7 +115,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
     tasksMode,
-    ...(native ? { native } : {}),
+    ...(native ? { native, client: client! } : {}),
     bb,
     registry,
     store,

@@ -16,6 +16,7 @@ import type { TasksClient, TasksTask } from "../tasks-client.ts";
 export type CommandDeps = {
   tasksMode?: "v1" | "v2";
   native?: import("../native-bindings.ts").Bindings;
+  client?: import("../tasks-v2.ts").TasksClientV2;
   bb: BbPluginApi;
   registry: Registry;
   store: Store;

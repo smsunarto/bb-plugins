@@ -1,0 +1,451 @@
+import type { LegacyEvidence } from "./store/cutover.ts";
+import type { CrewRow } from "./tasks-client.ts";
+import { PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
+import { contract } from "./tasks-v2-contract.ts";
+import { linearUrl } from "../contract/task-url.ts";
+import type { CommandDeps } from "./commands/deps.ts";
+import { inventory, sessions } from "./cutover-inventory.ts";
+import { planSteps, replay } from "./cutover-steps.ts";
+import { steer } from "./crew.ts";
+import { unwrap } from "./native-bindings.ts";
+import { parseStoredShipSummary } from "./ship-data.ts";
+import { schema, type Manifest } from "./store/references.ts";
+
+function frozen(d: CommandDeps) {
+  if (!d.store.maintenance().enabled) throw new Error("run bb captain maintenance on first");
+}
+async function drain(
+  d: CommandDeps,
+  groups: Awaited<ReturnType<typeof sessions>>,
+  sealed?: Manifest["tasks"],
+) {
+  const { report: result, snapshots } = await inventory(d, groups, sealed);
+  if (!result.drained) throw new Error("drain first: " + result.blockers.join(", "));
+  return snapshots;
+}
+// v1 repo projections omit the native columns. Only stage a unique destination
+// from the sealed manifest. Never replace an operator's existing binding.
+function bindingsFor(d: CommandDeps, m: Manifest) {
+  const live = new Set(d.store.liveCaptains().map((c) => c.threadId));
+  const stage = [];
+  for (const repo of d.store.cutover.bindings()) {
+    if (!live.has(repo.captain)) continue;
+    const matches = m.tasks.filter(
+      (t) => t.status === "migrated" && t.legacyProject === repo.prefix,
+    );
+    for (const t of matches) {
+      if (t.status !== "migrated") continue;
+      const key = t.identifier.split("-")[0]!;
+      if (
+        repo.team &&
+        (repo.team !== t.teamId || repo.org !== t.organizationId || repo.linearTeamKey !== key)
+      )
+        throw new Error("conflicting team " + repo.prefix);
+      if (!repo.team) {
+        stage.push(() =>
+          d.store.cutover.stage(repo.captain, repo.project, t.organizationId, t.teamId, key),
+        );
+        repo.team = t.teamId;
+        repo.org = t.organizationId;
+        repo.linearTeamKey = key;
+      }
+    }
+  }
+  return stage;
+}
+export async function migrate(d: CommandDeps, input: string, raw: string, apply: boolean) {
+  const { store } = d;
+  const journal = store.cutover;
+  if (apply) frozen(d);
+  const audit = store.migrateReferences(input, raw, false);
+  const state = journal.state();
+  if (state.phase === "reverting" || state.phase === "reverted")
+    throw new Error("rollback started");
+  const groups = await sessions(d);
+  const manifest = schema.parse(JSON.parse(input));
+  if (apply) await drain(d, groups, manifest.tasks);
+  const stage = bindingsFor(d, manifest);
+  const plan =
+    state.phase === "initial"
+      ? await planSteps(d, manifest, groups, raw)
+      : { steps: journal.steps(), warnings: JSON.parse(state.warnings) as string[] };
+  if (apply) {
+    if (state.phase === "initial")
+      journal.plan(plan.steps, plan.warnings, () => {
+        store.migrateReferences(input, raw, true);
+        for (const bind of stage) bind();
+      });
+    else if (audit.changed) store.migrateReferences(input, raw, true);
+    await replay(d);
+    journal.phase("applied");
+  }
+  return { ...audit, externalSteps: plan.steps.length, warnings: plan.warnings };
+}
+
+async function canary(d: CommandDeps) {
+  const { client, native, store } = d;
+  if (
+    !client ||
+    !native ||
+    store.cutover.state().tasksMode !== "v2" ||
+    store.cutover.state().phase !== "applied"
+  )
+    throw new Error("switch and reload v2 first");
+  const version = unwrap(await client.version({}));
+  const index = store.verifyApplied();
+  const checks = store.cutover.checks();
+  const teams = await checkTeams(native, store, index, checks);
+  await checkIssues(client, index, checks);
+  for (const r of checks.ships)
+    if (!parseStoredShipSummary(r.ship_data, r.head))
+      throw new Error("invalid ship snapshot " + r.id);
+  const { asks, held_answer_comments } = store.cutover.inventory();
+  for (const row of [...asks, ...held_answer_comments])
+    if (!row.captain_id || (row.task_key && index.keys.get(row.task_key)?.status !== "migrated"))
+      throw new Error("unmapped ask " + row.id);
+  return {
+    version,
+    teams,
+    owned: checks.owned.length,
+    reports: checks.reports.length,
+    ships: checks.ships.length,
+    asks: asks.length,
+    held: held_answer_comments.length,
+    migrated: index.issues.size,
+    excluded: index.ids.size - index.issues.size,
+  };
+}
+
+async function recover(d: CommandDeps) {
+  const j = d.store.cutover;
+  const { phase, tasksMode } = j.state();
+  const forward = tasksMode === "v2";
+  if (tasksMode !== d.tasksMode || (forward ? phase !== "applied" : phase !== "reverted"))
+    throw new Error("complete switch or rollback and reload first");
+  const index = d.store.verifiedIndex();
+  if (!index) throw new Error("missing manifest");
+  const sent: string[] = [];
+  const once = delivery(d, sent);
+  const kind = forward ? "switch" : "rollback";
+  const notice = forward
+    ? "Linear v2. Use --issue <uuid> for ambiguity. "
+    : "Rollback to v1. Use legacy task keys only. ";
+
+  const groups = await sessions(d);
+  const evidence = await legacyEvidence(d, groups);
+  const outstanding = outstandingReports(d, groups, evidence);
+  for (const { captain, crew } of groups) {
+    const assignments = assignedTasks(crew, evidence, captain.threadId, j.owned(captain.threadId));
+    for (const [id, ids] of assignments) {
+      const map = keyMap(index, forward, ids);
+      if (forward || j.recovery(id, "switch"))
+        await once(id, kind, notice + map + ". Refresh NOTES.md and bb captain status --all.");
+      if (outstanding.has(id))
+        await once(
+          id,
+          "report-" + tasksMode,
+          "Maintenance ended. Check report delivery and retry a freeze-refused bb captain report only if still unposted. " +
+            map,
+        );
+    }
+  }
+  const resumed = await resumeSchedules(d);
+  return { tasksMode, sent, resumed };
+}
+
+export type Action = "inventory" | "switch" | "rollback" | "recover" | "canary";
+export async function operation(d: CommandDeps, action: Action, mode?: string) {
+  const j = d.store.cutover;
+  if (action === "inventory") return (await inventory(d)).report;
+  if (action === "recover") return recover(d);
+  frozen(d);
+  if (action === "canary") return canary(d);
+  if (action === "switch") {
+    if (mode === "v2") {
+      if (j.state().phase !== "applied") throw new Error("complete migrate apply first");
+      const index = d.store.verifyApplied();
+      const snapshots = await drain(d, await sessions(d), [...index.ids.values()]);
+      await replay(d);
+      if (!d.store.native) j.switchFromLegacy(compact(snapshots));
+      else j.mode(mode);
+    } else if (mode === "v1") {
+      j.requireOpen();
+      j.mode(mode);
+    } else throw new Error("expected --mode v1 or v2");
+    return { tasksMode: mode, reload: true };
+  }
+  j.requireOpen();
+  const index = d.store.verifiedIndex();
+  if (!index || j.state().phase === "initial") throw new Error("no migration to roll back");
+  if (j.state().phase !== "reverted") {
+    j.phase("reverting");
+    await replay(d, true);
+    j.mode("v1");
+    j.phase("reverted");
+  }
+  return {
+    tasksMode: "v1",
+    quarantine: [...index.issues.values()].map(({ issueId, identifier }) => ({
+      issueId,
+      identifier,
+    })),
+  };
+}
+
+type Index = ReturnType<CommandDeps["store"]["verifyApplied"]>;
+type Checks = ReturnType<CommandDeps["store"]["cutover"]["checks"]>;
+async function checkTeams(
+  native: NonNullable<CommandDeps["native"]>,
+  store: CommandDeps["store"],
+  index: Index,
+  checks: Checks,
+) {
+  let teams = 0;
+  for (const c of store.liveCaptains()) {
+    for (const repo of c.repos) {
+      if (!repo.linearTeamId && !repo.tasksProjectKey) continue;
+      const selected = await native.plan(
+        repo.bbProjectId,
+        { team: repo.linearTeamId ?? "" },
+        c.repos,
+      );
+      if (
+        selected.linearOrganizationId !== repo.linearOrganizationId ||
+        selected.linearTeamKey !== repo.linearTeamKey
+      )
+        throw new Error("wrong binding " + repo.bbProjectId);
+      teams++;
+    }
+    for (const row of checks.owned.filter((r) => r.captain === c.threadId)) {
+      const t = index.issues.get(row.issue);
+      if (
+        !t ||
+        !c.repos.some(
+          (r) => r.linearTeamId === t.teamId && r.linearOrganizationId === t.organizationId,
+        )
+      )
+        throw new Error("unbound owned issue " + row.issue);
+    }
+  }
+  return teams;
+}
+async function checkIssues(
+  client: NonNullable<CommandDeps["client"]>,
+  index: Index,
+  checks: Checks,
+) {
+  for (const t of index.issues.values()) {
+    const { organizationId, teamId, issueId } = t;
+    const { task } = unwrap(
+      await client.getTask(
+        contract.getTask.input.parse({
+          organizationId,
+          teamId,
+          taskId: issueId,
+          consistency: "fresh",
+        }),
+      ),
+    );
+    if (
+      task.id !== issueId ||
+      task.key !== t.identifier ||
+      !linearUrl(task.url) ||
+      task.url !== t.url
+    )
+      throw new Error("canonical issue mismatch " + issueId);
+  }
+  for (const r of checks.reports) {
+    const t = index.issues.get(r.issue);
+    if (!t || !r.comment) throw new Error("unmapped report " + r.issue);
+    const { comment } = unwrap(
+      await client.getComment(
+        contract.getComment.input.parse({
+          organizationId: t.organizationId,
+          teamId: t.teamId,
+          taskId: r.issue,
+          commentId: r.comment,
+          consistency: "fresh",
+        }),
+      ),
+    );
+    if (comment.taskId !== r.issue || comment.id !== r.comment)
+      throw new Error("report mismatch " + r.comment);
+  }
+}
+// A send can succeed just before the acknowledgement transaction fails.
+// Only events newer than our durable pre-send cursor can prove that receipt.
+async function received(
+  d: CommandDeps,
+  threadId: string,
+  token: string,
+  after: number,
+  priorQueued: Set<string>,
+) {
+  const api = d.bb.sdk.threads;
+  const contains = (rows: unknown) =>
+    JSON.stringify(rows).includes(JSON.stringify(token).slice(1, -1));
+  const queued = await api.queuedMessages.list({ threadId });
+  if (
+    queued.some(
+      (row) =>
+        !priorQueued.has(row.id) && PENDING_QUEUE_STATES.has(row.state) && contains(row.content),
+    )
+  )
+    return true;
+  const signal = AbortSignal.timeout(10000);
+  for (;;) {
+    const page = await api.events.list({
+      threadId,
+      order: "asc",
+      limit: "100",
+      signal,
+      ...(after >= 0 ? { afterSeq: String(after) } : {}),
+    });
+    if (contains(page)) return true;
+    if (page.length < 100) return false;
+    const last = page.at(-1)!.seq;
+    if (last <= after) throw new Error("non-advancing recovery cursor " + threadId);
+    after = last;
+  }
+}
+async function deliver(
+  d: CommandDeps,
+  id: string,
+  kind: string,
+  message: string,
+  send: (message: string) => Promise<void>,
+) {
+  const j = d.store.cutover;
+  const prior = j.recovery(id, kind);
+  if (prior?.ack_at != null) return;
+  if (prior) {
+    if (
+      await received(
+        d,
+        id,
+        prior.message,
+        prior.after_seq,
+        new Set<string>(JSON.parse(prior.prior_queued)),
+      )
+    ) {
+      j.ack(id, kind);
+      return;
+    }
+  } else {
+    const queued = await d.bb.sdk.threads.queuedMessages.list({ threadId: id });
+    const latest = await d.bb.sdk.threads.events.list({
+      threadId: id,
+      order: "desc",
+      limit: "1",
+      signal: AbortSignal.timeout(10000),
+    });
+    j.remember(
+      id,
+      kind,
+      message,
+      latest[0]?.seq ?? -1,
+      queued.map((row) => row.id),
+    );
+  }
+  await send(prior?.message ?? message);
+  j.ack(id, kind);
+}
+function delivery(d: CommandDeps, sent: string[]) {
+  return (id: string, kind: string, message: string) =>
+    deliver(d, id, kind, message, async (text) => {
+      await steer(d.bb, id, text, null);
+      sent.push(id);
+    });
+}
+async function resumeSchedules(d: CommandDeps) {
+  const resumed: string[] = [];
+  if (d.store.maintenance().enabled) return resumed;
+  for (const r of d.store.cutover.missedSchedules()) {
+    const kind = "routine:" + r.id + ":" + r.missedRunId;
+    await deliver(d, r.captainId, kind, wakeToken(r.id), async () => {
+      const result = await d.routines.fire(r.id, { automationId: r.automationId, runId: null });
+      if (result.state === "skipped") {
+        // No send took place. An earlier queued wake may enter history before the next try.
+        d.store.cutover.forget(r.captainId, kind);
+        throw new Error("retry skipped routine " + r.id);
+      }
+      resumed.push(r.id);
+    });
+  }
+  return resumed;
+}
+type Group = Awaited<ReturnType<typeof sessions>>[number];
+function compact(rows: CrewRow[]): LegacyEvidence[] {
+  return rows.map(({ threadId, task, lastNotifyingComment }) => ({
+    threadId,
+    taskId: task.id,
+    lastNotifyingComment,
+  }));
+}
+async function legacyEvidence(d: CommandDeps, groups: Group[]) {
+  const legacy = d.store.native
+    ? d.store.cutover.legacySnapshot()
+    : compact(await d.tasks.crewSnapshot(groups.flatMap((g) => g.crew.map((c) => c.id))));
+  const evidence = new Map<string, LegacyEvidence[]>();
+  for (const row of legacy) {
+    const entries = evidence.get(row.threadId) ?? [];
+    entries.push(row);
+    evidence.set(row.threadId, entries);
+  }
+  return evidence;
+}
+function assignedTasks(
+  crew: Group["crew"],
+  evidence: Map<string, LegacyEvidence[]>,
+  captainId: string,
+  owned: string[],
+) {
+  const relevant = new Set(owned);
+  const assignments = new Map([[captainId, relevant]]);
+  for (const c of crew) {
+    const legacy = evidence.get(c.id) ?? [];
+    const ids = new Set(
+      c.meta ? [c.meta.taskId] : [...c.assignments, ...legacy.map((r) => r.taskId)],
+    );
+    assignments.set(c.id, ids);
+    for (const id of ids) relevant.add(id);
+  }
+  return assignments;
+}
+function outstandingReports(
+  d: CommandDeps,
+  groups: Group[],
+  evidence: Map<string, LegacyEvidence[]>,
+) {
+  const needed = new Set<string>();
+  if (d.store.maintenance().enabled) return needed;
+  const idle = groups.flatMap((g) => g.crew.filter((c) => !c.active));
+  const pending = new Set(d.store.cutover.inventory().crew_reports.map((r) => r.thread_id));
+  for (const c of idle) {
+    const comments = (evidence.get(c.id) ?? []).map((r) => r.lastNotifyingComment);
+    const due = c.due;
+    const owes =
+      due != null &&
+      c.reportedAt < due &&
+      !comments.some((r) => r?.delivery.state === "delivered" && Date.parse(r.createdAt) >= due);
+    if (owes || pending.has(c.id) || comments.some((r) => r?.delivery.state === "pending"))
+      needed.add(c.id);
+  }
+  return needed;
+}
+function keyMap(index: Index, forward: boolean, ids: Set<string>) {
+  const tasks = new Set(
+    [...ids]
+      .map((id) => index.ids.get(id) ?? index.issues.get(id))
+      .filter((t) => t?.status === "migrated"),
+  );
+  const entries = [...tasks]
+    .slice(0, 20)
+    .map((t) =>
+      forward
+        ? t.legacyKey + " → " + t.identifier + " (--issue " + t.issueId + ")"
+        : t.identifier + " → " + t.legacyKey,
+    );
+  if (tasks.size > 20) entries.push("+" + (tasks.size - 20) + " more in bb captain status --all");
+  return entries.join(", ");
+}

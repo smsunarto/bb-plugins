@@ -1,4 +1,4 @@
-import { migrateCommand } from "./commands/migrate.ts";
+import { cutoverCommand, migrateCommand } from "./commands/migrate.ts";
 import { dropCommentCommand, maintenanceCommand, type Policy } from "./maintenance.ts";
 import {
   roleShowCommand,
@@ -48,6 +48,11 @@ export function captainCli(deps: CommandDeps) {
     import("@get-bb/plugin-sdk").PluginCliCommand
   > = {
     "migrate dry-run": migrateCommand(deps, false),
+    "migrate inventory": cutoverCommand(deps, "inventory"),
+    "migrate switch": cutoverCommand(deps, "switch"),
+    "migrate canary": cutoverCommand(deps, "canary"),
+    "migrate recover": cutoverCommand(deps, "recover"),
+    "migrate rollback": cutoverCommand(deps, "rollback"),
     "migrate apply": migrateCommand(deps, true),
     "maintenance drop-comment": dropCommentCommand(deps),
     "maintenance status": maintenanceCommand(deps, "status"),
@@ -115,6 +120,11 @@ export function captainCli(deps: CommandDeps) {
 }
 export const commandPolicies = {
   "migrate dry-run": "allow",
+  "migrate inventory": "allow",
+  "migrate switch": "allow",
+  "migrate canary": "allow",
+  "migrate recover": "allow",
+  "migrate rollback": "allow",
   "migrate apply": "allow",
   "maintenance drop-comment": "freeze",
   "maintenance status": "allow",

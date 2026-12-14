@@ -137,6 +137,7 @@ export function nativeWrites(
       return null;
     }
     async function send() {
+      store.cutover.close();
       bindings.current(scope);
       const result =
         "task" in p
