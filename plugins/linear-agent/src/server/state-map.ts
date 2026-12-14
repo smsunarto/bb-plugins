@@ -16,6 +16,7 @@ function classify(s: State): Status | undefined {
     case "completed":
       return "done";
     case "canceled":
+    case "duplicate":
       return "canceled";
     default:
       return undefined;
