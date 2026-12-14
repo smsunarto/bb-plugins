@@ -170,9 +170,9 @@ export function dispatchCommand(deps: CommandDeps) {
         if (plan.poolUnread) notes.push(POOL_UNREAD);
         const byTask = new Map<string, Unit[]>();
         for (const unit of plan.units) {
-          const list = byTask.get(unit.task.key);
+          const list = byTask.get(deps.store.taskRef(unit.task));
           if (list) list.push(unit);
-          else byTask.set(unit.task.key, [unit]);
+          else byTask.set(deps.store.taskRef(unit.task), [unit]);
         }
         const results = await Promise.all(
           [...byTask].map(([key, units]) =>
@@ -186,7 +186,7 @@ export function dispatchCommand(deps: CommandDeps) {
                   const message = errorMessage(error);
                   const blocker = {
                     ...(error instanceof TasksError ? tasksBlocker(error) : { reason: message }),
-                    fix: `rerun bb captain dispatch ${key}`,
+                    fix: `rerun bb captain dispatch ${units[0]!.task.key}`,
                   };
                   return units.map((unit) =>
                     unitItem(unit, "failed", { detail: message, blockers: [blocker] }),

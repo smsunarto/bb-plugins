@@ -15,6 +15,14 @@ type NativeTask = Extract<Result<"getTask">, { ok: true }>["task"];
 type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnapshot" | "listTasks";
 type Row<M extends Paged> = Extract<Result<M>, { ok: true }>["items"][number];
 
+function one(options: Scope[]) {
+  const [scope] = options;
+  if (!scope || options.length !== 1)
+    pause("unbound or ambiguous team; select one bound bb project");
+  return scope;
+}
+const noPresets = async () => [];
+const disabled = async () => pause("legacy provisioning unavailable in v2");
 export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: Store): TasksClient {
   // A detail call must retain the team of the preceding lookup. Never retry an issue on a different team.
   const seen = new Map<string, Map<string, Scope>>();
@@ -35,6 +43,21 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
     });
     return unwrap(result).items;
   }
+  async function discover(candidates: Scope[], taskId: string) {
+    // A UUID-only command or a cold restart may have no remembered team. Only
+    // discover among this Captain's grants. Never rediscover a pinned issue.
+    const found = await mapLimit(candidates, 4, async (scope) => {
+      const { teamId, organizationId } = await bindings.validate(scope);
+      const result = await client.getTask(
+        contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
+      );
+      if (!result.ok && (result.error.code === "not_found" || result.error.code === "wrong_team"))
+        return [];
+      unwrap(result);
+      return [scope];
+    });
+    return one(found.flat());
+  }
   function scoped(captainId?: string, bbProjectId?: string): TasksClient {
     function scopes() {
       const captains = captainId ? [store.captain(captainId)] : store.liveCaptains();
@@ -46,12 +69,6 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
               : [],
           ) ?? [],
       );
-    }
-    function one(options: Scope[]) {
-      const [scope] = options;
-      if (!scope || options.length !== 1)
-        pause("unbound or ambiguous team; select one bound bb project");
-      return scope;
     }
     async function byId(taskId: string) {
       if (bbProjectId) return one(scopes());
@@ -70,19 +87,7 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
       if (options.length || !captainId) return one(options);
       const candidates = scopes();
       if (candidates.length <= 1) return one(candidates);
-      // A UUID-only command or a cold restart may have no remembered team. Only
-      // discover among this Captain's grants. Never rediscover a pinned issue.
-      const found = await mapLimit(candidates, 4, async (scope) => {
-        const { teamId, organizationId } = await bindings.validate(scope);
-        const result = await client.getTask(
-          contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
-        );
-        if (!result.ok && (result.error.code === "not_found" || result.error.code === "wrong_team"))
-          return [];
-        unwrap(result);
-        return [scope];
-      });
-      return one(found.flat());
+      return discover(candidates, taskId);
     }
     async function target(taskId: string) {
       const scope = await byId(taskId);
@@ -126,10 +131,10 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
       if (matches.length > 1) pause("ambiguous team key; use --issue <uuid>");
       return { scope, organizationId, teamId, prefix };
     }
-    const disabled = async () => pause("legacy provisioning unavailable in v2");
+
     return {
       forCaptain: scoped,
-      listPresets: async () => [],
+      listPresets: noPresets,
       createPreset: disabled,
       createProject: disabled,
       linkProject: disabled,

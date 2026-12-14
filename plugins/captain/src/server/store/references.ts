@@ -286,18 +286,20 @@ function needsUpdate(
   return true;
 }
 
+function legacyColumns(table: string) {
+  return table === "notices"
+    ? "key"
+    : table === "asks" || table === "notes"
+      ? "task_key"
+      : table === "crew_reports"
+        ? "task_id,task_key,comment_id"
+        : "task_id,task_key";
+}
 function migrateRows(db: Database, index: Index, apply: boolean) {
   const tables: Record<string, number> = {};
   let changed = 0;
   for (const [table, busy] of Object.entries(active)) {
-    const legacy =
-      table === "notices"
-        ? "key"
-        : table === "asks" || table === "notes"
-          ? "task_key"
-          : table === "crew_reports"
-            ? "task_id,task_key,comment_id"
-            : "task_id,task_key";
+    const legacy = legacyColumns(table);
     const rows = db
       .prepare<[], Row>(
         `SELECT rowid AS rid,${legacy},linear_issue_id,linear_issue_key,excluded_archive_locator,${table === "notices" || table === "crew_reports" ? "linear_comment_id," : ""}(${busy}) AS busy FROM ${table}`,

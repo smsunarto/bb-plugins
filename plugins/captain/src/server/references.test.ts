@@ -420,3 +420,33 @@ test("native ask and pending adoption recover by ID after a rename and cold mult
   expect(fresh.findDismissedAsk(captainId, "ship", task.id, { head: "sha" })?.id).toBe(ask.id);
   expect(v2.calls).not.toContain("v2GetTaskByKey");
 });
+
+test("excluded asks and fallbacks never participate in native reads, updates or taskless dedupe", async () => {
+  const { host, captainId: c } = await captainSession();
+  const db = host.bb.storage.database();
+  db.exec(`INSERT INTO asks(id,captain_id,kind,task_key,text,detail,asked_at,answer,answer_delivered_at,dismissed_at) VALUES('a1','${c}','access','BBP-8','old','',1,'dismissed',2,2);
+ INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,woke_at) VALUES('thr_history','${c}','closed','BBP-8','review',1,'x','[]',1,2);
+ INSERT INTO issue_verdicts(task_id,task_key,field,value,written_at,recorded_at) VALUES('closed','BBP-8','review','passed','then',1);`);
+  const { manifest, raw } = fixture();
+  host.server.store.migrateReferences(JSON.stringify(manifest), raw, true);
+  const native = openStore(host.bb, true);
+  expect(native.ask("a1")).toBeNull();
+  expect(native.findDismissedAsk(c, "access", null, { text: "old" })).toBeNull();
+  expect(native.fallback("thr_history")).toBeNull();
+  expect(native.verdictsOf(["closed"])).toEqual(new Map());
+  native.setFallbackHoldChecked("thr_history", 9);
+  expect(host.server.store.fallback("thr_history")?.heldCheckedAt).toBeNull();
+  const ask = native.openAsk({
+    captainId: c,
+    kind: "access",
+    taskKey: "BBP-4",
+    issueId: uuid(4),
+    text: "new",
+    detail: "",
+    options: [],
+    askedAt: 1,
+  });
+  db.exec("UPDATE captain_maintenance SET enabled=1");
+  db.prepare("UPDATE asks SET answer='ok' WHERE id=?").run(ask.id);
+  expect(db.prepare("SELECT id FROM held_answer_comments").all()).toEqual([{ id: ask.id }]);
+});

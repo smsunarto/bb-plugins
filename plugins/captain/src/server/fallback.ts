@@ -186,7 +186,7 @@ async function advanceOpenFallbacks(
   try {
     for (const fallback of deps.store.openFallbacks(captain.threadId)) {
       signal?.throwIfAborted();
-      await deps.taskGuard(fallback.taskKey, (waited) =>
+      await deps.taskGuard(deps.store.native ? fallback.taskId : fallback.taskKey, (waited) =>
         advance(pass, fallback, waited ? null : passCrew),
       );
       signal?.throwIfAborted();
@@ -670,13 +670,7 @@ function findExistingFallbackRestart(
   );
 }
 
-async function restartOrRetryFallback(
-  pass: FallbackPass,
-  fallback: Fallback,
-  role: LadderRole,
-  passCrew: readonly CrewThread[] | null,
-): Promise<string> {
-  const { deps, captain, reads, signal } = pass;
+async function fallbackTask({ deps, captain }: FallbackPass, fallback: Fallback) {
   const nativeTask = deps.store.native
     ? await deps.tasks.forCaptain?.(captain.threadId).getTask(fallback.taskId)
     : undefined;
@@ -684,6 +678,16 @@ async function restartOrRetryFallback(
   if (findCaptainRepo(captain, fallback.taskKey, nativeTask?.projectId) === undefined) {
     throw new Error(`${fallback.taskKey} is not in this Captain's repos`);
   }
+  return nativeTask;
+}
+async function restartOrRetryFallback(
+  pass: FallbackPass,
+  fallback: Fallback,
+  role: LadderRole,
+  passCrew: readonly CrewThread[] | null,
+): Promise<string> {
+  const { deps, captain, reads, signal } = pass;
+  const nativeTask = await fallbackTask(pass, fallback);
   const crew = passCrew ?? (await readCrew(deps, captain.threadId, signal));
   const existing = findExistingFallbackRestart(deps, captain.threadId, crew, fallback, role);
   if (existing !== undefined) {

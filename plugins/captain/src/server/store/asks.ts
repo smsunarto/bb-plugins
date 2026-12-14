@@ -177,7 +177,7 @@ export const HAS_OPEN_SECRET_STEP_SQL = `SELECT 1 AS one FROM asks ${OPEN_SECRET
 /** The newest dismissed ask matching captain, kind, task and `column`; see `findDismissedAsk`. */
 export const dismissedAskSql = (column: "text" | "head", native = false) =>
   `SELECT ${askCols("", native)} FROM asks WHERE ${visibleReference(native)} AND dismissed_at IS NOT NULL AND captain_id = ? AND kind = ?
-     AND ${native ? "linear_issue_id" : "task_key"} IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
+     AND ${askReference(native)} IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
 
 export type OpenAskInput = Pick<
   Ask,
@@ -200,10 +200,13 @@ export function nextPrefixedId(db: Database, table: "asks" | "notes", prefix: "a
   return `${prefix}${(last ?? 0) + 1}`;
 }
 
+function askReference(native: boolean) {
+  return native ? "linear_issue_id" : "task_key";
+}
 export function asksTables(db: Database, native = false) {
   const columns = askCols("", native);
   const visible = visibleReference(native);
-  const ref = native ? "linear_issue_id" : "task_key";
+  const ref = askReference(native);
   const selectAsk = db.prepare<[string], RawAsk>(
     `SELECT ${columns} FROM asks WHERE ${visible} AND id = ?`,
   );
