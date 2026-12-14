@@ -12,7 +12,7 @@ const history = '\n> BBPLUGINS-1\n~~~md\nBBPLUGINS-1\n~~~\n```\nBBPLUGINS-1\n```
 const original =
   key + " /plugins/scott-tasks/tasks/task/" + key + " file_1 BAD-9 BBPLUGINS-2" + history;
 const expected = "BBP-3 " + task(3).url + " " + uuid(8) + " BAD-9 BBPLUGINS-2" + history;
-async function fixture() {
+async function fixture(extra = 0) {
   const v2 = new V2Fake();
   const { host, captainId, dispatch, as } = await captainSession({
     v2,
@@ -67,30 +67,41 @@ async function fixture() {
       "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state,delivery_attempts) VALUES(?,?,?,'legacy-report',1,1,'delivered',1)",
     )
     .run(thread, id, key);
+  const others = Array.from({ length: extra }, (_, i) => host.addTask("BBPLUGINS-" + (i + 10)));
+  for (const t of others)
+    sql
+      .prepare(
+        "INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES(?,?,?,'claimed',1)",
+      )
+      .run(captainId, t.id, t.key);
   const old = {
     id,
     key,
     projectKey: "BBPLUGINS",
-    aliases: [],
+    aliases: ["OLD-1"],
     parentId: null,
     title: "Rehearsal",
     status: "todo",
   };
   const line = JSON.stringify({
     page: 1,
-    tasks: [old, { ...old, id: "closed", key: "BBPLUGINS-2", status: "done" }],
+    tasks: [
+      old,
+      { ...old, id: "closed", key: "BBPLUGINS-2", status: "done", aliases: [] },
+      ...others.map((t) => ({ ...old, id: t.id, key: t.key, aliases: [] })),
+    ],
   });
   const raw = line + "\n";
   const manifest = {
     version: 1,
-    dependencies: [],
-    export: { digest: hash(raw), pages: [{ page: 1, count: 2, digest: hash(line) }] },
+    dependencies: JSON.parse((await as(["migrate", "inventory", "--json"])).stdout).dependencies,
+    export: { digest: hash(raw), pages: [{ page: 1, count: 2 + extra, digest: hash(line) }] },
     tasks: [
       {
         legacyTaskId: id,
         legacyKey: key,
         legacyProject: old.projectKey,
-        aliases: [],
+        aliases: old.aliases,
         status: "migrated",
         ...bound,
         issueId: uuid(3),
@@ -107,6 +118,20 @@ async function fixture() {
         status: "excluded",
         archiveLocator: { exportDigest: hash(raw), page: 1, index: 1 },
       },
+      ...others.map((t, i) => ({
+        legacyTaskId: t.id,
+        legacyKey: t.key,
+        legacyProject: old.projectKey,
+        aliases: [],
+        status: "migrated",
+        organizationId: bound.organizationId,
+        teamId: bound.teamId,
+        issueId: uuid(i + 100),
+        identifier: task(i + 100).key,
+        url: task(i + 100).url,
+        comments: [],
+        files: [],
+      })),
     ],
   };
   const path = (p: string) => join(host.storageRoot, captainId, p);
@@ -277,9 +302,6 @@ test("every external acknowledgement can be lost in either direction", async () 
       expect((await run("recover")).stdout).toContain("lost ack");
       host.database().exec("DROP TRIGGER lostack");
       const notice = host.sent.at(-1)!;
-      host.events.set(notice.threadId, [
-        { type: "message", createdAt: 1, data: { text: notice.text } },
-      ]);
       host.sendFails.add(thread);
       expect((await run("recover")).exitCode).not.toBe(0);
       host.sendFails.clear();
@@ -364,3 +386,147 @@ test("existing native-only evidence locks rollback even after deletion", async (
   sql.exec("DELETE FROM task_owners WHERE task_id IS NULL");
   expect((await run("switch", "--mode", "v1")).stdout).toContain("rollback window closed");
 });
+
+test("schedule catch-up reconciles a lost run insert past the first page", async () => {
+  const { host, captainId, freeze, run, ok } = await fixture();
+  await freeze(true);
+  const r = host.server.store.allRoutines().find((r) => r.automationId)!;
+  await host.server.routines.fire(r.id, { automationId: r.automationId!, runId: null });
+  await ok("apply");
+  await ok("rollback");
+  await freeze(false);
+  host
+    .database()
+    .exec(
+      "CREATE TRIGGER lost BEFORE INSERT ON routine_runs WHEN NEW.status IN ('sent','queued') BEGIN SELECT RAISE(ABORT,'lost'); END",
+    );
+  expect((await run("recover")).exitCode).not.toBe(0);
+  host.database().exec("DROP TRIGGER lost");
+  const events = host.events.get(captainId)!;
+  const receipt = events.pop()!;
+  events.push(
+    ...Array.from({ length: 201 }, (_, i) => ({
+      type: "message",
+      createdAt: i,
+      data: { text: "other" },
+    })),
+    receipt,
+  );
+  const count = host.sent.length;
+  await host.reload();
+  await ok("recover");
+  await ok("recover");
+  expect(host.sent.length).toBe(count);
+  expect(host.server.store.cutover.missedSchedules()).toEqual([]);
+});
+
+test("a busy session with 201 prior events can retry from its saved cursor", async () => {
+  const { host, captainId, freeze, ok, run, db } = await fixture();
+  await freeze(true);
+  await ok("apply");
+  await ok("switch", "--mode", "v2");
+  await host.reload();
+  host.events.set(
+    captainId,
+    Array.from({ length: 201 }, (_, i) => ({
+      type: "message",
+      createdAt: i,
+      data: { text: "older" },
+    })),
+  );
+  host.sendFails.add(captainId);
+  expect((await run("recover")).exitCode).not.toBe(0);
+  const pending = db().recovery(captainId, "switch")!;
+  expect(pending.after_seq).toBe(200);
+  host.events.get(captainId)![0]!.data = { text: pending.message };
+  host.sendFails.clear();
+  await ok("recover");
+  expect(
+    host.sent.filter((s) => s.threadId === captainId && s.text === pending.message),
+  ).toHaveLength(1);
+});
+
+test("canonical dependency keys survive a frozen inventory round trip", async () => {
+  const { host, thread, meta, sql, ok, freeze, path, read } = await fixture();
+  Object.assign(meta()!["crew"] as object, { taskKey: "OLD-1" });
+  sql.prepare("UPDATE issue_threads SET task_key='OLD-1' WHERE thread_id=?").run(thread);
+  host.tasks.tasks[0]!.formerKeys = ["OLD-1"];
+  await freeze(true);
+  const { dependencies } = await ok("inventory");
+  expect(dependencies.filter((r: { kind: string }) => r.kind === "pending_crew")).toHaveLength(1);
+  expect(JSON.stringify(dependencies)).not.toContain("OLD-1");
+  writeFileSync(
+    path("manifest"),
+    JSON.stringify({ ...JSON.parse(read("manifest")), dependencies }),
+  );
+  await ok("dry-run");
+  await ok("apply");
+});
+
+test("missing asks and crew IDs block inventory without invalid manifest rows", async () => {
+  const { sql, ok, meta, thread } = await fixture();
+  sql.exec("UPDATE asks SET task_key='BAD-9' WHERE id='a2'");
+  Object.assign(meta()!["crew"] as object, { taskId: "lost", taskKey: "LOST-1" });
+  const inv = await ok("inventory");
+  expect(inv.drained).toBe(false);
+  expect(inv.blockers).toContain("unresolved ask a2 missing task BAD-9");
+  expect(inv.blockers).toContain("unresolved crew " + thread + " missing task LOST-1");
+  expect(
+    inv.dependencies.every(
+      (r: { sourceTaskId: string; targetTaskId: string }) => r.sourceTaskId && r.targetTaskId,
+    ),
+  ).toBe(true);
+});
+
+test("multi-line quoted history ends at its closing quote, unmatched quotes leave active prose", async () => {
+  const { freeze, ok, path, read } = await fixture();
+  const text = "“History\n" + key + "\nends”\n";
+  writeFileSync(path("NOTES.md"), text + key + "\n“Unclosed\n" + key);
+  await freeze(true);
+  await ok("apply");
+  expect(read("NOTES.md")).toBe(text + "BBP-3\n“Unclosed\nBBP-3");
+});
+
+test.each(["delivered", "pending", "missing"])(
+  "recovery checks actual report delivery (%s)",
+  async (state) => {
+    const { host, thread, freeze, ok } = await fixture();
+    await freeze(true);
+    await ok("apply");
+    await ok("rollback");
+    await freeze(false);
+    if (state !== "missing") host.report(key, thread).delivery.state = state;
+    await ok("recover");
+    await ok("recover");
+    expect(host.sent.filter((s) => s.text.includes("freeze-refused"))).toHaveLength(
+      state === "delivered" ? 0 : 1,
+    );
+  },
+);
+
+test.each(["link", "report"])(
+  "ignore unrelated children, scope role-only crew by %s and cap the Captain's map",
+  async (source) => {
+    const { host, captainId, thread, freeze, ok } = await fixture(25);
+    host.metadata.delete(thread + " captain");
+    if (source === "report")
+      host.database().prepare("DELETE FROM issue_threads WHERE thread_id=?").run(thread);
+    host.addThread({ id: "thr_extra", parentThreadId: captainId, status: "active" });
+    const inventory = await ok("inventory");
+    expect(inventory.drained).toBe(true);
+    expect(inventory.crew.map((c: { id: string }) => c.id)).toEqual([thread]);
+    await freeze(true);
+    await ok("apply");
+    await ok("switch", "--mode", "v2");
+    await host.reload();
+    await freeze(false);
+    await ok("recover");
+    expect(host.sent.filter((s) => s.threadId === "thr_extra")).toEqual([]);
+    const notice = (id: string) =>
+      host.sent.find((s) => s.threadId === id && s.text.includes("Refresh NOTES"))!.text;
+    expect(notice(thread)).toContain("--issue " + uuid(3));
+    expect(notice(thread).match(/ → /gu)).toHaveLength(1);
+    expect(notice(captainId).match(/ → /gu)).toHaveLength(20);
+    expect(notice(captainId)).toContain("+6 more");
+  },
+);

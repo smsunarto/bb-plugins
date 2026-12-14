@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Database } from "./migrations.ts";
+import { ensureColumns, type Database } from "./migrations.ts";
 
 export type Mode = "v1" | "v2";
 type State = {
@@ -31,7 +31,8 @@ export function cutoverTables(db: Database) {
  seq INTEGER PRIMARY KEY,kind TEXT,id TEXT,captain TEXT,before TEXT,after TEXT,before_hash TEXT,after_hash TEXT,
  state TEXT DEFAULT 'pending',writing TEXT, UNIQUE(kind,captain,id));
  CREATE TABLE IF NOT EXISTS cutover_recoveries(
- thread_id TEXT,kind TEXT,message TEXT,ack_at INTEGER,PRIMARY KEY(thread_id,kind));`);
+ thread_id TEXT,kind TEXT,message TEXT,ack_at INTEGER,after_seq INTEGER NOT NULL DEFAULT -1,PRIMARY KEY(thread_id,kind));`);
+  ensureColumns(db, "cutover_recoveries", ["after_seq INTEGER NOT NULL DEFAULT -1"]);
   const state = () => db.prepare<[], State>("SELECT * FROM cutover_state").get()!;
   const close = () =>
     db
@@ -123,15 +124,20 @@ export function cutoverTables(db: Database) {
     // A successful later run (including a normal scheduled fire) consumes it.
     missedSchedules: () =>
       db
-        .prepare<[], { id: string; automationId: string }>(`
-      SELECT r.id,r.automation_id automationId FROM routines r
+        .prepare<[], { id: string; automationId: string; captainId: string; missedRunId: number }>(`
+      WITH missed AS (
+        SELECT routine_id,MAX(id) AS missedRunId FROM routine_runs
+        WHERE trigger='schedule' AND reason='Captain maintenance'
+          AND at >= (SELECT freeze_at FROM cutover_state) GROUP BY routine_id
+      )
+      SELECT r.id,r.automation_id automationId,r.captain_id captainId,missedRunId
+      FROM routines r JOIN missed ON missed.routine_id=r.id
       JOIN captains c ON c.thread_id=r.captain_id
       WHERE c.archived_at IS NULL AND r.automation_id IS NOT NULL
-      AND EXISTS (SELECT 1 FROM routine_runs missed WHERE missed.routine_id=r.id
-        AND missed.trigger='schedule' AND missed.reason='Captain maintenance'
-        AND missed.at >= (SELECT freeze_at FROM cutover_state)
-        AND NOT EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
-          AND later.id>missed.id AND later.status IN ('sent','queued')))`)
+      AND NOT EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
+          AND later.id>missedRunId AND later.status IN ('sent','queued'))
+      AND NOT EXISTS (SELECT 1 FROM cutover_recoveries
+          WHERE thread_id=r.captain_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`)
         .all(),
     bindings: () =>
       db
@@ -156,6 +162,13 @@ export function cutoverTables(db: Database) {
         )
         .run(org, team, key, captain, project),
     ...recoveries(db),
+    owned: (captain: string) =>
+      db
+        .prepare<[string], { id: string }>(
+          "SELECT task_id id FROM task_owners WHERE captain_id=? AND task_id IS NOT NULL AND excluded_archive_locator IS NULL",
+        )
+        .all(captain)
+        .map((r) => r.id),
     checks() {
       return {
         ships: db
@@ -210,12 +223,14 @@ function recoveries(db: Database) {
   return {
     recovery: (id: string, kind: string) =>
       db
-        .prepare<[string, string], { message: string; ack_at: number | null }>(
-          "SELECT message,ack_at FROM cutover_recoveries WHERE thread_id=? AND kind=?",
+        .prepare<[string, string], { message: string; ack_at: number | null; after_seq: number }>(
+          "SELECT message,ack_at,after_seq FROM cutover_recoveries WHERE thread_id=? AND kind=?",
         )
         .get(id, kind),
-    remember: (id: string, kind: string, message: string) =>
-      db.prepare("INSERT INTO cutover_recoveries VALUES(?,?,?,NULL)").run(id, kind, message),
+    remember: (id: string, kind: string, message: string, afterSeq: number) =>
+      db
+        .prepare("INSERT INTO cutover_recoveries VALUES(?,?,?,NULL,?)")
+        .run(id, kind, message, afterSeq),
     ack: (id: string, kind: string) =>
       db
         .prepare("UPDATE cutover_recoveries SET ack_at=? WHERE thread_id=? AND kind=?")

@@ -816,6 +816,8 @@ type ThreadArg = { threadId: string };
 type SourceArg = { projectId: string; sourceId: string };
 type PluginMetaArg = { threadId: string; pluginId: string };
 type EventsArgs = ThreadArg & {
+  afterSeq?: string;
+  beforeSeq?: string;
   types?: readonly string[];
   order?: "asc" | "desc";
   limit?: string;
@@ -1142,6 +1144,9 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
           queuedMessage: enqueue(args.threadId, text, { kind: "turn" }),
         } as never;
       }
+      const events = state.events.get(args.threadId) ?? [];
+      events.push({ type: "message", createdAt: state.now(), data: { text } });
+      state.events.set(args.threadId, events);
       return { ok: true, delivery: "sent" } as never;
     },
     unarchive: async ({ threadId }: ThreadArg) => {
@@ -1237,7 +1242,12 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
       return next as never;
     },
     events: {
-      list: async ({ threadId, types, order, limit, signal }: EventsArgs) => {
+      list: async ({ threadId, types, order, limit, signal, afterSeq, beforeSeq }: EventsArgs) => {
+        if (
+          limit !== undefined &&
+          (!Number.isInteger(Number(limit)) || Number(limit) < 1 || Number(limit) > 100)
+        )
+          throw new Error("event limit must be 1 to 100");
         if (state.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
         if (state.eventsHang.has(threadId)) await waitGate(NEVER, signal);
         const rows = (state.events.get(threadId) ?? [])
@@ -1247,7 +1257,12 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
               event,
             ),
           )
-          .filter((event) => types === undefined || types.includes(event.type));
+          .filter(
+            (event) =>
+              (afterSeq === undefined || event.seq > Number(afterSeq)) &&
+              (beforeSeq === undefined || event.seq < Number(beforeSeq)) &&
+              (types === undefined || types.includes(event.type)),
+          );
         const ordered = order === "desc" ? rows.reverse() : rows;
         return (limit === undefined ? ordered : ordered.slice(0, Number(limit))) as never;
       },

@@ -49,26 +49,40 @@ function rewriter(m: Manifest, warnings: Set<string>) {
         return dest ?? file ?? warn(id, k);
       });
     }
-    return original
-      .split("\n")
-      .map((line) => {
-        if (fence) {
-          if (line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0]!, "")) fence = "";
-          return line;
-        }
-        if (/^\s*>/u.test(line)) return line;
-        const start = /^\s*(`{3,}|~{3,})/u.exec(line);
-        if (start) {
-          fence = start[1]!;
-          return line;
-        }
-        if (id.endsWith(".json")) return replace(line);
-        return line
-          .split(/("(?:\\.|[^"\\])*"|(?<!\w)'[^']*'|“[^”]*”|‘[^’]*’|`[^`]*`)/gu)
+    const result: string[] = [];
+    const prose: string[] = [];
+    function flush() {
+      if (!prose.length) return;
+      const block = prose.join("\n");
+      prose.length = 0;
+      if (id.endsWith(".json")) {
+        result.push(replace(block));
+        return;
+      }
+      // Straight quotes, apostrophes and inline code end on their line.
+      // Only paired typographic quotes may protect multiple lines of prose.
+      result.push(
+        block
+          .split(/("(?:\\.|[^"\\\n])*"|(?<!\w)'[^'\n]*'|“[^“”]*”|‘[^‘’]*’|`[^`\n]*`)/gu)
           .map((part, i) => (i % 2 ? part : replace(part)))
-          .join("");
-      })
-      .join("\n");
+          .join(""),
+      );
+    }
+    for (const line of original.split("\n")) {
+      if (fence) {
+        if (line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0]!, "")) fence = "";
+        result.push(line);
+        continue;
+      }
+      const start = /^\s*(`{3,}|~{3,})/u.exec(line);
+      if (start || /^\s*>/u.test(line)) {
+        flush();
+        fence = start?.[1] ?? "";
+        result.push(line);
+      } else prose.push(line);
+    }
+    flush();
+    return result.join("\n");
   }
   function path(id: string, destinations: Map<string, Set<string>>) {
     const repo = /^repos\/([A-Z0-9]+)\.md$/u.exec(id)?.[1];

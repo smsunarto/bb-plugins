@@ -1,3 +1,4 @@
+import { wakeToken } from "./routines.ts";
 import { contract } from "./tasks-v2-contract.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -11,8 +12,12 @@ import { schema, type Manifest } from "./store/references.ts";
 function frozen(d: CommandDeps) {
   if (!d.store.maintenance().enabled) throw new Error("run bb captain maintenance on first");
 }
-async function drain(d: CommandDeps, groups: Awaited<ReturnType<typeof sessions>>) {
-  const result = await inventory(d, groups);
+async function drain(
+  d: CommandDeps,
+  groups: Awaited<ReturnType<typeof sessions>>,
+  sealed?: Manifest["tasks"],
+) {
+  const result = await inventory(d, groups, sealed);
   if (!result.drained) throw new Error("drain first: " + result.blockers.join(", "));
 }
 // v1 repo projections omit the native columns. Only stage a unique destination
@@ -54,8 +59,8 @@ export async function migrate(d: CommandDeps, input: string, raw: string, apply:
   if (state.phase === "reverting" || state.phase === "reverted")
     throw new Error("rollback started");
   const groups = await sessions(d);
-  if (apply) await drain(d, groups);
   const manifest = schema.parse(JSON.parse(input));
+  if (apply) await drain(d, groups, manifest.tasks);
   const stage = bindingsFor(d, manifest);
   const plan =
     state.phase === "initial"
@@ -123,14 +128,19 @@ async function recover(d: CommandDeps) {
     ? "Linear v2. Use --issue <uuid> for ambiguity. "
     : "Rollback to v1. Use legacy task keys only. ";
 
-  const pending = new Set(j.inventory().crew_reports.map((r) => r.thread_id));
-  for (const { captain, crew } of await sessions(d)) {
+  const groups = await sessions(d);
+  const outstanding = await outstandingReports(d, groups);
+  for (const { captain, crew } of groups) {
+    const relevant = new Set([
+      ...j.owned(captain.threadId),
+      ...crew.flatMap((c) => (c.meta ? [c.meta.taskId] : c.assignments)),
+    ]);
     for (const c of [null, ...crew]) {
       const id = c?.id ?? captain.threadId;
-      const map = keyMap(index, forward, captain, c);
+      const map = keyMap(index, forward, relevant, c);
       if (forward || j.recovery(id, "switch"))
         await once(id, kind, notice + map + ". Refresh NOTES.md and bb captain status --all.");
-      if (c && !c.active && (c.due != null || pending.has(id)) && !d.store.maintenance().enabled)
+      if (c && outstanding.has(id))
         await once(
           id,
           "report-" + tasksMode,
@@ -153,8 +163,8 @@ export async function operation(d: CommandDeps, action: Action, mode?: string) {
   if (action === "switch") {
     if (mode === "v2") {
       if (j.state().phase !== "applied") throw new Error("complete migrate apply first");
-      await drain(d, await sessions(d));
-      d.store.verifyApplied();
+      const index = d.store.verifyApplied();
+      await drain(d, await sessions(d), [...index.ids.values()]);
       await replay(d);
     } else if (mode === "v1") j.requireOpen();
     else throw new Error("expected --mode v1 or v2");
@@ -259,64 +269,119 @@ async function checkIssues(
       throw new Error("report mismatch " + r.comment);
   }
 }
-function delivery(d: CommandDeps, sent: string[]) {
-  const j = d.store.cutover;
-  async function once(id: string, kind: string, message: string) {
-    const prior = j.recovery(id, kind);
-    if (prior?.ack_at != null) return;
-    if (prior) {
-      const api = d.bb.sdk.threads;
-      const queued = await api.queuedMessages.list({ threadId: id });
-      const events = await api.events.list({
-        threadId: id,
-        order: "desc",
-        limit: "200",
-        signal: AbortSignal.timeout(10000),
-      });
-      if (JSON.stringify([queued, events]).includes(JSON.stringify(prior.message).slice(1, -1))) {
-        j.ack(id, kind);
-        return;
-      }
-      if (events.length === 200)
-        throw new Error("recovery receipt uncertain for " + id + "; inspect thread before retry");
-    } else j.remember(id, kind, message);
-    await steer(d.bb, id, prior?.message ?? message, null);
-    j.ack(id, kind);
-    sent.push(id);
+// A send can succeed just before the acknowledgement transaction fails.
+// Only events newer than our durable pre-send cursor can prove that receipt.
+async function received(d: CommandDeps, threadId: string, token: string, after: number) {
+  const api = d.bb.sdk.threads;
+  const contains = (rows: unknown) =>
+    JSON.stringify(rows).includes(JSON.stringify(token).slice(1, -1));
+  if (contains(await api.queuedMessages.list({ threadId }))) return true;
+  const signal = AbortSignal.timeout(10000);
+  for (;;) {
+    const page = await api.events.list({
+      threadId,
+      order: "asc",
+      limit: "100",
+      signal,
+      ...(after >= 0 ? { afterSeq: String(after) } : {}),
+    });
+    if (contains(page)) return true;
+    if (page.length < 100) return false;
+    const last = page.at(-1)!.seq;
+    if (last <= after) throw new Error("non-advancing recovery cursor " + threadId);
+    after = last;
   }
-  return once;
+}
+async function deliver(
+  d: CommandDeps,
+  id: string,
+  kind: string,
+  message: string,
+  send: (message: string) => Promise<void>,
+) {
+  const j = d.store.cutover;
+  const prior = j.recovery(id, kind);
+  if (prior?.ack_at != null) return;
+  if (prior) {
+    if (await received(d, id, prior.message, prior.after_seq)) {
+      j.ack(id, kind);
+      return;
+    }
+  } else {
+    const latest = await d.bb.sdk.threads.events.list({
+      threadId: id,
+      order: "desc",
+      limit: "1",
+      signal: AbortSignal.timeout(10000),
+    });
+    j.remember(id, kind, message, latest[0]?.seq ?? -1);
+  }
+  await send(prior?.message ?? message);
+  j.ack(id, kind);
+}
+function delivery(d: CommandDeps, sent: string[]) {
+  return (id: string, kind: string, message: string) =>
+    deliver(d, id, kind, message, async (text) => {
+      await steer(d.bb, id, text, null);
+      sent.push(id);
+    });
 }
 async function resumeSchedules(d: CommandDeps) {
-  const j = d.store.cutover;
-  const resumed = [];
-  if (!d.store.maintenance().enabled) {
-    for (const r of j.missedSchedules()) {
-      const result = await d.routines.fire(r.id, { automationId: r.automationId, runId: null });
-      if (result.state === "skipped") throw new Error("retry skipped routine " + r.id);
-      resumed.push(r.id);
-    }
+  const resumed: string[] = [];
+  if (d.store.maintenance().enabled) return resumed;
+  for (const r of d.store.cutover.missedSchedules()) {
+    await deliver(
+      d,
+      r.captainId,
+      "routine:" + r.id + ":" + r.missedRunId,
+      wakeToken(r.id),
+      async () => {
+        const result = await d.routines.fire(r.id, { automationId: r.automationId, runId: null });
+        if (result.state === "skipped") throw new Error("retry skipped routine " + r.id);
+        resumed.push(r.id);
+      },
+    );
   }
   return resumed;
 }
 type Group = Awaited<ReturnType<typeof sessions>>[number];
+async function outstandingReports(d: CommandDeps, groups: Group[]) {
+  const needed = new Set<string>();
+  if (d.store.maintenance().enabled) return needed;
+  const idle = groups.flatMap((g) => g.crew.filter((c) => !c.active));
+  const legacy = d.store.native ? [] : await d.tasks.crewSnapshot(idle.map((c) => c.id));
+  const pending = new Set(d.store.cutover.inventory().crew_reports.map((r) => r.thread_id));
+  for (const c of idle) {
+    const comments = legacy.filter((r) => r.threadId === c.id).map((r) => r.lastNotifyingComment);
+    const due = c.due;
+    const owes =
+      due != null &&
+      c.reportedAt < due &&
+      !comments.some((r) => r && Date.parse(r.createdAt) >= due);
+    if (owes || pending.has(c.id) || comments.some((r) => r?.delivery.state === "pending"))
+      needed.add(c.id);
+  }
+  return needed;
+}
 function keyMap(
   index: Index,
   forward: boolean,
-  captain: Group["captain"],
+  relevant: Set<string>,
   c: Group["crew"][number] | null,
 ) {
-  const tasks = [...index.issues.values()].filter((t) =>
-    c?.meta
-      ? t.legacyTaskId === c.meta.taskId
-      : captain.repos.some(
-          (r) => r.tasksProjectKey === t.legacyProject || r.linearTeamId === t.teamId,
-        ),
+  const ids = c ? new Set(c.meta ? [c.meta.taskId] : c.assignments) : relevant;
+  const tasks = new Set(
+    [...ids]
+      .map((id) => index.ids.get(id) ?? index.issues.get(id))
+      .filter((t) => t?.status === "migrated"),
   );
-  return tasks
+  const entries = [...tasks]
+    .slice(0, 20)
     .map((t) =>
       forward
         ? t.legacyKey + " → " + t.identifier + " (--issue " + t.issueId + ")"
         : t.identifier + " → " + t.legacyKey,
-    )
-    .join(", ");
+    );
+  if (tasks.size > 20) entries.push("+" + (tasks.size - 20) + " more in bb captain status --all");
+  return entries.join(", ");
 }
