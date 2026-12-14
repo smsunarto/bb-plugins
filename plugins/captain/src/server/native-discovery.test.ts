@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { captainSession } from "../../test/test-host.ts";
-import { bound, uuid, V2Fake, refusal } from "../../test/tasks-v2-fake.ts";
+import { bound, refusal, uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 
 test("v1 checks attachments in one batch without fetching 100 unrelated threads", async () => {
   const { host, rpc } = await captainSession();
@@ -18,12 +18,9 @@ test.each(["collision", "rate_limited", "failed continuation"])(
   "rename discovery refuses before lookup on %s",
   async (scenario) => {
     const v2 = new V2Fake();
-    const other = { organizationId: uuid(40), teamId: uuid(41), key: "ALT", name: "Other" };
-    v2.teams.push(other);
-    v2.maps.set(other.teamId, structuredClone(v2.maps.get(bound.teamId)!));
-    v2.projectMaps.set("proj_rampage", { kind: "mapped", teamId: other.teamId });
-    const { host, captainId, as } = await captainSession({ tasksMode: "v2", v2 });
-    expect((await as(["repo", "add", "rampage"])).exitCode).toBe(0);
+    const other = v2.addTeam("ALT", "proj_rampage");
+    const { store, captainId, ok, fail } = await v2Session({ v2 });
+    await ok("repo add rampage");
     v2.projectMaps.set("proj_rampage", null);
     v2.projectMap = null;
     v2.teams.forEach((t) => (t.key = "NEW"));
@@ -41,30 +38,24 @@ test.each(["collision", "rate_limited", "failed continuation"])(
       // A second independent lookup must never let one renamed team win by default.
       if (scenario === "rate_limited" || pages > 1) return refusal("rate_limited");
       const partial = scenario === "failed continuation";
-      return {
-        ...v2.success,
-        items: partial ? v2.teams.slice(0, 1) : v2.teams,
+      return v2.pageOf(partial ? v2.teams.slice(0, 1) : v2.teams, {
         projectMap: null,
         nextCursor: partial ? "next" : null,
-        truncated: false,
-      };
+      });
     });
-    const result = await as(["task", "status", "NEW-3", "done"]);
+    const result = await fail("task status NEW-3 done");
     expect(pages).toBe(scenario === "failed continuation" ? 2 : 1);
     expect(result.stderr).toContain(scenario === "collision" ? "ambiguous" : "rate_limited");
-    expect(host.server.store.captain(captainId)?.repos.map((r) => r.linearTeamKey)).toEqual(
+    expect(store.captain(captainId)?.repos.map((r) => r.linearTeamKey)).toEqual(
       scenario === "collision" ? ["NEW", "NEW"] : ["BBP", "ALT"],
     );
     expect(v2.calls).not.toContain("v2GetTaskByKey");
-    expect(result.exitCode).not.toBe(0);
     expect(v2.calls).not.toContain("v2UpdateTask");
   },
 );
 
 test("an unknown prefix uses a single grant listing across 16 repositories", async () => {
-  const v2 = new V2Fake();
-  const { host, as, captainId } = await captainSession({ tasksMode: "v2", v2 });
-  const { store, registry } = host.server;
+  const { v2, store, registry, captainId, fail } = await v2Session();
   for (let i = 1; i < 16; i++) {
     const team = {
       organizationId: bound.organizationId,
@@ -83,6 +74,6 @@ test("an unknown prefix uses a single grant listing across 16 repositories", asy
   }
   registry.setRepos(captainId, store.captain(captainId)!.repos);
   v2.calls = [];
-  expect((await as(["task", "show", "TYPO-3"])).exitCode).not.toBe(0);
+  await fail("task show TYPO-3");
   expect(v2.calls).toEqual(["v2ListTeams"]);
 });

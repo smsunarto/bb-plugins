@@ -16,115 +16,112 @@ import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
-import { deferred, loadCaptainSlots } from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
-const { headerRow, adoptAction } = await loadCaptainSlots();
+const { headerRow, adoptAction } = await A.loadCaptainSlots();
+afterEach(() => (cleanup(), localStorage.clear(), resetHeaderBarRegistry()));
 
-afterEach(() => {
-  cleanup();
-  localStorage.clear();
-  resetHeaderBarRegistry();
-});
-
-const CAPTAIN_A = "thr_captain_a";
-const CAPTAIN_B = "thr_captain_b";
-const CREW_1 = "thr_crew_1";
-const CREW_2 = "thr_crew_2";
-const UNRELATED = "thr_unrelated";
-const TASKS_INSTANCE = "test-scott-tasks";
-
-const member = (overrides: Partial<CrewRosterMember> & { threadId: string }): CrewRosterMember => ({
+const [CAPTAIN_A, CAPTAIN_B, CREW_1, CREW_2, UNRELATED, TASKS_INSTANCE] = [
+  "thr_captain_a",
+  "thr_captain_b",
+  "thr_crew_1",
+  "thr_crew_2",
+  "thr_unrelated",
+  "test-scott-tasks",
+];
+const member = (threadId: string, o?: Partial<CrewRosterMember>): CrewRosterMember => ({
+  threadId,
   title: "BBP-44 · Fix header row",
   role: "Implement",
   task: "BBP-44",
   taskTitle: "Fix header row",
   state: "working",
   updatedAt: 1_000,
-  ...overrides,
+  ...o,
 });
-
 const rosterOf = (
-  captainId: string,
+  threadId: string,
   name: string,
   members: CrewRosterMember[],
   icon: CaptainIcon = { kind: "default" },
-): CrewRoster => ({ captain: { threadId: captainId, name, icon }, members });
+): CrewRoster => ({ captain: { threadId, name, icon }, members });
+const bar = getResolvedHeaderBar;
+const pendingCrewOf = () => A.deferred<Record<string, string | null>>().promise;
+const navOf = (slot: ReturnType<typeof renderHeader>["slot"]) =>
+  slot.inspection.navigateCalls.at(-1);
 
-type RenderOptions = {
-  captains?: string[];
-  crewOf?: Record<string, string | null> | Promise<Record<string, string | null>>;
-  rosters?: Record<string, CrewRoster | Error | Promise<CrewRoster>>;
-  panelOpen?: boolean;
-  compactViewport?: boolean;
-  /** Also mount Kitchen Sink's shared strip, which renders the segments. */
-  withStrip?: boolean;
-};
-
-function renderHeader(threadId: string, options: RenderOptions = {}) {
-  const calls: { method: string; input: unknown }[] = [];
-  const openTabs: unknown[] = [];
-  const captains = options.captains ?? [CAPTAIN_A];
-  const crewOfMap = options.crewOf ?? {};
-  const rosters = options.rosters ?? {};
+function renderHeader(
+  threadId: string,
+  opts: {
+    captains?: string[];
+    crewOf?: Record<string, string | null> | Promise<Record<string, string | null>>;
+    rosters?: Record<string, CrewRoster | Error | Promise<CrewRoster>>;
+    panelOpen?: boolean;
+    compactViewport?: boolean;
+    /** Also mount Kitchen Sink's shared strip, which renders the segments. */
+    withStrip?: boolean;
+  } = {},
+) {
+  const { captains = [CAPTAIN_A], crewOf: crewOfMap = {}, rosters = {} } = opts;
   const Base = headerRow.component;
-  const Row = options.withStrip
-    ? (props: ExperimentalThreadHeaderRowProps) => (
-        <>
-          <Base {...props} />
-          <HeaderStatusBar {...props} />
-        </>
-      )
-    : Base;
-  const Wrapped =
-    options.compactViewport === undefined
-      ? { ...headerRow, component: Row }
-      : {
-          ...headerRow,
-          component: (props: ExperimentalThreadHeaderRowProps) => (
-            <CompactViewportOverrideProvider isCompactViewport={options.compactViewport!}>
-              <Row {...props} />
-            </CompactViewportOverrideProvider>
-          ),
-        };
-
+  const component = (props: ExperimentalThreadHeaderRowProps) => {
+    const body = opts.withStrip ? (
+      <>
+        <Base {...props} />
+        <HeaderStatusBar {...props} />
+      </>
+    ) : (
+      <Base {...props} />
+    );
+    return opts.compactViewport === undefined ? (
+      body
+    ) : (
+      <CompactViewportOverrideProvider isCompactViewport={opts.compactViewport}>
+        {body}
+      </CompactViewportOverrideProvider>
+    );
+  };
   const slot = renderSlot(
-    Wrapped as never,
+    { ...headerRow, component } as never,
     { threadId, projectId: "proj_plugins", environment: null } as never,
     {
       experimental_rpcContract: captainContract,
       pluginId: "captain",
-      experimental_panel: { openTab: (arg: unknown) => (openTabs.push(arg), true) },
+      experimental_panel: { openTab: () => true },
       experimental_panelTabs: {
-        open: options.panelOpen ?? false,
-        selectedKey: options.panelOpen ? "overview" : null,
+        open: opts.panelOpen ?? false,
+        selectedKey: opts.panelOpen ? "overview" : null,
         tabs: [],
       },
       rpc: {
-        captains: (input: unknown) => (
-          calls.push({ method: "captains", input }),
-          { ids: captains }
-        ),
-        crewOf: (input: unknown) => {
-          calls.push({ method: "crewOf", input });
-          if (crewOfMap instanceof Promise) return crewOfMap;
-          const { keys = [] } = (input ?? {}) as { keys?: string[] };
-          return Object.fromEntries(keys.map((key) => [key, crewOfMap[key] ?? null]));
+        captains: () => ({ ids: captains }),
+        crewOf: (input: unknown) =>
+          crewOfMap instanceof Promise
+            ? crewOfMap
+            : Object.fromEntries(
+                (((input ?? {}) as { keys?: string[] }).keys ?? []).map((k) => [
+                  k,
+                  crewOfMap[k] ?? null,
+                ]),
+              ),
+        crewRoster: ({ captainId }: { captainId: string }) => {
+          const r = rosters[captainId];
+          if (r instanceof Error) throw r;
+          return r ?? rosterOf(captainId, "Plugins", []);
         },
-        crewRoster: (input: unknown) => {
-          calls.push({ method: "crewRoster", input });
-          const { captainId } = input as { captainId: string };
-          const result = rosters[captainId];
-          if (result instanceof Error) throw result;
-          return result ?? rosterOf(captainId, "Plugins", []);
-        },
-      },
+      } as never,
     },
   );
-  return { slot, calls, openTabs };
+  const calls = slot.inspection.rpcCalls;
+  return {
+    slot,
+    hasCall: (m: string) => calls.some((c) => c.method === m),
+    callCount: (m: string) => calls.filter((c) => c.method === m).length,
+  };
 }
 
 /** A Tasks `threads` menu as scott-tasks publishes it (priority 20). */
-function publishTasksThreads(threadId: string) {
+const publishTasksThreads = (threadId: string) =>
   setHeaderBarSegments(threadId, TASKS_INSTANCE, "scott-tasks", [
     {
       owner: "scott-tasks",
@@ -140,20 +137,15 @@ function publishTasksThreads(threadId: string) {
       },
     },
   ]);
-}
 
-function openMenu(trigger: HTMLElement) {
-  act(() => {
-    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-    fireEvent.keyDown(trigger, { key: "Enter" });
-  });
-}
+const stripOf = (slot: ReturnType<typeof renderHeader>["slot"]) =>
+  slot.container.querySelector<HTMLElement>('[data-testid="thread-header-status-bar"]')!;
 
 test("unrelated threads publish zero segments and never call crewRoster", async () => {
-  const { calls } = renderHeader(UNRELATED, { crewOf: { [UNRELATED]: null } });
-  await waitFor(() => expect(calls.some((call) => call.method === "crewOf")).toBe(true));
-  expect(calls.some((call) => call.method === "crewRoster")).toBe(false);
-  expect(getResolvedHeaderBar(UNRELATED).isEmpty).toBe(true);
+  const { hasCall } = renderHeader(UNRELATED, { crewOf: { [UNRELATED]: null } });
+  await waitFor(() => expect(hasCall("crewOf")).toBe(true));
+  expect(hasCall("crewRoster")).toBe(false);
+  expect(bar(UNRELATED).isEmpty).toBe(true);
 });
 
 test("crew thread publishes lineage + crew menu at priority 10 and navigates cleanly", async () => {
@@ -161,14 +153,14 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
     crewOf: { [CREW_1]: CAPTAIN_A },
     rosters: {
       [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [
-        member({ threadId: CREW_1, state: "needs-input" }),
-        member({ threadId: CREW_2, role: "Review", task: "BBP-45", title: "Review row" }),
+        member(CREW_1, { state: "needs-input" }),
+        member(CREW_2, { role: "Review", task: "BBP-45", title: "Review row" }),
       ]),
     },
   });
-  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).slots.lineage?.onClick).toBeDefined());
+  await waitFor(() => expect(bar(CREW_1).slots.lineage?.onClick).toBeDefined());
   expect(slot.container.innerHTML).toBe("");
-  const resolved = getResolvedHeaderBar(CREW_1);
+  const resolved = bar(CREW_1);
   expect(resolved.slots.lineage).toMatchObject({
     owner: "captain",
     priority: CAPTAIN_SEGMENT_PRIORITY,
@@ -181,36 +173,28 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
   });
 
   act(() => resolved.slots.lineage?.onClick?.());
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toThread",
-    threadId: CAPTAIN_A,
-  });
+  expect(navOf(slot)).toMatchObject({ method: "toThread", threadId: CAPTAIN_A });
 
-  const sibling = resolved.slots.threads?.menu?.items.find((item) => item.id === CREW_2);
+  const sibling = resolved.slots.threads?.menu?.items.find((i) => i.id === CREW_2);
   // The state in words beside its dot, not colour alone.
   expect(sibling?.detail).toBe("Review · Working");
   act(() => sibling?.onSelect());
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toThread",
-    threadId: CREW_2,
-  });
+  expect(navOf(slot)).toMatchObject({ method: "toThread", threadId: CREW_2 });
 
   slot.unmount();
-  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+  expect(bar(CREW_1).isEmpty).toBe(true);
 });
 
 test("captain thread publishes crew dropdown and conditional Overview action", async () => {
-  const { openTabs } = renderHeader(CAPTAIN_A, {
+  const { slot } = renderHeader(CAPTAIN_A, {
     panelOpen: false,
     compactViewport: false,
     rosters: {
-      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [
-        member({ threadId: CREW_1, title: "Worker A" }),
-      ]),
+      [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", [member(CREW_1, { title: "Worker A" })]),
     },
   });
-  await waitFor(() => expect(getResolvedHeaderBar(CAPTAIN_A).slots.action).toBeDefined());
-  const resolved = getResolvedHeaderBar(CAPTAIN_A);
+  await waitFor(() => expect(bar(CAPTAIN_A).slots.action).toBeDefined());
+  const resolved = bar(CAPTAIN_A);
   expect(resolved.slots.lineage).toBeUndefined();
   expect(resolved.slots.threads?.menu).toMatchObject({
     triggerLabel: "1 crew",
@@ -218,17 +202,20 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
   });
   expect(resolved.slots.action?.label).toBe("Overview");
   act(() => resolved.slots.action?.onClick?.());
-  expect(openTabs.at(-1)).toMatchObject({ tab: CAPTAIN_OVERVIEW_TAB });
+  expect(slot.inspection.experimental_panelCalls.at(-1)).toMatchObject({
+    method: "openTab",
+    options: { tab: CAPTAIN_OVERVIEW_TAB },
+  });
 });
 
 test.each([
-  { count: 1, trigger: "1 crew" },
-  { count: 3, trigger: "3 crew" },
-])(
-  "the rendered Captain strip opens on the crew control with no Captain label ($count crew)",
-  async ({ count, trigger }) => {
-    const members = Array.from({ length: count }, (_, index) =>
-      member({ threadId: `thr_crew_${index + 1}`, title: `Worker ${index + 1}` }),
+  [1, "1 crew"],
+  [3, "3 crew"],
+] as const)(
+  "the rendered Captain strip opens on the crew control with no Captain label (%d crew)",
+  async (count, trigger) => {
+    const members = Array.from({ length: count }, (_, i) =>
+      member(`thr_crew_${i + 1}`, { title: `Worker ${i + 1}` }),
     );
     const { slot } = renderHeader(CAPTAIN_A, {
       panelOpen: true,
@@ -243,133 +230,124 @@ test.each([
       expect(found?.textContent).toBe(trigger);
       return found!;
     });
-    const strip = slot.container.querySelector<HTMLElement>(
-      '[data-testid="thread-header-status-bar"]',
-    )!;
-    expect(strip.textContent).not.toMatch(/captain/i);
+    const strip = stripOf(slot);
+    A.ui.noText(strip, /captain/i);
     expect(strip.querySelector('[data-header-bar-slot="lineage"]')).toBeNull();
-    expect(strip.firstElementChild?.getAttribute("data-header-bar-slot")).toBe("threads");
+    expect(A.ui.attr(strip.firstElementChild, "data-header-bar-slot")).toBe("threads");
 
-    openMenu(crewTrigger);
-    const pick = await screen.findByRole("menuitem", { name: new RegExp(`Worker ${count}`) });
-    act(() => fireEvent.click(pick));
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      method: "toThread",
-      threadId: `thr_crew_${count}`,
-    });
+    act(() => A.ui.openTrigger(crewTrigger));
+    fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`Worker ${count}`) }));
+    expect(navOf(slot)).toMatchObject({ method: "toThread", threadId: `thr_crew_${count}` });
   },
 );
 
-test("captain thread with no crew keeps the note in lineage beside the Tasks threads menu", async () => {
-  publishTasksThreads(CAPTAIN_A);
-  const { slot } = renderHeader(CAPTAIN_A, {
-    panelOpen: false,
+test.each([
+  ["captain thread with no crew keeps the note in lineage beside the Tasks threads menu", false],
+  ["empty crew retains its row without duplicating Overview when the desktop panel is open", true],
+] as const)("%s", async (_name, panelOpen) => {
+  if (!panelOpen) publishTasksThreads(CAPTAIN_A);
+  const { slot, hasCall } = renderHeader(CAPTAIN_A, {
+    panelOpen,
     compactViewport: false,
-    withStrip: true,
+    withStrip: !panelOpen,
     rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
   });
-  await waitFor(() => expect(getResolvedHeaderBar(CAPTAIN_A).slots.action?.label).toBe("Overview"));
-  const resolved = getResolvedHeaderBar(CAPTAIN_A);
+  await waitFor(() => expect(hasCall("crewRoster")).toBe(true));
+  await waitFor(() => expect(bar(CAPTAIN_A).slots.lineage?.label).toBe("No active crew"));
+  const resolved = bar(CAPTAIN_A);
+  if (panelOpen) {
+    expect(resolved.slots.action).toBeUndefined();
+    return;
+  }
+  expect(resolved.slots.action?.label).toBe("Overview");
   expect(resolved.slots.lineage).toMatchObject({ owner: "captain", label: "No active crew" });
   expect(resolved.slots.lineage?.glyph).toBeUndefined();
   expect(resolved.slots.lineage?.onClick).toBeUndefined();
   expect(resolved.slots.threads?.owner).toBe("scott-tasks");
   expect(resolved.slots.threads?.menu?.triggerLabel).toBe("2 threads");
-  const strip = slot.container.querySelector<HTMLElement>(
-    '[data-testid="thread-header-status-bar"]',
-  )!;
-  expect(strip.textContent).not.toMatch(/captain/i);
+  const strip = stripOf(slot);
+  A.ui.noText(strip, /captain/i);
   expect(strip.querySelector('[data-testid="tasks-hb-threads-trigger"]')?.textContent).toBe(
     "2 threads",
   );
   setHeaderBarSegments(CAPTAIN_A, TASKS_INSTANCE, "scott-tasks", []);
 });
 
-test("empty crew retains its row without duplicating Overview when the desktop panel is open", async () => {
-  const { calls } = renderHeader(CAPTAIN_A, {
-    panelOpen: true,
-    compactViewport: false,
-    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
-  });
-  await waitFor(() => expect(calls.some((call) => call.method === "crewRoster")).toBe(true));
-  await waitFor(() =>
-    expect(getResolvedHeaderBar(CAPTAIN_A).slots.lineage?.label).toBe("No active crew"),
-  );
-  expect(getResolvedHeaderBar(CAPTAIN_A).slots.action).toBeUndefined();
-});
-
 test("degraded crewRoster error retains back-to-captain lineage and Retry action", async () => {
-  const { calls } = renderHeader(CREW_1, {
+  const { callCount } = renderHeader(CREW_1, {
     crewOf: { [CREW_1]: CAPTAIN_A },
     rosters: { [CAPTAIN_A]: new Error("Tasks unavailable") },
   });
-  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).slots.action?.label).toBe("Retry"));
-  const resolved = getResolvedHeaderBar(CREW_1);
+  await waitFor(() => expect(bar(CREW_1).slots.action?.label).toBe("Retry"));
+  const resolved = bar(CREW_1);
   expect(resolved.slots.lineage?.label).toBe("Captain");
-  const before = calls.filter((call) => call.method === "crewRoster").length;
+  const before = callCount("crewRoster");
   act(() => resolved.slots.action?.onClick?.());
-  await waitFor(() =>
-    expect(calls.filter((call) => call.method === "crewRoster").length).toBeGreaterThan(before),
-  );
+  await waitFor(() => expect(callCount("crewRoster")).toBeGreaterThan(before));
 });
 
 test("split panes keep Captain A and Captain B segments isolated", async () => {
   const captains = [CAPTAIN_A, CAPTAIN_B];
   renderHeader(CAPTAIN_A, {
     captains,
-    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Alpha", [member({ threadId: CREW_1 })]) },
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Alpha", [member(CREW_1)]) },
   });
   renderHeader(CAPTAIN_B, {
     captains,
-    rosters: {
-      [CAPTAIN_B]: rosterOf(CAPTAIN_B, "Beta", [
-        member({ threadId: CREW_1 }),
-        member({ threadId: CREW_2 }),
-      ]),
-    },
+    rosters: { [CAPTAIN_B]: rosterOf(CAPTAIN_B, "Beta", [member(CREW_1), member(CREW_2)]) },
   });
   await waitFor(() => {
-    expect(getResolvedHeaderBar(CAPTAIN_A).slots.threads?.menu?.triggerLabel).toBe("1 crew");
-    expect(getResolvedHeaderBar(CAPTAIN_B).slots.threads?.menu?.triggerLabel).toBe("2 crew");
+    expect(bar(CAPTAIN_A).slots.threads?.menu?.triggerLabel).toBe("1 crew");
+    expect(bar(CAPTAIN_B).slots.threads?.menu?.triggerLabel).toBe("2 crew");
   });
 });
 
 test.each([CAPTAIN_A, CREW_1])(
   "reserves a muted row for %s until its roster settles",
   async (threadId) => {
-    const roster = deferred<CrewRoster>();
+    const roster = A.deferred<CrewRoster>();
     renderHeader(threadId, {
       withStrip: true,
       crewOf: { [CREW_1]: CAPTAIN_A },
       rosters: { [CAPTAIN_A]: roster.promise },
     });
     await screen.findByText("Loading crew…");
-    expect(getResolvedHeaderBar(threadId).slots.lineage).toMatchObject({ tone: "muted" });
-    roster.resolve(rosterOf(CAPTAIN_A, "Plugins", [member({ threadId: CREW_1 })]));
+    expect(bar(threadId).slots.lineage).toMatchObject({ tone: "muted" });
+    roster.resolve(rosterOf(CAPTAIN_A, "Plugins", [member(CREW_1)]));
     await waitFor(() => expect(screen.queryByText("Loading crew…")).toBeNull());
-    expect(getResolvedHeaderBar(threadId).isEmpty).toBe(false);
+    expect(bar(threadId).isEmpty).toBe(false);
   },
 );
 
 async function visitCrew() {
   const { slot } = renderHeader(CREW_1, { crewOf: { [CREW_1]: CAPTAIN_A } });
-  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).slots.lineage?.label).toBe("Plugins"));
+  await waitFor(() => expect(bar(CREW_1).slots.lineage?.label).toBe("Plugins"));
   slot.unmount();
 }
 
-test("reopens with a placeholder only until membership loss is known", async () => {
+test("reopens with a placeholder only until membership loss or Captain archive is known", async () => {
   await visitCrew();
-  const membership = deferred<Record<string, string | null>>();
-  const { slot, calls } = renderHeader(CREW_1, { crewOf: membership.promise });
-  expect(getResolvedHeaderBar(CREW_1).slots.lineage?.label).toBe("Loading crew…");
-  await waitFor(() => expect(calls.some((call) => call.method === "crewOf")).toBe(true));
+  const membership = A.deferred<Record<string, string | null>>();
+  const { slot, hasCall } = renderHeader(CREW_1, { crewOf: membership.promise });
+  expect(bar(CREW_1).slots.lineage?.label).toBe("Loading crew…");
+  await waitFor(() => expect(hasCall("crewOf")).toBe(true));
   membership.resolve({ [CREW_1]: null });
-  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true));
-  expect(calls.some((call) => call.method === "crewRoster")).toBe(false);
+  await waitFor(() => expect(bar(CREW_1).isEmpty).toBe(true));
+  expect(hasCall("crewRoster")).toBe(false);
   slot.unmount();
 
-  renderHeader(CREW_1, { crewOf: deferred<Record<string, string | null>>().promise });
-  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+  renderHeader(CREW_1, { crewOf: pendingCrewOf() });
+  expect(bar(CREW_1).isEmpty).toBe(true);
+  cleanup();
+
+  // Drops the previous Captain's hint without waiting for crewOf when Captain is gone.
+  await visitCrew();
+  const dropped = renderHeader(CREW_1, { captains: [CAPTAIN_B], crewOf: pendingCrewOf() });
+  await waitFor(() => expect(dropped.hasCall("crewOf")).toBe(true));
+  expect(bar(CREW_1).isEmpty).toBe(true);
+  dropped.slot.unmount();
+  renderHeader(CREW_1);
+  expect(bar(CREW_1).isEmpty).toBe(true);
 });
 
 test.each(["crew removed", "Captain archived"])(
@@ -378,8 +356,8 @@ test.each(["crew removed", "Captain archived"])(
     await visitCrew();
     const input = { threadIds: [CREW_1], experimental_threads: [] };
     function Sidebar() {
-      const data = adoptAction.useData!(input) as AdoptData | null;
-      return data && (!data.captains.has(CAPTAIN_A) || data.crewOf[CREW_1] === null) ? (
+      const d = adoptAction.useData!(input) as AdoptData | null;
+      return d && (!d.captains.has(CAPTAIN_A) || d.crewOf[CREW_1] === null) ? (
         <span>Membership checked</span>
       ) : null;
     }
@@ -388,28 +366,12 @@ test.each(["crew removed", "Captain archived"])(
       pluginId: "captain",
       rpc: {
         captains: () => ({ ids: [reason === "crew removed" ? CAPTAIN_A : CAPTAIN_B] }),
-        crewOf: () =>
-          reason === "crew removed"
-            ? { [CREW_1]: null }
-            : deferred<Record<string, string | null>>().promise,
+        crewOf: () => (reason === "crew removed" ? { [CREW_1]: null } : pendingCrewOf()),
       },
     });
     await screen.findByText("Membership checked");
     sidebar.unmount();
-    renderHeader(CREW_1, { crewOf: deferred<Record<string, string | null>>().promise });
-    expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+    renderHeader(CREW_1, { crewOf: pendingCrewOf() });
+    expect(bar(CREW_1).isEmpty).toBe(true);
   },
 );
-
-test("drops the previous Captain's hint without waiting for crewOf", async () => {
-  await visitCrew();
-  const { calls, slot } = renderHeader(CREW_1, {
-    captains: [CAPTAIN_B],
-    crewOf: deferred<Record<string, string | null>>().promise,
-  });
-  await waitFor(() => expect(calls.some((call) => call.method === "crewOf")).toBe(true));
-  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
-  slot.unmount();
-  renderHeader(CREW_1);
-  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
-});

@@ -33,14 +33,16 @@ import {
   type CaptainHost,
 } from "../../test/test-host.ts";
 
-const DEFAULT_REPO = "smsunarto/bb-plugins";
+const REPO = "smsunarto/bb-plugins";
+const DIRECT = "Target branch: main\nRemote: direct ship\n";
+const PR_DESC = "Target branch: main\nRemote: yes\n";
 const failWith = (msg: string) => async () => {
   throw new Error(msg);
 };
 const makePr = (
   number: number,
   headSha: string | null,
-  { repo = DEFAULT_REPO, ...rest }: Partial<ShipPullRequest> & { repo?: string } = {},
+  { repo = REPO, ...rest }: Partial<ShipPullRequest> & { repo?: string } = {},
 ): ShipPullRequest => ({
   number,
   title: `PR #${number}`,
@@ -50,28 +52,26 @@ const makePr = (
   headSha,
   ...rest,
 });
-const attachPr = (
-  host: CaptainHost,
-  taskId: string,
-  { url, number, title, state }: Pick<ShipPullRequest, "url" | "number" | "title" | "state">,
-  threadIds: string[] = [],
-) => host.tasks.pullRequests.set(taskId, [{ url, number, title, state, threadIds }]);
+const attachPr = (h: CaptainHost, tid: string, pr: ShipPullRequest, threadIds: string[] = []) =>
+  h.tasks.pullRequests.set(tid, [
+    { url: pr.url, number: pr.number, title: pr.title, state: pr.state, threadIds },
+  ]);
 const makeChecks = (rows: readonly [string, ShipCheckItem["state"], string?][]): ShipChecks => {
   const items = rows.map(([name, state, url]) => ({ name, state, url: url ?? null }));
-  const count = (s: ShipCheckItem["state"]) => items.filter((i) => i.state === s).length;
-  const [passed, pending, failed] = [count("passed"), count("pending"), count("failed")];
-  const status = failed > 0 ? "failed" : pending > 0 ? "pending" : passed > 0 ? "passed" : "none";
+  const n = (s: ShipCheckItem["state"]) => items.filter((i) => i.state === s).length;
+  const [passed, pending, failed] = [n("passed"), n("pending"), n("failed")];
+  const status = failed ? "failed" : pending ? "pending" : passed ? "passed" : "none";
   return { status, passed, pending, failed, total: items.length, items };
 };
 const fileCompare = (
   head: string,
   path: string,
-  extra: { mergeBase?: string; subject?: string; additions?: number; deletions?: number } = {},
+  ex: { mergeBase?: string; subject?: string; additions?: number; deletions?: number } = {},
 ) => {
-  const [additions, deletions] = [extra.additions ?? 4, extra.deletions ?? 1];
+  const [additions, deletions] = [ex.additions ?? 4, ex.deletions ?? 1];
   return baseCompare(head, {
-    ...(extra.mergeBase && { mergeBase: extra.mergeBase }),
-    commits: [{ sha: head, subject: extra.subject ?? `feat: commit ${head.slice(0, 7)}` }],
+    ...(ex.mergeBase && { mergeBase: ex.mergeBase }),
+    commits: [{ sha: head, subject: ex.subject ?? `feat: commit ${head.slice(0, 7)}` }],
     files: [{ path, previousPath: null, status: "modified", additions, deletions, binary: false }],
     totalAdditions: additions,
     totalDeletions: deletions,
@@ -89,20 +89,23 @@ const makeProvider = ({ repoInfo, ...rest }: ProviderOverrides = {}): ShipDataPr
     ...rest,
   });
 const attachThread = (
-  host: CaptainHost,
-  taskId: string,
+  h: CaptainHost,
+  tid: string,
   id: string,
   label: string,
-  o: Partial<Parameters<CaptainHost["addThread"]>[0]> & {
+  {
+    role,
+    roleCaptainId,
+    ...thread
+  }: Partial<Parameters<CaptainHost["addThread"]>[0]> & {
     role?: "implement" | "review";
     roleCaptainId?: string;
   } = {},
 ) => {
-  const { role, roleCaptainId, ...thread } = o;
-  host.addThread({ id, parentThreadId: null, ...thread });
-  host.attach(taskId, id, label);
-  if (role) {
-    host.server.store.putCrewRole({
+  h.addThread({ id, parentThreadId: null, ...thread });
+  h.attach(tid, id, label);
+  if (role)
+    h.server.store.putCrewRole({
       threadId: id,
       captainId: roleCaptainId ?? thread.parentThreadId!,
       role,
@@ -110,25 +113,24 @@ const attachThread = (
       contractSent: true,
       baseBranch: "main",
     });
-  }
 };
-const attachImpl = (host: CaptainHost, cap: string, taskId: string, id: string, branch: string) =>
-  attachThread(host, taskId, id, "Captain Implement · 1", {
+const attachImpl = (h: CaptainHost, cap: string, tid: string, id: string, branch: string) =>
+  attachThread(h, tid, id, "Captain Implement · 1", {
     parentThreadId: cap,
     environmentBranchName: branch,
     role: "implement",
   });
-const readShipReview = (host: CaptainHost, captainId: string, askId = "a1") =>
-  host.callRpc("shipReview", { captainId, askId }) as Promise<ShipReviewResult>;
+const readShipReview = (h: CaptainHost, captainId: string, askId = "a1") =>
+  h.callRpc("shipReview", { captainId, askId }) as Promise<ShipReviewResult>;
 const openShipAsk = (
-  host: CaptainHost,
+  h: CaptainHost,
   captainId: string,
   taskKey: string,
   head: string,
   shipData: Record<string, unknown> | null,
   overrides: Record<string, unknown> = {},
 ) =>
-  host.server.store.openAsk({
+  h.server.store.openAsk({
     captainId,
     kind: "ship",
     taskKey,
@@ -139,22 +141,23 @@ const openShipAsk = (
     text: `Ship ${taskKey}`,
     detail: "Review passed.",
     options: ["Ship", "Hold"],
-    askedAt: host.now(),
+    askedAt: h.now(),
     ...overrides,
   });
 
-async function shipSession(opts: {
+type ShipOpts = {
   provider?: ProviderOverrides;
   repo?: string;
   repoFile?: string | null;
-  taskKey: string;
   title?: string;
   description?: string;
   impl?: readonly [string, string];
   pr?: ShipPullRequest;
   attachPr?: boolean;
-}) {
-  const { pr, taskKey } = opts;
+};
+async function shipSession(num: string, opts: ShipOpts = {}) {
+  const { pr } = opts;
+  const taskKey = `BBPLUGINS-${num}`;
   const session = await captainSession({
     shipData: makeProvider({
       ...(pr && { readPullRequest: async (_r, n) => (n === pr.number ? pr : null) }),
@@ -162,8 +165,7 @@ async function shipSession(opts: {
     }),
   });
   const { host, captainId, as } = session;
-  const repoFile =
-    opts.repoFile === undefined ? `Repo: ${opts.repo ?? DEFAULT_REPO}\n` : opts.repoFile;
+  const repoFile = opts.repoFile === undefined ? `Repo: ${opts.repo ?? REPO}\n` : opts.repoFile;
   if (repoFile !== null) writeDrive(host, captainId, "repos/BBPLUGINS.md", repoFile);
   const task = host.addTask(taskKey, {
     ...(opts.title !== undefined && { title: opts.title }),
@@ -205,19 +207,18 @@ async function shipSession(opts: {
 
 describe("ship-data pure parsers & validators", () => {
   test("validates safe repos, refs, and HTTPS-only PR URLs", () => {
-    expect(isSafeRepo(DEFAULT_REPO)).toBe(true);
+    expect(isSafeRepo(REPO)).toBe(true);
     for (const r of ["-evil/repo", "owner/-repo", "owner/..repo"])
-      expect(isSafeRepo(r), r).toBe(false);
+      expect(isSafeRepo(r)).toBe(false);
     for (const r of ["main", "release/v2.1"]) expect(isSafeRef(r), r).toBe(true);
     for (const r of ["-main", "a/../b", "..", "main/"]) expect(isSafeRef(r), r).toBe(false);
-
-    expect(parseRepoFromPrUrl(`https://github.com/${DEFAULT_REPO}/pull/285`)).toEqual({
-      repo: DEFAULT_REPO,
+    expect(parseRepoFromPrUrl(`https://github.com/${REPO}/pull/285`)).toEqual({
+      repo: REPO,
       number: 285,
     });
     // Non-HTTPS or deep file links are rejected by review-request's parser.
     for (const u of [
-      `http://github.com/${DEFAULT_REPO}/pull/285`,
+      `http://github.com/${REPO}/pull/285`,
       "https://github.com/org/repo/pull/12/files",
       "https://example.com/pull/12",
     ])
@@ -225,8 +226,8 @@ describe("ship-data pure parsers & validators", () => {
   });
 
   test("classifies direct-ship repos and canonical brief Remote: lines", () => {
-    for (const [nameWithOwner, isFork, expected] of [
-      [DEFAULT_REPO, false, true],
+    for (const [nameWithOwner, isFork, want] of [
+      [REPO, false, true],
       ["SMSUNARTO/tools", false, true],
       ["smsunarto/bb", true, false],
       ["Argus-Labs/game-studio", false, true],
@@ -234,52 +235,54 @@ describe("ship-data pure parsers & validators", () => {
       ["argus-labs/game-studio", true, false],
       ["get-bb/bb-plugins", false, false],
     ] as const)
-      expect(isDirectShipRepo({ nameWithOwner, isFork }), nameWithOwner).toBe(expected);
+      expect(isDirectShipRepo({ nameWithOwner, isFork }), nameWithOwner).toBe(want);
     // Missing or non-boolean isFork is never eligible for direct ship.
     for (const v of [undefined, null, 0, "", "false"])
-      expect(
-        isDirectShipRepo({ nameWithOwner: "smsunarto/demo", isFork: v as unknown as boolean }),
-      ).toBe(false);
+      expect(isDirectShipRepo({ nameWithOwner: "smsunarto/demo", isFork: v as never })).toBe(false);
 
     // H1 / L1: accept bare direct ship and captain-brief template tails; reject trailing negations & free-form text.
-    for (const s of [
-      "Target branch: main\nRemote: direct ship\n",
-      "Remote: `direct ship`\n",
-      "Remote: direct-ship.\n",
-      "Remote: direct ship: push the branch; no PR.\n",
-      "Remote: direct ship; no PR\n",
-      "Remote: direct ship (bug fix).\n",
-    ])
-      expect(briefRemoteSaysDirectShip(s), s).toBe(true);
-    for (const s of [
-      "Remote: yes: direct ship to main\n",
-      "Remote: direct ship not allowed\n",
-      "Remote: direct-ship is forbidden here\n",
-      "Remote: direct ship? no, open a PR\n",
-      "Remote: direct ship: not allowed\n",
-      "Remote: no direct ship\n",
-      "Remote: not direct ship, open a PR\n",
-      "Remote: never direct ship\n",
-      "Remote: yes: open a PR\n",
+    const rem = (line: string) => `Remote: ${line}\n`;
+    const yes = [
+      DIRECT,
+      ...[
+        "`direct ship`",
+        "direct-ship.",
+        "direct ship: push the branch; no PR.",
+        "direct ship; no PR",
+        "direct ship (bug fix).",
+      ].map(rem),
+    ];
+    for (const s of yes) expect(briefRemoteSaysDirectShip(s), s).toBe(true);
+    const no = [
+      ...[
+        "yes: direct ship to main",
+        "direct ship not allowed",
+        "direct-ship is forbidden here",
+        "direct ship? no, open a PR",
+        "direct ship: not allowed",
+        "no direct ship",
+        "not direct ship, open a PR",
+        "never direct ship",
+        "yes: open a PR",
+      ].map(rem),
       "This repo uses direct ship.\nRemote: push branch\n",
       "```md\nRemote: direct ship\n```\n",
-    ])
-      expect(briefRemoteSaysDirectShip(s), s).toBe(false);
-
+    ];
+    for (const s of no) expect(briefRemoteSaysDirectShip(s), s).toBe(false);
     expect(parseBriefTargetBranch("Target branch: main. Review diffs against it.")).toBe("main");
     expect(parseBriefTargetBranch("Target branch: `release/v2`\n")).toBe("release/v2");
   });
 
   test("counts review rounds from Review threads' Final comments or Captain Verdict comments", () => {
-    const reviewThreads = new Set(["thr_rev"]);
+    const rev = new Set(["thr_rev"]);
     const msg = (body: string, threadId: string) => ({ body, kind: "agent", threadId });
     const comments = [
       msg("Final: implemented feature", "thr_impl"),
       msg("Final: 3 findings", "thr_rev"),
       msg("Final: 0 findings", "thr_rev"),
     ];
-    expect(countReviewRounds("passed", reviewThreads, comments)).toBe(2);
-    expect(countReviewRounds("skipped", reviewThreads, comments)).toBe(0);
+    expect(countReviewRounds("passed", rev, comments)).toBe(2);
+    expect(countReviewRounds("skipped", rev, comments)).toBe(0);
     expect(
       countReviewRounds("passed", new Set(), [
         msg("Verdict: review findings at aaa. Fix bug.", "thr_cap"),
@@ -303,13 +306,11 @@ describe("ship-data pure parsers & validators", () => {
     );
     expect(passed).toMatchObject({ status: "passed", passed: 3, pending: 0, failed: 0, total: 3 });
     expect(passed.items[1]?.url).toBeNull();
-    for (const [conclusion, expected] of [
+    for (const [c, want] of [
       ["success", { status: "pending", passed: 1, pending: 1, failed: 0, total: 2 }],
       ["failure", { status: "failed", passed: 0, pending: 1, failed: 1, total: 2 }],
     ] as const)
-      expect(summarizeChecks([run("Lint", conclusion), run("Test", null)], [])).toMatchObject(
-        expected,
-      );
+      expect(summarizeChecks([run("Lint", c), run("Test", null)], [])).toMatchObject(want);
   });
 
   test("parseExactHeadPullRequest matches only exact headRefOid and never falls back to list[0]", () => {
@@ -317,20 +318,16 @@ describe("ship-data pure parsers & validators", () => {
     const rawPr = (number: number, headRefOid: string, title: string) => ({
       number,
       title,
-      url: `https://github.com/${DEFAULT_REPO}/pull/${number}`,
+      url: `https://github.com/${REPO}/pull/${number}`,
       state: "OPEN",
       isDraft: false,
       baseRefName: "main",
       headRefOid,
     });
-    const unrelated = rawPr(10, "b".repeat(40), "Unrelated PR");
-    expect(parseExactHeadPullRequest(JSON.stringify([unrelated]), head)).toBeNull();
-    expect(
-      parseExactHeadPullRequest(
-        JSON.stringify([unrelated, rawPr(11, head.toUpperCase(), "Exact match")]),
-        head,
-      )?.number,
-    ).toBe(11);
+    const other = rawPr(10, "b".repeat(40), "Unrelated PR");
+    expect(parseExactHeadPullRequest(JSON.stringify([other]), head)).toBeNull();
+    const list = JSON.stringify([other, rawPr(11, head.toUpperCase(), "Exact match")]);
+    expect(parseExactHeadPullRequest(list, head)?.number).toBe(11);
   });
 
   test("readRepoInfo validates gh JSON output and rejects missing or non-boolean isFork", async () => {
@@ -338,10 +335,10 @@ describe("ship-data pure parsers & validators", () => {
     const origPath = process.env["PATH"] ?? "";
     const provider = createShipDataProvider();
     const readWith = (extra = "") => {
-      const ghPath = join(binDir, "gh");
-      const payload = `{"nameWithOwner":"smsunarto/demo",${extra}"defaultBranchRef":{"name":"main"}}`;
-      writeFileSync(ghPath, `#!/bin/sh\nprintf '%s\\n' '${payload}'\n`);
-      chmodSync(ghPath, 0o755);
+      const gh = join(binDir, "gh");
+      const json = `{"nameWithOwner":"smsunarto/demo",${extra}"defaultBranchRef":{"name":"main"}}`;
+      writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' '${json}'\n`);
+      chmodSync(gh, 0o755);
       return provider.readRepoInfo("smsunarto/demo", AbortSignal.timeout(5_000));
     };
     try {
@@ -364,19 +361,19 @@ describe("ship-data pure parsers & validators", () => {
 describe("snapshot-only shipReview", () => {
   test("captures snapshot once and review() never re-fetches compare", async () => {
     const [head1, head2, mergeBase] = ["1".repeat(40), "2".repeat(40), "9".repeat(40)];
-    let livePrHead = head1;
-    let checksFail = false;
+    let [livePrHead, checksFail] = [head1, false];
     let liveChecks = makeChecks([
-      ["Lint", "passed", `https://github.com/${DEFAULT_REPO}/runs/1`],
-      ["Test", "passed", `https://github.com/${DEFAULT_REPO}/runs/2`],
+      ["Lint", "passed", `https://github.com/${REPO}/runs/1`],
+      ["Test", "passed", `https://github.com/${REPO}/runs/2`],
     ]);
     const compareCalls: { repo: string; baseRef: string; head: string }[] = [];
-    const draftPr = (headSha: string, number = 285) =>
-      makePr(number, headSha, { title: "feat(captain): show ship diff", state: "draft" });
+    const draftPr = (sha: string, n = 285) =>
+      makePr(n, sha, { title: "feat(captain): show ship diff", state: "draft" });
 
-    const { host, captainId, task, expectShipOk, shipReview } = await shipSession({
+    const { host, captainId, task, expectShipOk, shipReview } = await shipSession("1", {
+      title: "Ship ask review",
       provider: {
-        readPullRequest: async (_repo, number) => draftPr(livePrHead, number),
+        readPullRequest: async (_r, n) => draftPr(livePrHead, n),
         async readCompare(repo, baseRef, head) {
           compareCalls.push({ repo, baseRef, head });
           expect(head).toBe(head1);
@@ -387,14 +384,12 @@ describe("snapshot-only shipReview", () => {
             deletions: 2,
           });
         },
-        async readChecks(_repo, head) {
+        async readChecks(_r, head) {
           expect(head).toBe(head1);
           if (checksFail) throw new Error("GitHub 503");
           return liveChecks;
         },
       },
-      taskKey: "BBPLUGINS-1",
-      title: "Ship ask review",
     });
     attachThread(host, task.id, "thr_impl", "Captain Implement · 1", { parentThreadId: captainId });
     attachThread(host, task.id, "thr_rev", "Captain Review · 1", { parentThreadId: captainId });
@@ -404,13 +399,14 @@ describe("snapshot-only shipReview", () => {
 
     await expectShipOk(head1);
     // Capture ran readCompare once.
-    expect(compareCalls).toEqual([{ repo: DEFAULT_REPO, baseRef: "main", head: head1 }]);
+    expect(compareCalls).toEqual([{ repo: REPO, baseRef: "main", head: head1 }]);
 
     // `asks` returns a slim preview (counts only, no commits/files arrays).
     const asks = (await host.callRpc("asks", { captainId })) as {
       items: { ship?: Record<string, unknown> }[];
     };
-    expect(asks.items[0]?.ship).toMatchObject({
+    const ship = asks.items[0]?.ship;
+    expect(ship).toMatchObject({
       path: "pr",
       head: head1,
       commitCount: 1,
@@ -418,8 +414,8 @@ describe("snapshot-only shipReview", () => {
       reviewRounds: 2,
       taskTitle: "Ship ask review",
     });
-    expect(asks.items[0]?.ship).not.toHaveProperty("commits");
-    expect(asks.items[0]?.ship).not.toHaveProperty("files");
+    expect(ship).not.toHaveProperty("commits");
+    expect(ship).not.toHaveProperty("files");
 
     // Even if PR moves to head2 and task's Drive/PR state mutates, review() never re-runs compare!
     livePrHead = head2;
@@ -435,7 +431,7 @@ describe("snapshot-only shipReview", () => {
     expect(review.summary).toMatchObject({
       head: head1,
       mergeBase,
-      repo: DEFAULT_REPO,
+      repo: REPO,
       headMoved: { currentHead: head2, source: "pr" },
       checksStale: false,
       checks: { status: "failed" },
@@ -451,12 +447,13 @@ describe("snapshot-only shipReview", () => {
       checksStale: true,
       checksCapturedAt: expect.any(Number),
     });
+    const okChecks = makeChecks([
+      ["Lint", "passed"],
+      ["Test", "passed"],
+    ]);
     expect(
       isShipCaution({
-        checks: makeChecks([
-          ["Lint", "passed"],
-          ["Test", "passed"],
-        ]),
+        checks: okChecks,
         checksStale: true,
         headMoved: null,
         unavailableReason: null,
@@ -465,40 +462,33 @@ describe("snapshot-only shipReview", () => {
   });
 
   test("direct-path reads crew branch from real SDK threads.list environmentBranchName and detects headMoved", async () => {
-    const [recordedHead, movedHead] = ["a".repeat(40), "b".repeat(40)];
-    let remoteBranchHead: string | null = recordedHead;
-    const { expectShipOk, expectShipRefused, shipReview } = await shipSession({
-      provider: {
-        readCompare: async (_repo, _base, head) => fileCompare(head, "reviewed.ts"),
-        readBranchHead: async (_repo, branch) => (
-          expect(branch).toBe("crew/bbp-158"),
-          remoteBranchHead
-        ),
-      },
-      taskKey: "BBPLUGINS-2",
+    const [head, moved] = ["a".repeat(40), "b".repeat(40)];
+    let branchHead: string | null = head;
+    const { expectShipOk, expectShipRefused, shipReview } = await shipSession("2", {
       title: "Direct ship test",
-      description: "Target branch: main\nRemote: direct ship\n",
+      description: DIRECT,
       // Real SDK shape: `environmentBranchName` on threads.list (no made-up `environment.cwd`).
       impl: ["thr_impl_direct", "crew/bbp-158"],
+      provider: {
+        readCompare: async (_r, _b, h) => fileCompare(h, "reviewed.ts"),
+        readBranchHead: async (_r, b) => (expect(b).toBe("crew/bbp-158"), branchHead),
+      },
     });
-
     // If crew branch is NOT pushed yet, verdict --ship refuses with crew-branch-missing!
-    remoteBranchHead = null;
-    await expectShipRefused(recordedHead, "crew-branch-missing");
-
+    branchHead = null;
+    await expectShipRefused(head, "crew-branch-missing");
     // Once pushed, verdict --ship succeeds and records `crewBranch` in snapshot.
-    remoteBranchHead = recordedHead;
-    await expectShipOk(recordedHead);
-
+    branchHead = head;
+    await expectShipOk(head);
     // Crew branch advances past recordedHead -> shipReview reports headMoved while keeping recordedHead files.
-    remoteBranchHead = movedHead;
+    branchHead = moved;
     const review = await shipReview();
     expect(review.summary).toMatchObject({
       path: "direct",
       pr: null,
       crewBranch: "crew/bbp-158",
-      head: recordedHead,
-      headMoved: { currentHead: movedHead, source: "branch" },
+      head,
+      headMoved: { currentHead: moved, source: "branch" },
     });
     expect(review.summary!.files.map((f) => f.path)).toEqual(["reviewed.ts"]);
   });
@@ -506,24 +496,21 @@ describe("snapshot-only shipReview", () => {
   test("shipReview distinguishes liveHead matched, unknown (failed or missing headSha), and moved", async () => {
     const [head1, head2] = ["1".repeat(40), "2".repeat(40)];
     let prMode: "matched" | "throw" | "null" | "no-sha" | "moved" = "matched";
-    const { host, expectShipOk, shipReview } = await shipSession({
+    const { host, expectShipOk, shipReview } = await shipSession("3", {
       pr: makePr(285, head1, { title: "Live head state test" }),
+      title: "Live head state test",
+      description: PR_DESC,
       provider: {
         readPullRequest: async () => {
           if (prMode === "throw") throw new Error("gh api timeout");
           if (prMode === "null") return null;
-          return makePr(285, prMode === "no-sha" ? null : prMode === "moved" ? head2 : head1, {
-            title: "Live head state test",
-          });
+          const sha = prMode === "no-sha" ? null : prMode === "moved" ? head2 : head1;
+          return makePr(285, sha, { title: "Live head state test" });
         },
         readCompare: async () => fileCompare(head1, "plugins/captain/src/a.ts"),
       },
-      taskKey: "BBPLUGINS-3",
-      title: "Live head state test",
-      description: "Target branch: main\nRemote: yes\n",
     });
     await expectShipOk(head1);
-
     for (const [mode, liveHead, headMoved] of [
       ["matched", "matched", null],
       ["throw", "unknown", null],
@@ -534,71 +521,67 @@ describe("snapshot-only shipReview", () => {
       prMode = mode;
       host.setNow(host.now() + 20_000);
       const res = await shipReview();
-      expect(res.liveHead, mode).toBe(liveHead);
-      expect(res.summary?.headMoved, mode).toEqual(headMoved);
+      expect([res.liveHead, res.summary?.headMoved], mode).toEqual([liveHead, headMoved]);
     }
   });
 
   test("review result cache eviction stays independent of retained check history after TTL expiry", async () => {
-    const passing = makeChecks([["Test", "passed"]]);
-    const failing = makeChecks([["Test", "failed"]]);
-    let [readChecksCalls, offline, firstAskFails] = [0, false, false];
-    const headOf = (index: number) => index.toString(16).padStart(40, "0");
+    const [passing, failing] = [makeChecks([["Test", "passed"]]), makeChecks([["Test", "failed"]])];
+    let [calls, offline, firstFails] = [0, false, false];
+    const headOf = (i: number) => i.toString(16).padStart(40, "0");
 
     const { host, captainId } = await captainSession({
       shipData: makeProvider({
-        readBranchHead: async (_repo, branch) => headOf(Number(branch.replace("crew/t", ""))),
-        readChecks: async (_repo, head) => {
-          readChecksCalls += 1;
+        readBranchHead: async (_r, b) => headOf(Number(b.replace("crew/t", ""))),
+        readChecks: async (_r, h) => {
+          calls += 1;
           if (offline) throw new Error("GitHub offline");
-          return firstAskFails && head === headOf(1) ? failing : passing;
+          return firstFails && h === headOf(1) ? failing : passing;
         },
       }),
     });
+    const baseData = {
+      path: "direct",
+      targetBranch: "main",
+      repo: REPO,
+      pr: null,
+      verdict: "passed",
+      reviewRounds: 1,
+      note: null,
+      checks: passing,
+      checksCapturedAt: host.now(),
+      checksStale: false,
+      headMoved: null,
+      unavailableReason: null,
+      diffAvailable: true,
+    };
     const askIds = Array.from({ length: 65 }, (_, idx) => {
-      const i = idx + 1;
-      const head = headOf(i);
+      const [i, head] = [idx + 1, headOf(idx + 1)];
       return openShipAsk(host, captainId, `BBPLUGINS-${i}`, head, {
+        ...baseData,
         ...baseCompare(head, { commits: [{ sha: head, subject: `feat: task ${i}` }] }),
-        path: "direct",
         head,
-        targetBranch: "main",
-        repo: DEFAULT_REPO,
         crewBranch: `crew/t${i}`,
-        pr: null,
-        verdict: "passed",
-        reviewRounds: 1,
-        note: null,
-        checks: passing,
-        checksCapturedAt: host.now(),
-        checksStale: false,
-        headMoved: null,
-        unavailableReason: null,
-        diffAvailable: true,
       }).id;
     });
-    const read = (idx: number) => readShipReview(host, captainId, askIds[idx]!);
+    const read = (i: number) => readShipReview(host, captainId, askIds[i]!);
 
     // Prime 64 asks with passing checks.
     for (let i = 0; i < 64; i += 1) await read(i);
-    expect(readChecksCalls).toBe(64);
-
+    expect(calls).toBe(64);
     // Expire the 20s cache window, refresh the first ask with failed CI, then read the 65th ask.
     host.setNow(host.now() + 21_000);
-    firstAskFails = true;
+    firstFails = true;
     expect((await read(0)).summary!.checks.status).toBe("failed");
-    expect(readChecksCalls).toBe(65);
     await read(64);
-    expect(readChecksCalls).toBe(66);
-
+    expect(calls).toBe(66);
     // Disconnect provider and revisit the first ask immediately: must hit fresh cache (no 67th read).
     offline = true;
     expect((await read(0)).summary).toMatchObject({
       checks: { status: "failed" },
       checksStale: false,
     });
-    expect(readChecksCalls).toBe(66);
-
+    expect(calls).toBe(66);
     // Even after TTL expires while offline, retained check history keeps the failed status (never older passing snapshot).
     host.setNow(host.now() + 21_000);
     expect((await read(0)).summary).toMatchObject({
@@ -614,31 +597,23 @@ describe("fail-closed verdict --ship classification", () => {
     const expectPrPath = async (
       repo: string,
       pr: ShipPullRequest,
-      taskKey: string,
+      num: string,
       extra: string[] = [],
     ) => {
-      const { ask, expectShipOk } = await shipSession({
-        repo,
-        pr,
-        taskKey,
-        description: "Target branch: main\nRemote: direct ship\n",
-      });
+      const { ask, expectShipOk } = await shipSession(num, { repo, pr, description: DIRECT });
       await expectShipOk(head, ...extra);
       expect(ask()).toMatchObject({ shipPath: "pr", options: ["Ship", "Hold"] });
       expect(ask()?.detail).toContain(`Ships PR #${pr.number} into main.`);
     };
-
-    await expectPrPath(
-      "get-bb/bb-plugins",
-      makePr(285, head, { repo: "get-bb/bb-plugins", title: "Show work to review" }),
-      "BBPLUGINS-10",
-      ["--reason", "Direct ship to main."],
-    );
-    for (const repo of [DEFAULT_REPO, "Argus-Labs/game-studio"]) {
-      const { ask, snapshot, expectShipOk } = await shipSession({
+    const ext = "get-bb/bb-plugins";
+    await expectPrPath(ext, makePr(285, head, { repo: ext, title: "Show work to review" }), "10", [
+      "--reason",
+      "Direct ship to main.",
+    ]);
+    for (const repo of [REPO, "Argus-Labs/game-studio"]) {
+      const { ask, snapshot, expectShipOk } = await shipSession("11", {
         repo,
         provider: { readBranchHead: async () => head },
-        taskKey: "BBPLUGINS-11",
         description: "Target branch: main\nRemote: direct ship: push the branch; no PR.\n",
         impl: ["thr_impl_direct_ok", "crew/direct-ok"],
       });
@@ -649,23 +624,18 @@ describe("fail-closed verdict --ship classification", () => {
       expect(snapshot().note, repo).toBeNull();
     }
     // L6: direct-ship repo WITH an open PR classifies as PR (not direct).
-    await expectPrPath(
-      DEFAULT_REPO,
-      makePr(301, head, { title: "Open PR on personal repo" }),
-      "BBPLUGINS-12",
-    );
+    await expectPrPath(REPO, makePr(301, head, { title: "Open PR on personal repo" }), "12");
   });
 
   test("L4: reviewRounds includes the current verdict --ship call when counting from verdict comments", async () => {
     const head = "d".repeat(40);
-    const { as, snapshot, expectShipOk } = await shipSession({
+    const { as, snapshot, expectShipOk } = await shipSession("15", {
       provider: { readBranchHead: async () => head },
-      taskKey: "BBPLUGINS-15",
-      description: "Target branch: main\nRemote: direct ship\n",
+      description: DIRECT,
       impl: ["thr_impl_r2", "crew/r2"],
     });
     expect(
-      (await as(["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge case"]))
+      (await as(["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge"]))
         .exitCode,
     ).toBe(0);
     await expectShipOk(head, "--reason", "clean");
@@ -682,27 +652,24 @@ describe("fail-closed verdict --ship classification", () => {
       options: ["Merge", "Hold"],
     });
     const review = await readShipReview(host, captainId, ask.id);
-    expect(review.summary).toBeNull();
-    expect(review.unavailableReason).toBeTruthy();
+    expect([review.summary, Boolean(review.unavailableReason)]).toEqual([null, true]);
   });
 
   test("fork owned by smsunarto ships by PR to parent and refuses without an open PR", async () => {
     const head = "c".repeat(40);
     const pr = makePr(77, head, { repo: "get-bb/bb", title: "Upstream fix" });
-    const { host, task, ask, expectShipOk, expectShipRefused } = await shipSession({
+    const repoInfo = {
+      nameWithOwner: "smsunarto/bb",
+      isFork: true,
+      parent: "get-bb/bb",
+      defaultBranch: "main",
+    };
+    const { host, task, ask, expectShipOk, expectShipRefused } = await shipSession("12", {
       repo: "smsunarto/bb",
       pr,
       attachPr: false,
-      provider: {
-        repoInfo: {
-          nameWithOwner: "smsunarto/bb",
-          isFork: true,
-          parent: "get-bb/bb",
-          defaultBranch: "main",
-        },
-      },
-      taskKey: "BBPLUGINS-12",
-      description: "Target branch: main\nRemote: direct ship\n",
+      provider: { repoInfo },
+      description: DIRECT,
     });
     await expectShipRefused(head, "is a fork (ships by PR to get-bb/bb)");
     attachPr(host, task.id, pr);
@@ -711,8 +678,8 @@ describe("fail-closed verdict --ship classification", () => {
   });
 
   describe("pull request lookups Tasks could not read", () => {
-    const UNREAD_HEAD = "f".repeat(40);
-    const UNREAD_PR = makePr(310, UNREAD_HEAD, { title: "Implement PR" });
+    const HEAD = "f".repeat(40);
+    const PR = makePr(310, HEAD, { title: "Implement PR" });
     type UnreadSetup = (h: CaptainHost, c: string, t: string) => string[];
     const rev =
       (id: string, archived: boolean, extra: string[] = []): UnreadSetup =>
@@ -728,18 +695,17 @@ describe("fail-closed verdict --ship classification", () => {
       (id: string, o?: { deletedAt?: number; withPr?: boolean; fault?: Error }): UnreadSetup =>
       (h, _c, t) => {
         attachThread(h, t, id, "Freeform", o?.deletedAt ? { deletedAt: o.deletedAt } : {});
-        if (o?.withPr) attachPr(h, t, UNREAD_PR, ["thr_impl"]);
+        if (o?.withPr) attachPr(h, t, PR, ["thr_impl"]);
         if (o?.fault) h.threadFaults.get = o.fault;
         return [id];
       };
     /** A task with its Implement thread's PR #310 attached, on a repo that ships by PR. */
     const prTask = (num: string, provider: Partial<ShipDataProvider> = {}) =>
-      shipSession({
-        pr: UNREAD_PR,
+      shipSession(num, {
+        pr: PR,
         attachPr: false,
         provider,
-        taskKey: `BBPLUGINS-${num}`,
-        description: "Target branch: main\nRemote: yes\n",
+        description: PR_DESC,
         impl: ["thr_impl", "crew/impl"],
       });
 
@@ -766,25 +732,28 @@ describe("fail-closed verdict --ship classification", () => {
         },
       ],
       ["soft-deleted thread bb still returns", "66", true, free("thr_gone", { deletedAt: 4_000 })],
-    ])("ignores unread %s and ships PR #310", async (_name, num, shouldAttachPr, setup) => {
+    ])("ignores unread %s and ships PR #310", async (_name, num, withPr, setup) => {
       const { host, captainId, task, ask, expectShipOk } = await prTask(
         num,
-        shouldAttachPr ? {} : { findPullRequestForHead: async () => UNREAD_PR },
+        withPr ? {} : { findPullRequestForHead: async () => PR },
       );
-      if (shouldAttachPr) attachPr(host, task.id, UNREAD_PR, ["thr_impl"]);
+      if (withPr) attachPr(host, task.id, PR, ["thr_impl"]);
       host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
-      expect((await expectShipOk(UNREAD_HEAD)).stderr).toBe("");
+      expect((await expectShipOk(HEAD)).stderr).toBe("");
       expect(ask()).toMatchObject({ shipPath: "pr" });
       expect(ask()?.detail).toContain("Ships PR #310 into main.");
     });
 
+    const unavail = (id: string, rest: string) =>
+      `pull request lookup unavailable for ${id}, ${rest}`;
+    const err500 = Object.assign(new Error("bb answered 500"), { status: 500 });
     test.each<readonly [string, string, UnreadSetup, readonly string[], readonly string[]]>([
       [
         "Implement thread",
         "63",
         rev("thr_old_review", true, ["thr_impl"]),
         [
-          "pull request lookup unavailable for thr_impl, BBPLUGINS-63's Implement thread",
+          unavail("thr_impl", "BBPLUGINS-63's Implement thread"),
           "wake thr_impl's host so Tasks can read its PR",
           "bb tasks detach BBPLUGINS-63 --thread thr_impl",
         ],
@@ -793,12 +762,9 @@ describe("fail-closed verdict --ship classification", () => {
       [
         "thread bb cannot read",
         "67",
-        free("thr_unread", {
-          withPr: true,
-          fault: Object.assign(new Error("bb answered 500"), { status: 500 }),
-        }),
+        free("thr_unread", { withPr: true, fault: err500 }),
         [
-          "pull request lookup unavailable for thr_unread, and bb could not read the thread (bb answered 500)",
+          unavail("thr_unread", "and bb could not read the thread (bb answered 500)"),
           "bb could not read thr_unread; if it can't own the change, detach it: bb tasks detach BBPLUGINS-67 --thread thr_unread",
         ],
         ["wake"],
@@ -807,40 +773,30 @@ describe("fail-closed verdict --ship classification", () => {
         "live thread outside crew",
         "64",
         free("thr_outsider", { withPr: true }),
-        [
-          "pull request lookup unavailable for thr_outsider, a live thread outside the crew on BBPLUGINS-64",
-        ],
+        [unavail("thr_outsider", "a live thread outside the crew on BBPLUGINS-64")],
         [],
       ],
-    ])(
-      "refuses unread %s without mutating state",
-      async (_name, num, setup, expectIn, expectOut) => {
-        const { host, captainId, task, expectShipRefused } = await prTask(num);
-        host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
-        await expectShipRefused(UNREAD_HEAD, expectIn, expectOut);
-      },
-    );
+    ])("refuses unread %s without mutating state", async (_n, num, setup, expectIn, expectOut) => {
+      const { host, captainId, task, expectShipRefused } = await prTask(num);
+      host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
+      await expectShipRefused(HEAD, expectIn, expectOut);
+    });
   });
 
   describe("fails closed on every error path without mutating Tasks or opening an ask", () => {
-    const FAIL_HEAD = "e".repeat(40);
-    const FAIL_BRANCH: ProviderOverrides = { readBranchHead: async () => FAIL_HEAD };
-    const NEGATED_REMOTE_ERR = 'brief Remote: line does not affirm "direct ship"';
-    type FailOpts = {
-      repoFile?: string | null;
-      description?: string;
-      provider?: ProviderOverrides;
-      impl?: readonly [string, string];
-      setup?: (host: CaptainHost, taskId: string) => void;
+    const H = "e".repeat(40);
+    const BR: ProviderOverrides = { readBranchHead: async () => H };
+    const NEG = 'brief Remote: line does not affirm "direct ship"';
+    type FailOpts = Pick<ShipOpts, "repoFile" | "description" | "provider" | "impl"> & {
+      setup?: (h: CaptainHost, tid: string) => void;
     };
-    test.each<readonly [string, string, string, FailOpts]>([
-      [
-        "1. listTaskPullRequests throws",
-        "30",
-        "could not read pull requests",
-        { setup: (h) => void h.tasks.failing.add("listTaskPullRequests") },
-      ],
-      [
+    const r = (name: string, num: string, err: string, o: FailOpts = {}) =>
+      [name, num, err, o] as const;
+    test.each([
+      r("1. listTaskPullRequests throws", "30", "could not read pull requests", {
+        setup: (h) => void h.tasks.failing.add("listTaskPullRequests"),
+      }),
+      r(
         "2. unavailableThreadIds names thread",
         "31",
         "pull request lookup unavailable for thr_asleep01",
@@ -848,97 +804,52 @@ describe("fail-closed verdict --ship classification", () => {
           impl: ["thr_asleep01", "crew/asleep"],
           setup: (h, t) => void h.tasks.unavailablePullRequestThreads.set(t, ["thr_asleep01"]),
         },
-      ],
-      [
-        "3. findPullRequestForHead throws",
-        "32",
-        "gh pr list on smsunarto/bb-plugins failed",
-        { provider: { findPullRequestForHead: failWith("gh rate limited") } },
-      ],
-      [
-        "4. attached PR wrong repo",
-        "33",
-        "belongs to other/repo, not smsunarto/bb-plugins",
-        {
-          setup: (h, t) =>
-            void attachPr(h, t, makePr(5, null, { repo: "other/repo", title: "Wrong repo" })),
-        },
-      ],
-      [
-        "5. gh pr view fails on attached PR",
-        "34",
-        "gh pr view #12 on smsunarto/bb-plugins failed",
-        {
-          description: "",
-          provider: { readPullRequest: failWith("gh pr view 500") },
-          setup: (h, t) => void attachPr(h, t, makePr(12, null, { title: "Unverified" })),
-        },
-      ],
-      [
-        "6. readCompare snapshot fails",
-        "35",
-        "cannot capture ship snapshot",
-        {
-          impl: ["thr_impl_cmp_fail", "crew/cmp-fail"],
-          provider: { ...FAIL_BRANCH, readCompare: failWith("404 commit not found on remote") },
-        },
-      ],
-      [
-        "7a. M1 crewSnapshot fails",
-        "351",
-        "could not read crew threads",
-        {
-          impl: ["thr_impl_m1", "crew/x"],
-          provider: FAIL_BRANCH,
-          setup: (h) => void h.tasks.failing.add("crewSnapshot"),
-        },
-      ],
-      [
-        "7b. M1 no Implement crew branch",
-        "352",
-        "has no Implement crew branch",
-        { provider: FAIL_BRANCH },
-      ],
-      ...(
-        [
-          ["8a", "36", "no direct ship"],
-          ["8b", "361", "direct ship not allowed"],
-          ["8c", "362", "direct ship? no, open a PR"],
-        ] as const
-      ).map(([tag, num, text]): [string, string, string, FailOpts] => [
-        `${tag}. BBPLUGINS-${num} negated Remote`,
-        num,
-        NEGATED_REMOTE_ERR,
-        { description: `Remote: ${text}\n` },
-      ]),
-      [
-        "9a. BBPLUGINS-37 missing Repo",
-        "37",
-        "has no Repo: <owner>/<repo> line",
-        { repoFile: null },
-      ],
-      [
-        "9b. BBPLUGINS-38 multiple Repo",
-        "38",
-        "has 2 Repo: lines",
-        { repoFile: "Repo: smsunarto/a\nRepo: smsunarto/b\n" },
-      ],
-      [
-        "9c. BBPLUGINS-39 gh repo view fail",
-        "39",
-        "gh repo view",
-        { provider: { repoInfo: new Error("gh auth failed") } },
-      ],
-    ])("%s", async (_name, num, expectedErr, opts) => {
-      const { host, task, expectShipRefused } = await shipSession({
-        taskKey: `BBPLUGINS-${num}`,
-        repoFile: opts.repoFile,
-        description: opts.description ?? "Remote: direct ship\n",
-        provider: opts.provider,
-        impl: opts.impl,
+      ),
+      r("3. findPullRequestForHead throws", "32", `gh pr list on ${REPO} failed`, {
+        provider: { findPullRequestForHead: failWith("gh rate limited") },
+      }),
+      r("4. attached PR wrong repo", "33", `belongs to other/repo, not ${REPO}`, {
+        setup: (h, t) =>
+          void attachPr(h, t, makePr(5, null, { repo: "other/repo", title: "Wrong repo" })),
+      }),
+      r("5. gh pr view fails on attached PR", "34", `gh pr view #12 on ${REPO} failed`, {
+        description: "",
+        provider: { readPullRequest: failWith("gh pr view 500") },
+        setup: (h, t) => void attachPr(h, t, makePr(12, null, { title: "Unverified" })),
+      }),
+      r("6. readCompare snapshot fails", "35", "cannot capture ship snapshot", {
+        impl: ["thr_impl_cmp_fail", "crew/cmp-fail"],
+        provider: { ...BR, readCompare: failWith("404 commit not found on remote") },
+      }),
+      r("7a. M1 crewSnapshot fails", "351", "could not read crew threads", {
+        impl: ["thr_impl_m1", "crew/x"],
+        provider: BR,
+        setup: (h) => void h.tasks.failing.add("crewSnapshot"),
+      }),
+      r("7b. M1 no Implement crew branch", "352", "has no Implement crew branch", { provider: BR }),
+      r("8a. BBPLUGINS-36 negated Remote", "36", NEG, { description: "Remote: no direct ship\n" }),
+      r("8b. BBPLUGINS-361 negated Remote", "361", NEG, {
+        description: "Remote: direct ship not allowed\n",
+      }),
+      r("8c. BBPLUGINS-362 negated Remote", "362", NEG, {
+        description: "Remote: direct ship? no, open a PR\n",
+      }),
+      r("9a. BBPLUGINS-37 missing Repo", "37", "has no Repo: <owner>/<repo> line", {
+        repoFile: null,
+      }),
+      r("9b. BBPLUGINS-38 multiple Repo", "38", "has 2 Repo: lines", {
+        repoFile: "Repo: smsunarto/a\nRepo: smsunarto/b\n",
+      }),
+      r("9c. BBPLUGINS-39 gh repo view fail", "39", "gh repo view", {
+        provider: { repoInfo: new Error("gh auth failed") },
+      }),
+    ])("%s", async (_name, num, expectedErr, o) => {
+      const { host, task, expectShipRefused } = await shipSession(num, {
+        ...o,
+        description: o.description ?? "Remote: direct ship\n",
       });
-      opts.setup?.(host, task.id);
-      await expectShipRefused(FAIL_HEAD, expectedErr);
+      o.setup?.(host, task.id);
+      await expectShipRefused(H, expectedErr);
     });
   });
 });

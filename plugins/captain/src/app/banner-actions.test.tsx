@@ -1,29 +1,24 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../contract/queue.ts";
 import { withTaskSessions } from "./banner.tsx";
 import { directActions, formSelector, openLink } from "./banner-actions.tsx";
-import {
-  CAPTAIN,
-  cleanupBannerTest,
-  deferred,
-  loadCaptainSlots,
-  makeAsk,
-  makeBlocked,
-  makeNote,
-  renderCaptainBanner,
-} from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
-const { banner } = await loadCaptainSlots();
+const { CAPTAIN, ui: U } = A;
+const { banner } = await A.loadCaptainSlots();
 Element.prototype.scrollIntoView ??= () => undefined;
 
+const resetForms = () => (
+  A.cleanupBannerTest(),
+  document.body.querySelectorAll("[data-test-form]").forEach((n) => n.remove())
+);
 afterEach(() => {
   vi.useRealTimers();
-  cleanupBannerTest();
+  resetForms();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  document.body.querySelectorAll("[data-test-form]").forEach((node) => node.remove());
 });
 
 const NOW = Date.now();
@@ -38,7 +33,7 @@ const CREW_PANE = {
   layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] },
 };
 
-const signIn: QueueItem = makeAsk({
+const signIn = A.makeAsk({
   id: "a7",
   askKind: "access",
   text: "Sign in to Linear for the issue sync",
@@ -64,9 +59,8 @@ const frameReply = (sequence: number, expiresAt = Date.now() + 60_000) => ({
     title: "Log in — Expo",
   },
 });
-
 const blockerNote = (extra: Partial<NoteItem> = {}): NoteItem =>
-  makeNote({
+  A.makeNote({
     id: "n4",
     noteKind: "blocker",
     text: "Sign in to expo.dev on Dev Mac",
@@ -74,13 +68,8 @@ const blockerNote = (extra: Partial<NoteItem> = {}): NoteItem =>
     since: NOW - 60_000,
     ...extra,
   });
-
-const secretRow = (
-  threadId: string,
-  role: string | null,
-  extra: Partial<BlockedItem> = {},
-): BlockedItem =>
-  makeBlocked({
+const secretRow = (threadId: string, role: string | null, extra: Partial<BlockedItem> = {}) =>
+  A.makeBlocked({
     key: `blocked:pint_${threadId}`,
     threadId,
     title: "Add secrets",
@@ -100,36 +89,36 @@ type RenderItems = {
   crew?: QueueItem[];
   sessions?: { task: string; browser: BrowserSessionRef }[];
 };
-type RenderOpts = {
-  sdk?: unknown;
-  openUrl?: (url: string) => boolean;
-  layout?: { panes: { paneId: string; threadId: string | null; isFocused: boolean }[] };
-};
 
-function render(items: RenderItems, options: RenderOpts = {}) {
-  const sidebarSplitLayout = options.layout && {
-    panes: options.layout.panes.map((p) => ({ ...p, rect: { x: 0, y: 0, width: 0.5, height: 1 } })),
+function render(
+  items: RenderItems,
+  opts: {
+    sdk?: unknown;
+    openUrl?: (url: string) => boolean;
+    layout?: { panes: { paneId: string; threadId: string | null; isFocused: boolean }[] };
+  } = {},
+) {
+  const sidebarSplitLayout = opts.layout && {
+    panes: opts.layout.panes.map((p) => ({ ...p, rect: { x: 0, y: 0, width: 0.5, height: 1 } })),
   };
-  const { slot, inputsOf } = renderCaptainBanner(banner, {
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     asks: items.asks,
     notes: items.notes,
     rpc: {
       crew: () => ({
         items: items.crew ?? [],
-        ...(items.sessions === undefined ? {} : { sessions: items.sessions }),
+        ...(items.sessions !== undefined && { sessions: items.sessions }),
       }),
     },
-    sdk: options.sdk,
-    openUrl: options.openUrl,
+    sdk: opts.sdk,
+    openUrl: opts.openUrl,
     sidebarSplitLayout,
   });
   return { slot, of: inputsOf };
 }
 
-type Slot = ReturnType<typeof render>["slot"];
-
-async function renderCard(items: RenderItems, options: RenderOpts = {}) {
-  const ctx = render(items, options);
+async function renderCard(items: RenderItems, opts?: Parameters<typeof render>[1]) {
+  const ctx = render(items, opts);
   return { ...ctx, card: await ctx.slot.findByTestId("captain-needs-you") };
 }
 
@@ -137,66 +126,52 @@ const buttonNames = (root: HTMLElement) =>
   [...root.querySelectorAll("[data-captain-answer-row] button")].map(
     (b) => b.getAttribute("aria-label") ?? b.textContent,
   );
-const btn = (slot: Slot, name: string | RegExp) => slot.getByRole("button", { name });
-const findBtn = (slot: Slot, name: string | RegExp) => slot.findByRole("button", { name });
-const queryBtn = (slot: Slot, name: string | RegExp) => slot.queryByRole("button", { name });
-const clickBtn = (slot: Slot, name: string | RegExp) => act(() => btn(slot, name).click());
-const expanded = (el: Element) => el.getAttribute("aria-expanded");
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const spyWindowOpen = () => vi.spyOn(window, "open").mockReturnValue(null);
-const expectOpened = (open: ReturnType<typeof spyWindowOpen>, url: string) =>
+const spyOpen = () => vi.spyOn(window, "open").mockReturnValue(null);
+const expectOpened = (open: ReturnType<typeof spyOpen>, url: string) =>
   expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
-const expectSplit = (slot: Slot, threadId = "thr_crew") =>
+const expectSplit = (slot: ReturnType<typeof render>["slot"], threadId = "thr_crew") =>
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "toThread", threadId, options: { split: true } },
   ]);
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs: Record<string, string>,
-  parent?: Element,
-) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-  parent?.append(node);
-  return node;
-}
-
 /** A bb pending form in a composer: collapsed, with its field already in the DOM, as bb keeps it. */
 function pendingForm(composer: Element, testId: string, requestKind?: string) {
-  const form = el(
-    "section",
-    {
-      "data-test-form": "",
-      "data-testid": testId,
-      ...(requestKind ? { "data-request-kind": requestKind } : {}),
-    },
-    composer,
-  );
-  const toggle = el("button", { "aria-expanded": "false" }, form);
-  toggle.textContent = "Header";
+  const form = document.createElement("section");
+  form.setAttribute("data-test-form", "");
+  form.setAttribute("data-testid", testId);
+  if (requestKind) form.setAttribute("data-request-kind", requestKind);
+  form.innerHTML = `<button aria-expanded="false">Header</button><input id="${testId}-field">`;
+  const toggle = form.querySelector("button")!;
   toggle.addEventListener("click", () => toggle.setAttribute("aria-expanded", "true"));
-  const input = el("input", { id: `${testId}-field` }, form);
-  return { form, toggle, input };
+  composer.append(form);
+  return { form, toggle, input: form.querySelector("input")! };
 }
 
 /** A split pane holding a thread's composer, as bb renders one. */
 function pane(paneId: string) {
-  const root = el("div", { "data-test-form": "", "data-split-pane-id": paneId }, document.body);
-  return el("div", { "data-app-composer": "" }, root);
+  const host = document.createElement("div");
+  host.setAttribute("data-test-form", "");
+  host.setAttribute("data-split-pane-id", paneId);
+  host.innerHTML = "<div data-app-composer></div>";
+  document.body.append(host);
+  return host.firstElementChild!;
 }
 
-const mountSecretForm = (
-  composer: Element = pane("pane-2"),
-  kind = "scott-secrets/secret-request",
-) => pendingForm(composer, "plugin-request-banner", kind);
-
+const mountSecret = (composer: Element = pane("pane-2"), kind = "scott-secrets/secret-request") =>
+  pendingForm(composer, "plugin-request-banner", kind);
 const listed = (
   backend: "desktop" | "local",
   state: "ready" | "closed" = "ready",
   id = SESSION,
-) => ({ id, threadId: "thr_crew", hostId: "host_dev", backend, state, expiresAt: NOW + 1_800_000 });
+) => ({
+  id,
+  threadId: "thr_crew",
+  hostId: "host_dev",
+  backend,
+  state,
+  expiresAt: NOW + 1_800_000,
+});
 
 /** An SDK whose browser-automation `list` and `preview` answer as given. */
 function browserSdk(
@@ -216,7 +191,7 @@ function browserSdk(
         if (args.method === "list") return args.outputSchema.parse(sessions());
         if (args.method === "preview" && preview !== undefined) {
           reads.push(args.signal);
-          if (delayMs > 0) await wait(delayMs);
+          if (delayMs > 0) await U.settle(delayMs);
           return args.outputSchema.parse(preview());
         }
         throw new Error(`no ${args.method}`);
@@ -228,201 +203,196 @@ function browserSdk(
 }
 
 /** Render a local preview whose `list` and `preview` answer at once, counting the preview reads. */
-function renderPreview(preview?: () => unknown) {
-  let sequence = 0;
+function renderPreview(preview?: () => unknown, fakeTimers = false) {
+  if (fakeTimers) vi.useFakeTimers({ shouldAdvanceTime: false });
+  let seq = 0;
   const { sdk, reads } = browserSdk(
     () => [listed("local")],
     {},
-    preview ?? (() => frameReply((sequence += 1))),
+    preview ?? (() => frameReply((seq += 1))),
     0,
   );
   return { ...render({ asks: [localAsk()] }, { sdk }), reads };
 }
 
-const desktopListSdk = () => browserSdk(() => [listed("desktop")]).sdk;
-const crewSecret = () => renderCard({ crew: [secretRow("thr_crew", "Implement")] }, CREW_PANE);
+const desktopTab = (tabId: string, on: boolean) => ({
+  threadId: "thr_crew",
+  presentation: "reveal",
+  tabId,
+  control: on ? { controllerLabel: "Browser Automation", expiresAt: NOW + 1, leaseId: "l" } : null,
+  title: on ? "Log in — Expo" : "",
+  url: on ? "https://expo.dev/login" : "",
+});
+const desktopTabs = (controlled: number) => ({
+  listInstances: async () => ({
+    instances: [{ instanceId: "inst_1", generation: "g1", label: "bb" }],
+  }),
+  listTabs: async () => ({
+    tabs: [
+      desktopTab("tab_other", false),
+      ...Array.from({ length: controlled }, (_, i) => desktopTab(`tab_session_${i}`, true)),
+    ],
+  }),
+});
 
-const desktopTabs = (controlled: number) => {
-  const base = { threadId: "thr_crew", presentation: "reveal" };
-  return {
-    listInstances: async () => ({
-      instances: [{ instanceId: "inst_1", generation: "g1", label: "bb" }],
-    }),
-    listTabs: async () => ({
-      tabs: [
-        { ...base, tabId: "tab_other", control: null, title: "", url: "" },
-        ...Array.from({ length: controlled }, (_, i) => ({
-          ...base,
-          tabId: `tab_session_${i}`,
-          control: { controllerLabel: "Browser Automation", expiresAt: NOW + 1, leaseId: "l" },
-          title: "Log in — Expo",
-          url: "https://expo.dev/login",
-        })),
-      ],
-    }),
-  };
-};
-
-function desktopSdk(sessions: () => unknown[], controlledTabs = 1) {
+function desktopSdk(sessions: () => unknown[], controlled = 1) {
   const revealTab = vi.fn(async () => ({ ok: true }));
   const { sdk } = browserSdk(sessions, {
-    experimental_desktopBrowsers: { ...desktopTabs(controlledTabs), revealTab },
+    experimental_desktopBrowsers: { ...desktopTabs(controlled), revealTab },
   });
   return { sdk, revealTab };
 }
 
-async function renderFailingPreview(onFail?: () => void) {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { sdk } = browserSdk(
-    () => [listed("local")],
-    {},
-    () => {
-      onFail?.();
-      throw new Error("down");
-    },
-  );
-  const ctx = await renderCard({ asks: [localAsk()] }, { sdk });
-  for (let step = 0; step < 6; step += 1) await tick(20_000);
-  return ctx;
-}
+const withLink = (o: Partial<NonNullable<typeof signIn.link>>) =>
+  ({ ...signIn, link: { ...signIn.link!, ...o } }) as QueueItem;
+const blockedCard = (row: BlockedItem, opts?: Parameters<typeof render>[1]) =>
+  renderCard({ crew: [row] }, opts);
+const deskCard = (sdk: unknown) => renderCard({ asks: [localAsk("desktop")] }, { sdk });
 
 const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Remind me later", "Dismiss", "Other…"];
 
-test("an access ask's link is its primary button, showing the host it opens", async () => {
-  const { slot, card } = await renderCard({ asks: [signIn] });
-  const link = btn(slot, "Sign in to Linear linear.app");
+test("an access ask's link is primary with host & O/Enter shortcuts; clicking opens without answering and numbers still answer", async () => {
+  const open = spyOpen();
+  const { slot, card, of } = await renderCard({ asks: [signIn] });
+  const link = U.btn(slot, "Sign in to Linear linear.app");
   expect(buttonNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
   expect(link.getAttribute("aria-keyshortcuts")).toBe("O");
   expect(link.getAttribute("aria-description")).toBe("Opens linear.app");
-  expect(btn(slot, "Done Recommended").getAttribute("aria-keyshortcuts")).toBe("1");
-  expect(btn(slot, "Can't now").getAttribute("aria-keyshortcuts")).toBe("2");
-});
+  expect(U.btn(slot, "Done Recommended").getAttribute("aria-keyshortcuts")).toBe("1");
+  expect(U.btn(slot, "Can't now").getAttribute("aria-keyshortcuts")).toBe("2");
 
-test("clicking the link opens it in the default browser with no opener, and answers nothing", async () => {
-  const open = spyWindowOpen();
-  const { slot, of } = await renderCard({ asks: [signIn] });
-  clickBtn(slot, /Sign in to Linear/u);
+  fireEvent.click(link);
   expectOpened(open, "https://linear.app/login");
   expect(slot.inspection.navigateCalls).toEqual([]);
+  act(() => card.focus());
+  U.key(card, "o");
+  U.key(card, "Enter");
+  expect(open).toHaveBeenCalledTimes(3);
   expect(of("resolveAsk")).toEqual([]);
+  U.key(card, "1");
+  await U.rpcInputs(of, "resolveAsk", [{ askId: "a7", answer: "Done" }]);
 });
 
 test("a bb-browser link goes to bb's openUrl, and falls back to the default browser when bb declines", async () => {
-  const open = spyWindowOpen();
-  const bb = { ...signIn, link: { ...signIn.link!, bbBrowser: true } };
+  const open = spyOpen();
+  const bb = withLink({ bbBrowser: true });
   const first = await renderCard({ asks: [bb] }, { openUrl: () => true });
-  clickBtn(first.slot, /Sign in to Linear/u);
-  expect(first.slot.inspection.navigateCalls).toEqual([
-    { method: "openUrl", url: "https://linear.app/login" },
-  ]);
+  U.clickBtn(first.slot, /Sign in to Linear/u);
+  U.openUrls(first.slot, "https://linear.app/login");
   expect(open).not.toHaveBeenCalled();
   cleanup();
 
-  const declined = await renderCard({ asks: [bb] }, { openUrl: () => false });
-  clickBtn(declined.slot, /Sign in to Linear/u);
+  U.clickBtn(
+    (await renderCard({ asks: [bb] }, { openUrl: () => false })).slot,
+    /Sign in to Linear/u,
+  );
   expectOpened(open, "https://linear.app/login");
 });
 
-test("O and Enter open the link; numbers still answer the options", async () => {
-  const open = spyWindowOpen();
-  const { card, of } = await renderCard({ asks: [signIn] });
-  act(() => card.focus());
-  fireEvent.keyDown(card, { key: "o" });
-  fireEvent.keyDown(card, { key: "Enter" });
-  expect(open).toHaveBeenCalledTimes(2);
-  expect(of("resolveAsk")).toEqual([]);
-  fireEvent.keyDown(card, { key: "1" });
-  await waitFor(() => expect(of("resolveAsk")).toEqual([{ askId: "a7", answer: "Done" }]));
-});
-
 test("a link that is not https or loopback http gives no button and never opens", () => {
-  const open = spyWindowOpen();
+  const open = spyOpen();
   const navigate = { openUrl: vi.fn(() => true) } as never;
   for (const url of ["javascript:alert(1)", "http://evil.example/", "https://u:p@linear.app/"]) {
-    const bad = { ...signIn, link: { ...signIn.link!, url } } as QueueItem;
-    expect(directActions(bad, { navigate, sdk: {} as never })).toEqual([]);
+    expect(directActions(withLink({ url }), { navigate, sdk: {} as never })).toEqual([]);
     openLink({ url, label: "x", bbBrowser: true }, navigate);
   }
   expect(open).not.toHaveBeenCalled();
 });
 
-test("an access ask without a link keeps its first option as the primary button", async () => {
-  const { card } = await renderCard({ asks: [plainAccess as QueueItem] });
-  expect(buttonNames(card)).toEqual(ACCESS_BUTTONS);
-});
+test("access ask without link, blocker note link, colliding label, and look-alike host", async () => {
+  expect(buttonNames((await renderCard({ asks: [plainAccess as QueueItem] })).card)).toEqual(
+    ACCESS_BUTTONS,
+  );
+  cleanup();
 
-test("a blocker note's link comes before Dismiss", async () => {
-  const open = spyWindowOpen();
-  const note = blockerNote({
-    link: { url: "https://expo.dev/login", label: "Sign in to Expo", bbBrowser: false },
+  const open = spyOpen();
+  const noteView = await renderCard({
+    notes: [
+      blockerNote({
+        link: { url: "https://expo.dev/login", label: "Sign in to Expo", bbBrowser: false },
+      }),
+    ],
   });
-  const { slot, card } = await renderCard({ notes: [note] });
-  expect(buttonNames(card).slice(0, 2)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
-  clickBtn(slot, /Sign in to Expo/u);
+  expect(buttonNames(noteView.card).slice(0, 2)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
+  U.clickBtn(noteView.slot, /Sign in to Expo/u);
   expectOpened(open, "https://expo.dev/login");
+  cleanup();
+
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const dup = await renderCard({ asks: [withLink({ label: "Done" })] });
+  expect(buttonNames(dup.card).slice(0, 2)).toEqual(["Donelinear.app", "DoneRecommended"]);
+  expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
+  cleanup();
+
+  const host = "linear.app.accounts-signin.verify.example-evil.com";
+  await renderCard({ asks: [withLink({ url: `https://${host}/login` })] });
+  const chip = document.querySelector<HTMLElement>("[data-captain-link-host]")!;
+  expect([chip.textContent, U.attr(chip, "title")]).toEqual([host, host]);
 });
 
-test("a crew's secret request names its variables and purpose, and focuses its form in the split", async () => {
-  const { toggle, input } = mountSecretForm();
-  const { slot, card } = await crewSecret();
-  expect(card.textContent).toContain("Implement needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
-  expect(card.textContent).toContain("Linear API access for the sync");
-  expect(card.textContent).toContain("Captain never sees the value");
+test("secret and sudo requests show details and focus their forms in split or composer, never another pane", async () => {
+  const crewForm = mountSecret();
+  const crew = await blockedCard(secretRow("thr_crew", "Implement"), CREW_PANE);
+  U.hasText(
+    crew.card,
+    "Implement needs secrets: LINEAR_API_KEY, LINEAR_TEAM",
+    "Linear API access for the sync",
+    "Captain never sees the value",
+  );
   // Named apart from the form's own "Add secrets" submit button.
-  clickBtn(slot, "Go to secret form");
-  expectSplit(slot);
-  await waitFor(() => expect(document.activeElement).toBe(input));
-  expect(expanded(toggle)).toBe("true");
-});
+  U.clickBtn(crew.slot, "Go to secret form");
+  expectSplit(crew.slot);
+  await U.waitFocused(crewForm.input);
+  expect(U.expanded(crewForm.toggle)).toBe("true");
+  resetForms();
 
-test("the Captain's own collapsed secret form opens by its toggle and takes focus", async () => {
-  const { slot, card } = await renderCard({ crew: [secretRow(CAPTAIN, "Captain")] });
-  expect(card.textContent).toContain("Captain needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
+  const cap = await blockedCard(secretRow(CAPTAIN, "Captain"));
+  U.hasText(cap.card, "Captain needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
   // The banner sits in its thread's composer, beside bb's form.
-  const composer = card.parentElement!;
+  const composer = cap.card.parentElement!;
   composer.setAttribute("data-app-composer", "");
-  const { toggle, input } = mountSecretForm(composer);
-  clickBtn(slot, "Go to secret form");
-  await waitFor(() => expect(document.activeElement).toBe(input));
-  expect(expanded(toggle)).toBe("true");
-  expect(slot.inspection.navigateCalls).toEqual([]);
+  const capForm = mountSecret(composer);
+  U.clickBtn(cap.slot, "Go to secret form");
+  await U.waitFocused(capForm.input);
+  expect(U.expanded(capForm.toggle)).toBe("true");
+  expect(cap.slot.inspection.navigateCalls).toEqual([]);
   composer.removeAttribute("data-app-composer");
-});
+  resetForms();
 
-test("outside a composer the Captain's own secret request opens its thread, never another form", async () => {
   // Another thread's form on the page must not take the secret.
-  const { input } = mountSecretForm(pane("pane-9"));
-  const { slot } = await renderCard({ crew: [secretRow(CAPTAIN, "Captain")] });
-  clickBtn(slot, "Go to secret form");
-  expectSplit(slot, CAPTAIN);
-  await wait(250);
-  expect(document.activeElement).not.toBe(input);
+  const other = mountSecret(pane("pane-9"));
+  const outside = await blockedCard(secretRow(CAPTAIN, "Captain"));
+  U.clickBtn(outside.slot, "Go to secret form");
+  expectSplit(outside.slot, CAPTAIN);
+  await U.settle(250);
+  expect(document.activeElement).not.toBe(other.input);
+  resetForms();
+
+  const sudoForm = mountSecret(pane("pane-2"), "scott-secrets/sudo-request");
+  const sudo = await blockedCard(
+    crewRow({
+      key: "blocked:pint_sudo",
+      sudo: { command: "systemctl restart caddy", host: "Dev PC", purpose: "Reload the proxy" },
+    }),
+    CREW_PANE,
+  );
+  U.hasText(
+    sudo.card,
+    "Implement needs sudo: systemctl restart caddy",
+    "on Dev PC",
+    "Captain never sees the password",
+  );
+  U.clickBtn(sudo.slot, "Go to sudo request");
+  await U.waitFocused(sudoForm.input);
 });
 
-test("a sudo approval shows its command and machine, and goes to its form", async () => {
-  const row = crewRow({
-    key: "blocked:pint_sudo",
-    sudo: { command: "systemctl restart caddy", host: "Dev PC", purpose: "Reload the proxy" },
-  });
-  const { input } = mountSecretForm(pane("pane-2"), "scott-secrets/sudo-request");
-  const { slot, card } = await renderCard({ crew: [row] }, CREW_PANE);
-  expect(card.textContent).toContain("Implement needs sudo: systemctl restart caddy");
-  expect(card.textContent).toContain("on Dev PC");
-  expect(card.textContent).toContain("Captain never sees the password");
-  clickBtn(slot, "Go to sudo request");
-  await waitFor(() => expect(document.activeElement).toBe(input));
-});
-
-test("a crew approval's Open thread opens it beside and focuses the approval, not another pane's", async () => {
-  const row = crewRow({
-    key: "blocked:pint_ok",
-    title: "approval: command",
-    interactionKind: "approval",
-  });
-  const elsewhere = pendingForm(pane("pane-1"), "approval-banner");
-  const target = pendingForm(pane("pane-2"), "approval-banner");
-  const { slot } = await renderCard(
-    { crew: [row] },
+test("Open thread focuses its approval form by pane and by place among several", async () => {
+  const [elsewhere, target] = [
+    pendingForm(pane("pane-1"), "approval-banner"),
+    pendingForm(pane("pane-2"), "approval-banner"),
+  ];
+  const split = await blockedCard(
+    crewRow({ key: "blocked:pint_ok", title: "approval: command", interactionKind: "approval" }),
     {
       layout: {
         panes: [
@@ -432,12 +402,31 @@ test("a crew approval's Open thread opens it beside and focuses the approval, no
       },
     },
   );
-  clickBtn(slot, "Open thread");
-  await waitFor(() => expect(document.activeElement).toBe(target.input));
-  expect(expanded(elsewhere.toggle)).toBe("false");
+  U.clickBtn(split.slot, "Open thread");
+  await U.waitFocused(target.input);
+  expect(U.expanded(elsewhere.toggle)).toBe("false");
+  resetForms();
+
+  const composer = pane("pane-2");
+  const [first, second] = [
+    pendingForm(composer, "approval-banner"),
+    pendingForm(composer, "approval-banner"),
+  ];
+  const indexed = await blockedCard(
+    crewRow({
+      key: "blocked:pint_ok1",
+      title: "approval: command 1",
+      interactionKind: "approval",
+      formIndex: 1,
+    }),
+    CREW_PANE,
+  );
+  U.clickBtn(indexed.slot, "Open thread");
+  await U.waitFocused(second.input);
+  expect(U.expanded(first.toggle)).toBe("false");
 });
 
-test("a headless browser session shows its live frame, and its preview can collapse", async () => {
+test("a headless browser session shows its live frame, opens split, and collapses cleanly without connection status", async () => {
   const { sdk } = browserSdk(
     () => [listed("local")],
     {},
@@ -446,21 +435,41 @@ test("a headless browser session shows its live frame, and its preview can colla
   const { slot } = render({ asks: [localAsk()] }, { sdk });
   const image = await slot.findByRole("img", { name: "Live view of Log in — Expo" });
   expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
-  expect(slot.getByRole("figure").textContent).toContain("Live");
-  const open = await findBtn(slot, "Open browser");
+  U.hasText(slot.getByRole("figure"), "Live");
+  const open = await U.findBtn(slot, "Open browser");
   expect(open.className).toContain("bg-(--foreground)");
-  act(() => open.click());
+  fireEvent.click(open);
   await waitFor(() => expectSplit(slot));
-  clickBtn(slot, "Log in — Expo");
+  U.clickBtn(slot, "Log in — Expo");
   expect(slot.queryByRole("img")).toBeNull();
+  U.noText(slot.getByRole("figure"), /Live|Connecting|Reconnecting/u);
+  expect(U.btn(slot, /Show live view/u)).toBeTruthy();
 });
 
-test("a preview that keeps failing stops after five reads and offers Retry", async () => {
+test("a preview that keeps failing stops after five reads, exposes press states, and offers Retry", async () => {
   let reads = 0;
-  const { slot } = await renderFailingPreview(() => (reads += 1));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { sdk } = browserSdk(
+    () => [listed("local")],
+    {},
+    () => {
+      reads += 1;
+      throw new Error("down");
+    },
+  );
+  const { slot } = await renderCard({ asks: [localAsk()] }, { sdk });
+  for (let step = 0; step < 6; step += 1) await tick(20_000);
   expect(reads).toBe(5);
-  expect(slot.getByRole("figure").textContent).toContain("Preview unavailable");
-  clickBtn(slot, "Retry");
+  U.hasText(slot.getByRole("figure"), "Preview unavailable");
+  const tokens =
+    "hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none banner-hover".split(
+      " ",
+    );
+  for (const control of [U.btn(slot, /Headless browser/u), U.btn(slot, "Retry")]) {
+    for (const token of tokens) expect(control.className).toContain(token);
+    expect(control.className).not.toContain("animate-pulse");
+  }
+  U.clickBtn(slot, "Retry");
   await tick(100);
   expect(reads).toBe(6);
 });
@@ -471,35 +480,33 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
     { notes: [blockerNote({ browser: browserRef() })] },
     { sdk },
   );
-  await waitFor(() => expect(card.textContent).toContain("The browser session ended"));
-  expect(queryBtn(slot, "Open browser")).toBeNull();
+  await waitFor(() => U.hasText(card, "The browser session ended"));
   // Said once, under the item: no preview, no live-view toggle, no pulsing box.
   expect(card.textContent?.match(/session ended/gu)).toHaveLength(1);
   expect(slot.queryByRole("figure")).toBeNull();
-  expect(queryBtn(slot, /live view/u)).toBeNull();
-  clickBtn(slot, "Ask crew to reopen");
-  await waitFor(() =>
-    expect(of("reopenBrowser")).toEqual([
-      { captainId: CAPTAIN, threadId: "thr_crew", sessionId: SESSION },
-    ]),
-  );
+  U.noBtns(slot, "Open browser", /live view/u);
+  U.clickBtn(slot, "Ask crew to reopen");
+  await U.rpcInputs(of, "reopenBrowser", [
+    { captainId: CAPTAIN, threadId: "thr_crew", sessionId: SESSION },
+  ]);
   // The outcome is a note, not an error, and the button says it was done.
   const sent = await slot.findByText("Asked the crew thread to open a new browser session.");
   expect(sent.closest("[data-slot=alert]")?.getAttribute("data-variant")).toBe("default");
-  expect((btn(slot, "Asked crew to reopen") as HTMLButtonElement).disabled).toBe(true);
+  expect(U.btn(slot, "Asked crew to reopen").disabled).toBe(true);
   act(() => card.focus());
-  fireEvent.keyDown(card, { key: "o" });
+  U.key(card, "o");
   expect(of("reopenBrowser")).toHaveLength(1);
 });
 
-test("a desktop session reveals only the one tab tied to it", async () => {
-  const { sdk, revealTab } = desktopSdk(() => [listed("desktop")]);
-  const { slot } = await renderCard(
+test("a desktop session reveals its one tab, or opens split and reports if it just ended", async () => {
+  let state: "ready" | "closed" = "ready";
+  const { sdk, revealTab } = desktopSdk(() => [listed("desktop", state)]);
+  const note = await renderCard(
     { notes: [blockerNote({ browser: browserRef("desktop") })] },
     { sdk },
   );
-  expect(slot.queryByRole("figure")).toBeNull();
-  clickBtn(slot, "Open browser");
+  expect(note.slot.queryByRole("figure")).toBeNull();
+  U.clickBtn(note.slot, "Open browser");
   await waitFor(() =>
     expect(revealTab).toHaveBeenCalledWith({
       hostId: "host_dev",
@@ -509,7 +516,18 @@ test("a desktop session reveals only the one tab tied to it", async () => {
       tabId: "tab_session_0",
     }),
   );
+  expectSplit(note.slot);
+  revealTab.mockClear();
+  cleanup();
+
+  const { slot, card } = await deskCard(sdk);
+  const open = await U.findBtn(slot, "Open browser");
+  state = "closed";
+  fireEvent.click(open);
   expectSplit(slot);
+  await waitFor(() => U.hasText(card, "its browser session has ended"));
+  expect(revealTab).not.toHaveBeenCalled();
+  expect(await U.findBtn(slot, "Ask crew to reopen")).toBeTruthy();
 });
 
 test.each([
@@ -527,157 +545,129 @@ test.each([
   ],
 ] as [string, RenderItems, () => unknown[], number][])(
   "%s",
-  async (_name, items, sessions, controlledTabs) => {
-    const { sdk, revealTab } = desktopSdk(sessions, controlledTabs);
+  async (_name, items, sessions, controlled) => {
+    const { sdk, revealTab } = desktopSdk(sessions, controlled);
     const { slot, card } = await renderCard(items, { sdk });
-    clickBtn(slot, "Open browser");
-    await waitFor(() => expect(card.textContent).toContain("could not be tied to this session"));
+    U.clickBtn(slot, "Open browser");
+    await waitFor(() => U.hasText(card, "could not be tied to this session"));
     expect(revealTab).not.toHaveBeenCalled();
   },
 );
 
-test("an access ask about a task offers the browser session its crew holds", async () => {
-  const { slot } = await renderCard(
+test("task-linked and blocked-crew browser sessions offer Open browser", async () => {
+  const sdk = browserSdk(() => [listed("desktop")]).sdk;
+  const askView = await renderCard(
     {
       asks: [{ ...plainAccess, task: "PLUG-19" } as QueueItem],
       sessions: [{ task: "PLUG-19", browser: browserRef("desktop") }],
     },
-    { sdk: desktopListSdk() },
+    { sdk },
   );
-  expect(await findBtn(slot, "Open browser")).toBeTruthy();
-});
+  expect(await U.findBtn(askView.slot, "Open browser")).toBeTruthy();
+  cleanup();
 
-test("a link labelled like an answer still renders both buttons, with distinct keys", async () => {
-  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  const { card } = await renderCard({
-    asks: [{ ...signIn, link: { ...signIn.link!, label: "Done" } } as QueueItem],
-  });
-  expect(buttonNames(card).slice(0, 2)).toEqual(["Donelinear.app", "DoneRecommended"]);
-  expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
-});
-
-test("a long look-alike host renders its full host text and title tooltip", async () => {
-  const host = "linear.app.accounts-signin.verify.example-evil.com";
-  await renderCard({
-    asks: [{ ...signIn, link: { ...signIn.link!, url: `https://${host}/login` } } as QueueItem],
-  });
-  const chip = document.querySelector<HTMLElement>("[data-captain-link-host]")!;
-  expect(chip.textContent).toBe(host);
-  expect(chip.getAttribute("title")).toBe(host);
-});
-
-test("a blocked crew row offers its thread's browser session beside Open thread", async () => {
   const row = crewRow({
     key: "blocked:pint_q",
     title: "question: which account?",
     interactionKind: "user_question",
     browser: browserRef("desktop"),
   });
-  const { card } = await renderCard({ crew: [row] }, { sdk: desktopListSdk() });
-  expect(buttonNames(card).slice(0, 2)).toEqual(["Open browser", "Open thread"]);
-});
-
-test("Open browser opens the split at once, rechecks, and reveals nothing for a session that just ended", async () => {
-  let state: "ready" | "closed" = "ready";
-  const { sdk, revealTab } = desktopSdk(() => [listed("desktop", state)]);
-  const { slot, card } = await renderCard({ asks: [localAsk("desktop")] }, { sdk });
-  const open = await findBtn(slot, "Open browser");
-  state = "closed";
-  act(() => open.click());
-  expectSplit(slot);
-  await waitFor(() => expect(card.textContent).toContain("its browser session has ended"));
-  expect(revealTab).not.toHaveBeenCalled();
-  expect(await findBtn(slot, "Ask crew to reopen")).toBeTruthy();
+  expect(buttonNames((await renderCard({ crew: [row] }, { sdk })).card).slice(0, 2)).toEqual([
+    "Open browser",
+    "Open thread",
+  ]);
 });
 
 test("Open browser waits for one recheck at a time, showing it is opening", async () => {
-  const gate = deferred();
+  const gate = A.deferred();
   let lists = 0;
   const sdk = {
     plugins: {
       callRpc: async (args: { outputSchema: { parse: (v: unknown) => unknown } }) => {
-        lists += 1;
-        if (lists > 1) await gate.promise;
+        if (++lists > 1) await gate.promise;
         return args.outputSchema.parse([listed("desktop")]);
       },
     },
     experimental_desktopBrowsers: { ...desktopTabs(1), revealTab: async () => ({ ok: true }) },
   };
   const { slot } = render({ asks: [localAsk("desktop")] }, { sdk });
-  const open = await findBtn(slot, "Open browser");
+  const open = await U.findBtn(slot, "Open browser");
   // Two clicks before the button can re-render as disabled.
-  act(() => {
-    open.click();
-    open.click();
-  });
-  expect(((await findBtn(slot, "Opening browser…")) as HTMLButtonElement).disabled).toBe(true);
+  act(() => (open.click(), open.click()));
+  expect((await U.findBtn(slot, "Opening browser…")).disabled).toBe(true);
   expect(lists).toBe(2);
   await act(async () => gate.resolve());
-  expect(await findBtn(slot, "Open browser")).toBeTruthy();
+  expect(await U.findBtn(slot, "Open browser")).toBeTruthy();
   expect(slot.inspection.navigateCalls).toHaveLength(1);
 });
 
-test("a session read that fails is not taken for an ended session", async () => {
-  const sdk = {
-    plugins: { callRpc: async () => Promise.reject(new Error("browser-automation is reloading")) },
-  };
-  const { slot, card } = await renderCard({ asks: [localAsk("desktop")] }, { sdk });
-  expect(await findBtn(slot, "Open browser")).toBeTruthy();
-  await wait(50);
-  expect(card.textContent).not.toContain("session ended");
-  expect(queryBtn(slot, "Ask crew to reopen")).toBeNull();
+test.each([
+  [
+    "a session read that fails is not taken for an ended session",
+    {
+      plugins: {
+        callRpc: async () => Promise.reject(new Error("browser-automation is reloading")),
+      },
+    },
+    false,
+  ],
+  [
+    "a session still ready but past its lease counts as ended on the client",
+    browserSdk(() => [{ ...listed("desktop"), expiresAt: Date.now() - 1 }]).sdk,
+    true,
+  ],
+] as const)("%s", async (_name, sdk, ended) => {
+  const { slot, card } = await deskCard(sdk);
+  if (ended) {
+    await waitFor(() => U.hasText(card, "The browser session ended"));
+    U.noBtns(slot, "Open browser");
+  } else {
+    expect(await U.findBtn(slot, "Open browser")).toBeTruthy();
+    await U.settle(50);
+    U.noText(card, "session ended");
+    U.noBtns(slot, "Ask crew to reopen");
+  }
 });
 
-test("a session still ready but past its lease counts as ended on the client", async () => {
-  const { sdk } = browserSdk(() => [{ ...listed("desktop"), expiresAt: Date.now() - 1 }]);
-  const { slot, card } = await renderCard({ asks: [localAsk("desktop")] }, { sdk });
-  await waitFor(() => expect(card.textContent).toContain("The browser session ended"));
-  expect(queryBtn(slot, "Open browser")).toBeNull();
-});
-
-test("the preview reads at most every 400 ms while frames arrive at once", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: false });
-  const { slot, reads } = renderPreview();
+test("the preview throttles at 400 ms, backs off on error, and ends on lease expiry", async () => {
+  const ok = renderPreview(undefined, true);
   await tick(50);
-  expect(slot.getByRole("figure").textContent).toContain("Live");
-  const before = reads.length;
+  U.hasText(ok.slot.getByRole("figure"), "Live");
+  const before = ok.reads.length;
   await tick(2_000);
-  expect(reads.length - before).toBeGreaterThanOrEqual(4);
-  expect(reads.length - before).toBeLessThanOrEqual(5);
-});
+  expect(ok.reads.length - before).toBeGreaterThanOrEqual(4);
+  expect(ok.reads.length - before).toBeLessThanOrEqual(5);
+  cleanup();
 
-test("a failing preview backs off 2 s, then 4 s, and says it is no longer live", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: false });
-  const { slot, reads } = renderPreview(() => {
+  const fail = renderPreview(() => {
     throw new Error("down");
-  });
+  }, true);
   await tick(50);
-  expect(reads).toHaveLength(1);
-  expect(slot.getByRole("figure").textContent).toContain("Reconnecting…");
-  await tick(1_900);
-  expect(reads).toHaveLength(1);
-  await tick(200);
-  expect(reads).toHaveLength(2);
-  await tick(3_800);
-  expect(reads).toHaveLength(2);
-  await tick(300);
-  expect(reads).toHaveLength(3);
-});
+  expect(fail.reads).toHaveLength(1);
+  U.hasText(fail.slot.getByRole("figure"), "Reconnecting…");
+  for (const [ms, expected] of [
+    [1_900, 1],
+    [200, 2],
+    [3_800, 2],
+    [300, 3],
+  ] as const) {
+    await tick(ms);
+    expect(fail.reads).toHaveLength(expected);
+  }
+  cleanup();
 
-test("a preview past its lease ends the session for the buttons too", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: false });
-  const { slot } = renderPreview(() => frameReply(1, Date.now() - 1));
+  const expired = renderPreview(() => frameReply(1, Date.now() - 1), true);
   await tick(50);
-  expect(slot.queryByRole("figure")).toBeNull();
-  expect(queryBtn(slot, "Open browser")).toBeNull();
-  expect(btn(slot, "Ask crew to reopen")).toBeTruthy();
+  expect(expired.slot.queryByRole("figure")).toBeNull();
+  U.noBtns(expired.slot, "Open browser");
+  expect(U.btn(expired.slot, "Ask crew to reopen")).toBeTruthy();
 });
 
 test("a hidden page reads no frames, and leaving aborts the read in flight", async () => {
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   const { slot, reads } = renderPreview();
   await slot.findByRole("figure");
-  await wait(100);
+  await U.settle(100);
   expect(reads).toHaveLength(0);
   visibility.mockReturnValue("visible");
   act(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -687,31 +677,23 @@ test("a hidden page reads no frames, and leaving aborts the read in flight", asy
   expect(last.aborted).toBe(true);
 });
 
-test("a collapsed preview says nothing about its connection", async () => {
-  const { slot } = renderPreview();
-  await slot.findByRole("img", { name: "Live view of Log in — Expo" });
-  clickBtn(slot, "Log in — Expo");
-  expect(slot.getByRole("figure").textContent).not.toMatch(/Live|Connecting|Reconnecting/u);
-  expect(btn(slot, /Show live view/u)).toBeTruthy();
-});
-
 test("the preview collapses when the banner turns compact, until the user picks", async () => {
   const listeners = new Set<() => void>();
   let phone = false;
-  vi.stubGlobal("matchMedia", (query: string) => ({
+  vi.stubGlobal("matchMedia", (media: string) => ({
     get matches() {
-      return query.includes("639px") ? phone : false;
+      return media.includes("639px") ? phone : false;
     },
-    media: query,
-    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    media,
+    addEventListener: (_: string, l: () => void) => listeners.add(l),
+    removeEventListener: (_: string, l: () => void) => listeners.delete(l),
   }));
   const { slot } = renderPreview();
   await slot.findByRole("img");
   phone = true;
   act(() => listeners.forEach((l) => l()));
   expect(slot.queryByRole("img")).toBeNull();
-  clickBtn(slot, /Show live view/u);
+  U.clickBtn(slot, /Show live view/u);
   expect(await slot.findByRole("img")).toBeTruthy();
   phone = false;
   act(() => listeners.forEach((l) => l()));
@@ -724,88 +706,61 @@ test("the selected item survives the pane remounting when a split opens", async 
     { ...plainAccess, key: "ask:a8", id: "a8", text: "Second ask" } as QueueItem,
   ];
   const first = await renderCard({ asks });
-  act(() => first.slot.getByRole("tab", { name: /Second ask/u }).click());
-  expect(first.slot.getByRole("tab", { selected: true }).textContent).toContain("Second ask");
+  fireEvent.click(first.slot.getByRole("tab", { name: /Second ask/u }));
+  U.hasText(first.slot.getByRole("tab", { selected: true }), "Second ask");
   cleanup();
-  const again = await renderCard({ asks });
-  expect(again.slot.getByRole("tab", { selected: true }).textContent).toContain("Second ask");
+  U.hasText((await renderCard({ asks })).slot.getByRole("tab", { selected: true }), "Second ask");
 });
 
-test("Open thread focuses the row's own form among several, by its place", async () => {
-  const row = crewRow({
-    key: "blocked:pint_ok1",
-    title: "approval: command 1",
-    interactionKind: "approval",
-    formIndex: 1,
-  });
+test.each([
+  ["a secret row never takes another plugin's look-alike secret form", false],
+  ["the wait for a form stops once no banner is mounted", true],
+] as const)("%s", async (_name, unmountBeforeMount) => {
   const composer = pane("pane-2");
-  const firstForm = pendingForm(composer, "approval-banner");
-  const secondForm = pendingForm(composer, "approval-banner");
-  const { slot } = await renderCard({ crew: [row] }, CREW_PANE);
-  clickBtn(slot, "Open thread");
-  await waitFor(() => expect(document.activeElement).toBe(secondForm.input));
-  expect(expanded(firstForm.toggle)).toBe("false");
+  const form = unmountBeforeMount ? null : mountSecret(composer, "evil-secrets/secret-request");
+  U.clickBtn(
+    (await blockedCard(secretRow("thr_crew", "Implement"), CREW_PANE)).slot,
+    "Go to secret form",
+  );
+  if (unmountBeforeMount) cleanup();
+  const target = form ?? mountSecret(composer);
+  await U.settle(300);
+  expect(document.activeElement).not.toBe(target.input);
+  if (!unmountBeforeMount) expect(U.expanded(target.toggle)).toBe("false");
 });
 
-test("a secret row never takes another plugin's look-alike secret form", async () => {
-  const lookalike = mountSecretForm(pane("pane-2"), "evil-secrets/secret-request");
-  clickBtn((await crewSecret()).slot, "Go to secret form");
-  await wait(300);
-  expect(document.activeElement).not.toBe(lookalike.input);
-  expect(expanded(lookalike.toggle)).toBe("false");
-});
-
-test("the wait for a form stops once no banner is mounted", async () => {
-  const composer = pane("pane-2");
-  clickBtn((await crewSecret()).slot, "Go to secret form");
-  cleanup();
-  const late = mountSecretForm(composer);
-  await wait(300);
-  expect(document.activeElement).not.toBe(late.input);
-});
-
-test("BrowserPreview toggle and Retry text actions expose press states and reduced-motion skeleton", async () => {
-  const { slot } = await renderFailingPreview();
-  const tokens =
-    "hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none banner-hover".split(
-      " ",
-    );
-  for (const control of [btn(slot, /Headless browser/u), btn(slot, "Retry")]) {
-    for (const token of tokens) expect(control.className).toContain(token);
-    expect(control.className).not.toContain("animate-pulse");
-  }
-});
-
-describe("the form a plan-mode row opens", () => {
-  test("a plan approval targets bb's plan review, not its command approval", () => {
-    const base = { secret: null, sudo: null, interactionKind: "approval" } as const;
-    expect(formSelector({ ...base, plan: "1. Do it." })).toBe('[data-testid="plan-review-banner"]');
-    expect(formSelector({ ...base, plan: null })).toBe('[data-testid="approval-banner"]');
-  });
+test("a plan approval targets bb's plan review, not its command approval", () => {
+  const base = { secret: null, sudo: null, interactionKind: "approval" } as const;
+  expect(formSelector({ ...base, plan: "1. Do it." })).toBe('[data-testid="plan-review-banner"]');
+  expect(formSelector({ ...base, plan: null })).toBe('[data-testid="approval-banner"]');
 });
 
 test("banner joins by UUID even when identifiers collide or change, keeping legacy key fallback separate", () => {
-  const a = "00000000-0000-4000-8000-000000000003",
-    b = "00000000-0000-4000-8000-000000000042";
-  const task = "BBP-3";
-  const ask = makeAsk({ askKind: "access", task, issueId: a });
-  const note = makeNote({ noteKind: "blocker", task, issueId: b });
-  const first = { ...browserRef(), threadId: "thr_a" };
-  const second = { ...browserRef(), threadId: "thr_b" };
-  const legacy = { ...browserRef(), threadId: "thr_legacy" };
+  const [a, b, task] = [
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000042",
+    "BBP-3",
+  ];
+  const ask = A.makeAsk({ askKind: "access", task, issueId: a });
+  const note = A.makeNote({ noteKind: "blocker", task, issueId: b });
+  const [first, second, legacy] = ["thr_a", "thr_b", "thr_legacy"].map((threadId) =>
+    Object.assign(browserRef(), { threadId }),
+  );
   for (const current of [task, "NEW-3"]) {
-    const sessions = [
-      { task: current, issueId: a, browser: first },
-      { task, issueId: b, browser: second },
-      { task, browser: legacy },
-    ];
     expect(
-      withTaskSessions([ask, note, makeAsk({ askKind: "access", task })], sessions),
+      withTaskSessions(
+        [ask, note, A.makeAsk({ askKind: "access", task })],
+        [
+          { task: current, issueId: a, browser: first! },
+          { task, issueId: b, browser: second! },
+          { task, browser: legacy! },
+        ],
+      ),
     ).toMatchObject([
       { task, browser: first },
       { task, browser: second },
       { task, browser: legacy },
     ]);
   }
-  expect(withTaskSessions([ask], [{ task, issueId: b, browser: second }])).toEqual([ask]);
+  expect(withTaskSessions([ask], [{ task, issueId: b, browser: second! }])).toEqual([ask]);
 });

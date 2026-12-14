@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { captainCli } from "./cli.ts";
@@ -19,16 +19,29 @@ import {
 } from "../../test/test-host.ts";
 
 const NEW_PLUGINS = ["new", "--name", "Plugins", "--repo", "bb-plugins"];
-const run = (host: CaptainHost, argv: string[], threadId?: string, cwd?: string) =>
-  host.runCli(argv, { ...(threadId ? { threadId } : {}), ...(cwd ? { cwd } : {}) });
+const run = (h: CaptainHost, argv: string[], threadId?: string, cwd?: string) =>
+  h.runCli(argv, { ...(threadId ? { threadId } : {}), ...(cwd ? { cwd } : {}) });
+type CliRes = { exitCode: number; stdout: string; stderr: string };
+const ok = async (pending: Promise<CliRes>, out?: string | RegExp) => {
+  const res = await pending;
+  expect(res.exitCode, res.stderr).toBe(0);
+  if (typeof out === "string") expect(res.stdout).toBe(out);
+  else if (out) expect(res.stdout).toMatch(out);
+  return res;
+};
+const fail = async (pending: Promise<CliRes>, ...errs: string[]) => {
+  const res = await pending;
+  expect(res.exitCode).toBe(1);
+  for (const err of errs) expect(res.stderr).toContain(err);
+  return res;
+};
 
 describe("bb captain new", () => {
   test("spawns a pinned Claude Code Captain on the server's machine and sets up its Drive", async () => {
     const host = await captainHost({ presets: [{ id: "pr_impl", name: "implement" }] });
-    const result = await run(host, NEW_PLUGINS);
-
-    expect(result.exitCode).toBe(0);
-    const [threadId, state, name] = result.stdout.trim().split(/\s{2,}/u);
+    const [threadId, state, name] = (await ok(run(host, NEW_PLUGINS))).stdout
+      .trim()
+      .split(/\s{2,}/u);
     expect(threadId).toMatch(/^thr_/u);
     expect([state, name]).toEqual(["started", "Plugins"]);
     expect(host.sdkCalls("threads.spawn")).toEqual([
@@ -52,22 +65,21 @@ describe("bb captain new", () => {
       name: "Plugins Captain",
       source: { type: "local_path", hostId: SERVER_HOST, path: join(host.captainsDir, "plugins") },
     });
-    expect(existsSync(join(host.captainsDir, "plugins"))).toBe(true);
-    expect(host.projectFolders.get("proj_cap_plugins")?.map((folder) => folder.path)).toEqual([
+    expect(fs.existsSync(join(host.captainsDir, "plugins"))).toBe(true);
+    expect(host.projectFolders.get("proj_cap_plugins")?.map((f) => f.path)).toEqual([
       join(host.storageRoot, threadId ?? ""),
       join(host.root, "git", "bb-plugins"),
     ]);
-    for (const file of ["CAPTAIN.md", "CREW.md", "NOTES.md"]) {
-      expect(readFileSync(join(host.storageRoot, threadId ?? "", file), "utf8")).toBe("");
-    }
+    for (const f of ["CAPTAIN.md", "CREW.md", "NOTES.md"])
+      expect(fs.readFileSync(join(host.storageRoot, threadId ?? "", f), "utf8")).toBe("");
     expect(host.pushes).toEqual([
       { method: "threadNotifications.set", input: { threadId, level: "input-only" } },
     ]);
     // An existing preset is matched case-insensitively and left alone.
-    const created = host.tasks.calls.filter((call) => call.method === "createPreset");
-    expect(created.map((call) => (call.input as { name: string }).name)).toEqual(["Review"]);
+    const created = host.tasks.calls.filter((c) => c.method === "createPreset");
+    expect(created.map((c) => (c.input as { name: string }).name)).toEqual(["Review"]);
     // Crew run unattended like their Captain, so their presets skip auto mode's classifier.
-    for (const call of created) expect(call.input).toMatchObject({ permissionMode: "full" });
+    for (const c of created) expect(c.input).toMatchObject({ permissionMode: "full" });
     expect(host.tasks.projects).toContainEqual(
       expect.objectContaining({ prefix: "BBPLUGINS", linkedBbProjectId: "proj_plugins" }),
     );
@@ -78,10 +90,8 @@ describe("bb captain new", () => {
     const file = writeDrive(host, captainId, "CAPTAIN.md", "Ship on Fridays.");
     host.metadata.delete(`${captainId} genui`);
     host.queued.set(captainId, [queuedRow("qm_later", "later", { kind: "time" })]);
-
-    const result = await runAs(["new", "--name", "plugins", "--repo", "rampage", "--json"]);
-    expect(result.exitCode).toBe(0);
-    expect(json(result.stdout).results[0]).toMatchObject({
+    const res = await ok(runAs(["new", "--name", "plugins", "--repo", "rampage", "--json"]));
+    expect(json(res.stdout).results[0]).toMatchObject({
       id: captainId,
       ok: true,
       state: "exists",
@@ -92,27 +102,24 @@ describe("bb captain new", () => {
       presetsCreated: [],
     });
     expect(host.sdkCalls("threads.spawn")).toHaveLength(1);
-    expect(readFileSync(file, "utf8")).toBe("Ship on Fridays.");
+    expect(fs.readFileSync(file, "utf8")).toBe("Ship on Fridays.");
     expect(host.metadata.get(`${captainId} genui`)).toEqual({ audience: "person" });
     expect(host.released).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
   });
 
-  test("sends the first message only after the GenUI mark and the registry entry are written", async () => {
+  test("first message waits for GenUI mark and registry, and respects another plugin's hold", async () => {
     const { host, captainId } = await captainSession({ metadataDelayMs: 20 });
     expect(host.sdkCalls("threads.spawn")[0]).toMatchObject({ sendAt: host.now() + 60_000 });
     expect(host.metadata.get(`${captainId} genui`)).toEqual({ audience: "person" });
     expect(host.released).toEqual([{ threadId: captainId, marked: true, registered: true }]);
     expect(host.queued.get(captainId)).toEqual([]);
-  });
 
-  test("a message another plugin holds keeps its wait", async () => {
-    const host = await captainHost({ pluginHold: true });
-    const result = await run(host, NEW_PLUGINS);
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).not.toContain("warning");
-    expect(host.sdkCalls("threads.queuedMessages.send")).toHaveLength(0);
-    expect(host.queued.get(result.stdout.trim().split(/\s{2,}/u)[0] ?? "")).toHaveLength(1);
+    const held = await captainHost({ pluginHold: true });
+    const res = await ok(run(held, NEW_PLUGINS));
+    expect(res.stderr).not.toContain("warning");
+    expect(held.sdkCalls("threads.queuedMessages.send")).toHaveLength(0);
+    expect(held.queued.get(res.stdout.trim().split(/\s{2,}/u)[0] ?? "")).toHaveLength(1);
   });
 
   test.each<[string, FakeOptions, RegExp, number?]>([
@@ -134,83 +141,61 @@ describe("bb captain new", () => {
     ],
   ])("%s", async (_name, options, warning, queueSends) => {
     const host = await captainHost(options);
-    const result = await run(host, NEW_PLUGINS);
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).toMatch(warning);
-    if (queueSends !== undefined) {
+    expect((await ok(run(host, NEW_PLUGINS))).stderr).toMatch(warning);
+    if (queueSends !== undefined)
       expect(host.sdkCalls("threads.queuedMessages.send")).toHaveLength(queueSends);
-    }
   });
 
-  test("refuses with every blocker at once and changes nothing", async () => {
-    const host = await captainHost();
-    host.tasks.down = true;
-    const result = await run(host, ["new", "--name", "Plugins", "--repo", "nope", "--json"]);
-    expect(result.exitCode).toBe(1);
-    const body = json(result.stdout);
+  test("refuses all blockers at once with no side effects, and reads --prompt-file on invoking host", async () => {
+    const h1 = await captainHost();
+    h1.tasks.down = true;
+    const body = json(
+      (await fail(run(h1, ["new", "--name", "Plugins", "--repo", "nope", "--json"]))).stdout,
+    );
     expect(body.ok).toBe(false);
-    expect(body.blockers.map((blocker) => blocker.fix)).toEqual([
+    expect(body.blockers.map((b) => b.fix)).toEqual([
       "bb plugin list; enable it with bb plugin enable scott-tasks",
       "bb project list",
     ]);
-    expect(host.sdkCalls("threads.spawn")).toHaveLength(0);
-    expect(host.sdkCalls("projects.create")).toHaveLength(0);
-  });
+    expect(h1.sdkCalls("threads.spawn")).toHaveLength(0);
+    expect(h1.sdkCalls("projects.create")).toHaveLength(0);
 
-  test("--prompt-file is read on the invoking machine and becomes the first message", async () => {
-    const host = await captainHost();
-    host.addThread({ id: "thr_user", environmentId: "env_mac" });
-    writeFileSync(join(host.root, "purpose.md"), "Direct the plugins repo.");
-
-    const result = await run(
-      host,
-      [...NEW_PLUGINS, "--prompt-file", "purpose.md"],
-      "thr_user",
-      host.root,
-    );
-    expect(result.exitCode).toBe(0);
-    expect(host.sdkCalls("files.read")[0]).toMatchObject({
+    const h2 = await captainHost();
+    h2.addThread({ id: "thr_user", environmentId: "env_mac" });
+    fs.writeFileSync(join(h2.root, "purpose.md"), "Direct the plugins repo.");
+    await ok(run(h2, [...NEW_PLUGINS, "--prompt-file", "purpose.md"], "thr_user", h2.root));
+    expect(h2.sdkCalls("files.read")[0]).toMatchObject({
       hostId: MAC_HOST,
-      path: join(host.root, "purpose.md"),
+      path: join(h2.root, "purpose.md"),
     });
-    expect(host.sdkCalls("threads.spawn")[0]).toMatchObject({ prompt: "Direct the plugins repo." });
+    expect(h2.sdkCalls("threads.spawn")[0]).toMatchObject({ prompt: "Direct the plugins repo." });
   });
 
   test("seeds all four daily default routines on a new Captain with staggered crons", async () => {
-    const {
-      host,
-      captainId,
-      as,
-      asJson,
-      run: runAs,
-    } = await captainSession({
-      defaultTimezone: "America/Los_Angeles",
-    });
-    const { result: listed, json: listJson } = await asJson(["routine", "list"]);
-    expect(listed.exitCode).toBe(0);
-    expect(listJson.results).toMatchObject(
-      [
-        ["Backlog grooming", "Every day at 9:00 AM", "0 9 * * *"],
-        ["Drive sweep", "Every day at 9:30 AM", "30 9 * * *"],
-        ["Rebase crew work", "Every day at 10:00 AM", "0 10 * * *"],
-        ["Stuck crew cleanup", "Every day at 10:30 AM", "30 10 * * *"],
-      ].map(([name, when, cron]) => ({
-        name,
-        state: "active",
-        when,
-        schedule: { cron, timezone: "America/Los_Angeles" },
-        enabled: true,
-      })),
-    );
-    for (const spec of DEFAULT_ROUTINES) {
+    const s = await captainSession({ defaultTimezone: "America/Los_Angeles" });
+    const { host, captainId, as, asJson, run: runAs } = s;
+    const { result, json: listJson } = await asJson(["routine", "list"]);
+    expect(result.exitCode).toBe(0);
+    const expected = [
+      ["Backlog grooming", "Every day at 9:00 AM", "0 9 * * *"],
+      ["Drive sweep", "Every day at 9:30 AM", "30 9 * * *"],
+      ["Rebase crew work", "Every day at 10:00 AM", "0 10 * * *"],
+      ["Stuck crew cleanup", "Every day at 10:30 AM", "30 10 * * *"],
+    ].map(([name, when, cron]) => ({
+      name,
+      state: "active",
+      when,
+      schedule: { cron, timezone: "America/Los_Angeles" },
+      enabled: true,
+    }));
+    expect(listJson.results).toMatchObject(expected);
+    for (const spec of DEFAULT_ROUTINES)
       expect(host.server.store.findRoutine(captainId, spec.name)?.instruction).toBe(
         host.server.files.read(spec.instructionFile),
       );
-    }
-
     // Removing a default and rerunning `new` keeps the removed default absent.
-    expect((await as(["routine", "remove", "Drive sweep"])).exitCode).toBe(0);
-    expect((await runAs(NEW_PLUGINS)).exitCode).toBe(0);
+    await ok(as(["routine", "remove", "Drive sweep"]));
+    await ok(runAs(NEW_PLUGINS));
     expect((await asJson(["routine", "list"])).json.results.map((r) => r["name"])).toEqual([
       "Backlog grooming",
       "Rebase crew work",
@@ -220,47 +205,43 @@ describe("bb captain new", () => {
 
   test("Automations being down during new warns instead of failing and leaves seeding pending", async () => {
     const host = await captainHost({ defaultTimezone: "UTC" });
+    const { store } = host.server;
     host.automations.down = true;
-    const result = await run(host, NEW_PLUGINS);
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).toContain("warning: default routine");
-    const captainId = result.stdout.trim().split(/\s{2,}/u)[0] ?? "";
+    const res = await ok(run(host, NEW_PLUGINS));
+    expect(res.stderr).toContain("warning: default routine");
+    const captainId = res.stdout.trim().split(/\s{2,}/u)[0] ?? "";
+    const seeded = () =>
+      DEFAULT_ROUTINES.map((spec) => store.defaultRoutineSeeded(captainId, spec.key));
     expect(host.released).toEqual([{ threadId: captainId, marked: true, registered: true }]);
-    expect(
-      DEFAULT_ROUTINES.map((s) => host.server.store.defaultRoutineSeeded(captainId, s.key)),
-    ).toEqual(DEFAULT_ROUTINES.map(() => false));
-    expect(host.server.store.routinesOf(captainId)).toEqual([]);
+    expect(seeded()).toEqual(DEFAULT_ROUTINES.map(() => false));
+    expect(store.routinesOf(captainId)).toEqual([]);
 
     host.automations.down = false;
     await host.server.routines.maintain();
-    expect(
-      DEFAULT_ROUTINES.map((s) => host.server.store.defaultRoutineSeeded(captainId, s.key)),
-    ).toEqual(DEFAULT_ROUTINES.map(() => true));
-    expect(host.server.store.routinesOf(captainId).map((r) => r.name)).toEqual(
-      DEFAULT_ROUTINES.map((spec) => spec.name),
+    expect(seeded()).toEqual(DEFAULT_ROUTINES.map(() => true));
+    expect(store.routinesOf(captainId).map((r) => r.name)).toEqual(
+      DEFAULT_ROUTINES.map((s) => s.name),
     );
   });
 });
 
 describe("bb captain repo", () => {
+  const repoKeys = (h: CaptainHost, id: string) =>
+    h.server.store.captain(id)?.repos.map((r) => r.tasksProjectKey);
+
   test("add links an unlinked Tasks project by key, creates one when absent, and reports existing on rerun", async () => {
-    const { host, captainId, as } = await captainSession({
+    const s = await captainSession({
       tasksProjects: [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: null }],
     });
-    expect(await as(["repo", "add", "rampage", "--tasks", "ramp"])).toMatchObject({
-      exitCode: 0,
-      stdout: "RAMP  added  proj_rampage  rampage\n",
-    });
-    expect(host.tasks.projects.find((p) => p.prefix === "RAMP")?.linkedBbProjectId).toBe(
+    await ok(
+      s.as(["repo", "add", "rampage", "--tasks", "ramp"]),
+      "RAMP  added  proj_rampage  rampage\n",
+    );
+    expect(s.host.tasks.projects.find((p) => p.prefix === "RAMP")?.linkedBbProjectId).toBe(
       "proj_rampage",
     );
-    expect((await as(["repo", "add", "rampage"])).stdout).toBe(
-      "RAMP  exists  proj_rampage  rampage\n",
-    );
-    expect(host.server.store.captain(captainId)?.repos.map((r) => r.tasksProjectKey)).toEqual([
-      "BBPLUGINS",
-      "RAMP",
-    ]);
+    await ok(s.as(["repo", "add", "rampage"]), "RAMP  exists  proj_rampage  rampage\n");
+    expect(repoKeys(s.host, s.captainId)).toEqual(["BBPLUGINS", "RAMP"]);
 
     const fresh = await captainSession();
     expect((await fresh.asJson(["repo", "add", "proj_rampage"])).json.results[0]).toMatchObject({
@@ -277,29 +258,19 @@ describe("bb captain repo", () => {
     const { host, captainId, as } = await captainSession({
       captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
     });
-    expect((await as(["repo", "remove", "rampage"])).stdout).toBe(
-      "RAMPAGE  removed  proj_rampage\n",
+    await ok(as(["repo", "remove", "rampage"]), "RAMPAGE  removed  proj_rampage\n");
+    await ok(
+      as(["repo", "remove", "RAMPAGE"]),
+      "RAMPAGE  absent  not one of this Captain's repos\n",
     );
-    expect(await as(["repo", "remove", "RAMPAGE"])).toMatchObject({
-      exitCode: 0,
-      stdout: "RAMPAGE  absent  not one of this Captain's repos\n",
-    });
-    const last = await as(["repo", "remove", "bb-plugins"]);
-    expect(last.exitCode).toBe(1);
-    expect(last.stderr).toContain("BBPLUGINS is this Captain's only repo");
-    expect(host.server.store.captain(captainId)?.repos.map((r) => r.tasksProjectKey)).toEqual([
-      "BBPLUGINS",
-    ]);
+    await fail(as(["repo", "remove", "bb-plugins"]), "BBPLUGINS is this Captain's only repo");
+    expect(repoKeys(host, captainId)).toEqual(["BBPLUGINS"]);
   });
 
   test.each([
     [
       "add refuses a key linked to another bb project and names the fix",
-      {
-        tasksProjects: [
-          { id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: "proj_elsewhere" },
-        ],
-      },
+      "proj_elsewhere",
       ["repo", "add", "rampage", "--tasks", "RAMP"],
       false,
       {
@@ -308,7 +279,7 @@ describe("bb captain repo", () => {
     ],
     [
       "refuses a caller that is not a Captain",
-      {},
+      null,
       ["repo", "add", "rampage"],
       true,
       {
@@ -316,50 +287,49 @@ describe("bb captain repo", () => {
         fix: "run it in the Captain thread, or from your terminal with --captain <thread-id>",
       },
     ],
-  ] as const)("%s", async (_name, options, argv, asOther, blocker) => {
-    const { host, captainId, asJson } = await captainSession(options as FakeOptions);
-    if (asOther) host.addThread({ id: "thr_other" });
-    const { result, json: body } = await asJson([...argv], asOther ? "thr_other" : captainId);
+  ] as const)("%s", async (_name, linked, argv, asOther, blocker) => {
+    const tasksProjects = linked
+      ? [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: linked }]
+      : undefined;
+    const s = await captainSession(tasksProjects ? { tasksProjects } : {});
+    if (asOther) s.host.addThread({ id: "thr_other" });
+    const { result, json: body } = await s.asJson([...argv], asOther ? "thr_other" : s.captainId);
     expect(result.exitCode).toBe(1);
     expect(body).toMatchObject({ ok: false, blockers: [blocker] });
-    expect(host.server.store.captain(captainId)?.repos).toHaveLength(1);
+    expect(s.host.server.store.captain(s.captainId)?.repos).toHaveLength(1);
   });
 });
 
 describe("bb captain archive", () => {
   async function withTwoCrew() {
-    const session = await captainSession();
-    session.host.addThread({ id: "thr_a", parentThreadId: session.captainId });
-    session.host.addThread({ id: "thr_b", parentThreadId: session.captainId });
-    return session;
+    const s = await captainSession();
+    for (const id of ["thr_a", "thr_b"]) s.host.addThread({ id, parentThreadId: s.captainId });
+    return s;
   }
 
   test("releases every live crew thread with notifications off, then archives the Captain", async () => {
     const { host, captainId, as, run: runAs } = await withTwoCrew();
-    expect(await as(["archive"])).toMatchObject({
-      exitCode: 0,
-      stdout: `thr_a  released\nthr_b  released\n${captainId}  archived  Plugins\n`,
-    });
-    expect(
-      host.harness.inspection.sdk.calls
-        .map((call) => call.path)
-        .filter((path) => path === "threads.update" || path === "threads.archive"),
-    ).toEqual(["threads.update", "threads.update", "threads.archive"]);
+    await ok(
+      as(["archive"]),
+      `thr_a  released\nthr_b  released\n${captainId}  archived  Plugins\n`,
+    );
+    const paths = host.harness.inspection.sdk.calls.map((c) => c.path);
+    expect(paths.filter((p) => p === "threads.update" || p === "threads.archive")).toEqual([
+      "threads.update",
+      "threads.update",
+      "threads.archive",
+    ]);
     expect(host.sdkCalls("threads.update")).toEqual([
       { threadId: "thr_a", parentThreadId: null, parentNotifications: "off" },
       { threadId: "thr_b", parentThreadId: null, parentNotifications: "off" },
     ]);
     expect(host.server.store.captain(captainId)?.archivedAt).toBe(1_000);
-
     // It is no longer a Captain: its former crew get nothing, and a rerun only confirms.
     expect(
       (await host.resolveConfig({ thread: { id: "thr_a", parentThreadId: captainId } }))
         .instructions,
     ).toBeNull();
-    expect(await runAs(["archive", "--captain", captainId])).toMatchObject({
-      exitCode: 0,
-      stdout: `${captainId}  archived  Plugins\n`,
-    });
+    await ok(runAs(["archive", "--captain", captainId]), `${captainId}  archived  Plugins\n`);
     expect(host.sdkCalls("threads.archive")).toHaveLength(1);
   });
 
@@ -369,9 +339,9 @@ describe("bb captain archive", () => {
       if (args.threadId === "thr_b") throw new Error("thread is busy");
       return {};
     });
-    const result = await as(["archive"]);
-    expect(result.exitCode).toBe(3);
-    expect(result.stdout).toContain("thr_b  failed  thread is busy");
+    const res = await as(["archive"]);
+    expect(res.exitCode).toBe(3);
+    expect(res.stdout).toContain("thr_b  failed  thread is busy");
     expect(host.sdkCalls("threads.archive")).toHaveLength(0);
     expect(host.server.registry.get(captainId)).not.toBeNull();
   });
@@ -379,96 +349,84 @@ describe("bb captain archive", () => {
 
 describe("bb captain drive", () => {
   async function withCrew() {
-    const session = await captainSession();
-    const { host, captainId, run: runAs } = session;
-    host.addThread({ id: "thr_crew", parentThreadId: captainId, environmentId: "env_mac" });
-    const drive = join(host.storageRoot, captainId);
-    const crew = (argv: string[], cwd?: string) => runAs(argv, "thr_crew", cwd);
-    return { ...session, drive, crew };
+    const s = await captainSession();
+    s.host.addThread({ id: "thr_crew", parentThreadId: s.captainId, environmentId: "env_mac" });
+    const drive = join(s.host.storageRoot, s.captainId);
+    return Object.assign(s, {
+      drive,
+      file: (rel: string) => fs.readFileSync(join(drive, rel), "utf8"),
+      read: (p: string, thread: string | null = "thr_crew", extra: string[] = []) =>
+        s.run(["drive", "read", p, ...extra], thread ?? undefined),
+      write: (
+        p: string,
+        content: string,
+        thread: string | null = "thr_crew",
+        extra: string[] = [],
+      ) => s.run(["drive", "write", p, "--content", content, ...extra], thread ?? undefined),
+    });
   }
 
-  test("crew writes/reads Drive files inline or from disk, and Captain reads what the plugin wrote", async () => {
-    const { host, drive, as, crew } = await withCrew();
-    writeFileSync(join(host.root, "report.md"), "# Report\nAll green.\n");
-
-    expect(await as(["drive", "read", "CREW.md"])).toMatchObject({ exitCode: 0, stdout: "" });
-    expect(await crew(["drive", "write", "crew/plan.md", "--content", "step one"])).toMatchObject({
-      exitCode: 0,
-      stdout: "crew/plan.md  written  8 bytes\n",
-    });
+  test("crew writes/reads Drive files inline or from disk, and reads full file after head-only session build", async () => {
+    const { host, captainId, file, read, write, run: runAs } = await withCrew();
+    fs.writeFileSync(join(host.root, "report.md"), "# Report\nAll green.\n");
+    await ok(read("CREW.md", captainId), "");
+    await ok(write("crew/plan.md", "step one"), "crew/plan.md  written  8 bytes\n");
+    await ok(
+      runAs(["drive", "write", "crew/reports/r1.md", "--file", "report.md"], "thr_crew", host.root),
+    );
+    expect(file("crew/plan.md")).toBe("step one");
+    await ok(read("crew/plan.md"), "step one");
     expect(
-      (await crew(["drive", "write", "crew/reports/r1.md", "--file", "report.md"], host.root))
-        .exitCode,
-    ).toBe(0);
-    expect(readFileSync(join(drive, "crew/plan.md"), "utf8")).toBe("step one");
-    expect(await crew(["drive", "read", "crew/plan.md"])).toMatchObject({
-      exitCode: 0,
-      stdout: "step one",
+      json((await read("crew/reports/r1.md", "thr_crew", ["--json"])).stdout).results[0],
+    ).toMatchObject({
+      id: "crew/reports/r1.md",
+      content: "# Report\nAll green.\n",
     });
-    expect(
-      json((await crew(["drive", "read", "crew/reports/r1.md", "--json"])).stdout).results[0],
-    ).toMatchObject({ id: "crew/reports/r1.md", content: "# Report\nAll green.\n" });
-  });
-
-  test("drive read returns the whole file after a session build read only its head", async () => {
-    const { host, captainId, crew } = await withCrew();
     const big = `${"crew rule\n".repeat(20_000)}last line\n`;
     writeDrive(host, captainId, "CREW.md", big);
     await host.resolveConfig({ thread: { id: "thr_crew", parentThreadId: captainId } });
-    expect((await crew(["drive", "read", "CREW.md"])).stdout).toBe(big);
+    await ok(read("CREW.md"), big);
   });
 
   test("refuses every path that leaves the Drive or escapes via symlink, and writes nothing outside it", async () => {
-    const { host, drive, crew } = await withCrew();
+    const { host, drive, file, read, write } = await withCrew();
     const outside = join(host.root, "outside");
-    mkdirSync(outside);
-    symlinkSync(outside, join(drive, "escape"));
-    symlinkSync(drive, join(drive, "crew"));
-
-    for (const path of "../NOTES.md /etc/passwd a/../../x.md escape/x.md a\\b.md crew/CREW.md".split(
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, join(drive, "escape"));
+    fs.symlinkSync(drive, join(drive, "crew"));
+    for (const p of "../NOTES.md /etc/passwd a/../../x.md escape/x.md a\\b.md crew/CREW.md".split(
       " ",
-    )) {
-      expect((await crew(["drive", "write", path, "--content", "x"])).exitCode, path).toBe(1);
-    }
-    expect(existsSync(join(outside, "x.md"))).toBe(false);
-    expect(readFileSync(join(drive, "CREW.md"), "utf8")).toBe("");
-    expect((await crew(["drive", "read", "../../etc/hostname"])).exitCode).toBe(1);
+    ))
+      expect((await write(p, "x")).exitCode, p).toBe(1);
+    expect(fs.existsSync(join(outside, "x.md"))).toBe(false);
+    expect(file("CREW.md")).toBe("");
+    await fail(read("../../etc/hostname"));
   });
 
   test("crew write only under crew/: the Captain's rules and files are refused, with or without --captain", async () => {
-    const { host, captainId, drive, as, crew, run: runAs } = await withCrew();
+    const { host, captainId, drive, file, write } = await withCrew();
     writeDrive(host, captainId, "CREW.md", "rules");
-    mkdirSync(join(drive, "crew"));
-    symlinkSync(join(drive, "CREW.md"), join(drive, "crew", "rules.md"));
+    fs.mkdirSync(join(drive, "crew"));
+    fs.symlinkSync(join(drive, "CREW.md"), join(drive, "crew", "rules.md"));
     const paths =
       "CAPTAIN.md CREW.md NOTES.md crew.md Crew.md skills/ship.md repos/BBP.md briefs/x.md crew/rules.md ./CREW.md".split(
         " ",
       );
-    for (const extra of [[], ["--captain", captainId]]) {
-      for (const path of paths) {
-        const result = await crew(["drive", "write", path, "--content", "x", ...extra]);
-        expect(result.exitCode, path).toBe(1);
-        expect(result.stderr, path).toContain("crew write only under crew/");
-      }
-    }
-    expect(readFileSync(join(drive, "CREW.md"), "utf8")).toBe("rules");
-    for (const path of ["CAPTAIN.md", "NOTES.md"]) {
-      expect(readFileSync(join(drive, path), "utf8"), path).toBe("");
-    }
-    for (const path of ["crew.md", "Crew.md", "skills", "repos", "briefs"]) {
-      expect(existsSync(join(drive, path)), path).toBe(false);
-    }
+    for (const extra of [[], ["--captain", captainId]])
+      for (const p of paths)
+        await fail(write(p, "x", "thr_crew", extra), "crew write only under crew/");
+    expect(file("CREW.md")).toBe("rules");
+    for (const p of ["CAPTAIN.md", "NOTES.md"]) expect(file(p), p).toBe("");
+    for (const p of ["crew.md", "Crew.md", "skills", "repos", "briefs"])
+      expect(fs.existsSync(join(drive, p)), p).toBe(false);
     // The Captain and the user's terminal still write anywhere in the Drive.
-    expect((await as(["drive", "write", "CREW.md", "--content", "new"])).exitCode).toBe(0);
-    expect(
-      (await runAs(["drive", "write", "NOTES.md", "--content", "n", "--captain", captainId]))
-        .exitCode,
-    ).toBe(0);
-    expect(readFileSync(join(drive, "CREW.md"), "utf8")).toBe("new");
+    await ok(write("CREW.md", "new", captainId));
+    await ok(write("NOTES.md", "n", null, ["--captain", captainId]));
+    expect(file("CREW.md")).toBe("new");
   });
 
   test("a re-parented crew thread follows its bb parent, not a stale crew row, and unauthorized callers are refused", async () => {
-    const { host, captainId, crew, run: runAs } = await withCrew();
+    const { host, captainId, read, write } = await withCrew();
     const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
     host.server.store.putCrewRole({
       threadId: "thr_moved",
@@ -480,98 +438,84 @@ describe("bb captain drive", () => {
     host.addThread({ id: "thr_moved", parentThreadId: other });
     host.addThread({ id: "thr_stranger" });
     writeDrive(host, other, "CREW.md", "other rules");
-
-    expect(await runAs(["drive", "read", "CREW.md"], "thr_moved")).toMatchObject({
-      exitCode: 0,
-      stdout: "other rules",
-    });
-    expect(
-      (await runAs(["drive", "write", "crew/n.md", "--content", "x"], "thr_moved")).exitCode,
-    ).toBe(0);
-    expect(existsSync(join(host.storageRoot, other, "crew", "n.md"))).toBe(true);
-    expect(existsSync(join(host.storageRoot, captainId, "crew", "n.md"))).toBe(false);
-
-    for (const [result, error] of [
-      [
-        await crew(["drive", "read", "CREW.md", "--captain", other]),
-        "acts only for the Plugins Captain",
-      ],
-      [
-        await runAs(["drive", "read", "CREW.md"], "thr_stranger"),
-        "thr_stranger is not a Captain or one of its crew",
-      ],
-    ] as const) {
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain(error);
-    }
+    await ok(read("CREW.md", "thr_moved"), "other rules");
+    await ok(write("crew/n.md", "x", "thr_moved"));
+    expect(fs.existsSync(join(host.storageRoot, other, "crew", "n.md"))).toBe(true);
+    expect(fs.existsSync(join(host.storageRoot, captainId, "crew", "n.md"))).toBe(false);
+    await fail(
+      read("CREW.md", "thr_crew", ["--captain", other]),
+      "acts only for the Plugins Captain",
+    );
+    await fail(read("CREW.md", "thr_stranger"), "thr_stranger is not a Captain or one of its crew");
   });
 });
 
 describe("bb captain routine", () => {
   async function routineCli() {
-    const session = await captainSession({ clearRoutines: true });
-    const { host, captainId, run: runAs } = session;
-    const prompt = join(host.root, "sweep.md");
-    writeFileSync(prompt, "Run bb captain status --all and nudge stalled crew.");
-    const r = (args: string[], threadId: string | undefined = captainId) =>
-      runAs(["routine", ...args], threadId);
-    const shell = (args: string[]) => runAs(["routine", ...args]);
-    const addRoutine = (name: string, ...schedule: string[]) =>
-      r(["add", "--name", name, ...schedule, "--prompt-file", prompt]);
-    const addSweep = () => addRoutine("Sweep", "--cron", "0 9 * * *");
-    return { ...session, prompt, r, shell, addRoutine, addSweep };
+    const s = await captainSession({ clearRoutines: true });
+    const prompt = join(s.host.root, "sweep.md");
+    fs.writeFileSync(prompt, "Run bb captain status --all and nudge stalled crew.");
+    const r = (args: string[], tid: string | undefined = s.captainId) =>
+      s.run(["routine", ...args], tid);
+    const shell = (args: string[]) => s.run(["routine", ...args]);
+    return Object.assign(s, {
+      prompt,
+      r,
+      shell,
+      addRoutine: (name: string, ...sched: string[]) =>
+        r(["add", "--name", name, ...sched, "--prompt-file", prompt]),
+      fire: (id: string, auto: string, extra: string[] = []) =>
+        shell(["fire", id, "--automation", auto, ...extra]),
+    });
   }
 
   test("add prints the schedule in words and the next run, and --in/update/pause/resume/show/remove act by id or name", async () => {
     const { host, asJson, r, addRoutine } = await routineCli();
-    const added = await addRoutine("Sweep", "--cron", "0 9 * * 1-5", "--timezone", "UTC");
-    expect(added.exitCode).toBe(0);
-    expect(added.stdout).toMatch(
+    await ok(
+      addRoutine("Sweep", "--cron", "0 9 * * 1-5", "--timezone", "UTC"),
       /^r1 {2}added {2}"Sweep" {2}Every weekday at 9:00 AM \(UTC\) {2}next \w{3}, \w{3} \d+, \d+:\d\d (AM|PM) UTC\n$/u,
     );
     expect((await asJson(["routine", "list"])).json.results).toMatchObject([
       { id: "r1", state: "active", name: "Sweep", when: "Every weekday at 9:00 AM", enabled: true },
     ]);
-
     await addRoutine("Check deploy", "--in", "2h");
-    const automation = [...host.automations.rows.values()][1];
-    expect(automation?.trigger).toEqual({ triggerType: "once", runAt: host.now() + 2 * 3_600_000 });
-    expect(
-      (await r(["update", "check deploy", "--cron", "0 10 * * 1", "--timezone", "Europe/Berlin"]))
-        .stdout,
-    ).toContain('r2  updated  "Check deploy"  Every Monday at 10:00 AM (Europe/Berlin)');
-    expect((await r(["pause", "r2"])).stdout).toMatch(/^r2 {2}paused/u);
-    expect(automation?.enabled).toBe(false);
-    expect((await r(["resume", "r2"])).stdout).toMatch(/^r2 {2}active/u);
-
+    const auto = [...host.automations.rows.values()][1];
+    expect(auto?.trigger).toEqual({ triggerType: "once", runAt: host.now() + 2 * 3_600_000 });
+    const updated = await r([
+      "update",
+      "check deploy",
+      "--cron",
+      "0 10 * * 1",
+      "--timezone",
+      "Europe/Berlin",
+    ]);
+    expect(updated.stdout).toContain(
+      'r2  updated  "Check deploy"  Every Monday at 10:00 AM (Europe/Berlin)',
+    );
+    await ok(r(["pause", "r2"]), /^r2 {2}paused/u);
+    expect(auto?.enabled).toBe(false);
+    await ok(r(["resume", "r2"]), /^r2 {2}active/u);
     const shown = await r(["show", "r2", "--runs"]);
-    expect(shown.stdout).toContain("When to run: Every Monday at 10:00 AM (Europe/Berlin)");
-    expect(shown.stdout).toContain("Run bb captain status --all");
-    expect(shown.stdout).toContain("Runs:\nnone yet");
-
-    expect((await r(["remove", "Check deploy"])).stdout).toMatch(/^r2 {2}removed/u);
+    for (const part of [
+      "When to run: Every Monday at 10:00 AM (Europe/Berlin)",
+      "Run bb captain status --all",
+      "Runs:\nnone yet",
+    ])
+      expect(shown.stdout).toContain(part);
+    await ok(r(["remove", "Check deploy"]), /^r2 {2}removed/u);
     expect(host.automations.rows.size).toBe(1);
   });
 
   test("run wakes the Captain at once and records a test run", async () => {
-    const { host, r, shell, addSweep } = await routineCli();
-    await addSweep();
+    const { host, r, addRoutine, fire } = await routineCli();
+    await addRoutine("Sweep", "--cron", "0 9 * * *");
     // The stored script: the fired automation calls the hidden command, with no thread.
     host.automations.onRun = async (row, runId) => {
-      await shell([
-        "fire",
-        row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? "",
-        "--automation",
-        row.id,
-        "--run",
-        runId,
-      ]);
+      await fire(row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? "", row.id, ["--run", runId]);
     };
-    expect((await r(["run", "r1"])).stdout).toMatch(
-      /^r1 {2}running {2}"Sweep" {2}test run arun_\d+ started/u,
-    );
+    await ok(r(["run", "r1"]), /^r1 {2}running {2}"Sweep" {2}test run arun_\d+ started/u);
     await expect
-      .poll(() => host.sent.filter((s) => s.text.startsWith("[captain] routine r1")).length)
+      .poll(() => host.sent.filter((m) => m.text.startsWith("[captain] routine r1")).length)
       .toBe(1);
     expect(host.server.store.routineRuns("r1")).toMatchObject([
       { trigger: "test", status: "sent" },
@@ -587,17 +531,16 @@ describe("bb captain routine", () => {
     ],
     ["a re-armed, paused one-shot does not read done (finding 14)", "rearmed", /^r1 {2}paused /u],
   ] as const)("%s", async (_label, mode, pattern) => {
-    const { host, captainId, r, shell, addRoutine } = await routineCli();
+    const { host, captainId, r, addRoutine, fire } = await routineCli();
     await addRoutine("Once", "--in", "1m");
-    const automation = [...host.automations.rows.values()][0];
+    const auto = [...host.automations.rows.values()][0];
     host.setNow(host.now() + 61_000);
-    if (mode === "missed") {
+    if (mode === "missed")
       host.queued.set(captainId, [
         queuedRow("qm_r1", '[captain] routine r1 "Once" · test', { kind: "turn" }),
       ]);
-    }
-    await shell(["fire", "r1", "--automation", automation?.id ?? ""]);
-    if (automation !== undefined) automation.enabled = false;
+    await fire("r1", auto?.id ?? "");
+    if (auto !== undefined) auto.enabled = false;
     if (mode === "rearmed") {
       await r(["update", "r1", "--in", "1h"]);
       await r(["pause", "r1"]);
@@ -605,51 +548,36 @@ describe("bb captain routine", () => {
     expect((await r(["list"])).stdout).toMatch(pattern);
   });
 
-  test("shell access, fire validation (finding 18), thread auth (finding 6), and bad schedule refusals", async () => {
-    const { host, captainId, prompt, r, shell, addRoutine } = await routineCli();
-    const sweepArgs = ["add", "--name", "Sweep", "--cron", "0 9 * * *", "--prompt-file", prompt];
-    await shell([...sweepArgs, "--captain", captainId]);
-    const automation = [...host.automations.rows.values()][0]?.id ?? "";
-    expect((await shell(["pause", "r1"])).exitCode).toBe(0);
-    expect((await shell(["list", "--captain", "Plugins"])).stdout).toMatch(/^r1 {2}paused/u);
-    expect((await shell(["resume", "r1", "--captain", captainId])).exitCode).toBe(0);
+  test("shell access, fire validation (finding 18), thread auth (finding 6), bad schedules, and hidden help", async () => {
+    const { host, captainId, prompt, r, shell, addRoutine, fire } = await routineCli();
+    const addArgs = [..."add --name Sweep --cron".split(" "), "0 9 * * *", "--prompt-file", prompt];
+    await shell([...addArgs, "--captain", captainId]);
+    const auto = [...host.automations.rows.values()][0]?.id ?? "";
+    await ok(shell(["pause", "r1"]));
+    await ok(shell(["list", "--captain", "Plugins"]), /^r1 {2}paused/u);
+    await ok(shell(["resume", "r1", "--captain", captainId]));
 
-    const stale = await shell(["fire", "r1", "--automation", "auto_gone"]);
-    expect(stale.exitCode).toBe(1);
-    expect(stale.stderr).toContain("automation auto_gone no longer schedules r1");
-    expect(
-      (await shell(["fire", "r1", "--automation", automation, "--captain", "Nope"])).stderr,
-    ).toContain("belongs to Plugins Captain");
-    expect(
-      (await shell(["fire", "r1", "--automation", automation, "--captain", "Plugins"])).stdout,
-    ).toMatch(/^r1 {2}sent/u);
+    await fail(fire("r1", "auto_gone"), "automation auto_gone no longer schedules r1");
+    await fail(fire("r1", auto, ["--captain", "Nope"]), "belongs to Plugins Captain");
+    await ok(fire("r1", auto, ["--captain", "Plugins"]), /^r1 {2}sent/u);
 
     const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
     host.addThread({ id: "thr_crew1", parentThreadId: captainId });
     host.addThread({ id: "thr_plain" });
+    const crewErr = ["thr_crew1 is crew of the Plugins Captain", captainId];
+    const otherCap = `${other} acts only for the Other Captain, not "${captainId}"`;
     for (const [thread, args, matches] of [
-      ["thr_crew1", ["list"], ["thr_crew1 is crew of the Plugins Captain", captainId]],
-      [
-        "thr_crew1",
-        ["list", "--captain", captainId],
-        ["thr_crew1 is crew of the Plugins Captain", captainId],
-      ],
+      ["thr_crew1", ["list"], crewErr],
+      ["thr_crew1", ["list", "--captain", captainId], crewErr],
       ["thr_crew1", ["fire", "r1", "--automation", "auto_1"], ["crew cannot manage routines"]],
-      [
-        other,
-        ["pause", "r1", "--captain", captainId],
-        [`${other} acts only for the Other Captain, not "${captainId}"`],
-      ],
+      [other, ["pause", "r1", "--captain", captainId], [otherCap]],
       [other, ["pause", "r1"], ["has no routine"]],
       ["thr_plain", ["list", "--captain", captainId], ["thr_plain is not a Captain"]],
       [other, ["fire", "r1", "--automation", "auto_1"], ["acts only for the Other Captain"]],
-    ] as const) {
-      const result = await r([...args], thread);
-      expect(result.exitCode).toBe(1);
-      for (const expected of matches) expect(result.stderr).toContain(expected);
-    }
+    ] as const)
+      await fail(r([...args], thread), ...matches);
     // The user's terminal still works with --captain.
-    expect((await shell(["pause", "r1", "--captain", captainId])).exitCode).toBe(0);
+    await ok(shell(["pause", "r1", "--captain", captainId]));
 
     for (const [args, message] of [
       [["--cron", "*/5 * * * *"], "at most every 15 minutes"],
@@ -657,24 +585,21 @@ describe("bb captain routine", () => {
       [["--in", "soon"], "cannot read --in soon"],
       [["--in", "1h", "--cron", "0 9 * * *"], "pass one of them"],
       [[], "a routine needs a schedule"],
-    ] as const) {
+    ] as const)
       expect((await addRoutine("Sweep2", ...args)).stderr).toContain(message);
-    }
-  });
 
-  test("fire is hidden from help", async () => {
-    const names = (captainCli({} as CommandDeps).commands ?? []).map((command) => command.name);
+    const names = (captainCli({} as CommandDeps).commands ?? []).map((c) => c.name);
     expect(names).toContain("routine-run");
-    expect(names.some((name) => name.includes("fire"))).toBe(false);
-    const help = await run(await captainHost(), ["routine", "--help"]);
+    expect(names.some((n) => n.includes("fire"))).toBe(false);
+    const help = await shell(["--help"]);
     const out = `${help.stdout ?? ""}${help.stderr ?? ""}`;
     expect(out).toContain("routine run");
     expect(out).not.toContain("fire");
   });
 });
 
-describe("parseDuration", () => {
-  test.each([
+test("parseDuration", () => {
+  for (const [text, ms] of [
     ["1m", 60_000],
     ["90m", 5_400_000],
     ["1h30m", 5_400_000],
@@ -682,7 +607,6 @@ describe("parseDuration", () => {
     ["", null],
     ["0m", null],
     ["2 hours", null],
-  ])("%s", (text, ms) => {
-    expect(parseDuration(text)).toBe(ms);
-  });
+  ] as const)
+    expect(parseDuration(text), text).toBe(ms);
 });

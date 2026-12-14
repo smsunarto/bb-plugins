@@ -4,47 +4,61 @@ import { afterEach, expect, test } from "vitest";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { captainContract, type AdoptOptions, type AdoptResult } from "../contract/rpc.ts";
 import { adoptItem, adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
-import { CAPTAIN, loadCaptainSlots } from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
+const { CAPTAIN, ui: U } = A;
 Element.prototype.scrollIntoView ??= () => {};
 Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.releasePointerCapture ??= () => {};
 
-const { adoptOverlay: overlay, adoptAction: registration } = await loadCaptainSlots();
+const { adoptOverlay: overlay, adoptAction: registration } = await A.loadCaptainSlots();
 
-afterEach(cleanup);
-const target = (overrides: Record<string, unknown> = {}) =>
+afterEach(() => {
+  if (document.body.querySelector("[role=dialog]")) {
+    const dismiss = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      /^(Cancel|Done)$/u.test(b.textContent ?? ""),
+    );
+    if (dismiss) act(() => fireEvent.click(dismiss));
+  }
+  cleanup();
+});
+
+const target = (o: Record<string, unknown> = {}) =>
   ({
     id: "thr_side",
     projectId: "proj_plugins",
     parentThreadId: null,
     archivedAt: null,
-    ...overrides,
+    ...o,
   }) as never;
-const data = (crewOf: Record<string, string | null> = {}): AdoptData => ({
-  captains: new Set([CAPTAIN]),
+const data = (crewOf: Record<string, string | null> = {}, captains = [CAPTAIN]): AdoptData => ({
+  captains: new Set(captains),
   crewOf,
 });
 const item = (thread: never, value: AdoptData | null) =>
   registration.item({ thread, data: value } as never);
 
 test("hidden with no live Captain and on a Captain; disabled on crew on a task and archived", () => {
-  expect(item(target(), null)).toBeNull();
-  expect(item(target(), { captains: new Set(), crewOf: {} })).toBeNull();
-  expect(item(target({ id: CAPTAIN }), data())).toBeNull();
+  for (const [thread, val] of [
+    [target(), null],
+    [target(), data({}, [])],
+    [target({ id: CAPTAIN }), data()],
+  ] as const) {
+    expect(item(thread, val)).toBeNull();
+  }
   expect(item(target({ parentThreadId: CAPTAIN }), data({ thr_side: CAPTAIN }))).toMatchObject({
     disabled: true,
     detail: "Already a Captain's crew",
   });
   expect(item(target({ archivedAt: 1 }), data())).toMatchObject({ disabled: true });
   // A Captain's child on no task, such as a half-finished adopt, can be adopted.
-  expect(item(target({ parentThreadId: CAPTAIN }), data({ thr_side: null }))?.disabled).toBe(
-    undefined,
-  );
+  expect(
+    item(target({ parentThreadId: CAPTAIN }), data({ thr_side: null }))?.disabled,
+  ).toBeUndefined();
   expect(item(target({ parentThreadId: "thr_other" }), data())?.disabled).toBeUndefined();
 });
 
-const captain = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
+const captain = (id: string, name: string, o: Record<string, unknown> = {}) => ({
   id,
   name,
   repos: [{ key: "BBP", name: "bb-plugins", bbProjectId: "proj_plugins" }],
@@ -53,7 +67,7 @@ const captain = (id: string, name: string, overrides: Record<string, unknown> = 
     { key: "BBP-4", title: "Taken task", status: "todo", held: ["implement" as const] },
   ],
   blockers: [],
-  ...overrides,
+  ...o,
 });
 const base: AdoptOptions = {
   thread: { id: "thr_side", title: "Fix the sidebar flicker", projectId: "proj_plugins" },
@@ -76,184 +90,174 @@ const adopted: AdoptResult = {
 type State = { options: AdoptOptions; adopt?: (input: unknown) => unknown };
 
 function render(state: State = { options: base }) {
-  const calls: { method: string; input: unknown }[] = [];
   const slot = renderSlot(overlay, {} as never, {
     experimental_rpcContract: captainContract,
     rpc: {
-      adoptOptions: (input: unknown) => {
-        calls.push({ method: "adoptOptions", input });
-        return state.options;
-      },
-      adopt: (input: unknown) => {
-        calls.push({ method: "adopt", input });
-        return state.adopt === undefined ? adopted : state.adopt(input);
-      },
+      adoptOptions: () => state.options,
+      adopt: (input: unknown) => (state.adopt === undefined ? adopted : state.adopt(input)),
     } as never,
   });
-  const adoptInput = () => calls.find((call) => call.method === "adopt")?.input;
-  return { slot, calls, adoptInput };
+  const calls = slot.inspection.rpcCalls;
+  return { slot, calls, adoptInput: () => calls.find((c) => c.method === "adopt")?.input };
 }
 
 type Slot = ReturnType<typeof render>["slot"];
-
-async function open(slot: Slot, threadId = "thr_side") {
-  act(() => openAdopt(threadId));
-  await slot.findByRole("button", { name: "Adopt" });
-}
-
+const open = async (slot: Slot, threadId = "thr_side") => (
+  act(() => openAdopt(threadId)),
+  await U.findBtn(slot, "Adopt")
+);
 /** Open a picker by its label and choose the option with this name. */
 async function choose(slot: Slot, label: string, option: string | RegExp) {
-  const trigger = slot.getByLabelText(label);
-  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-  fireEvent.keyDown(trigger, { key: "Enter" });
+  U.openTrigger(slot.getByLabelText(label));
   fireEvent.click(await slot.findByRole("option", { name: option }));
   await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
 }
-
-const close = (slot: Slot) =>
-  act(() => fireEvent.click(slot.getByRole("button", { name: /Cancel|Done/u })));
+const titleValue = (slot: Slot) => (slot.getByLabelText("Title") as HTMLInputElement).value;
+const close = (slot: Slot) => act(() => U.clickBtn(slot, /Cancel|Done/u));
 
 test("the overlay reads nothing until the action opens it", async () => {
   const { slot, calls } = render();
-  await new Promise((settle) => setTimeout(settle, 20));
+  await U.settle(20);
   expect(calls).toEqual([]);
   expect(slot.queryByRole("dialog")).toBeNull();
 });
 
-test("defaults to a new task from the title as Implement; focus moves to the form, then Done", async () => {
+test("defaults to a new task from the title as Implement; names Captain without CLI words; focus moves to form then Done", async () => {
   const { slot, adoptInput } = render();
   await open(slot);
-  expect((slot.getByLabelText("Title") as HTMLInputElement).value).toBe("Fix the sidebar flicker");
+  const dialog = slot.getByRole("dialog");
+  U.hasText(dialog, "The thread moves under Plugins as crew on a task.");
+  U.noText(dialog, "bb captain");
+  expect(titleValue(slot)).toBe("Fix the sidebar flicker");
   // One Captain: no Captain picker; focus is on the first field, not Close.
   expect(slot.queryByLabelText("Captain")).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(slot.getByLabelText("Task")));
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  await U.waitFocused(slot.getByLabelText("Task"));
+  U.clickBtn(slot, "Adopt");
   await slot.findByText(/Adopted into Plugins as Implement on BBP-2 \(new task\)/u);
+  expect(slot.getByText("It gets its brief with the Captain's next message.")).toBeTruthy();
+  U.noText(dialog, "contract");
+  expect(U.attr(slot.getByRole("link", { name: "Open BBP-2" }), "href")).toBe(
+    "/plugins/scott-tasks/tasks/task/BBP-2",
+  );
+  expect(U.btn(slot, "Open Captain")).not.toBeNull();
   expect(adoptInput()).toEqual({
     captainId: CAPTAIN,
     threadId: "thr_side",
     role: "implement",
     task: { kind: "new", projectKey: "BBP", title: "Fix the sidebar flicker" },
   });
-  await waitFor(() =>
-    expect(document.activeElement).toBe(slot.getByRole("button", { name: "Done" })),
-  );
+  await U.waitFocused(U.btn(slot, "Done"));
   close(slot);
   await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
 });
 
-test("picks an existing task and another role", async () => {
+test("picks an existing task and another role, and disables a task with a live thread in that role", async () => {
   const { slot, adoptInput } = render({
     options: base,
     adopt: () => ({ ...adopted, task: "BBP-1", created: false }),
   });
   await open(slot);
-  await choose(slot, "Task", /BBP-1 · Render PR images/u);
-  expect(slot.queryByLabelText("Title")).toBeNull();
-  await choose(slot, "Role", "Review");
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
-  await slot.findByText(/Adopted into Plugins as Review on BBP-1\./u);
-  expect(adoptInput()).toMatchObject({ role: "review", task: { kind: "existing", key: "BBP-1" } });
-  close(slot);
-});
-
-test("a task with a live thread in the role is disabled, with the reason", async () => {
-  const { slot } = render();
-  await open(slot);
-  const trigger = slot.getByLabelText("Task");
-  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-  fireEvent.keyDown(trigger, { key: "Enter" });
+  U.openTrigger(slot.getByLabelText("Task"));
   const taken = await slot.findByRole("option", { name: /BBP-4 · Taken task/u });
   expect(taken.getAttribute("aria-disabled")).toBe("true");
-  expect(taken.textContent).toContain("Has a live Implement thread");
-  fireEvent.keyDown(taken, { key: "Escape" });
-  close(slot);
+  U.hasText(taken, "Has a live Implement thread");
+  fireEvent.click(await slot.findByRole("option", { name: /BBP-1 · Render PR images/u }));
+  await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
+  expect(slot.queryByLabelText("Title")).toBeNull();
+  await choose(slot, "Role", "Review");
+  U.clickBtn(slot, "Adopt");
+  await slot.findByText(/Adopted into Plugins as Review on BBP-1\./u);
+  expect(adoptInput()).toMatchObject({ role: "review", task: { kind: "existing", key: "BBP-1" } });
 });
 
-test("with two Captains, the picker chooses which one", async () => {
-  const options = { ...base, captains: [captain(CAPTAIN, "Plugins"), captain("thr_b", "Rampage")] };
-  const { slot, adoptInput } = render({ options });
+test("with two Captains, picker chooses one and falls back if a picked Captain is archived", async () => {
+  const two = [captain(CAPTAIN, "Plugins"), captain("thr_b", "Rampage")];
+  const { slot, adoptInput } = render({ options: { ...base, captains: two } });
   await open(slot);
-  await waitFor(() => expect(document.activeElement).toBe(slot.getByLabelText("Captain")));
+  await U.waitFocused(slot.getByLabelText("Captain"));
   await choose(slot, "Captain", "Rampage");
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  U.clickBtn(slot, "Adopt");
   await slot.findByText(/Adopted into Rampage as Implement/u);
   expect(adoptInput()).toMatchObject({ captainId: "thr_b" });
   close(slot);
+  cleanup();
+
+  const state: State = { options: { ...base, captains: two } };
+  const live = render(state).slot;
+  await open(live);
+  state.options = { ...base, captains: [two[1]!] };
+  await live.experimental_invalidateRpc(["captains"]);
+  await waitFor(() => expect(live.queryByLabelText("Captain")).toBeNull());
+  expect(live.queryByText(/No live Captain/u)).toBeNull();
+  expect(U.btn(live, "Adopt")).toBeTruthy();
 });
 
 test("success names what was submitted, and fields are locked while the adopt runs", async () => {
-  let finish: (value: AdoptResult) => void = () => {};
-  const { slot } = render({
-    options: base,
-    adopt: () => new Promise<AdoptResult>((resolve) => (finish = resolve)),
-  });
+  const pending = A.deferred<AdoptResult>();
+  const { slot } = render({ options: base, adopt: () => pending.promise });
   await open(slot);
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
-  await slot.findByRole("button", { name: "Adopting…" });
+  U.clickBtn(slot, "Adopt");
+  await U.findBtn(slot, "Adopting…");
   expect(slot.getByLabelText("Role").matches(":disabled")).toBe(true);
   expect(slot.getByLabelText("Title").matches(":disabled")).toBe(true);
-  await act(async () => finish(adopted));
+  await act(async () => pending.resolve(adopted));
   await slot.findByText(/as Implement on BBP-2/u);
-  close(slot);
 });
 
 test("a refusal shows its blockers; a call failure shows its message", async () => {
-  const refusal: AdoptResult = {
-    ok: false,
-    blockers: [
-      {
-        reason: "BBP-1 already has a live Implement thread, thr_x",
-        fix: "pick another task or role",
-      },
-    ],
+  const state: State = {
+    options: base,
+    adopt: () => ({
+      ok: false,
+      blockers: [
+        {
+          reason: "BBP-1 already has a live Implement thread, thr_x",
+          fix: "pick another task or role",
+        },
+      ],
+    }),
   };
-  const state: State = { options: base, adopt: () => refusal };
   const { slot } = render(state);
   await open(slot);
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  U.clickBtn(slot, "Adopt");
   const alert = await slot.findByRole("alert");
-  expect(alert.textContent).toContain("already has a live Implement thread");
-  expect(alert.textContent).toContain("pick another task or role");
-  expect(alert.textContent).not.toContain("--again");
+  U.hasText(alert, "already has a live Implement thread", "pick another task or role");
+  U.noText(alert, "--again");
 
   state.adopt = () => {
     throw new Error("bb did not answer");
   };
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
-  await waitFor(() => expect(slot.getByRole("alert").textContent).toContain("bb did not answer"));
-  close(slot);
+  U.clickBtn(slot, "Adopt");
+  await waitFor(() => U.hasText(slot.getByRole("alert"), "bb did not answer"));
 });
 
 test("a Captain that cannot take the thread shows why, and Adopt stays off", async () => {
-  const blocked = {
-    ...base,
-    captains: [
-      captain(CAPTAIN, "Plugins", {
-        blockers: [{ reason: "thr_side is a fork", fix: "start a new crew thread" }],
-      }),
-    ],
-  };
-  const { slot, calls } = render({ options: blocked });
+  const { slot, calls } = render({
+    options: {
+      ...base,
+      captains: [
+        captain(CAPTAIN, "Plugins", {
+          blockers: [{ reason: "thr_side is a fork", fix: "start a new crew thread" }],
+        }),
+      ],
+    },
+  });
   await open(slot);
   await slot.findByText("thr_side is a fork");
-  expect((slot.getByRole("button", { name: "Adopt" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(calls.some((call) => call.method === "adopt")).toBe(false);
-  close(slot);
+  expect(U.btn(slot, "Adopt").disabled).toBe(true);
+  expect(calls.some((c) => c.method === "adopt")).toBe(false);
 });
 
 // Review findings 7 and 9 on 8f210e0, from its repro tests.
 test("a title over the limit is clamped, so Adopt sends a valid one", async () => {
-  const long = "x".repeat(260);
   const { slot, adoptInput } = render({
-    options: { ...base, thread: { ...base.thread, title: long } },
+    options: { ...base, thread: { ...base.thread, title: "x".repeat(260) } },
   });
   await open(slot);
-  expect((slot.getByLabelText("Title") as HTMLInputElement).value).toHaveLength(200);
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  expect(titleValue(slot)).toHaveLength(200);
+  U.clickBtn(slot, "Adopt");
   await slot.findByText(/Adopted into/u);
   expect(adoptInput()).toMatchObject({ task: { title: "x".repeat(200) } });
-  close(slot);
 });
 
 test("each open reads fresh options: a renamed thread's new title reaches the field", async () => {
@@ -265,41 +269,8 @@ test("each open reads fresh options: a renamed thread's new title reaches the fi
 
   state.options = { ...base, thread: { ...base.thread, title: "Stop the flicker on resize" } };
   await open(slot);
-  expect((slot.getByLabelText("Title") as HTMLInputElement).value).toBe(
-    "Stop the flicker on resize",
-  );
-  expect(calls.filter((call) => call.method === "adoptOptions")).toHaveLength(2);
-  close(slot);
-});
-
-test("a picked Captain archived while open falls back to a live one", async () => {
-  const state: State = {
-    options: { ...base, captains: [captain(CAPTAIN, "Plugins"), captain("thr_b", "Rampage")] },
-  };
-  const { slot } = render(state);
-  await open(slot);
-  state.options = { ...base, captains: [captain("thr_b", "Rampage")] };
-  await slot.experimental_invalidateRpc(["captains"]);
-  await waitFor(() => expect(slot.queryByLabelText("Captain")).toBeNull());
-  expect(slot.queryByText(/No live Captain/u)).toBeNull();
-  expect(slot.getByRole("button", { name: "Adopt" })).toBeTruthy();
-  close(slot);
-});
-
-test("the dialog names its one Captain without CLI words; success says what's next and links on", async () => {
-  const { slot } = render();
-  await open(slot);
-  const dialog = slot.getByRole("dialog");
-  expect(dialog.textContent).toContain("The thread moves under Plugins as crew on a task.");
-  expect(dialog.textContent).not.toContain("bb captain");
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
-  await slot.findByText("It gets its brief with the Captain's next message.");
-  expect(dialog.textContent).not.toContain("contract");
-  expect(slot.getByRole("link", { name: "Open BBP-2" }).getAttribute("href")).toBe(
-    "/plugins/scott-tasks/tasks/task/BBP-2",
-  );
-  expect(slot.getByRole("button", { name: "Open Captain" })).not.toBeNull();
-  close(slot);
+  expect(titleValue(slot)).toBe("Stop the flicker on resize");
+  expect(calls.filter((c) => c.method === "adoptOptions")).toHaveLength(2);
 });
 
 test("the CLI's adopt detail reads as what happens next", () => {
@@ -329,36 +300,33 @@ test("crew of another Captain: the dialog says so and its button moves the threa
   const { slot, adoptInput } = render({ options });
   act(() => openAdopt("thr_side"));
   // It starts on the other Captain, never the one it is crew of.
-  const move = await slot.findByRole("button", { name: "Move to Rampage" });
+  const move = await U.findBtn(slot, "Move to Rampage");
   expect(slot.getByTestId("captain-adopt-move").textContent).toBe(
     "Plugins has this thread now. Adopting moves it to Rampage.",
   );
   fireEvent.click(move);
   await slot.findByText(/Moved to Rampage as Implement on BBP-2/u);
   expect(adoptInput()).toMatchObject({ captainId: "thr_b", moveFrom: CAPTAIN });
-  close(slot);
 });
 
 test("the optional goal goes with the adopt, trimmed, and is left out when empty", async () => {
   const { slot, adoptInput } = render();
   await open(slot);
-  fireEvent.change(slot.getByLabelText("What should the Captain do with this?"), {
-    target: { value: "  Finish the fix and open a PR  " },
-  });
-  fireEvent.click(slot.getByRole("button", { name: "Adopt" }));
+  U.change(
+    slot.getByLabelText("What should the Captain do with this?"),
+    "  Finish the fix and open a PR  ",
+  );
+  U.clickBtn(slot, "Adopt");
   await slot.findByText(/Adopted into Plugins/u);
   expect(adoptInput()).toMatchObject({ goal: "Finish the fix and open a PR" });
   expect(adoptInput()).not.toHaveProperty("moveFrom");
-  close(slot);
 });
 
 test("the menu item moves crew when another Captain is live, and stays disabled with one", () => {
-  const thread = { id: "thr_side", parentThreadId: CAPTAIN, archivedAt: null } as never;
+  const thread = target({ parentThreadId: CAPTAIN });
   const crewOf = { thr_side: CAPTAIN };
-  expect(adoptItem({ thread, data: { captains: new Set([CAPTAIN]), crewOf } })).toMatchObject({
-    disabled: true,
+  expect(adoptItem({ thread, data: data(crewOf, [CAPTAIN]) })).toMatchObject({ disabled: true });
+  expect(adoptItem({ thread, data: data(crewOf, [CAPTAIN, "thr_b"]) })).toMatchObject({
+    detail: "Move to another Captain",
   });
-  expect(
-    adoptItem({ thread, data: { captains: new Set([CAPTAIN, "thr_b"]), crewOf } }),
-  ).toMatchObject({ detail: "Move to another Captain" });
 });

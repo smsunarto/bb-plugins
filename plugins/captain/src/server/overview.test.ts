@@ -1,19 +1,10 @@
 import { execFileSync } from "node:child_process";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
+import type { z } from "zod";
 import {
   activeTasksTag,
   captainContract,
@@ -36,127 +27,88 @@ import {
   writeDrive,
 } from "../../test/test-host.ts";
 
-type Listing = {
-  tasks: {
-    key: string;
-    status: string;
-    ready: boolean;
-    crew: { threadId: string; role: string | null; state: string } | null;
-    sourceControl?: unknown;
-    pullRequests?: unknown;
-  }[];
-  total: number;
-  truncated: boolean;
-  crewError: string | null;
-  unavailable: string[];
-};
-type Drive = {
-  total: number;
-  truncated: boolean;
-  files: { path: string; name: string; folder: string | null; excerpt: string | null }[];
-  folder: { hostId: string; path: string } | null;
-};
+type Listing = z.infer<typeof captainContract.tasks.output>;
+type Drive = z.infer<typeof captainContract.drive.output>;
+type WatchMethod = "tasks" | "crew" | "drive" | "activeTasks";
 
-const settle = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = (ms = 80) => new Promise((r) => setTimeout(r, ms));
 const SCAN_MS = 40;
 const reviewed = (head: string | null = null) => ({
   fields: new Map([["review", { value: "passed", head, writtenAt: "2026-04-01T00:00:00.000Z" }]]),
 });
-
+const writeAll = (dir: string, files: Record<string, string | Buffer>) => {
+  for (const [rel, data] of Object.entries(files)) {
+    const p = join(dir, rel);
+    fs.mkdirSync(dirname(p), { recursive: true });
+    fs.writeFileSync(p, data);
+  }
+};
 function tempDir(prefix = "captain-drive-", real = false): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return real ? realpathSync(dir) : dir;
+  const dir = fs.mkdtempSync(join(tmpdir(), prefix));
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return real ? fs.realpathSync(dir) : dir;
 }
-
-type WatchMethod = "tasks" | "crew" | "drive" | "activeTasks";
 
 async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
-  const session = await captainSession(options);
-  const { host, captainId, rpc, dispatch, invalidations } = session;
+  const s = await captainSession(options);
+  const { host, captainId, rpc, dispatch, invalidations } = s;
   const tasks = () => rpc<Listing>("tasks", { captainId });
   const drive = () => rpc<Drive>("drive", { captainId });
-  const driveDir = join(host.storageRoot, captainId);
-  const watch = (method: WatchMethod) =>
-    host.harness.behavior.experimental_watchRpc(method, { input: { captainId } });
-  const withWatch = async <T>(method: WatchMethod, fn: () => Promise<T>) => {
-    const stop = watch(method);
-    try {
-      if (method === "drive") await drive();
-      await settle(method === "drive" ? 100 : 80);
-      return await fn();
-    } finally {
-      stop();
-    }
-  };
-  const callsOf = (method: string) => host.tasks.calls.filter((c) => c.method === method);
-  const trackTags = () => {
-    const before = invalidations().length;
-    return () => invalidations().slice(before);
-  };
-  /** A task this Captain created: the Overview lists only its own tasks. */
-  const own = (
-    key: string,
-    overrides: Parameters<typeof host.addTask>[1] & {
-      fields?: Map<string, { value: string; head: string | null; writtenAt: string }>;
-    } = {},
-    owner = captainId,
-  ) => {
-    const { fields, ...taskOverrides } = overrides;
-    const task = host.addTask(key, taskOverrides);
-    host.server.store.recordTaskOwner({
-      captainId: owner,
-      taskId: task.id,
-      taskKey: key,
-      source: "created",
-      at: 0,
-    });
-    // A verdict lives in Captain's `issue_verdicts`, as `bb captain verdict` writes it.
-    for (const [field, verdict] of fields ?? [])
-      host.server.store.putVerdict({ taskId: task.id, taskKey: key, field, ...verdict }, 0);
-    return task;
-  };
-  const failingCrew = async (key = "BBPLUGINS-1") => {
-    const task = host.addTask(key, { status: "in_progress" });
-    const threadId = await dispatch(key);
-    host.tasks.failing.add("crewSnapshot");
-    expect(await tasks()).toMatchObject({ crewError: expect.stringContaining("crewSnapshot") });
-    return { task, threadId };
-  };
-  return {
-    ...session,
+  const watch = (m: WatchMethod) =>
+    host.harness.behavior.experimental_watchRpc(m, { input: { captainId } });
+  return Object.assign(s, {
     tasks,
     drive,
-    driveDir,
     watch,
-    withWatch,
-    callsOf,
-    trackTags,
-    own,
-    failingCrew,
-  };
+    activeTasks: () => rpc<Listing>("activeTasks", { captainId }),
+    driveDir: join(host.storageRoot, captainId),
+    withWatch: async <T>(method: WatchMethod, fn: () => Promise<T>) => {
+      const stop = watch(method);
+      try {
+        if (method === "drive") await drive();
+        await settle(method === "drive" ? 100 : 80);
+        return await fn();
+      } finally {
+        stop();
+      }
+    },
+    callsOf: (m: string) => host.tasks.calls.filter((c) => c.method === m),
+    trackTags: () => {
+      const before = invalidations().length;
+      return () => invalidations().slice(before);
+    },
+    tagCount: (tag: string) => invalidations().filter((t) => t === tag).length,
+    /** A task this Captain created: the Overview lists only its own tasks. */
+    own(
+      key: string,
+      overrides: Parameters<typeof host.addTask>[1] & {
+        fields?: Map<string, { value: string; head: string | null; writtenAt: string }>;
+      } = {},
+      owner = captainId,
+    ) {
+      const { fields, ...rest } = overrides;
+      const task = host.addTask(key, rest);
+      host.server.store.recordTaskOwner({
+        captainId: owner,
+        taskId: task.id,
+        taskKey: key,
+        source: "created",
+        at: 0,
+      });
+      // A verdict lives in Captain's `issue_verdicts`, as `bb captain verdict` writes it.
+      for (const [field, verdict] of fields ?? [])
+        host.server.store.putVerdict({ taskId: task.id, taskKey: key, field, ...verdict }, 0);
+      return task;
+    },
+    failingCrew: async (key = "BBPLUGINS-1") => {
+      const task = host.addTask(key, { status: "in_progress" });
+      const threadId = await dispatch(key);
+      host.tasks.failing.add("crewSnapshot");
+      expect(await tasks()).toMatchObject({ crewError: expect.stringContaining("crewSnapshot") });
+      return { task, threadId };
+    },
+  });
 }
-
-const shipSnapshot = (head: string, overrides: Partial<ShipSummary>): string =>
-  JSON.stringify({
-    ...makeCompare(head, { mergeBase: null as unknown as string, commits: [] }),
-    path: "pr",
-    head,
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
-    crewBranch: null,
-    pr: null,
-    verdict: "passed",
-    reviewRounds: 1,
-    note: null,
-    checks: EMPTY_CHECKS,
-    checksCapturedAt: null,
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-    ...overrides,
-  } satisfies ShipSummary);
 
 function expectActiveListStatuses(calls: { method: string; input: unknown }[]) {
   const listCalls = calls.filter((c) => c.method === "listTasks");
@@ -167,30 +119,28 @@ function expectActiveListStatuses(calls: { method: string; input: unknown }[]) {
 
 describe("tasks", () => {
   test("open tasks of the Captain's repos, waiting on the user first, with their crew", async () => {
-    const { host, dispatch, tasks, own } = await overviewHost();
-    own("BBPLUGINS-1", { status: "backlog", updatedAt: "2026-01-05T00:00:00.000Z" });
-    own("BBPLUGINS-2", { status: "todo", updatedAt: "2026-01-04T00:00:00.000Z" });
+    const s = await overviewHost();
+    const { host } = s;
+    s.own("BBPLUGINS-1", { status: "backlog", updatedAt: "2026-01-05T00:00:00.000Z" });
+    s.own("BBPLUGINS-2", { status: "todo", updatedAt: "2026-01-04T00:00:00.000Z" });
     host.addTask("BBPLUGINS-3", { status: "in_progress", updatedAt: "2026-01-01T00:00:00.000Z" });
-    own("BBPLUGINS-4", { status: "in_progress", updatedAt: "2026-01-03T00:00:00.000Z" });
+    s.own("BBPLUGINS-4", { status: "in_progress", updatedAt: "2026-01-03T00:00:00.000Z" });
     host.addTask("BBPLUGINS-5", { status: "in_review" });
-    own("BBPLUGINS-6", { status: "in_review", ...reviewed() });
-    host.addTask("BBPLUGINS-7", { status: "done" });
-    host.addTask("BBPLUGINS-8", { status: "canceled" });
-    host.addTask("OTHER-1", { status: "in_review" });
-    const busy = await dispatch("BBPLUGINS-3");
-    const errored = await dispatch("BBPLUGINS-5");
+    s.own("BBPLUGINS-6", { status: "in_review", ...reviewed() });
+    for (const [k, status] of [
+      ["BBPLUGINS-7", "done"],
+      ["BBPLUGINS-8", "canceled"],
+      ["OTHER-1", "in_review"],
+    ] as const)
+      host.addTask(k, { status });
+    const [busy, errored] = [await s.dispatch("BBPLUGINS-3"), await s.dispatch("BBPLUGINS-5")];
     host.updateThread(busy, { status: "active" });
     host.updateThread(errored, { status: "error" });
 
-    const listing = await tasks();
-    expect(listing.tasks.map((task) => task.key)).toEqual([
-      "BBPLUGINS-6",
-      "BBPLUGINS-5",
-      "BBPLUGINS-4",
-      "BBPLUGINS-3",
-      "BBPLUGINS-2",
-      "BBPLUGINS-1",
-    ]);
+    const listing = await s.tasks();
+    expect(listing.tasks.map((t) => t.key)).toEqual(
+      [6, 5, 4, 3, 2, 1].map((n) => `BBPLUGINS-${n}`),
+    );
     expect(listing.tasks[0]).toMatchObject({ ready: true, crew: null });
     expect(listing.tasks[1]).toMatchObject({
       ready: false,
@@ -203,83 +153,86 @@ describe("tasks", () => {
   });
 
   test("each crew carries when its stretch began and when it last reported", async () => {
-    const { host, dispatch, tasks, own } = await overviewHost();
-    own("BBPLUGINS-1", { status: "in_progress" });
-    host.setNow(10_000);
-    const crew = await dispatch("BBPLUGINS-1");
+    const s = await overviewHost();
+    s.own("BBPLUGINS-1", { status: "in_progress" });
+    s.host.setNow(10_000);
+    const crew = await s.dispatch("BBPLUGINS-1");
+    const crewRow = async () => (await s.tasks()).tasks[0]?.crew;
     // Dispatch alone starts the clock.
-    expect((await tasks()).tasks[0]?.crew).toMatchObject({ since: expect.any(Number) });
-    host.server.store.setReportDue(crew, 20_000);
-    expect((await tasks()).tasks[0]?.crew).toMatchObject({ since: 20_000, reportedAt: null });
-    host.setNow(50_000);
-    host.report("BBPLUGINS-1", crew, "Final: done");
-    expect((await tasks()).tasks[0]?.crew).toMatchObject({ since: 50_000, reportedAt: 50_000 });
+    expect(await crewRow()).toMatchObject({ since: expect.any(Number) });
+    s.host.server.store.setReportDue(crew, 20_000);
+    expect(await crewRow()).toMatchObject({ since: 20_000, reportedAt: null });
+    s.host.setNow(50_000);
+    s.host.report("BBPLUGINS-1", crew, "Final: done");
+    expect(await crewRow()).toMatchObject({ since: 50_000, reportedAt: 50_000 });
   });
 
-  test("pages past Tasks' page size and ranks the whole set before taking the rows", async () => {
-    const { tasks, callsOf, own } = await overviewHost();
-    for (let i = 1; i <= 600; i += 1) own(`BBPLUGINS-${i}`, { status: "backlog" });
-    own("BBPLUGINS-601", { status: "in_review", ...reviewed() });
-    const listing = await tasks();
+  test("pages past Tasks' page size, ranks all rows, and distinguishes exact page vs read bound", async () => {
+    const s1 = await overviewHost();
+    for (let i = 1; i <= 600; i += 1) s1.own(`BBPLUGINS-${i}`, { status: "backlog" });
+    s1.own("BBPLUGINS-601", { status: "in_review", ...reviewed() });
+    const listing = await s1.tasks();
     expect(listing.tasks[0]).toMatchObject({ key: "BBPLUGINS-601", ready: true });
     expect(listing.tasks).toHaveLength(TASKS_SHOWN);
     expect(listing).toMatchObject({ total: 601, truncated: false });
-    expect(callsOf("listTasks").length).toBeGreaterThan(1);
-  });
+    expect(s1.callsOf("listTasks").length).toBeGreaterThan(1);
 
-  test("exactly a page of tasks is not truncated; more than the read bound is", async () => {
-    const { tasks, own } = await overviewHost();
-    for (let i = 1; i <= 100; i += 1) own(`BBPLUGINS-${i}`);
-    expect(await tasks()).toMatchObject({ total: 100, truncated: false });
-    for (let i = 101; i <= TASKS_READ_MAX + 1; i += 1) own(`BBPLUGINS-${i}`);
-    expect(await tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: true });
+    const s2 = await overviewHost();
+    for (let i = 1; i <= 100; i += 1) s2.own(`BBPLUGINS-${i}`);
+    expect(await s2.tasks()).toMatchObject({ total: 100, truncated: false });
+    for (let i = 101; i <= TASKS_READ_MAX + 1; i += 1) s2.own(`BBPLUGINS-${i}`);
+    expect(await s2.tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: true });
   });
 
   test("restarts a stale continuation once and drops the abandoned page", async () => {
-    const { host, tasks, callsOf, own } = await overviewHost();
-    for (let i = 1; i <= 501; i += 1) own(`BBPLUGINS-${i}`);
-    host.tasks.staleTaskPages = 1;
-    await expect(tasks()).resolves.toMatchObject({ total: 501, truncated: false, unavailable: [] });
-    expect(callsOf("listTasks").map(({ input }) => input)).toEqual([
-      expect.not.objectContaining({ cursor: expect.anything() }),
-      expect.objectContaining({ cursor: expect.any(String) }),
-      expect.not.objectContaining({ cursor: expect.anything() }),
-      expect.objectContaining({ cursor: expect.any(String) }),
+    const s = await overviewHost();
+    for (let i = 1; i <= 501; i += 1) s.own(`BBPLUGINS-${i}`);
+    s.host.tasks.staleTaskPages = 1;
+    await expect(s.tasks()).resolves.toMatchObject({
+      total: 501,
+      truncated: false,
+      unavailable: [],
+    });
+    const noCursor = expect.not.objectContaining({ cursor: expect.anything() });
+    const hasCursor = expect.objectContaining({ cursor: expect.any(String) });
+    expect(s.callsOf("listTasks").map(({ input }) => input)).toEqual([
+      noCursor,
+      hasCursor,
+      noCursor,
+      hasCursor,
     ]);
-
-    host.tasks.staleTaskPages = 3;
-    await expect(tasks()).rejects.toThrow(/task-list data changed/u);
-    expect(host.tasks.staleTaskPages).toBe(1);
+    s.host.tasks.staleTaskPages = 3;
+    await expect(s.tasks()).rejects.toThrow(/task-list data changed/u);
+    expect(s.host.tasks.staleTaskPages).toBe(1);
   });
 
-  test("a failed crewSnapshot keeps the tasks and says the crew is unavailable", async () => {
+  test("failed crewSnapshot, archived crew, and Tasks down degrade or fail as expected", async () => {
     const { host, dispatch, tasks } = await overviewHost();
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    await dispatch("BBPLUGINS-1");
+    const crew = await dispatch("BBPLUGINS-1");
     expect((await tasks()).tasks[0]?.crew).not.toBeNull();
     host.tasks.failing.add("crewSnapshot");
-    const listing = await tasks();
-    expect(listing.tasks).toEqual([expect.objectContaining({ key: "BBPLUGINS-1", crew: null })]);
-    expect(listing.crewError).toMatch(/crewSnapshot/u);
+    const failed = await tasks();
+    expect(failed.tasks).toEqual([expect.objectContaining({ key: "BBPLUGINS-1", crew: null })]);
+    expect(failed.crewError).toMatch(/crewSnapshot/u);
+    host.tasks.failing.delete("crewSnapshot");
+    host.updateThread(crew, { archivedAt: 5_000 });
+    expect((await tasks()).tasks).toEqual([expect.objectContaining({ crew: null })]);
+    host.tasks.down = true;
+    await expect(tasks()).rejects.toThrow(/scott-tasks/u);
   });
 
   test("a repo whose list fails is named, and the other repos' tasks stay", async () => {
-    const { host, rpc, own } = await overviewHost();
-    const twoId = await newCaptain(host, [
-      "--name",
-      "Both",
-      "--repo",
-      "bb-plugins",
-      "--repo",
-      "rampage",
-    ]);
-    const two = () => rpc<Listing>("tasks", { captainId: twoId });
-    own("BBPLUGINS-1", { status: "todo" }, twoId);
+    const s = await overviewHost();
+    const { host } = s;
+    const twoId = await newCaptain(host, "--name Both --repo bb-plugins --repo rampage".split(" "));
+    const two = () => s.rpc<Listing>("tasks", { captainId: twoId });
+    s.own("BBPLUGINS-1", { status: "todo" }, twoId);
     const failed = host.tasks.projects.find((p) => p.prefix !== "BBPLUGINS")!;
-    own(`${failed.prefix}-1`, { status: "todo" }, twoId);
+    s.own(`${failed.prefix}-1`, { status: "todo" }, twoId);
     host.tasks.failing.add(`listTasks:${failed.id}`);
     const listing = await two();
-    expect(listing.tasks.map((task) => task.key)).toEqual(["BBPLUGINS-1"]);
+    expect(listing.tasks.map((t) => t.key)).toEqual(["BBPLUGINS-1"]);
     expect(listing.unavailable).toEqual([failed.name]);
     // Every repo failing fails the read, so cached rows are labelled instead of emptied.
     const kept = host.tasks.projects.find((p) => p.prefix === "BBPLUGINS");
@@ -287,58 +240,43 @@ describe("tasks", () => {
     await expect(two()).rejects.toThrow(/listTasks/u);
   });
 
-  test("an archived crew thread leaves its task without crew", async () => {
-    const { host, dispatch, tasks } = await overviewHost();
-    host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    host.updateThread(await dispatch("BBPLUGINS-1"), { archivedAt: 5_000 });
-    expect((await tasks()).tasks).toEqual([expect.objectContaining({ crew: null })]);
-  });
-
-  test("fails while Tasks is down, so the section says it could not load", async () => {
-    const { host, tasks } = await overviewHost();
-    host.addTask("BBPLUGINS-1");
-    host.tasks.down = true;
-    await expect(tasks()).rejects.toThrow(/scott-tasks/u);
-  });
-
   test("shares the banner crew read's tag, so every crew refresh reaches it", () => {
     const input = { captainId: "thr_captain" };
-    const tags = (method: "crew" | "tasks" | "drive") =>
-      (captainContract[method].tags as (read: typeof input) => string[])(input);
+    const tags = (m: "crew" | "tasks" | "drive") =>
+      (captainContract[m].tags as (r: typeof input) => string[])(input);
     expect(tags("tasks")).toEqual(tags("crew"));
     expect(tags("drive")).toEqual([driveTag("thr_captain")]);
   });
 });
 
 describe("drive", () => {
-  test("top-level rules and notes first, then the most recently changed, with excerpts", async () => {
-    const { host, captainId, drive, driveDir } = await overviewHost();
+  test("top-level rules first, then most recently changed with excerpts, and CLI write refreshes Drive", async () => {
+    const { host, captainId, drive, driveDir, trackTags, as } = await overviewHost();
     const oldMd = writeDrive(host, captainId, "briefs/OLD.md", "# Old brief");
     const newMd = writeDrive(host, captainId, "briefs/NEW.md", "# New brief\n\nBody");
     writeDrive(host, captainId, ".cache/x.md", "hidden");
     writeDrive(host, captainId, ".CREW.md.abc.tmp", "temp");
     const shot = join(driveDir, "shot.png");
-    writeFileSync(shot, Buffer.from([0x89, 0x50]));
-    utimesSync(oldMd, 1_000, 1_000);
-    utimesSync(newMd, 3_000, 3_000);
-    utimesSync(shot, 2_000, 2_000);
+    fs.writeFileSync(shot, Buffer.from([0x89, 0x50]));
+    for (const [p, t] of [
+      [oldMd, 1_000],
+      [newMd, 3_000],
+      [shot, 2_000],
+    ] as const)
+      fs.utimesSync(p, t, t);
 
-    const result = await drive();
-    const names = result.files.map((file) => file.path);
-    expect(names.slice(0, 3)).toEqual(["CAPTAIN.md", "CREW.md", "NOTES.md"]);
-    expect(names.slice(3)).toEqual(["briefs/NEW.md", "shot.png", "briefs/OLD.md"]);
-    expect(result.total).toBe(6);
-    expect(result.files[3]).toMatchObject({
+    const res = await drive();
+    const expected = "CAPTAIN.md CREW.md NOTES.md briefs/NEW.md shot.png briefs/OLD.md".split(" ");
+    expect(res.files.map((f) => f.path)).toEqual(expected);
+    expect(res.total).toBe(6);
+    expect(res.files[3]).toMatchObject({
       name: "NEW.md",
       folder: "briefs",
       excerpt: "# New brief\n\nBody",
     });
-    expect(result.files[4]).toMatchObject({ folder: null, excerpt: null });
-    expect(result.folder).toEqual({ hostId: SERVER_HOST, path: driveDir });
-  });
+    expect(res.files[4]).toMatchObject({ folder: null, excerpt: null });
+    expect(res.folder).toEqual({ hostId: SERVER_HOST, path: driveDir });
 
-  test("a CLI write refreshes the Drive read", async () => {
-    const { as, captainId, trackTags } = await overviewHost();
     const tags = trackTags();
     expect(
       (await as(["drive", "write", "briefs/BBPLUGINS-1.md", "--content", "# Brief"])).exitCode,
@@ -347,9 +285,9 @@ describe("drive", () => {
   });
 });
 
-describe("crew status changes", () => {
+describe("crew status changes & shared crew read", () => {
   test("a crew thread going active refreshes the read, which then shows it working", async () => {
-    const { host, dispatch, captainId, tasks, trackTags } = await overviewHost();
+    const { host, captainId, dispatch, tasks, trackTags } = await overviewHost();
     host.addTask("BBPLUGINS-2", { status: "in_progress" });
     const second = await dispatch("BBPLUGINS-2");
     host.updateThread(second, { status: "idle" });
@@ -364,9 +302,7 @@ describe("crew status changes", () => {
     expect(tags()).toContain(crewTag(captainId));
     expect(await state()).toBe("working");
   });
-});
 
-describe("the shared crew read", () => {
   test("the banner's interaction read starts while Tasks answers, and the Overview shares the crew read", async () => {
     const { host, captainId, dispatch, rpc, tasks, callsOf } = await overviewHost();
     host.addTask("BBPLUGINS-2");
@@ -375,18 +311,15 @@ describe("the shared crew read", () => {
     host.interactions.set(blocked, [pendingInteraction(blocked, "int_1")]);
     const hold = deferred();
     host.crewSnapshotHold.gate = hold.promise;
-    const beforeInteractions = host.sdkCalls("threads.interactions.list").length;
-    const before = callsOf("crewSnapshot").length;
-    const banner = rpc("crew", { captainId });
-    const overview = tasks();
+    const [beforeInt, before] = [
+      host.sdkCalls("threads.interactions.list").length,
+      callsOf("crewSnapshot").length,
+    ];
+    const [banner, overview] = [rpc("crew", { captainId }), tasks()];
     await settle();
     // Tasks has not answered, yet the read that needs only the threads ran.
-    expect(
-      host
-        .sdkCalls<{ threadId: string }>("threads.interactions.list")
-        .slice(beforeInteractions)
-        .map((a) => a.threadId),
-    ).toEqual([blocked]);
+    const intCalls = host.sdkCalls<{ threadId: string }>("threads.interactions.list");
+    expect(intCalls.slice(beforeInt).map((a) => a.threadId)).toEqual([blocked]);
     host.crewSnapshotHold.gate = null;
     hold.resolve();
     expect(((await banner) as { items: unknown[] }).items).toEqual([
@@ -403,16 +336,16 @@ describe("the shared crew read", () => {
   });
 });
 
-describe("the Tasks recheck", () => {
+describe("the Tasks recheck & crew poll", () => {
   test("refreshes when only the count changes from exact to truncated", async () => {
-    const { host, captainId, tasks, trackTags, withWatch, own } = await overviewHost();
-    for (let i = 1; i <= TASKS_READ_MAX; i += 1) own(`BBPLUGINS-${i}`);
-    expect(await tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: false });
-    await withWatch("tasks", async () => {
-      const tags = trackTags();
-      host.addTask(`BBPLUGINS-${TASKS_READ_MAX + 1}`);
-      await vi.waitFor(() => expect(tags()).toContain(crewTag(captainId)));
-      expect(await tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: true });
+    const s = await overviewHost();
+    for (let i = 1; i <= TASKS_READ_MAX; i += 1) s.own(`BBPLUGINS-${i}`);
+    expect(await s.tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: false });
+    await s.withWatch("tasks", async () => {
+      const tags = s.trackTags();
+      s.host.addTask(`BBPLUGINS-${TASKS_READ_MAX + 1}`);
+      await vi.waitFor(() => expect(tags()).toContain(crewTag(s.captainId)));
+      expect(await s.tasks()).toMatchObject({ total: TASKS_READ_MAX, truncated: true });
     });
   });
 
@@ -420,52 +353,47 @@ describe("the Tasks recheck", () => {
     ["refreshes the missing crew link when crewSnapshot alone recovers", false],
     ["a successful Retry broadcasts recovery to other watchers", true],
   ] as const)("%s", async (_label, manualRetry) => {
-    const { host, captainId, tasks, trackTags, withWatch, failingCrew } = await overviewHost(
-      manualRetry ? { tasksPollMs: 60_000 } : {},
-    );
-    const { threadId } = await failingCrew();
-    await withWatch("tasks", async () => {
-      const tags = trackTags();
-      host.tasks.failing.delete("crewSnapshot");
-      if (!manualRetry) await vi.waitFor(() => expect(tags()).toContain(crewTag(captainId)));
-      expect(await tasks()).toMatchObject({
+    const s = await overviewHost(manualRetry ? { tasksPollMs: 60_000 } : {});
+    const { threadId } = await s.failingCrew();
+    await s.withWatch("tasks", async () => {
+      const tags = s.trackTags();
+      s.host.tasks.failing.delete("crewSnapshot");
+      if (!manualRetry) await vi.waitFor(() => expect(tags()).toContain(crewTag(s.captainId)));
+      expect(await s.tasks()).toMatchObject({
         crewError: null,
         tasks: [expect.objectContaining({ crew: expect.objectContaining({ threadId }) })],
       });
       if (manualRetry) {
-        expect(tags()).toEqual([crewTag(captainId)]);
-        await tasks();
-        expect(tags()).toEqual([crewTag(captainId)]);
+        expect(tags()).toEqual([crewTag(s.captainId)]);
+        await s.tasks();
+        expect(tags()).toEqual([crewTag(s.captainId)]);
       }
     });
   });
 
   test("publishes task edits while a recovery probe is held and shares that probe", async () => {
-    const { host, captainId, tasks, trackTags, callsOf, withWatch, failingCrew } =
-      await overviewHost({ crewPollMs: 60_000 });
-    const { task, threadId } = await failingCrew();
+    const s = await overviewHost({ crewPollMs: 60_000 });
+    const { task, threadId } = await s.failingCrew();
     const gate = deferred();
     onTestFinished(() => gate.resolve());
-    const snapshots = () => callsOf("crewSnapshot").length;
-    const pages = () => callsOf("listTasks").length;
-    const tag = crewTag(captainId);
-    await withWatch("tasks", async () => {
-      const tags = trackTags();
-      const held = snapshots() + 1;
-      host.crewSnapshotHold.gate = gate.promise;
-      host.tasks.failing.delete("crewSnapshot");
+    const [snaps, pages, tag] = [
+      () => s.callsOf("crewSnapshot").length,
+      () => s.callsOf("listTasks").length,
+      crewTag(s.captainId),
+    ];
+    await s.withWatch("tasks", async () => {
+      const [tags, held] = [s.trackTags(), snaps() + 1];
+      s.host.crewSnapshotHold.gate = gate.promise;
+      s.host.tasks.failing.delete("crewSnapshot");
       task.title = "Edited while crew is unavailable";
-      await vi.waitFor(() => {
-        expect(snapshots()).toBe(held);
-        expect(tags()).toEqual([tag]);
-      });
+      await vi.waitFor(() => expect([snaps(), tags()]).toEqual([held, [tag]]));
       task.title = "Edited again while crew is unavailable";
       await vi.waitFor(() => expect(tags()).toEqual([tag, tag]));
 
       const beforeRefresh = pages();
-      const refreshed = tasks();
+      const refreshed = s.tasks();
       await vi.waitFor(() => expect(pages()).toBeGreaterThan(beforeRefresh));
-      expect(snapshots()).toBe(held);
+      expect(snaps()).toBe(held);
       gate.resolve();
       expect(await refreshed).toMatchObject({
         crewError: null,
@@ -476,77 +404,83 @@ describe("the Tasks recheck", () => {
           }),
         ],
       });
-      expect(snapshots()).toBe(held);
+      expect(snaps()).toBe(held);
       expect(tags()).toEqual([tag, tag, tag]);
     });
   });
 
   test("refreshes from a new snapshot when a task edit overtakes an ordinary crew read", async () => {
-    const { host, dispatch, captainId, tasks, trackTags, callsOf, withWatch, own } =
-      await overviewHost({ crewPollMs: 60_000 });
+    const s = await overviewHost({ crewPollMs: 60_000 });
+    const { host } = s;
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    const threadId = await dispatch("BBPLUGINS-1");
-    expect(await tasks()).toMatchObject({ crewError: null });
+    const threadId = await s.dispatch("BBPLUGINS-1");
+    expect(await s.tasks()).toMatchObject({ crewError: null });
     const held = deferred();
     onTestFinished(() => held.resolve());
-    const snapshots = () => callsOf("crewSnapshot").length;
-    await withWatch("tasks", async () => {
-      const before = snapshots();
-      const tags = trackTags();
+    const snaps = () => s.callsOf("crewSnapshot").length;
+    await s.withWatch("tasks", async () => {
+      const [before, tags] = [snaps(), s.trackTags()];
       host.crewSnapshotHold.afterCapture = held.promise;
-      const original = tasks();
-      await vi.waitFor(() => expect(snapshots()).toBe(before + 1));
+      const original = s.tasks();
+      await vi.waitFor(() => expect(snaps()).toBe(before + 1));
       host.crewSnapshotHold.afterCapture = null;
-      const added = own("BBPLUGINS-2", { status: "in_progress" });
+      const added = s.own("BBPLUGINS-2", { status: "in_progress" });
       host.attach(added.id, threadId, "Captain Implement");
-      await vi.waitFor(() => expect(tags()).toContain(crewTag(captainId)));
+      await vi.waitFor(() => expect(tags()).toContain(crewTag(s.captainId)));
 
-      const refreshed = tasks();
-      await vi.waitFor(() => expect(snapshots()).toBe(before + 2));
+      const refreshed = s.tasks();
+      await vi.waitFor(() => expect(snaps()).toBe(before + 2));
       held.resolve();
       const listing = await refreshed;
       expect(listing.crewError).toBeNull();
-      expect(listing.tasks.find((task) => task.key === added.key)?.crew?.threadId).toBe(threadId);
+      expect(listing.tasks.find((t) => t.key === added.key)?.crew?.threadId).toBe(threadId);
       await original;
     });
   });
 
-  test("a task changed in Tasks refreshes a watched tasks read, and stops when unwatched", async () => {
-    const { captainId, trackTags, watch, own } = await overviewHost({ crewPollMs: 60_000 });
-    const task = own("BBPLUGINS-1", { status: "todo" });
-    const stop = watch("tasks");
-    await settle();
-    const tags = trackTags();
-    task.status = "in_progress";
-    task.updatedAt = new Date(Date.now() + 1_000).toISOString();
-    await settle(200);
-    expect(tags()).toContain(crewTag(captainId));
-    stop();
-    await settle();
-    const after = trackTags();
-    task.status = "in_review";
-    await settle(200);
-    expect(after()).not.toContain(crewTag(captainId));
-  });
+  test.each(["tasks", "drive"] as const)(
+    "while watched, an external edit refreshes %s; unwatched, nothing does",
+    async (method) => {
+      const s = await overviewHost({ crewPollMs: 60_000 });
+      const task = s.own("BBPLUGINS-1", { status: "todo" });
+      const tag = method === "tasks" ? crewTag(s.captainId) : driveTag(s.captainId);
+      const stop = s.watch(method);
+      if (method === "drive") await s.drive();
+      else await settle();
+      const tags = s.trackTags();
+      if (method === "tasks")
+        Object.assign(task, {
+          status: "in_progress",
+          updatedAt: new Date(Date.now() + 1_000).toISOString(),
+        });
+      else writeDrive(s.host, s.captainId, "NOTES.md", "# Notes\n\nEdited by hand");
+      await settle(200);
+      expect(tags()).toContain(tag);
+
+      stop();
+      if (method === "drive") await s.drive();
+      await settle();
+      const after = s.trackTags();
+      if (method === "tasks") task.status = "in_review";
+      else writeDrive(s.host, s.captainId, "NOTES.md", "# Notes\n\nAgain");
+      await settle(200);
+      expect(after()).not.toContain(tag);
+    },
+  );
 
   test("Tasks going down and coming back each refresh the read, with nothing else changed", async () => {
-    const { host, captainId, invalidations, withWatch } = await overviewHost({
-      crewPollMs: 60_000,
-    });
-    host.addTask("BBPLUGINS-1", { status: "todo" });
-    const refreshes = () => invalidations().filter((tag) => tag === crewTag(captainId)).length;
-    await withWatch("tasks", async () => {
+    const s = await overviewHost({ crewPollMs: 60_000 });
+    s.host.addTask("BBPLUGINS-1", { status: "todo" });
+    await s.withWatch("tasks", async () => {
       for (const down of [true, false]) {
-        const before = refreshes();
-        host.tasks.down = down;
+        const before = s.tagCount(crewTag(s.captainId));
+        s.host.tasks.down = down;
         await settle(200);
-        expect(refreshes()).toBe(before + 1);
+        expect(s.tagCount(crewTag(s.captainId))).toBe(before + 1);
       }
     });
   });
-});
 
-describe("the crew poll", () => {
   test("the banner's and the Overview's watched reads share one poll per Captain", async () => {
     // A poll interval far longer than the test: each running loop polls exactly once.
     const { host, captainId, watch } = await overviewHost({ crewPollMs: 60_000 });
@@ -558,7 +492,6 @@ describe("the crew poll", () => {
     const [banner, overview] = [watch("crew"), watch("tasks")];
     await settle();
     expect(polls() - start).toBe(1);
-
     // With the banner gone, the loop keeps running for the Overview; with both gone, it stops.
     banner();
     overview();
@@ -576,60 +509,52 @@ describe("Drive bounds", () => {
     const big = `# Big brief\n\n${"é and more text. ".repeat(4_000)}`;
     // `drive write` caches the whole file, as a crew session build does for CREW.md.
     expect((await as(["drive", "write", "briefs/BIG.md", "--content", big])).exitCode).toBe(0);
-    const card = (await drive()).files.find((file) => file.path === "briefs/BIG.md");
-    expect(Buffer.byteLength(card?.excerpt ?? "")).toBeLessThanOrEqual(DRIVE_EXCERPT_BYTES);
-    expect(card?.excerpt?.startsWith("# Big brief")).toBe(true);
-    expect(card?.excerpt?.endsWith("\uFFFD")).toBe(false);
+    const ex = (await drive()).files.find((f) => f.path === "briefs/BIG.md")?.excerpt ?? "";
+    expect(Buffer.byteLength(ex)).toBeLessThanOrEqual(DRIVE_EXCERPT_BYTES);
+    expect([ex.startsWith("# Big brief"), ex.endsWith("\uFFFD")]).toEqual([true, false]);
   });
 
-  test("an excerpt is at most the cap and never splits a character, keeping a literal U+FFFD", () => {
-    const dir = tempDir("captain-drive-", true);
-    const file = join(dir, "x.md");
-    writeFileSync(file, "ab".repeat(30_000) + "é".repeat(1_000));
-    expect(readInside(dir, file, 1_200)).toBe("ab".repeat(600));
-    writeFileSync(file, `a${"é".repeat(2_000)}`);
-    const head = readInside(dir, file, 1_200) ?? "";
-    expect(Buffer.byteLength(head)).toBeLessThanOrEqual(1_200);
-    expect(head).toBe(`a${"é".repeat(599)}`);
-    // 1,196 + 3 bytes of U+FFFD fill 1,199; the 4-byte emoji does not fit.
-    writeFileSync(file, `${"a".repeat(1_196)}\uFFFD🙂 and more`);
-    expect(readInside(dir, file, 1_200)).toBe(`${"a".repeat(1_196)}\uFFFD`);
-  });
-
-  test("an excerpt reads only a regular file inside the Drive: no final link, no outside folder, no FIFO", () => {
+  test("excerpts respect UTF-8 bounds and read only regular files inside Drive", () => {
     const root = tempDir("captain-drive-", true);
     const [drive, outside] = [join(root, "drive"), join(root, "outside")];
-    mkdirSync(drive);
-    mkdirSync(outside);
-    writeFileSync(join(outside, "SECRET.md"), "# secret");
-    writeFileSync(join(drive, "NOTES.md"), "# notes");
-    symlinkSync(join(outside, "SECRET.md"), join(drive, "link.md"));
-    symlinkSync(outside, join(drive, "out"));
+    writeAll(root, { "outside/SECRET.md": "# secret", "drive/NOTES.md": "# notes" });
+    fs.symlinkSync(join(outside, "SECRET.md"), join(drive, "link.md"));
+    fs.symlinkSync(outside, join(drive, "out"));
     execFileSync("mkfifo", [join(drive, "pipe.md")]);
     expect(readInside(drive, join(drive, "NOTES.md"), 1_200)).toBe("# notes");
     for (const bad of ["link.md", join("out", "SECRET.md"), "pipe.md"])
       expect(readInside(drive, join(drive, bad), 1_200)).toBeNull();
+
+    const file = join(drive, "x.md");
+    fs.writeFileSync(file, "ab".repeat(30_000) + "é".repeat(1_000));
+    expect(readInside(drive, file, 1_200)).toBe("ab".repeat(600));
+    fs.writeFileSync(file, `a${"é".repeat(2_000)}`);
+    const head = readInside(drive, file, 1_200) ?? "";
+    expect(Buffer.byteLength(head)).toBeLessThanOrEqual(1_200);
+    expect(head).toBe(`a${"é".repeat(599)}`);
+    // 1,196 + 3 bytes of U+FFFD fill 1,199; the 4-byte emoji does not fit.
+    fs.writeFileSync(file, `${"a".repeat(1_196)}\uFFFD🙂 and more`);
+    expect(readInside(drive, file, 1_200)).toBe(`${"a".repeat(1_196)}\uFFFD`);
   });
 
-  test("a Drive that is itself a symlink out of thread storage lists nothing and offers no folder", async () => {
+  test("symlinks out of thread storage or inside Drive are never followed, and loops never hang", async () => {
     const { drive, driveDir } = await overviewHost();
     const outside = tempDir("captain-outside-");
-    writeFileSync(join(outside, "SECRET.md"), "# secret");
-    rmSync(driveDir, { recursive: true, force: true });
-    symlinkSync(outside, driveDir);
+    writeAll(outside, { "SECRET.md": "# secret" });
+    fs.rmSync(driveDir, { recursive: true, force: true });
+    fs.symlinkSync(outside, driveDir);
     expect(await drive()).toEqual({ total: 0, truncated: false, files: [], folder: null });
     expect(listDrive(driveDir).files).toEqual([]);
-  });
 
-  test("symlinks are never followed, and a symlink loop does not hang the walk", () => {
     const dir = tempDir();
-    const outside = tempDir("captain-outside-");
-    writeFileSync(join(outside, "secret.md"), "# not the Drive's");
-    writeFileSync(join(dir, "NOTES.md"), "# Notes");
-    symlinkSync(outside, join(dir, "outdir"));
-    symlinkSync(join(outside, "secret.md"), join(dir, "linked.md"));
-    symlinkSync(".", join(dir, "a"));
-    symlinkSync(".", join(dir, "b"));
+    writeAll(dir, { "NOTES.md": "# Notes" });
+    for (const [src, dst] of [
+      [outside, "outdir"],
+      [join(outside, "SECRET.md"), "linked.md"],
+      [".", "a"],
+      [".", "b"],
+    ] as const)
+      fs.symlinkSync(src, join(dir, dst));
     expect(listDrive(dir)).toMatchObject({
       files: [expect.objectContaining({ path: "NOTES.md" })],
       truncated: false,
@@ -638,16 +563,14 @@ describe("Drive bounds", () => {
 
   test("the walk stops at its bound and says so; an unreadable folder skips only itself", () => {
     const dir = tempDir();
-    writeFileSync(join(dir, "CREW.md"), "# Crew");
-    mkdirSync(join(dir, "locked"));
-    writeFileSync(join(dir, "locked", "x.md"), "x");
-    chmodSync(join(dir, "locked"), 0o000);
-    expect(listDrive(dir).files.map((file) => file.path)).toEqual(["CREW.md"]);
-    chmodSync(join(dir, "locked"), 0o755);
+    writeAll(dir, { "CREW.md": "# Crew", "locked/x.md": "x" });
+    fs.chmodSync(join(dir, "locked"), 0o000);
+    expect(listDrive(dir).files.map((f) => f.path)).toEqual(["CREW.md"]);
+    fs.chmodSync(join(dir, "locked"), 0o755);
 
-    mkdirSync(join(dir, "many"));
+    fs.mkdirSync(join(dir, "many"));
     for (let i = 0; i < DRIVE_WALK_MAX + 100; i += 1)
-      writeFileSync(join(dir, "many", `${i}.md`), "");
+      fs.writeFileSync(join(dir, "many", `${i}.md`), "");
     const listed = listDrive(dir);
     expect(listed.truncated).toBe(true);
     expect(listed.files.length).toBeLessThan(DRIVE_WALK_MAX);
@@ -657,9 +580,7 @@ describe("Drive bounds", () => {
 });
 
 describe("Drive scan", () => {
-  /** One scan period and a margin. */
-  const oneScan = () => settle(SCAN_MS + 30);
-  const scanned = (scanFn: () => Promise<string>) => {
+  const scanned = (scan: () => Promise<string>) => {
     let changes = 0;
     // A scan's baseline, kept as the registry keeps it.
     let base: string | undefined;
@@ -667,72 +588,54 @@ describe("Drive scan", () => {
     const done = watchDrive({
       baseline: () => base,
       setBaseline: (sig) => void (base = sig ?? undefined),
-      scan: scanFn,
+      scan,
       signal: abort.signal,
       onChange: () => void (changes += 1),
       scanMs: SCAN_MS,
     });
-    const stop = async () => {
-      abort.abort();
-      await done;
+    onTestFinished(async () => (abort.abort(), await done));
+    return {
+      changes: () => changes,
+      abort,
+      done,
+      /** One scan period and a margin. */
+      expectScan: async (n: number) => (await settle(SCAN_MS + 30), expect(changes).toBe(n)),
     };
-    onTestFinished(stop);
-    const expectAfterScan = async (expected: number) => {
-      await oneScan();
-      expect(changes).toBe(expected);
-    };
-    return { changes: () => changes, abort, done, stop, expectAfterScan };
   };
   const scanDir = (dir: string) => scanned(async () => listDrive(dir).signature);
 
-  test("a file edit is picked up within one scan, and nothing else is pushed", async () => {
+  test("file edit, replaced folder, and deep edit in 280th folder are each picked up within one scan", async () => {
     const dir = tempDir("captain-scan-");
-    writeFileSync(join(dir, "NOTES.md"), "one");
+    writeAll(dir, { "NOTES.md": "one", "briefs/a.md": "a" });
     const scan = scanDir(dir);
-    await scan.expectAfterScan(0);
-    writeFileSync(join(dir, "NOTES.md"), "one, edited");
-    await scan.expectAfterScan(1);
-    await scan.expectAfterScan(1);
+    await scan.expectScan(0);
+    fs.writeFileSync(join(dir, "NOTES.md"), "one, edited");
+    await scan.expectScan(1);
+    await scan.expectScan(1);
+    fs.renameSync(join(dir, "briefs"), join(dir, ".old-briefs"));
+    writeAll(dir, { "briefs/a.md": "a" });
+    await scan.expectScan(2);
+    fs.writeFileSync(join(dir, "briefs", "b.md"), "b");
+    await scan.expectScan(3);
+
+    const deep = tempDir("captain-scan-");
+    for (let i = 0; i < 280; i += 1) fs.mkdirSync(join(deep, `f${String(i).padStart(3, "0")}`));
+    expect(listDrive(deep).truncated).toBe(false);
+    fs.writeFileSync(join(deep, "f279", "deep.md"), "one");
+    const deepScan = scanDir(deep);
+    fs.writeFileSync(join(deep, "f279", "deep.md"), "one, edited");
+    await deepScan.expectScan(1);
   });
 
-  test("a folder replaced at the same path is picked up within one scan, and so are later edits in it", async () => {
-    const dir = tempDir("captain-scan-");
-    mkdirSync(join(dir, "briefs"));
-    writeFileSync(join(dir, "briefs", "a.md"), "a");
-    const scan = scanDir(dir);
-    renameSync(join(dir, "briefs"), join(dir, ".old-briefs"));
-    mkdirSync(join(dir, "briefs"));
-    writeFileSync(join(dir, "briefs", "a.md"), "a");
-    await scan.expectAfterScan(1);
-    writeFileSync(join(dir, "briefs", "b.md"), "b");
-    await scan.expectAfterScan(2);
-  });
-
-  test("an edit in the last of 280 folders is picked up within one scan", async () => {
-    const dir = tempDir("captain-scan-");
-    for (let i = 0; i < 280; i += 1) mkdirSync(join(dir, `f${String(i).padStart(3, "0")}`));
-    expect(listDrive(dir).truncated).toBe(false);
-    writeFileSync(join(dir, "f279", "deep.md"), "one");
-    const scan = scanDir(dir);
-    writeFileSync(join(dir, "f279", "deep.md"), "one, edited");
-    await scan.expectAfterScan(1);
-  });
-
-  test("a CLI write refreshes at once, and the next scans push nothing for it", async () => {
-    const { as, captainId, invalidations, withWatch } = await overviewHost();
-    const writes = () => invalidations().filter((tag) => tag === driveTag(captainId)).length;
+  test("a CLI write refreshes once with no extra scan pushes, and another client's read never hides hand edits", async () => {
+    const { host, captainId, as, drive, withWatch, tagCount, trackTags } = await overviewHost();
     await withWatch("drive", async () => {
-      const before = writes();
+      const before = tagCount(driveTag(captainId));
       await as(["drive", "write", "briefs/B.md", "--content", "# B"]);
-      expect(writes() - before).toBe(1);
+      expect(tagCount(driveTag(captainId)) - before).toBe(1);
       await settle(200);
-      expect(writes() - before).toBe(1);
-    });
-  });
+      expect(tagCount(driveTag(captainId)) - before).toBe(1);
 
-  test("another client's own read does not hide an edit from the watching Overview", async () => {
-    const { host, captainId, drive, trackTags, withWatch } = await overviewHost();
-    await withWatch("drive", async () => {
       const tags = trackTags();
       writeDrive(host, captainId, "NOTES.md", "# Notes\n\nEdited by hand");
       // A second client reads the Drive on its own before the next scan.
@@ -753,46 +656,26 @@ describe("Drive scan", () => {
     await scan.done;
     expect(scan.changes()).toBe(0);
   });
-
-  test("while watched, a direct edit refreshes the Drive read; unwatched, nothing does", async () => {
-    const { host, captainId, drive, trackTags, watch } = await overviewHost();
-    const stop = watch("drive");
-    await drive();
-    const tags = trackTags();
-    writeDrive(host, captainId, "NOTES.md", "# Notes\n\nEdited by hand");
-    await settle(200);
-    expect(tags()).toContain(driveTag(captainId));
-    stop();
-    await drive();
-    await settle();
-    const after = trackTags();
-    writeDrive(host, captainId, "NOTES.md", "# Notes\n\nAgain");
-    await settle(200);
-    expect(after()).not.toContain(driveTag(captainId));
-  });
 });
 
 describe("activeTasks banner read", () => {
   test("queries only in_progress and in_review statuses and ranks errored and needs-input first", async () => {
-    const { host, dispatch, captainId, rpc, own } = await overviewHost();
-    own("BBPLUGINS-1", { status: "backlog" });
-    own("BBPLUGINS-2", { status: "todo" });
-    own("BBPLUGINS-3", { status: "in_progress" });
-    own("BBPLUGINS-4", { status: "in_progress" });
-    own("BBPLUGINS-5", { status: "in_review", ...reviewed("h1") });
-    own("BBPLUGINS-6", { status: "in_progress" });
-
-    host.updateThread(await dispatch("BBPLUGINS-3"), { status: "active" });
-    host.updateThread(await dispatch("BBPLUGINS-4"), {
+    const s = await overviewHost();
+    s.own("BBPLUGINS-1", { status: "backlog" });
+    s.own("BBPLUGINS-2", { status: "todo" });
+    for (const n of [3, 4, 6]) s.own(`BBPLUGINS-${n}`, { status: "in_progress" });
+    s.own("BBPLUGINS-5", { status: "in_review", ...reviewed("h1") });
+    s.host.updateThread(await s.dispatch("BBPLUGINS-3"), { status: "active" });
+    s.host.updateThread(await s.dispatch("BBPLUGINS-4"), {
       status: "idle",
       hasPendingInteraction: true,
     });
-    host.updateThread(await dispatch("BBPLUGINS-6"), { status: "error" });
+    s.host.updateThread(await s.dispatch("BBPLUGINS-6"), { status: "error" });
 
-    const callsBefore = host.tasks.calls.length;
-    const listing = await rpc<Listing>("activeTasks", { captainId });
-    expectActiveListStatuses(host.tasks.calls.slice(callsBefore));
-    expect(listing.tasks.map((task) => task.key)).toEqual([
+    const callsBefore = s.host.tasks.calls.length;
+    const listing = await s.activeTasks();
+    expectActiveListStatuses(s.host.tasks.calls.slice(callsBefore));
+    expect(listing.tasks.map((t) => t.key)).toEqual([
       "BBPLUGINS-6",
       "BBPLUGINS-4",
       "BBPLUGINS-5",
@@ -802,12 +685,54 @@ describe("activeTasks banner read", () => {
   });
 
   test("a ready task carries the link to its change from the newest ship ask at its reviewed head", async () => {
-    const { host, captainId, dispatch, rpc, tasks, own } = await overviewHost();
-    const [HEAD, OLD] = ["a".repeat(40), "b".repeat(40)];
+    const s = await overviewHost();
+    const { store } = s.host.server;
+    const [HEAD, OLD, REPO] = ["a".repeat(40), "b".repeat(40), "smsunarto/bb-plugins"];
     let askedAt = 1_000;
-    const openShip = (n: number, shipData: string | null, head = HEAD, owner = captainId) =>
-      host.server.store.openAsk({
-        captainId: owner,
+    const baseSummary = {
+      ...makeCompare(HEAD, { mergeBase: null as unknown as string, commits: [] }),
+      targetBranch: "main",
+      repo: REPO,
+      crewBranch: null,
+      verdict: "passed" as const,
+      reviewRounds: 1,
+      note: null,
+      checks: EMPTY_CHECKS,
+      checksCapturedAt: null,
+      checksStale: false,
+      headMoved: null,
+      unavailableReason: null,
+      diffAvailable: true,
+    };
+    const openShip = (
+      n: number,
+      o: {
+        pr?: [number, string];
+        path?: "pr" | "direct";
+        none?: boolean;
+        head?: string;
+        owner?: string;
+      },
+    ) => {
+      const head = o.head ?? HEAD;
+      const [num, headBranch] = o.pr ?? [];
+      const pr = num
+        ? {
+            number: num,
+            title: "Change",
+            url: `https://github.com/${REPO}/pull/${num}`,
+            state: "open" as const,
+            baseBranch: "main",
+            headSha: head,
+            headBranch: headBranch!,
+            headOwner: "smsunarto",
+          }
+        : null;
+      const shipData = o.none
+        ? null
+        : JSON.stringify({ ...baseSummary, path: o.path ?? "pr", head, pr } satisfies ShipSummary);
+      return store.openAsk({
+        captainId: o.owner ?? s.captainId,
         taskKey: `BBPLUGINS-${n}`,
         kind: "ship",
         head,
@@ -818,43 +743,27 @@ describe("activeTasks banner read", () => {
         options: ["Ship", "Hold"],
         askedAt: askedAt++,
       });
-    const prAsk = (n: number, number: number, headBranch: string, head = HEAD, owner = captainId) =>
-      openShip(
-        n,
-        shipSnapshot(head, {
-          path: "pr",
-          pr: {
-            number,
-            title: "Change",
-            url: `https://github.com/smsunarto/bb-plugins/pull/${number}`,
-            state: "open",
-            baseBranch: "main",
-            headSha: head,
-            headBranch,
-            headOwner: "smsunarto",
-          },
-        }),
-        head,
-        owner,
-      );
-    const readyTask = (n: number, head: string | null = HEAD) =>
-      own(`BBPLUGINS-${n}`, { status: "in_review", ...reviewed(head) });
+    };
+    const prAsk = (n: number, num: number, branch: string, head = HEAD, owner = s.captainId) =>
+      openShip(n, { pr: [num, branch], head, owner });
+    const ready = (n: number, head: string | null = HEAD) =>
+      s.own(`BBPLUGINS-${n}`, { status: "in_review", ...reviewed(head) });
 
-    for (const n of [1, 2, 3, 4, 5, 9, 10]) readyTask(n);
-    readyTask(7, "abc1234");
-    readyTask(8, null);
-    own("BBPLUGINS-6", { status: "in_progress" });
+    for (const n of [1, 2, 3, 4, 5, 9, 10]) ready(n);
+    ready(7, "abc1234");
+    ready(8, null);
+    s.own("BBPLUGINS-6", { status: "in_progress" });
 
     prAsk(1, 40, "scott/old");
     // Another Captain's newer ask on the same task is not this Captain's change.
     prAsk(1, 99, "scott/other", HEAD, "thr_other");
     // The newest of this Captain's asks wins, answered or not.
-    host.server.store.answerAsk(prAsk(1, 41, "scott/new").id, "Hold", "user", askedAt);
-    openShip(2, shipSnapshot(HEAD, { path: "direct" }));
+    store.answerAsk(prAsk(1, 41, "scott/new").id, "Hold", "user", askedAt);
+    openShip(2, { path: "direct" });
     // Its only ship ask covers an older head: no link to a change review moved past.
     prAsk(3, 43, "scott/three", OLD);
     // Ready with no ship ask, and a ship ask with no snapshot: no link.
-    openShip(5, null);
+    openShip(5, { none: true });
     // Not ready: no link even with a ship ask on record.
     prAsk(6, 44, "scott/six");
     // A review with a short or no head names no change: no link, never an ask at another head.
@@ -862,74 +771,69 @@ describe("activeTasks banner read", () => {
     prAsk(8, 46, "scott/eight");
     // A superseded ask is skipped for the newest one still standing at the head.
     prAsk(9, 47, "scott/nine-kept");
-    host.server.store.answerAsk(prAsk(9, 48, "scott/nine").id, "Superseded", "captain", askedAt);
+    store.answerAsk(prAsk(9, 48, "scott/nine").id, "Superseded", "captain", askedAt);
     // Ready, but its crew is still working: not waiting on ship, so no link.
     prAsk(10, 49, "scott/ten");
-    host.updateThread(await dispatch("BBPLUGINS-10"), { status: "active" });
+    s.host.updateThread(await s.dispatch("BBPLUGINS-10"), { status: "active" });
 
-    const byKey = new Map(
-      (await rpc<Listing>("activeTasks", { captainId })).tasks.map((task) => [task.key, task]),
-    );
-    expect(byKey.get("BBPLUGINS-1")?.sourceControl).toEqual({
+    const byKey = new Map((await s.activeTasks()).tasks.map((t) => [t.key, t]));
+    const by = (n: number) => byKey.get(`BBPLUGINS-${n}`);
+    expect(by(1)?.sourceControl).toEqual({
       kind: "change",
-      key: "gh:smsunarto/bb-plugins:smsunarto:scott/new",
+      key: `gh:${REPO}:smsunarto:scott/new`,
       href: "/plugins/source-control/source-control/c/gh%253Asmsunarto%252Fbb-plugins%253Asmsunarto%253Ascott%252Fnew/overview",
       label: "PR #41",
     });
-    expect(byKey.get("BBPLUGINS-2")?.sourceControl).toEqual({
+    expect(by(2)?.sourceControl).toEqual({
       kind: "external",
-      href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
+      href: `https://github.com/${REPO}/compare/main...${HEAD}`,
       label: "main...aaaaaaa",
     });
-    expect(byKey.get("BBPLUGINS-9")?.sourceControl).toMatchObject({ label: "PR #47" });
+    expect(by(9)?.sourceControl).toMatchObject({ label: "PR #47" });
     // The GitHub PR comes from that same snapshot: the PR at the reviewed head, never an older
     // round's or another Captain's.
-    for (const [key, num] of [
-      ["BBPLUGINS-1", 41],
-      ["BBPLUGINS-9", 47],
-    ] as const) {
-      expect(byKey.get(key)?.pullRequests).toEqual([
-        { number: num, url: `https://github.com/smsunarto/bb-plugins/pull/${num}` },
+    for (const [n, num] of [
+      [1, 41],
+      [9, 47],
+    ] as const)
+      expect(by(n)?.pullRequests).toEqual([
+        { number: num, url: `https://github.com/${REPO}/pull/${num}` },
       ]);
-    }
     // A direct ship has no PR.
-    expect(byKey.get("BBPLUGINS-2")).not.toHaveProperty("pullRequests");
-    expect(byKey.get("BBPLUGINS-10")?.crew?.state).toBe("working");
-    for (const n of [3, 4, 5, 6, 7, 8, 10]) {
-      const row = byKey.get(`BBPLUGINS-${n}`);
-      expect(row).toBeDefined();
+    expect(by(2)).not.toHaveProperty("pullRequests");
+    expect(by(10)?.crew?.state).toBe("working");
+    const noLinks = (row: unknown) => {
       expect(row).not.toHaveProperty("sourceControl");
       expect(row).not.toHaveProperty("pullRequests");
+    };
+    for (const n of [3, 4, 5, 6, 7, 8, 10]) {
+      const row = by(n);
+      expect(row).toBeDefined();
+      noLinks(row);
     }
-
     // The Overview's tasks read keeps its rows as they were.
-    for (const task of (await tasks()).tasks) {
-      expect(task).not.toHaveProperty("sourceControl");
-      expect(task).not.toHaveProperty("pullRequests");
-    }
+    for (const t of (await s.tasks()).tasks) noLinks(t);
   });
 
   test("while watched, activeTasks polls only active statuses, refreshes activeTasksTag on active changes, and ignores backlog/todo edits", async () => {
-    const { host, captainId, trackTags, withWatch, own } = await overviewHost();
-    const backlog = own("BBPLUGINS-1", { status: "backlog", title: "Old backlog" });
-    const active = own("BBPLUGINS-2", { status: "in_progress", title: "Active work" });
+    const s = await overviewHost();
+    const backlog = s.own("BBPLUGINS-1", { status: "backlog", title: "Old backlog" });
+    const active = s.own("BBPLUGINS-2", { status: "in_progress", title: "Active work" });
 
-    await withWatch("activeTasks", async () => {
-      const tags = trackTags();
-      const callsBefore = host.tasks.calls.length;
+    await s.withWatch("activeTasks", async () => {
+      const tags = s.trackTags();
+      const callsBefore = s.host.tasks.calls.length;
       // Backlog change must not trigger activeTasks invalidation.
-      backlog.title = "Edited backlog";
-      backlog.updatedAt = "2026-04-02T00:00:00.000Z";
+      Object.assign(backlog, { title: "Edited backlog", updatedAt: "2026-04-02T00:00:00.000Z" });
       await settle(150);
-      expect(tags()).not.toContain(activeTasksTag(captainId));
-      expect(tags()).not.toContain(crewTag(captainId));
+      expect(tags()).not.toContain(activeTasksTag(s.captainId));
+      expect(tags()).not.toContain(crewTag(s.captainId));
 
       // Active task change invalidates activeTasksTag only, not crewTag.
-      active.status = "in_review";
-      active.updatedAt = "2026-04-02T00:01:00.000Z";
-      await vi.waitFor(() => expect(tags()).toContain(activeTasksTag(captainId)));
-      expect(tags()).not.toContain(crewTag(captainId));
-      expectActiveListStatuses(host.tasks.calls.slice(callsBefore));
+      Object.assign(active, { status: "in_review", updatedAt: "2026-04-02T00:01:00.000Z" });
+      await vi.waitFor(() => expect(tags()).toContain(activeTasksTag(s.captainId)));
+      expect(tags()).not.toContain(crewTag(s.captainId));
+      expectActiveListStatuses(s.host.tasks.calls.slice(callsBefore));
     });
   });
 });

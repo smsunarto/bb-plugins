@@ -11,19 +11,23 @@ import { MIGRATIONS, openStore } from "./store.ts";
 import { captainHost, captainSession, expectUsesIndex } from "../../test/test-host.ts";
 
 type Store = ReturnType<typeof openStore>;
+type RunPatch = Partial<Parameters<Store["recordRoutineRun"]>[0]>;
 
-function rawHost() {
+function rawHost(slot?: number) {
   const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
   onTestFinished(() => harness.lifecycle.dispose());
-  return { bb, db: bb.storage.database() };
+  const db = bb.storage.database();
+  if (slot !== undefined) bb.storage.migrate(db, MIGRATIONS.slice(0, slot));
+  return { bb, db };
 }
 
 const openShipAsk = (
   store: Store,
-  patch: Partial<Parameters<Store["openAsk"]>[0]> & { askedAt: number },
+  askedAt: number,
+  patch: Partial<Parameters<Store["openAsk"]>[0]> = {},
 ) =>
   store.openAsk({
-    captainId: "thr_c",
+    captainId: "thr_captain",
     taskKey: "BBP-1",
     kind: "ship",
     head: "a".repeat(40),
@@ -32,15 +36,11 @@ const openShipAsk = (
     text: "Ship BBP-1",
     detail: "Review passed.",
     options: ["Ship", "Hold"],
+    askedAt,
     ...patch,
   });
 
-const recordRun = (
-  store: Store,
-  routineId: string,
-  at: number,
-  patch: Partial<Parameters<Store["recordRoutineRun"]>[0]> = {},
-) =>
+const recordRun = (store: Store, routineId: string, at: number, patch: RunPatch = {}) =>
   store.recordRoutineRun({
     routineId,
     trigger: "schedule",
@@ -62,25 +62,22 @@ test("migrations apply once, a second open changes nothing, and rows survive a r
     baseBranch: "crew/x",
   };
   host.server.store.putCrewRole(role);
-
   openStore(host.bb);
   const reloaded = await host.harness.lifecycle.reload(plugin);
   // Reloaded outside `host.reload()`, so the test host cannot dispose it: its storage is ours to remove.
   onTestFinished(() => reloaded.harness.lifecycle.dispose());
   const again = openStore(reloaded.bb);
-
   const applied = reloaded.bb.storage
     .database()
     .prepare("SELECT id FROM _bb_migrations ORDER BY id")
     .all() as { id: number }[];
-  expect(applied.map((row) => row.id)).toEqual(MIGRATIONS.map((_, index) => index));
+  expect(applied.map((r) => r.id)).toEqual(MIGRATIONS.map((_, i) => i));
   expect(again.captain(captainId)).toMatchObject({
     name: "Plugins",
     archivedAt: null,
     repos: [{ bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" }],
   });
   expect(again.crewRole("thr_crew")).toEqual({ ...role, attachedAt: null });
-
   // The reloaded plugin rebuilt its registry from data.db: the crew still gets its role.
   const resolved = await reloaded.harness.behavior.resolveAgentConfiguration(
     makePluginAgentConfigurationContext({ thread: { id: "thr_crew", parentThreadId: captainId } }),
@@ -143,16 +140,13 @@ describe("Captain storage migration histories", () => {
         db.exec(
           "INSERT INTO routine_runs (routine_id, trigger, status, at) VALUES ('r1', 'test', 'sent', 2);",
         );
-        if (deployed.includes(routineRunId)) {
+        if (deployed.includes(routineRunId))
           db.exec("UPDATE routine_runs SET automation_run_id = 'arun_old' WHERE routine_id = 'r1'");
-        }
         if (deployed.includes(answerer)) {
           db.exec(`
             INSERT INTO asks (id, captain_id, kind, text, detail, asked_at, answer, answered_by)
             VALUES ('a1', 'thr_captain', 'decision', 'Continue?', '', 1, 'Yes', 'user');
-            CREATE TABLE pending_adoptions (
-              thread_id TEXT PRIMARY KEY, captain_id TEXT NOT NULL, task_key TEXT NOT NULL, task_id TEXT
-            );
+            CREATE TABLE pending_adoptions (thread_id TEXT PRIMARY KEY, captain_id TEXT NOT NULL, task_key TEXT NOT NULL, task_id TEXT);
             INSERT INTO pending_adoptions VALUES ('thr_old', 'thr_captain', 'BBP-1', 'task_1');
           `);
         }
@@ -161,20 +155,21 @@ describe("Captain storage migration histories", () => {
       const store = openStore(bb);
       const upgraded = ledger();
       expect(upgraded.slice(0, before.length)).toEqual(before);
+      const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
+      const hashes = expected.map((sql, i) => ({
+        id: firstDivergentSlot + i,
+        statement_hash: sha(sql),
+      }));
       expect(upgraded.slice(firstDivergentSlot, firstDivergentSlot + expected.length)).toEqual(
-        expected.map((sql, index) => ({
-          id: firstDivergentSlot + index,
-          statement_hash: createHash("sha256").update(sql).digest("hex"),
-        })),
+        hashes,
       );
+      const expectPending = (s: Store, tid: string, taskId: string, taskKey: string) =>
+        expect(s.pendingAdoption(tid, "thr_captain")).toEqual({ taskId, taskKey });
       if (deployed !== null) {
-        expect(store.routineRuns("r1")).toMatchObject([{ at: 2, status: "sent" }]);
-        if (deployed.includes(routineRunId)) {
-          expect(store.routineTestResult("r1", "arun_old")).toMatchObject({
-            at: 2,
-            status: "sent",
-          });
-        }
+        const sent = { at: 2, status: "sent" };
+        expect(store.routineRuns("r1")).toMatchObject([sent]);
+        if (deployed.includes(routineRunId))
+          expect(store.routineTestResult("r1", "arun_old")).toMatchObject(sent);
         if (deployed.includes(answerer)) {
           expect(store.ask("a1")).toMatchObject({
             answer: "Yes",
@@ -182,21 +177,12 @@ describe("Captain storage migration histories", () => {
             head: null,
             verdict: null,
           });
-          expect(store.pendingAdoption("thr_old", "thr_captain")).toEqual({
-            taskId: "task_1",
-            taskKey: "BBP-1",
-          });
+          expectPending(store, "thr_old", "task_1", "BBP-1");
         }
       }
 
       const head = "a".repeat(40);
-      const ask = openShipAsk(store, {
-        captainId: "thr_captain",
-        taskKey: "BBP-2",
-        text: "Ship BBP-2",
-        detail: "",
-        askedAt: 4,
-      });
+      const ask = openShipAsk(store, 4, { taskKey: "BBP-2", text: "Ship BBP-2", detail: "" });
       expect(store.answerAsk(ask.id, "Yes", "captain", 5)).toBe(true);
       const run = recordRun(store, "r1", 6, { automationRunId: "arun_new", trigger: "test" });
       store.beginAdoption("thr_new", "thr_captain", { key: "BBP-2", id: "task_2" });
@@ -217,66 +203,40 @@ describe("Captain storage migration histories", () => {
         verdict: "passed",
       });
       expect(reopened.routineTestResult("r1", "arun_new")).toEqual(run);
-      expect(reopened.pendingAdoption("thr_new", "thr_captain")).toEqual({
-        taskId: "task_2",
-        taskKey: "BBP-2",
-      });
+      expectPending(reopened, "thr_new", "task_2", "BBP-2");
       expect(reopened.ownedTaskIds("thr_captain")).toEqual(new Set(["task_3"]));
     },
   );
 
   test("backfills head and verdict only for legacy ship asks with a full 40-hex Review passed/skipped prefix", () => {
-    const { bb, db } = rawHost();
     // Migrate up to `task_owners`, right before the head/verdict/backfill/ship migrations.
-    bb.storage.migrate(
-      db,
-      MIGRATIONS.slice(0, MIGRATIONS.indexOf("ALTER TABLE asks ADD COLUMN head TEXT")),
-    );
-    const lower = "a".repeat(40);
-    const skippedSha = "b".repeat(40);
-    const upper = "AB".repeat(20);
+    const { bb, db } = rawHost(MIGRATIONS.indexOf("ALTER TABLE asks ADD COLUMN head TEXT"));
+    const [lo, skip, hi] = ["a".repeat(40), "b".repeat(40), "AB".repeat(20)];
     const rows: [string, string, string, string | null, string | null][] = [
-      ["a1", "ship", `Review passed at ${lower}. Ship lets the Captain ship it.`, lower, "passed"],
-      ["a2", "ship", `Review skipped at ${skippedSha}. Docs only.`, skippedSha, "skipped"],
-      [
-        "a3",
-        "ship",
-        `Review passed at ${upper}. Direct ship to main.`,
-        upper.toLowerCase(),
-        "passed",
-      ],
+      ["a1", "ship", `Review passed at ${lo}. Ship lets the Captain ship it.`, lo, "passed"],
+      ["a2", "ship", `Review skipped at ${skip}. Docs only.`, skip, "skipped"],
+      ["a3", "ship", `Review passed at ${hi}. Direct ship to main.`, hi.toLowerCase(), "passed"],
       ["a4", "ship", "Review passed at 97408a317. Short sha.", null, null],
-      ["a5", "ship", `Review findings at ${lower}. Other verdict word.`, null, null],
-      [
-        "a6",
-        "decision",
-        `Review passed at ${lower}. Non-ship ask with matching prose.`,
-        null,
-        null,
-      ],
-      ["a7", "ship", `Review passed at ${lower}a. 41-char sha.`, null, null],
-      ["a8", "ship", `Review passed at ${lower} missing dot`, null, null],
+      ["a5", "ship", `Review findings at ${lo}. Other verdict word.`, null, null],
+      ["a6", "decision", `Review passed at ${lo}. Non-ship ask with matching prose.`, null, null],
+      ["a7", "ship", `Review passed at ${lo}a. 41-char sha.`, null, null],
+      ["a8", "ship", `Review passed at ${lo} missing dot`, null, null],
     ];
     const insert = db.prepare(
       `INSERT INTO asks (id, captain_id, task_key, kind, text, detail, asked_at, answer, answered_by)
        VALUES (?, 'thr_captain', 'BBP-1', ?, 'Ship BBP-1', ?, 1, NULL, NULL)`,
     );
     for (const [id, kind, detail] of rows) insert.run(id, kind, detail);
-
     const store = openStore(bb);
-    for (const [id, , , head, verdict] of rows) {
+    for (const [id, , , head, verdict] of rows)
       expect(store.ask(id), id).toMatchObject({ head, verdict });
-    }
   });
 });
 
 test("answerAsk records answer and optional delivery atomically only while unanswered", async () => {
-  const {
-    server: { store },
-  } = await captainHost();
-  const open = openShipAsk(store, { askedAt: 1 });
-  const answered = openShipAsk(store, { head: "b".repeat(40), shipPath: "direct", askedAt: 2 });
-
+  const { store } = (await captainHost()).server;
+  const open = openShipAsk(store, 1);
+  const answered = openShipAsk(store, 2, { head: "b".repeat(40), shipPath: "direct" });
   expect(store.answerAsk(open.id, "Superseded", "captain", 10, { delivered: true })).toBe(true);
   expect(store.ask(open.id)).toMatchObject({
     answer: "Superseded",
@@ -300,20 +260,19 @@ describe("routines", () => {
   async function routineStore() {
     const host = await captainHost();
     const { store } = host.server;
-    const add = (name: string, captainId = "thr_a", at = 1) =>
-      store.createRoutine({
-        name,
-        instruction: "Sweep the crew",
-        schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
-        captainId,
-        at,
-      });
-    const record = (
-      routineId: string,
-      at: number,
-      patch?: Partial<Parameters<Store["recordRoutineRun"]>[0]>,
-    ) => recordRun(store, routineId, at, patch);
-    return { host, store, add, record };
+    return {
+      host,
+      store,
+      add: (name: string, captainId = "thr_a", at = 1) =>
+        store.createRoutine({
+          name,
+          instruction: "Sweep the crew",
+          schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
+          captainId,
+          at,
+        }),
+      record: (id: string, at: number, patch?: RunPatch) => recordRun(store, id, at, patch),
+    };
   }
 
   test("create, read, update, delete, unique names per Captain, and cap of 20 routines; ids are never reused", async () => {
@@ -322,23 +281,23 @@ describe("routines", () => {
     expect(store.routine("R1")).toMatchObject({ name: "Sweep", automationId: null });
     expect(store.findRoutine("thr_a", "digest")?.id).toBe("r2");
     expect(store.findRoutine("thr_b", "digest")).toBeNull();
-
     expect(
       store.updateRoutine("r1", { name: "Sweep crew", automationId: "auto_1" }, 20),
-    ).toMatchObject({ name: "Sweep crew", automationId: "auto_1", updatedAt: 20 });
-
+    ).toMatchObject({
+      name: "Sweep crew",
+      automationId: "auto_1",
+      updatedAt: 20,
+    });
     store.deleteRoutine("r2");
     expect(store.routine("r2")).toBeNull();
     const again = add("Again", "thr_a", 12);
     expect(again.id).toBe("r3");
     expect(store.routinesOf("thr_a").map((r) => r.id)).toEqual(["r1", "r3"]);
-
     expect(() => add("SWEEP CREW", "thr_a", 13)).toThrow(Refusal);
     add("Sweep crew", "thr_b", 13);
     expect(() => store.updateRoutine(again.id, { name: "sweep crew" }, 14)).toThrow(
       /already named/,
     );
-
     for (let i = 2; i < ROUTINES_PER_CAPTAIN; i += 1) add(`R ${i}`, "thr_a", 20 + i);
     expect(() => add("One more", "thr_a", 99)).toThrow(/at most 20 routines/);
   });
@@ -346,9 +305,8 @@ describe("routines", () => {
   test("runs keep the newest 20 with ID tie-breaking, outliving timestamps, and delete with their routine", async () => {
     const { store, add, record } = await routineStore();
     const r1 = add("Sweep");
-    for (let at = 1; at <= 25; at += 1) {
+    for (let at = 1; at <= 25; at += 1)
       record(r1.id, at, { trigger: at === 25 ? "test" : "schedule" });
-    }
     const runs1 = store.routineRuns(r1.id);
     expect(runs1).toHaveLength(20);
     expect(runs1[0]).toMatchObject({ at: 25, trigger: "test" });
@@ -359,20 +317,19 @@ describe("routines", () => {
 
     const r2 = add("TieBreak");
     for (let at = 10; at < 30; at += 1) record(r2.id, at);
-    const tied = record(r2.id, 29);
-    const late = record(r2.id, 9);
+    const [tied, late] = [record(r2.id, 29), record(r2.id, 9)];
     const runs2 = store.routineRuns(r2.id);
     expect(runs2).toHaveLength(20);
     expect(runs2[0]?.id).toBe(tied.id);
     expect(runs2[1]).toMatchObject({ at: 29, id: tied.id - 1 });
     expect(runs2.at(-1)?.at).toBe(11);
-    expect(runs2.some((run) => run.id === late.id)).toBe(false);
+    expect(runs2.some((r) => r.id === late.id)).toBe(false);
 
     const r3 = add("Timestamps");
     record(r3.id, 5);
     for (let at = 6; at < 40; at += 1) record(r3.id, at, { status: "skipped" });
     record(r3.id, 50, { trigger: "test" });
-    expect(store.routineRuns(r3.id).some((run) => run.at === 5)).toBe(false);
+    expect(store.routineRuns(r3.id).some((r) => r.at === 5)).toBe(false);
     expect(store.routine(r3.id)).toMatchObject({ firedAt: 39, deliveredAt: 5 });
   });
 
@@ -383,23 +340,22 @@ describe("routines", () => {
     const plan = host.bb.storage.database().prepare(`EXPLAIN QUERY PLAN ${sql}`).all("r1") as {
       detail: string;
     }[];
-    expect(plan.map((row) => row.detail).join(" ")).not.toContain("TEMP B-TREE");
+    expect(plan.map((r) => r.detail).join(" ")).not.toContain("TEMP B-TREE");
 
-    const routine = add("Sweep", "thr_a", 10);
-    const key = store.retireRoutine(routine.id, { projectId: "p", automationId: "auto_1" }, 20);
-    expect(store.routine(routine.id)).toBeNull();
+    const r = add("Sweep", "thr_a", 10);
+    const key = store.retireRoutine(r.id, { projectId: "p", automationId: "auto_1" }, 20);
+    expect(store.routine(r.id)).toBeNull();
     expect(store.cleanups()).toMatchObject([
-      { key, kind: "delete", automationId: "auto_1", routineId: routine.id },
+      { key, kind: "delete", automationId: "auto_1", routineId: r.id },
     ]);
-    expect(store.deletePending(routine.id, "auto_1")).toBe(true);
-    expect(store.deletePending(routine.id, "auto_2")).toBe(false);
+    expect(store.deletePending(r.id, "auto_1")).toBe(true);
+    expect(store.deletePending(r.id, "auto_2")).toBe(false);
     const bare = add("Digest", "thr_a", 30);
     expect(store.retireRoutine(bare.id, null, 40)).toBeNull();
     expect(store.routine(bare.id)).toBeNull();
 
     store.addTestRun("arun_1", "r1", 100);
-    expect(store.takeTestRun("arun_1", 0)).toBe(true);
-    expect(store.takeTestRun("arun_1", 0)).toBe(false);
+    expect([store.takeTestRun("arun_1", 0), store.takeTestRun("arun_1", 0)]).toEqual([true, false]);
     const cleanup = {
       kind: "delete" as const,
       projectId: "p",
@@ -410,7 +366,11 @@ describe("routines", () => {
     store.addCleanup(cleanup, "still down", 2);
     expect(
       store.cleanups().find((c) => c.kind === "delete" && c.automationId === "auto_2"),
-    ).toMatchObject({ kind: "delete", automationId: "auto_2", lastError: "still down" });
+    ).toMatchObject({
+      kind: "delete",
+      automationId: "auto_2",
+      lastError: "still down",
+    });
   });
 });
 
@@ -425,29 +385,26 @@ describe("issue tables", () => {
     delivery,
   });
 
+  const sqliteNames = (db: ReturnType<typeof rawHost>["db"], where: string) =>
+    db
+      .prepare<[], { name: string }>(`SELECT name FROM sqlite_master WHERE ${where}`)
+      .all()
+      .map((r) => r.name);
+
   test("a data.db at the schema before them upgrades in place, keeps its rows, and reads the new tables", () => {
-    const { bb, db } = rawHost();
     // Today's schema on main: every migration before the issue tables.
-    bb.storage.migrate(
-      db,
-      MIGRATIONS.slice(
-        0,
-        MIGRATIONS.findIndex((sql) => sql.startsWith("CREATE TABLE issue_threads")),
-      ),
+    const { bb, db } = rawHost(
+      MIGRATIONS.findIndex((sql) => sql.startsWith("CREATE TABLE issue_threads")),
     );
     db.exec(`
-      INSERT INTO crew_roles (thread_id, captain_id, role, report_due_since, contract_sent)
-      VALUES ('thr_crew', 'thr_captain', 'implement', 10, 1);
-      INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at)
-      VALUES ('thr_captain', 'task_1', 'BBP-1', 'created', 5);
+      INSERT INTO crew_roles (thread_id, captain_id, role, report_due_since, contract_sent) VALUES ('thr_crew', 'thr_captain', 'implement', 10, 1);
+      INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at) VALUES ('thr_captain', 'task_1', 'BBP-1', 'created', 5);
     `);
     const tables = () =>
-      db
-        .prepare<[], { name: string }>(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('issue_threads', 'issue_verdicts', 'crew_reports') ORDER BY name",
-        )
-        .all()
-        .map((row) => row.name);
+      sqliteNames(
+        db,
+        "type = 'table' AND name IN ('issue_threads', 'issue_verdicts', 'crew_reports') ORDER BY name",
+      );
     expect(tables()).toEqual([]);
 
     const store = openStore(bb);
@@ -498,8 +455,7 @@ describe("issue tables", () => {
   });
 
   test("a report's delivery transitions from null to pending and never moves back from delivered or undeliverable", () => {
-    const { bb } = rawHost();
-    const store = openStore(bb);
+    const store = openStore(rawHost().bb);
     const delivery = () => store.latestReports(["thr_crew"])[0]?.delivery;
     store.mirrorReport(reportRow(null), 1);
     store.mirrorReport(reportRow({ state: "pending" }), 2);
@@ -515,50 +471,36 @@ describe("issue tables", () => {
     const { bb, db } = rawHost();
     const prepare = vi.spyOn(db, "prepare");
     openStore(bb);
+    const isIssueSelect = (sql: string) =>
+      /^\s*SELECT\b[\s\S]*\bFROM (?:crew_reports|issue_threads|issue_verdicts)\b/u.test(sql);
     const selects = [
-      ...new Set(
-        prepare.mock.calls
-          .map(([sql]) => String(sql))
-          .filter((sql) =>
-            /^\s*SELECT\b[\s\S]*\bFROM (?:crew_reports|issue_threads|issue_verdicts)\b/u.test(sql),
-          ),
-      ),
+      ...new Set(prepare.mock.calls.map(([sql]) => String(sql)).filter(isIssueSelect)),
     ];
     prepare.mockRestore();
     expect(selects.length).toBeGreaterThanOrEqual(4);
-    const partial = new Set(
-      db
-        .prepare<[], { name: string }>(
-          "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '% WHERE %'",
-        )
-        .all()
-        .map((row) => row.name),
-    );
-    const scans = (detail: string) => {
-      if (detail.includes("TEMP B-TREE")) return true;
-      const scan = /^SCAN (\S+)(?: USING (?:COVERING )?INDEX (\S+))?/u.exec(detail);
-      if (scan === null || scan[1] === "json_each") return false;
-      return scan[2] === undefined || !partial.has(scan[2]);
+    const partial = new Set(sqliteNames(db, "type = 'index' AND sql LIKE '% WHERE %'"));
+    const scans = (d: string) => {
+      if (d.includes("TEMP B-TREE")) return true;
+      const m = /^SCAN (\S+)(?: USING (?:COVERING )?INDEX (\S+))?/u.exec(d);
+      return m !== null && m[1] !== "json_each" && (m[2] === undefined || !partial.has(m[2]));
     };
     for (const sql of selects) {
+      const args = Array.from({ length: sql.split("?").length - 1 }, () => "[]");
       const plan = db
         .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
-        .all(...Array.from({ length: sql.split("?").length - 1 }, () => "[]"))
-        .map((row) => row.detail);
+        .all(...args)
+        .map((r) => r.detail);
       expect(plan.filter(scans), sql).toEqual([]);
     }
   });
 });
 
 test("migration 55 preserves repo order, folders and legacy keys and constrains native bindings", () => {
-  const { bb, db } = rawHost();
-  bb.storage.migrate(db, MIGRATIONS.slice(0, 55));
-  db.prepare(
-    "INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES ('thr_c','C','home',0),('thr_d','D','other',1)",
-  ).run();
-  db.prepare(
-    "INSERT INTO captain_repos(rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id) VALUES (8,'thr_c','a','BBPLUGINS','/a','src'),(3,'thr_c','z','Z',NULL,NULL)",
-  ).run();
+  const { bb, db } = rawHost(55);
+  db.exec(`
+    INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES ('thr_c','C','home',0),('thr_d','D','other',1);
+    INSERT INTO captain_repos(rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id) VALUES (8,'thr_c','a','BBPLUGINS','/a','src'),(3,'thr_c','z','Z',NULL,NULL);
+  `);
   const store = openStore(bb, true);
   expect(store.allCaptains().map((c) => c.repos.map((r) => r.tasksProjectKey))).toEqual([
     ["Z", "BBPLUGINS"],
@@ -585,9 +527,8 @@ test("migration 55 preserves repo order, folders and legacy keys and constrains 
   expect(store.captain("thr_d")?.repos).toEqual([repo]);
 });
 
-test("56 preserves report high water, pending adoptions, fallback holds and legacy upserts", () => {
-  const { bb, db } = rawHost();
-  bb.storage.migrate(db, MIGRATIONS.slice(0, 56));
+test("56 preserves report high water, pending adoptions, fallback holds and legacy upserts; 57 keeps null provenance", () => {
+  const { bb, db } = rawHost(56);
   db.exec(`INSERT INTO crew_reports(id,thread_id,task_id,task_key,notify,created_at) VALUES(3,'thr_a','old','A-1',1,1),(88,'thr_a','old','A-1',1,1);
  DELETE FROM crew_reports WHERE id=88;
  DROP TABLE fallback_hold_recheck_owed;
@@ -603,30 +544,31 @@ test("56 preserves report high water, pending adoptions, fallback holds and lega
     { heldSeq: 5, heldCheckedAt: 6, holdReleased: true },
   ]);
   expect(v1.reportsOfTask("old")).toMatchObject([{ id: 3 }]);
-  expect(
-    v1.postReport({
-      threadId: "thr_a",
-      taskId: "old",
-      taskKey: "A-1",
-      commentId: "a",
-      firstLine: "Ready",
-      createdAt: 123,
-      wake: null,
-    }).id,
-  ).toBe(89);
+  const posted = v1.postReport({
+    threadId: "thr_a",
+    taskId: "old",
+    taskKey: "A-1",
+    commentId: "a",
+    firstLine: "Ready",
+    createdAt: 123,
+    wake: null,
+  });
+  expect(posted.id).toBe(89);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-});
 
-test("slot 57 upgrades existing reports without inventing provenance", () => {
-  const { bb, db } = rawHost();
-  bb.storage.migrate(db, MIGRATIONS.slice(0, 57));
-  db.exec(
+  const s57 = rawHost(57);
+  s57.db.exec(
     "INSERT INTO crew_reports(thread_id,task_id,task_key,notify,created_at) VALUES ('thr_old','task','KEY-1',0,1)",
   );
-  const store = openStore(bb);
-  expect(store.pendingIntents()).toEqual([]);
+  const store57 = openStore(s57.bb);
+  expect(store57.pendingIntents()).toEqual([]);
   expect(
-    db.prepare("SELECT author_name,role,organization_id,team_id FROM crew_reports").get(),
-  ).toEqual({ author_name: null, role: null, organization_id: null, team_id: null });
-  expect(db.prepare("SELECT * FROM captain_comments").all()).toEqual([]);
+    s57.db.prepare("SELECT author_name,role,organization_id,team_id FROM crew_reports").get(),
+  ).toEqual({
+    author_name: null,
+    role: null,
+    organization_id: null,
+    team_id: null,
+  });
+  expect(s57.db.prepare("SELECT * FROM captain_comments").all()).toEqual([]);
 });

@@ -20,7 +20,6 @@ const SWEEP = {
   schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
 };
 const DONE = { complete: true, warnings: [] };
-
 type RoutineRef = { id: string; automationId: string | null };
 
 async function emitThread(
@@ -35,13 +34,22 @@ async function emitThread(
   });
 }
 
-const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-const getReads = (host: CaptainHost) =>
-  host.automations.calls
-    .filter((c) => c.method === "automations_get")
-    .map((c) => (c.input as { automationId: string }).automationId);
-const setMaint = (host: CaptainHost, on: boolean) =>
-  host.server.store.setMaintenance(on, "operator", host.now(), null);
+const tick = () => new Promise<void>((r) => setImmediate(r));
+const autoCalls = (h: CaptainHost, method: string) =>
+  h.automations.calls.filter((c) => c.method === method);
+const getReads = (h: CaptainHost) =>
+  autoCalls(h, "automations_get").map((c) => (c.input as { automationId: string }).automationId);
+const setMaint = (h: CaptainHost, on: boolean) =>
+  h.server.store.setMaintenance(on, "operator", h.now(), null);
+const allPaused = (rows: CaptainHost["automations"]["rows"]) =>
+  [...rows.values()].every((r) => !r.enabled);
+const routineSends = (h: CaptainHost, id: string) =>
+  h.sent.filter((s) => s.threadId === id && s.text.startsWith("[captain] routine"));
+const IN_FLIGHT = { state: "skipped", run: { reason: "previous delivery in flight" } };
+
+type SweepPatch = Omit<Partial<typeof SWEEP>, "schedule"> & {
+  schedule?: typeof SWEEP.schedule | { at: number };
+};
 
 async function routineHost(options: FakeOptions = {}) {
   const { host, captainId } = await captainSession({ ...options, clearRoutines: true });
@@ -49,12 +57,8 @@ async function routineHost(options: FakeOptions = {}) {
   const owner: RoutineOwner = { threadId, name, homeProjectId };
   const { routines, store } = host.server;
   const { rows } = host.automations;
-  const create = (
-    patch: Omit<Partial<typeof SWEEP>, "schedule"> & {
-      schedule?: typeof SWEEP.schedule | { at: number };
-    } = {},
-    opts?: { paused?: boolean },
-  ) => routines.create(owner, { ...SWEEP, ...patch }, opts);
+  const create = (patch: SweepPatch = {}, opts?: { paused?: boolean }) =>
+    routines.create(owner, { ...SWEEP, ...patch }, opts);
   const fire = (r: RoutineRef, runId: string | null = null) =>
     host.server.routines.fire(r.id, { automationId: r.automationId!, runId });
   const gate = (methods: string[]) => {
@@ -63,64 +67,58 @@ async function routineHost(options: FakeOptions = {}) {
     return () => ((host.automations.gate = null), held.resolve());
   };
   const archive = (at = 5_000) => emitThread(host, "thread.archived", captainId, at);
-  const creates = () =>
-    host.automations.calls.filter((c) => c.method === "automations_create").length;
-  return { host, captainId, owner, routines, store, rows, create, fire, gate, archive, creates };
+  return { host, captainId, owner, routines, store, rows, create, fire, gate, archive };
+}
+
+async function withRoutine(options?: FakeOptions) {
+  const ctx = await routineHost(options);
+  return { ...ctx, r: await ctx.create() };
 }
 
 function seedCaptain(
   host: CaptainHost,
   threadId: string,
   name: string,
-  opts: {
-    archivedAt?: number;
-    addThread?: boolean;
-    repos?: { bbProjectId: string; tasksProjectKey: string }[];
-  } = {},
+  thread?: false | number,
+  repos: { bbProjectId: string; tasksProjectKey: string }[] = [],
 ): RoutineOwner {
-  if (opts.addThread !== false) {
+  const owner = { threadId, name, homeProjectId: "proj_captains" };
+  if (thread !== false)
     host.addThread({
       id: threadId,
-      projectId: "proj_captains",
+      projectId: owner.homeProjectId,
       title: name,
-      ...(opts.archivedAt !== undefined ? { archivedAt: opts.archivedAt } : {}),
+      ...(thread !== undefined && { archivedAt: thread }),
     });
-  }
-  const owner = { threadId, name, homeProjectId: "proj_captains" };
-  host.server.store.putCaptain({ ...owner, createdAt: host.now(), repos: opts.repos ?? [] });
+  host.server.store.putCaptain({ ...owner, createdAt: host.now(), repos });
   return owner;
 }
 
-const routineSends = (host: CaptainHost, captainId: string) =>
-  host.sent.filter((s) => s.threadId === captainId && s.text.startsWith("[captain] routine"));
-
 async function startHeldFire(busy = true) {
-  const ctx = await routineHost({ threadDeadlineMs: 20 });
-  const created = await ctx.create();
+  const ctx = await withRoutine({ threadDeadlineMs: 20 });
   if (busy) ctx.host.busy.add(ctx.captainId);
   const held = deferred();
   ctx.host.threadHolds.send = held.promise;
-  await expect(ctx.fire(created)).rejects.toThrow(/no answer yet/);
-  const release = () => ((ctx.host.threadHolds.send = null), held.resolve());
-  return { ...ctx, created, release };
+  await expect(ctx.fire(ctx.r)).rejects.toThrow(/no answer yet/);
+  return { ...ctx, release: () => ((ctx.host.threadHolds.send = null), held.resolve()) };
 }
 
 describe("create", () => {
-  test("makes one script automation in the Captain's own project that calls fire", async () => {
-    const { owner, rows, create } = await routineHost();
+  test("makes one script automation in the Captain's own project, and supports paused one-shots", async () => {
+    const { host, owner, rows, create } = await routineHost();
     // A Captain started since BBP-292 has its own project, not the shared "Captains" one.
     expect(owner.homeProjectId).toBe("proj_cap_plugins");
     const view = await create();
-
     const list = [...rows.values()];
-    expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({
-      projectId: owner.homeProjectId,
-      name: "Captain Plugins · Stalled crew sweep",
-      enabled: true,
-      trigger: { triggerType: "schedule", cron: "0 9 * * 1-5", timezone: "UTC" },
-      execution: { mode: "script", script: ROUTINE_SCRIPT, env: { [ROUTINE_ENV]: view.id } },
-    });
+    expect(list).toMatchObject([
+      {
+        projectId: owner.homeProjectId,
+        name: "Captain Plugins · Stalled crew sweep",
+        enabled: true,
+        trigger: { triggerType: "schedule", cron: "0 9 * * 1-5", timezone: "UTC" },
+        execution: { mode: "script", script: ROUTINE_SCRIPT, env: { [ROUTINE_ENV]: view.id } },
+      },
+    ]);
     expect(ROUTINE_SCRIPT).toContain('captain routine fire "$BB_CAPTAIN_ROUTINE_ID" --automation');
     expect(view).toMatchObject({
       id: "r1",
@@ -128,16 +126,11 @@ describe("create", () => {
       when: "Every weekday at 9:00 AM",
       automation: { enabled: true },
     });
-  });
-
-  test("a one-shot schedules a once trigger; --paused creates it paused", async () => {
-    const { host, rows, create } = await routineHost();
     const at = host.now() + 60_000;
-    await create({ schedule: { at } }, { paused: true });
-    expect([...rows.values()][0]).toMatchObject({
-      enabled: false,
-      trigger: { triggerType: "once", runAt: at },
-    });
+    const once = await create({ name: "Once", schedule: { at } }, { paused: true });
+    const onceRow = rows.get(once.automationId!);
+    expect(onceRow?.enabled).toBe(false);
+    expect(onceRow?.trigger).toMatchObject({ triggerType: "once", runAt: at });
   });
 
   test("refuses create when schedule is invalid or Automations fails, storing nothing", async () => {
@@ -152,85 +145,74 @@ describe("create", () => {
     host.automations.refuseCreate = null;
     host.automations.down = true;
     await expect(create()).rejects.toBeInstanceOf(Refusal);
-    expect(store.routinesOf(captainId)).toEqual([]);
-    expect(rows.size).toBe(0);
+    expect([store.routinesOf(captainId), rows.size]).toEqual([[], 0]);
   });
 });
 
 describe("update and actions", () => {
-  test("a new schedule updates the one automation in place", async () => {
-    const { routines, rows, create } = await routineHost();
-    const created = await create();
-    const updated = await routines.update(created, {
-      name: "Sweep",
-      schedule: { cron: "0 10 * * 1", timezone: "Europe/Berlin" },
-    });
+  test("updates in place, passes through pause/resume/delete, and remakes an externally deleted automation", async () => {
+    const { routines, store, rows, r } = await withRoutine();
+    const schedule = { cron: "0 10 * * 1", timezone: "Europe/Berlin" };
+    const updated = await routines.update(r, { name: "Sweep", schedule });
     expect(rows.size).toBe(1);
-    expect(rows.get(created.automationId!)).toMatchObject({
+    expect(rows.get(r.automationId!)).toMatchObject({
       name: "Captain Plugins · Sweep",
-      trigger: { cron: "0 10 * * 1", timezone: "Europe/Berlin" },
+      trigger: schedule,
     });
     expect(updated).toMatchObject({ name: "Sweep", when: "Every Monday at 10:00 AM" });
-  });
+    expect((await routines.act(updated, "pause")).view?.automation?.enabled).toBe(false);
+    expect(rows.get(r.automationId!)?.enabled).toBe(false);
+    expect((await routines.act(updated, "resume")).view?.automation?.enabled).toBe(true);
 
-  test("an automation deleted outside Captain is made again, never doubled", async () => {
-    const { routines, rows, create } = await routineHost();
-    const created = await create();
     rows.clear();
-    const updated = await routines.update(created, { instruction: "New words" });
-    expect(rows.size).toBe(1);
-    expect(updated.automationId).not.toBe(created.automationId);
-    expect(updated.instruction).toBe("New words");
+    const remade = await routines.update(updated, { instruction: "New words" });
+    expect([rows.size, remade.instruction]).toEqual([1, "New words"]);
+    expect(remade.automationId).not.toBe(r.automationId);
+
+    await routines.act(remade, "delete");
+    expect([rows.size, store.routine(r.id)]).toEqual([0, null]);
   });
 
-  test("a spent one-shot keeps its name editable, and a new time arms it again", async () => {
+  test("a spent one-shot keeps its name editable, re-arms on a new time, and paused one-shots stay paused (finding 4)", async () => {
     const { host, routines, store, rows, create, fire } = await routineHost();
     const created = await create({ schedule: { at: host.now() + 60_000 } });
     const row = rows.get(created.automationId!);
     // The run came and went: Automations disables a once automation after it.
     host.setNow(host.now() + 120_000);
     await fire(created);
-    if (row !== undefined) row.enabled = false;
+    if (row) row.enabled = false;
     expect((await routines.view(store.routine(created.id)!)).done).toBe(true);
 
     const renamed = await routines.update(created, { name: "Renamed" });
-    expect(renamed.name).toBe("Renamed");
-    expect(row?.enabled).toBe(false);
+    expect([renamed.name, row?.enabled]).toEqual(["Renamed", false]);
 
     const at = host.now() + 60_000;
     const rearmed = await routines.update(renamed, { schedule: { at } });
     expect(row).toMatchObject({ enabled: true, trigger: { triggerType: "once", runAt: at } });
-    expect(rearmed.automation?.enabled).toBe(true);
-    expect(rearmed.done).toBe(false);
-    expect(rows.size).toBe(1);
+    expect([rearmed.automation?.enabled, rearmed.done, rows.size]).toEqual([true, false, 1]);
     // The rename sent only the name: the spent trigger would have been refused.
-    const rename = host.automations.calls.find((c) => c.method === "automations_update");
-    expect(rename?.input).not.toHaveProperty("trigger");
-  });
+    expect(autoCalls(host, "automations_update")[0]?.input).not.toHaveProperty("trigger");
 
-  test("moving a paused one-shot's time keeps it paused (finding 4)", async () => {
-    const { host, routines, rows, create } = await routineHost();
-    const created = await create({ schedule: { at: host.now() + 60_000 } }, { paused: true });
-    const moved = await routines.update(created, { schedule: { at: host.now() + 120_000 } });
-    expect(moved.automation?.enabled).toBe(false);
-    expect(rows.get(created.automationId!)?.enabled).toBe(false);
+    // Moving a paused one-shot's time keeps it paused (finding 4).
+    const paused = await create({ name: "Paused", schedule: { at } }, { paused: true });
+    const moved = await routines.update(paused, { schedule: { at: at + 60_000 } });
+    expect([moved.automation?.enabled, rows.get(paused.automationId!)?.enabled]).toEqual([
+      false,
+      false,
+    ]);
   });
 
   test("an update queued behind a delete is refused and makes nothing (finding 10)", async () => {
-    const { routines, rows, create } = await routineHost();
-    const created = await create();
-    const removing = routines.act(created, "delete");
-    const updating = routines.update(created, {
-      schedule: { cron: "0 10 * * *", timezone: "UTC" },
-    });
+    const { routines, rows, r } = await withRoutine();
+    const removing = routines.act(r, "delete");
+    const updating = routines.update(r, { schedule: { cron: "0 10 * * *", timezone: "UTC" } });
     await removing;
     await expect(updating).rejects.toThrow(/was removed/);
     expect(rows.size).toBe(0);
   });
 
   test("two renames to one name: the loser's schedule is untouched (finding 11)", async () => {
-    const { routines, store, rows, create } = await routineHost();
-    const a = await create();
+    const { routines, store, rows, create, r: a } = await withRoutine();
     const b = await create({ name: "Digest" });
     const next = { cron: "0 11 * * *", timezone: "UTC" };
     const results = await Promise.allSettled([
@@ -243,23 +225,11 @@ describe("update and actions", () => {
     expect(rows.get(loser.automationId!)?.trigger).toMatchObject({ cron: "0 9 * * 1-5" });
   });
 
-  test("pause, resume and delete pass through", async () => {
-    const { routines, store, rows, create } = await routineHost();
-    const created = await create();
-    expect((await routines.act(created, "pause")).view?.automation?.enabled).toBe(false);
-    expect(rows.get(created.automationId!)?.enabled).toBe(false);
-    expect((await routines.act(created, "resume")).view?.automation?.enabled).toBe(true);
-    await routines.act(created, "delete");
-    expect(rows.size).toBe(0);
-    expect(store.routine(created.id)).toBeNull();
-  });
-
   test("archiving a Captain pauses its automations; deleting it removes them", async () => {
-    const { host, captainId, store, rows, create, archive } = await routineHost();
-    await create();
+    const { host, captainId, store, rows, create, archive } = await withRoutine();
     await create({ name: "Digest" });
     await archive();
-    await vi.waitFor(() => expect([...rows.values()].every((r) => !r.enabled)).toBe(true));
+    await vi.waitFor(() => expect(allPaused(rows)).toBe(true));
     await emitThread(host, "thread.deleted", captainId);
     await vi.waitFor(() => expect(rows.size).toBe(0));
     expect(store.routinesOf(captainId)).toEqual([]);
@@ -267,10 +237,17 @@ describe("update and actions", () => {
 });
 
 describe("fire", () => {
-  test("sends the rendered routine with queue-if-active and records the run", async () => {
-    const { host, captainId, store, create, fire } = await routineHost();
-    const created = await create();
-    expect((await fire(created, "arun_x")).state).toBe("sent");
+  test("refuses mismatched automations, sends valid routines with queue-if-active, records the run, and invalidates once", async () => {
+    const { host, captainId, routines, store, fire, r } = await withRoutine();
+    await expect(routines.fire(r.id, { automationId: "auto_old", runId: null })).rejects.toThrow(
+      /no longer schedules r1/,
+    );
+    await expect(routines.fire(r.id, { automationId: "", runId: null })).rejects.toThrow(Refusal);
+    expect([routineSends(host, captainId), store.routineRuns(r.id)]).toEqual([[], []]);
+
+    const inv = host.rpcInvalidations();
+    const before = inv.length;
+    expect((await fire(r, "arun_x")).state).toBe("sent");
     const [send] = routineSends(host, captainId);
     expect(send?.mode).toBe("queue-if-active");
     expect(send?.text.split("\n")[0]).toBe('[captain] routine r1 "Stalled crew sweep" · scheduled');
@@ -280,94 +257,86 @@ describe("fire", () => {
       "end the turn with no text",
       "all-clear line such as `Drive clean`",
       "On a `· test` run:",
-    ]) {
+    ])
       expect(send?.text).toContain(phrase);
-    }
-    expect(store.routineRuns(created.id)).toMatchObject([
+    expect(store.routineRuns(r.id)).toMatchObject([
       { trigger: "schedule", status: "sent", reason: null },
     ]);
-  });
-
-  test("refuses an automation that no longer schedules the routine", async () => {
-    const { host, captainId, routines, store, create } = await routineHost();
-    const created = await create();
-    await expect(
-      routines.fire(created.id, { automationId: "auto_old", runId: null }),
-    ).rejects.toThrow(/no longer schedules r1/);
-    await expect(routines.fire(created.id, { automationId: "", runId: null })).rejects.toThrow(
-      Refusal,
-    );
-    expect(routineSends(host, captainId)).toEqual([]);
-    expect(store.routineRuns(created.id)).toEqual([]);
+    expect(
+      inv
+        .slice(before)
+        .flat()
+        .filter((t) => t === routinesTag(captainId)),
+    ).toHaveLength(1);
   });
 
   test("refuses an archived Captain and pauses its routines", async () => {
-    const { host, captainId, store, rows, create, fire } = await routineHost();
-    const one = await create();
+    const { host, captainId, store, rows, create, fire, r } = await withRoutine();
     await create({ name: "Digest" });
     host.updateThread(captainId, { archivedAt: 9_000 });
-    await expect(fire(one)).rejects.toThrow(/archived/);
-    await vi.waitFor(() => expect([...rows.values()].every((r) => !r.enabled)).toBe(true));
+    await expect(fire(r)).rejects.toThrow(/archived/);
+    await vi.waitFor(() => expect(allPaused(rows)).toBe(true));
     expect(routineSends(host, captainId)).toEqual([]);
-    expect(store.routineRuns(one.id)).toMatchObject([
+    expect(store.routineRuns(r.id)).toMatchObject([
       { status: "failed", reason: "Captain archived" },
     ]);
   });
 
   test("three fires against a busy Captain send two messages and record one skip", async () => {
-    const { host, captainId, store, create, fire } = await routineHost();
-    const created = await create();
+    const { host, captainId, store, fire, r } = await withRoutine();
     host.busy.add(captainId);
-
-    expect((await fire(created)).state).toBe("queued");
+    expect((await fire(r)).state).toBe("queued");
     // The running turn ends; the queued run starts the next one, and the Captain is busy again.
     host.queued.set(captainId, (host.queued.get(captainId) ?? []).slice(1));
-    expect((await fire(created)).state).toBe("queued");
+    expect((await fire(r)).state).toBe("queued");
     // That run is still waiting behind the turn: this one is skipped.
-    expect((await fire(created)).state).toBe("skipped");
-
+    expect((await fire(r)).state).toBe("skipped");
     expect(routineSends(host, captainId)).toHaveLength(2);
-    const runs = store.routineRuns(created.id);
-    expect(runs.map((run) => run.status)).toEqual(["skipped", "queued", "queued"]);
+    const runs = store.routineRuns(r.id);
+    expect(runs.map((x) => x.status)).toEqual(["skipped", "queued", "queued"]);
     expect(runs[0]?.reason).toBe("previous run still queued");
   });
 
   test("another routine's queued message, or a failed row, does not skip this one", async () => {
-    const { host, captainId, create, fire } = await routineHost();
-    const created = await create();
+    const { host, captainId, fire, r } = await withRoutine();
+    const turn = { kind: "turn" as const };
     host.queued.set(captainId, [
-      queuedRow("qm_1", '[captain] routine r10 "Other" · scheduled', { kind: "turn" }),
+      queuedRow("qm_1", '[captain] routine r10 "Other" · scheduled', turn),
       {
-        ...queuedRow("qm_2", '[captain] routine r1 "Stalled crew sweep" · scheduled', {
-          kind: "turn",
-        }),
+        ...queuedRow("qm_2", '[captain] routine r1 "Stalled crew sweep" · scheduled', turn),
         state: "failed_exhausted",
       },
     ]);
-    expect((await fire(created)).state).toBe("sent");
+    expect((await fire(r)).state).toBe("sent");
   });
 
-  test("a Test run started through Captain records trigger test", async () => {
-    const { host, captainId, routines, store, create } = await routineHost();
-    const created = await create();
+  test("a Test run records trigger test and stays a test run across a reload (finding 13)", async () => {
+    const { host, captainId, routines, store, create, fire, r } = await withRoutine();
     host.automations.onRun = async (row, runId) => {
       await routines.fire(row.execution.env?.[ROUTINE_ENV] as string, {
         automationId: row.id,
         runId,
       });
     };
-    const { runId } = await routines.act(created, "run");
-    expect(runId).toMatch(/^arun_/);
+    expect((await routines.act(r, "run")).runId).toMatch(/^arun_/);
     await vi.waitFor(() => expect(routineSends(host, captainId)).toHaveLength(1));
     expect(routineSends(host, captainId)[0]?.text.split("\n")[0]).toContain("· test");
-    expect(store.routineRuns(created.id)).toMatchObject([{ trigger: "test" }]);
+    expect(store.routineRuns(r.id)).toMatchObject([{ trigger: "test" }]);
+
+    host.automations.onRun = null;
+    const r2 = await create({ name: "Digest" });
+    const { runId } = await routines.act(r2, "run");
+    await host.reload();
+    await fire(r2, runId);
+    expect(routineSends(host, captainId)[1]?.text.split("\n")[0]).toContain("· test");
+    expect(host.server.store.routineRuns(r2.id)).toMatchObject([{ trigger: "test" }]);
+    expect(host.server.store.routine(r2.id)?.deliveredAt).toBeNull();
   });
 });
 
 describe("reconcile", () => {
   test("reschedules a routine whose automation is gone and deletes an orphan", async () => {
-    const { host, owner, routines, store, rows, create } = await routineHost();
-    const kept = await create();
+    const { host, owner, routines, store, rows, create, r: kept } = await withRoutine();
     const lost = await create({ name: "Digest" });
     const past = await create({ name: "Once", schedule: { at: host.now() + 1_000 } });
     rows.delete(lost.automationId!);
@@ -388,7 +357,6 @@ describe("reconcile", () => {
     host.setNow(host.now() + 5_000);
 
     expect(await routines.reconcile()).toBe(true);
-
     expect(rows.has("auto_orphan")).toBe(false);
     expect(rows.has("auto_foreign")).toBe(true);
     expect(rows.has(kept.automationId!)).toBe(true);
@@ -396,81 +364,53 @@ describe("reconcile", () => {
     expect(relost?.automationId).not.toBe(lost.automationId);
     expect(rows.has(relost?.automationId as string)).toBe(true);
     // The one-shot's time passed while its automation was gone: it is not made again.
-    expect(store.routine(past.id)?.automationId).toBeNull();
-    expect(rows.size).toBe(3);
+    expect([store.routine(past.id)?.automationId, rows.size]).toEqual([null, 3]);
   });
 
-  test("retries until Automations answers, then runs once", async () => {
-    const { host, routines, create } = await routineHost();
-    await create();
+  test("retries until Automations answers, runs once, and crew check makes no Automations calls (finding 15)", async () => {
+    const { host, routines } = await withRoutine();
     host.automations.down = true;
     expect(await routines.reconcile()).toBe(false);
     host.automations.down = false;
     expect(await routines.reconcile()).toBe(true);
     const calls = host.automations.calls.length;
     expect(await routines.reconcile()).toBe(true);
+    await host.server.check.pass();
     expect(host.automations.calls.length).toBe(calls);
   });
 });
 
 describe("durability", () => {
   test("an unreadable queue skips the run and sends nothing (finding 3)", async () => {
-    const { host, captainId, create, fire } = await routineHost();
-    const created = await create();
+    const { host, captainId, fire, r } = await withRoutine();
     host.harness.sdk.stub("threads.queuedMessages.list", async () => {
       throw new Error("queue read timed out");
     });
-    expect(await fire(created)).toMatchObject({
-      state: "skipped",
-      run: { reason: "queue unreadable" },
-    });
+    expect(await fire(r)).toMatchObject({ state: "skipped", run: { reason: "queue unreadable" } });
     expect(routineSends(host, captainId)).toEqual([]);
-  });
-
-  test("a test run stays a test run across a reload (finding 13)", async () => {
-    const { host, captainId, routines, create, fire } = await routineHost();
-    const created = await create();
-    const { runId } = await routines.act(created, "run");
-    await host.reload();
-    await fire(created, runId);
-    expect(routineSends(host, captainId)[0]?.text.split("\n")[0]).toContain("· test");
-    expect(host.server.store.routineRuns(created.id)).toMatchObject([{ trigger: "test" }]);
-    expect(host.server.store.routine(created.id)?.deliveredAt).toBeNull();
   });
 
   test.each([
     ["repair (finding 8)", "repair"],
     ["delete of a deleted Captain's automation (finding 9)", "delete"],
   ] as const)("a failed %s stays pending and is retried", async (_label, kind) => {
-    const { host, captainId, routines, store, rows, create } = await routineHost();
-    const created = await create();
+    const { host, captainId, routines, store, rows, r } = await withRoutine();
     if (kind === "repair") {
-      rows.delete(created.automationId!);
+      rows.delete(r.automationId!);
       host.automations.refuseCreate = "Automations busy";
       expect((await routines.maintain()).pending).toBe(true);
-      expect(store.cleanups()).toMatchObject([{ kind: "repair", routineId: created.id }]);
+      expect(store.cleanups()).toMatchObject([{ kind: "repair", routineId: r.id }]);
       expect(rows.size).toBe(0);
       host.automations.refuseCreate = null;
     } else {
       host.automations.down = true;
       await routines.removeCaptain(captainId);
       expect(store.routinesOf(captainId)).toEqual([]);
-      expect(store.cleanups()).toMatchObject([
-        { kind: "delete", automationId: created.automationId },
-      ]);
+      expect(store.cleanups()).toMatchObject([{ kind: "delete", automationId: r.automationId }]);
       host.automations.down = false;
     }
     expect((await routines.maintain()).pending).toBe(false);
-    expect(store.cleanups()).toEqual([]);
-    expect(rows.size).toBe(kind === "repair" ? 1 : 0);
-  });
-
-  test("the crew check makes no Automations calls (finding 15)", async () => {
-    const { host, create } = await routineHost();
-    await create();
-    const before = host.automations.calls.length;
-    await host.server.check.pass();
-    expect(host.automations.calls.length).toBe(before);
+    expect([store.cleanups(), rows.size]).toEqual([[], kind === "repair" ? 1 : 0]);
   });
 });
 
@@ -479,24 +419,23 @@ describe("deletes, names and maintenance limits", () => {
     ["while Automations is down retires the routine and keeps the delete", true],
     ["retires the routine locally before Automations answers", false],
   ] as const)("a delete %s", async (_label, down) => {
-    const { host, routines, store, rows, create, creates, gate } = await routineHost();
-    const created = await create();
+    const { host, routines, store, rows, gate, r } = await withRoutine();
     let pendingDelete: Promise<unknown> = Promise.resolve();
     let open: (() => void) | null = null;
     if (down) {
       host.automations.down = true;
-      await routines.act(created, "delete");
+      await routines.act(r, "delete");
     } else {
       open = gate(["automations_delete"]);
-      pendingDelete = routines.act(created, "delete");
+      pendingDelete = routines.act(r, "delete");
       await vi.waitFor(() => expect(host.automations.inFlight).toBe(1));
     }
     // An interruption here leaves no routine to remake, only the delete to retry.
-    expect(store.routine(created.id)).toBeNull();
+    expect(store.routine(r.id)).toBeNull();
     expect(store.cleanups()).toMatchObject([
-      { kind: "delete", automationId: created.automationId, routineId: created.id },
+      { kind: "delete", automationId: r.automationId, routineId: r.id },
     ]);
-    const before = creates();
+    const before = autoCalls(host, "automations_create").length;
     if (down) {
       host.automations.down = false;
       await routines.maintain();
@@ -504,46 +443,44 @@ describe("deletes, names and maintenance limits", () => {
       open!();
       await pendingDelete;
     }
-    expect(rows.size).toBe(0);
-    expect(store.cleanups()).toEqual([]);
-    expect(creates()).toBe(before);
+    expect([rows.size, store.cleanups(), autoCalls(host, "automations_create").length]).toEqual([
+      0,
+      [],
+      before,
+    ]);
   });
 
   test("a pending delete of a routine's automation stops repair from remaking it", async () => {
-    const { owner, routines, store, rows, create, creates } = await routineHost();
-    const created = await create();
-    const automationId = created.automationId!;
+    const { host, owner, routines, store, rows, r } = await withRoutine();
+    const automationId = r.automationId!;
     store.addCleanup(
-      { kind: "delete", projectId: owner.homeProjectId, automationId, routineId: created.id },
+      { kind: "delete", projectId: owner.homeProjectId, automationId, routineId: r.id },
       "pending",
       1,
     );
     rows.delete(automationId);
-    const before = creates();
+    const before = autoCalls(host, "automations_create").length;
     await routines.maintain();
-    expect(creates()).toBe(before);
+    expect(autoCalls(host, "automations_create")).toHaveLength(before);
   });
 
   test("a delete retry keeps an automation whose script changed since", async () => {
-    const { host, routines, store, rows, create } = await routineHost();
-    const created = await create();
-    const row = rows.get(created.automationId!);
-    if (row === undefined) throw new Error("no automation");
+    const { host, routines, store, rows, r } = await withRoutine();
+    const row = rows.get(r.automationId!);
+    if (!row) throw new Error("no automation");
     host.automations.down = true;
-    await routines.act(created, "delete");
+    await routines.act(r, "delete");
     host.automations.down = false;
     row.execution = { ...row.execution, script: "echo someone else's job\n" };
     await routines.maintain();
-    expect(rows.has(row.id)).toBe(true);
-    expect(store.cleanups()).toEqual([]);
+    expect([rows.has(row.id), store.cleanups()]).toEqual([true, []]);
   });
 
   test.each([
     ["never refuses a create of the same name", "Digest", true],
     ["of a name being renamed away waits, so a failed rename restores it", SWEEP.name, false],
   ] as const)("a rename that fails %s", async (_label, createName, succeeds) => {
-    const { host, routines, store, rows, create, gate } = await routineHost();
-    const first = await create();
+    const { host, routines, store, rows, create, gate, r: first } = await withRoutine();
     const open = gate(["automations_update"]);
     const renaming = routines.update(first, { name: "Digest" });
     await vi.waitFor(() => expect(host.automations.inFlight).toBe(1));
@@ -559,38 +496,35 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a send past fire's deadline keeps its guard and records its outcome", async () => {
-    const { host, captainId, store, created, fire, release } = await startHeldFire();
+    const { host, captainId, store, r, fire, release } = await startHeldFire();
     // The queue is still empty: only the guard stops a second message.
     host.setNow(host.now() + 1_000);
-    expect((await fire(created)).state).toBe("skipped");
+    expect((await fire(r)).state).toBe("skipped");
     release();
-    await vi.waitFor(() => expect(store.routineRuns(created.id)).toHaveLength(2));
+    await vi.waitFor(() => expect(store.routineRuns(r.id)).toHaveLength(2));
     expect(routineSends(host, captainId)).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
-    expect(store.routineRuns(created.id).map((run) => [run.status, run.reason])).toEqual([
+    expect(store.routineRuns(r.id).map((x) => [x.status, x.reason])).toEqual([
       ["skipped", "previous delivery in flight"],
       ["queued", null],
     ]);
-    expect(store.routineRuns(created.id, 1)[0]?.at).toBe(host.now());
+    expect(store.routineRuns(r.id, 1)[0]?.at).toBe(host.now());
   });
 
   test("a reload preserves an outstanding send and records it on the current plugin", async () => {
-    const { host, captainId, created, fire, release } = await startHeldFire();
+    const { host, captainId, r, fire, release } = await startHeldFire();
     try {
       await host.reload();
-      await expect(fire(created)).resolves.toMatchObject({
-        state: "skipped",
-        run: { reason: "previous delivery in flight" },
-      });
+      expect(await fire(r)).toMatchObject(IN_FLIGHT);
     } finally {
       release();
     }
-    await vi.waitFor(() => expect(host.server.store.routineRuns(created.id)).toHaveLength(2));
+    await vi.waitFor(() => expect(host.server.store.routineRuns(r.id)).toHaveLength(2));
     expect(host.queued.get(captainId)).toHaveLength(1);
   });
 
   test("a send that settles between plugin generations is recorded once on startup", async () => {
-    const { host, captainId, created, release } = await startHeldFire();
+    const { host, captainId, r, release } = await startHeldFire();
     try {
       await host.reload(async () => {
         release();
@@ -601,40 +535,32 @@ describe("deletes, names and maintenance limits", () => {
     } finally {
       release();
     }
-    expect(host.server.store.routineRuns(created.id)).toMatchObject([
+    expect(host.server.store.routineRuns(r.id)).toMatchObject([
       { at: host.now(), status: "queued" },
     ]);
     await host.reload();
-    expect(host.server.store.routineRuns(created.id)).toHaveLength(1);
+    expect(host.server.store.routineRuns(r.id)).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
   });
 
   test("a disposed lookup cannot clear a replacement generation's send guard", async () => {
-    const { host, captainId, routines, create, fire } = await routineHost({
-      threadDeadlineMs: 1_000,
-    });
-    const created = await create();
-    const call = { automationId: created.automationId!, runId: null };
+    const { host, captainId, fire, r } = await withRoutine({ threadDeadlineMs: 1_000 });
     host.busy.add(captainId);
-    const lookup = deferred();
-    const send = deferred();
+    const [lookup, send] = [deferred(), deferred()];
     const before = host.sdkCalls("threads.get").length;
     host.threadHolds.get = lookup.promise;
-    const oldFire = routines.fire(created.id, call).catch((error: unknown) => error);
+    const oldFire = fire(r).catch((e: unknown) => e);
     try {
       await vi.waitFor(() => expect(host.sdkCalls("threads.get").length).toBeGreaterThan(before));
       host.threadHolds.get = null;
       await host.reload(async () => {});
       host.threadHolds.send = send.promise;
-      const newFire = fire(created).catch((error: unknown) => error);
+      const newFire = fire(r).catch((e: unknown) => e);
       await tick();
       lookup.resolve();
       const refusal = await oldFire;
       await host.reload();
-      expect(await fire(created)).toMatchObject({
-        state: "skipped",
-        run: { reason: "previous delivery in flight" },
-      });
+      expect(await fire(r)).toMatchObject(IN_FLIGHT);
       expect(refusal).toBeInstanceOf(Refusal);
       expect(refusal).toMatchObject({ message: expect.stringMatching(/reloaded/u) });
       send.resolve();
@@ -642,8 +568,8 @@ describe("deletes, names and maintenance limits", () => {
       expect(host.queued.get(captainId)).toHaveLength(1);
       expect(
         host.server.store
-          .routineRuns(created.id)
-          .map((run) => run.status)
+          .routineRuns(r.id)
+          .map((x) => x.status)
           .sort(),
       ).toEqual(["queued", "skipped"]);
     } finally {
@@ -655,41 +581,24 @@ describe("deletes, names and maintenance limits", () => {
   test.each(["delete", "reschedule"] as const)(
     "settling a late send after %s cannot change the current routine's completion",
     async (mutation) => {
-      const { host, captainId, routines, store, created, release } = await startHeldFire(false);
+      const { host, captainId, routines, store, r, release } = await startHeldFire(false);
       const originalTime = host.now();
       const at = originalTime + 60_000;
-      if (mutation === "delete") await routines.act(created, "delete");
-      else {
-        const updated = await routines.update(created, { schedule: { at } });
-        await routines.act(updated, "pause");
-      }
+      if (mutation === "delete") await routines.act(r, "delete");
+      else await routines.act(await routines.update(r, { schedule: { at } }), "pause");
       host.setNow(at + 1_000);
       release();
       await vi.waitFor(() => expect(routineSends(host, captainId)).toHaveLength(1));
       if (mutation === "delete") {
-        expect(store.routineRuns(created.id)).toEqual([]);
+        expect(store.routineRuns(r.id)).toEqual([]);
       } else {
-        const current = store.routine(created.id)!;
-        expect((await routines.view(current)).done).toBe(false);
-        expect(current).toMatchObject({ firedAt: null, deliveredAt: null });
-        expect(store.routineRuns(created.id)[0]).toMatchObject({ at: originalTime });
+        const cur = store.routine(r.id)!;
+        expect((await routines.view(cur)).done).toBe(false);
+        expect(cur).toMatchObject({ firedAt: null, deliveredAt: null });
+        expect(store.routineRuns(r.id)[0]).toMatchObject({ at: originalTime });
       }
     },
   );
-
-  test("a completed wake invalidates the routines tag once", async () => {
-    const { host, captainId, create, fire } = await routineHost();
-    const created = await create();
-    const invalidations = host.rpcInvalidations();
-    const before = invalidations.length;
-    await fire(created);
-    expect(
-      invalidations
-        .slice(before)
-        .flat()
-        .filter((tag) => tag === routinesTag(captainId)),
-    ).toHaveLength(1);
-  });
 
   test.each([
     ["a native archive", "archive"],
@@ -706,11 +615,10 @@ describe("deletes, names and maintenance limits", () => {
     await expect(second).rejects.toThrow(/no longer live/);
     await stop;
     if (kind === "archive") {
-      await vi.waitFor(() => expect([...rows.values()].every((row) => !row.enabled)).toBe(true));
+      await vi.waitFor(() => expect(allPaused(rows)).toBe(true));
       expect(rows.size).toBe(1);
     } else {
-      expect(store.routinesOf(captainId)).toEqual([]);
-      expect(rows.size).toBe(0);
+      expect([store.routinesOf(captainId), rows.size]).toEqual([[], 0]);
     }
   });
 
@@ -727,7 +635,7 @@ describe("deletes, names and maintenance limits", () => {
     held.resolve();
     // Automations disables a once automation after its run.
     const row = rows.get(created.automationId!);
-    if (row !== undefined) row.enabled = false;
+    if (row) row.enabled = false;
     expect(store.routineRuns(created.id)[0]).toMatchObject({
       status: "failed",
       reason: expect.stringMatching(/did not answer reading the Captain/),
@@ -738,8 +646,7 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a stopped reconcile reads no further project", async () => {
-    const { host, routines, store, create, gate } = await routineHost();
-    await create();
+    const { host, routines, store, gate } = await withRoutine();
     store.addCleanup(
       { kind: "delete", projectId: "proj_rampage", automationId: "auto_x", routineId: "r9" },
       "pending",
@@ -752,7 +659,7 @@ describe("deletes, names and maintenance limits", () => {
     stopping.abort();
     open();
     await pass;
-    expect(host.automations.calls.filter((c) => c.method === "automations_list")).toHaveLength(1);
+    expect(autoCalls(host, "automations_list")).toHaveLength(1);
   });
 
   test.each([
@@ -776,18 +683,13 @@ describe("deletes, names and maintenance limits", () => {
     const pass = routines.maintain(mode === "stopped" ? stopping.signal : undefined);
     await vi.waitFor(() => expect(host.automations.inFlight).toBe(4));
     if (mode === "slow") {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((r) => setTimeout(r, 50));
       expect(host.automations.inFlight).toBe(4);
-    } else {
-      stopping.abort();
-    }
+    } else stopping.abort();
     open();
     const result = await pass;
     if (mode === "slow") expect(rows.size).toBe(6);
-    else {
-      expect(result.pending).toBe(true);
-      expect(rows.size).toBe(4);
-    }
+    else expect([result.pending, rows.size]).toEqual([true, 4]);
   });
 });
 
@@ -795,9 +697,9 @@ describe("default daily routines", () => {
   test("seedDefaults seeds all four defaults, skips existing names and removed defaults, and stops cleanly at the 20-routine cap", async () => {
     const host = await captainHost({ defaultTimezone: "America/Los_Angeles" });
     const { store, routines } = host.server;
-    const owner = seedCaptain(host, "thr_existing", "Existing", {
-      repos: [{ bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" }],
-    });
+    const owner = seedCaptain(host, "thr_existing", "Existing", undefined, [
+      { bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" },
+    ]);
     const custom = await routines.create(owner, {
       name: "backlog grooming",
       instruction: "My custom grooming routine.",
@@ -820,9 +722,8 @@ describe("default daily routines", () => {
 
     // At the 20-routine cap, remaining unseeded defaults warn and mark seeded.
     const fullOwner = seedCaptain(host, "thr_full", "Full");
-    for (let i = 0; i < ROUTINES_PER_CAPTAIN; i += 1) {
+    for (let i = 0; i < ROUTINES_PER_CAPTAIN; i += 1)
       await routines.create(fullOwner, { ...SWEEP, name: `Custom ${i}` });
-    }
     const fullResult = await routines.seedDefaults(fullOwner);
     expect(fullResult.complete).toBe(true);
     expect(fullResult.warnings).toHaveLength(DEFAULT_ROUTINES.length);
@@ -834,24 +735,22 @@ describe("default daily routines", () => {
     const { store, routines } = host.server;
     seedCaptain(host, "thr_partial", "Partial");
     // Deleted Captain (in store, absent in bb) and archived Captain.
-    seedCaptain(host, "thr_gone", "Gone", { addThread: false });
-    seedCaptain(host, "thr_archived", "Archived", { archivedAt: 1_000 });
+    seedCaptain(host, "thr_gone", "Gone", false);
+    seedCaptain(host, "thr_archived", "Archived", 1_000);
 
     let creates = 0;
     const origCall = host.automations.call;
     host.automations.call = async (method, input) => {
-      if (method === "automations_create" && ++creates === 2) {
+      if (method === "automations_create" && ++creates === 2)
         throw new Error("plugin automations is not running");
-      }
       return origCall(method, input);
     };
 
     expect((await routines.maintain()).pending).toBe(true);
     expect(store.defaultRoutineSeeded("thr_partial", "backlog-grooming")).toBe(true);
     expect(store.defaultRoutineSeeded("thr_partial", "drive-sweep")).toBe(false);
-    expect(store.routinesOf("thr_gone")).toEqual([]);
     expect(store.defaultRoutineSeeded("thr_gone", "backlog-grooming")).toBe(true);
-    expect(store.routinesOf("thr_archived")).toEqual([]);
+    expect([store.routinesOf("thr_gone"), store.routinesOf("thr_archived")]).toEqual([[], []]);
 
     host.automations.call = origCall;
     expect(await routines.maintain()).toEqual({ pending: false });
@@ -862,17 +761,15 @@ describe("default daily routines", () => {
     await emitThread(host, "thread.unarchived", "thr_archived", null);
     expect(await routines.maintain()).toEqual({ pending: false });
     expect(store.routinesOf("thr_archived").map((r) => r.name)).toEqual(
-      DEFAULT_ROUTINES.map((spec) => spec.name),
+      DEFAULT_ROUTINES.map((s) => s.name),
     );
   });
 });
 
 describe("default routine refresh", () => {
-  const OLD_GROOMING = "Earlier shipped backlog grooming prompt.";
-  const OLD_CLEANUP = "Earlier shipped stuck crew cleanup prompt.";
   const current = (host: CaptainHost, file: string) => host.server.files.read(`routines/${file}`);
   const refreshLogs = (host: CaptainHost) =>
-    host.logs().filter((entry) => JSON.stringify(entry).includes("moved to the current"));
+    host.logs().filter((e) => JSON.stringify(e).includes("moved to the current"));
 
   /** A Captain with two unedited earlier defaults (grooming, cleanup) and two user-edited ones (sweep, rebase). */
   async function olderCaptain() {
@@ -884,12 +781,18 @@ describe("default routine refresh", () => {
         seeded ? { instruction, seededHash: bodyHash(instruction) } : { instruction },
         host.now(),
       );
-    const grooming = set("Backlog grooming", OLD_GROOMING, true);
-    const cleanup = set("Stuck crew cleanup", OLD_CLEANUP, true);
-    const sweep = set("Drive sweep", "User-edited drive sweep.");
-    const rebase = set("Rebase crew work", "User-edited rebase work.");
-    const backfill = () => host.server.routines.backfillDefaults();
-    return { host, captainId, store, routines, grooming, sweep, rebase, cleanup, backfill };
+    return {
+      host,
+      captainId,
+      store,
+      routines,
+      grooming: set("Backlog grooming", "Earlier shipped backlog grooming prompt.", true),
+      cleanup: set("Stuck crew cleanup", "Earlier shipped stuck crew cleanup prompt.", true),
+      sweep: set("Drive sweep", "User-edited drive sweep."),
+      rebase: set("Rebase crew work", "User-edited rebase work."),
+      backfill: () => host.server.routines.backfillDefaults(),
+      cur: (file: string) => current(host, file),
+    };
   }
 
   /** Exact released BBP-128 body of `routines/drive-sweep.md` (first entry in `released`). */
@@ -921,7 +824,6 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     // Tracked Backlog grooming stays on its seeded body; sweep is untracked on an earlier released body.
     store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
     store.setRoutineDefaultSeed(sweep.id, null, null);
-
     const editedInPlace = {
       read: (name: string) =>
         name === "routines/backlog-grooming" || name === "routines/drive-sweep"
@@ -937,9 +839,12 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
   test("an untracked routine on a current released body is adopted with no Automation write; one on an earlier released body refreshes and gets tracked", async () => {
     const { host, captainId } = await captainSession({ defaultTimezone: "UTC" });
     const { store } = host.server;
-    const grooming = store.findRoutine(captainId, "Backlog grooming")!;
-    const sweep = store.findRoutine(captainId, "Drive sweep")!;
-    const rebase = store.findRoutine(captainId, "Rebase crew work")!;
+    const find = (n: string) => store.findRoutine(captainId, n)!;
+    const [grooming, sweep, rebase] = [
+      find("Backlog grooming"),
+      find("Drive sweep"),
+      find("Rebase crew work"),
+    ] as const;
     // Simulate pre-column DB rows: current released body, earlier released body, and custom edit.
     store.setRoutineDefaultSeed(grooming.id, null, null);
     store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
@@ -959,12 +864,12 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     expect(rowOf(sweep.id)).toMatchObject({
       defaultKey: "drive-sweep",
       seededHash: bodyHash(current(host, "drive-sweep")),
-      routine: expect.objectContaining({ instruction: current(host, "drive-sweep") }),
+      routine: { instruction: current(host, "drive-sweep") },
     });
     expect(rowOf(rebase.id)).toMatchObject({
       defaultKey: null,
       seededHash: null,
-      routine: expect.objectContaining({ instruction: "Custom rebase." }),
+      routine: { instruction: "Custom rebase." },
     });
 
     // A one-byte edit of an earlier released body is left alone; trailing whitespace still refreshes.
@@ -976,13 +881,13 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     ).toEqual([]);
     expect(
       planDefaultRefresh(host.server.files, untracked(`${EARLIER_DRIVE_SWEEP}\n`)).refresh.map(
-        (item) => item.routine.id,
+        (i) => i.routine.id,
       ),
     ).toEqual([sweep.id]);
   });
 
   test("a reload moves unedited earlier defaults to the current body, keeping id, name, schedule, pause and runs", async () => {
-    const { host, captainId, grooming, sweep, rebase, cleanup } = await olderCaptain();
+    const { host, captainId, grooming, sweep, rebase, cleanup, cur } = await olderCaptain();
     const fireGrooming = () =>
       host.server.routines.fire(grooming.id, { automationId: grooming.automationId!, runId: null });
     await host.server.routines.act(grooming, "pause");
@@ -1000,56 +905,51 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
       name: "Backlog grooming",
       schedule: grooming.schedule,
       automationId: grooming.automationId,
-      instruction: current(host, "backlog-grooming"),
+      instruction: cur("backlog-grooming"),
     });
     expect(host.automations.rows.get(grooming.automationId!)).toMatchObject({
       enabled: false,
       trigger,
     });
     expect(store.routineRuns(grooming.id)).toEqual(runsBefore);
-    expect(store.routine(cleanup.id)?.instruction).toBe(current(host, "stuck-crew-cleanup"));
-    expect(store.routine(sweep.id)).toEqual(sweep);
-    expect(store.routine(rebase.id)).toEqual(rebase);
-    expect(host.sent.length).toBe(sentBefore);
-    expect(refreshLogs(host)).toHaveLength(2);
-
+    expect(store.routine(cleanup.id)?.instruction).toBe(cur("stuck-crew-cleanup"));
+    expect([store.routine(sweep.id), store.routine(rebase.id)]).toEqual([sweep, rebase]);
+    expect([host.sent.length, refreshLogs(host).length]).toEqual([sentBefore, 2]);
     await fireGrooming();
-    expect(routineSends(host, captainId).at(-1)?.text).toContain(current(host, "backlog-grooming"));
+    expect(routineSends(host, captainId).at(-1)?.text).toContain(cur("backlog-grooming"));
   });
 
   test("a renamed but unedited default is moved; a second pass changes nothing", async () => {
-    const { host, store, routines, grooming, backfill } = await olderCaptain();
+    const { host, store, routines, grooming, backfill, cur } = await olderCaptain();
     const renamed = await routines.update(grooming, { name: "Morning grooming" });
-
     expect(await backfill()).toEqual(DONE);
     expect(store.routine(renamed.id)).toMatchObject({
       name: "Morning grooming",
-      instruction: current(host, "backlog-grooming"),
+      instruction: cur("backlog-grooming"),
     });
-
-    const snapshot = store.routinesOf(renamed.captainId);
-    const calls = host.automations.calls.length;
-    const logs = refreshLogs(host).length;
+    const snap = () => [
+      store.routinesOf(renamed.captainId),
+      host.automations.calls.length,
+      refreshLogs(host).length,
+    ];
+    const before = snap();
     expect(await backfill()).toEqual(DONE);
-    expect(store.routinesOf(renamed.captainId)).toEqual(snapshot);
-    expect(host.automations.calls.length).toBe(calls);
-    expect(refreshLogs(host)).toHaveLength(logs);
+    expect(snap()).toEqual(before);
   });
 
   test("an edit landing between read and write wins, and the routine is left alone", async () => {
-    const { host, store, routines, grooming, cleanup, backfill } = await olderCaptain();
+    const { host, store, routines, grooming, cleanup, backfill, cur } = await olderCaptain();
     const hold = deferred();
     host.threadHolds.get = hold.promise;
     const pass = backfill();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((r) => setTimeout(r, 0));
     await routines.update(grooming, { instruction: "Groom only the todo column." });
     host.threadHolds.get = null;
     hold.resolve();
 
     expect(await pass).toEqual({ complete: false, warnings: [] });
     expect(store.routine(grooming.id)?.instruction).toBe("Groom only the todo column.");
-    expect(store.routine(cleanup.id)?.instruction).toBe(current(host, "stuck-crew-cleanup"));
-
+    expect(store.routine(cleanup.id)?.instruction).toBe(cur("stuck-crew-cleanup"));
     expect(await backfill()).toEqual(DONE);
     expect(store.routine(grooming.id)?.instruction).toBe("Groom only the todo column.");
   });
@@ -1059,14 +959,12 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     await emitThread(host, "thread.archived", captainId);
     await host.reload();
     expect(await backfill()).toEqual(DONE);
-    expect(host.server.store.routine(grooming.id)).toEqual(grooming);
-    expect(refreshLogs(host)).toEqual([]);
+    expect([host.server.store.routine(grooming.id), refreshLogs(host)]).toEqual([grooming, []]);
   });
 
   test("a routine that fails twice stops holding maintenance at the 60 s retry, then recovers", async () => {
-    const { host, store, grooming, backfill } = await olderCaptain();
+    const { host, store, grooming, backfill, cur } = await olderCaptain();
     host.automations.down = true;
-
     const first = await backfill();
     expect(first.complete).toBe(false);
     expect(first.warnings).toEqual([
@@ -1077,33 +975,27 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     expect(second.complete).toBe(true);
     expect(second.warnings).toHaveLength(2);
     expect(store.routine(grooming.id)).toEqual(grooming);
-
     host.automations.down = false;
     expect(await backfill()).toEqual(DONE);
-    expect(store.routine(grooming.id)?.instruction).toBe(current(host, "backlog-grooming"));
+    expect(store.routine(grooming.id)?.instruction).toBe(cur("backlog-grooming"));
   });
 });
 
 test("maintenance logs skipped scheduled fires without a catch-up burst", async () => {
-  const { host, store, create, fire } = await routineHost();
-  const routine = await create();
+  const { host, store, fire, r } = await withRoutine();
   setMaint(host, true);
-  for (let n = 0; n < 3; n++)
-    expect(await fire(routine)).toMatchObject({
-      state: "skipped",
-      run: { reason: "Captain maintenance" },
-    });
+  const skipped = { state: "skipped", run: { reason: "Captain maintenance" } };
+  for (let n = 0; n < 3; n++) expect(await fire(r)).toMatchObject(skipped);
   setMaint(host, false);
   await host.server.check.pass();
-  expect(store.routineRuns(routine.id).map((r) => r.status)).toEqual(Array(3).fill("skipped"));
-  expect((await fire(routine)).state).toBe("sent");
+  expect(store.routineRuns(r.id).map((x) => x.status)).toEqual(Array(3).fill("skipped"));
+  expect((await fire(r)).state).toBe("sent");
 });
 
 test.each([false, true])(
   "an archive while frozen pauses schedules after maintenance (first pause fails: %s)",
   async (failOnce) => {
-    const { host, store, archive, create, rows, routines } = await routineHost();
-    const r = await create();
+    const { host, store, archive, rows, routines, r } = await withRoutine();
     setMaint(host, true);
     await archive();
     expect(rows.get(r.automationId!)?.enabled).toBe(true);
@@ -1111,21 +1003,18 @@ test.each([false, true])(
     if (failOnce) {
       host.automations.failNext.add("automations_pause");
       expect((await routines.maintain()).pending).toBe(true);
-      expect(rows.get(r.automationId!)?.enabled).toBe(true);
-      expect(store.routineEvents()).toHaveLength(1);
+      expect([rows.get(r.automationId!)?.enabled, store.routineEvents().length]).toEqual([true, 1]);
       host.setNow(host.now() + 60_000);
     }
     await routines.maintain();
-    expect(rows.get(r.automationId!)?.enabled).toBe(false);
-    expect(store.routineEvents()).toEqual([]);
+    expect([rows.get(r.automationId!)?.enabled, store.routineEvents()]).toEqual([false, []]);
   },
 );
 
 test.each(["archived", "deleted"] as const)(
   "fire keeps the maintenance guard until %s Captain cleanup settles",
   async (kind) => {
-    const { host, captainId, store, rows, create, fire, gate } = await routineHost();
-    const first = await create();
+    const { host, captainId, store, rows, create, fire, gate, r: first } = await withRoutine();
     await create({ name: "Second" });
     host.updateThread(captainId, kind === "archived" ? { archivedAt: 9000 } : { deletedAt: 9000 });
     const release = gate([kind === "archived" ? "automations_get" : "automations_delete"]);
@@ -1137,15 +1026,13 @@ test.each(["archived", "deleted"] as const)(
       release();
     }
     await vi.waitFor(() => expect(store.routineEvents()).toHaveLength(0));
-    expect(rows.size).toBe(kind === "archived" ? 2 : 0);
-    expect([...rows.values()].every((r) => !r.enabled)).toBe(true);
+    expect([rows.size, allPaused(rows)]).toEqual([kind === "archived" ? 2 : 0, true]);
     expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
   },
 );
 
 test("pause retries back off across reloads and never re-read successfully paused schedules", async () => {
-  const { host, create, archive, rows } = await routineHost();
-  await create();
+  const { host, create, archive, rows } = await withRoutine();
   await create({ name: "Second" });
   setMaint(host, true);
   await archive();
@@ -1168,16 +1055,14 @@ test("pause retries back off across reloads and never re-read successfully pause
   }
   host.setNow(host.now() + 15 * 60_000);
   await host.server.routines.maintain();
-  expect(rows.get(failed)?.enabled).toBe(false);
-  expect(host.server.store.routineEvents()).toEqual([]);
+  expect([rows.get(failed)?.enabled, host.server.store.routineEvents()]).toEqual([false, []]);
 });
 
 test.each([true, false])(
   "overlapping archived fires share a single pause pass (first pause fails: %s)",
   async (fail) => {
     const { host, captainId, store, create, fire, gate } = await routineHost();
-    const one = await create({ name: "One" });
-    const two = await create({ name: "Two" });
+    const [one, two] = [await create({ name: "One" }), await create({ name: "Two" })];
     host.updateThread(captainId, { archivedAt: 5000 });
     const { automations } = host;
     automations.calls.length = 0;
@@ -1189,18 +1074,17 @@ test.each([true, false])(
       // The gated read holds its routine lock. Either schedule can be first.
       const [held] = getReads(host);
       expect([one.automationId, two.automationId]).toContain(held);
-      const other = held === one.automationId ? two : one;
-      await expect(fire(other)).rejects.toThrow("archived");
+      await expect(fire(held === one.automationId ? two : one)).rejects.toThrow("archived");
     } finally {
       release();
     }
 
     // The maintenance guard drains only after both detached cleanups settle.
-    await vi.waitFor(async () => {
-      expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
-    });
+    await vi.waitFor(async () =>
+      expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0),
+    );
     expect(getReads(host).sort()).toEqual([one.automationId, two.automationId].sort());
-    expect(automations.calls.filter((call) => call.method === "automations_pause")).toHaveLength(2);
+    expect(autoCalls(host, "automations_pause")).toHaveLength(2);
     expect(store.routineEvents()).toHaveLength(fail ? 1 : 0);
     expect(store.duePauses(captainId, host.now())).toHaveLength(0);
     expect(store.duePauses(captainId, host.now() + 60_000)).toHaveLength(fail ? 1 : 0);

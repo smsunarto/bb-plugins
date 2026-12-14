@@ -24,56 +24,18 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
 import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
-import {
-  fileChange,
-  loadCaptainSlots,
-  makeShipAsk,
-  makeShipChecks,
-  makeShipSummary,
-  makeTaskItem,
-  mockMatchMedia,
-  renderCaptainBanner,
-} from "../../test/app-fixtures.ts";
-import {
-  access,
-  ask,
-  ASK,
-  CAPTAIN,
-  CONFIRM_LABEL,
-  decision,
-  failedChecksSummary,
-  form,
-  health,
-  improve,
-  KEY,
-  note,
-  NOW,
-  DAY,
-  PRESETS,
-  NOTE,
-  plan,
-  planRequest,
-  HOUR,
-  ROUTINES,
-  rpcFor,
-  secret,
-  ship,
-  steps,
-  STEPS,
-  sudo,
-  TASK_TITLE,
-} from "../../test/oneline-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
+import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
 import { shipTitleClipped } from "./ship-ask.tsx";
+import { revealSnoozed } from "./snooze.tsx";
 
 // Radix Select asks for pointer capture, which jsdom lacks.
 Element.prototype.hasPointerCapture ??= () => false;
-import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
 const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
 const SHIP_NO_KEY = "Approve deployment of the Convex P0 foundations and auth bridge to production";
-
 /** An option from before options were capped at 12 columns. */
 const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
 /** An older option with no explanation, so its button holds only the name. */
@@ -81,28 +43,28 @@ const LEGACY_PLAIN = "Skip the shared cache until the runners move to the new po
 
 // The phone branch: bb's phone breakpoints and a coarse pointer.
 const PHONE_WIDTH = 390;
-mockMatchMedia((query) =>
+A.mockMatchMedia((query) =>
   query.split(",").some((part) =>
-    [...part.matchAll(/\(([^)]+)\)/gu)].every(([, feature]) => {
-      const [name, value] = feature!.split(":").map((each) => each.trim());
-      if (name === "pointer" || name === "any-pointer") return value === "coarse";
-      if (name === "hover" || name === "any-hover") return value === "none";
-      if (name === "max-width") return PHONE_WIDTH <= Number.parseFloat(value!);
-      if (name === "min-width") return PHONE_WIDTH >= Number.parseFloat(value!);
-      return false;
+    [...part.matchAll(/\(([^)]+)\)/gu)].every(([, f]) => {
+      const [name, val] = f!.split(":").map((s) => s.trim());
+      if (name === "pointer" || name === "any-pointer") return val === "coarse";
+      if (name === "hover" || name === "any-hover") return val === "none";
+      if (name === "max-width") return PHONE_WIDTH <= Number.parseFloat(val!);
+      return name === "min-width" && PHONE_WIDTH >= Number.parseFloat(val!);
     }),
   ),
 );
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const require = createRequire(import.meta.url);
+const U = A.ui;
 const {
   banner,
   overview: tab,
   crewModels,
   captainIcons,
   adoptOverlay: overlay,
-} = await loadCaptainSlots();
+} = await A.loadCaptainSlots();
 
 const sdk = {
   experimental_rpcContract: captainContract,
@@ -110,12 +72,12 @@ const sdk = {
   composer: {
     scope: {
       kind: "thread" as const,
-      threadId: CAPTAIN,
+      threadId: F.CAPTAIN,
       projectId: "proj_home",
       environmentId: null,
     },
   },
-  context: { projectId: "proj_home", threadId: CAPTAIN },
+  context: { projectId: "proj_home", threadId: F.CAPTAIN },
   experimental_panel: { openTab: () => true, selectTab: () => true },
   experimental_panelTabs: { open: true, selectedKey: "overview", tabs: [] },
   openUrl: () => true,
@@ -125,35 +87,32 @@ const sdk = {
 };
 
 type Slot = ReturnType<typeof renderSlot>;
+type Queue = Parameters<typeof F.rpcFor>[0];
+type Overrides = Parameters<typeof F.rpcFor>[1];
+type Surface = {
+  name: string;
+  /** The surface's width on a 390px phone, in CSS px. */
+  width: number;
+  html: () => Promise<string>;
+  /** Text of labels the fixture must clip: each proves the rule is checked here. */
+  clips: string[];
+};
 
 /** Settle every pending read, then the markup of the page, portals included. */
 async function capture(slot: Slot, ready: (slot: Slot) => Promise<unknown>): Promise<string> {
   await ready(slot);
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
+  await act(() => U.settle(50));
   const html = document.body.innerHTML;
   slot.unmount();
   cleanup();
   return html;
 }
 
-type Queue = Parameters<typeof rpcFor>[0];
-type Overrides = Parameters<typeof rpcFor>[1];
-
-function renderBanner(queue: Queue, overrides?: Overrides): Slot {
-  return renderSlot(banner as never, {} as never, {
-    ...sdk,
-    rpc: rpcFor(queue, overrides) as never,
-  });
-}
-
-function renderOverview(queue: Queue, overrides?: Overrides): Slot {
-  return renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-    ...sdk,
-    rpc: rpcFor(queue, overrides) as never,
-  });
-}
+const renderIn = (comp: unknown, props: unknown, rpc: Record<string, unknown>): Slot =>
+  renderSlot(comp as never, props as never, { ...sdk, rpc: rpc as never });
+const renderBanner = (queue: Queue, ov?: Overrides) => renderIn(banner, {}, F.rpcFor(queue, ov));
+const renderOverview = (queue: Queue, ov?: Overrides) =>
+  renderIn(tab, { threadId: F.CAPTAIN, environment: null }, F.rpcFor(queue, ov));
 
 /** Wait until the page's text shows `text`, however the surface splits it across elements. */
 const shows = (text: string | RegExp) =>
@@ -165,40 +124,56 @@ const shows = (text: string | RegExp) =>
     { timeout: 5_000 },
   );
 
-type Surface = {
-  name: string;
-  /** The surface's width on a 390px phone, in CSS px. */
-  width: number;
-  html: () => Promise<string>;
-  /** Text of labels the fixture must clip: each proves the rule is checked here. */
-  clips: string[];
-};
-
 // The banner and the composer sit 16px in from each edge; the panel tab and
 // a phone dialog take the whole width.
 const BANNER = PHONE_WIDTH - 32;
 const PANEL = PHONE_WIDTH;
+const { ASK, NOTE, TASK_TITLE, ROUTINES, PRESETS, STEPS, decision, ship, health } = F;
 
-const overviewSurface = (
-  name: string,
+const bSurf = (
+  label: string,
+  queue: Queue,
+  text: string | RegExp,
+  clips: string[],
+  then?: (s: Slot) => Promise<unknown> | void,
+  ov?: Overrides,
+): Surface => ({
+  name: `banner: ${label}`,
+  width: BANNER,
+  clips,
+  html: () => capture(renderBanner(queue, ov), async (s) => (await shows(text), await then?.(s))),
+});
+const askSurf = (label: string, item: NonNullable<Queue["asks"]>[number], ...extra: string[]) =>
+  bSurf(label, { asks: [item] }, ASK, [ASK, ...extra]);
+const crewSurf = (
+  label: string,
+  item: NonNullable<Queue["crew"]>[number],
+  text: RegExp,
+  ...clips: string[]
+) => bSurf(label, { crew: [item] }, text, clips);
+const stepSurf = (label: string, at: number, ...extra: string[]) =>
+  bSurf(
+    `guided steps, ${label}`,
+    { asks: [{ ...F.steps, stepProgress: { at, outcomes: STEPS.map(() => null) } }] },
+    STEPS[at]!.title,
+    [STEPS[at]!.title, ...extra],
+  );
+const ovSurf = (
+  label: string,
   queue: Queue,
   clips: string[],
-  ready: (slot: Slot) => Promise<unknown>,
-  overrides?: Overrides,
+  ready: (s: Slot) => Promise<unknown>,
+  ov?: Overrides,
   before?: () => void,
 ): Surface => ({
-  name,
+  name: `Overview tab: ${label}`,
   width: PANEL,
   clips,
-  html: () => {
-    before?.();
-    return capture(renderOverview(queue, overrides), ready);
-  },
+  html: () => (before?.(), capture(renderOverview(queue, ov), ready)),
 });
-
-const settingsSurface = (
+const setSurf = (
   name: string,
-  slotComp: unknown,
+  comp: unknown,
   rpc: Record<string, unknown>,
   text: string,
   clips: string[] = [],
@@ -206,147 +181,130 @@ const settingsSurface = (
   name,
   width: BANNER,
   clips,
-  html: () =>
-    capture(renderSlot(slotComp as never, {} as never, { ...sdk, rpc: rpc as never }), () =>
-      shows(text),
-    ),
+  html: () => capture(renderIn(comp, {}, rpc), () => shows(text)),
 });
-
-const bannerSurface = (
-  name: string,
-  queue: Queue,
-  text: string | RegExp,
-  clips: string[],
-  then?: (slot: Slot) => Promise<void> | void,
-  overrides?: Overrides,
-): Surface => ({
-  name,
-  width: BANNER,
-  clips,
-  html: () =>
-    capture(renderBanner(queue, overrides), async (slot) => {
-      await shows(text);
-      await then?.(slot);
-    }),
-});
-
-const stepSurface = (label: string, at: number, extraClips: string[] = []): Surface =>
-  bannerSurface(
-    `banner: guided steps, ${label}`,
-    { asks: [{ ...steps, stepProgress: { at, outcomes: STEPS.map(() => null) } }] },
-    STEPS[at]!.title,
-    [STEPS[at]!.title, ...extraClips],
-  );
 
 const clickRoutineAction = async (slot: Slot, buttonName: string) => {
   // The row stays open from the surface before: Routines keeps its state per Captain.
   await slot.findByText(ROUTINES[0]!.name);
-  if (slot.queryByRole("button", { name: buttonName }) === null) {
-    fireEvent.click(slot.getByText(ROUTINES[0]!.name));
-  }
-  fireEvent.click(await slot.findByRole("button", { name: buttonName }));
+  if (U.queryBtn(slot, buttonName) === null) fireEvent.click(slot.getByText(ROUTINES[0]!.name));
+  await U.clickFound(slot, buttonName);
+};
+
+const RUNG_DEFAULTS = [
+  { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "xhigh" },
+  {
+    providerId: "acp-antigravity-enterprise-preview",
+    model: "gemini-4-neon-pro-max-preview-2026-11",
+    reasoningLevel: "high",
+  },
+];
+
+const ADOPT_OPTS: AdoptOptions = {
+  thread: {
+    id: "thr_side",
+    title: "Fix the sidebar flicker when a thread moves between projects on phones",
+    projectId: "proj_plugins",
+  },
+  captains: [
+    {
+      id: F.CAPTAIN,
+      name: "Game studio production Captain for every studio repo",
+      repos: [
+        { key: "GAMESTUDIO", name: "game-studio-production-monorepo", bbProjectId: "proj_a" },
+      ],
+      tasks: [{ key: F.KEY, title: TASK_TITLE, status: "todo", held: [] }],
+      blockers: [],
+    },
+  ],
+  roles: [
+    { value: "implement", label: "Implement" },
+    { value: "review", label: "Review" },
+  ],
+  tasksError: null,
+  current: null,
 };
 
 const SURFACES: Surface[] = [
-  bannerSurface("banner: decision ask", { asks: [decision] }, ASK, [ASK]),
-  bannerSurface(
-    // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
-    "banner: decision ask, long task key",
-    { asks: [{ ...decision, task: LONG_TASK_KEY }] },
-    ASK,
-    [ASK, LONG_TASK_KEY],
+  askSurf("decision ask", decision),
+  // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
+  askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
+  askSurf(
+    "an older ask with long options",
+    F.ask("a8", { options: [LEGACY_OPTION, "SQLite local"] }),
+    LEGACY_OPTION,
   ),
-  bannerSurface(
-    "banner: an older ask with long options",
-    { asks: [ask("a8", { options: [LEGACY_OPTION, "SQLite local"] })] },
-    ASK,
-    [ASK, LEGACY_OPTION],
-  ),
-  bannerSurface("banner: access ask with a link", { asks: [access] }, ASK, [ASK]),
-  bannerSurface("banner: improve ask", { asks: [improve] }, ASK, [ASK]),
-  bannerSurface("banner: plan ask", { asks: [plan] }, ASK, [ASK]),
-  bannerSurface("banner: guided steps", { asks: [steps] }, ASK, [ASK, STEPS[0]!.title]),
-  stepSurface("a choice", 2),
-  stepSurface("a secret", 3),
-  stepSurface("a confirm", 1, [CONFIRM_LABEL]),
-  bannerSurface("banner: ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
-  bannerSurface(
-    // A ship ask whose text omits its key: the key follows the title on its line.
-    "banner: ship ask, key not in its text",
+  askSurf("access ask with a link", F.access),
+  askSurf("improve ask", F.improve),
+  askSurf("plan ask", F.plan),
+  askSurf("guided steps", F.steps, STEPS[0]!.title),
+  stepSurf("a choice", 2),
+  stepSurf("a secret", 3),
+  stepSurf("a confirm", 1, F.CONFIRM_LABEL),
+  bSurf("ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
+  // A ship ask whose text omits its key: the key follows the title on its line.
+  bSurf(
+    "ship ask, key not in its text",
     { asks: [{ ...ship, text: SHIP_NO_KEY }] },
     /Approve deployment/u,
     [SHIP_NO_KEY],
   ),
-  bannerSurface(
-    "banner: ship ask, two checks failed",
-    { asks: [{ ...ship, ship: toShipPreview(failedChecksSummary) }] },
+  bSurf(
+    "ship ask, two checks failed",
+    { asks: [{ ...ship, ship: toShipPreview(F.failedChecksSummary) }] },
     /checks failed/u,
     ["2 checks failed (Build and validate"],
     undefined,
-    { shipReview: () => ({ summary: failedChecksSummary, unavailableReason: null }) },
+    { shipReview: () => ({ summary: F.failedChecksSummary, unavailableReason: null }) },
   ),
-  bannerSurface(
-    // No review message yet, so the review link opens the task: a long key
-    // must stay one line and end in an ellipsis, its whole name in the tooltip.
-    "banner: ship ask, review link falls back to a long task",
+  // No review message yet, so the review link opens the task: a long key
+  // must stay one line and end in an ellipsis, its whole name in the tooltip.
+  bSurf(
+    "ship ask, review link falls back to a long task",
     { asks: [{ ...ship, task: LONG_TASK_KEY, messageSeq: null }] },
     /Convex P0/u,
     [`Open ${LONG_TASK_KEY}`, LONG_TASK_KEY],
   ),
-  bannerSurface(
-    "banner: an answer sending",
-    { asks: [{ ...decision, answer: TASK_TITLE }] },
-    /Sending/u,
-    [`Answered "${TASK_TITLE.slice(0, 20)}`],
+  bSurf("an answer sending", { asks: [{ ...decision, answer: TASK_TITLE }] }, /Sending/u, [
+    `Answered "${TASK_TITLE.slice(0, 20)}`,
+  ]),
+  crewSurf("secret request", F.secret, /CONVEX_PRODUCTION/u, "Implement needs secrets"),
+  crewSurf("sudo approval", F.sudo, /Implement needs sudo/u, "Implement needs sudo"),
+  crewSurf("crew plan", F.planRequest, /waits for your review/u),
+  crewSurf("crew form", F.form, /Implement needs you/u, "Implement needs you"),
+  bSurf("health", { asks: [health] }, health.title, [health.title]),
+  ...(["answer", "result", "blocker"] as const).map((k, i) =>
+    bSurf(`${k} note`, { notes: [F.note(`n${i + 1}`, k)] }, NOTE, [NOTE]),
   ),
-  bannerSurface("banner: secret request", { crew: [secret] }, /CONVEX_PRODUCTION/u, [
-    "Implement needs secrets",
-  ]),
-  bannerSurface("banner: sudo approval", { crew: [sudo] }, /Implement needs sudo/u, [
-    "Implement needs sudo",
-  ]),
-  bannerSurface("banner: crew plan", { crew: [planRequest] }, /waits for your review/u, []),
-  bannerSurface("banner: crew form", { crew: [form] }, /Implement needs you/u, [
-    "Implement needs you",
-  ]),
-  bannerSurface("banner: health", { asks: [health] }, health.title, [health.title]),
-  bannerSurface("banner: answer note", { notes: [note("n1", "answer")] }, NOTE, [NOTE]),
-  bannerSurface("banner: result note", { notes: [note("n2", "result")] }, NOTE, [NOTE]),
-  bannerSurface("banner: blocker note", { notes: [note("n3", "blocker")] }, NOTE, [NOTE]),
-  bannerSurface(
-    "banner: many items, Other… open",
+  bSurf(
+    "many items, Other… open",
     {
-      asks: [decision, ask("a7", { text: `${ASK.slice(0, 70)} second` })],
+      asks: [decision, F.ask("a7", { text: `${ASK.slice(0, 70)} second` })],
       notes: [
-        note("n1", "answer"),
-        note("n2", "result"),
-        note("n4", "result"),
-        note("n5", "result"),
+        F.note("n1", "answer"),
+        F.note("n2", "result"),
+        F.note("n4", "result"),
+        F.note("n5", "result"),
       ],
     },
     ASK,
     // The selected item is the decision, so the note's text shows only in its tab.
     [ASK, NOTE],
-    async (slot) => {
-      fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
-    },
+    (s) => U.clickFound(s, "Other…"),
   ),
-  overviewSurface(
-    "Overview tab: Needs you, Tasks, Routines and Drive",
-    { asks: [decision, ship, steps], crew: [health, secret] },
+  bSurf("all clear, in progress open", {}, "In progress", [], (s) =>
+    s.findByTestId("captain-in-progress-list"),
+  ),
+  ovSurf(
+    "Needs you, Tasks, Routines and Drive",
+    { asks: [decision, ship, F.steps], crew: [health, F.secret] },
     [ASK, TASK_TITLE],
-    async (slot) => {
-      await slot.findAllByText(ASK);
-      await slot.findAllByText(TASK_TITLE);
-      await slot.findAllByText(ROUTINES[0]!.name);
-      await slot.findAllByText("CAPTAIN.md");
+    async (s) => {
+      for (const t of [ASK, TASK_TITLE, ROUTINES[0]!.name, "CAPTAIN.md"]) await s.findAllByText(t);
     },
   ),
-  bannerSurface("banner: all clear, in progress open", {}, "In progress", [], async (slot) => {
-    await slot.findByTestId("captain-in-progress-list");
-  }),
-  overviewSurface(
-    "Overview tab: an ask open with option details, and Later",
+  ovSurf(
+    "an ask open with option details, and Later",
     {
       asks: [
         {
@@ -358,41 +316,41 @@ const SURFACES: Surface[] = [
             null,
           ],
         },
-        { ...improve, key: "ask:a9", id: "a9", snoozedUntil: NOW + DAY },
+        { ...F.improve, key: "ask:a9", id: "a9", snoozedUntil: F.NOW + F.DAY },
       ],
     },
     // Each option's name truncates, with or without an explanation; an explanation is a sentence and wraps.
     [ASK, LEGACY_OPTION, LEGACY_PLAIN],
-    async (slot) => {
-      fireEvent.click((await slot.findAllByText(ASK))[0]!);
-      await slot.findByTestId("captain-overview-answer");
-      await slot.findByTestId("captain-snoozed");
+    async (s) => {
+      fireEvent.click((await s.findAllByText(ASK))[0]!);
+      await s.findByTestId("captain-overview-answer");
+      await s.findByTestId("captain-snoozed");
     },
     undefined,
-    () => revealSnoozed(CAPTAIN),
+    () => revealSnoozed(F.CAPTAIN),
   ),
-  overviewSurface("Overview tab: no routines, presets", { routines: [] }, [PRESETS[0]!.name], () =>
+  ovSurf("no routines, presets", { routines: [] }, [PRESETS[0]!.name], () =>
     shows(PRESETS[0]!.name),
   ),
-  overviewSurface(
-    "Overview tab: a routine open",
+  ovSurf(
+    "a routine open",
     {},
     [ROUTINES[0]!.name, "Every weekday at 9:00 AM · America", "Scheduled · Failed"],
-    async (slot) => {
-      fireEvent.click(await slot.findByText(ROUTINES[0]!.name));
-      await slot.findByRole("button", { name: "Edit" });
+    async (s) => {
+      fireEvent.click(await s.findByText(ROUTINES[0]!.name));
+      await U.findBtn(s, "Edit");
     },
   ),
-  overviewSurface(
-    "Overview tab: a routine's Test run failed",
+  ovSurf(
+    "a routine's Test run failed",
     {},
     ["Test failed: the Captain thread was busy"],
-    async (slot) => {
-      await clickRoutineAction(slot, "Test run · starts agent");
-      await shows(/Test failed: the Captain thread/u);
-    },
+    async (s) => (
+      await clickRoutineAction(s, "Test run · starts agent"),
+      shows(/Test failed: the Captain thread/u)
+    ),
     {
-      routineAction: () => ({ runId: "arun_1", requestedAt: NOW }),
+      routineAction: () => ({ runId: "arun_1", requestedAt: F.NOW }),
       routineRuns: () => ({
         runs: [
           {
@@ -402,66 +360,62 @@ const SURFACES: Surface[] = [
             automationRunId: "arun_1",
             status: "failed",
             reason: "the Captain thread was busy with a turn for over ten minutes and timed out",
-            at: NOW - HOUR / 60,
+            at: F.NOW - F.HOUR / 60,
           },
         ],
       }),
     },
   ),
-  overviewSurface(
-    "Overview tab: an answer sending, open",
+  ovSurf(
+    "an answer sending, open",
     { asks: [{ ...decision, answer: TASK_TITLE }] },
     [`Answered "${TASK_TITLE.slice(0, 20)}`],
-    async (slot) => {
-      await slot.findAllByText(ASK);
+    async (s) => {
+      await s.findAllByText(ASK);
       // The row may stay open from the surface before: the Overview keeps it per ask.
-      if (slot.queryByTestId("captain-overview-answer") === null) {
-        fireEvent.click(slot.getAllByText(ASK)[0]!);
-      }
-      await slot.findByTestId("captain-overview-answer");
+      if (s.queryByTestId("captain-overview-answer") === null)
+        fireEvent.click(s.getAllByText(ASK)[0]!);
+      await s.findByTestId("captain-overview-answer");
       await shows(/Sending/u);
     },
   ),
-  overviewSurface(
-    "Overview tab: a routine open and editing",
-    {},
-    ["When to run · Every weekday"],
-    async (slot) => {
-      await clickRoutineAction(slot, "Edit");
-      await slot.findByTestId("captain-routine-form");
-    },
-  ),
-  settingsSurface(
+  ovSurf("a routine open and editing", {}, ["When to run · Every weekday"], async (s) => {
+    await clickRoutineAction(s, "Edit");
+    await s.findByTestId("captain-routine-form");
+  }),
+  setSurf(
     "Settings: Crew models",
     crewModels,
     {
-      ladders: () => {
-        const rungs = [
-          { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "xhigh" },
+      ladders: () => ({
+        roles: [
           {
-            providerId: "acp-antigravity-enterprise-preview",
-            model: "gemini-4-neon-pro-max-preview-2026-11",
-            reasoningLevel: "high",
+            role: "implement",
+            label: "Implement",
+            rungs: RUNG_DEFAULTS,
+            custom: true,
+            defaults: RUNG_DEFAULTS,
           },
-        ];
-        return {
-          roles: [
-            { role: "implement", label: "Implement", rungs, custom: true, defaults: rungs },
-            { role: "review", label: "Review", rungs, custom: false, defaults: rungs },
-          ],
-        };
-      },
+          {
+            role: "review",
+            label: "Review",
+            rungs: RUNG_DEFAULTS,
+            custom: false,
+            defaults: RUNG_DEFAULTS,
+          },
+        ],
+      }),
     },
     "Implement",
   ),
-  settingsSurface(
+  setSurf(
     "Settings: Captain icons",
     captainIcons,
     {
       captainIcons: () => ({
         captains: [
           {
-            threadId: CAPTAIN,
+            threadId: F.CAPTAIN,
             name: "Game studio production Captain for every studio repo and the shared runners",
             icon: { kind: "icon", name: "Star" },
           },
@@ -475,45 +429,17 @@ const SURFACES: Surface[] = [
     name: "Adopt dialog",
     width: PHONE_WIDTH,
     clips: [],
-    html: () => {
-      const options: AdoptOptions = {
-        thread: {
-          id: "thr_side",
-          title: "Fix the sidebar flicker when a thread moves between projects on phones",
-          projectId: "proj_plugins",
+    html: () =>
+      capture(
+        renderIn(overlay, {}, { adoptOptions: () => ADOPT_OPTS, adopt: () => ({ ok: true }) }),
+        async (s) => {
+          act(() => openAdopt("thr_side"));
+          await U.findBtn(s, "Adopt");
+          // The Task picker open: its options name each task in full.
+          U.openTrigger(s.getByLabelText("Task"));
+          await s.findAllByRole("option");
         },
-        captains: [
-          {
-            id: CAPTAIN,
-            name: "Game studio production Captain for every studio repo",
-            repos: [
-              { key: "GAMESTUDIO", name: "game-studio-production-monorepo", bbProjectId: "proj_a" },
-            ],
-            tasks: [{ key: KEY, title: TASK_TITLE, status: "todo", held: [] }],
-            blockers: [],
-          },
-        ],
-        roles: [
-          { value: "implement", label: "Implement" },
-          { value: "review", label: "Review" },
-        ],
-        tasksError: null,
-        current: null,
-      };
-      const slot = renderSlot(overlay as never, {} as never, {
-        ...sdk,
-        rpc: { adoptOptions: () => options, adopt: () => ({ ok: true }) } as never,
-      });
-      return capture(slot, async (each) => {
-        act(() => openAdopt("thr_side"));
-        await each.findByRole("button", { name: "Adopt" });
-        // The Task picker open: its options name each task in full.
-        const trigger = each.getByLabelText("Task");
-        fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-        fireEvent.keyDown(trigger, { key: "Enter" });
-        await each.findAllByRole("option");
-      });
-    },
+      ),
   },
 ];
 
@@ -522,17 +448,12 @@ const OFF_BY_ONE = "Ship GAMESTUDIO-137: update release plan audit";
 const OFF_BY_ONE_KEY = "ship title, off by one";
 
 async function compileCss(html: string): Promise<string> {
-  const tokens = new Set<string>();
-  for (const match of html.matchAll(/class="([^"]+)"/gu)) {
-    for (const token of match[1]!.split(/\s+/u)) if (token) tokens.add(token);
-  }
+  const tokens = new Set(
+    [...html.matchAll(/class="([^"]+)"/gu)].flatMap(([, c]) => c!.split(/\s+/u)).filter(Boolean),
+  );
   const tailwindPath = require.resolve("tailwindcss/index.css");
   const compiled = await compileTailwind(
-    `@import "tailwindcss";
-@theme inline {
-  --text-2xs: 0.625rem;
-  --text-2xs--line-height: 0.875rem;
-}`,
+    `@import "tailwindcss";\n@theme inline { --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem; }`,
     {
       loadStylesheet: async (id) => {
         if (id !== "tailwindcss") throw new Error(`Unexpected stylesheet import: ${id}`);
@@ -548,7 +469,7 @@ const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"),
 const TOUCH_TYPE = `@media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-2xs: 0.6875rem; } }`;
 
 async function withRenderedPage<T>(
-  options: {
+  o: {
     viewport: { width: number; height: number };
     touch: boolean;
     deviceScaleFactor?: number;
@@ -557,19 +478,17 @@ async function withRenderedPage<T>(
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
   const context = await browser.newContext({
-    viewport: options.viewport,
-    ...(options.touch
-      ? {
-          hasTouch: true,
-          isMobile: true,
-          ...(options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}),
-        }
-      : {}),
+    viewport: o.viewport,
+    ...(o.touch && {
+      hasTouch: true,
+      isMobile: true,
+      ...(o.deviceScaleFactor && { deviceScaleFactor: o.deviceScaleFactor }),
+    }),
   });
   try {
     const page = await context.newPage();
-    await page.setContent(options.html);
-    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(options.touch);
+    await page.setContent(o.html);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
     return await use(page);
   } finally {
     await context.close();
@@ -582,23 +501,25 @@ let css = "";
 
 /** Each fixture read as the contract's output schema takes it, so a bad fixture fails here, by name. */
 function checkFixtures(): void {
-  const all = rpcFor({
-    asks: [decision, access, improve, plan, steps, ship, health],
-    crew: [secret, sudo, planRequest, form],
-    notes: [note("n1", "answer"), note("n2", "result"), note("n3", "blocker")],
+  const all = F.rpcFor({
+    asks: [decision, F.access, F.improve, F.plan, F.steps, ship, health],
+    crew: [F.secret, F.sudo, F.planRequest, F.form],
+    notes: [F.note("n1", "answer"), F.note("n2", "result"), F.note("n3", "blocker")],
   });
-  const contract = captainContract as unknown as Record<
-    string,
-    { output: { "~standard": { validate: (value: unknown) => unknown } } }
-  >;
-  for (const [method, read] of Object.entries(all)) {
-    const result = contract[method]!.output["~standard"].validate(
-      (read as (input: never) => unknown)({} as never),
-    ) as {
-      issues?: { path?: unknown[]; message: string }[];
+  type Validator = {
+    output: {
+      "~standard": {
+        validate: (v: unknown) => { issues?: { path?: unknown[]; message: string }[] };
+      };
     };
+  };
+  const contract = captainContract as unknown as Record<string, Validator>;
+  for (const [method, read] of Object.entries(all)) {
+    const res = contract[method]!.output["~standard"].validate(
+      (read as (i: never) => unknown)({} as never),
+    );
     expect(
-      (result.issues ?? []).map((issue) => `${JSON.stringify(issue.path)} ${issue.message}`),
+      (res.issues ?? []).map((i) => `${JSON.stringify(i.path)} ${i.message}`),
       `${method} fixture`,
     ).toEqual([]);
   }
@@ -624,9 +545,7 @@ beforeAll(async () => {
   browser = await chromium.launch();
 }, 120_000);
 
-afterAll(async () => {
-  await browser?.close();
-});
+afterAll(async () => void (await browser?.close()));
 
 /** A touch page at phone width holding `body`, with the compiled CSS, handed to `use`. */
 const onPhone = <T,>(body: string, width: number, use: (page: Page) => Promise<T>): Promise<T> =>
@@ -639,47 +558,37 @@ const onPhone = <T,>(body: string, width: number, use: (page: Page) => Promise<T
     use,
   );
 
-function probe(surface: Surface): Promise<OnelineReport> {
-  return onPhone(markup.get(surface.name)!, surface.width, (page) =>
-    page.evaluate(onelineProbeScript("document.body")),
+const probe = (surface: Surface): Promise<OnelineReport> =>
+  onPhone(markup.get(surface.name)!, surface.width, (p) =>
+    p.evaluate(onelineProbeScript("document.body")),
   );
-}
 
 describe("on a 390px touch phone, Captain's labels stay on one line", () => {
-  for (const surface of SURFACES) {
-    test(
-      surface.name,
-      async () => {
-        const report = await probe(surface);
-        expect(report.checked).toBeGreaterThan(0);
+  test.each(SURFACES)(
+    "$name",
+    async (surface) => {
+      const r = await probe(surface);
+      const fmt = (xs: { text: string; where: string }[]) =>
+        xs.map((e) => `${e.text} (${e.where})`);
+      expect(r.checked).toBeGreaterThan(0);
+      expect(
+        r.wrapped.map((e) => `${e.lines} lines: ${e.text} (${e.where})`),
+        "non-paragraph text wraps",
+      ).toEqual([]);
+      expect(fmt(r.overflowing), "text set to truncate spills past its parent instead").toEqual([]);
+      for (const text of surface.clips)
         expect(
-          report.wrapped.map((each) => `${each.lines} lines: ${each.text} (${each.where})`),
-          "non-paragraph text wraps",
-        ).toEqual([]);
-        expect(
-          report.overflowing.map((each) => `${each.text} (${each.where})`),
-          "text set to truncate spills past its parent instead",
-        ).toEqual([]);
-        for (const text of surface.clips) {
-          expect(
-            report.clipped.some((each) => each.text.includes(text.slice(0, 30))),
-            `the fixture clips "${text.slice(0, 30)}…"`,
-          ).toBe(true);
-        }
-        expect(
-          report.hardCut.map((each) => `${each.text} (${each.where})`),
-          "clipped text cut off with no ellipsis or fade",
-        ).toEqual([]);
-        expect(
-          report.clipped
-            .filter((each) => !each.reachable)
-            .map((each) => `${each.text} (${each.where})`),
-          "clipped text with no tooltip, accessible name or disclosure",
-        ).toEqual([]);
-      },
-      60_000,
-    );
-  }
+          r.clipped.some((e) => e.text.includes(text.slice(0, 30))),
+          `the fixture clips "${text.slice(0, 30)}…"`,
+        ).toBe(true);
+      expect(fmt(r.hardCut), "clipped text cut off with no ellipsis or fade").toEqual([]);
+      expect(
+        fmt(r.clipped.filter((e) => !e.reachable)),
+        "clipped text with no tooltip, accessible name or disclosure",
+      ).toEqual([]);
+    },
+    60_000,
+  );
 });
 
 describe("the task key on the title's line", () => {
@@ -688,21 +597,14 @@ describe("the task key on the title's line", () => {
     onPhone(markup.get(name)!, BANNER, (page) =>
       page.evaluate(() => {
         const row = document.querySelector<HTMLElement>("[data-testid=captain-title-row]")!;
-        const title = row.querySelector<HTMLElement>("p")!;
-        const key = row.querySelector<HTMLElement>("[data-testid=captain-task-key]")!;
-        const box = (node: HTMLElement) => {
-          const rect = node.getBoundingClientRect();
-          return {
-            left: rect.left,
-            right: rect.right,
-            top: rect.top,
-            bottom: rect.bottom,
-            clipped: node.scrollWidth > node.clientWidth,
-          };
+        const box = (n: HTMLElement) => {
+          const { left, right, top, bottom, height } = n.getBoundingClientRect();
+          return { left, right, top, bottom, height, clipped: n.scrollWidth > n.clientWidth };
         };
+        const key = row.querySelector<HTMLElement>("[data-testid=captain-task-key]")!;
         return {
-          row: { ...box(row), height: row.getBoundingClientRect().height },
-          title: { ...box(title), height: title.getBoundingClientRect().height },
+          row: box(row),
+          title: box(row.querySelector<HTMLElement>("p")!),
           key: { ...box(key), text: key.textContent, tooltip: key.title },
         };
       }),
@@ -721,7 +623,7 @@ describe("the task key on the title's line", () => {
     const { row, title, key } = await measure(surfaceName);
     expect(title.clipped).toBe(true);
     expect(key.clipped).toBe(false);
-    expect(key.text).toBe(KEY);
+    expect(key.text).toBe(F.KEY);
     expect(key.left).toBeGreaterThan(title.right);
     expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
     // Inline, not a second line: the row is no taller than the title alone.
@@ -748,13 +650,13 @@ describe("the probe and the ship title's More", () => {
       `<p style="${nowrap};text-overflow:clip" title="${start}">${start} missing suffix</p>
        <p style="${nowrap};text-overflow:ellipsis" title="${start} kept suffix">${start} kept suffix</p>`,
       PANEL,
-      (page) => page.evaluate<OnelineReport>(onelineProbeScript("document.body")),
+      (p) => p.evaluate<OnelineReport>(onelineProbeScript("document.body")),
     );
-    expect(report.clipped.map((each) => [each.text, each.marked, each.reachable])).toEqual([
+    expect(report.clipped.map((e) => [e.text, e.marked, e.reachable])).toEqual([
       [`${start} missing suffix`, false, false],
       [`${start} kept suffix`, true, true],
     ]);
-    expect(report.hardCut.map((each) => each.text)).toEqual([`${start} missing suffix`]);
+    expect(report.hardCut.map((e) => e.text)).toEqual([`${start} missing suffix`]);
   });
 
   test("More shows when the title overflows by a single pixel", async () => {
@@ -766,8 +668,8 @@ describe("the probe and the ship title's More", () => {
         range.selectNodeContents(title);
         const natural = Math.ceil(range.getBoundingClientRect().width);
         // Narrow the title until Chromium reports exactly one pixel of overflow.
-        for (let width = natural + 2; width > natural - 4; width -= 0.25) {
-          title.style.width = `${width}px`;
+        for (let w = natural + 2; w > natural - 4; w -= 0.25) {
+          title.style.width = `${w}px`;
           if (title.scrollWidth - title.clientWidth === 1) {
             return {
               text: title.textContent,
@@ -780,10 +682,12 @@ describe("the probe and the ship title's More", () => {
         return null;
       }, String(shipTitleClipped)),
     );
-    expect(result).not.toBeNull();
-    expect(result!.text).toBe(OFF_BY_ONE);
-    expect(result!.scrollWidth).toBe(result!.clientWidth + 1);
-    expect(result!.clipped).toBe(true);
+    expect(result).toEqual({
+      text: OFF_BY_ONE,
+      scrollWidth: (result?.clientWidth ?? -1) + 1,
+      clientWidth: expect.any(Number),
+      clipped: true,
+    });
   });
 });
 
@@ -791,65 +695,49 @@ describe("the probe and the ship title's More", () => {
 // In-progress phone row layout & 44px touch targets (folded from in-progress-layout.test.tsx)
 // ---------------------------------------------------------------------------
 describe("in-progress phone row layout", () => {
-  const pr = (number: number) => ({
-    number,
-    url: `https://github.com/smsunarto/bb-plugins/pull/${number}`,
-  });
-  const ipTask = (key: string, overrides: Partial<CaptainTaskItem> = {}) =>
-    makeTaskItem({ key, title: TASK_TITLE, updatedAt: NOW, ...overrides });
+  const ip = (
+    key: string,
+    crew: CaptainTaskItem["crew"],
+    o?: Partial<CaptainTaskItem>,
+  ): CaptainTaskItem => A.makeTaskItem({ key, title: TASK_TITLE, updatedAt: F.NOW, crew, ...o });
   const idle = (threadId: string, since: number) =>
     ({ threadId, role: "Implement", state: "idle", since, reportedAt: since }) as const;
-  const IP_TASKS: CaptainTaskItem[] = [
-    ipTask("GAMESTUDIO-137", {
-      status: "in_review",
-      ready: true,
-      crew: idle("thr_a", NOW),
-      pullRequests: [pr(1234), pr(1235)],
+  const work = (threadId: string, role: "Implement" | "Review", since: number) =>
+    ({ threadId, role, state: "working", since }) as const;
+  const ready = { status: "in_review" as const, ready: true };
+  const IP_TASKS = [
+    ip("GAMESTUDIO-137", idle("thr_a", F.NOW), {
+      ...ready,
+      pullRequests: [U.pr(1234), U.pr(1235)],
     }),
-    ipTask("GAMESTUDIO-138", {
-      status: "in_review",
-      ready: true,
-      crew: null,
-      pullRequests: [pr(1236)],
-    }),
-    ipTask("GAMESTUDIO-139", { crew: idle("thr_c", NOW - 6 * DAY) }),
-    ipTask("GAMESTUDIO-140", {
-      status: "in_review",
-      crew: { threadId: "thr_d", role: "Review", state: "working", since: NOW - 3_725_000 },
-    }),
-    ipTask("GAMESTUDIO-141", {
-      crew: { threadId: "thr_e", role: "Implement", state: "needs-input" },
-    }),
-    ipTask("GAMESTUDIO-142", { crew: null }),
-    ipTask("GAMESTUDIO-143", {
-      crew: { threadId: "thr_h", role: "Implement", state: "working", since: NOW - 89_000 },
-    }),
+    ip("GAMESTUDIO-138", null, { ...ready, pullRequests: [U.pr(1236)] }),
+    ip("GAMESTUDIO-139", idle("thr_c", F.NOW - 6 * F.DAY)),
+    ip("GAMESTUDIO-140", work("thr_d", "Review", F.NOW - 3_725_000), { status: "in_review" }),
+    ip("GAMESTUDIO-141", { threadId: "thr_e", role: "Implement", state: "needs-input" }),
+    ip("GAMESTUDIO-142", null),
+    ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
   ];
-  const LONG_KEY_TASKS: CaptainTaskItem[] = [
-    ipTask("WORKSPACEMOBILEAPP-1234", { crew: idle("thr_f", NOW - 6 * DAY) }),
-    ipTask("WORKSPACEMOBILEAPP-1235", {
+  const LONG_KEY_TASKS = [
+    ip("WORKSPACEMOBILEAPP-1234", idle("thr_f", F.NOW - 6 * F.DAY)),
+    ip("WORKSPACEMOBILEAPP-1235", work("thr_g", "Review", F.NOW - 43_500_000), {
       status: "in_review",
-      crew: { threadId: "thr_g", role: "Review", state: "working", since: NOW - 43_500_000 },
     }),
   ];
 
   async function renderList(tasks: CaptainTaskItem[]): Promise<string> {
-    const { slot } = renderCaptainBanner(banner, { tasks });
-    const list = await slot.findByTestId("captain-in-progress-list");
-    const html = list.outerHTML;
+    const { slot } = A.renderCaptainBanner(banner, { tasks });
+    const html = (await slot.findByTestId("captain-in-progress-list")).outerHTML;
     slot.unmount();
     cleanup();
     return html;
   }
 
-  let listHtml = "";
-  let longKeyHtml = "";
-  let listCss = "";
+  let [listHtml, longKeyHtml, listCss] = ["", "", ""];
   beforeAll(async () => {
     // Render the crew clocks at NOW, so the elapsed labels do not depend on how
     // long the run took to get here. Only Date is faked: polling stays real.
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(NOW);
+    vi.setSystemTime(F.NOW);
     try {
       listHtml = await renderList(IP_TASKS);
       longKeyHtml = await renderList(LONG_KEY_TASKS);
@@ -873,76 +761,70 @@ describe("in-progress phone row layout", () => {
         ),
       },
       (page) =>
-        page.evaluate(() =>
-          [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map((li) => {
-            const box = li.getBoundingClientRect();
-            const line = li.querySelector("[data-testid=captain-task-row-line]")!;
-            const [key, title] = [...line.children] as HTMLElement[];
-            const probe = document.createElement("span");
-            probe.style.font = getComputedStyle(title!).font;
-            probe.style.whiteSpace = "pre";
-            probe.style.position = "absolute";
-            probe.textContent = title!.textContent!.slice(0, 10);
-            document.body.append(probe);
-            const titlePrefixWidth = probe.getBoundingClientRect().width;
-            probe.remove();
-            const parts = [...li.children].filter((child) => {
-              const rect = child.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            });
-            const boxes = [...parts, key!, title!].map((child) => child.getBoundingClientRect());
-            const crewButton = [...li.querySelectorAll("button")].find((button) =>
-              (button.getAttribute("aria-label") ?? "").endsWith(" thread"),
-            );
-            const crewRect = crewButton?.getBoundingClientRect();
-            const shown = (el: Element) => {
-              const rect = el.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            };
-            // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
-            const GLYPH = "svg, [data-icon]";
-            const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
-            const crewGlyphs = crewButton
-              ? [...crewButton.querySelectorAll(GLYPH)].filter((glyph) => shown(glyph))
-              : [];
-            const smallTargets = [...li.querySelectorAll("a, button")]
-              .filter((target) => {
-                const rect = target.getBoundingClientRect();
-                return (
-                  (rect.width > 0 || rect.height > 0) && (rect.width < 43.5 || rect.height < 43.5)
-                );
-              })
-              .map((target) => {
-                const rect = target.getBoundingClientRect();
-                return `${target.textContent} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+        page.evaluate(() => {
+          const rect = (el: Element) => el.getBoundingClientRect();
+          const shown = (el: Element) => {
+            const r = rect(el);
+            return r.width > 0 && r.height > 0;
+          };
+          // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
+          const GLYPH = "svg, [data-icon]";
+          return [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map(
+            (li) => {
+              const [key, title] = [
+                ...li.querySelector("[data-testid=captain-task-row-line]")!.children,
+              ] as HTMLElement[];
+              const probeEl = Object.assign(document.createElement("span"), {
+                textContent: title!.textContent!.slice(0, 10),
               });
-            return {
-              key: key!.textContent!,
-              height: box.height,
-              sharedBand:
-                Math.min(...boxes.map((rect) => rect.bottom)) -
-                Math.max(...boxes.map((rect) => rect.top)),
-              crew:
-                crewButton === undefined || crewRect === undefined || crewRect.width === 0
-                  ? null
-                  : {
-                      width: crewRect.width,
-                      height: crewRect.height,
-                      name: crewButton.getAttribute("aria-label")!,
-                      title: crewButton.getAttribute("title")!,
-                      glyphs: crewGlyphs.length,
-                      icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
-                      label: crewButton.innerText.replace(/\s+/gu, " ").trim(),
-                    },
-              leadGlyph: leadGlyph !== null && shown(leadGlyph),
-              overflow: li.scrollWidth - li.clientWidth,
-              keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
-              titleWidth: title!.getBoundingClientRect().width,
-              titlePrefixWidth,
-              smallTargets,
-            };
-          }),
-        ),
+              Object.assign(probeEl.style, {
+                font: getComputedStyle(title!).font,
+                whiteSpace: "pre",
+                position: "absolute",
+              });
+              document.body.append(probeEl);
+              const titlePrefixWidth = rect(probeEl).width;
+              probeEl.remove();
+              const boxes = [...[...li.children].filter(shown), key!, title!].map(rect);
+              const crewBtn = [...li.querySelectorAll("button")].find((b) =>
+                (b.getAttribute("aria-label") ?? "").endsWith(" thread"),
+              );
+              const crewRect = crewBtn ? rect(crewBtn) : undefined;
+              const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
+              const crewGlyphs = crewBtn ? [...crewBtn.querySelectorAll(GLYPH)].filter(shown) : [];
+              const smallTargets = [...li.querySelectorAll("a, button")]
+                .map((t) => [t, rect(t)] as const)
+                .filter(
+                  ([, r]) => (r.width > 0 || r.height > 0) && (r.width < 43.5 || r.height < 43.5),
+                )
+                .map(([t, r]) => `${t.textContent} ${Math.round(r.width)}x${Math.round(r.height)}`);
+              return {
+                key: key!.textContent!,
+                height: rect(li).height,
+                sharedBand:
+                  Math.min(...boxes.map((r) => r.bottom)) - Math.max(...boxes.map((r) => r.top)),
+                crew:
+                  !crewBtn || !crewRect || crewRect.width === 0
+                    ? null
+                    : {
+                        width: crewRect.width,
+                        height: crewRect.height,
+                        name: crewBtn.getAttribute("aria-label")!,
+                        title: crewBtn.getAttribute("title")!,
+                        glyphs: crewGlyphs.length,
+                        icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
+                        label: crewBtn.innerText.replace(/\s+/gu, " ").trim(),
+                      },
+                leadGlyph: leadGlyph !== null && shown(leadGlyph),
+                overflow: li.scrollWidth - li.clientWidth,
+                keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
+                titleWidth: rect(title!).width,
+                titlePrefixWidth,
+                smallTargets,
+              };
+            },
+          );
+        }),
     );
 
   function expectReadableRows(
@@ -950,8 +832,8 @@ describe("in-progress phone row layout", () => {
     tasks: CaptainTaskItem[],
     touch = true,
   ): void {
-    expect(rows.map((row) => row.key)).toEqual(tasks.map((each) => each.key));
-    for (const [index, row] of rows.entries()) {
+    expect(rows.map((r) => r.key)).toEqual(tasks.map((t) => t.key));
+    for (const [i, row] of rows.entries()) {
       expect(row.sharedBand, `${row.key} sits on one line`).toBeGreaterThan(4);
       expect(row.height, `${row.key} is one 44px row`).toBeLessThan(50);
       expect(row.overflow, `${row.key} overflows its row`).toBeLessThanOrEqual(0);
@@ -962,18 +844,18 @@ describe("in-progress phone row layout", () => {
       ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
       // A mouse needs no 44px floor; only touch layouts grow their hit areas.
       if (touch) expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
-      if (tasks[index]!.crew === null) continue;
+      if (tasks[i]!.crew === null) continue;
       expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
       expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
       expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
       // BBP-365: the row shows its state once, never a crew glyph beside the leading one.
-      const glyphs = row.crew!.glyphs + (row.leadGlyph ? 1 : 0);
-      expect(glyphs, `${row.key} shows one status glyph`).toBe(1);
-      if (row.crew!.label === "") {
-        expect(row.crew!.glyphs, `${row.key} icon-only crew button keeps its glyph`).toBe(1);
-      } else {
-        expect(row.crew!.glyphs, `${row.key} labelled crew button has no glyph`).toBe(0);
-      }
+      expect(row.crew!.glyphs + (row.leadGlyph ? 1 : 0), `${row.key} shows one status glyph`).toBe(
+        1,
+      );
+      expect(
+        row.crew!.glyphs,
+        `${row.key} ${row.crew!.label === "" ? "icon-only crew button keeps its glyph" : "labelled crew button has no glyph"}`,
+      ).toBe(row.crew!.label === "" ? 1 : 0);
     }
   }
 
@@ -984,47 +866,47 @@ describe("in-progress phone row layout", () => {
     ["iPhone 17 Pro Max", 408],
   ] as const)(
     "on a %s every in-progress row is one line with a readable title and 44px targets",
-    async (_label, width) => {
-      expectReadableRows(await measureRows(width), IP_TASKS);
-    },
+    async (_label, width) => expectReadableRows(await measureRows(width), IP_TASKS),
     60_000,
   );
 
-  test("on a desktop banner each crew row shows its label with only the leading glyph", async () => {
-    const rows = await measureRows(720, listHtml, false);
-    expectReadableRows(rows, IP_TASKS, false);
-    for (const [index, row] of rows.entries()) {
-      if (IP_TASKS[index]!.crew === null) continue;
-      expect(row.leadGlyph, `${row.key} keeps its leading glyph`).toBe(true);
-      expect(row.crew!.label, `${row.key} crew label`).not.toBe("");
-    }
-    // A running crew shows its label and its elapsed time, both visible.
-    const label = (key: string) => rows.find((row) => row.key === key)!.crew!.label;
-    expect(label("GAMESTUDIO-143")).toBe("Working · 1m 29s");
-    expect(label("GAMESTUDIO-140")).toMatch(/^Reviewing · \d+h \d+m$/u);
-  }, 60_000);
-
-  test("on a 320px phone each crew row shows only the crew glyph", async () => {
-    const rows = await measureRows(288);
-    for (const [index, row] of rows.entries()) {
-      if (IP_TASKS[index]!.crew === null) continue;
-      expect(row.leadGlyph, `${row.key} drops its leading glyph`).toBe(false);
-      expect(row.crew!.label, `${row.key} crew button is icon-only`).toBe("");
-    }
-    // Working and Reviewing keep different marks once their labels are gone.
-    const icon = (key: string) => rows.find((row) => row.key === key)!.crew!.icon;
-    expect(icon("GAMESTUDIO-143")).toBe("MessageSquare");
-    expect(icon("GAMESTUDIO-140")).toBe("Eye");
-  }, 60_000);
+  test.each([
+    ["on a desktop banner each crew row shows its label with only the leading glyph", 720, false],
+    ["on a 320px phone each crew row shows only the crew glyph", 288, true],
+  ] as const)(
+    "%s",
+    async (_name, width, isPhone) => {
+      const rows = await measureRows(width, listHtml, isPhone);
+      if (!isPhone) expectReadableRows(rows, IP_TASKS, false);
+      for (const [i, row] of rows.entries()) {
+        if (IP_TASKS[i]!.crew === null) continue;
+        expect(row.leadGlyph, `${row.key} leading glyph`).toBe(!isPhone);
+        if (isPhone) expect(row.crew!.label, `${row.key} crew button is icon-only`).toBe("");
+        else expect(row.crew!.label, `${row.key} crew label`).not.toBe("");
+      }
+      const crewOf = (k: string) => rows.find((r) => r.key === k)!.crew!;
+      if (isPhone) {
+        // Working and Reviewing keep different marks once their labels are gone.
+        expect([crewOf("GAMESTUDIO-143").icon, crewOf("GAMESTUDIO-140").icon]).toEqual([
+          "MessageSquare",
+          "Eye",
+        ]);
+      } else {
+        // A running crew shows its label and its elapsed time, both visible.
+        expect(crewOf("GAMESTUDIO-143").label).toBe("Working · 1m 29s");
+        expect(crewOf("GAMESTUDIO-140").label).toMatch(/^Reviewing · \d+h \d+m$/u);
+      }
+    },
+    60_000,
+  );
 
   test.each([
     ["iPhone SE", 343],
     ["iPhone 16", 361],
   ] as const)(
     "on a %s a long key keeps ten title characters and the state label gives way",
-    async (_label, width) => {
-      expectReadableRows(await measureRows(width, longKeyHtml), LONG_KEY_TASKS);
-    },
+    async (_label, width) =>
+      expectReadableRows(await measureRows(width, longKeyHtml), LONG_KEY_TASKS),
     60_000,
   );
 });
@@ -1035,65 +917,58 @@ describe("in-progress phone row layout", () => {
 describe("ship ask placeholders reserve the loaded height", () => {
   afterEach(() => cleanup());
 
-  const heightSummary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
-    makeShipSummary({
-      commits: [
-        { sha: "c".repeat(40), subject: "feat(captain): flatten" },
-        { sha: "d".repeat(40), subject: "test(captain): heights" },
-      ],
-      files: Array.from({ length: 3 }, (_, i) => fileChange(`src/f${i}.ts`, 1, 1)),
+  const heightSummary = (o: Partial<ShipSummary> = {}): ShipSummary =>
+    A.makeShipSummary({
+      files: Array.from({ length: 3 }, (_, i) => A.fileChange(`src/f${i}.ts`, 1, 1)),
       totalAdditions: 3,
       totalDeletions: 3,
-      checks: makeShipChecks({ passed: 1, items: [] }),
-      ...overrides,
+      checks: A.makeShipChecks({ passed: 1, items: [] }),
+      ...o,
     });
 
   async function askMarkup(data: ShipSummary, state: "loading" | "loaded"): Promise<string> {
-    const item = makeShipAsk(null, { text: "Ship BBP-282: Heights", shipPath: data.path });
-    const review = (): ShipReviewResult | Promise<ShipReviewResult> =>
-      state === "loading"
-        ? new Promise<never>(() => {})
-        : { summary: data, unavailableReason: null };
-    const { slot } = renderCaptainBanner(banner, {
-      asks: [item],
-      context: { projectId: "proj_home", threadId: CAPTAIN },
-      rpc: { shipReview: review },
+    const { slot } = A.renderCaptainBanner(banner, {
+      asks: [A.makeShipAsk(null, { text: "Ship BBP-282: Heights", shipPath: data.path })],
+      context: { projectId: "proj_home", threadId: F.CAPTAIN },
+      rpc: {
+        shipReview: (): ShipReviewResult | Promise<ShipReviewResult> =>
+          state === "loading"
+            ? new Promise<never>(() => {})
+            : { summary: data, unavailableReason: null },
+      },
     });
     const el = await slot.findByTestId("captain-ship-ask");
-    if (state === "loaded") {
+    if (state === "loaded")
       await waitFor(() =>
         expect(el.querySelector("[data-testid=ship-work-summary]")).not.toBeNull(),
       );
-    } else {
-      await slot.findByTestId("ship-loading");
-    }
+    else await slot.findByTestId("ship-loading");
     const html = el.outerHTML;
     cleanup();
     return html;
   }
 
-  type Device = { name: string; width: number; height: number; touch: boolean; askWidth: number };
-  const DEVICES: Device[] = [
+  const DEVICES = [
     { name: "phone touch", width: 393, height: 852, touch: true, askWidth: 341 },
     { name: "desktop mouse", width: 1280, height: 900, touch: false, askWidth: 720 },
   ];
 
-  const layOut = async (device: Device, html: string): Promise<number> =>
+  const layOut = async (d: (typeof DEVICES)[number], html: string): Promise<number> =>
     withRenderedPage(
       {
-        viewport: { width: device.width, height: device.height },
-        touch: device.touch,
-        deviceScaleFactor: device.touch ? 3 : undefined,
+        viewport: { width: d.width, height: d.height },
+        touch: d.touch,
+        deviceScaleFactor: d.touch ? 3 : undefined,
         html: pageHtml(
           (await compileCss(html)) + CONTROLS_CSS,
           html,
-          device.askWidth,
+          d.askWidth,
           "margin:0;font-family:sans-serif",
-          `width:${device.askWidth}px;font-family:sans-serif`,
+          `width:${d.askWidth}px;font-family:sans-serif`,
         ),
       },
-      (page) =>
-        page.evaluate(
+      (p) =>
+        p.evaluate(
           () =>
             document.querySelector("[data-testid=captain-ship-ask]")!.getBoundingClientRect()
               .height,
@@ -1106,12 +981,12 @@ describe("ship ask placeholders reserve the loaded height", () => {
   ])(
     "%s without a cached preview: the placeholder matches the loaded ask on phone and desktop",
     async (_name, data) => {
-      const loading = await askMarkup(data, "loading");
-      const loaded = await askMarkup(data, "loaded");
+      const [loading, loaded] = [await askMarkup(data, "loading"), await askMarkup(data, "loaded")];
       for (const device of DEVICES) {
-        const reserved = await layOut(device, loading);
-        const drawn = await layOut(device, loaded);
-        expect(Math.abs(reserved - drawn), device.name).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs((await layOut(device, loading)) - (await layOut(device, loaded))),
+          device.name,
+        ).toBeLessThanOrEqual(1);
       }
     },
   );
