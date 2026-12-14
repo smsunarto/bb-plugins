@@ -357,8 +357,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
           ...(i.presetName === null ? {} : { bbPresetName: i.presetName }),
         },
       });
-      b.links.set(row.id, row);
-      b.change([i.taskId]);
+      b.confirmLink(i.taskId, row.id, row);
       return { ok: true, threadId: i.threadId, attachmentId: row.id };
     },
     async taskThreadsDetach(i) {
@@ -371,8 +370,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
         id: link.id,
         url: b.links.get(link.id)?.url,
       });
-      b.links.delete(link.id);
-      b.change([i.taskId]);
+      b.confirmLink(i.taskId, link.id, null);
       return { ok: true, threadId: i.threadId };
     },
     async createComment(i) {

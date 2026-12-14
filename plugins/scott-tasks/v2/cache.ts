@@ -31,6 +31,9 @@ export class Binding {
   waiters = new Set<() => void>();
   issues = new Map<string, Issue>();
   links = new Map<string, Attachment>();
+  // Only one background scan runs per organization. Keep its overlapping
+  // confirmed writes until that scan settles, including deletes of unseen IDs.
+  linkWrites?: Map<string, Attachment | null>;
   dirty = new Map<string, symbol>();
   invalidations = 0;
   uncertain?: { since: number };
@@ -47,6 +50,12 @@ export class Binding {
   problem?: "invalid_state_map" | "unauthorized";
   truncated = false;
   constructor(readonly scope: Scope) {}
+  confirmLink(issueId: string, id: string, row: Attachment | null) {
+    if (row) this.links.set(id, row);
+    else this.links.delete(id);
+    this.linkWrites?.set(id, row);
+    this.change([issueId]);
+  }
   markUncertain(immediate = false) {
     const previous = this.uncertain;
     this.uncertain = {
@@ -58,7 +67,8 @@ export class Binding {
   needsFull(now: number, policy: ReturnType<typeof budget>) {
     return (
       now - this.full >= policy.full ||
-      (!!this.uncertain && now - this.uncertain.since >= policy.window)
+      (!!this.uncertain &&
+        now - Math.max(this.uncertain.since, this.lastUncertainScan) >= policy.window)
     );
   }
   due(now: number, policy: ReturnType<typeof budget>) {
@@ -95,6 +105,7 @@ export class Binding {
     this.full = this.delta = 0;
     this.issues.clear();
     this.links.clear();
+    this.linkWrites = undefined;
     this.workflow = undefined;
     this.reconciled = undefined;
     this.dirty.clear();
@@ -187,7 +198,7 @@ export function applyLinks(
   b: Binding,
   rows: Attachment[],
   full: boolean,
-  before?: Map<string, Attachment>,
+  writes?: ReadonlyMap<string, Attachment | null>,
 ) {
   const next = full ? new Map<string, Attachment>() : new Map(b.links);
   for (const row of rows) {
@@ -198,11 +209,11 @@ export function applyLinks(
       previous && Date.parse(previous.updatedAt) > Date.parse(row.updatedAt) ? previous : row,
     );
   }
-  // Preserve confirmed upserts and detaches that raced a workspace scan.
-  if (before) {
-    for (const id of before.keys()) if (!b.links.has(id)) next.delete(id);
-    for (const [id, row] of b.links) if (before.get(id) !== row) next.set(id, row);
-  }
+  if (writes)
+    for (const [id, row] of writes) {
+      if (row) next.set(id, row);
+      else next.delete(id);
+    }
   const ids = diff(b.links, next, (x) => x.issue.id);
   b.links = next;
   if (ids.length) b.change(ids);
@@ -448,11 +459,12 @@ export class Cache {
   ) {
     const { organizationId } = org;
     const full = now - org.linkFull >= policy.full;
-    if (full || now - org.links >= policy.delta) {
-      const bindings = [...org.bindings.values()];
-      const resets = org.resets;
-      const before = bindings.map((b) => new Map(b.links));
-      if (this.prefix && bindings.length) {
+    if (!full && now - org.links < policy.delta) return;
+    const bindings = [...org.bindings.values()];
+    const resets = org.resets;
+    if (this.prefix && bindings.length) {
+      for (const b of bindings) b.linkWrites = new Map();
+      try {
         const rows = await d.pages("dataAttachments", {
           organizationId,
           teamIds: [...org.bindings.keys()],
@@ -465,10 +477,12 @@ export class Cache {
           bindings.some((b) => org.bindings.get(b.scope.teamId) !== b)
         )
           return;
-        bindings.forEach((b, i) => applyLinks(b, rows, full, before[i]));
+        for (const b of bindings) applyLinks(b, rows, full, b.linkWrites);
+      } finally {
+        for (const b of bindings) b.linkWrites = undefined;
       }
-      org.links = now;
-      if (full) org.linkFull = now;
     }
+    org.links = now;
+    if (full) org.linkFull = now;
   }
 }

@@ -1085,3 +1085,112 @@ test("an older link scan cannot overwrite a newer confirmed upsert", async () =>
     ]),
   });
 });
+test("uncertain rescan honors widened window", async () => {
+  vi.useFakeTimers();
+  const { client, call, calls, replies } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  replies.dataIssues = denied("rate_limited");
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: epoch,
+      seq: 1,
+      changes: [{ ...scope, entity: "IssueLabel", id: crypto.randomUUID(), issueId: null }],
+    },
+    "linear-agent",
+  );
+  await vi.advanceTimersByTimeAsync(95000);
+  const attempts = () => calls.filter((c) => c.method === "dataIssues").length - 1;
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(25000);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(attempts()).toBe(2);
+});
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+test("cold link scan respects confirmed detach", async () => {
+  vi.useFakeTimers();
+  const { client, replies, links } = setup();
+  const sent = deferred(),
+    gate = deferred();
+  replies.dataAttachments = async ({ background }: { background?: boolean }) => {
+    if (background) {
+      sent.resolve();
+      await gate.promise;
+    }
+    return ok(page(links));
+  };
+  await client.watchChanges(watch);
+  await sent.promise;
+  expect(await client.taskThreadsDetach(sample("taskThreadsDetach"))).toMatchObject({ ok: true });
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({ items: [] });
+});
+test("unchanged fresh read cannot hide newer scan data", async () => {
+  vi.useFakeTimers();
+  const { client, replies, links, call } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: epoch,
+      seq: 1,
+      changes: [{ ...scope, entity: "Attachment", id: links[1].id, issueId: taskId }],
+    },
+    "linear-agent",
+  );
+  const gate = deferred();
+  let pending = false;
+  replies.dataAttachments = async ({ background }: { background?: boolean }) => {
+    if (background) {
+      pending = true;
+      await gate.promise;
+      return ok(page([]));
+    }
+    return ok(page(links));
+  };
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(pending).toBe(true);
+  expect(await client.listTaskThreads(sample("listTaskThreads"))).toMatchObject({ ok: true });
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({ items: [] });
+});
+test("confirmed attach wins only over the overlapping link scan", async () => {
+  vi.useFakeTimers();
+  const { client, replies, call, links } = setup();
+  const sent = deferred();
+  const gate = deferred();
+  replies.dataAttachments = async () => {
+    sent.resolve();
+    await gate.promise;
+    return ok(page([]));
+  };
+  await client.watchChanges(watch);
+  await sent.promise;
+  expect(await client.taskThreadsAttach(sample("taskThreadsAttach"))).toMatchObject({ ok: true });
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(10);
+  const crew = () => client.crewSnapshot(sample("crewSnapshot"));
+  expect(await crew()).toMatchObject({ items: [{ threadId: "thr_a" }] });
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: epoch,
+      seq: 1,
+      changes: [{ ...scope, entity: "Attachment", id: links[1].id, issueId: taskId }],
+    },
+    "linear-agent",
+  );
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(await crew()).toMatchObject({ items: [] });
+});
