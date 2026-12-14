@@ -393,6 +393,8 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
     },
     async createComment(i) {
       const actorId = await appActor(d, scope);
+      // Confirm attribution before submitting an irreversible comment.
+      if (!actorId) fail("unauthorized");
       const row = await d.call("dataCommentCreate", {
         ...target(i.taskId),
         id: i.id,
@@ -402,24 +404,26 @@ export function handlers(cache: Cache, d: Data, scope: Scope) {
       return { ok: true, comment: comment(row, i.taskId, actorId) };
     },
     async getComment(i) {
-      const actorId = await appActor(d, scope);
-      const row = await d
-        .call("dataComment", { organizationId: scope.organizationId, id: i.commentId })
-        .catch(async (e) => {
-          if (!(e instanceof MissingGrant)) throw e;
-          const found = (await comments(i.taskId)).find((c) => c.id === i.commentId);
-          if (!found) fail("not_found");
-          return found;
-        });
+      const [actorId, row] = await Promise.all([
+        appActor(d, scope),
+        d
+          .call("dataComment", { organizationId: scope.organizationId, id: i.commentId })
+          .catch(async (e) => {
+            if (!(e instanceof MissingGrant)) throw e;
+            const found = (await comments(i.taskId)).find((c) => c.id === i.commentId);
+            if (!found) fail("not_found");
+            return found;
+          }),
+      ]);
       if ("issue" in row && row.issue.team.id !== scope.teamId) fail("wrong_team");
       return { ok: true, snapshot: snapshot(), comment: comment(row, i.taskId, actorId) };
     },
     async listComments(i) {
-      const actorId = await appActor(d, scope);
+      const [actorId, rows] = await Promise.all([appActor(d, scope), comments(i.taskId)]);
       return page(
         "listComments",
         i,
-        (await comments(i.taskId)).map((c) => comment(c, i.taskId, actorId)),
+        rows.map((c) => comment(c, i.taskId, actorId)),
         snapshot(),
       );
     },
