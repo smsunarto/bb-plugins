@@ -63,9 +63,8 @@ const SPAWN_THREAD_DEADLINE_MS = 30_000;
 export const RECONCILE_BUDGET_MS = 5_000;
 const RECONCILE_CONCURRENCY = 2;
 
-export function crewThreadTitle(task: Pick<TasksTask, "key" | "title">): string {
-  return truncateToWidth(`${task.key} · ${task.title}`, MAX_CREW_THREAD_TITLE_WIDTH);
-}
+export const crewThreadTitle = (task: Pick<TasksTask, "key" | "title">): string =>
+  truncateToWidth(`${task.key} · ${task.title}`, MAX_CREW_THREAD_TITLE_WIDTH);
 
 export type SeedPromptInput = {
   task: Pick<TasksTask, "key" | "title" | "description">;
@@ -123,34 +122,36 @@ function collectAttachments(
   comments: readonly TasksComment[],
 ): TasksAttachment[] {
   const byId = new Map(taskAttachments.map((a) => [a.id, a]));
-  for (const comment of comments) {
+  for (const comment of comments)
     for (const attachment of comment.attachments ?? [])
       byId.set(
         attachment.id,
         comment.parentId === undefined ? attachment : { ...attachment, commentId: comment.id },
       );
-  }
   return [...byId.values()];
 }
 
-export function managedWorktree(hostId: string, baseBranch: string | null): SpawnEnvironment {
-  return {
-    type: "host",
-    hostId,
-    workspace: {
-      type: "managed-worktree",
-      baseBranch: baseBranch === null ? { kind: "default" } : { kind: "named", name: baseBranch },
-    },
-  };
-}
+export const managedWorktree = (hostId: string, baseBranch: string | null): SpawnEnvironment => ({
+  type: "host",
+  hostId,
+  workspace: {
+    type: "managed-worktree",
+    baseBranch: baseBranch === null ? { kind: "default" } : { kind: "named", name: baseBranch },
+  },
+});
 
-function toSpawnSdkError(what: string, error: unknown, signal?: AbortSignal): Error {
-  if (signal?.aborted) return error instanceof Error ? error : new Error(String(error));
-  if (error instanceof SpawnError) return error;
-  return new SpawnError("spawn_failed", `Could not ${what}: ${errorMessage(error)}`, {
-    cause: error,
+const sdkWithDeadline = <T>(
+  what: string,
+  sdkRead: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> =>
+  withDeadline(sdkRead, SPAWN_SDK_DEADLINE_MS, signal).catch((error: unknown) => {
+    if (signal?.aborted) throw error instanceof Error ? error : new Error(String(error));
+    if (error instanceof SpawnError) throw error;
+    throw new SpawnError("spawn_failed", `Could not ${what}: ${errorMessage(error)}`, {
+      cause: error,
+    });
   });
-}
 
 /**
  * A role without a pinned machine runs where the linked bb project lives: its
@@ -176,15 +177,11 @@ async function readCachedOrSdk<T>(
   sdkRead: (signal: AbortSignal) => Promise<T>,
   signal: AbortSignal | undefined,
 ): Promise<T> {
-  if (cache !== undefined) {
-    const cached = await fromCache(cache);
-    signal?.throwIfAborted();
-    if (cached === null) throw new SpawnError("spawn_failed", `Could not ${what}`);
-    return cached;
-  }
-  return withDeadline(sdkRead, SPAWN_SDK_DEADLINE_MS, signal).catch((error: unknown) => {
-    throw toSpawnSdkError(what, error, signal);
-  });
+  if (cache === undefined) return sdkWithDeadline(what, sdkRead, signal);
+  const cached = await fromCache(cache);
+  signal?.throwIfAborted();
+  if (cached === null) throw new SpawnError("spawn_failed", `Could not ${what}`);
+  return cached;
 }
 
 async function resolveProjectDefaultOnHost(
@@ -193,29 +190,19 @@ async function resolveProjectDefaultOnHost(
   hostId: string,
   signal: AbortSignal | undefined,
 ): Promise<SpawnEnvironment> {
-  const config = await withDeadline(
+  const config = await sdkWithDeadline(
+    "read bb server config",
     () => bb.sdk.system.config(),
-    SPAWN_SDK_DEADLINE_MS,
     signal,
-  ).catch((error: unknown) => {
-    throw toSpawnSdkError("read bb server config", error, signal);
-  });
-  if (hostId === config.primaryHostId) {
-    return { type: "project-default" };
-  }
+  );
+  if (hostId === config.primaryHostId) return { type: "project-default" };
   const branchTarget: SpawnEnvironment = {
     type: "host",
     hostId,
     workspace: { type: "unmanaged", path: null },
   };
   const { defaultWorktreeBaseBranch } = await withDeadline(
-    (sig) =>
-      bb.sdk.projects.branches({
-        projectId: bbProjectId,
-        hostId,
-        limit: "1",
-        signal: sig,
-      }),
+    (sig) => bb.sdk.projects.branches({ projectId: bbProjectId, hostId, limit: "1", signal: sig }),
     SPAWN_SDK_DEADLINE_MS,
     signal,
   ).catch((error: unknown) => mapSpawnTargetError(bb, error, branchTarget, signal));
@@ -360,22 +347,19 @@ export function checkOwnedProject(
       : projects.find((entry) => entry.id === task.projectId)) ??
     projects.find((entry) => entry.prefix === taskPrefix(task.key));
   if (project === undefined) return fail(`Project not found for ${task.key}`);
-  if (project.prefix !== repoKey(expectedRepo)) {
+  if (project.prefix !== repoKey(expectedRepo))
     return fail(
       `${task.key} (project ${project.prefix}) is not in this Captain's repo ${repoKey(expectedRepo)}`,
     );
-  }
-  if (project.linkedBbProjectId === null) {
+  if (project.linkedBbProjectId === null)
     return fail(
       `Task project "${project.name}" is not linked to a bb project`,
       "project_not_linked",
     );
-  }
-  if (project.linkedBbProjectId !== expectedRepo.bbProjectId) {
+  if (project.linkedBbProjectId !== expectedRepo.bbProjectId)
     return fail(
       `Task project "${project.name}" is linked to ${project.linkedBbProjectId}, not this Captain's repo ${expectedRepo.bbProjectId}`,
     );
-  }
   return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
 }
 
@@ -384,17 +368,15 @@ function verifyOwnedProject(
   expectedRepo: Repo,
   task: Pick<TasksTask, "key" | "projectId">,
   projects: readonly TasksProject[],
-): { project: TasksProject; linkedBbProjectId: string } {
+) {
   const result = checkOwnedProject(expectedRepo, task, projects);
   if (!result.ok) throw new SpawnError(result.code, result.reason);
-  return { project: result.project, linkedBbProjectId: result.linkedBbProjectId };
+  return result;
 }
 
 function requireCaptainRepo(captain: Captain, taskKey: string, projectId?: string): Repo {
   const repo = findCaptainRepo(captain, taskKey, projectId);
-  if (repo === undefined) {
-    throw new SpawnError("spawn_failed", `${taskKey} is not in this Captain's repos`);
-  }
+  if (!repo) throw new SpawnError("spawn_failed", `${taskKey} is not in this Captain's repos`);
   return repo;
 }
 
@@ -405,8 +387,8 @@ async function readSpawnContext(
 ) {
   const files = await deps.tasks.allAttachments?.(input.taskId);
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
-    input.task === undefined ? deps.tasks.getTask(input.taskId) : Promise.resolve(input.task),
-    input.listProjects ? input.listProjects() : deps.tasks.listProjects(),
+    input.task ?? deps.tasks.getTask(input.taskId),
+    input.listProjects?.() ?? deps.tasks.listProjects(),
     deps.tasks.listSubtasks(input.taskId),
     files?.filter((a) => !a.commentId) ?? deps.tasks.listAttachments(input.taskId),
     deps.tasks.listComments(input.taskId, undefined, files),
@@ -600,7 +582,7 @@ export function findExistingCrewForTask(
     ? nativeExisting(deps.store, captainId, crew, taskId, role)
     : crewOnTask(crew, taskKey, role)[0];
   if (attached !== undefined) return attached;
-  const matched = crew
+  return crew
     .filter((member) => {
       if (!isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta)) return false;
       if (member.meta?.taskId !== taskId || member.meta.role !== role) return false;
@@ -612,8 +594,7 @@ export function findExistingCrewForTask(
           null
       );
     })
-    .sort((a, b) => b.thread.createdAt - a.thread.createdAt);
-  return matched[0];
+    .sort((a, b) => b.thread.createdAt - a.thread.createdAt)[0];
 }
 
 function recordReconciledRole(
@@ -637,11 +618,8 @@ function recordReconciledRole(
     baseBranch: meta.baseBranch,
     attachedAt,
   });
-  if (wrote) {
-    deps.store.markRulesSeen(thread.id, rulesInCrewMd);
-  } else {
-    deps.store.markCrewAttached(thread.id, attachedAt);
-  }
+  if (wrote) deps.store.markRulesSeen(thread.id, rulesInCrewMd);
+  else deps.store.markCrewAttached(thread.id, attachedAt);
   return wrote;
 }
 
@@ -681,10 +659,8 @@ export async function reconcileCrewMember(
   member: CrewThread,
   options: ReconcileOptions = {},
 ): Promise<string[]> {
-  const meta = member.meta;
-  if (!isNeverAttachedCrew(deps, captain.threadId, member.thread.id, meta) || meta === null) {
-    return [];
-  }
+  const { meta, thread } = member;
+  if (!isNeverAttachedCrew(deps, captain.threadId, thread.id, meta) || meta === null) return [];
   const { signal } = options;
   signal?.throwIfAborted();
   const nativeTask = deps.store.native
@@ -697,68 +673,39 @@ export async function reconcileCrewMember(
     deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
-  const readProjects = () => options.listProjects?.() ?? deps.tasks.listProjects();
   const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
+  const [task, projects] = await Promise.all([
+    attachedRow !== undefined
+      ? Promise.resolve(options.knownTasks?.get(meta.taskId) ?? attachedRow.task)
+      : (nativeTask ??
+        (options.knownTasks?.has(meta.taskId)
+          ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
+          : deps.tasks.getTask(meta.taskId))),
+    options.listProjects?.() ?? deps.tasks.listProjects(),
+  ]);
+  signal?.throwIfAborted();
+  if (task === null) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
+  verifyOwnedProject(repo, task, projects);
+
+  const binding = { captainId: captain.threadId, role: meta.role, rung: meta.rung };
   if (attachedRow !== undefined) {
-    const projects = await readProjects();
-    signal?.throwIfAborted();
-    const taskForStatus = options.knownTasks?.get(meta.taskId) ?? attachedRow.task;
-    verifyOwnedProject(repo, taskForStatus, projects);
-    const wroteRole = recordReconciledRole(
-      deps,
-      captain,
-      member.thread,
-      meta,
-      rulesInCrewMd,
-      signal,
-    );
+    const wroteRole = recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
     // Tasks already holds the attachment; Captain's binding names who it is for.
     bindCrewIssue(deps, {
-      threadId: member.thread.id,
+      ...binding,
+      threadId: thread.id,
       task: attachedRow.task,
-      captainId: captain.threadId,
-      role: meta.role,
-      rung: meta.rung,
       presetName: attachedRow.presetName,
       liveStatus: attachedRow.liveStatus,
       attachedAt: Date.parse(attachedRow.attachedAt) || deps.now(),
     });
-    return finishAttachedCrew(
-      deps,
-      captain,
-      taskForStatus,
-      member.thread.id,
-      [],
-      wroteRole,
-      signal,
-    );
+    return finishAttachedCrew(deps, captain, task, thread.id, [], wroteRole, signal);
   }
-
-  const [task, projects] = await Promise.all([
-    nativeTask ??
-      (options.knownTasks?.has(meta.taskId)
-        ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
-        : deps.tasks.getTask(meta.taskId)),
-    readProjects(),
-  ]);
-  signal?.throwIfAborted();
-  if (task === null) {
-    throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
-  }
-  verifyOwnedProject(repo, task, projects);
-
   const presetName =
     meta.rung === null ? ROLE_SPECS[meta.role].label : rungPresetName(meta.role, meta.rung);
-  const notes = await attachKnownThread(
-    deps,
-    task,
-    member.thread.id,
-    presetName,
-    { captainId: captain.threadId, role: meta.role, rung: meta.rung },
-    signal,
-  );
-  recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
-  await finishAttachedCrew(deps, captain, task, member.thread.id, notes, true, signal);
+  const notes = await attachKnownThread(deps, task, thread.id, presetName, binding, signal);
+  recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
+  await finishAttachedCrew(deps, captain, task, thread.id, notes, true, signal);
   signal?.throwIfAborted();
   recordDispatched(deps, captain, task);
   return notes;
@@ -880,28 +827,6 @@ export async function spawnCrew(
     if (envResult.status === "rejected") throw envResult.reason;
     const context = contextResult.value;
     const environment = envResult.value;
-
-    const title = crewThreadTitle(context.task);
-    const prompt = buildSeedPrompt({
-      task: context.task,
-      project: context.project,
-      subtasks: context.subtasks,
-      attachments: context.attachments,
-      recentComments: context.recentComments,
-      presetInstructions: start.defaults.instructions,
-      extraInstructions: roleContract(deps, start.role),
-      reportContract: deps.files.read("report"),
-    });
-    const metadata = crewMetadataPayload({
-      captainId: captain.threadId,
-      taskId: context.task.id,
-      taskKey: context.task.key,
-      ...(deps.store.native ? { issueId: context.task.id, issueKey: context.task.key } : {}),
-      role: start.role,
-      rung: start.rung,
-      baseBranch: start.baseBranch ?? null,
-      ...(start.restarts === undefined ? {} : { restarts: start.restarts }),
-    });
     const thread = await withDeadline(
       () =>
         deps.bb.sdk.threads.spawn({
@@ -915,9 +840,23 @@ export async function spawnCrew(
           reasoningLevel: start.spec.reasoningLevel,
           ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
           permissionMode: start.defaults.permissionMode,
-          title,
-          prompt,
-          pluginMetadata: metadata,
+          title: crewThreadTitle(context.task),
+          prompt: buildSeedPrompt({
+            ...context,
+            presetInstructions: start.defaults.instructions,
+            extraInstructions: roleContract(deps, start.role),
+            reportContract: deps.files.read("report"),
+          }),
+          pluginMetadata: crewMetadataPayload({
+            captainId: captain.threadId,
+            taskId: context.task.id,
+            taskKey: context.task.key,
+            ...(deps.store.native ? { issueId: context.task.id, issueKey: context.task.key } : {}),
+            role: start.role,
+            rung: start.rung,
+            baseBranch: start.baseBranch ?? null,
+            ...(start.restarts === undefined ? {} : { restarts: start.restarts }),
+          }),
         }),
       SPAWN_THREAD_DEADLINE_MS,
       signal,
@@ -936,12 +875,11 @@ export async function spawnCrew(
     });
     deps.store.markRulesSeen(thread.id, rulesInCrewMd);
 
-    const presetName = rungPresetName(start.role, start.rung);
     const notes = await attachKnownThread(
       deps,
       context.task,
       thread.id,
-      presetName,
+      rungPresetName(start.role, start.rung),
       { captainId: captain.threadId, role: start.role, rung: start.rung },
       signal,
     );
@@ -955,6 +893,5 @@ export async function spawnCrew(
 }
 
 /** The role's contract, carried into the first prompt whatever the session timing. */
-export function roleContract(deps: Pick<CommandDeps, "files">, role: Role): string {
-  return deps.files.read(ROLE_SPECS[role].contract);
-}
+export const roleContract = (deps: Pick<CommandDeps, "files">, role: Role): string =>
+  deps.files.read(ROLE_SPECS[role].contract);

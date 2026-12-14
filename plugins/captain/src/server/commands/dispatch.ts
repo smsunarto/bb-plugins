@@ -47,26 +47,18 @@ import { TasksError, type TasksProject, type TasksTask } from "../tasks-client.t
 type Unit = {
   task: TasksTask;
   role: Role;
-  /** The ladder rung it starts on. */
   choice: RungChoice | null;
-  /** The base branch Captain starts the worktree from, when one is set. */
   baseBranch: string | undefined;
   blockers: Blocker[];
 };
-
 type Plan = {
   captain: Captain;
   units: Unit[];
-  /** The live crew as read during validation. */
   crew: CrewThread[];
-  /** Role settings shared by validation and spawn. */
   presets: RoleSource[];
-  /** Memoized host/project reader shared by rung checks and spawns. */
   reader: CheckReader;
-  /** Memoized Tasks project list shared across units in one dispatch. */
   listProjects: () => Promise<TasksProject[]>;
 };
-
 type Flags = {
   issue?: string | undefined;
   again: boolean;
@@ -75,6 +67,17 @@ type Flags = {
   thread: string | undefined;
   /** `--rung`: start on this rung, eligible or not; null when it is not a whole number from 1. */
   rung: number | null | undefined;
+};
+
+const POOL_UNREAD =
+  "note: Account Pooler status not read, so rung 1 was taken without an eligibility check";
+
+const parseRungFlag = (value: string | undefined): number | null | undefined =>
+  value === undefined ? undefined : /^[1-9]\d*$/u.test(value.trim()) ? Number(value.trim()) : null;
+
+const rungDetail = (choice: RungChoice) => {
+  const head = `rung ${choice.rung} ${rungLabel(choice.spec)}${choice.forced ? " (forced)" : ""}`;
+  return choice.skipped.length ? `${head}; skipped ${choice.skipped.join("; ")}` : head;
 };
 
 export function dispatchCommand(deps: CommandDeps) {
@@ -127,115 +130,101 @@ export function dispatchCommand(deps: CommandDeps) {
       captain: CAPTAIN_OPTION,
       json: JSON_OPTION,
     },
-    run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain dispatch", json, async () => {
-        const targets = batchTargets(input.positionals.task, input.options.issue);
+    run({ positionals, options }, ctx) {
+      return guard("captain dispatch", options.json, async () => {
+        const targets = batchTargets(positionals.task, options.issue);
         const flags: Flags = {
-          issue: input.options.issue,
-          again: input.options.again,
-          dryRun: input.options["dry-run"],
-          baseBranch: input.options["base-branch"]?.trim() || undefined,
-          thread: input.options.thread?.trim() || undefined,
-          rung: parseRungFlag(input.options.rung),
+          issue: options.issue,
+          again: options.again,
+          dryRun: options["dry-run"],
+          baseBranch: options["base-branch"]?.trim() || undefined,
+          thread: options.thread?.trim() || undefined,
+          rung: parseRungFlag(options.rung),
         };
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-        });
-        const threadId = flags.thread;
-        if (threadId !== undefined) {
-          const adopted = await deps.taskGuard(`adopt:${threadId}`, () =>
-            adoptThread(deps, captain, targets, input.options.role, threadId, flags),
+        const { captain } = await actingFor(deps, ctx, { captain: options.captain });
+        if (flags.thread !== undefined) {
+          const adopted = await deps.taskGuard(`adopt:${flags.thread}`, () =>
+            adoptThread(deps, captain, targets, options.role, flags.thread!, flags),
           );
-          return render([adopted.item], json, adopted.notes);
+          return render([adopted.item], options.json, adopted.notes);
         }
-        const plan = await validateDispatch(deps, captain, targets, input.options.role, flags);
-        if ("blockers" in plan) return refuse("captain dispatch", plan.blockers, json);
-        const notes: string[] = [];
-        const refused = plan.units.filter((unit) => unit.blockers.length > 0);
+        const plan = await validateDispatch(deps, captain, targets, options.role, flags);
+        if ("blockers" in plan) return refuse("captain dispatch", plan.blockers, options.json);
+        const refused = plan.units.filter((u) => u.blockers.length > 0);
         if (refused.length > 0) {
           // Validate, then act: one refused unit starts nothing.
           return render(
-            plan.units.map((unit) =>
-              unit.blockers.length > 0
-                ? unitItem(unit, "refused", { blockers: unit.blockers })
-                : unitItem(unit, "held", {
-                    detail: `nothing started: ${refused.length} refused`,
-                  }),
+            plan.units.map((u) =>
+              u.blockers.length > 0
+                ? unitItem(u, "refused", { blockers: u.blockers })
+                : unitItem(u, "held", { detail: `nothing started: ${refused.length} refused` }),
             ),
-            json,
+            options.json,
             plan.poolUnread ? [POOL_UNREAD] : [],
           );
         }
-        if (plan.poolUnread) notes.push(POOL_UNREAD);
-        const byTask = new Map<string, Unit[]>();
-        for (const unit of plan.units) {
-          const list = byTask.get(deps.store.taskRef(unit.task));
-          if (list) list.push(unit);
-          else byTask.set(deps.store.taskRef(unit.task), [unit]);
-        }
-        const results = await Promise.all(
-          [...byTask].map(([key, units]) =>
-            deps.taskGuard(key, async (waited) => {
-              // A dispatch that waited on another of the same task must see that one's thread.
-              let crew = plan.crew;
-              if (waited) {
-                try {
-                  crew = await readCrew(deps, plan.captain.threadId);
-                } catch (error) {
-                  const message = errorMessage(error);
-                  const blocker = {
-                    ...(error instanceof TasksError ? tasksBlocker(error) : { reason: message }),
-                    fix: `rerun bb captain dispatch ${units[0]!.task.key}`,
-                  };
-                  return units.map((unit) =>
-                    unitItem(unit, "failed", { detail: message, blockers: [blocker] }),
-                  );
-                }
-              }
-              const items: Item[] = [];
-              for (const unit of units) {
-                const result = await dispatchUnit(deps, plan, unit, crew, flags);
-                items.push(result.item);
-                notes.push(...result.notes);
-              }
-              return items;
-            }),
-          ),
-        );
-        return render(results.flat(), json, notes);
+        return runDispatchPlan(deps, plan, flags, options.json);
       });
     },
   });
 }
 
-function noRungBlocker(
-  taskKey: string,
-  label: string,
-  choice: Extract<Awaited<ReturnType<typeof pickRung>>, { rung: null }>,
-): Blocker {
-  const poolFix = `bb captain dispatch ${taskKey} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`;
-  const fix = choice.poolSkipped
-    ? [...choice.fixes, poolFix].join("; ")
-    : choice.fixes.length > 0
-      ? `${choice.fixes.join("; ")}; or add a rung in Captain settings`
-      : "add a rung in Captain settings";
-  return {
-    reason: `no rung of ${label}'s ladder can start now: ${choice.skipped.join("; ")}`,
-    fix,
-  };
+async function runDispatchPlan(
+  deps: CommandDeps,
+  plan: Plan & { poolUnread: boolean },
+  flags: Flags,
+  json: boolean,
+) {
+  const notes = plan.poolUnread ? [POOL_UNREAD] : [];
+  const byTask = new Map<string, Unit[]>();
+  for (const unit of plan.units) {
+    const key = deps.store.taskRef(unit.task);
+    (byTask.get(key) ?? byTask.set(key, []).get(key)!).push(unit);
+  }
+  const results = await Promise.all(
+    [...byTask].map(([key, units]) =>
+      deps.taskGuard(key, async (waited) => {
+        // A dispatch that waited on another of the same task must see that one's thread.
+        let crew = plan.crew;
+        if (waited) {
+          try {
+            crew = await readCrew(deps, plan.captain.threadId);
+          } catch (error) {
+            const detail = errorMessage(error);
+            const blocker = {
+              ...(error instanceof TasksError ? tasksBlocker(error) : { reason: detail }),
+              fix: `rerun bb captain dispatch ${units[0]!.task.key}`,
+            };
+            return units.map((u) => unitItem(u, "failed", { detail, blockers: [blocker] }));
+          }
+        }
+        const items: Item[] = [];
+        for (const unit of units) {
+          const result = await dispatchUnit(deps, plan, unit, crew, flags);
+          items.push(result.item);
+          notes.push(...result.notes);
+        }
+        return items;
+      }),
+    ),
+  );
+  return render(results.flat(), json, notes);
 }
 
+type RungCtx = {
+  deps: CommandDeps;
+  captain: Captain;
+  presets: readonly RoleSource[];
+  pool: PoolView | null;
+  reader: CheckReader;
+  forced: number | undefined;
+  now: number;
+};
+
 async function planUnitRung(
-  deps: CommandDeps,
-  captain: Captain,
+  { deps, captain, presets, pool, reader, forced, now }: RungCtx,
   unit: Unit,
-  presets: readonly RoleSource[],
-  pool: PoolView | null,
-  reader: CheckReader,
-  forced: number | undefined,
-  now: number,
-): Promise<void> {
+) {
   const { role } = unit;
   const bbProjectId =
     findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ?? null;
@@ -258,7 +247,17 @@ async function planUnitRung(
       fix: refusal.fix,
     });
   } else if (choice.rung === null) {
-    unit.blockers.push(noRungBlocker(unit.task.key, ROLE_SPECS[role].label, choice));
+    const label = ROLE_SPECS[role].label;
+    const poolFix = `bb captain dispatch ${unit.task.key} --role ${label} --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`;
+    const fix = choice.poolSkipped
+      ? [...choice.fixes, poolFix].join("; ")
+      : choice.fixes.length > 0
+        ? `${choice.fixes.join("; ")}; or add a rung in Captain settings`
+        : "add a rung in Captain settings";
+    unit.blockers.push({
+      reason: `no rung of ${label}'s ladder can start now: ${choice.skipped.join("; ")}`,
+      fix,
+    });
   } else {
     unit.choice = choice;
   }
@@ -274,12 +273,11 @@ async function validateDispatch(
 ): Promise<(Plan & { poolUnread: boolean }) | { blockers: Blocker[] }> {
   const { roles, forced, blockers } = validateRungAndRoles(deps.store, roleNames, flags.rung);
   if (blockers.length > 0) return { blockers };
-
   const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
   const readsPool = forced === undefined;
-  let presets: RoleSource[];
-  let loaded: Awaited<ReturnType<typeof readCrewAndTasks>>;
-  let pool: PoolView | null = null;
+  let presets: RoleSource[],
+    loaded: Awaited<ReturnType<typeof readCrewAndTasks>>,
+    pool: PoolView | null;
   try {
     [presets, loaded, pool] = await Promise.all([
       roleSources(deps),
@@ -294,22 +292,19 @@ async function validateDispatch(
   if ("blockers" in loaded) return loaded;
 
   const { crew, tasks } = loaded;
-  const now = deps.now();
   const units: Unit[] = [];
   // One reader per call: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
-  const listProjects = memoOnce(() => deps.tasks.listProjects());
-
+  const rungCtx: RungCtx = { deps, captain, presets, pool, reader, forced, now: deps.now() };
   for (const task of tasks) {
     for (const role of roles) {
       const unit = requires(task, role, crew, flags.baseBranch);
       // A live (or metadata-matched unhandled) thread on the task and role reports exists; only a start needs a rung.
       if (
         flags.again ||
-        findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role) === undefined
-      ) {
-        await planUnitRung(deps, captain, unit, presets, pool, reader, forced, now);
-      }
+        !findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role)
+      )
+        await planUnitRung(rungCtx, unit);
       units.push(unit);
     }
   }
@@ -319,25 +314,9 @@ async function validateDispatch(
     crew,
     presets,
     reader,
-    listProjects,
+    listProjects: memoOnce(() => deps.tasks.listProjects()),
     poolUnread: readsPool && pool === null,
   };
-}
-
-const POOL_UNREAD =
-  "note: Account Pooler status not read, so rung 1 was taken without an eligibility check";
-
-/** `--rung`: undefined when absent, null when not a whole number from 1. */
-function parseRungFlag(value: string | undefined): number | null | undefined {
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  return /^[1-9]\d*$/u.test(trimmed) ? Number(trimmed) : null;
-}
-
-/** `rung 2 codex gpt-6-astra high (forced)`, with the rungs passed over on the way. */
-function rungDetail(choice: RungChoice): string {
-  const head = `rung ${choice.rung} ${rungLabel(choice.spec)}${choice.forced ? " (forced)" : ""}`;
-  return choice.skipped.length === 0 ? head : `${head}; skipped ${choice.skipped.join("; ")}`;
 }
 
 /**
@@ -384,19 +363,17 @@ function unitItem(
   state: string,
   extra: { thread?: string; detail?: string; blockers?: Blocker[]; ok?: boolean } = {},
 ): Item {
-  return crewResultItem(unit.task.key, unit.role, state, {
+  const { choice, role, baseBranch } = unit;
+  return crewResultItem(unit.task.key, role, state, {
     ...extra,
     data: {
-      preset:
-        unit.choice === null
-          ? ROLE_SPECS[unit.role].label
-          : rungPresetName(unit.role, unit.choice.rung),
-      rung: unit.choice?.rung ?? null,
-      providerId: unit.choice?.spec.providerId ?? null,
-      model: unit.choice?.spec.model ?? null,
-      reasoningLevel: unit.choice?.spec.reasoningLevel ?? null,
-      skipped: unit.choice?.skipped ?? [],
-      baseBranch: unit.baseBranch ?? null,
+      preset: choice ? rungPresetName(role, choice.rung) : ROLE_SPECS[role].label,
+      rung: choice?.rung ?? null,
+      providerId: choice?.spec.providerId ?? null,
+      model: choice?.spec.model ?? null,
+      reasoningLevel: choice?.spec.reasoningLevel ?? null,
+      skipped: choice?.skipped ?? [],
+      baseBranch: baseBranch ?? null,
     },
   });
 }
@@ -415,21 +392,25 @@ function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) 
   };
 }
 
-function dryRunDetail(
-  choice: RungChoice,
-  presetName: string,
-  defaults: ReturnType<typeof resolveRoleDefaults>,
-  baseBranch: string | undefined,
-): string {
-  const machine = defaults.machineId ?? "the repo's source machine";
-  const usesWorktree =
-    defaults.machineId !== null ||
-    baseBranch !== undefined ||
-    defaults.environmentKind === "new-worktree";
-  const branch = usesWorktree
-    ? (baseBranch ?? defaults.baseBranch ?? "the default branch")
-    : "the shared checkout";
-  return `${rungDetail(choice)} · preset ${presetName} · machine ${machine} · branch ${branch}`;
+async function reconcileExistingUnit(
+  deps: CommandDeps,
+  plan: Plan,
+  unit: Unit,
+  existing: CrewThread,
+): Promise<string[]> {
+  const { captain } = plan;
+  const notes =
+    existing.meta !== null
+      ? isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)
+        ? await reconcileCrewMember(deps, captain, existing, {
+            knownTasks: new Map([[unit.task.id, unit.task]]),
+            listProjects: plan.listProjects,
+          })
+        : []
+      : await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt);
+  // The task already has this Captain's thread on it, so it is this Captain's.
+  recordDispatched(deps, captain, unit.task);
+  return notes;
 }
 
 /** Start one unit, or reconcile/report the existing thread that already has it. */
@@ -449,44 +430,33 @@ async function dispatchUnit(
   if (existing !== undefined) {
     if (!flags.dryRun) {
       try {
-        if (existing.meta !== null) {
-          if (isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)) {
-            notes.push(
-              ...(await reconcileCrewMember(deps, captain, existing, {
-                knownTasks: new Map([[unit.task.id, unit.task]]),
-                listProjects: plan.listProjects,
-              })),
-            );
-          }
-        } else {
-          notes.push(
-            ...(await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)),
-          );
-        }
-        // The task already has this Captain's thread on it, so it is this Captain's.
-        recordDispatched(deps, captain, unit.task);
+        notes.push(...(await reconcileExistingUnit(deps, plan, unit, existing)));
       } catch (error) {
         return failedUnit(unit, error, retry, notes);
       }
     }
     return { item: unitItem(unit, "exists", { thread: existing.thread.id }), notes };
   }
-  const choice = unit.choice;
-  if (choice === null) {
+  const { choice, role } = unit;
+  if (choice === null)
     return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
-  }
-  const { role } = unit;
   const presetName = rungPresetName(role, choice.rung);
   const defaults = resolveRoleDefaults(role, plan.presets, presetName);
   if (flags.dryRun) {
+    const usesWorktree =
+      defaults.machineId !== null ||
+      unit.baseBranch !== undefined ||
+      defaults.environmentKind === "new-worktree";
+    const branch = usesWorktree
+      ? (unit.baseBranch ?? defaults.baseBranch ?? "the default branch")
+      : "the shared checkout";
     return {
       item: unitItem(unit, "planned", {
-        detail: dryRunDetail(choice, presetName, defaults, unit.baseBranch),
+        detail: `${rungDetail(choice)} · preset ${presetName} · machine ${defaults.machineId ?? "the repo's source machine"} · branch ${branch}`,
       }),
       notes,
     };
   }
-
   try {
     const started = await spawnCrew(deps, captain, {
       taskId: unit.task.id,

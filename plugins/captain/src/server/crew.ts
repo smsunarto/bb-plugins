@@ -42,6 +42,11 @@ export type CrewMetadata = {
 export const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 
 const nonEmptyTrimmed = z.string().trim().min(1);
+const trimmedStr = <F>(fallback: F) =>
+  z
+    .unknown()
+    .optional()
+    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : fallback));
 const crewMetadataSchema = z.object({
   captainId: nonEmptyTrimmed.startsWith("thr_"),
   issueId: z.uuid().optional(),
@@ -53,14 +58,8 @@ const crewMetadataSchema = z.object({
     .unknown()
     .optional()
     .transform((v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null)),
-  baseBranch: z
-    .unknown()
-    .optional()
-    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null)),
-  restarts: z
-    .unknown()
-    .optional()
-    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined)),
+  baseBranch: trimmedStr(null),
+  restarts: trimmedStr(undefined),
 });
 
 /** Parse Captain's `pluginMetadata.crew` object, or null when absent or invalid. */
@@ -207,10 +206,9 @@ export function joinCrew(
       .filter((row) => !row.holdReleased)
       .map((row) => row.failedThreadId),
   );
-  const commands: string[] = [];
-  for (const [id, role] of roles) {
-    if (role?.reportDueSince != null) commands.push(NOTICE.command(id, role.reportDueSince));
-  }
+  const commands = [...roles].flatMap(([id, r]) =>
+    r?.reportDueSince != null ? [NOTICE.command(id, r.reportDueSince)] : [],
+  );
   const seen = deps.store.noticeTimes(commands);
   const byThread = new Map<string, CrewRow[]>();
   for (const row of rows) {
@@ -313,23 +311,21 @@ export async function tasksOrRefuse<T>(read: () => Promise<T>): Promise<T> {
 }
 
 /** A task key's project prefix: keys are `<PREFIX>-<number>` and prefixes hold no dash. */
-export function taskPrefix(key: string): string {
-  return key.slice(0, key.lastIndexOf("-"));
-}
+export const taskPrefix = (key: string): string => key.slice(0, key.lastIndexOf("-"));
 
 /** A text's first non-blank line, trimmed; empty when it has none. */
 export const firstLine = (text: string): string =>
   text
     .split("\n")
     .map((line) => line.trim())
-    .find((line) => line !== "") ?? "";
+    .find(Boolean) ?? "";
 
 /** Record that the Captain dispatched crew on a task; a task may have several owners. */
-export function recordDispatched(
+export const recordDispatched = (
   deps: Pick<CommandDeps, "store" | "now">,
   captain: Pick<Captain, "threadId">,
   task: Pick<TasksTask, "id" | "key">,
-): void {
+): void =>
   deps.store.recordTaskOwner({
     captainId: captain.threadId,
     taskId: task.id,
@@ -337,16 +333,15 @@ export function recordDispatched(
     source: "dispatched",
     at: deps.now(),
   });
-}
 
 /** Record the Captain as owner of a crew thread's tasks when a crew role row is written outside dispatch. */
-export function recordCrewTasks(
+export const recordCrewTasks = (
   deps: Pick<CommandDeps, "store" | "now">,
   captainId: string,
   rows: readonly { task: Pick<TasksTask, "id" | "key"> }[],
-): void {
+): void => {
   for (const row of rows) recordDispatched(deps, { threadId: captainId }, row.task);
-}
+};
 
 /**
  * Resolve a task key the Captain may act on: it exists and lives in one of the
@@ -358,30 +353,24 @@ export async function resolveTask(
   address: string,
   issue?: string,
 ): Promise<{ task: TasksTask } | { blocker: Blocker }> {
+  const fail = (reason: string, fix: string) => ({ blocker: { reason, fix } });
   const key = address.trim().toUpperCase();
   const client = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
   if (issue !== undefined && (!z.uuid().safeParse(issue).success || issue !== issue.toLowerCase()))
-    return { blocker: { reason: "invalid --issue UUID", fix: "use the canonical issue UUID" } };
+    return fail("invalid --issue UUID", "use the canonical issue UUID");
   if (!key && issue === undefined)
-    return { blocker: { reason: "missing task", fix: "provide a task key or --issue <uuid>" } };
+    return fail("missing task", "provide a task key or --issue <uuid>");
   const task = await (issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key));
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
-    return {
-      blocker: { reason: "key and --issue do not match", fix: "use the current identifier" },
-    };
-  if (task === null) {
-    return { blocker: { reason: `no task ${key}`, fix: "bb tasks list" } };
-  }
+    return fail("key and --issue do not match", "use the current identifier");
+  if (task === null) return fail(`no task ${key}`, "bb tasks list");
   if (deps.tasks.forCaptain) return { task };
-  const keys = captain.repos.map((repo) => repoKey(repo));
-  if (!keys.includes(taskPrefix(task.key))) {
-    return {
-      blocker: {
-        reason: `${task.key} is not in this Captain's repos (${keys.join(", ")})`,
-        fix: `bb captain repo add <project> --tasks ${taskPrefix(task.key)}`,
-      },
-    };
-  }
+  const keys = captain.repos.map(repoKey);
+  if (!keys.includes(taskPrefix(task.key)))
+    return fail(
+      `${task.key} is not in this Captain's repos (${keys.join(", ")})`,
+      `bb captain repo add <project> --tasks ${taskPrefix(task.key)}`,
+    );
   return { task };
 }
 
@@ -393,42 +382,39 @@ export function validateRungAndRoles(
   thread?: { keys: readonly string[]; expectedKeys: number; baseBranch: string | undefined },
 ): { roles: Role[]; forced: number | undefined; uniqueKeys: string[]; blockers: Blocker[] } {
   const blockers: Blocker[] = [];
-  if (rung === null) {
-    blockers.push({ reason: "--rung takes a whole number from 1", fix: "pass --rung 1, 2, ..." });
-  }
-  if (thread !== undefined && rung !== undefined) {
-    blockers.push({
-      reason: "--rung picks a new thread's model; a thread brought in with --thread keeps its own",
-      fix: "drop --rung",
-    });
-  }
+  const check = (when: boolean, reason: string, fix: string) => {
+    if (when) blockers.push({ reason, fix });
+  };
+  check(rung === null, "--rung takes a whole number from 1", "pass --rung 1, 2, ...");
+  check(
+    thread !== undefined && rung !== undefined,
+    "--rung picks a new thread's model; a thread brought in with --thread keeps its own",
+    "drop --rung",
+  );
   const { roles, blockers: roleBlockers } = parseDispatchRoles(roleNames);
   blockers.push(...roleBlockers);
   const uniqueKeys =
     thread === undefined ? [] : [...new Set(thread.keys.map((key) => key.trim().toUpperCase()))];
   if (thread !== undefined) {
-    if (uniqueKeys.length !== thread.expectedKeys || roles.length > 1) {
-      blockers.push({
-        reason: "--thread brings one thread in for one task and one role",
-        fix: "pass one task key and one --role with --thread",
-      });
-    }
-    if (thread.baseBranch !== undefined) {
-      blockers.push({
-        reason: "--base-branch applies to a new thread, not one brought in with --thread",
-        fix: "drop --base-branch",
-      });
-    }
+    check(
+      uniqueKeys.length !== thread.expectedKeys || roles.length > 1,
+      "--thread brings one thread in for one task and one role",
+      "pass one task key and one --role with --thread",
+    );
+    check(
+      thread.baseBranch !== undefined,
+      "--base-branch applies to a new thread, not one brought in with --thread",
+      "drop --base-branch",
+    );
   }
   const forced = rung ?? undefined;
   for (const role of roles) {
     const { rungs } = roleLadder(store, role);
-    if (forced !== undefined && forced > rungs.length) {
-      blockers.push({
-        reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
-        fix: `pass --rung 1 to ${rungs.length}, or add a rung in Captain settings`,
-      });
-    }
+    check(
+      forced !== undefined && forced > rungs.length,
+      `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
+      `pass --rung 1 to ${rungs.length}, or add a rung in Captain settings`,
+    );
   }
   return { roles, forced, uniqueKeys, blockers };
 }
@@ -479,9 +465,7 @@ export async function steer(
 }
 
 /** A rule as one CREW.md list item; later lines indent under the dash. */
-export function ruleLine(text: string): string {
-  return `- ${text.replace(/\n/gu, "\n  ")}`;
-}
+export const ruleLine = (text: string): string => `- ${text.replace(/\n/gu, "\n  ")}`;
 
 /**
  * Send a crew thread one message topped with every CREW.md rule it has not
@@ -515,21 +499,21 @@ export async function steerCrew(
 }
 
 /** bb statuses of a thread with a turn running or about to run. */
-export function isActive(status: string): boolean {
-  return (
-    status === "active" || status === "starting" || status === "pending" || status === "stopping"
-  );
-}
+const ACTIVE_THREAD_STATUSES = new Set(["active", "starting", "pending", "stopping"]);
+export const isActive = (status: string): boolean => ACTIVE_THREAD_STATUSES.has(status);
 
 /** A crew thread's live UI state: errored, waiting on input, working, or idle. */
-export function crewThreadState(thread: {
+export const crewThreadState = (thread: {
   status: string;
   hasPendingInteraction: boolean;
-}): CrewState {
-  if (thread.status === "error") return "errored";
-  if (thread.hasPendingInteraction) return "needs-input";
-  return isActive(thread.status) ? "working" : "idle";
-}
+}): CrewState =>
+  thread.status === "error"
+    ? "errored"
+    : thread.hasPendingInteraction
+      ? "needs-input"
+      : isActive(thread.status)
+        ? "working"
+        : "idle";
 
 type Interaction = Awaited<
   ReturnType<BbPluginApi["sdk"]["threads"]["interactions"]["list"]>
@@ -639,41 +623,37 @@ function secretsFormData(interaction: unknown, rendererId: string): unknown {
     origin?: { kind?: unknown; pluginId?: unknown; rendererId?: unknown };
     payload?: { data?: unknown };
   };
-  if (
-    origin?.kind !== "plugin" ||
-    typeof origin.pluginId !== "string" ||
-    !SECRET_PLUGINS.has(origin.pluginId) ||
-    origin.rendererId !== rendererId
-  ) {
-    return null;
-  }
-  return payload?.data ?? {};
+  return origin?.kind === "plugin" &&
+    typeof origin.pluginId === "string" &&
+    SECRET_PLUGINS.has(origin.pluginId) &&
+    origin.rendererId === rendererId
+    ? (payload?.data ?? {})
+    : null;
 }
 
 /** A string as one trimmed line of at most `max` characters, unsafe characters blanked; null when empty. */
 function oneLine(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const line = stripUnsafeText(value, " ").replace(/\s+/gu, " ").trim();
-  return line === "" ? null : line.slice(0, max);
+  return line ? line.slice(0, max) : null;
 }
 
 /** How long one thread's pending-interaction list may take before the read moves on without it. */
 export const INTERACTIONS_READ_MS = 4_000;
 
 function toPendingInteraction(interaction: Interaction): Pending {
-  const pending: Pending = {
+  const secret = secretRequestOf(interaction);
+  const sudo = sudoRequestOf(interaction);
+  const plan = planReviewOf(interaction);
+  return {
     id: interaction.id,
     kind: (interaction.payload as { kind: string }).kind,
     note: describeInteraction(interaction),
     createdAt: interaction.createdAt,
+    ...(secret === null ? {} : { secret }),
+    ...(sudo === null ? {} : { sudo }),
+    ...(plan === null ? {} : { plan }),
   };
-  const secret = secretRequestOf(interaction);
-  if (secret !== null) pending.secret = secret;
-  const sudo = sudoRequestOf(interaction);
-  if (sudo !== null) pending.sudo = sudo;
-  const plan = planReviewOf(interaction);
-  if (plan !== null) pending.plan = plan;
-  return pending;
 }
 
 /**
@@ -686,34 +666,37 @@ export async function readInteractions(
   threadIds: readonly string[],
   signal?: AbortSignal,
 ): Promise<Map<string, Pending[]>> {
-  const entries = await Promise.all(
-    threadIds.map(async (threadId): Promise<[string, Pending[]]> => {
-      try {
-        const list = await withDeadline(
-          (sig) => deps.bb.sdk.threads.interactions.list({ threadId, signal: sig }),
-          INTERACTIONS_READ_MS,
-          signal,
-        );
-        return [
-          threadId,
-          list.filter((interaction) => interaction.status === "pending").map(toPendingInteraction),
-        ];
-      } catch (error) {
-        return [
-          threadId,
-          [
-            {
-              id: threadId,
-              kind: "unknown",
-              note: `interactions unreadable: ${(error as Error).message}`,
-              createdAt: deps.now(),
-            },
-          ],
-        ];
-      }
-    }),
+  return new Map(
+    await Promise.all(
+      threadIds.map(async (threadId): Promise<[string, Pending[]]> => {
+        try {
+          const list = await withDeadline(
+            (sig) => deps.bb.sdk.threads.interactions.list({ threadId, signal: sig }),
+            INTERACTIONS_READ_MS,
+            signal,
+          );
+          return [
+            threadId,
+            list
+              .filter((interaction) => interaction.status === "pending")
+              .map(toPendingInteraction),
+          ];
+        } catch (error) {
+          return [
+            threadId,
+            [
+              {
+                id: threadId,
+                kind: "unknown",
+                note: `interactions unreadable: ${(error as Error).message}`,
+                createdAt: deps.now(),
+              },
+            ],
+          ];
+        }
+      }),
+    ),
   );
-  return new Map(entries);
 }
 
 /** One short line for a pending interaction, such as `approval: command` or a form's title. */
@@ -723,9 +706,8 @@ export function describeInteraction(interaction: Interaction): string {
     title?: unknown;
     subject?: { kind?: unknown };
   };
-  if (payload.kind === "approval" && typeof payload.subject?.kind === "string") {
+  if (payload.kind === "approval" && typeof payload.subject?.kind === "string")
     return `approval: ${payload.subject.kind.replace(/_/gu, " ")}`;
-  }
   if (typeof payload.title === "string" && payload.title.trim() !== "") return payload.title.trim();
   return payload.kind.replace(/_/gu, " ");
 }

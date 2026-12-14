@@ -7,8 +7,7 @@
  */
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useId, useMemo, useRef, useState } from "react";
-import { surface } from "@bb-plugins/ui/surface";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AskItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
@@ -19,12 +18,11 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
-import { useCaptainQuery } from "./rpc-hooks.ts";
+import { BannerButton, DisclosureToggle, StillSkeleton } from "./banner-dismiss.tsx";
+import { TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
+import { plural, useCaptainQuery } from "./rpc-hooks.ts";
 import { GithubPrLink } from "./ship-links-card.tsx";
-import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 
 /** `Ship KEY: ` or a pre-rename ask's `Merge KEY: `: the verb the server wrote. */
@@ -54,21 +52,36 @@ export function shipTitleClipped(node: HTMLElement): boolean {
   return node.scrollWidth > node.clientWidth;
 }
 
+/** One line: the title truncates first, and the key after it keeps up to 40% of the row. */
+export function TitleWithTaskKey(props: {
+  taskKey: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn("flex min-w-0 items-baseline gap-1.5", props.className)}
+      data-testid="captain-title-row"
+    >
+      {props.children}
+      <span
+        data-testid="captain-task-key"
+        className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
+        title={props.taskKey}
+      >
+        {props.taskKey}
+      </span>
+    </div>
+  );
+}
+
 /**
  * The ship ask's title, on one line; a longer one truncates and shows More,
  * which opens it in full. A cut title takes the task's whole title from
  * `activeTitle` (`activeTasks` or the snapshot's stored `taskTitle`), or falls
  * back to one `shipTaskTitle` read for older asks stored without `taskTitle`.
  */
-export function ShipTitle({
-  captainId,
-  askId,
-  text,
-  taskKey,
-  activeTitle,
-  onToggleGone,
-  keyAfter = null,
-}: {
+export function ShipTitle(props: {
   captainId: string;
   askId: string;
   text: string;
@@ -82,6 +95,7 @@ export function ShipTitle({
    */
   keyAfter?: string | null;
 }) {
+  const { captainId, askId, text, taskKey, activeTitle, onToggleGone, keyAfter = null } = props;
   const fromKnown = shipAskTitle(text, taskKey, activeTitle);
   const needsRead = fromKnown === text && taskKey !== null && text.endsWith("…");
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
@@ -120,44 +134,25 @@ export function ShipTitle({
       {keyAfter === null ? (
         titleNode
       ) : (
-        <div
-          className="flex w-full min-w-0 items-baseline gap-1.5 max-sm:col-start-1 max-sm:row-start-1"
-          data-testid="captain-title-row"
+        <TitleWithTaskKey
+          taskKey={keyAfter}
+          className="w-full max-sm:col-start-1 max-sm:row-start-1"
         >
           {titleNode}
-          <span
-            data-testid="captain-task-key"
-            className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
-            title={keyAfter}
-          >
-            {keyAfter}
-          </span>
-        </div>
+        </TitleWithTaskKey>
       )}
-      <CompactButton
+      <DisclosureToggle
         ref={toggleRef}
-        type="button"
-        size="xs"
-        // Plain: an open disclosure turns its ink to foreground, never a selected fill.
-        variant="plain"
-        hidden
+        open={open}
         title={shown}
         aria-controls={id}
-        aria-expanded={open}
         className={cn(
-          TAP,
-          surface.bannerHover,
-          TEXT_ACTION_PRESS,
-          DISCLOSURE_TOGGLE,
           "font-normal max-sm:ml-0 max-sm:px-0",
           !open &&
             "max-sm:pointer-coarse:col-start-1 max-sm:pointer-coarse:row-start-1 max-sm:pointer-coarse:h-auto max-sm:pointer-coarse:min-h-11 max-sm:pointer-coarse:w-full max-sm:pointer-coarse:justify-start max-sm:pointer-coarse:pt-5",
         )}
         onClick={() => setOpen((value) => !value)}
-      >
-        {open ? "Less" : "More"}
-        <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3!" />
-      </CompactButton>
+      />
     </div>
   );
 }
@@ -171,23 +166,20 @@ export type ShipReviewQueryState = {
 
 function reviewedCompareUrl(preview: ShipSummary | ShipPreview): string | null {
   const mergeBase = preview.mergeBase ?? null;
-  if (mergeBase === null || !FULL_SHA_RE.test(mergeBase)) return null;
-  let repo = preview.repo ?? null;
-  if (repo === null && preview.pr !== null) {
-    const parsed = parsePullRequestUrl(preview.pr.url);
-    if (parsed !== null) repo = `${parsed.owner}/${parsed.repo}`;
-  }
-  return repo === null ? null : githubCompareUrl(repo, mergeBase, preview.head);
+  if (!mergeBase || !FULL_SHA_RE.test(mergeBase)) return null;
+  const parsed = preview.repo == null && preview.pr ? parsePullRequestUrl(preview.pr.url) : null;
+  const repo = preview.repo ?? (parsed ? `${parsed.owner}/${parsed.repo}` : null);
+  return repo ? githubCompareUrl(repo, mergeBase, preview.head) : null;
 }
 
 function reviewedPrDiffUrl(preview: ShipSummary | ShipPreview, prUrl: string): string | null {
   const compareHref = reviewedCompareUrl(preview);
   if (compareHref !== null) return compareHref;
-  const commitCount = "commits" in preview ? preview.commits.length : preview.commitCount;
-  if (commitCount !== 1) return null;
-  const parsed = parsePullRequestUrl(prUrl);
-  if (parsed === null) return null;
-  return `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pull/${parsed.number}/commits/${encodeURIComponent(preview.head)}`;
+  const commits = "commits" in preview ? preview.commits.length : preview.commitCount;
+  const parsed = commits === 1 ? parsePullRequestUrl(prUrl) : null;
+  return parsed
+    ? `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pull/${parsed.number}/commits/${encodeURIComponent(preview.head)}`
+    : null;
 }
 
 function buildDiffOpener(
@@ -197,28 +189,25 @@ function buildDiffOpener(
   openUrl: (url: string) => boolean,
 ): (() => void) | null {
   if (preview === null) return null;
-  const openExternal = (url: string) => {
-    if (!openUrl(url)) window.open(url, "_blank", "noopener,noreferrer");
-  };
+  const openExternal = (url: string) =>
+    void (!openUrl(url) && window.open(url, "_blank", "noopener,noreferrer"));
   if (preview.path !== "direct" && preview.pr !== null) {
-    const prMatchesReviewed =
+    const { url: prUrl, headSha } = preview.pr;
+    if (
       liveHeadMatched &&
       preview.headMoved === null &&
-      (preview.pr.headSha === null ||
-        preview.pr.headSha.toLowerCase() === preview.head.toLowerCase());
-    if (prMatchesReviewed) {
-      const prUrl = preview.pr.url;
+      (headSha === null || headSha.toLowerCase() === preview.head.toLowerCase())
+    ) {
       return () => {
-        if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false })) {
+        if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false }))
           openExternal(prUrl);
-        }
       };
     }
-    const pinnedHref = reviewedPrDiffUrl(preview, preview.pr.url);
-    return pinnedHref === null ? null : () => openExternal(pinnedHref);
+    const pinnedHref = reviewedPrDiffUrl(preview, prUrl);
+    return pinnedHref ? () => openExternal(pinnedHref) : null;
   }
   const compareHref = reviewedCompareUrl(preview);
-  return compareHref === null ? null : () => openExternal(compareHref);
+  return compareHref ? () => openExternal(compareHref) : null;
 }
 
 function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
@@ -231,15 +220,7 @@ function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | 
   );
 }
 
-function ShipPreviewBody({
-  captainId,
-  detail,
-  preview,
-  liveHeadMatched,
-  errorMessage,
-  openUrl,
-  onRetry,
-}: {
+function ShipPreviewBody(props: {
   captainId: string;
   detail: string;
   preview: ShipSummary | ShipPreview;
@@ -248,6 +229,7 @@ function ShipPreviewBody({
   openUrl: (url: string) => boolean;
   onRetry: () => void;
 }) {
+  const { captainId, detail, preview, liveHeadMatched, errorMessage, openUrl, onRetry } = props;
   const commitCount = "commits" in preview ? preview.commits.length : preview.commitCount;
   const fileCount = "files" in preview ? preview.files.length : preview.fileCount;
   const hasChanges = commitCount > 0 || fileCount > 0;
@@ -292,22 +274,15 @@ function ShipPreviewBody({
               </span>
             </div>
             {onOpenDiff !== null ? (
-              <CompactButton
-                type="button"
-                size="xs"
-                variant="ghost"
+              <BannerButton
+                action
                 tone="muted"
-                className={cn(
-                  TAP,
-                  surface.bannerHover,
-                  TEXT_ACTION_PRESS,
-                  "-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground",
-                )}
+                className="-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground"
                 onClick={onOpenDiff}
               >
                 <Icon name="FileDiff" aria-hidden className="size-3.5!" />
                 <span>View diff</span>
-              </CompactButton>
+              </BannerButton>
             ) : null}
           </div>
         ) : errorMessage !== null ? (
@@ -323,15 +298,12 @@ function ShipPreviewBody({
   );
 }
 
-export function ShipAskBody({
-  captainId,
-  item,
-  review,
-}: {
+export function ShipAskBody(props: {
   captainId: string;
   item: AskItem;
   review: ShipReviewQueryState;
 }) {
+  const { captainId, item, review } = props;
   const navigate = useBbNavigate();
   const summary = review.data?.summary ?? null;
   const preview = summary ?? item.ship ?? null;
@@ -375,20 +347,16 @@ export function ShipAskBody({
 /** One group of related lines: 4px inside, with more room between groups on desktop. */
 const GROUP = "flex min-w-0 flex-col gap-1";
 
-function RetryGhostButton({ onRetry, className }: { onRetry: () => void; className?: string }) {
-  return (
-    <CompactButton
-      type="button"
-      size="xs"
-      variant="ghost"
-      tone="muted"
-      className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "h-6 shrink-0 px-1.5", className)}
-      onClick={onRetry}
-    >
-      Retry
-    </CompactButton>
-  );
-}
+const RetryGhostButton = ({ onRetry, className }: { onRetry: () => void; className?: string }) => (
+  <BannerButton
+    action
+    tone="muted"
+    className={cn("h-6 shrink-0 px-1.5", className)}
+    onClick={onRetry}
+  >
+    Retry
+  </BannerButton>
+);
 
 /**
  * Where the ask ships: the path in words with the reviewed short sha, and for
@@ -479,15 +447,12 @@ const TONE_CLASS: Record<StatusTone, string> = {
 };
 
 /** Review verdict and any CI trouble as tinted icon-and-text statuses, not pills. */
-function VerificationStrip({
-  summary,
-  errorMessage,
-  onRetry,
-}: {
+function VerificationStrip(props: {
   summary: ShipSummary | ShipPreview;
   errorMessage: string | null;
   onRetry: () => void;
 }) {
+  const { summary, errorMessage, onRetry } = props;
   const verdictStatus = formatVerdict(summary.verdict, summary.reviewRounds);
   const effectiveStale = summary.checksStale || errorMessage !== null;
   // CI needs saying only when it is not a clean pass: a fresh all-passed result
@@ -553,16 +518,47 @@ function formatVerdict(
     return {
       tone: "success",
       icon: "Check",
-      label:
-        rounds === null
-          ? "Review passed"
-          : `Review passed · ${rounds} ${rounds === 1 ? "round" : "rounds"}`,
+      label: rounds === null ? "Review passed" : `Review passed · ${plural(rounds, "round")}`,
     };
   }
-  if (verdict === "skipped") {
-    return { tone: "warning", icon: "AlertTriangle", label: "Review skipped" };
+  return verdict === "skipped"
+    ? { tone: "warning", icon: "AlertTriangle", label: "Review skipped" }
+    : null;
+}
+
+function baseChecksDisplay(checks: ShipChecks, tooltip: string | undefined): StatusDisplay {
+  const { status, total } = checks;
+  if (status === "passed") {
+    return {
+      tone: "success",
+      icon: "CircleCheck",
+      label: total > 0 ? `${plural(total, "check")} passed` : "Checks passed",
+      tooltip,
+    };
   }
-  return null;
+  if (status === "pending") {
+    return {
+      tone: "warning",
+      icon: "Clock",
+      label: total > 0 ? `${checks.pending}/${plural(total, "check")} pending` : "Checks pending",
+      tooltip,
+    };
+  }
+  if (status === "failed") {
+    const names = checks.items.filter((i) => i.state === "failed").map((i) => i.name);
+    const suffix = names.length
+      ? ` (${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""})`
+      : "";
+    return {
+      tone: "danger",
+      icon: "AlertCircle",
+      label: `${plural(checks.failed, "check")} failed${suffix}`,
+      tooltip,
+    };
+  }
+  return status === "none"
+    ? { tone: "muted", icon: "Circle", label: "No CI checks" }
+    : { tone: "muted", icon: "AlertTriangle", label: "Checks unavailable" };
 }
 
 function formatChecks(
@@ -574,47 +570,7 @@ function formatChecks(
     checks.items.length === 0
       ? undefined
       : checks.items.map((item) => `${item.name}: ${item.state}`).join("\n");
-  const base: StatusDisplay = (() => {
-    switch (checks.status) {
-      case "passed":
-        return {
-          tone: "success",
-          icon: "CircleCheck",
-          label:
-            checks.total > 0
-              ? `${checks.total} ${checks.total === 1 ? "check" : "checks"} passed`
-              : "Checks passed",
-          tooltip,
-        };
-      case "pending":
-        return {
-          tone: "warning",
-          icon: "Clock",
-          label:
-            checks.total > 0
-              ? `${checks.pending}/${checks.total} ${checks.total === 1 ? "check" : "checks"} pending`
-              : "Checks pending",
-          tooltip,
-        };
-      case "failed": {
-        const names = checks.items.filter((i) => i.state === "failed").map((i) => i.name);
-        const suffix =
-          names.length === 0
-            ? ""
-            : ` (${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""})`;
-        return {
-          tone: "danger",
-          icon: "AlertCircle",
-          label: `${checks.failed} ${checks.failed === 1 ? "check" : "checks"} failed${suffix}`,
-          tooltip,
-        };
-      }
-      case "none":
-        return { tone: "muted", icon: "Circle", label: "No CI checks" };
-      case "unavailable":
-        return { tone: "muted", icon: "AlertTriangle", label: "Checks unavailable" };
-    }
-  })();
+  const base = baseChecksDisplay(checks, tooltip);
   if (!stale || checks.status === "unavailable") return base;
   const date = capturedAt === null ? null : new Date(capturedAt);
   const stamp =
@@ -637,15 +593,12 @@ function formatChecks(
  * actions below. Touch rows are 44px like their controls: the path line and
  * the counts row. A PR path reserves its title's line too.
  */
-function ShipSkeleton({
-  head,
-  verdict,
-  isPr,
-}: {
+function ShipSkeleton(props: {
   head: string | null;
   verdict: ShipSummary["verdict"];
   isPr: boolean;
 }) {
+  const { head, verdict, isPr } = props;
   const verdictStatus = formatVerdict(verdict, null);
   return (
     <div
@@ -657,14 +610,14 @@ function ShipSkeleton({
       <div className={GROUP}>
         <div className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug">
           <div className="flex h-[1lh] items-center gap-1.5 pointer-coarse:h-11">
-            <Skeleton className="h-3 w-40 motion-reduce:animate-none" />
+            <StillSkeleton className="h-3 w-40" />
             {head !== null ? (
               <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
             ) : null}
           </div>
           {isPr ? (
             <div className="flex h-[1lh] items-center">
-              <Skeleton className="h-3 w-48 motion-reduce:animate-none" />
+              <StillSkeleton className="h-3 w-48" />
             </div>
           ) : null}
         </div>
@@ -677,25 +630,18 @@ function ShipSkeleton({
               {verdictStatus.label}
             </span>
           ) : null}
-          <Skeleton className="h-3 w-24 motion-reduce:animate-none" />
+          <StillSkeleton className="h-3 w-24" />
         </div>
         <div className="flex h-6 items-center pointer-coarse:h-11">
-          <Skeleton className="h-3 w-36 motion-reduce:animate-none" />
+          <StillSkeleton className="h-3 w-36" />
         </div>
       </div>
     </div>
   );
 }
 
-function UnavailableRow({
-  message,
-  detail,
-  onRetry,
-}: {
-  message: string;
-  detail: string;
-  onRetry: () => void;
-}) {
+function UnavailableRow(props: { message: string; detail: string; onRetry: () => void }) {
+  const { message, detail, onRetry } = props;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-unavailable">
       <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">

@@ -92,6 +92,7 @@ function listRefusal(
 }
 
 function stateRefusal(providerId: string, where: string, state: ProviderStateView): Refusal | null {
+  const orOther = `${where}, or use another rung`;
   switch (state.status) {
     case "unauthenticated":
     case "expired": {
@@ -99,21 +100,18 @@ function stateRefusal(providerId: string, where: string, state: ProviderStateVie
       const suffix = state.status === "expired" ? " (session expired)" : "";
       return {
         reason: `${providerId} is not signed in${where}${suffix}`,
-        fix:
-          cmd === null
-            ? `sign in to ${providerId}${where}, or use another rung`
-            : `sign in to ${providerId}${where} (run \`${cmd}\`), or use another rung`,
+        fix: `sign in to ${providerId}${where}${cmd === null ? "" : ` (run \`${cmd}\`)`}, or use another rung`,
       };
     }
     case "not_installed":
       return {
         reason: `${providerId} is not installed${where}`,
-        fix: `install ${providerId}${where}, or use another rung`,
+        fix: `install ${providerId}${orOther}`,
       };
     case "unsupported_version":
       return {
         reason: `${providerId} is an unsupported version${where}`,
-        fix: `update ${providerId}${where}, or use another rung`,
+        fix: `update ${providerId}${orOther}`,
       };
     case "ready":
     case "unknown":
@@ -158,25 +156,23 @@ export type CheckReaderOptions = {
   totalBudgetMs?: number;
 };
 
+async function fetchProviderCatalog(bb: Pick<BbPluginApi, "sdk">): Promise<CatalogViews> {
+  const listed = await bb.sdk.providers.catalog();
+  return new Map(
+    listed.map(({ id, enabled, pluginEnabled, pluginName }) => [
+      id,
+      { enabled, pluginEnabled, pluginName },
+    ]),
+  );
+}
+
 /** Read bb's server-wide provider catalog with a deadline, returning null if unread. */
 export function readProviderCatalog(
   bb: Pick<BbPluginApi, "sdk" | "log">,
   options: { deadlineMs?: number; signal?: AbortSignal } = {},
 ): Promise<CatalogViews | null> {
   return withDeadline(
-    async () => {
-      const listed = await bb.sdk.providers.catalog();
-      return new Map(
-        listed.map((entry) => [
-          entry.id,
-          {
-            enabled: entry.enabled,
-            pluginEnabled: entry.pluginEnabled,
-            pluginName: entry.pluginName,
-          },
-        ]),
-      ) as CatalogViews;
-    },
+    () => fetchProviderCatalog(bb),
     options.deadlineMs ?? DEADLINE_MS,
     options.signal,
   ).catch((error: unknown) => {
@@ -189,10 +185,7 @@ function memoMap<V>(load: (key: string) => Promise<V>): (key: string) => Promise
   const cache = new Map<string, Promise<V>>();
   return (key: string) => {
     let entry = cache.get(key);
-    if (entry === undefined) {
-      entry = load(key);
-      cache.set(key, entry);
-    }
+    if (entry === undefined) cache.set(key, (entry = load(key)));
     return entry;
   };
 }
@@ -238,14 +231,7 @@ export function createCheckReader(
   const hostList = () =>
     (hosts ??= read("machine list", (signal) => bb.sdk.hosts.list({ signal })));
   const catalog = () =>
-    (catalogPromise ??= (() => {
-      const ms = budgetFor(deadlineMs);
-      if (ms <= 0) {
-        bb.log.warn("provider catalog not read: check budget exhausted");
-        return Promise.resolve(null);
-      }
-      return readProviderCatalog(bb, { deadlineMs: ms, signal: options.signal });
-    })());
+    (catalogPromise ??= read("provider catalog", () => fetchProviderCatalog(bb)));
   const project = memoMap((projectId) =>
     read(`project ${projectId}`, (signal) => bb.sdk.projects.get({ projectId, signal })),
   );
@@ -283,12 +269,14 @@ export function createCheckReader(
     );
   });
 
+  const UNREAD: RungCheck = { unread: true, refusal: null };
+  const result = (refusal: Refusal | null = null): RungCheck => ({ unread: false, refusal });
   return {
     hostList,
     project,
     /** One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`. */
     async rungCheck(input: RungCheckInput): Promise<RungCheck> {
-      if (input.presets === null) return { unread: true, refusal: null };
+      if (input.presets === null) return UNREAD;
       const defaults = resolveRoleDefaults(
         input.role,
         input.presets,
@@ -298,26 +286,22 @@ export function createCheckReader(
         spawnPlace(defaults, input.bbProjectId, hostList, project),
         catalog(),
       ]);
-      if (place.kind === "unread") return { unread: true, refusal: null };
-      if (place.kind === "refused") return { unread: false, refusal: place.refusal };
+      if (place.kind === "unread") return UNREAD;
+      if (place.kind === "refused") return result(place.refusal);
       const disabled = disabledProviderRefusal(input.providerId, cat);
-      if (disabled !== null) return { unread: false, refusal: disabled };
+      if (disabled !== null) return result(disabled);
       // Unknown spawn machine (e.g. personal project): fail open, unread: false.
-      if (place.kind === "unknown") return { unread: false, refusal: null };
+      if (place.kind === "unknown") return result();
       const list = await providers(place.hostId);
-      if (list === null) return { unread: true, refusal: null };
+      if (list === null) return UNREAD;
       const listed = listRefusal(input.providerId, list, place.hostId, defaults);
-      if (listed !== null) return { unread: false, refusal: listed };
-      if (list.get(input.providerId)?.reportsHealth === false) {
-        return { unread: false, refusal: null };
-      }
+      if (listed !== null) return result(listed);
+      if (list.get(input.providerId)?.reportsHealth === false) return result();
       // Probe error, timeout, or missing row fails open (treated as unknown, unread: false).
       const state = await providerStateByKey(`${place.hostId}\0${input.providerId}`);
-      return {
-        unread: false,
-        refusal:
-          state === null ? null : stateRefusal(input.providerId, ` on ${place.hostId}`, state),
-      };
+      return result(
+        state === null ? null : stateRefusal(input.providerId, ` on ${place.hostId}`, state),
+      );
     },
   };
 }
@@ -328,9 +312,7 @@ export function findConnectedSource(
   project: Pick<Project, "sources">,
   hosts: readonly Pick<Hosts[number], "id" | "status">[],
 ): Project["sources"][number] | undefined {
-  const connected = new Set(
-    hosts.filter((host) => host.status === "connected").map((host) => host.id),
-  );
+  const connected = new Set(hosts.filter((h) => h.status === "connected").map((h) => h.id));
   const sources = project.sources.filter((source) => connected.has(source.hostId));
   return sources.find((candidate) => candidate.isDefault) ?? sources[0];
 }
@@ -355,6 +337,10 @@ async function spawnPlace(
   hostList: () => Promise<Hosts | null>,
   project: (projectId: string) => Promise<Project | null>,
 ): Promise<Place> {
+  const refused = (reason: string, fix: string): Place => ({
+    kind: "refused",
+    refusal: { reason, fix },
+  });
   const machineId = preset.machineId ?? null;
   if (machineId === null && bbProjectId === null) return { kind: "unknown" };
   const hosts = await hostList();
@@ -362,26 +348,17 @@ async function spawnPlace(
   if (machineId !== null) {
     return hosts.some((host) => host.id === machineId && host.status === "connected")
       ? { kind: "host", hostId: machineId }
-      : {
-          kind: "refused",
-          refusal: {
-            reason: `${machineId} is not connected`,
-            fix: `reconnect ${machineId}, or use another rung`,
-          },
-        };
+      : refused(`${machineId} is not connected`, `reconnect ${machineId}, or use another rung`);
   }
   const found = await project(bbProjectId as string);
   if (found === null) return { kind: "unread" };
-  if (preset.environmentKind === "project-default" && found.kind === "personal") {
+  if (preset.environmentKind === "project-default" && found.kind === "personal")
     return { kind: "unknown" };
-  }
   const source = findConnectedSource(found, hosts);
-  if (source !== undefined) return { kind: "host", hostId: source.hostId };
-  return {
-    kind: "refused",
-    refusal: {
-      reason: `no connected machine holds ${found.name}`,
-      fix: `connect a machine with ${found.name}'s checkout`,
-    },
-  };
+  return source !== undefined
+    ? { kind: "host", hostId: source.hostId }
+    : refused(
+        `no connected machine holds ${found.name}`,
+        `connect a machine with ${found.name}'s checkout`,
+      );
 }

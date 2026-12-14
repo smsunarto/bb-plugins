@@ -14,6 +14,7 @@ type Payload =
 type Task = Extract<Result<"getTask">, { ok: true }>["task"];
 type Comment = Extract<Result<"getComment">, { ok: true }>["comment"];
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
 function identity(p: Payload, c: string, thread: string, org: string, team: string, hash: string) {
   if ("task" in p)
     return p.adopt ? `adopt:${c}:${thread}:${org}:${team}` : `create:${c}:${org}:${team}:${hash}`;
@@ -23,11 +24,13 @@ function identity(p: Payload, c: string, thread: string, org: string, team: stri
   const extra = e.kind === "verdict" ? `${e.field}:${e.value}:${e.head ?? "-"}:` : "";
   return `${e.kind}:${c}:${p.taskId}:${extra}${digest(e.reason)}`;
 }
+
 export type WriteOptions = {
   now?: () => number;
   warn?: (message: string) => void;
   expectedActorId?: string | undefined;
 };
+
 export function nativeWrites(
   client: TasksClientV2,
   bindings: Bindings,
@@ -37,7 +40,7 @@ export function nativeWrites(
   const running = new Map<string, Promise<Task | Comment>>();
   function quarantine(i: Intent, reason: string): never {
     store.finishIntent(i, "quarantined", reason, now());
-    pause("quarantined " + i.operation_id + ": " + reason);
+    pause(`quarantined ${i.operation_id}: ${reason}`);
   }
   function failure(i: Intent, r: Failure): never {
     if (["scope_mismatch", "wrong_team", "invalid_response"].includes(r.error.code))
@@ -45,36 +48,37 @@ export function nativeWrites(
     unwrap(r);
     throw new Error("Unexpected success");
   }
-  function verifyActor(i: Intent, row: Comment) {
+  function verifyCommentRow(i: Intent, p: Extract<Payload, { body: string }>, row: Task | Comment) {
+    const warnings: string[] = [];
+    if (!("body" in row) || row.taskId !== i.issue_id || row.parentId !== null)
+      quarantine(i, "wrong parent");
     if (expectedActorId !== undefined && row.actorId !== expectedActorId)
       quarantine(i, "actor ID mismatch");
     if (row.actorKind !== "bot" && !(row.actorKind === "unknown" && row.actorId === null))
       quarantine(i, "unexpected actor");
+    if (row.actorKind === "unknown") warnings.push("unknown actor");
+    if (row.body !== p.body) warnings.push("comment content differs");
+    return warnings;
+  }
+  function verifyRow(i: Intent, p: Payload, row: Task | Comment) {
+    if (row.id !== i.operation_id) quarantine(i, "UUID mismatch");
+    if (!("task" in p)) return verifyCommentRow(i, p, row);
+    if (
+      !("title" in row) ||
+      row.organizationId !== i.organization_id ||
+      row.teamId !== i.team_id ||
+      row.parentId !== null
+    )
+      quarantine(i, "wrong issue scope");
+    return row.title !== p.task.title || row.description !== p.task.description
+      ? ["issue content differs"]
+      : [];
   }
   function commit(i: Intent, p: Payload, row: Task | Comment) {
-    if (row.id !== i.operation_id) quarantine(i, "UUID mismatch");
-    const warnings: string[] = [];
-    if ("task" in p) {
-      if (
-        !("title" in row) ||
-        row.organizationId !== i.organization_id ||
-        row.teamId !== i.team_id ||
-        row.parentId !== null
-      )
-        quarantine(i, "wrong issue scope");
-      if (row.title !== p.task.title || row.description !== p.task.description)
-        warnings.push("issue content differs");
-    } else {
-      if (!("body" in row) || row.taskId !== i.issue_id || row.parentId !== null)
-        quarantine(i, "wrong parent");
-      verifyActor(i, row);
-      if (row.actorKind === "unknown") warnings.push("unknown actor");
-      if (row.body !== p.body) warnings.push("comment content differs");
-    }
+    const warnings = verifyRow(i, p, row);
     const note = warnings.length ? warnings.join(", ") : null;
     store.finishIntent(i, "committed", note, now(), () => {
-      const captainId = i.captain_id,
-        threadId = i.sender_thread_id;
+      const { captain_id: captainId, sender_thread_id: threadId } = i;
       if ("title" in row) {
         store.recordTaskOwner({
           captainId,
@@ -85,8 +89,8 @@ export function nativeWrites(
         });
         if (i.kind === "adopt_task") store.beginAdoption(threadId, captainId, row);
       } else if ("evidence" in p) {
-        const e = p.evidence,
-          line = reportFirstLine(p.body);
+        const e = p.evidence;
+        const line = reportFirstLine(p.body);
         if ("role" in e) {
           store.postReport({
             threadId,
@@ -104,14 +108,13 @@ export function nativeWrites(
         }
       }
     });
-    if (note) warn(i.operation_id + ": " + note);
+    if (note) warn(`${i.operation_id}: ${note}`);
     return row;
   }
+
   async function reconcile(i: Intent, fresh: boolean, signal?: AbortSignal) {
     const p = JSON.parse(i.payload_json) as Payload;
-    const organizationId = i.organization_id,
-      teamId = i.team_id,
-      id = i.operation_id;
+    const { organization_id: organizationId, team_id: teamId, operation_id: id } = i;
     const repo = store
       .captain(i.captain_id)
       ?.repos.find((r) => r.linearOrganizationId === organizationId && r.linearTeamId === teamId);
@@ -120,7 +123,7 @@ export function nativeWrites(
     const { mapRevision } = await bindings.validate(scope);
     signal?.throwIfAborted();
     const detail = { organizationId, teamId, consistency: "fresh" };
-    async function read() {
+    const read = async () => {
       const result =
         "task" in p
           ? await client.getTask(contract.getTask.input.parse({ ...detail, taskId: id }), signal)
@@ -135,8 +138,8 @@ export function nativeWrites(
       }
       if (result.error.code !== "not_found") failure(i, result);
       return null;
-    }
-    async function send() {
+    };
+    const send = async () => {
       store.cutover.close();
       bindings.current(scope);
       const result =
@@ -162,7 +165,7 @@ export function nativeWrites(
         failure(i, result);
       }
       return null;
-    }
+    };
     // An interrupted submission can only be repeated after authoritative absence.
     if (!fresh) {
       const prior = await read();
@@ -173,24 +176,25 @@ export function nativeWrites(
       const confirmed = (await send()) ?? (await read());
       if (confirmed) return confirmed;
     }
-    pause("write still pending " + id);
+    pause(`write still pending ${id}`);
   }
-  function run(i: Intent, fresh: boolean, signal?: AbortSignal) {
+
+  const run = (i: Intent, fresh: boolean, signal?: AbortSignal) => {
     const id = i.operation_id;
-    const previous = running.get(id);
-    if (previous) return previous;
-    const promise = reconcile(i, fresh, signal).finally(() => running.delete(id));
-    running.set(id, promise);
+    let promise = running.get(id);
+    if (!promise) {
+      promise = reconcile(i, fresh, signal).finally(() => running.delete(id));
+      running.set(id, promise);
+    }
     return promise;
-  }
+  };
+
   function reserve(scope: Scope, p: Payload, thread: string, author: string) {
-    const { captainId: c, repo } = scope,
-      org = repo.linearOrganizationId!,
-      team = repo.linearTeamId!;
-    const payload = JSON.stringify(p),
-      hash = digest("task" in p ? payload : p.body);
-    const kind =
-      "task" in p ? (p.adopt ? "adopt_task" : "create_task") : "comment_" + p.evidence.kind;
+    const { captainId: c, repo } = scope;
+    const org = repo.linearOrganizationId!;
+    const team = repo.linearTeamId!;
+    const payload = JSON.stringify(p);
+    const hash = digest("task" in p ? payload : p.body);
     const id = randomUUID();
     const i = store.reserveIntent(
       {
@@ -200,7 +204,7 @@ export function nativeWrites(
         organization_id: org,
         team_id: team,
         issue_id: "task" in p ? id : p.taskId,
-        kind,
+        kind: "task" in p ? (p.adopt ? "adopt_task" : "create_task") : `comment_${p.evidence.kind}`,
         sender_thread_id: thread,
         sender_role: "evidence" in p && "role" in p.evidence ? p.evidence.role : null,
         author_name: author,
@@ -211,7 +215,7 @@ export function nativeWrites(
       },
       "evidence" in p && !("role" in p.evidence),
     );
-    if (i.status === "quarantined") pause("quarantined: " + i.quarantine_reason);
+    if (i.status === "quarantined") pause(`quarantined: ${i.quarantine_reason}`);
     if (
       i.captain_id !== c ||
       i.organization_id !== org ||
@@ -221,6 +225,7 @@ export function nativeWrites(
       pause("intent scope changed");
     return { i, id };
   }
+
   return {
     reserve,
     async submit(
@@ -230,8 +235,7 @@ export function nativeWrites(
       author: string,
     ): Promise<Task | Comment | { id: string; title?: never }> {
       const { i, id } = reserve(scope, p, thread, author);
-      if (i.status === "committed") return { id: i.operation_id } as const;
-      return run(i, i.operation_id === id);
+      return i.status === "committed" ? { id: i.operation_id } : run(i, i.operation_id === id);
     },
     async recover(signal?: AbortSignal) {
       await mapLimit(
@@ -246,7 +250,7 @@ export function nativeWrites(
             await run(i, false, signal);
           } catch (error) {
             signal?.throwIfAborted();
-            warn(i.operation_id + ": " + String(error));
+            warn(`${i.operation_id}: ${String(error)}`);
           }
         },
         signal,

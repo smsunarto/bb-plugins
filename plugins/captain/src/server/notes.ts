@@ -170,26 +170,22 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
   const setSeqStmt = db.prepare(
     `UPDATE notes SET message_seq = ? WHERE ${visible} AND id = ? AND message_seq IS NULL`,
   );
+  const maybeNote = (row: RawNote | undefined): Note | null =>
+    row === undefined ? null : toNote(row);
   return {
-    note(id: string): Note | null {
-      const row = select.get(id.trim().toLowerCase());
-      return row === undefined ? null : toNote(row);
-    },
+    note: (id: string): Note | null => maybeNote(select.get(id.trim().toLowerCase())),
     onBannerOf: (captainId: string, now: number): Note[] =>
       onBanner.all(captainId, ...windows(now)).map(toNote),
     openBlockerCount: (captainId: string): number => openBlockers.get(captainId)?.count ?? 0,
     unlinkedOf: (captainId: string, now: number): Note[] =>
       unlinked.all(captainId, ...windows(now)).map(toNote),
-    findOnBanner(
+    findOnBanner: (
       captainId: string,
       kind: NoteKind,
       taskKey: string | null,
       text: string,
       now: number,
-    ): Note | null {
-      const row = findOnBanner.get(captainId, kind, taskKey, text, ...windows(now));
-      return row === undefined ? null : toNote(row);
-    },
+    ): Note | null => maybeNote(findOnBanner.get(captainId, kind, taskKey, text, ...windows(now))),
     post(
       note: Pick<
         Note,
@@ -333,19 +329,13 @@ export function postNote(
 export function noteOrRefuse(notes: Pick<Notes, "note">, captainId: string, address: string): Note {
   const id = address.trim().toLowerCase();
   const note = notes.note(id);
-  if (note === null || note.captainId !== captainId) {
+  if (note === null || note.captainId !== captainId)
     refuseWith(`no note ${id} on this Captain`, "bb captain post --help");
-  }
   return note;
 }
 
 /** Take a note off the banner for good; `changed` is false when it was already gone. */
-export function dismissNote(
-  deps: NoteDeps,
-  captainId: string,
-  address: string,
-  by: NoteDismisser,
-): { note: Note; changed: boolean } {
+export function dismissNote(deps: NoteDeps, captainId: string, address: string, by: NoteDismisser) {
   const note = noteOrRefuse(deps.notes, captainId, address);
   const changed = deps.notes.dismiss(note.id, by, deps.now());
   if (changed) deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
@@ -358,32 +348,29 @@ export function dismissNote(
  */
 export function seeNote(deps: NoteDeps, captainId: string, address: string): Note {
   const note = noteOrRefuse(deps.notes, captainId, address);
-  if (note.kind !== "blocker" && deps.notes.see(note.id, deps.now())) {
+  if (note.kind !== "blocker" && deps.notes.see(note.id, deps.now()))
     deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
-  }
   return deps.notes.note(note.id) ?? note;
 }
 
-export function toNoteItem(note: Note, captainProjectId: string | null): NoteItem {
-  return {
-    kind: "note",
-    key: `note:${note.id}`,
-    id: note.id,
-    noteKind: note.kind,
-    text: note.text,
-    detail: note.detail,
-    task: note.taskKey,
-    ...(note.issueId ? { issueId: note.issueId } : {}),
-    since: note.postedAt,
-    messageSeq: visibleMessageSeq(note.messageSeq),
-    captainProjectId: captainProjectId === "" ? null : captainProjectId,
-    seenAt: note.seenAt,
-    expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
-    ...actionFields(note),
-    snoozedUntil: null,
-    skipOrder: null,
-  };
-}
+export const toNoteItem = (note: Note, captainProjectId: string | null): NoteItem => ({
+  kind: "note",
+  key: `note:${note.id}`,
+  id: note.id,
+  noteKind: note.kind,
+  text: note.text,
+  detail: note.detail,
+  task: note.taskKey,
+  ...(note.issueId ? { issueId: note.issueId } : {}),
+  since: note.postedAt,
+  messageSeq: visibleMessageSeq(note.messageSeq),
+  captainProjectId: captainProjectId || null,
+  seenAt: note.seenAt,
+  expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
+  ...actionFields(note),
+  snoozedUntil: null,
+  skipOrder: null,
+});
 
 /** The banner's notes: undismissed and unexpired, oldest first. */
 export const noteItems = (
@@ -393,26 +380,24 @@ export const noteItems = (
 ): NoteItem[] =>
   deps.notes.onBannerOf(captainId, deps.now()).map((note) => toNoteItem(note, captainProjectId));
 
-export function noteCliItem(note: Note, state: string): Item {
-  return {
-    id: note.id,
-    ok: true,
-    state,
-    detail: [note.kind, note.taskKey ?? "-", note.text].join("  "),
-    data: {
-      kind: note.kind,
-      task: note.taskKey,
-      text: note.text,
-      detail: note.detail,
-      postedAt: note.postedAt,
-      expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
-      messageSeq: visibleMessageSeq(note.messageSeq),
-      dismissed: note.dismissedAt !== null,
-      ...(note.link === null ? {} : { link: note.link }),
-      ...(note.browser === null ? {} : { browser: note.browser }),
-    },
-  };
-}
+export const noteCliItem = (note: Note, state: string): Item => ({
+  id: note.id,
+  ok: true,
+  state,
+  detail: [note.kind, note.taskKey ?? "-", note.text].join("  "),
+  data: {
+    kind: note.kind,
+    task: note.taskKey,
+    text: note.text,
+    detail: note.detail,
+    postedAt: note.postedAt,
+    expiresAt: noteExpiresAt(note.kind, note.postedAt, note.seenAt),
+    messageSeq: visibleMessageSeq(note.messageSeq),
+    dismissed: note.dismissedAt !== null,
+    ...(note.link === null ? {} : { link: note.link }),
+    ...(note.browser === null ? {} : { browser: note.browser }),
+  },
+});
 
 /**
  * The Captain message a note links to: the final assistant message of the

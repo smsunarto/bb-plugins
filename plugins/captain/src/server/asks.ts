@@ -28,7 +28,7 @@ import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
-import { TasksError, type TasksTask } from "./tasks-client.ts";
+import { tasksFor, TasksError, type Evidence, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "./width.ts";
 
 /**
@@ -72,13 +72,11 @@ export function splitOptions(raw: readonly string[]): {
   for (const option of raw) {
     const bar = option.indexOf("|");
     options.push((bar === -1 ? option : option.slice(0, bar)).trim());
-    const detail = bar === -1 ? "" : option.slice(bar + 1).trim();
-    optionDetails.push(detail === "" ? null : detail);
+    optionDetails.push(bar === -1 ? null : option.slice(bar + 1).trim() || null);
   }
   return { options, optionDetails };
 }
 
-const blocker = (reason: string, fix: string): Blocker => ({ reason, fix });
 const oneBlocker = (reason: string, fix: string): Blocker[] => [{ reason, fix }];
 const makeCheck = (blockers: Blocker[]) => (when: boolean, reason: string, fix: string) => {
   if (when) blockers.push({ reason, fix });
@@ -173,15 +171,13 @@ export function askBlockers(
   return blockers;
 }
 
-/** Why a kind whose answers are fixed takes no `--option`. */
-const FIXED_ANSWERS_REASON: Partial<Record<AskKind, string>> = {
-  ship: "a ship ask's options are always Ship and Hold",
-  plan: `a plan ask's answers are always ${PLAN_ANSWERS.join(", ")}`,
-};
-
-const FIXED_OPTIONS: Partial<Record<AskKind, readonly string[]>> = {
-  ship: SHIP_OPTIONS,
-  plan: PLAN_ANSWERS,
+/** Kinds whose answers are fixed take no `--option`. */
+const FIXED_ASK: Partial<Record<AskKind, { options: readonly string[]; reason: string }>> = {
+  ship: { options: SHIP_OPTIONS, reason: "a ship ask's options are always Ship and Hold" },
+  plan: {
+    options: PLAN_ANSWERS,
+    reason: `a plan ask's answers are always ${PLAN_ANSWERS.join(", ")}`,
+  },
 };
 
 /** The list and answer field rules for a draft's trimmed options. */
@@ -190,8 +186,9 @@ function optionListBlockers(
   options: readonly string[],
   storedOptions: readonly string[] | undefined,
 ): Blocker[] {
-  const fixed = FIXED_ANSWERS_REASON[kind];
-  if (fixed !== undefined) return options.length === 0 ? [] : [blocker(fixed, "drop --option")];
+  const fixed = FIXED_ASK[kind];
+  if (fixed !== undefined)
+    return options.length === 0 ? [] : oneBlocker(fixed.reason, "drop --option");
   const blockers: Blocker[] = [];
   const check = makeCheck(blockers);
   check(
@@ -241,8 +238,8 @@ function optionListBlockers(
  * `openAsk` runs it only when no open ask matches, so a rerun of an older ask
  * still retries its push.
  */
-export function optionLabelBlockers(options: readonly string[]): Blocker[] {
-  return options.slice(0, OPTIONS_MAX).flatMap((option): Blocker[] => {
+export const optionLabelBlockers = (options: readonly string[]): Blocker[] =>
+  options.slice(0, OPTIONS_MAX).flatMap((option): Blocker[] => {
     const columns = displayWidth(option);
     return columns <= ASK_OPTION_COLUMNS
       ? []
@@ -251,7 +248,6 @@ export function optionLabelBlockers(options: readonly string[]): Blocker[] {
           'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
         );
   });
-}
 
 /** An option quoted for a blocker, bounded in size however long it is. */
 function echo(option: string): string {
@@ -347,27 +343,12 @@ export function supersedeShipAsks(
 }
 
 /** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
-export function supersedeShipAsksOnClose(
+export const supersedeShipAsksOnClose = (
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
   status: string,
-): Promise<string[]> {
-  return supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
-}
-
-function findMatchingOpenAsk(
-  store: CommandDeps["store"],
-  captainId: string,
-  draft: AskDraft,
-  taskKey: string | null,
-  text: string,
-): Ask | null {
-  if (draft.kind === "ship" && taskKey !== null && draft.head != null && draft.verdict != null) {
-    return store.findShipAskForHead(captainId, taskKey, draft.head, draft.verdict);
-  }
-  return store.findOpenAsk(captainId, draft.kind, taskKey, text);
-}
+): Promise<string[]> => supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
 
 /** Option checks that run only when opening a brand-new ask (stored asks keep older labels). */
 function newAskOptionBlockers(
@@ -396,43 +377,42 @@ function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraf
         result.task,
         result.ask.id,
         askedComment(result.ask, result.options),
-        captain.name + " Captain",
+        `${captain.name} Captain`,
       );
     return result;
   });
 }
+
+function findOpenAsk(
+  store: CommandDeps["store"],
+  captainId: string,
+  draft: AskDraft,
+  ref: string | null,
+  text: string,
+) {
+  return draft.kind === "ship" && ref !== null && draft.head != null && draft.verdict != null
+    ? store.findShipAskForHead(captainId, ref, draft.head, draft.verdict)
+    : store.findOpenAsk(captainId, draft.kind, ref, text);
+}
+
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
   const target = draft.task;
   const resolved = target === null || "key" in target;
   const task = resolved ? target : null;
-  const taskKey = task?.key ?? null;
-  const fixed = FIXED_OPTIONS[draft.kind];
+  const fixed = FIXED_ASK[draft.kind]?.options;
   const options = fixed ? [...fixed] : draft.options.map((o) => o.trim());
   const optionDetails = fixed ? [] : (draft.optionDetails ?? []);
   const existing = resolved
-    ? findMatchingOpenAsk(
-        deps.store,
-        captain.threadId,
-        draft,
-        task ? deps.store.taskRef(task) : null,
-        text,
-      )
+    ? findOpenAsk(deps.store, captain.threadId, draft, task ? deps.store.taskRef(task) : null, text)
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
   if (!resolved) blockers.push(target);
   if (existing === null)
     blockers.push(...newAskOptionBlockers(options, optionDetails, Boolean(fixed)));
   if (blockers.length > 0 || draft.detail instanceof Refusal) throw new Refusal(blockers);
-  const {
-    head = null,
-    verdict = null,
-    shipPath = null,
-    shipData = null,
-    link = null,
-    browser = null,
-    steps = null,
-  } = draft;
+  const { head = null, verdict = null, shipPath = null, shipData = null } = draft;
+  const { link = null, browser = null, steps = null } = draft;
   const ask =
     existing ??
     deps.store.openAsk({
@@ -447,7 +427,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       link,
       browser,
       steps,
-      taskKey,
+      taskKey: task?.key ?? null,
       issueId: deps.store.native ? (task?.id ?? null) : null,
       text,
       options,
@@ -486,10 +466,7 @@ export async function openAsk(
         captain,
         task.id,
         askedComment(ask, existing?.options ?? options),
-        {
-          kind: "asked",
-          askId: ask.id,
-        },
+        { kind: "asked", askId: ask.id },
       );
       if (warning !== null) notes.push(`warning: ${warning}`);
     }
@@ -526,13 +503,11 @@ function openAskNotes(
 ): string[] {
   const notes: string[] = [];
   if (existing === null) {
-    for (const [index, step] of (ask.steps ?? []).entries()) {
-      if (step.action.kind === "secret") {
+    for (const [index, step] of (ask.steps ?? []).entries())
+      if (step.action.kind === "secret")
         notes.push(
           `next: step ${index + 1} fills a secret request. From the checkout root of this thread or the task's crew thread, run \`bb secret request ${step.action.name} --write-env ${shellWord(step.action.env)} --purpose "<why>"\` in the background (one variable per request), then from that same thread run \`bb captain ask bind ${ask.id} --step ${index + 1}\`; the step stays waiting until it is bound. Check the request's exit status and summary before using ${step.action.name}`,
         );
-      }
-    }
     const match =
       ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
     const dismissed = deps.store.findDismissedAsk(
@@ -541,11 +516,10 @@ function openAskNotes(
       ask.issueId ?? ask.taskKey,
       match,
     );
-    if (dismissed !== null && dismissed.id !== ask.id) {
+    if (dismissed !== null && dismissed.id !== ask.id)
       notes.push(
         `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
       );
-    }
     return notes;
   }
   const kept = (when: boolean, what: string, rest: string) => {
@@ -616,20 +590,16 @@ function newAskTags(captainId: string, ask: Ask): string[] {
   return tags;
 }
 
-function sameOptions(stored: readonly string[], supplied: readonly string[]): boolean {
-  return stored.length === supplied.length && stored.every((option, i) => option === supplied[i]);
-}
+const sameOptions = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((option, i) => option === b[i]);
 
 /** `text` as one POSIX shell word: bare when it holds only safe characters, else single-quoted. */
-export function shellWord(text: string): string {
-  return /^[A-Za-z0-9_./:@%+=,-]+$/u.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
-}
+export const shellWord = (text: string): string =>
+  /^[A-Za-z0-9_./:@%+=,-]+$/u.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** An ask's state as the CLI prints it: `open`, `dismissed` or `answered`. */
-export function askState(ask: Ask): "open" | "dismissed" | "answered" {
-  if (ask.answer === null) return "open";
-  return ask.dismissedAt === null ? "answered" : "dismissed";
-}
+export const askState = (ask: Ask): "open" | "dismissed" | "answered" =>
+  ask.answer === null ? "open" : ask.dismissedAt === null ? "answered" : "dismissed";
 
 export function askItem(ask: Ask, state: string): Item {
   return {
@@ -676,10 +646,10 @@ export async function captainComment(
   captain: Captain,
   taskId: string,
   body: string,
-  evidence: import("./tasks-client.ts").Evidence,
+  evidence: Evidence,
 ): Promise<string | null> {
   try {
-    await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).createComment({
+    await tasksFor(deps.tasks, captain.threadId).createComment({
       taskId,
       body,
       ...(deps.tasks.recoverWrites ? { evidence } : {}),
@@ -702,7 +672,7 @@ export async function captainCommentOnce(
   captain: Captain,
   taskId: string,
   body: string,
-  evidence: import("./tasks-client.ts").Evidence,
+  evidence: Evidence,
   lookup: "best-effort" | "required" = "best-effort",
 ): Promise<string | null> {
   if (deps.tasks.recoverWrites) return captainComment(deps, captain, taskId, body, evidence);
@@ -796,18 +766,20 @@ export function answerWake(
   id: string,
   answer: string,
   subject: string,
-): string {
-  const line = answerLine(answer);
-  const more = line.full ? "" : ` (full answer: bb captain ask show ${id})`;
-  return files.read("answer", { id, answer: line.text, more, subject });
+) {
+  const { full, text } = answerLine(answer);
+  return files.read("answer", {
+    id,
+    answer: text,
+    more: full ? "" : ` (full answer: bb captain ask show ${id})`,
+    subject,
+  });
 }
 
 /** The ask an id such as `A7` names, or a refusal. */
 export function askOrRefuse(store: Pick<CommandDeps["store"], "ask">, address: string): Ask {
   const id = address.trim().toLowerCase();
-  const ask = store.ask(id);
-  if (ask === null) refuseWith(`no ask ${id}`, "bb captain status");
-  return ask;
+  return store.ask(id) ?? refuseWith(`no ask ${id}`, "bb captain status");
 }
 
 /**
@@ -817,20 +789,18 @@ export function askOrRefuse(store: Pick<CommandDeps["store"], "ask">, address: s
  */
 function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (fromThread === null) return "user";
-  if (fromThread !== ask.captainId) {
+  if (fromThread !== ask.captainId)
     refuseWith(
       `${ask.id} is the user's to answer; ${fromThread} is not its Captain`,
       `report the answer you need to its Captain (${ask.captainId})`,
     );
-  }
-  if (ask.answer === null && (ask.kind === "ship" || ask.kind === "plan")) {
+  if (ask.answer === null && (ask.kind === "ship" || ask.kind === "plan"))
     refuseWith(
       ask.kind === "ship"
         ? `${ask.id} is a ship ask; only the user answers Ship or Hold`
         : `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
       "leave it in the user's banner",
     );
-  }
   return "captain";
 }
 
@@ -841,26 +811,27 @@ function requireAnswered(
   id: string,
 ): Ask & { answer: string } {
   const found = store.ask(id);
-  if (found === null || found.answer === null) throw new Error(`${id} lost its answer`);
+  if (found?.answer == null) throw new Error(`${id} lost its answer`);
   return { ...found, answer: found.answer };
 }
 
 /** The refusal blocker when an ask already holds a different answer. */
 function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
+  const ship = ask.kind === "ship";
   if (ask.dismissedAt !== null) {
-    return blocker(
-      `${ask.id} was dismissed by the user: not now`,
-      ask.kind === "ship"
+    return {
+      reason: `${ask.id} was dismissed by the user: not now`,
+      fix: ship
         ? "ask again only when something changed: a new head, or the user asks to ship"
         : "ask again only when something changed, with bb captain ask",
-    );
+    };
   }
-  return blocker(
-    `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
-    ask.kind === "ship"
+  return {
+    reason: `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
+    fix: ship
       ? `once Review has passed: bb captain verdict ${ask.taskKey ?? "<task>"} review passed --head <sha> --ship`
       : "open a new ask with bb captain ask",
-  );
+  };
 }
 
 /**
@@ -871,20 +842,18 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
 function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | null): Blocker[] {
   // No answer, or a recorded one, only sends the recorded answer again.
   if (answer === null || ask.answer !== null) return [];
-  if (ask.kind !== "plan") {
+  if (ask.kind !== "plan")
     return feedback === null
       ? []
       : oneBlocker(
           `${ask.id} is a ${ask.kind} ask; only a plan ask takes feedback`,
           "drop --feedback",
         );
-  }
-  if (!isPlanAnswer(answer)) {
+  if (!isPlanAnswer(answer))
     return oneBlocker(
       `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
       '--answer "Approve"',
     );
-  }
   const problem = planFeedbackProblem(answer, feedback);
   return problem === null
     ? []
@@ -903,30 +872,30 @@ function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | nu
  */
 function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | null): Blocker[] {
   const blockers: Blocker[] = [];
-  const add = (reason: string, fix: string) => blockers.push({ reason, fix });
-  if (captain === null) add(`${ask.id}'s Captain is archived`, "nothing to answer");
+  const check = makeCheck(blockers);
+  check(captain === null, `${ask.id}'s Captain is archived`, "nothing to answer");
   // A resend, by id or by the recorded answer retyped (outer whitespace aside).
   const resend =
     ask.answer !== null && (answer === null || trimAnswer(answer) === trimAnswer(ask.answer));
   if (answer === null) {
-    if (ask.answer === null) add(`${ask.id} has no answer to send again`, '--answer "Ship"');
+    check(ask.answer === null, `${ask.id} has no answer to send again`, '--answer "Ship"');
     return blockers;
   }
   if (resend) return blockers;
   const problem = answerProblem(answer);
   if (problem !== null) {
-    add(
-      describeAnswerProblem(problem),
-      problem.kind === "blank"
-        ? '--answer "Ship"'
-        : "shorten it; put the long part in a Drive file and name its path",
-    );
+    blockers.push({
+      reason: describeAnswerProblem(problem),
+      fix:
+        problem.kind === "blank"
+          ? '--answer "Ship"'
+          : "shorten it; put the long part in a Drive file and name its path",
+    });
   }
   const sameShipApproval =
     ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
-  if (ask.answer !== null && !sameShipApproval) {
+  if (ask.answer !== null && !sameShipApproval)
     blockers.push(alreadyAnsweredBlocker({ ...ask, answer: ask.answer }));
-  }
   return blockers;
 }
 
@@ -945,7 +914,7 @@ export async function postAnsweredComment(
   replay = false,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
-  const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
+  const tasks = tasksFor(deps.tasks, captain.threadId);
   const task = await (
     ask.issueId ? tasks.getTask(ask.issueId) : tasks.getTaskByKey(ask.taskKey)
   ).catch(() => null);
@@ -957,16 +926,10 @@ export async function postAnsweredComment(
     if (!deps.store.holdsComment(ask.id)) return null;
     tasks.reserveAskComment!("answered", task, ask.id, body, captain.name + " Captain");
   }
+  const evidence = { kind: "answered" as const, askId: ask.id };
   return replay
-    ? captainCommentOnce(
-        deps,
-        captain,
-        task.id,
-        body,
-        { kind: "answered", askId: ask.id },
-        "required",
-      )
-    : captainComment(deps, captain, task.id, body, { kind: "answered", askId: ask.id });
+    ? captainCommentOnce(deps, captain, task.id, body, evidence, "required")
+    : captainComment(deps, captain, task.id, body, evidence);
 }
 
 /**
@@ -1012,7 +975,10 @@ export async function resolveAsk(
   ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-    await postRecordedAnswer(deps, captain, ask, answer, feedback, notes);
+    if (!deps.store.maintenance().enabled) {
+      const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
+      if (warning !== null) notes.push(`warning: ${warning}`);
+    }
   } else if (feedback !== null && feedback !== ask.feedback) {
     notes.push(
       `note: ${ask.id} was already answered, so it keeps its feedback; the new one was ignored`,
@@ -1077,9 +1043,7 @@ export function moveSteps(
     if (typeof next === "string") refuseWith(next, "reload the banner");
     return next;
   });
-  if (saved === null || saved.progress === null) {
-    refuseWith(`${ask.id} is already answered`, "nothing to do");
-  }
+  if (saved?.progress == null) refuseWith(`${ask.id} is already answered`, "nothing to do");
   deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
   return saved.progress;
 }
@@ -1115,7 +1079,7 @@ export async function dismissAsk(
     throw new Refusal([
       after.dismissedAt === null
         ? alreadyAnsweredBlocker({ ...after, answer: after.answer ?? "" })
-        : blocker(`${ask.id} is already dismissed`, "nothing to do"),
+        : { reason: `${ask.id} is already dismissed`, fix: "nothing to do" },
     ]);
   }
   deps.ship.evict(ask.id);
@@ -1170,30 +1134,17 @@ function recordAnswer(
 }
 
 async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask, notes: string[]) {
+  if (ask.answer === null) return;
   if (
     deps.store.native &&
-    ask.answer !== null &&
     (deps.store.hasAskIntent("answered", ask.id) || deps.store.holdsComment(ask.id)) &&
     !deps.store.maintenance().enabled
   ) {
     const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true);
-    if (warning !== null) notes.push("warning: " + warning);
+    if (warning !== null) notes.push(`warning: ${warning}`);
     else deps.store.finishComment(ask.id);
-  } else if (ask.answer !== null && deps.store.retryComment(ask.id)) {
+  } else if (deps.store.retryComment(ask.id)) {
     deps.wakeCheck();
     notes.push("Task comment queued for retry");
   }
-}
-
-async function postRecordedAnswer(
-  deps: CommandDeps,
-  captain: Captain,
-  ask: Ask,
-  answer: string,
-  feedback: string | null,
-  notes: string[],
-) {
-  if (deps.store.maintenance().enabled) return;
-  const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
-  if (warning !== null) notes.push("warning: " + warning);
 }

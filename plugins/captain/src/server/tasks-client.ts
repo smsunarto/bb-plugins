@@ -227,6 +227,30 @@ export function tasksFor(tasks: TasksClient, captainId: string) {
   return tasks.forCaptain?.(captainId) ?? tasks;
 }
 
+const threadIdSchema = z.object({ threadId: z.string() });
+const taskListSchema = z.array(taskSchema);
+const taskThreadListSchema = z.array(
+  z.object({ threadId: z.string(), liveStatus: z.string(), presetName: z.string().optional() }),
+);
+const commentListSchema = z.array(
+  z.object({
+    id: z.string(),
+    body: z.string(),
+    authorName: z.string(),
+    createdAt: z.string().optional(),
+    attachments: z.array(attachmentSchema).optional(),
+    source: z
+      .object({ kind: z.string().optional(), threadId: z.string().optional() })
+      .partial()
+      .optional()
+      .catch(undefined),
+  }),
+);
+const mutateResultSchema = z.union([
+  z.object({ ok: z.literal(true), task: taskSchema }),
+  z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
+]);
+
 class TasksRpcClient {
   readonly #bb: Pick<BbPluginApi, "sdk">;
   readonly #deadlineMs: number;
@@ -279,14 +303,7 @@ class TasksRpcClient {
 
   /** Tasks' mutation envelope: `{ ok: false, error }` is a refusal, not a transport failure. */
   async #mutate(method: string, input: unknown): Promise<TasksTask> {
-    const result = await this.#call(
-      method,
-      input,
-      z.union([
-        z.object({ ok: z.literal(true), task: taskSchema }),
-        z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
-      ]),
-    );
+    const result = await this.#call(method, input, mutateResultSchema);
     if (!result.ok) {
       throw new TasksError(`Tasks ${method} refused: ${result.error.message}`, {
         cause: result.error,
@@ -296,47 +313,31 @@ class TasksRpcClient {
     return result.task;
   }
 
-  listProjects(): Promise<TasksProject[]> {
-    return this.#callField("listProjects", {}, "projects", z.array(projectSchema));
-  }
+  listProjects = (): Promise<TasksProject[]> =>
+    this.#callField("listProjects", {}, "projects", z.array(projectSchema));
 
-  createProject(input: {
-    name: string;
-    prefix: string;
-    linkedBbProjectId: string;
-  }): Promise<TasksProject> {
-    return this.#callField(
+  createProject = (input: { name: string; prefix: string; linkedBbProjectId: string }) =>
+    this.#callField(
       "createProject",
       { ...input, color: DEFAULT_PROJECT_COLOR },
       "project",
       projectSchema,
     );
-  }
 
-  linkProject(projectId: string, linkedBbProjectId: string): Promise<TasksProject> {
-    return this.#callField(
-      "updateProject",
-      { projectId, linkedBbProjectId },
-      "project",
-      projectSchema,
-    );
-  }
+  linkProject = (projectId: string, linkedBbProjectId: string) =>
+    this.#callField("updateProject", { projectId, linkedBbProjectId }, "project", projectSchema);
 
-  listPresets(): Promise<TasksPreset[]> {
-    return this.#callField("listPresets", null, "presets", z.array(presetSchema));
-  }
+  listPresets = (): Promise<TasksPreset[]> =>
+    this.#callField("listPresets", null, "presets", z.array(presetSchema));
 
-  createPreset(spec: PresetInput): Promise<TasksPreset> {
-    return this.#callField("createPreset", { ...spec }, "preset", presetSchema);
-  }
+  createPreset = (spec: PresetInput): Promise<TasksPreset> =>
+    this.#callField("createPreset", { ...spec }, "preset", presetSchema);
 
-  getTaskByKey(taskKey: string): Promise<TasksTask | null> {
-    return this.#callField("getTaskByKey", { taskKey }, "task", taskSchema.nullable());
-  }
+  getTaskByKey = (taskKey: string): Promise<TasksTask | null> =>
+    this.#callField("getTaskByKey", { taskKey }, "task", taskSchema.nullable());
 
-  getTask(taskId: string): Promise<TasksTask | null> {
-    return this.#callField("getTask", { taskId }, "task", taskSchema.nullable());
-  }
+  getTask = (taskId: string): Promise<TasksTask | null> =>
+    this.#callField("getTask", { taskId }, "task", taskSchema.nullable());
 
   /**
    * One page of tasks in Tasks' board order, at most `limit` (Tasks' cap is
@@ -348,86 +349,57 @@ class TasksRpcClient {
     query: TasksPageQuery,
   ): Promise<{ tasks: TasksTask[]; nextCursor: string | null }> {
     const { projectId, taskIds, limit, cursor, search, statuses = OPEN_STATUSES } = query;
+    const input = Object.fromEntries(
+      Object.entries({ projectId, taskIds, statuses, limit, cursor, search }).filter(
+        ([, v]) => v !== undefined,
+      ),
+    );
     const page = await this.#call(
       "listTasks",
-      {
-        ...(projectId === undefined ? {} : { projectId }),
-        ...(taskIds === undefined ? {} : { taskIds }),
-        statuses,
-        limit,
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(search === undefined ? {} : { search }),
-      },
-      z.object({ tasks: z.array(taskSchema), nextCursor: z.string().nullable().optional() }),
+      input,
+      z.object({ tasks: taskListSchema, nextCursor: z.string().nullable().optional() }),
     );
     return { tasks: page.tasks, nextCursor: page.nextCursor ?? null };
   }
 
   /** Sub-tasks of one task, in Tasks' board order. */
-  listSubtasks(taskId: string): Promise<TasksTask[]> {
-    return this.#callField(
+  listSubtasks = (taskId: string): Promise<TasksTask[]> =>
+    this.#callField(
       "listTasks",
       { parentTaskId: taskId, limit: SNAPSHOT_MAX_THREADS },
       "tasks",
-      z.array(taskSchema),
+      taskListSchema,
     );
-  }
 
   /** Attachments owned directly by one task. */
-  listAttachments(taskId: string): Promise<TasksAttachment[]> {
-    return this.#callField("listAttachments", { taskId }, "attachments", z.array(attachmentSchema));
-  }
+  listAttachments = (taskId: string): Promise<TasksAttachment[]> =>
+    this.#callField("listAttachments", { taskId }, "attachments", z.array(attachmentSchema));
 
   /** The threads attached to one task, with their live status and preset name when present. */
-  taskThreads(
-    taskId: string,
-  ): Promise<{ threadId: string; liveStatus: string; presetName?: string }[]> {
-    return this.#callField(
-      "listTaskThreads",
-      { taskId },
-      "taskThreads",
-      z.array(
-        z.object({
-          threadId: z.string(),
-          liveStatus: z.string(),
-          presetName: z.string().optional(),
-        }),
-      ),
-    );
-  }
+  taskThreads = (taskId: string) =>
+    this.#callField("listTaskThreads", { taskId }, "taskThreads", taskThreadListSchema);
 
   /** Pull requests associated with a task's threads; throws when Tasks is unavailable. */
-  listTaskPullRequests(taskId: string): Promise<TasksTaskPullRequests> {
-    return this.#call("listTaskPullRequests", { taskId }, taskPullRequestsSchema);
-  }
+  listTaskPullRequests = (taskId: string): Promise<TasksTaskPullRequests> =>
+    this.#call("listTaskPullRequests", { taskId }, taskPullRequestsSchema);
 
-  createTask(input: CreateTasksTaskInput): Promise<TasksTask> {
-    return this.#mutate("createTask", input);
-  }
+  createTask = (input: CreateTasksTaskInput): Promise<TasksTask> =>
+    this.#mutate("createTask", input);
 
-  updateTaskStatus(input: {
-    taskId: string;
-    status: string;
-    authorName: string;
-  }): Promise<TasksTask> {
-    return this.#mutate("updateTask", input);
-  }
+  updateTaskStatus = (input: { taskId: string; status: string; authorName: string }) =>
+    this.#mutate("updateTask", input);
 
-  async attachThread(
-    input: {
-      taskId: string;
-      threadId: string;
-      presetName: string;
-    },
+  attachThread = async (
+    input: { taskId: string; threadId: string; presetName: string },
     signal?: AbortSignal,
-  ): Promise<void> {
-    await this.#call("taskThreadsAttach", input, z.object({ threadId: z.string() }), signal);
-  }
+  ): Promise<void> => {
+    await this.#call("taskThreadsAttach", input, threadIdSchema, signal);
+  };
 
   /** Take a thread off a task, as a move to another Captain does with its old task. */
-  async detachThread(input: { taskId: string; threadId: string }): Promise<void> {
-    await this.#call("taskThreadsDetach", input, z.object({ threadId: z.string() }));
-  }
+  detachThread = async (input: { taskId: string; threadId: string }): Promise<void> => {
+    await this.#call("taskThreadsDetach", input, threadIdSchema);
+  };
 
   /** Each thread's task rows, in calls of at most Tasks' cap; no call for no threads. `signal` cancels it. */
   async crewSnapshot(
@@ -438,12 +410,13 @@ class TasksRpcClient {
     const rows: CrewRow[] = [];
     for (let start = 0; start < threadIds.length; start += SNAPSHOT_MAX_THREADS) {
       signal?.throwIfAborted();
+      const input = {
+        threadIds: threadIds.slice(start, start + SNAPSHOT_MAX_THREADS),
+        ...(changedSince === undefined ? {} : { changedSince }),
+      };
       const page = await this.#call(
         "crewSnapshot",
-        {
-          threadIds: threadIds.slice(start, start + SNAPSHOT_MAX_THREADS),
-          ...(changedSince === undefined ? {} : { changedSince }),
-        },
+        input,
         z.object({ rows: z.array(crewRowSchema) }),
         signal,
       );
@@ -453,20 +426,19 @@ class TasksRpcClient {
   }
 
   /** A comment that reads as the Captain's own: an agent comment from its thread. */
-  createComment(input: {
+  createComment = (input: {
     evidence?: Evidence;
     taskId: string;
     body: string;
     author: string;
     threadId: string;
-  }): Promise<{ id: string }> {
-    return this.#callField(
+  }): Promise<{ id: string }> =>
+    this.#callField(
       "createComment",
       { ...input, notify: false, source: "agent" },
       "comment",
       z.object({ id: z.string() }),
     );
-  }
 
   /**
    * A task's comments. `kind` is Tasks' source kind (user, agent or system)
@@ -481,20 +453,7 @@ class TasksRpcClient {
       "listComments",
       { taskId },
       "comments",
-      z.array(
-        z.object({
-          id: z.string(),
-          body: z.string(),
-          authorName: z.string(),
-          createdAt: z.string().optional(),
-          attachments: z.array(attachmentSchema).optional(),
-          source: z
-            .object({ kind: z.string().optional(), threadId: z.string().optional() })
-            .partial()
-            .optional()
-            .catch(undefined),
-        }),
-      ),
+      commentListSchema,
       signal,
     );
     return comments.map((comment) => ({

@@ -46,26 +46,21 @@ export function matchesAskMessage(
   text: string,
   target: { askId: string; taskKey: string | null },
 ): boolean {
-  if (target.taskKey !== null && target.taskKey.trim() !== "") {
-    const keyRe = new RegExp(
-      `(?<![A-Za-z0-9-])${escapeRegExp(target.taskKey.trim())}(?![A-Za-z0-9-])`,
-      "iu",
-    );
-    if (keyRe.test(text)) return true;
-  }
+  const key = target.taskKey?.trim();
+  if (key && new RegExp(`(?<![A-Za-z0-9-])${escapeRegExp(key)}(?![A-Za-z0-9-])`, "iu").test(text))
+    return true;
   return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(target.askId)}(?![A-Za-z0-9_])`, "iu").test(
     text,
   );
 }
 
-export function isSuppressedTimelineRow(row: TimelineRowLike): boolean {
-  return (row as { presentation?: { suppress?: unknown } | null }).presentation?.suppress === true;
-}
+export const isSuppressedTimelineRow = (row: TimelineRowLike): boolean =>
+  (row as { presentation?: { suppress?: unknown } | null }).presentation?.suppress === true;
 
-export function isSubagentTimelineRow(row: TimelineRowLike): boolean {
+export const isSubagentTimelineRow = (row: TimelineRowLike): boolean => {
   const parent = (row as { parentToolCallId?: unknown }).parentToolCallId;
   return typeof parent === "string" && parent !== "";
-}
+};
 
 /** Whether `at` predates the earliest row of a paginated timeline window. */
 export function predatesTimeline(timeline: TimelineSnapshotLike, at: number): boolean {
@@ -160,45 +155,38 @@ function applyRowToTurn(group: TurnAcc, row: TimelineRowLike): void {
   }
 }
 
-function makeTurn(turnId: string, init: Partial<TurnAcc> = {}): TurnAcc {
-  return {
-    turnId,
-    hasAgentActivity: false,
-    hasSummaryTurnRow: false,
-    status: "completed",
-    startedAt: Number.POSITIVE_INFINITY,
-    completedAt: null,
-    latestCreatedAt: Number.NEGATIVE_INFINITY,
-    terminalMessage: null,
-    ...init,
-  };
-}
+const makeTurn = (turnId: string, init: Partial<TurnAcc> = {}): TurnAcc => ({
+  turnId,
+  hasAgentActivity: false,
+  hasSummaryTurnRow: false,
+  status: "completed",
+  startedAt: Number.POSITIVE_INFINITY,
+  completedAt: null,
+  latestCreatedAt: Number.NEGATIVE_INFINITY,
+  terminalMessage: null,
+  ...init,
+});
 
-function addRowToGroups(
-  groups: TurnAcc[],
-  byTurnId: Map<string, TurnAcc>,
-  row: TimelineRowLike,
-): void {
+function addRowToGroups(groups: TurnAcc[], byTurnId: Map<string, TurnAcc>, row: TimelineRowLike) {
   if (isSubagentTimelineRow(row) || isSuppressedTimelineRow(row)) return;
-  if (row.turnId === null || row.turnId === "") {
-    const message = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
-    if (message !== null) {
+  if (!row.turnId) {
+    const terminalMessage = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
+    if (terminalMessage) {
       groups.push(
         makeTurn(row.id, {
           hasAgentActivity: true,
           startedAt: row.startedAt,
           completedAt: row.createdAt,
           latestCreatedAt: row.createdAt,
-          terminalMessage: message,
+          terminalMessage,
         }),
       );
     }
     return;
   }
   let group = byTurnId.get(row.turnId);
-  if (group === undefined) {
-    group = makeTurn(row.turnId);
-    byTurnId.set(row.turnId, group);
+  if (!group) {
+    byTurnId.set(row.turnId, (group = makeTurn(row.turnId)));
     groups.push(group);
   }
   applyRowToTurn(group, row);
@@ -212,42 +200,34 @@ export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTu
   const byTurnId = new Map<string, TurnAcc>();
   for (const { row } of ordered) addRowToGroups(groups, byTurnId, row);
 
-  if (timeline.activeThinking != null) {
-    const last = groups.at(-1);
-    if (last !== undefined && !last.hasSummaryTurnRow) last.status = "pending";
-  }
+  const last = timeline.activeThinking != null ? groups.at(-1) : undefined;
+  if (last && !last.hasSummaryTurnRow) last.status = "pending";
   const activeTurnIds = new Set(
     [...(timeline.activeWorkflows ?? []), ...(timeline.activeBackgroundCommands ?? [])]
       .map((item) => item.turnId)
       .filter((id): id is string => typeof id === "string" && id !== ""),
   );
-  return groups.flatMap((group): TimelineTurn[] => {
-    const completedAt = group.completedAt ?? group.latestCreatedAt;
-    if (
-      !group.hasAgentActivity ||
-      !Number.isFinite(completedAt) ||
-      !Number.isFinite(group.startedAt)
-    ) {
+  return groups.flatMap((g): TimelineTurn[] => {
+    const completedAt = g.completedAt ?? g.latestCreatedAt;
+    if (!g.hasAgentActivity || !Number.isFinite(completedAt) || !Number.isFinite(g.startedAt))
       return [];
-    }
     return [
       {
-        turnId: group.turnId,
-        status: activeTurnIds.has(group.turnId) ? "pending" : group.status,
-        startedAt: group.startedAt,
+        turnId: g.turnId,
+        status: activeTurnIds.has(g.turnId) ? "pending" : g.status,
+        startedAt: g.startedAt,
         completedAt,
-        terminalMessage: group.terminalMessage,
+        terminalMessage: g.terminalMessage,
       },
     ];
   });
 }
 
-export function extractCompletedTimelineTurns(
+export const extractCompletedTimelineTurns = (
   timeline: TimelineSnapshotLike,
   turns: readonly TimelineTurn[] = extractTimelineTurns(timeline),
-): CompletedTimelineTurn[] {
-  return turns.flatMap(({ status, ...turn }) => (status === "completed" ? [turn] : []));
-}
+): CompletedTimelineTurn[] =>
+  turns.flatMap(({ status, ...turn }) => (status === "completed" ? [turn] : []));
 
 export function resolveShipAskMessageFromTimeline(
   timeline: TimelineSnapshotLike,
@@ -256,29 +236,19 @@ export function resolveShipAskMessageFromTimeline(
 ): number | null {
   if (predatesTimeline(timeline, ask.askedAt)) return MESSAGE_SEQ_NONE;
   const firstTurn = completedTurns.find((turn) => turn.completedAt >= ask.askedAt);
-  if (firstTurn === undefined) return null;
-  const message = firstTurn.terminalMessage;
-  if (
-    message !== null &&
-    message.createdAt >= ask.askedAt &&
-    matchesAskMessage(message.text, { askId: ask.id, taskKey: ask.taskKey })
-  ) {
-    return message.seq;
-  }
-  return MESSAGE_SEQ_NONE;
+  if (!firstTurn) return null;
+  const msg = firstTurn.terminalMessage;
+  return msg &&
+    msg.createdAt >= ask.askedAt &&
+    matchesAskMessage(msg.text, { askId: ask.id, taskKey: ask.taskKey })
+    ? msg.seq
+    : MESSAGE_SEQ_NONE;
 }
 
 type IdleLinkDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "ship" | "now">;
 
 /** Link a Captain's open ship asks and banner notes to their Captain messages on `thread.idle`. */
 export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
-  const guard = (captainId: string, what: string, run: () => void) => {
-    try {
-      run();
-    } catch (error) {
-      deps.bb.log.warn(`linking ${what} for ${captainId}: ${errorMessage(error)}`);
-    }
-  };
   return createKeyedPass(
     async (captainId) => {
       const shipAsks = deps.store
@@ -292,29 +262,33 @@ export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
       if (timeline === null || signal.aborted) return;
       const turns = extractTimelineTurns(timeline);
       const completed = extractCompletedTimelineTurns(timeline, turns);
-      const linkedAsks: string[] = [];
-      guard(captainId, "ship asks", () => {
+      const run = (what: string, fn: () => void) => {
+        try {
+          fn();
+        } catch (error) {
+          deps.bb.log.warn(`linking ${what} for ${captainId}: ${errorMessage(error)}`);
+        }
+      };
+      const tags: string[] = [];
+      run("ship asks", () => {
+        let linked = false;
         for (const ask of shipAsks) {
           const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
           if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
-            linkedAsks.push(ask.id);
+            deps.ship.evict(ask.id);
+            linked = true;
           }
         }
+        if (linked) tags.push(asksTag(captainId));
       });
-      let linkedNote = false;
-      guard(captainId, "notes", () => {
+      run("notes", () => {
+        let linked = false;
         for (const note of notes) {
           const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
-          if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) {
-            linkedNote = true;
-          }
+          if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) linked = true;
         }
+        if (linked) tags.push(notesTag(captainId));
       });
-      for (const askId of linkedAsks) deps.ship.evict(askId);
-      const tags = [
-        ...(linkedAsks.length > 0 ? [asksTag(captainId)] : []),
-        ...(linkedNote ? [notesTag(captainId)] : []),
-      ];
       if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
     },
     {

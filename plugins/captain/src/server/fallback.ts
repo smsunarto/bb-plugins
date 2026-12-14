@@ -20,14 +20,12 @@ import {
   roleLadder,
   rungOfPresetName,
   rungPresetName,
-  type PoolView,
 } from "./ladder.ts";
 import type { Captain } from "./registry.ts";
-import { resolveRoleDefaults, type RoleSource, ROLE_SPECS } from "./roles.ts";
+import { resolveRoleDefaults, ROLE_SPECS } from "./roles.ts";
 import {
   createCheckReader,
   FALLBACK_CHECK_BUDGET_MS,
-  type CheckReader,
   type CheckReaderOptions,
 } from "./rung-checks.ts";
 import {
@@ -42,7 +40,7 @@ import {
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import type { TasksProject, TasksTask } from "./tasks-client.ts";
+import type { TasksTask } from "./tasks-client.ts";
 
 /**
  * The rate-limit fallback, one step of the background check. A crew thread
@@ -81,19 +79,14 @@ export type FallbackOptions = Pick<
 };
 
 /** True when this Captain has a failed candidate or an open fallback to advance. */
-export function hasFallbackCandidates(
+export const hasFallbackCandidates = (
   deps: CheckDeps,
   captain: Captain,
   threads: readonly ListedThread[],
   metaByThread: ReadonlyMap<string, CrewMetadata>,
-): boolean {
-  return (
-    deps.store.openFallbacks(captain.threadId).length > 0 ||
-    threads.some((thread) =>
-      isCandidate(deps, captain, thread, metaByThread.get(thread.id) ?? null),
-    )
-  );
-}
+): boolean =>
+  deps.store.openFallbacks(captain.threadId).length > 0 ||
+  threads.some((thread) => isCandidate(deps, captain, thread, metaByThread.get(thread.id) ?? null));
 
 export async function runFallbacks(
   deps: CheckDeps,
@@ -106,10 +99,12 @@ export async function runFallbacks(
   sharedRows?: readonly CrewRow[],
 ): Promise<void> {
   signal?.throwIfAborted();
-  const failed = threads.filter((thread) =>
-    isCandidate(deps, captain, thread, metaByThread.get(thread.id) ?? null),
+  const failed = new Set(
+    threads.filter((thread) =>
+      isCandidate(deps, captain, thread, metaByThread.get(thread.id) ?? null),
+    ),
   );
-  if (failed.length === 0 && deps.store.openFallbacks(captain.threadId).length === 0) return;
+  if (failed.size === 0 && deps.store.openFallbacks(captain.threadId).length === 0) return;
 
   const rows =
     sharedRows ??
@@ -121,27 +116,19 @@ export async function runFallbacks(
     ));
   signal?.throwIfAborted();
   const crew = joinCrew(deps, threads, rows, metaByThread);
-  const pass: FallbackPass = {
-    deps,
-    captain,
-    reads: passReads(deps, signal, options),
-    now,
-    signal,
-  };
-  for (const member of crew.filter((entry) => failed.includes(entry.thread))) {
+  const pass = { deps, captain, reads: passReads(deps, signal, options), now, signal };
+  for (const member of crew.filter((entry) => failed.has(entry.thread))) {
     signal?.throwIfAborted();
     const verdict = await judge(deps, member, now, signal);
     if (verdict.kind === "wait") continue;
     if (verdict.kind === "no") {
       signal?.throwIfAborted();
-      if (member.thread.status === "error") {
+      if (member.thread.status === "error")
         deps.store.noticeFirstSeen(
           NOTICE.noFallback(member.thread.id, member.thread.updatedAt),
           now,
         );
-      } else {
-        deps.store.setAgyJudgedAt(member.thread.id, member.thread.updatedAt);
-      }
+      else deps.store.setAgyJudgedAt(member.thread.id, member.thread.updatedAt);
       continue;
     }
     await open(pass, member, verdict.turnSeq);
@@ -149,32 +136,26 @@ export async function runFallbacks(
 
   signal?.throwIfAborted();
   const lines = await advanceOpenFallbacks(pass, crew);
-  if (lines.length === 0) {
-    signal?.throwIfAborted();
-    return;
-  }
-  await sendFallbackWakes(pass, lines);
+  if (lines.length > 0) await sendFallbackWakes(pass, lines);
   signal?.throwIfAborted();
 }
 
 type FallbackPass = {
   deps: CheckDeps;
   captain: Captain;
-  reads: Reads;
+  reads: ReturnType<typeof passReads>;
   now: number;
   signal?: AbortSignal;
 };
-
 type WakeEntry = { key: string; failedThreadId: string; line: string };
 
 function releaseClaimedNotices(deps: CheckDeps, lines: readonly WakeEntry[], now: number): void {
-  for (const entry of lines) {
+  for (const entry of lines)
     try {
       deps.store.releaseNotice(entry.key, now);
     } catch {
       // The plugin database may already be closed when a reload aborts the pass.
     }
-  }
 }
 
 async function advanceOpenFallbacks(
@@ -194,9 +175,8 @@ async function advanceOpenFallbacks(
       const line = after === null ? null : wakeLine(deps, after);
       const key = NOTICE.fallbackWake(fallback.failedThreadId);
       // Claimed first, so a pass that overlaps one past its deadline sends no second line.
-      if (line !== null && deps.store.claimNotice(key, now)) {
+      if (line !== null && deps.store.claimNotice(key, now))
         lines.push({ key, failedThreadId: fallback.failedThreadId, line });
-      }
       signal?.throwIfAborted();
     }
     return lines;
@@ -228,29 +208,20 @@ async function sendFallbackWakes(pass: FallbackPass, lines: readonly WakeEntry[]
 }
 
 /** What one pass reads at most once, on first need, for every fallback it opens or advances. */
-type Reads = {
-  pool: () => Promise<PoolView | null>;
+const passReads = (deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions) => ({
+  pool: memoOnce(() => readPool(deps.bb)),
   /** Role settings, including v1 presets before import. */
-  presets: () => Promise<RoleSource[]>;
+  presets: memoOnce(() => roleSources(deps)),
   /** Tasks' projects; rejects when Tasks does not answer. */
-  projects: () => Promise<TasksProject[]>;
+  projects: memoOnce(() => deps.tasks.listProjects()),
   /** Machines, projects and provider lists, shared by every failed thread in the pass. */
-  checks: CheckReader;
-};
-
-function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions): Reads {
-  return {
-    pool: memoOnce(() => readPool(deps.bb)),
-    presets: memoOnce(() => roleSources(deps)),
-    projects: memoOnce(() => deps.tasks.listProjects()),
-    checks: createCheckReader(deps.bb, {
-      signal,
-      totalBudgetMs: options?.totalBudgetMs ?? FALLBACK_CHECK_BUDGET_MS,
-      healthDeadlineMs: options?.healthDeadlineMs ?? FALLBACK_HEALTH_DEADLINE_MS,
-      ...(options?.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
-    }),
-  };
-}
+  checks: createCheckReader(deps.bb, {
+    signal,
+    totalBudgetMs: options?.totalBudgetMs ?? FALLBACK_CHECK_BUDGET_MS,
+    healthDeadlineMs: options?.healthDeadlineMs ?? FALLBACK_HEALTH_DEADLINE_MS,
+    deadlineMs: options?.deadlineMs,
+  }),
+});
 
 /**
  * Providers that run the Antigravity CLI (`agy`). When its account quota is
@@ -261,16 +232,6 @@ function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOpti
  * JSON-RPC error instead, which reaches the errored-thread path.
  */
 const AGY_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "acp-antigravity"]);
-
-/** A thread that ended in a failure fallback may answer: an error, or an idle agy thread. */
-function mayHaveHitLimit(thread: ListedThread): boolean {
-  if (thread.status === "error") return true;
-  return (
-    thread.status === "idle" &&
-    !thread.hasPendingInteraction &&
-    AGY_PROVIDERS.has(thread.providerId)
-  );
-}
 
 /**
  * A crew thread of a laddered role that owes a report and may have hit a
@@ -283,20 +244,22 @@ function isCandidate(
   thread: ListedThread,
   meta: CrewMetadata | null,
 ): boolean {
-  if (!mayHaveHitLimit(thread)) return false;
-  if (thread.status !== "error" && deps.store.agyJudgedAt(thread.id) === thread.updatedAt) {
+  const errored = thread.status === "error";
+  if (
+    !errored &&
+    (thread.status !== "idle" ||
+      thread.hasPendingInteraction ||
+      !AGY_PROVIDERS.has(thread.providerId) ||
+      deps.store.agyJudgedAt(thread.id) === thread.updatedAt)
+  )
     return false;
-  }
   if (
     deps.store.fallback(thread.id) !== null ||
     deps.store.noticeSeenAt(NOTICE.noFallback(thread.id, thread.updatedAt)) !== null
-  ) {
+  )
     return false;
-  }
   const role = deps.store.crewRole(thread.id);
-  if (role !== null) {
-    return role.captainId === captain.threadId && role.reportDueSince !== null;
-  }
+  if (role !== null) return role.captainId === captain.threadId && role.reportDueSince !== null;
   return !deps.store.hasCrewRow(thread.id) && meta !== null && meta.captainId === captain.threadId;
 }
 
@@ -306,11 +269,24 @@ function isCandidate(
  * turn was read.
  */
 type Verdict = { kind: "fallback" | "no" | "wait"; turnSeq: number | null };
-
 const verdict = (kind: Verdict["kind"], turnSeq: number | null = null): Verdict => ({
   kind,
   turnSeq,
 });
+
+const listLatestEvents = (
+  deps: CheckDeps,
+  threadId: string,
+  types: Parameters<CheckDeps["bb"]["sdk"]["threads"]["events"]["list"]>[0]["types"],
+  limit: string,
+  signal?: AbortSignal,
+) =>
+  withDeadline(
+    (sig) =>
+      deps.bb.sdk.threads.events.list({ threadId, types, order: "desc", limit, signal: sig }),
+    SPAWN_SDK_DEADLINE_MS,
+    signal,
+  );
 
 /**
  * `fallback` for a rate limit bb will not retry itself, or for an idle agy
@@ -327,38 +303,22 @@ async function judge(
 ): Promise<Verdict> {
   const due =
     member.crewRole?.reportDueSince ?? (member.meta === null ? null : member.thread.createdAt);
-  if (due === null) return verdict("no");
-  if (member.rows[0] !== undefined && reportedSince(member, due)) return verdict("no");
+  if (due === null || (member.rows[0] !== undefined && reportedSince(member, due)))
+    return verdict("no");
   // Never poison an unattached thread with `noFallback`: wait for reconcile when metadata is absent.
   if (member.rows[0] === undefined && member.meta === null) return verdict("wait");
   // No failed request, so nothing for provider-retry to decide: an agy quota turn falls back now.
   if (member.thread.status !== "error") return judgeAgyTurn(deps, member.thread.id, signal);
-  const [event] = await withDeadline(
-    (sig) =>
-      deps.bb.sdk.threads.events.list({
-        threadId: member.thread.id,
-        types: ["provider/error"],
-        order: "desc",
-        limit: "1",
-        signal: sig,
-      }),
-    SPAWN_SDK_DEADLINE_MS,
-    signal,
-  );
+  const [event] = await listLatestEvents(deps, member.thread.id, ["provider/error"], "1", signal);
   if (event === undefined || !isRateLimit(event.data)) return verdict("no");
   const decision = await withDeadline(
     () => readRetryDecision(deps.bb, member.thread.id),
     SPAWN_SDK_DEADLINE_MS,
     signal,
   );
-  if (
-    decision !== undefined &&
-    decision !== null &&
-    decision.observedAt >= event.createdAt - DECISION_SLACK_MS
-  ) {
+  if (decision && decision.observedAt >= event.createdAt - DECISION_SLACK_MS)
     // A queued retry is bb's to run; if it fails again the thread updates and is judged anew.
     return verdict(decision.decision.kind === "retry" ? "no" : "fallback");
-  }
   return verdict(now - event.createdAt >= RETRY_GRACE_MS ? "fallback" : "wait");
 }
 
@@ -400,9 +360,11 @@ const AGY_QUOTA_NOTICE = /^⚠ Individual quota reached\./u;
  * line counts; the same words quoted inside prose do not.
  */
 export function endsOnAgyQuotaNotice(text: string): boolean {
-  const lines = text.split("\n").filter((line) => line.trim() !== "");
-  const last = lines.at(-1);
-  return last !== undefined && AGY_QUOTA_NOTICE.test(last.trim());
+  const last = text
+    .split("\n")
+    .map((line) => line.trim())
+    .findLast(Boolean);
+  return last !== undefined && AGY_QUOTA_NOTICE.test(last);
 }
 
 /**
@@ -415,22 +377,16 @@ async function judgeAgyTurn(
   threadId: string,
   signal?: AbortSignal,
 ): Promise<Verdict> {
-  const [turn, item] = await withDeadline(
-    (sig) =>
-      deps.bb.sdk.threads.events.list({
-        threadId,
-        types: ["turn/completed", "item/completed"],
-        order: "desc",
-        limit: "2",
-        signal: sig,
-      }),
-    SPAWN_SDK_DEADLINE_MS,
+  const [turn, item] = await listLatestEvents(
+    deps,
+    threadId,
+    ["turn/completed", "item/completed"],
+    "2",
     signal,
   );
   if (turn?.type !== "turn/completed") return verdict("no");
-  const seq = turn.seq;
   // An interrupted or empty last turn has no item: the second event read is the turn before's end.
-  if (item?.type !== "item/completed") return verdict("no", seq);
+  if (item?.type !== "item/completed") return verdict("no", turn.seq);
   const completed = (item.data as { item?: { type?: unknown; text?: unknown } }).item;
   const quota =
     completed?.type === "agentMessage" &&
@@ -438,7 +394,7 @@ async function judgeAgyTurn(
     endsOnAgyQuotaNotice(completed.text);
   const floor = deps.store.agyFloorSeq(threadId);
   // A turn a closed fallback already answered is never judged again.
-  return verdict(quota && (floor === null || seq > floor) ? "fallback" : "no", seq);
+  return verdict(quota && (floor === null || turn.seq > floor) ? "fallback" : "no", turn.seq);
 }
 
 type OwnershipCheck = { kind: "ok"; bbProjectId: string } | { kind: "wait" } | { kind: "refused" };
@@ -470,7 +426,7 @@ function recordFallbackRow(
     taskKey,
     role: binding.role,
     fromRung: binding.from,
-    fromLabel: fromSpec === undefined ? binding.fromPresetName : rungLabel(fromSpec),
+    fromLabel: fromSpec ? rungLabel(fromSpec) : binding.fromPresetName,
     ...target,
     baseBranch: binding.baseBranch,
     createdAt: now,
@@ -485,9 +441,8 @@ async function ownedBbProjectId(
 ): Promise<OwnershipCheck> {
   const { deps, captain, reads, signal } = pass;
   const repo = findCaptainRepo(captain, task.key, task.projectId);
-  if (repo === undefined) {
+  if (!repo)
     return refuseFallbackOwnership(pass, member, `${task.key} is not in this Captain's repos`);
-  }
   const projects = await reads.projects().catch((error: unknown) => {
     if (signal?.aborted) throw error;
     deps.bb.log.warn(
@@ -495,7 +450,7 @@ async function ownedBbProjectId(
     );
     return null;
   });
-  if (projects === null) return { kind: "wait" };
+  if (!projects) return { kind: "wait" };
   const check = checkOwnedProject(repo, task, projects);
   return check.ok
     ? { kind: "ok", bbProjectId: check.linkedBbProjectId }
@@ -655,18 +610,19 @@ function findExistingFallbackRestart(
       member.meta?.rung === fallback.toRung
     );
   };
-  const attached = crewOnTask(crew, { id: fallback.taskId }, role).find(
-    (member) => member.thread.id !== fallback.failedThreadId && isAfterFailure(member),
-  );
-  if (attached !== undefined) return attached;
-  return crew.find(
-    (member) =>
-      member.thread.id !== fallback.failedThreadId &&
-      member.thread.status !== "error" &&
-      isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta) &&
-      member.meta?.taskId === fallback.taskId &&
-      member.meta.role === role &&
-      isAfterFailure(member),
+  return (
+    crewOnTask(crew, { id: fallback.taskId }, role).find(
+      (member) => member.thread.id !== fallback.failedThreadId && isAfterFailure(member),
+    ) ??
+    crew.find(
+      (member) =>
+        member.thread.id !== fallback.failedThreadId &&
+        member.thread.status !== "error" &&
+        isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta) &&
+        member.meta?.taskId === fallback.taskId &&
+        member.meta.role === role &&
+        isAfterFailure(member),
+    )
   );
 }
 
@@ -675,9 +631,8 @@ async function fallbackTask({ deps, captain }: FallbackPass, fallback: Fallback)
     ? await deps.tasks.forCaptain?.(captain.threadId).getTask(fallback.taskId)
     : undefined;
   if (deps.store.native && !nativeTask) throw new Error("Missing native fallback issue");
-  if (findCaptainRepo(captain, fallback.taskKey, nativeTask?.projectId) === undefined) {
+  if (findCaptainRepo(captain, fallback.taskKey, nativeTask?.projectId) === undefined)
     throw new Error(`${fallback.taskKey} is not in this Captain's repos`);
-  }
   return nativeTask;
 }
 async function restartOrRetryFallback(

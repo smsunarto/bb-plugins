@@ -43,7 +43,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-plugins/ui/select";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
 import { pruneHeaders, useHeaderHintsKey } from "./header-hints.ts";
 import { createValueStore, NO_INPUT } from "./collapsed-storage.ts";
 import {
@@ -111,8 +111,7 @@ export function adoptItem({
   PluginThreadActionItemInput<AdoptData | null>,
   "thread" | "data"
 >): PluginThreadAction | null {
-  if (data === null || data === undefined || data.captains.size === 0) return null;
-  if (data.captains.has(thread.id)) return null;
+  if (!data || data.captains.size === 0 || data.captains.has(thread.id)) return null;
   const parent = thread.parentThreadId;
   const crewOfParent =
     parent !== null && data.captains.has(parent) && data.crewOf[thread.id] === parent;
@@ -141,24 +140,23 @@ const closeAdopt = () => {
   returnFocus = null;
   adoptRequest.set(null);
   // After the dialog's own focus scope lets go on unmount.
-  if (target !== null) requestAnimationFrame(() => target.isConnected && target.focus());
+  if (target) requestAnimationFrame(() => target.isConnected && target.focus());
 };
 
 /** Renders nothing and reads nothing until an Adopt action names a thread. */
 export function AdoptOverlay() {
-  const current = adoptRequest.use();
-  if (current === null) return null;
-  return <AdoptDialog key={current.opened} threadId={current.threadId} open={current.opened} />;
+  const cur = adoptRequest.use();
+  return cur ? <AdoptDialog key={cur.opened} threadId={cur.threadId} open={cur.opened} /> : null;
 }
 
 function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
   // Keyed by the open, so the form always seeds from a read made for this open.
   const options = useCaptainQuery("adoptOptions", { threadId, open });
-  const data = options.data;
+  const { data, error } = options;
   // With one Captain there is no picker, so the description names it.
   const only = data?.captains.length === 1 ? data.captains[0]?.name : undefined;
   return (
-    <Dialog open onOpenChange={(open) => !open && closeAdopt()}>
+    <Dialog open onOpenChange={(next) => !next && closeAdopt()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Adopt into Captain</DialogTitle>
@@ -167,13 +165,13 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
             turn.
           </DialogDescription>
         </DialogHeader>
-        {data !== undefined ? (
+        {data ? (
           <AdoptForm options={data} />
-        ) : options.error !== null ? (
+        ) : error ? (
           <>
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{options.error.message}</AlertDescription>
-            </Alert>
+            <ErrorAlert role="alert" descriptionClassName="">
+              {error.message}
+            </ErrorAlert>
             <DialogFooter>
               <Button variant="outline" className={TOUCH} onClick={() => void options.refetch()}>
                 Retry
@@ -183,15 +181,16 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
         ) : (
           // The form's own shape (Task, Title, Role, buttons), so the dialog keeps its height when it loads.
           <div className="flex flex-col gap-4" aria-busy aria-label="Loading">
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="flex flex-col gap-1.5">
-                <Skeleton className="h-[1lh] w-16 rounded text-sm leading-snug motion-reduce:animate-none" />
-                <Skeleton className={`h-9 rounded-md motion-reduce:animate-none ${TOUCH}`} />
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="flex flex-col gap-1.5">
+                <StillSkeleton className="h-[1lh] w-16 rounded text-sm leading-snug" />
+                <StillSkeleton className={`h-9 rounded-md ${TOUCH}`} />
               </div>
             ))}
             <div className="flex justify-end gap-2">
-              <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
-              <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
+              {[0, 1].map((i) => (
+                <StillSkeleton key={i} className={`h-9 w-20 rounded-md ${TOUCH}`} />
+              ))}
             </div>
           </div>
         )}
@@ -205,19 +204,16 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
  * the one it is crew of already while another can take it.
  */
 function defaultCaptain(options: AdoptOptions): CaptainOption | undefined {
-  const others = options.captains.filter((captain) => captain.id !== options.current?.id);
+  const others = options.captains.filter((c) => c.id !== options.current?.id);
   const pool = others.length > 0 ? others : options.captains;
-  const own = pool.find((captain) =>
-    captain.repos.some((repo) => repo.bbProjectId === options.thread.projectId),
+  return (
+    pool.find((c) => c.repos.some((r) => r.bbProjectId === options.thread.projectId)) ?? pool[0]
   );
-  return own ?? pool[0];
 }
 
 /** The repo a new task goes in: the thread's own project's, else the Captain's first. */
-function defaultRepo(captain: CaptainOption | undefined, projectId: string): string {
-  const own = captain?.repos.find((repo) => repo.bbProjectId === projectId);
-  return own?.key ?? captain?.repos[0]?.key ?? "";
-}
+const defaultRepo = (captain: CaptainOption | undefined, projectId: string): string =>
+  captain?.repos.find((r) => r.bbProjectId === projectId)?.key ?? captain?.repos[0]?.key ?? "";
 
 const roleLabel = (options: AdoptOptions, role: Role) =>
   options.roles.find((each) => each.value === role)?.label ?? role;
@@ -230,89 +226,88 @@ type Submitted = {
   result: AdoptResult;
 };
 
+const initialFields = (options: AdoptOptions) => {
+  const captain = defaultCaptain(options);
+  return {
+    captainId: captain?.id ?? "",
+    task: NEW_TASK,
+    title: options.thread.title.slice(0, ADOPT_TITLE_MAX),
+    repo: defaultRepo(captain, options.thread.projectId),
+    role: "implement" as Role,
+    goal: "",
+  };
+};
+type AdoptFields = ReturnType<typeof initialFields>;
+
 /** What Adopt sends for the fields, and whether it may: the Captain can take it and the task is free. */
 function adoptInput(
   captain: CaptainOption,
   threadId: string,
-  task: string,
-  title: string,
-  repo: string,
-  role: Role,
-  goal: string,
+  { task, title, repo, role, goal }: AdoptFields,
   moveFrom: string | null,
 ): { input: AdoptInput; valid: boolean } {
   const creating = task === NEW_TASK;
-  const picked = captain.tasks.find((each) => each.key === task);
+  const trimmedTitle = title.trim();
+  const trimmedGoal = goal.trim();
   const free = creating
-    ? title.trim() !== "" && repo !== ""
-    : picked?.held.includes(role) === false;
+    ? trimmedTitle !== "" && repo !== ""
+    : captain.tasks.find((each) => each.key === task)?.held.includes(role) === false;
   return {
     input: {
       captainId: captain.id,
       threadId,
       role,
       task: creating
-        ? { kind: "new", projectKey: repo, title: title.trim() }
+        ? { kind: "new", projectKey: repo, title: trimmedTitle }
         : { kind: "existing", key: task },
-      ...(goal.trim() === "" ? {} : { goal: goal.trim() }),
-      ...(moveFrom === null ? {} : { moveFrom }),
+      ...(trimmedGoal ? { goal: trimmedGoal } : {}),
+      ...(moveFrom ? { moveFrom } : {}),
     },
     valid: captain.blockers.length === 0 && free,
   };
 }
 
-function AdoptForm({ options }: { options: AdoptOptions }) {
-  const [pickedCaptain, setPickedCaptain] = useState(() => defaultCaptain(options)?.id ?? "");
+function taskSelectRows(options: AdoptOptions, captain: CaptainOption, role: Role): SelectRow[] {
+  const note = `Has a live ${roleLabel(options, role)} thread`;
+  return [
+    { value: NEW_TASK, label: "New task from the thread's title" },
+    ...captain.tasks.map((each) => {
+      const held = each.held.includes(role);
+      return {
+        value: each.key,
+        label: `${each.key} · ${each.title}`,
+        disabled: held,
+        ...(held ? { note } : {}),
+      };
+    }),
+  ];
+}
+
+function useAdoptForm(options: AdoptOptions) {
+  const [fields, setFields] = useState(() => initialFields(options));
   // A Captain archived while the dialog is open falls back to the default one.
   const captain =
-    options.captains.find((each) => each.id === pickedCaptain) ?? defaultCaptain(options);
-  const [task, setTask] = useState(NEW_TASK);
-  const [title, setTitle] = useState(() => options.thread.title.slice(0, ADOPT_TITLE_MAX));
-  const [repo, setRepo] = useState(() => defaultRepo(captain, options.thread.projectId));
-  const [role, setRole] = useState<Role>("implement");
-  const [goal, setGoal] = useState("");
+    options.captains.find((each) => each.id === fields.captainId) ?? defaultCaptain(options);
   const adopt = useCaptainMutation("adopt");
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
-  const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => first.current?.focus(), []);
-
-  if (captain === undefined) {
-    return <EmptyState message="No live Captain to adopt into." />;
-  }
-  if (submitted?.result.ok === true) return <Adopted submitted={submitted} />;
-
+  const patch = (update: Partial<AdoptFields>) => setFields((cur) => ({ ...cur, ...update }));
   const pickCaptain = (id: string) => {
-    setPickedCaptain(id);
-    setTask(NEW_TASK);
-    setRepo(
-      defaultRepo(
-        options.captains.find((each) => each.id === id),
-        options.thread.projectId,
-      ),
-    );
+    const next = options.captains.find((each) => each.id === id);
+    patch({ captainId: id, task: NEW_TASK, repo: defaultRepo(next, options.thread.projectId) });
     setSubmitted(null);
   };
-  const current = options.current;
-  const moving = current !== null && current.id !== captain.id ? current : null;
-  const { input, valid } = adoptInput(
-    captain,
-    options.thread.id,
-    task,
-    title,
-    repo,
-    role,
-    goal,
-    moving?.id ?? null,
-  );
-  const ready = valid && !adopt.isPending;
-  const creating = task === NEW_TASK;
+  const moving = captain && options.current?.id !== captain.id ? options.current : null;
+  const { input, valid } = captain
+    ? adoptInput(captain, options.thread.id, fields, moving?.id ?? null)
+    : { input: null, valid: false };
   const submit = async () => {
+    if (!captain || !input) return;
     setSubmitted(null);
     // The names shown on success are the ones sent, not whatever the fields hold by then.
     const sent = {
       captainId: captain.id,
       captain: captain.name,
-      role: roleLabel(options, role),
+      role: roleLabel(options, fields.role),
       moved: moving !== null,
     };
     try {
@@ -321,23 +316,54 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
       // `adopt.error` holds the failure; the form shows it.
     }
   };
-  const blockers = submitted?.result.ok === false ? submitted.result.blockers : captain.blockers;
+  const pending = adopt.isPending;
+  const submitLabel = pending
+    ? moving
+      ? "Moving…"
+      : "Adopting…"
+    : moving
+      ? `Move to ${captain?.name ?? ""}`
+      : "Adopt";
+  return {
+    captain,
+    fields,
+    moving,
+    ready: valid && !pending && input !== null,
+    pending,
+    submitLabel,
+    error: adopt.error?.message ?? null,
+    submitted,
+    blockers:
+      submitted?.result.ok === false ? submitted.result.blockers : (captain?.blockers ?? []),
+    patch,
+    pickCaptain,
+    submit,
+  };
+}
 
+function AdoptForm({ options }: { options: AdoptOptions }) {
+  const form = useAdoptForm(options);
+  const first = useRef<HTMLButtonElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  const { captain, fields, moving, ready, pending, submitted, patch } = form;
+  if (captain === undefined) return <EmptyState message="No live Captain to adopt into." />;
+  if (submitted?.result.ok === true) return <Adopted submitted={submitted} />;
+  const multiCaptain = options.captains.length > 1;
   return (
     <form
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) void submit();
+        if (ready) void form.submit();
       }}
     >
-      <fieldset disabled={adopt.isPending} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-        {options.captains.length > 1 ? (
+      <fieldset disabled={pending} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+        {multiCaptain ? (
           <SelectField
             label="Captain"
             id="captain-adopt-captain"
             value={captain.id}
-            onChange={pickCaptain}
+            onChange={form.pickCaptain}
             focusRef={first}
             rows={options.captains.map((each) => ({ value: each.id, label: each.name }))}
           />
@@ -345,45 +371,32 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
         <SelectField
           label="Task"
           id="captain-adopt-task"
-          value={task}
-          onChange={setTask}
-          focusRef={options.captains.length > 1 ? undefined : first}
+          value={fields.task}
+          onChange={(task) => patch({ task })}
+          focusRef={multiCaptain ? undefined : first}
           description={
-            options.tasksError === null ? undefined : `Open tasks not listed: ${options.tasksError}`
+            options.tasksError ? `Open tasks not listed: ${options.tasksError}` : undefined
           }
-          rows={[
-            { value: NEW_TASK, label: "New task from the thread's title" },
-            ...captain.tasks.map((each) => {
-              const note = each.held.includes(role)
-                ? `Has a live ${roleLabel(options, role)} thread`
-                : undefined;
-              return {
-                value: each.key,
-                label: `${each.key} · ${each.title}`,
-                disabled: note !== undefined,
-                ...(note === undefined ? {} : { note }),
-              };
-            }),
-          ]}
+          rows={taskSelectRows(options, captain, fields.role)}
         />
-        {creating ? (
+        {fields.task === NEW_TASK ? (
           <>
             <KitField className="min-w-0 gap-1.5">
               <FieldLabel htmlFor="captain-adopt-title">Title</FieldLabel>
               <Input
                 id="captain-adopt-title"
                 className={TOUCH}
-                value={title}
+                value={fields.title}
                 maxLength={ADOPT_TITLE_MAX}
-                onChange={(event) => setTitle(event.target.value)}
+                onChange={(event) => patch({ title: event.target.value })}
               />
             </KitField>
             {captain.repos.length > 1 ? (
               <SelectField
                 label="Repo"
                 id="captain-adopt-repo"
-                value={repo}
-                onChange={setRepo}
+                value={fields.repo}
+                onChange={(repo) => patch({ repo })}
                 rows={captain.repos.map((each) => ({
                   value: each.key,
                   label: `${each.name} (${each.key})`,
@@ -395,8 +408,8 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
         <SelectField
           label="Role"
           id="captain-adopt-role"
-          value={role}
-          onChange={(next) => setRole(next as Role)}
+          value={fields.role}
+          onChange={(role) => patch({ role: role as Role })}
           rows={options.roles}
         />
         <KitField className="gap-1.5">
@@ -405,59 +418,55 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
           </FieldLabel>
           <Input
             id="captain-adopt-goal"
-            value={goal}
+            value={fields.goal}
             maxLength={ADOPT_GOAL_MAX}
             placeholder="Optional, such as finish the fix and open a PR"
             className={TOUCH}
-            onChange={(event) => setGoal(event.target.value.replace(/[\r\n]+/gu, " "))}
+            onChange={(event) => patch({ goal: event.target.value.replace(/[\r\n]+/gu, " ") })}
           />
           <FieldDescription data-captain-prose="">
             The Captain gets this as soon as the thread is its crew.
           </FieldDescription>
         </KitField>
       </fieldset>
-      {moving === null ? null : (
+      {moving ? (
         <Alert role="none" data-testid="captain-adopt-move">
           <AlertDescription>
             {moving.name} has this thread now. Adopting moves it to {captain.name}.
           </AlertDescription>
         </Alert>
-      )}
-      <Problems blockers={blockers} error={adopt.error?.message ?? null} />
+      ) : null}
+      <Problems blockers={form.blockers} error={form.error} />
       <DialogFooter>
         <Button type="button" variant="outline" className={TOUCH} onClick={closeAdopt}>
           Cancel
         </Button>
         <Button type="submit" className={TOUCH} disabled={!ready}>
-          {adopt.isPending
-            ? moving === null
-              ? "Adopting…"
-              : "Moving…"
-            : moving === null
-              ? "Adopt"
-              : `Move to ${captain.name}`}
+          {form.submitLabel}
         </Button>
       </DialogFooter>
     </form>
   );
 }
 
+const ADOPT_DETAIL_TEXT: Readonly<Record<string, string>> = {
+  "contract sent": "The thread has its brief.",
+  "contract on first tell": "It gets its brief with the Captain's next message.",
+};
+
 /**
  * The server's detail is the CLI's line, such as "contract on first tell; contract
  * not sent: …". Said here as what happens next, in the dialog's words.
  */
-export function adoptedDetail(detail: string): string[] {
-  return detail
+export const adoptedDetail = (detail: string): string[] =>
+  detail
     .split("; ")
-    .filter((part) => part !== "")
-    .map((part) => {
-      if (part === "contract sent") return "The thread has its brief.";
-      if (part === "contract on first tell")
-        return "It gets its brief with the Captain's next message.";
-      const notSent = /^contract not sent: (.+)$/u.exec(part);
-      return notSent ? `Its brief was not sent: ${notSent[1]}` : part;
-    });
-}
+    .filter(Boolean)
+    .map(
+      (part) =>
+        ADOPT_DETAIL_TEXT[part] ??
+        part.replace(/^contract not sent: (.+)$/u, "Its brief was not sent: $1"),
+    );
 
 function Adopted({ submitted }: { submitted: Submitted }) {
   const navigate = useBbNavigate();
@@ -488,10 +497,7 @@ function Adopted({ submitted }: { submitted: Submitted }) {
         <Button
           variant="outline"
           className={TOUCH}
-          onClick={() => {
-            closeAdopt();
-            navigate.toThread(submitted.captainId);
-          }}
+          onClick={() => (closeAdopt(), navigate.toThread(submitted.captainId))}
         >
           Open Captain
         </Button>
@@ -503,23 +509,20 @@ function Adopted({ submitted }: { submitted: Submitted }) {
   );
 }
 
-function Problems({
-  blockers,
-  error,
-}: {
+function Problems(p: {
   blockers: readonly { reason: string; fix: string }[];
   error: string | null;
 }) {
-  if (blockers.length === 0 && error === null) return null;
+  if (p.blockers.length === 0 && p.error === null) return null;
   return (
     <Alert variant="destructive" role="alert">
-      {blockers.map((blocker) => (
-        <Fragment key={blocker.reason}>
-          <AlertTitle>{blocker.reason}</AlertTitle>
-          <AlertDescription>Fix: {blocker.fix}</AlertDescription>
+      {p.blockers.map((b) => (
+        <Fragment key={b.reason}>
+          <AlertTitle>{b.reason}</AlertTitle>
+          <AlertDescription>Fix: {b.fix}</AlertDescription>
         </Fragment>
       ))}
-      {error === null ? null : <AlertTitle>{error}</AlertTitle>}
+      {p.error === null ? null : <AlertTitle>{p.error}</AlertTitle>}
     </Alert>
   );
 }
@@ -528,52 +531,47 @@ type SelectRow = { value: string; label: string; note?: string; disabled?: boole
 
 /** A labeled select whose list stays inside the window and truncates long rows. */
 function SelectField({
-  label,
-  id,
-  value,
-  onChange,
   focusRef,
-  description,
-  rows,
+  ...p
 }: {
   label: string;
   id: string;
   value: string;
   onChange: (value: string) => void;
-  focusRef?: RefObject<HTMLButtonElement | null> | undefined;
-  description?: string | undefined;
+  focusRef?: RefObject<HTMLButtonElement | null>;
+  description?: string;
   rows: readonly SelectRow[];
 }) {
   return (
     <KitField className="min-w-0 gap-1.5">
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger id={id} ref={focusRef} className={TOUCH}>
+      <FieldLabel htmlFor={p.id}>{p.label}</FieldLabel>
+      <Select value={p.value} onValueChange={p.onChange}>
+        <SelectTrigger id={p.id} ref={focusRef} className={TOUCH}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent className="max-w-[min(32rem,calc(100vw-2rem))]">
           <SelectGroup>
-            {rows.map(({ value: rowValue, label: rowLabel, note, disabled }) => (
+            {p.rows.map((row) => (
               <SelectItem
-                key={rowValue}
-                value={rowValue}
-                disabled={disabled === true}
+                key={row.value}
+                value={row.value}
+                disabled={row.disabled === true}
                 className="[&>span]:min-w-0"
               >
-                <span className="block truncate" title={rowLabel}>
-                  {rowLabel}
+                <span className="block truncate" title={row.label}>
+                  {row.label}
                 </span>
-                {note === undefined ? null : (
-                  <span className="block truncate text-xs text-muted-foreground" title={note}>
-                    {note}
+                {row.note ? (
+                  <span className="block truncate text-xs text-muted-foreground" title={row.note}>
+                    {row.note}
                   </span>
-                )}
+                ) : null}
               </SelectItem>
             ))}
           </SelectGroup>
         </SelectContent>
       </Select>
-      {description === undefined ? null : <FieldDescription>{description}</FieldDescription>}
+      {p.description ? <FieldDescription>{p.description}</FieldDescription> : null}
     </KitField>
   );
 }

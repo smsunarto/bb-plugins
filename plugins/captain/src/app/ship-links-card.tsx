@@ -13,7 +13,6 @@ import { openTitle } from "../contract/task-url.ts";
  */
 import { UrlLink, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
 import type { ReactNode, Ref } from "react";
-import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import {
   buildShipLinks,
@@ -25,7 +24,7 @@ import {
   type ShipSourceControlLink,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { BANNER_ACTION } from "./banner-dismiss.tsx";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 
@@ -35,19 +34,12 @@ import { cn } from "@bb-plugins/ui/utils";
  * on one line with its whole text in the tooltip.
  */
 const ROW_LINK = cn(
-  TAP,
-  surface.bannerHover,
-  TEXT_ACTION_PRESS,
+  BANNER_ACTION,
   "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded px-2 max-sm:pl-0 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1",
 );
 
-function SourceControlLinkItem({
-  sourceControl,
-  isPr,
-}: {
-  sourceControl: ShipSourceControlLink;
-  isPr: boolean;
-}) {
+function SourceControlLinkItem(props: { sourceControl: ShipSourceControlLink; isPr: boolean }) {
+  const { sourceControl, isPr } = props;
   const isChange = sourceControl.kind === "change";
   const heading = isChange ? "Source Control" : isPr ? "GitHub" : "GitHub compare";
   // The PR number or range repeats the path line above, so the row names only
@@ -109,14 +101,7 @@ function reviewDestination(review: ShipReviewLink): {
  * review kind and the tooltip. A message link may name its own tooltip; a
  * task link always says which task it opens. Callers give the label and look.
  */
-function ReviewAnchor({
-  review,
-  testId,
-  title,
-  className,
-  onClick,
-  children,
-}: {
+function ReviewAnchor(props: {
   review: ShipReviewLink;
   testId: string;
   title?: string;
@@ -124,6 +109,7 @@ function ReviewAnchor({
   onClick?: () => void;
   children: ReactNode;
 }) {
+  const { review, testId, title, className, onClick, children } = props;
   const destination = reviewDestination(review);
   return (
     <UrlLink
@@ -146,15 +132,7 @@ function ReviewAnchor({
  * pulls a link at the row's start or end flush with the text; an `inline`
  * link keeps the row's gap on both sides.
  */
-export function ReviewLinkItem({
-  review,
-  edge,
-  label = "Jump to review",
-  testId = "ship-jump-to-review",
-  title,
-  className,
-  onClick,
-}: {
+export function ReviewLinkItem(props: {
   review: ShipReviewLink;
   edge: ReviewLinkEdge;
   label?: string;
@@ -163,6 +141,15 @@ export function ReviewLinkItem({
   className?: string;
   onClick?: () => void;
 }) {
+  const {
+    review,
+    edge,
+    label = "Jump to review",
+    testId = "ship-jump-to-review",
+    title,
+    className,
+    onClick,
+  } = props;
   return (
     <ReviewAnchor
       review={review}
@@ -170,9 +157,7 @@ export function ReviewLinkItem({
       title={title}
       onClick={onClick}
       className={cn(
-        TAP,
-        surface.bannerHover,
-        TEXT_ACTION_PRESS,
+        BANNER_ACTION,
         EDGE_CLASS[edge],
         className,
         "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
@@ -190,15 +175,12 @@ export function ReviewLinkItem({
  * the review stays one tap away while the user writes why not to ship. Each
  * label truncates rather than wraps; on a phone the review link says Review.
  */
-export function ShipLinkGroup({
-  captainId,
-  item,
-  preview,
-}: {
+export function ShipLinkGroup(props: {
   captainId: string;
   item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task" | "shipPath" | "taskUrl">;
   preview: ShipSummary | ShipPreview | null;
 }) {
+  const { captainId, item, preview } = props;
   const { sourceControl, review } = buildShipLinks({
     captainId,
     captainProjectId: item.captainProjectId,
@@ -238,21 +220,18 @@ export function ShipLinkGroup({
 }
 
 /** A link to a PR's page on GitHub, opened in the browser rather than inside bb. */
-export function GithubPrLink({
-  pr,
-  title,
-  children,
-  ref,
-  ...anchor
-}: Omit<UrlLinkProps, "href" | "target" | "title" | "children"> & {
-  pr: ShipPullRequestLink;
-  title?: string;
-  children?: ReactNode;
-  ref?: Ref<HTMLAnchorElement>;
-  "data-testid"?: string;
-}) {
+export function GithubPrLink(
+  props: Omit<UrlLinkProps, "href" | "target" | "title" | "children"> & {
+    pr: ShipPullRequestLink;
+    title?: string;
+    children?: ReactNode;
+    ref?: Ref<HTMLAnchorElement>;
+    "data-testid"?: string;
+  },
+) {
+  const { pr, title, children, ref, ...anchor } = props;
   const name = githubPrLinkName(pr.number);
-  const props = {
+  const linkProps = {
     "aria-label": name,
     ...anchor,
     href: pr.url,
@@ -260,10 +239,8 @@ export function GithubPrLink({
     title: title ?? name,
     ref,
   } as UrlLinkProps;
-  return <UrlLink {...props}>{children ?? `PR #${pr.number}`}</UrlLink>;
+  return <UrlLink {...linkProps}>{children ?? `PR #${pr.number}`}</UrlLink>;
 }
 
 /** The accessible name every GitHub PR link carries. */
-export function githubPrLinkName(number: number): string {
-  return `Open PR #${number} on GitHub`;
-}
+export const githubPrLinkName = (number: number): string => `Open PR #${number} on GitHub`;

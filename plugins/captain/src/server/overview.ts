@@ -45,13 +45,18 @@ const RANK: Record<string, number> = { in_review: 1, in_progress: 2, todo: 3, ba
 const rankOf = (task: CaptainTaskItem) => (task.ready ? 0 : (RANK[task.status] ?? 5));
 
 /** Rank in the banner's active tasks list: errored and needs-input first, then ready and working. */
-function activeRankOf(task: CaptainTaskItem): number {
-  if (task.crew?.state === "errored") return 0;
-  if (task.crew?.state === "needs-input") return 1;
-  if (task.ready) return 2;
-  if (task.crew?.state === "working") return 3;
-  return task.status === "in_review" ? 4 : 5;
-}
+const activeRankOf = (task: CaptainTaskItem): number =>
+  task.crew?.state === "errored"
+    ? 0
+    : task.crew?.state === "needs-input"
+      ? 1
+      : task.ready
+        ? 2
+        : task.crew?.state === "working"
+          ? 3
+          : task.status === "in_review"
+            ? 4
+            : 5;
 
 type TaskScope = "open" | "active";
 /** The statuses each scope reads from Tasks. */
@@ -114,7 +119,8 @@ async function readCaptainTasks(
     read.tasks = read.tasks.filter((task) => !task.projectId || !denied.has(task.projectId));
     read.unavailable = [...new Set([...read.unavailable, ...denied.values()])];
   }
-  const mine = ownedOf(deps, captainId, read.tasks);
+  const owned = deps.store.ownedTaskIds(captainId);
+  const mine = read.tasks.filter((task) => owned.has(task.id));
   const fields = deps.issues.verdicts(mine);
   const crewOf = crewByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
@@ -169,17 +175,18 @@ function withSourceControl(
 ): CaptainTaskItem[] {
   const heads = new Map<string, string>();
   for (const task of tasks) {
-    const head = readyReviews.get(refs.get(task)!)?.head?.toLowerCase() ?? null;
-    if (isWaitingOnShip(task) && head !== null && FULL_SHA_RE.test(head)) {
-      heads.set(refs.get(task)!, head);
-    }
+    const ref = refs.get(task)!;
+    const head = readyReviews.get(ref)?.head?.toLowerCase() ?? null;
+    if (isWaitingOnShip(task) && head !== null && FULL_SHA_RE.test(head)) heads.set(ref, head);
   }
   const snapshots = deps.store.shipSnapshotsAt(captainId, heads);
   if (snapshots.size === 0) return tasks;
   return tasks.map((task) => {
-    const head = heads.get(refs.get(task)!);
-    if (head === undefined || !snapshots.has(refs.get(task)!)) return task;
-    const source = parseStoredShipSummary(snapshots.get(refs.get(task)!) ?? null, head);
+    const ref = refs.get(task)!;
+    const head = heads.get(ref);
+    const raw = head === undefined ? undefined : snapshots.get(ref);
+    if (raw === undefined) return task;
+    const source = parseStoredShipSummary(raw, head!);
     const sourceControl = buildSourceControlLink(source);
     const pr = source !== null && source.path !== "direct" ? source.pr : null;
     if (sourceControl === null && pr === null) return task;
@@ -205,20 +212,19 @@ export async function ownedTasks(
   captainId: string,
   statuses: readonly string[],
 ): Promise<OwnedTasks> {
-  const prefixes = new Set(
-    (deps.registry.get(captainId)?.repos ?? []).map((repo) => repoKey(repo)),
-  );
+  const prefixes = new Set((deps.registry.get(captainId)?.repos ?? []).map(repoKey));
   const ids = [...deps.store.ownedTaskIds(captainId)];
+  const client = deps.tasks.forCaptain?.(captainId) ?? deps.tasks;
   const tasks: TasksTask[] = [];
   for (let start = 0; start < ids.length; start += TASK_IDS_MAX) {
     const taskIds = ids.slice(start, start + TASK_IDS_MAX);
     let cursor: string | undefined;
     do {
-      const page = await (deps.tasks.forCaptain?.(captainId) ?? deps.tasks).listOpenTasks({
+      const page = await client.listOpenTasks({
         taskIds,
         statuses,
         limit: TASK_IDS_MAX,
-        ...(cursor === undefined ? {} : { cursor }),
+        ...(cursor ? { cursor } : {}),
       });
       tasks.push(
         ...page.tasks.filter((task) => deps.tasks.forCaptain || prefixes.has(taskPrefix(task.key))),
@@ -228,16 +234,6 @@ export async function ownedTasks(
   }
   return { tasks };
 }
-
-/** The tasks of a read the Captain owns, in the read's order. */
-const ownedOf = (
-  deps: Pick<CommandDeps, "store">,
-  captainId: string,
-  tasks: readonly TasksTask[],
-): TasksTask[] => {
-  const owned = deps.store.ownedTaskIds(captainId);
-  return tasks.filter((task) => owned.has(task.id));
-};
 
 type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: string[] };
 
@@ -333,12 +329,13 @@ async function scopedTasksSignature(
   scope: TaskScope,
 ): Promise<string> {
   const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
+  const owned = deps.store.ownedTaskIds(captainId);
   return [
     read.truncated ? "+" : "",
     ...read.unavailable.map((name) => `!${name}`),
-    ...ownedOf(deps, captainId, read.tasks).map(
-      (task) => `${task.key}\0${task.status}\0${task.title}\0${task.updatedAt}`,
-    ),
+    ...read.tasks
+      .filter((task) => owned.has(task.id))
+      .map((task) => `${task.key}\0${task.status}\0${task.title}\0${task.updatedAt}`),
   ].join("\n");
 }
 
@@ -347,7 +344,7 @@ function crewByTask(
   crew: readonly CrewThread[],
 ): Map<string, NonNullable<CaptainTaskItem["crew"]>> {
   const best = new Map<string, { member: CrewThread; attachedAt: string }>();
-  for (const member of crew) {
+  for (const member of crew)
     for (const row of member.rows) {
       const current = best.get(row.task.id);
       const busier =
@@ -357,11 +354,9 @@ function crewByTask(
       if (
         busier > 0 ||
         (busier === 0 && current !== undefined && row.attachedAt > current.attachedAt)
-      ) {
+      )
         best.set(row.task.id, { member, attachedAt: row.attachedAt });
-      }
     }
-  }
   return new Map(
     [...best].map(([key, { member, attachedAt }]) => {
       const reportedAt = lastReportAt(member);
@@ -384,12 +379,12 @@ function crewByTask(
 }
 
 /** When a crew thread last posted a report on any of its tasks; null when never. */
-function lastReportAt(member: CrewThread): number | null {
+const lastReportAt = (member: CrewThread): number | null => {
   const times = member.rows
     .map((row) => Date.parse(row.lastNotifyingComment?.createdAt ?? ""))
     .filter((at) => !Number.isNaN(at));
   return times.length === 0 ? null : Math.max(...times);
-}
+};
 
 /** At most this many cards; the header counts every file. */
 export const DRIVE_CARDS_MAX = 12;
@@ -465,16 +460,11 @@ async function validDriveDir(
 /** The bb server's machine, where every Drive lives: read once, again after a failure. */
 export function createPrimaryHost(deps: Pick<CommandDeps, "bb">): () => Promise<string | null> {
   let hostId: Promise<string | null> | null = null;
-  return () => {
-    hostId ??= deps.bb.sdk.system.config().then(
+  return () =>
+    (hostId ??= deps.bb.sdk.system.config().then(
       (config) => config.primaryHostId,
-      () => {
-        hostId = null;
-        return null;
-      },
-    );
-    return hostId;
-  };
+      () => ((hostId = null), null),
+    ));
 }
 
 type Listed = Omit<DriveFileItem, "excerpt">;
@@ -532,22 +522,13 @@ type Walk = { dir: string; files: Listed[]; folders: string[]; budget: number; h
 const drivePathOf = (dir: string, path: string) =>
   path === "" ? dir : join(dir, ...path.split("/"));
 
-/** Whether a path resolves inside the Drive, or is the Drive itself. */
-function inDrive(root: string, path: string): boolean {
-  try {
-    const real = realpathSync(path);
-    return real === root || isInside(root, real);
-  } catch {
-    return false;
-  }
-}
-
 /** Reads one folder's entries into the walk; false once the walk's budget is spent. */
 function readFolder(walk: Walk, folder: string): boolean {
   const path = drivePathOf(walk.dir, folder);
   let handle;
   try {
-    if (!inDrive(walk.dir, path)) return true;
+    const real = realpathSync(path);
+    if (real !== walk.dir && !isInside(walk.dir, real)) return true;
     handle = opendirSync(path);
   } catch {
     return true;
@@ -568,10 +549,7 @@ function readFolder(walk: Walk, folder: string): boolean {
 function addEntry(walk: Walk, folder: string, entry: Dirent): void {
   const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
   // Dirent types are the entry's own, never a link's target.
-  if (entry.isDirectory()) {
-    walk.folders.push(path);
-    return;
-  }
+  if (entry.isDirectory()) return void walk.folders.push(path);
   if (!entry.isFile()) return;
   const stat = lstatSync(drivePathOf(walk.dir, path), { throwIfNoEntry: false });
   if (stat?.isFile() !== true) return;
@@ -584,10 +562,10 @@ function addEntry(walk: Walk, folder: string, entry: Dirent): void {
   });
 }
 
-export async function driveSignature(deps: CommandDeps, captainId: string): Promise<string> {
+export const driveSignature = async (deps: CommandDeps, captainId: string): Promise<string> => {
   const valid = await validDriveDir(deps, captainId);
   return valid === null ? NO_DRIVE : walkDrive(valid.real).signature;
-}
+};
 
 /** How often a watched Drive is scanned for changes. */
 const DRIVE_SCAN_MS = 5_000;

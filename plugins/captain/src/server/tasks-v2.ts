@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { sleep } from "./deadline.ts";
 import {
   createTasksClient,
   TASKS_DEADLINE_MS,
@@ -38,33 +39,30 @@ function failed(code: Code, message: string, unknown = false, cause?: unknown): 
 export function recoveryFor(error: Failure["error"]) {
   if (error.code === "wrong_team") return "pause";
   if (error.outcome === "unknown") return "reconcile";
-  if (error.code === "stale_cursor") return "restart";
-  return "stop";
+  return error.code === "stale_cursor" ? "restart" : "stop";
 }
 
 function validStamp(input: Input<Method>, response: Success) {
-  if ("snapshot" in response) {
-    const stamp = response.snapshot;
-    if (
-      "consistency" in input &&
-      input.consistency === "fresh" &&
-      (!stamp.complete || stamp.freshness !== "current")
-    )
-      return false;
-    if (
-      "items" in response &&
-      (("limit" in input && response.items.length > input.limit) ||
-        (response.truncated && (stamp.complete || response.nextCursor !== null)))
-    )
-      return false;
-  }
+  if (!("snapshot" in response)) return true;
+  const stamp = response.snapshot;
+  if (
+    "consistency" in input &&
+    input.consistency === "fresh" &&
+    (!stamp.complete || stamp.freshness !== "current")
+  )
+    return false;
+  if (
+    "items" in response &&
+    (("limit" in input && response.items.length > input.limit) ||
+      (response.truncated && (stamp.complete || response.nextCursor !== null)))
+  )
+    return false;
   return true;
 }
 type PageItem = Extract<Success, { items: unknown[] }>["items"][number];
 type Bound = Pick<Input<"getTask">, "teamId" | "organizationId">;
-function scoped(input: Bound | Input<"version">, item: Bound) {
-  return item.teamId === input.teamId && item.organizationId === input.organizationId;
-}
+const scoped = (input: Bound | Input<"version">, item: Bound) =>
+  item.teamId === input.teamId && item.organizationId === input.organizationId;
 function matchesItem(input: Input<Method>, item: PageItem) {
   if ("status" in item && "filter" in input) {
     const f = input.filter;
@@ -78,41 +76,44 @@ function matchesItem(input: Input<Method>, item: PageItem) {
       (!item.parentTask || scoped(input, item.parentTask)) &&
       input.threadIds.includes(item.threadId)
     );
-  if ("body" in item && "taskId" in input) return item.taskId === input.taskId;
-  return true;
+  return !("body" in item && "taskId" in input) || item.taskId === input.taskId;
 }
+const fieldMatch = (
+  input: Record<string, unknown>,
+  target: Record<string, unknown>,
+  pairs: readonly (readonly [string, string])[],
+) => pairs.every(([k, f]) => !(k in input) || target[f] === input[k]);
+
 function matches(input: Input<Method>, response: Success) {
   if (!validStamp(input, response)) return false;
   if ("items" in response) return response.items.every((item) => matchesItem(input, item));
   if ("threadId" in input && "threadId" in response && input.threadId !== response.threadId)
     return false;
+  const raw = input as Record<string, unknown>;
   if ("comment" in response && "taskId" in input) {
     return (
       response.comment.taskId === input.taskId &&
-      (!("id" in input) || response.comment.id === input.id) &&
-      (!("commentId" in input) || response.comment.id === input.commentId)
+      fieldMatch(raw, response.comment, [
+        ["id", "id"],
+        ["commentId", "id"],
+      ])
     );
   }
-  return matchesTask(input, response);
+  if (!("teamId" in input) || !("task" in response)) return true;
+  return (
+    scoped(input, response.task) &&
+    fieldMatch(raw, response.task, [
+      ["taskId", "id"],
+      ["taskKey", "key"],
+      ["id", "id"],
+      ["status", "status"],
+    ])
+  );
 }
-function matchesTask(input: Input<Method>, response: Success) {
-  if (!("teamId" in input)) return true;
-  if ("task" in response) {
-    const task = response.task;
-    return (
-      scoped(input, task) &&
-      (!("taskId" in input) || task.id === input.taskId) &&
-      (!("taskKey" in input) || task.key === input.taskKey) &&
-      (!("id" in input) || task.id === input.id) &&
-      (!("status" in input) || task.status === input.status)
-    );
-  }
-  return true;
-}
-function contradictory(error: Failure["error"], write: boolean) {
-  if (error.code === "unknown_outcome") return !write || error.outcome !== "unknown";
-  return !write && error.outcome === "unknown";
-}
+const contradictory = (error: Failure["error"], write: boolean) =>
+  error.code === "unknown_outcome"
+    ? !write || error.outcome !== "unknown"
+    : !write && error.outcome === "unknown";
 
 async function send(bb: Host, method: Method, input: Input<Method>, outer: AbortSignal) {
   const { output, write } = contract[method];
@@ -159,19 +160,9 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
     const delay = retryAfterMs + 50 + Math.floor(Math.random() * 100);
     // Leave room for a complete 8 s wrapper response inside the same deadline.
     if (Date.now() - start + delay + 8000 > TASKS_DEADLINE_MS) return result;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        aborted,
-        new Promise<void>((resolve) => {
-          timeout = setTimeout(resolve, delay);
-        }),
-      ]);
-      signal.throwIfAborted();
-      return await attempt();
-    } finally {
-      clearTimeout(timeout);
-    }
+    await sleep(delay, signal);
+    signal.throwIfAborted();
+    return await attempt();
   } catch (cause) {
     const code = deadline.signal.aborted
       ? "timeout"
@@ -297,14 +288,9 @@ function nativeClient(bb: Host): TasksClientV2 {
 export function selectTasksClient(bb: Host, mode?: "v1", deadlineMs?: number): TasksClient;
 export function selectTasksClient(bb: Host, mode: "v2"): TasksClientV2;
 export function selectTasksClient(bb: Host, mode: "v1" | "v2" = "v1", deadlineMs?: number) {
-  switch (mode) {
-    case "v1":
-      return createTasksClient(bb, deadlineMs);
-    case "v2":
-      return nativeClient(bb);
-    default:
-      throw new Error("Unsupported Tasks mode");
-  }
+  if (mode === "v1") return createTasksClient(bb, deadlineMs);
+  if (mode === "v2") return nativeClient(bb);
+  throw new Error("Unsupported Tasks mode");
 }
 
 // Keep the single-page RPC exact. Evidence consumers discard the entire run on a gap.

@@ -27,34 +27,28 @@ const SETTABLE = ["done", "canceled"] as const;
 type Settable = (typeof SETTABLE)[number];
 
 /** A comment as `bb tasks show --json` prints it, with `source` nested. */
-function commentJson(comment: TasksComment) {
-  return {
-    id: comment.id,
-    ...(comment.parentId === undefined ? {} : { parentId: comment.parentId }),
-    body: comment.body,
-    authorName: comment.authorName,
-    createdAt: comment.createdAt ?? "",
-    source: {
-      kind: comment.kind,
-      ...(comment.threadId === null && comment.parentId === undefined
-        ? {}
-        : { threadId: comment.threadId }),
-    },
-    attachments: [...(comment.attachments ?? [])],
-  };
-}
+const commentJson = (c: TasksComment) => ({
+  id: c.id,
+  ...(c.parentId === undefined ? {} : { parentId: c.parentId }),
+  body: c.body,
+  authorName: c.authorName,
+  createdAt: c.createdAt ?? "",
+  source: {
+    kind: c.kind,
+    ...(c.threadId === null && c.parentId === undefined ? {} : { threadId: c.threadId }),
+  },
+  attachments: [...(c.attachments ?? [])],
+});
 
 /** A report from `crew_reports`: a `Final:` or `Blocked:` (`notify`) or a milestone. */
-function reportJson(report: CrewReport) {
-  return {
-    threadId: report.threadId,
-    commentId: report.commentId,
-    firstLine: report.firstLine,
-    notify: report.notify,
-    createdAt: new Date(report.createdAt).toISOString(),
-    delivery: report.delivery === null ? null : { ...report.delivery },
-  };
-}
+const reportJson = (r: CrewReport) => ({
+  threadId: r.threadId,
+  commentId: r.commentId,
+  firstLine: r.firstLine,
+  notify: r.notify,
+  createdAt: new Date(r.createdAt).toISOString(),
+  delivery: r.delivery === null ? null : { ...r.delivery },
+});
 
 /** Reports with each first line read from the comment it was posted as, kept once known. */
 function withFirstLines(
@@ -62,14 +56,13 @@ function withFirstLines(
   reports: readonly CrewReport[],
   comments: readonly TasksComment[],
 ): CrewReport[] {
-  const bodies = new Map(comments.map((comment) => [comment.id, comment.body]));
-  return reports.map((report) => {
-    if (report.firstLine !== null || report.commentId === null) return report;
-    const body = bodies.get(report.commentId);
-    if (body === undefined) return report;
+  const bodies = new Map(comments.map((c) => [c.id, c.body]));
+  return reports.map((r) => {
+    const body = r.firstLine === null && r.commentId !== null ? bodies.get(r.commentId) : undefined;
+    if (body === undefined) return r;
     const line = firstLine(body);
-    deps.store.setReportFirstLine(report.id, line);
-    return { ...report, firstLine: line };
+    deps.store.setReportFirstLine(r.id, line);
+    return { ...r, firstLine: line };
   });
 }
 
@@ -88,16 +81,16 @@ function parseStatuses(option: string | undefined): string[] {
     ...new Set(
       option
         .split(",")
-        .map((status) => status.trim().toLowerCase())
+        .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     ),
   ];
-  const unknown = asked.filter((status) => !(OPEN_STATUSES as readonly string[]).includes(status));
+  const unknown = asked.filter((s) => !(OPEN_STATUSES as readonly string[]).includes(s));
   if (asked.length > 0 && unknown.length === 0) return asked;
   refuseWith(
     asked.length === 0
       ? "--status names no status"
-      : `${unknown.map((status) => JSON.stringify(status)).join(", ")} is not an open status`,
+      : `${unknown.map((s) => JSON.stringify(s)).join(", ")} is not an open status`,
     `pass any of ${OPEN_STATUSES.join(",")}, comma-separated`,
   );
 }
@@ -115,51 +108,36 @@ export function taskListCommand(deps: CommandDeps) {
       },
       ...CAPTAIN_JSON_OPTIONS,
     },
-    run(input, ctx) {
-      const json = input.options.json;
-      return runCaptainCommand(
-        deps,
-        "captain task list",
-        ctx,
-        input.options,
-        async ({ captain }) => {
-          const statuses = parseStatuses(input.options.status);
-          const read = await tasksOrRefuse(() => ownedTasks(deps, captain.threadId, statuses));
-          const tasks = read.tasks
-            .map((task) => ({
-              key: task.key,
-              url: deps.native ? (task.url ?? null) : taskDetailUrl(task.key),
-              status: task.status,
-              priority: task.priority ?? "none",
-              title: task.title,
-              updatedAt: task.updatedAt,
-            }))
-            .sort(
-              (a, b) =>
-                rankOf(LIST_ORDER, a.status) - rankOf(LIST_ORDER, b.status) ||
-                rankOf(PRIORITIES, a.priority) - rankOf(PRIORITIES, b.priority) ||
-                (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
-            );
-          if (json) {
-            return {
-              exitCode: 0,
-              stdout: `${JSON.stringify({
-                ok: true,
-                tasks,
-                owners: "ready",
-              })}\n`,
-            };
-          }
-          const lines =
-            tasks.length === 0
-              ? [`no ${statuses.join(" or ")} tasks`]
-              : tasks.map(
-                  (task) => `${task.key}  ${task.status}  ${task.priority}  ${oneLine(task.title)}`,
-                );
-          return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
-        },
-      );
-    },
+    run: ({ options }, ctx) =>
+      runCaptainCommand(deps, "captain task list", ctx, options, async ({ captain }) => {
+        const statuses = parseStatuses(options.status);
+        const read = await tasksOrRefuse(() => ownedTasks(deps, captain.threadId, statuses));
+        const tasks = read.tasks
+          .map((t) => ({
+            key: t.key,
+            url: deps.native ? (t.url ?? null) : taskDetailUrl(t.key),
+            status: t.status,
+            priority: t.priority ?? "none",
+            title: t.title,
+            updatedAt: t.updatedAt,
+          }))
+          .sort(
+            (a, b) =>
+              rankOf(LIST_ORDER, a.status) - rankOf(LIST_ORDER, b.status) ||
+              rankOf(PRIORITIES, a.priority) - rankOf(PRIORITIES, b.priority) ||
+              (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
+          );
+        if (options.json)
+          return {
+            exitCode: 0,
+            stdout: `${JSON.stringify({ ok: true, tasks, owners: "ready" })}\n`,
+          };
+        const lines =
+          tasks.length === 0
+            ? [`no ${statuses.join(" or ")} tasks`]
+            : tasks.map((t) => `${t.key}  ${t.status}  ${t.priority}  ${oneLine(t.title)}`);
+        return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
+      }),
   });
 }
 
@@ -172,20 +150,14 @@ export function taskShowCommand(deps: CommandDeps) {
       "--json prints what bb tasks show --json does for task, attachments, pullRequests and comments (each with source.threadId), plus reports[] from Captain's own record: every report and milestone, with each wake's delivery. Fetch a listed file with bb tasks attachment get <id> --out <path>.",
     positionals: [{ ...TASK_KEY_POSITIONAL, required: false }],
     options: { ...CAPTAIN_JSON_OPTIONS, issue: ISSUE_OPTION },
-    run(input, ctx) {
-      const json = input.options.json;
-      return runCaptainCommand(
+    run: ({ positionals, options }, ctx) =>
+      runCaptainCommand(
         deps,
         "captain task show",
         ctx,
-        { ...input.options, crew: true, action: "read tasks" },
+        { ...options, crew: true, action: "read tasks" },
         async ({ captain }) => {
-          const task = await requireTask(
-            deps,
-            captain,
-            input.positionals.task ?? "",
-            input.options.issue,
-          );
+          const task = await requireTask(deps, captain, positionals.task ?? "", options.issue);
           const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
           const notes: string[] = [];
           const files = await tasksOrRefuse(async () => tasks.allAttachments?.(task.id));
@@ -207,7 +179,7 @@ export function taskShowCommand(deps: CommandDeps) {
                     .taskThreads(task.id)
                     .then((threads) =>
                       deps.issues.carryCrew(
-                        threads.map((thread) => thread.threadId),
+                        threads.map((t) => t.threadId),
                         captain.threadId,
                       ),
                     )
@@ -218,7 +190,8 @@ export function taskShowCommand(deps: CommandDeps) {
             ]),
           );
           const reports = withFirstLines(deps, deps.store.reportsOfTask(task.id), comments);
-          if (json) {
+          const stderr = notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` };
+          if (options.json) {
             return {
               exitCode: 0,
               stdout: `${JSON.stringify({
@@ -230,7 +203,7 @@ export function taskShowCommand(deps: CommandDeps) {
                 comments: comments.map(commentJson),
                 reports: reports.map(reportJson),
               })}\n`,
-              ...(notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` }),
+              ...stderr,
             };
           }
           const lines = [
@@ -239,16 +212,14 @@ export function taskShowCommand(deps: CommandDeps) {
             task.description?.trim() || "(no description)",
             "",
             `Comments (${comments.length})`,
-            ...comments.map((comment) => {
-              const files = (comment.attachments ?? []).map(
-                (file) => `${file.id} ${oneLine(file.fileName)}`,
-              );
-              return `  ${comment.createdAt ?? ""}  ${oneLine(comment.authorName)}  ${oneLine(firstLine(comment.body))}${files.length === 0 ? "" : `  [${files.join(", ")}]`}`;
+            ...comments.map((c) => {
+              const cf = (c.attachments ?? []).map((f) => `${f.id} ${oneLine(f.fileName)}`);
+              return `  ${c.createdAt ?? ""}  ${oneLine(c.authorName)}  ${oneLine(firstLine(c.body))}${cf.length === 0 ? "" : `  [${cf.join(", ")}]`}`;
             }),
             `Reports (${reports.length})`,
             ...reports.map(
-              (report) =>
-                `  ${new Date(report.createdAt).toISOString()}  ${report.threadId}  ${report.notify ? (report.delivery?.state ?? "") : "milestone"}  ${oneLine(report.firstLine ?? "")}`,
+              (r) =>
+                `  ${new Date(r.createdAt).toISOString()}  ${r.threadId}  ${r.notify ? (r.delivery?.state ?? "") : "milestone"}  ${oneLine(r.firstLine ?? "")}`,
             ),
             `Pull requests (${prs.pullRequests.length})`,
             ...prs.pullRequests.map((pr) => `  ${pr.state}  ${pr.url}  ${oneLine(pr.title)}`),
@@ -256,17 +227,12 @@ export function taskShowCommand(deps: CommandDeps) {
               ? []
               : [
                   `Attachments (${attachments.length})`,
-                  ...attachments.map((file) => `  ${file.id}  ${oneLine(file.fileName)}`),
+                  ...attachments.map((f) => `  ${f.id}  ${oneLine(f.fileName)}`),
                 ]),
           ];
-          return {
-            exitCode: 0,
-            stdout: `${lines.join("\n")}\n`,
-            ...(notes.length === 0 ? {} : { stderr: `${notes.join("\n")}\n` }),
-          };
+          return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...stderr };
         },
-      );
-    },
+      ),
   });
 }
 
@@ -288,25 +254,24 @@ export function taskStatusCommand(deps: CommandDeps) {
       },
       ...CAPTAIN_JSON_OPTIONS,
     },
-    run(input, ctx) {
-      const json = input.options.json;
-      return runCaptainCommand(
+    run: ({ positionals, options }, ctx) =>
+      runCaptainCommand(
         deps,
         "captain task status",
         ctx,
-        { ...input.options, action: "set a task's status" },
+        { ...options, action: "set a task's status" },
         async ({ captain }) => {
-          const status = input.positionals.status.trim().toLowerCase();
+          const status = positionals.status.trim().toLowerCase();
           const blockers = (SETTABLE as readonly string[]).includes(status)
             ? []
             : [
                 {
-                  reason: `${JSON.stringify(input.positionals.status)} is not a status this sets`,
+                  reason: `${JSON.stringify(positionals.status)} is not a status this sets`,
                   fix: `pass ${SETTABLE.join(" or ")}`,
                 },
               ];
           const resolved = await tasksOrRefuse(() =>
-            resolveTask(deps, captain, input.positionals.task, input.options.issue),
+            resolveTask(deps, captain, positionals.task, options.issue),
           );
           if ("blocker" in resolved) blockers.push(resolved.blocker);
           if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
@@ -319,7 +284,7 @@ export function taskStatusCommand(deps: CommandDeps) {
             }),
           );
           const notes: string[] = [];
-          const reason = input.options.reason?.trim() || null;
+          const reason = options.reason?.trim() || null;
           if (reason !== null) {
             const label = status === "done" ? "Done" : "Canceled";
             const warning = await captainCommentOnce(
@@ -343,11 +308,10 @@ export function taskStatusCommand(deps: CommandDeps) {
                 data: { status: updated.status, was: task.status, reason },
               },
             ],
-            json,
+            options.json,
             notes,
           );
         },
-      );
-    },
+      ),
   });
 }

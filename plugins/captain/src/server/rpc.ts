@@ -35,6 +35,8 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
+import type { Policy } from "./maintenance.ts";
+import { tasksFor } from "./tasks-client.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
@@ -117,30 +119,22 @@ export function registerRpc(
   const lifetime = new AbortController();
   bb.onDispose(() => lifetime.abort());
   const crewUnavailable = new Set<string>();
-  const crewRecovered = (captainId: string) => {
-    if (crewUnavailable.delete(captainId)) bb.rpc.experimental_invalidate([crewTag(captainId)]);
-  };
   const crewReads = createCrewReads(deps, (id, available) => {
     if (lifetime.signal.aborted) return;
-    if (available) crewRecovered(id);
-    else crewUnavailable.add(id);
+    if (!available) crewUnavailable.add(id);
+    else if (crewUnavailable.delete(id)) bb.rpc.experimental_invalidate([crewTag(id)]);
   });
   const readCrew = (captainId: string) => crewReads.read(captainId);
   const primaryHost = createPrimaryHost(deps);
-  const taskList =
-    <T extends { crewError: string | null }>(
-      read: (d: CommandDeps, rc: typeof readCrew, id: string) => Promise<T>,
-    ) =>
-    async ({ captainId }: { captainId: string }) => {
-      live(captainId);
-      return read(deps, readCrew, captainId);
-    };
   const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
     ...settingsHandlers(deps, live),
     ...askHandlers(deps, live),
-    tasks: taskList(captainTasks),
-    activeTasks: taskList(captainActiveTasks),
+    tasks: async ({ captainId }) => (live(captainId), captainTasks(deps, readCrew, captainId)),
+    activeTasks: async ({ captainId }) => (
+      live(captainId),
+      captainActiveTasks(deps, readCrew, captainId)
+    ),
     crew: async ({ captainId }) => {
       live(captainId);
       const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
@@ -150,14 +144,8 @@ export function registerRpc(
         ...(secretSteps.length === 0 ? {} : { secretSteps }),
       };
     },
-    crewRoster: async ({ captainId }) => {
-      live(captainId);
-      return crewRoster(deps, captainId, readCrew);
-    },
-    drive: ({ captainId }) => {
-      live(captainId);
-      return driveFiles(deps, primaryHost, captainId);
-    },
+    crewRoster: async ({ captainId }) => (live(captainId), crewRoster(deps, captainId, readCrew)),
+    drive: ({ captainId }) => (live(captainId), driveFiles(deps, primaryHost, captainId)),
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
       const counts = await Promise.all(ids.map((id) => needsYouCount(deps, id, readCrew)));
@@ -220,7 +208,7 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
     },
     captains: () => ({
       ...(deps.store.maintenance().enabled ? { maintenance: true } : {}),
-      ids: deps.store.liveCaptainIdentities().map((captain) => captain.threadId),
+      ids: deps.store.liveCaptainIdentities().map((c) => c.threadId),
     }),
     hiddenCaptains: () => ({ ids: deps.store.hiddenCaptainIds() }),
     setHidden: ({ captainId, hidden }) => {
@@ -230,16 +218,14 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
       return { hidden };
     },
     homeProjects: () => ({
-      projectIds: [
-        ...new Set(deps.store.liveCaptainIdentities().map((captain) => captain.homeProjectId)),
-      ],
+      projectIds: [...new Set(deps.store.liveCaptainIdentities().map((c) => c.homeProjectId))],
     }),
     icons: ({ keys }) => captainIcons(deps, keys),
     captainIcons: () => ({
-      captains: deps.store.liveCaptainIdentities().map((captain) => ({
-        threadId: captain.threadId,
-        name: captain.name,
-        icon: deps.store.captainIcon(captain.threadId),
+      captains: deps.store.liveCaptainIdentities().map(({ threadId, name }) => ({
+        threadId,
+        name,
+        icon: deps.store.captainIcon(threadId),
       })),
     }),
     setIcon: ({ captainId, icon }) => setCaptainIcon(deps, captainId, icon),
@@ -297,10 +283,9 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
           await dismissRow(deps, captainId, key, threadId);
           return { dismissedAt: deps.now() };
         }
-        const ask = ownedAsk(captainId, key.slice("ask:".length));
-        if (ask === null) {
+        const ask =
+          ownedAsk(captainId, key.slice("ask:".length)) ??
           refuseWith(`no ${key} on ${captainId}`, "reload the banner");
-        }
         const { ask: dismissed, warning } = await dismissAsk(deps, ask.id);
         // The Dismiss holds; the background check retries the wake.
         if (warning !== null) deps.bb.log.warn(`${ask.id} dismissal: ${warning}`);
@@ -324,10 +309,10 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       asUser(caller, "only the user walks a steps ask", () =>
         finishSteps(deps, askId).then(({ state, notes: warnings }) => ({ state, warnings })),
       ),
-    defer: ({ captainId, key, action, until }) => {
-      live(captainId);
-      return deferItem(deps, captainId, key, action, until);
-    },
+    defer: ({ captainId, key, action, until }) => (
+      live(captainId),
+      deferItem(deps, captainId, key, action, until)
+    ),
     shipReview: async ({ captainId, askId }) => {
       const captain = live(captainId);
       const ask = ownedAsk(captainId, askId);
@@ -344,8 +329,8 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     shipTaskTitle: async ({ captainId, askId }) => {
       live(captainId);
       const ask = ownedAsk(captainId, askId);
-      if (ask === null || ask.kind !== "ship" || ask.taskKey === null) return { title: null };
-      const tasks = deps.tasks.forCaptain?.(captainId) ?? deps.tasks;
+      if (ask?.kind !== "ship" || ask.taskKey === null) return { title: null };
+      const tasks = tasksFor(deps.tasks, captainId);
       const task = await (
         ask.issueId ? tasks.getTask(ask.issueId) : tasks.getTaskByKey(ask.taskKey)
       ).catch(() => null);
@@ -383,23 +368,19 @@ function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: Wat
     bb.rpc.experimental_whileWatched(method, (read, watched) => {
       const captainId =
         "input" in read ? (read.input as { captainId?: unknown } | null)?.captainId : undefined;
-      if (typeof captainId !== "string" || deps.registry.get(captainId) === null) {
-        return Promise.resolve();
-      }
-      return run(captainId, AbortSignal.any([watched, lifetime.signal]));
+      return typeof captainId === "string" && deps.registry.get(captainId) !== null
+        ? run(captainId, AbortSignal.any([watched, lifetime.signal]))
+        : Promise.resolve();
     });
 
   for (const method of ["crew", "crewRoster", "tasks", "activeTasks"] as const) {
     watchCaptain(method, async (captainId, signal) => {
-      if (deps.tasks.watchBinding) return crewWatch(captainId, signal);
-      if (method === "tasks" || method === "activeTasks") {
-        await Promise.all([
-          crewWatch(captainId, signal),
-          watchTasks(deps, captainId, signal, opts, TASK_WATCH_POLICIES[method]),
-        ]);
-        return;
-      }
-      return crewWatch(captainId, signal);
+      if (deps.tasks.watchBinding || (method !== "tasks" && method !== "activeTasks"))
+        return crewWatch(captainId, signal);
+      await Promise.all([
+        crewWatch(captainId, signal),
+        watchTasks(deps, captainId, signal, opts, TASK_WATCH_POLICIES[method]),
+      ]);
     });
   }
   // While a `drive` read is watched, scan its Drive and refresh it when it changed.
@@ -410,7 +391,7 @@ function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: Wat
       setBaseline: (signature) => deps.registry.setDriveBaseline(captainId, signature),
       signal,
       onChange: () => bb.rpc.experimental_invalidate([driveTag(captainId)]),
-      ...(opts.driveScanMs === undefined ? {} : { scanMs: opts.driveScanMs }),
+      scanMs: opts.driveScanMs,
     }),
   );
 }
@@ -502,10 +483,8 @@ async function recoverCrew(id: string, signal: AbortSignal, opts: WatchOptions) 
  * instead of failing on every tick.
  */
 function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortController) {
-  const {
-    crewPollMs,
-    crewReads: { changed },
-  } = opts;
+  const { crewPollMs, crewReads } = opts;
+  const { changed } = crewReads;
   const { bb } = deps;
   const loops = new Map<string, { watchers: number; stop: AbortController }>();
   lifetime.signal.addEventListener(
@@ -607,7 +586,7 @@ function registerEvents(
 ): void {
   const { bb } = deps;
   const linkOnIdle = createIdleLinker(deps, signal);
-  for (const event of [
+  const events = [
     "thread.created",
     "thread.active",
     "thread.idle",
@@ -616,7 +595,8 @@ function registerEvents(
     "thread.unarchived",
     "experimental_thread.parentChanged",
     "interaction.pending",
-  ] as const) {
+  ] as const;
+  for (const event of events) {
     bb.events.on(event, ({ thread }) => {
       const captain = deps.registry.get(thread.id) ?? deps.registry.get(thread.parentThreadId);
       if (captain !== null) changed(captain.threadId);
@@ -636,11 +616,11 @@ function registerEvents(
 /** A routine's live schedule as Automations last gave it. */
 type LiveSchedule = Pick<RoutineView, "automation" | "automationError" | "done" | "missed">;
 
-const liveOf = (view: RoutineView): LiveSchedule => ({
-  automation: view.automation,
-  automationError: view.automationError,
-  done: view.done,
-  missed: view.missed,
+const liveOf = ({ automation, automationError, done, missed }: RoutineView): LiveSchedule => ({
+  automation,
+  automationError,
+  done,
+  missed,
 });
 
 /**
@@ -656,7 +636,7 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
   const schedules = new Map<string, Map<string, LiveSchedule>>();
   const known = (captainId: string) => {
     let map = schedules.get(captainId);
-    if (map === undefined) schedules.set(captainId, (map = new Map()));
+    if (!map) schedules.set(captainId, (map = new Map()));
     return map;
   };
   const publish = (captainId: string) =>
@@ -687,7 +667,7 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
   const owned = (captainId: string, routineId: string): Routine => {
     live(captainId);
     const routine = deps.store.routine(routineId);
-    if (routine === null || routine.captainId !== captainId)
+    if (routine?.captainId !== captainId)
       throw new Error(`${captainId} has no routine ${routineId}`);
     return routine;
   };
@@ -708,9 +688,8 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
     async (captainId) => {
       const routines = deps.store.routinesOf(captainId);
       const map = known(captainId);
-      for (const id of map.keys()) {
-        if (!routines.some((routine) => routine.id === id)) map.delete(id);
-      }
+      const ids = new Set(routines.map((r) => r.id));
+      for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
       await Promise.all(
         routines.map(async (routine) => {
           const previous = map.get(routine.id);
@@ -739,17 +718,15 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
     },
     routineRuns: ({ captainId, routineId, limit, runId }) => {
       const routine = owned(captainId, routineId);
-      if (runId !== undefined) {
-        const found = deps.store.routineTestResult(routine.id, runId);
-        return { runs: found === null ? [] : [found] };
-      }
-      return { runs: deps.store.routineRuns(routine.id, limit ?? ROUTINE_RUNS_SHOWN) };
+      if (runId === undefined)
+        return { runs: deps.store.routineRuns(routine.id, limit ?? ROUTINE_RUNS_SHOWN) };
+      const found = deps.store.routineTestResult(routine.id, runId);
+      return { runs: found === null ? [] : [found] };
     },
     routineAction: ({ captainId, routineId, action }) =>
       rethrowRefusal(async () => {
-        const routine = owned(captainId, routineId);
         const requestedAt = deps.now();
-        const result = await deps.routines.act(routine, action);
+        const result = await deps.routines.act(owned(captainId, routineId), action);
         if (result.view === null) schedules.get(captainId)?.delete(routineId);
         else rememberWrite(result.view);
         return { runId: result.runId, requestedAt };
@@ -804,15 +781,11 @@ function changes(before: Routine, draft: RoutineDraft): Partial<RoutineFields> {
  * instance is finished: bb's stale-context error after a reload or disable,
  * or its closed database.
  */
-export function isContextGone(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return (
-    error.name === "PluginContextStaleError" ||
-    /database connection is not open|database is closed/iu.test(error.message)
-  );
-}
+export const isContextGone = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.name === "PluginContextStaleError" ||
+    /database connection is not open|database is closed/iu.test(error.message));
 type RpcName = keyof ExperimentalPluginRpcHandlersWithContext<typeof captainContract>;
-type Policy = import("./maintenance.ts").Policy;
 
 const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
   resolveAsk: "record",

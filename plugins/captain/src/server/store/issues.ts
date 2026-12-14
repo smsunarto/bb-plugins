@@ -1,5 +1,5 @@
 import { activeIssueThreadSql } from "./issue-thread-status.ts";
-import { referenceColumns } from "./references.ts";
+import { referenceColumns, sqlOps } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
 import { idList, IN_IDS, type Database } from "./migrations.ts";
 
@@ -93,25 +93,17 @@ type RawReport = Omit<CrewReport, "notify" | "delivery"> & {
 const toIssueThread = (row: RawIssueThread): IssueThread => ({ ...row, role: parseRole(row.role) });
 
 const toCrewReport = ({
-  id,
-  threadId,
-  taskId,
-  taskKey,
-  commentId,
-  firstLine,
-  notify,
-  createdAt,
   deliveryState,
   deliveryReason,
+  captainId: _c,
+  wakeText: _w,
+  attempts: _a,
+  nextAttemptAt: _n,
+  notify,
+  ...rest
 }: RawReport): CrewReport => ({
-  id,
-  threadId,
-  taskId,
-  taskKey,
-  commentId,
-  firstLine,
+  ...rest,
   notify: notify === 1,
-  createdAt,
   delivery:
     deliveryState === null
       ? null
@@ -132,261 +124,240 @@ const toOwnedReport = (row: RawReport): OwnedReport | null =>
 const asReport = (row: RawReport): OwnedReport | CrewReport =>
   toOwnedReport(row) ?? toCrewReport(row);
 
-const issueThreadValues = (b: IssueThread) =>
-  [
-    b.threadId,
-    b.taskId,
-    b.taskKey,
-    b.captainId,
-    b.role,
-    b.rung,
-    b.presetName,
-    b.liveStatus,
-    b.source,
-    b.attachedAt,
-    b.updatedAt,
-  ] as const;
+const issueThreadValues = (b: IssueThread) => [
+  b.threadId,
+  b.taskId,
+  b.taskKey,
+  b.captainId,
+  b.role,
+  b.rung,
+  b.presetName,
+  b.liveStatus,
+  b.source,
+  b.attachedAt,
+  b.updatedAt,
+];
 
-export function issuesTables(db: Database, native = false) {
-  const { idColumn, keyColumn, commentColumn } = referenceColumns(native);
-  // v2 cannot complete the old tracker's notify-parent protocol. Keep v1
-  // responsible until every pending legacy delivery is settled before cutover.
-  if (
-    native &&
-    db
-      .prepare(
-        "SELECT 1 FROM crew_reports WHERE comment_id IS NOT NULL AND delivery_state='pending' LIMIT 1",
-      )
-      .get()
-  )
-    throw new Error("Drain pending legacy crew reports in v1 before enabling native Tasks");
-  const ISSUE_THREAD_COLS = `thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
-  captain_id AS captainId, role, rung, preset_name AS presetName, live_status AS liveStatus,
-  source, attached_at AS attachedAt, updated_at AS updatedAt`;
-  const VERDICT_COLS = `${idColumn} AS taskId, ${keyColumn} AS taskKey, field, value, head, written_at AS writtenAt`;
-  const REPORT_COLS = `id, thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
-  ${commentColumn} AS commentId, first_line AS firstLine, notify, created_at AS createdAt,
-  delivery_state AS deliveryState, delivery_reason AS deliveryReason,
-  captain_id AS captainId, wake_text AS wakeText, delivery_attempts AS attempts,
-  next_attempt_at AS nextAttemptAt`;
-  const ISSUE_THREAD_INSERT = `INSERT INTO issue_threads (thread_id, ${idColumn}, ${keyColumn}, captain_id,
-  role, rung, preset_name, live_status, source, attached_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-
-  const bindStmt = db.prepare(
-    `${ISSUE_THREAD_INSERT}
-     ON CONFLICT (thread_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
-       captain_id = excluded.captain_id, role = excluded.role, rung = excluded.rung,
-       preset_name = excluded.preset_name, live_status = excluded.live_status,
-       updated_at = excluded.updated_at`,
+function reportTables(
+  db: Database,
+  { run, get }: ReturnType<typeof sqlOps>,
+  idColumn: string,
+  keyColumn: string,
+  commentColumn: string,
+) {
+  const cols = `id, thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
+    ${commentColumn} AS commentId, first_line AS firstLine, notify, created_at AS createdAt,
+    delivery_state AS deliveryState, delivery_reason AS deliveryReason,
+    captain_id AS captainId, wake_text AS wakeText, delivery_attempts AS attempts,
+    next_attempt_at AS nextAttemptAt`;
+  const from = `SELECT ${cols} FROM crew_reports WHERE ${idColumn} IS NOT NULL`;
+  const pendingWake = `${idColumn} IS NOT NULL AND notify=1 AND ${commentColumn} IS NOT NULL AND wake_text IS NOT NULL AND delivery_state = 'pending'`;
+  const byComment = db.prepare<[string], RawReport>(`${from} AND ${commentColumn} ${IN_IDS}`);
+  const reportTimes = db.prepare<[string], { threadId: string; taskId: string; at: number }>(
+    `SELECT thread_id AS threadId,${idColumn} AS taskId, MAX(MAX(created_at,COALESCE(delivery_updated_at,0))) AS at
+     FROM crew_reports WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} GROUP BY thread_id,notify,${idColumn}`,
   );
-  const mirrorStmt = db.prepare(
-    `${ISSUE_THREAD_INSERT}
-     ON CONFLICT (thread_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
-       captain_id = COALESCE(issue_threads.captain_id, excluded.captain_id),
-       role = COALESCE(issue_threads.role, excluded.role),
-       rung = COALESCE(issue_threads.rung, excluded.rung),
-       preset_name = excluded.preset_name, live_status = excluded.live_status,
-       attached_at = excluded.attached_at, updated_at = excluded.updated_at`,
+  const latest = db.prepare<[string], RawReport>(
+    `${from} AND thread_id ${IN_IDS} AND notify = 1 ORDER BY thread_id DESC, ${idColumn} DESC, created_at DESC, id DESC`,
   );
-  const threadsOfStmt = db.prepare<[string], RawIssueThread>(
-    `SELECT ${ISSUE_THREAD_COLS} FROM issue_threads WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} ORDER BY thread_id, attached_at, rowid`,
+  const byId = db.prepare<[number], RawReport>(`${from} AND id = ?`);
+  const ofTask = db.prepare<[string], RawReport>(
+    `${from} AND ${idColumn} = ? ORDER BY created_at, id`,
   );
-  const putVerdictStmt = db.prepare(
-    `INSERT INTO issue_verdicts (${idColumn}, ${keyColumn}, field, value, head, written_at, recorded_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (${idColumn}, field) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
-       written_at = CASE WHEN issue_verdicts.value = excluded.value
-         AND issue_verdicts.head IS excluded.head THEN issue_verdicts.written_at
-         ELSE excluded.written_at END,
-       value = excluded.value, head = excluded.head, recorded_at = excluded.recorded_at`,
+  const due = db.prepare<[number, number], RawReport>(
+    `SELECT ${cols} FROM crew_reports WHERE ${pendingWake} AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT ?`,
   );
-  const verdictsOfStmt = db.prepare<[string], IssueVerdict>(
-    `SELECT ${VERDICT_COLS} FROM issue_verdicts WHERE ${idColumn} ${IN_IDS} ORDER BY ${idColumn}, field`,
-  );
-  const reportsByCommentStmt = db.prepare<[string], RawReport>(
-    `SELECT ${REPORT_COLS} FROM crew_reports WHERE ${idColumn} IS NOT NULL AND ${commentColumn} ${IN_IDS}`,
-  );
-  const mirrorReportStmt = db.prepare(
-    `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
-       created_at, delivery_state, delivery_reason, delivery_updated_at)
-     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
-     ON CONFLICT (${commentColumn}) DO UPDATE SET delivery_state = excluded.delivery_state,
-       delivery_reason = excluded.delivery_reason,
-       delivery_updated_at = excluded.delivery_updated_at
-     WHERE NOT (COALESCE(crew_reports.delivery_state, '') IN ('delivered', 'undeliverable')
-         AND excluded.delivery_state IS NOT 'delivered'
-         AND excluded.delivery_state IS NOT 'undeliverable')
-       AND (crew_reports.delivery_state IS NOT excluded.delivery_state
-         OR crew_reports.delivery_reason IS NOT excluded.delivery_reason)`,
-  );
-  const reportTimesStmt = db.prepare<[string], { threadId: string; taskId: string; at: number }>(`
-    SELECT thread_id AS threadId,${idColumn} AS taskId,
-      MAX(MAX(created_at,COALESCE(delivery_updated_at,0))) AS at FROM crew_reports
-    WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} GROUP BY thread_id,notify,${idColumn}`);
-  const latestReportsStmt = db.prepare<[string], RawReport>(
-    `SELECT ${REPORT_COLS} FROM crew_reports WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} AND notify = 1
-     ORDER BY thread_id DESC, ${idColumn} DESC, created_at DESC, id DESC`,
-  );
-  const setFirstLineStmt = db.prepare(
-    `UPDATE crew_reports SET first_line = ? WHERE ${idColumn} IS NOT NULL AND id = ? AND first_line IS NULL`,
-  );
-  const postReportStmt = db.prepare<unknown[], RawReport>(
-    `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
-       created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${REPORT_COLS}`,
-  );
-  const reportByIdStmt = db.prepare<[number], RawReport>(
-    `SELECT ${REPORT_COLS} FROM crew_reports WHERE ${idColumn} IS NOT NULL AND id = ?`,
-  );
-  const reportsOfTaskStmt = db.prepare<[string], RawReport>(
-    `SELECT ${REPORT_COLS} FROM crew_reports WHERE ${idColumn} IS NOT NULL AND ${idColumn} = ? ORDER BY created_at, id`,
-  );
-  const dueReportsStmt = db.prepare<[number, number], RawReport>(
-    `SELECT ${REPORT_COLS} FROM crew_reports
-     WHERE ${idColumn} IS NOT NULL AND notify=1 AND ${commentColumn} IS NOT NULL AND next_attempt_at <= ? AND wake_text IS NOT NULL AND delivery_state = 'pending'
-     ORDER BY next_attempt_at, id LIMIT ?`,
-  );
-  const owedReportStmt = db.prepare<[], { id: number }>(
-    `SELECT id FROM crew_reports
-     WHERE ${idColumn} IS NOT NULL AND notify=1 AND ${commentColumn} IS NOT NULL AND next_attempt_at >= 0 AND wake_text IS NOT NULL AND delivery_state = 'pending'
-     ORDER BY next_attempt_at LIMIT 1`,
-  );
-  const claimReportStmt = db.prepare(
-    `UPDATE crew_reports SET next_attempt_at = ?
-     WHERE ${idColumn} IS NOT NULL AND id = ? AND delivery_attempts = ? AND next_attempt_at IS ?
-       AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
-  );
-  const settleReportStmt = db.prepare(
-    `UPDATE crew_reports SET delivery_state = ?, delivery_reason = ?, delivery_updated_at = ?,
-       delivery_attempts = delivery_attempts + ?,
-       next_attempt_at = CASE WHEN ? = 'pending' THEN next_attempt_at END
-     WHERE ${idColumn} IS NOT NULL AND id = ? AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
-  );
-
-  const updateStatus = db.prepare(`UPDATE issue_threads SET live_status = ?, updated_at = ?
-    WHERE thread_id = ? AND COALESCE(live_status, '') NOT IN ('detached', ?)`);
-  const activeThreads = db.prepare<[], { thread_id: string }>(
-    `SELECT DISTINCT thread_id FROM issue_threads WHERE ${activeIssueThreadSql}`,
+  const owed = db.prepare<[], { id: number }>(
+    `SELECT id FROM crew_reports WHERE ${pendingWake} AND next_attempt_at >= 0 ORDER BY next_attempt_at LIMIT 1`,
   );
   return {
-    setIssueThreadLiveStatus(threadId: string, liveStatus: string, at: number): number {
-      return updateStatus.run(liveStatus, at, threadId, liveStatus).changes;
-    },
-    activeIssueThreadIds(): string[] {
-      return activeThreads.all().map((row) => row.thread_id);
-    },
-    transaction: <T>(run: () => T): T => db.transaction(run)(),
-    bindIssueThread: (binding: IssueThread): void => {
-      bindStmt.run(...issueThreadValues(binding));
-    },
-    mirrorIssueThread: (binding: IssueThread): void => {
-      mirrorStmt.run(...issueThreadValues(binding));
-    },
-    retireMovedBindings(threadId: string, from: string, target: string) {
-      db.prepare(
-        "DELETE FROM issue_threads WHERE thread_id=? AND captain_id=? AND linear_issue_id<>?",
-      ).run(threadId, from, target);
-    },
-    threadsOnIssue: (taskId: string) =>
-      db
-        .prepare<[string], RawIssueThread>(
-          `SELECT ${ISSUE_THREAD_COLS} FROM issue_threads WHERE ${idColumn}=?`,
-        )
-        .all(taskId)
-        .map(toIssueThread),
-    issueThreadsOf: (threadIds: readonly string[]): IssueThread[] =>
-      threadsOfStmt.all(idList(threadIds)).map(toIssueThread),
-    putVerdict(v: IssueVerdict, at: number): void {
-      putVerdictStmt.run(v.taskId, v.taskKey, v.field, v.value, v.head, v.writtenAt, at);
-    },
-    verdictsOf(taskIds: readonly string[]): Map<string, IssueVerdict[]> {
-      const byTask = new Map<string, IssueVerdict[]>();
-      for (const verdict of verdictsOfStmt.all(idList(taskIds))) {
-        const list = byTask.get(verdict.taskId);
-        if (list) list.push(verdict);
-        else byTask.set(verdict.taskId, [verdict]);
-      }
-      return byTask;
-    },
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>
       new Map(
-        reportsByCommentStmt
-          .all(idList(commentIds))
-          .map((row) => [row.commentId ?? "", toCrewReport(row)]),
+        byComment.all(idList(commentIds)).map((row) => [row.commentId ?? "", toCrewReport(row)]),
       ),
     mirrorReport(r: CrewReportInput, at: number): void {
-      mirrorReportStmt.run(
-        r.threadId,
-        r.taskId,
-        r.taskKey,
-        r.commentId,
-        r.notify ? 1 : 0,
-        r.createdAt,
-        r.delivery?.state ?? null,
-        r.delivery?.reason ?? null,
-        r.delivery === null ? null : at,
+      run(
+        `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
+           created_at, delivery_state, delivery_reason, delivery_updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+         ON CONFLICT (${commentColumn}) DO UPDATE SET delivery_state = excluded.delivery_state,
+           delivery_reason = excluded.delivery_reason, delivery_updated_at = excluded.delivery_updated_at
+         WHERE NOT (COALESCE(crew_reports.delivery_state, '') IN ('delivered', 'undeliverable')
+             AND excluded.delivery_state IS NOT 'delivered' AND excluded.delivery_state IS NOT 'undeliverable')
+           AND (crew_reports.delivery_state IS NOT excluded.delivery_state
+             OR crew_reports.delivery_reason IS NOT excluded.delivery_reason)`,
+        [
+          r.threadId,
+          r.taskId,
+          r.taskKey,
+          r.commentId,
+          r.notify ? 1 : 0,
+          r.createdAt,
+          r.delivery?.state ?? null,
+          r.delivery?.reason ?? null,
+          r.delivery === null ? null : at,
+        ],
       );
     },
     reportTimes: (ids: readonly string[]) =>
-      reportTimesStmt.all(idList(ids)).sort((a, b) => a.at - b.at),
+      reportTimes.all(idList(ids)).sort((a, b) => a.at - b.at),
     latestReports(threadIds: readonly string[]): CrewReport[] {
-      const latest = new Map<string, CrewReport>();
-      for (const row of latestReportsStmt.all(idList(threadIds))) {
+      const seen = new Map<string, CrewReport>();
+      for (const row of latest.all(idList(threadIds))) {
         const key = `${row.threadId} ${row.taskId}`;
-        if (!latest.has(key)) latest.set(key, toCrewReport(row));
+        if (!seen.has(key)) seen.set(key, toCrewReport(row));
       }
-      return [...latest.values()];
+      return [...seen.values()];
     },
     setReportFirstLine: (id: number, firstLine: string): void => {
-      setFirstLineStmt.run(firstLine, id);
+      run(
+        `UPDATE crew_reports SET first_line = ? WHERE ${idColumn} IS NOT NULL AND id = ? AND first_line IS NULL`,
+        [firstLine, id],
+      );
     },
-    postReport(input: PostedReportInput): OwnedReport | CrewReport {
-      const { wake } = input;
-      const row = postReportStmt.get(
-        input.threadId,
-        input.taskId,
-        input.taskKey,
-        input.commentId,
-        input.firstLine,
-        wake === null ? 0 : 1,
-        input.createdAt,
-        wake === null ? null : "pending",
-        wake === null ? null : input.createdAt,
-        wake?.captainId ?? null,
-        wake?.text ?? null,
-        wake === null ? null : input.createdAt,
+    postReport(i: PostedReportInput): OwnedReport | CrewReport {
+      const { wake } = i;
+      const at = wake === null ? null : i.createdAt;
+      const row = get<RawReport>(
+        `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
+           created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${cols}`,
+        [
+          i.threadId,
+          i.taskId,
+          i.taskKey,
+          i.commentId,
+          i.firstLine,
+          wake ? 1 : 0,
+          i.createdAt,
+          wake ? "pending" : null,
+          at,
+          wake?.captainId ?? null,
+          wake?.text ?? null,
+          at,
+        ],
       );
       if (row === undefined) throw new Error("crew report not stored");
       return asReport(row);
     },
     crewReport(id: number): OwnedReport | CrewReport | null {
-      const row = reportByIdStmt.get(id);
+      const row = byId.get(id);
       return row === undefined ? null : asReport(row);
     },
-    reportsOfTask: (taskId: string): CrewReport[] =>
-      reportsOfTaskStmt.all(taskId).map(toCrewReport),
+    reportsOfTask: (taskId: string): CrewReport[] => ofTask.all(taskId).map(toCrewReport),
     dueReports: (now: number, limit: number): OwnedReport[] =>
-      dueReportsStmt.all(now, limit).flatMap((row) => toOwnedReport(row) ?? []),
-    owesReports: (): boolean => owedReportStmt.get() !== undefined,
+      due.all(now, limit).flatMap((row) => toOwnedReport(row) ?? []),
+    owesReports: (): boolean => owed.get() !== undefined,
     claimReportAttempt: (
-      claim: Pick<OwnedReport, "id" | "attempts" | "nextAttemptAt">,
+      c: Pick<OwnedReport, "id" | "attempts" | "nextAttemptAt">,
       nextAttemptAt: number,
     ): boolean =>
-      claimReportStmt.run(nextAttemptAt, claim.id, claim.attempts, claim.nextAttemptAt).changes > 0,
+      run(
+        `UPDATE crew_reports SET next_attempt_at = ? WHERE ${idColumn} IS NOT NULL AND id = ? AND delivery_attempts = ? AND next_attempt_at IS ? AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
+        [nextAttemptAt, c.id, c.attempts, c.nextAttemptAt],
+      ).changes > 0,
     settleReport: (
       id: number,
-      delivery: { state: "delivered" | "undeliverable" | "pending"; reason?: string },
+      d: { state: "delivered" | "undeliverable" | "pending"; reason?: string },
       at: number,
       sent: boolean,
     ): boolean =>
-      settleReportStmt.run(
-        delivery.state,
-        delivery.reason ?? null,
-        at,
-        sent ? 1 : 0,
-        delivery.state,
-        id,
+      run(
+        `UPDATE crew_reports SET delivery_state = ?, delivery_reason = ?, delivery_updated_at = ?,
+           delivery_attempts = delivery_attempts + ?, next_attempt_at = CASE WHEN ? = 'pending' THEN next_attempt_at END
+         WHERE ${idColumn} IS NOT NULL AND id = ? AND delivery_state = 'pending' AND wake_text IS NOT NULL`,
+        [d.state, d.reason ?? null, at, sent ? 1 : 0, d.state, id],
       ).changes > 0,
+  };
+}
+
+export function issuesTables(db: Database, native = false) {
+  const ops = sqlOps(db);
+  const { run, get, all } = ops;
+  const { idColumn, keyColumn, commentColumn } = referenceColumns(native);
+  // v2 cannot complete the old tracker's notify-parent protocol. Keep v1
+  // responsible until every pending legacy delivery is settled before cutover.
+  if (
+    native &&
+    get(
+      "SELECT 1 FROM crew_reports WHERE comment_id IS NOT NULL AND delivery_state='pending' LIMIT 1",
+    )
+  )
+    throw new Error("Drain pending legacy crew reports in v1 before enabling native Tasks");
+  const threadCols = `thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
+    captain_id AS captainId, role, rung, preset_name AS presetName, live_status AS liveStatus,
+    source, attached_at AS attachedAt, updated_at AS updatedAt`;
+  const threadInsert = `INSERT INTO issue_threads (thread_id, ${idColumn}, ${keyColumn}, captain_id,
+    role, rung, preset_name, live_status, source, attached_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  const verdictCols = `${idColumn} AS taskId, ${keyColumn} AS taskKey, field, value, head, written_at AS writtenAt`;
+  const threadsOfStmt = db.prepare<[string], RawIssueThread>(
+    `SELECT ${threadCols} FROM issue_threads WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} ORDER BY thread_id, attached_at, rowid`,
+  );
+  const verdictsOfStmt = db.prepare<[string], IssueVerdict>(
+    `SELECT ${verdictCols} FROM issue_verdicts WHERE ${idColumn} ${IN_IDS} ORDER BY ${idColumn}, field`,
+  );
+  const activeThreadsStmt = db.prepare<[], { thread_id: string }>(
+    `SELECT DISTINCT thread_id FROM issue_threads WHERE ${activeIssueThreadSql}`,
+  );
+
+  return {
+    setIssueThreadLiveStatus: (threadId: string, liveStatus: string, at: number): number =>
+      run(
+        "UPDATE issue_threads SET live_status = ?, updated_at = ? WHERE thread_id = ? AND COALESCE(live_status, '') NOT IN ('detached', ?)",
+        [liveStatus, at, threadId, liveStatus],
+      ).changes,
+    activeIssueThreadIds: (): string[] => activeThreadsStmt.all().map((row) => row.thread_id),
+    transaction: <T>(fn: () => T): T => db.transaction(fn)(),
+    bindIssueThread: (binding: IssueThread): void => {
+      run(
+        `${threadInsert} ON CONFLICT (thread_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
+           captain_id = excluded.captain_id, role = excluded.role, rung = excluded.rung,
+           preset_name = excluded.preset_name, live_status = excluded.live_status, updated_at = excluded.updated_at`,
+        issueThreadValues(binding),
+      );
+    },
+    mirrorIssueThread: (binding: IssueThread): void => {
+      run(
+        `${threadInsert} ON CONFLICT (thread_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
+           captain_id = COALESCE(issue_threads.captain_id, excluded.captain_id),
+           role = COALESCE(issue_threads.role, excluded.role), rung = COALESCE(issue_threads.rung, excluded.rung),
+           preset_name = excluded.preset_name, live_status = excluded.live_status,
+           attached_at = excluded.attached_at, updated_at = excluded.updated_at`,
+        issueThreadValues(binding),
+      );
+    },
+    retireMovedBindings(threadId: string, from: string, target: string) {
+      run("DELETE FROM issue_threads WHERE thread_id=? AND captain_id=? AND linear_issue_id<>?", [
+        threadId,
+        from,
+        target,
+      ]);
+    },
+    threadsOnIssue: (taskId: string) =>
+      all<RawIssueThread>(`SELECT ${threadCols} FROM issue_threads WHERE ${idColumn}=?`, [
+        taskId,
+      ]).map(toIssueThread),
+    issueThreadsOf: (threadIds: readonly string[]): IssueThread[] =>
+      threadsOfStmt.all(idList(threadIds)).map(toIssueThread),
+    putVerdict(v: IssueVerdict, at: number): void {
+      run(
+        `INSERT INTO issue_verdicts (${idColumn}, ${keyColumn}, field, value, head, written_at, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (${idColumn}, field) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
+           written_at = CASE WHEN issue_verdicts.value = excluded.value AND issue_verdicts.head IS excluded.head
+             THEN issue_verdicts.written_at ELSE excluded.written_at END,
+           value = excluded.value, head = excluded.head, recorded_at = excluded.recorded_at`,
+        [v.taskId, v.taskKey, v.field, v.value, v.head, v.writtenAt, at],
+      );
+    },
+    verdictsOf(taskIds: readonly string[]): Map<string, IssueVerdict[]> {
+      const byTask = new Map<string, IssueVerdict[]>();
+      for (const v of verdictsOfStmt.all(idList(taskIds))) {
+        const list = byTask.get(v.taskId);
+        if (list) list.push(v);
+        else byTask.set(v.taskId, [v]);
+      }
+      return byTask;
+    },
+    ...reportTables(db, ops, idColumn, keyColumn, commentColumn),
   };
 }

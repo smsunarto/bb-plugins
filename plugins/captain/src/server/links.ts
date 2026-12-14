@@ -40,19 +40,17 @@ export type ActionFlags = {
 export const DEFAULT_LINK_LABEL = "Open page";
 
 /** The flags a command that takes an action reads, from its parsed options. */
-export function actionFlags(options: {
-  url?: string | undefined;
-  "url-label"?: string | undefined;
-  "bb-browser"?: boolean | undefined;
-  "browser-session"?: string | undefined;
-}): ActionFlags {
-  return {
-    url: options.url,
-    urlLabel: options["url-label"],
-    bbBrowser: options["bb-browser"],
-    browserSession: options["browser-session"],
-  };
-}
+export const actionFlags = (options: {
+  url?: string;
+  "url-label"?: string;
+  "bb-browser"?: boolean;
+  "browser-session"?: string;
+}): ActionFlags => ({
+  url: options.url,
+  urlLabel: options["url-label"],
+  bbBrowser: options["bb-browser"],
+  browserSession: options["browser-session"],
+});
 
 /**
  * Refuse `--url` and `--browser-session` on a kind that takes none: only a
@@ -63,8 +61,8 @@ export function refuseActionOn(
   kind: string,
   allowed: { kind: string; noun: string },
 ): void {
-  if (flags.url === undefined && flags.browserSession === undefined) return;
-  if (kind === allowed.kind) return;
+  if ((flags.url === undefined && flags.browserSession === undefined) || kind === allowed.kind)
+    return;
   refuseWith(
     `only ${allowed.noun} takes --url or --browser-session; this is ${kind}`,
     `pass --kind ${allowed.kind} for a step only the user can do, or put the link in --detail`,
@@ -75,12 +73,10 @@ export function refuseActionOn(
 export function parseLink(flags: ActionFlags): { link: ItemLink | null; blockers: Blocker[] } {
   const blockers: Blocker[] = [];
   if (flags.url === undefined) {
-    if (flags.urlLabel !== undefined) {
+    if (flags.urlLabel !== undefined)
       blockers.push({ reason: "--url-label names a link's button", fix: "pass --url <https-url>" });
-    }
-    if (flags.bbBrowser === true) {
+    if (flags.bbBrowser === true)
       blockers.push({ reason: "--bb-browser opens a link", fix: "pass --url <https-url>" });
-    }
     return { link: null, blockers };
   }
   const check = checkLinkUrl(flags.url);
@@ -90,23 +86,18 @@ export function parseLink(flags: ActionFlags): { link: ItemLink | null; blockers
       fix: "pass an https:// URL, or http://localhost:<port>/… or http://127.0.0.1:<port>/…, which opens on the device the user clicks from",
     });
   }
-  let label: string | null = null;
-  if (flags.urlLabel !== undefined) {
-    const checked = checkLinkLabel(flags.urlLabel);
-    if (checked.ok) {
-      label = checked.label;
-    } else {
-      blockers.push({
-        reason: checked.reason,
-        fix: `write plain text of at most ${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; ${JSON.stringify(clip(stripUnsafeText(flags.urlLabel.trim()), LINK_LABEL_COLUMNS))} fits`,
-      });
-    }
+  const checked = flags.urlLabel === undefined ? null : checkLinkLabel(flags.urlLabel);
+  if (checked && !checked.ok) {
+    blockers.push({
+      reason: checked.reason,
+      fix: `write plain text of at most ${LINK_LABEL_COLUMNS} columns, such as "Sign in to Linear"; ${JSON.stringify(clip(stripUnsafeText(flags.urlLabel!.trim()), LINK_LABEL_COLUMNS))} fits`,
+    });
   }
   if (!check.ok || blockers.length > 0) return { link: null, blockers };
   return {
     link: {
       url: check.url,
-      label: label ?? DEFAULT_LINK_LABEL,
+      label: checked?.ok ? checked.label : DEFAULT_LINK_LABEL,
       bbBrowser: flags.bbBrowser === true,
     },
     blockers,
@@ -173,13 +164,8 @@ export async function openSessionsOf(
   return found;
 }
 
-const sessionRef = ({
-  id: sessionId,
-  threadId,
-  hostId,
-  backend,
-}: BrowserSession): BrowserSessionRef => ({
-  sessionId,
+const sessionRef = ({ id, threadId, hostId, backend }: BrowserSession): BrowserSessionRef => ({
+  sessionId: id,
   threadId,
   hostId,
   backend,
@@ -286,34 +272,29 @@ export async function askToReopen(
   threadId: string,
   sessionId: string,
 ): Promise<{ state: "sent" | "already" }> {
-  const refuse = (reason: string, fix: string) => new Refusal([{ reason, fix }]);
-  if (deps.registry.get(captainId) === null) {
-    throw refuse(`${captainId} is not a Captain`, "ask from a Captain thread's banner");
-  }
+  if (deps.registry.get(captainId) === null)
+    refuseWith(`${captainId} is not a Captain`, "ask from a Captain thread's banner");
   const key = NOTICE.reopenBrowser(sessionId);
   if (deps.store.noticeSentAt(key) !== null) return { state: "already" };
   const signal = AbortSignal.timeout(REOPEN_READ_DEADLINE_MS);
   const crew = await listChildren(deps.bb, captainId, false, signal);
   if (!crew.some((thread) => thread.id === threadId)) {
-    throw refuse(
+    refuseWith(
       `${threadId} is not a crew thread of this Captain`,
       "reopen the session from the thread that opened it",
     );
   }
   const read = await sessionsOf(deps.bb, threadId, SESSION_READ_DEADLINE_MS, signal);
-  if (read.error !== null) {
-    throw refuse(`browser sessions could not be read: ${read.error}`, "try again in a moment");
-  }
+  if (read.error !== null)
+    refuseWith(`browser sessions could not be read: ${read.error}`, "try again in a moment");
   const session = read.sessions.find((each) => each.id === sessionId && each.threadId === threadId);
-  if (session === undefined) {
-    throw refuse(
+  if (session === undefined)
+    refuseWith(
       `${threadId} holds no browser session ${sessionId}`,
       "ask the thread that opened it",
     );
-  }
-  if (sessionIsOpen(session, deps.now())) {
-    throw refuse(`browser session ${sessionId} is still open`, "open it from the banner instead");
-  }
+  if (sessionIsOpen(session, deps.now()))
+    refuseWith(`browser session ${sessionId} is still open`, "open it from the banner instead");
   // Claimed before the steer, so two clicks at once send one message.
   const at = deps.now();
   if (!deps.store.claimNotice(key, at)) return { state: "already" };

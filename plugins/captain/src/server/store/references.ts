@@ -3,6 +3,26 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Database } from "./migrations.ts";
 
+export function sqlOps(db: Database) {
+  const stmts = new Map<string, ReturnType<Database["prepare"]>>();
+  const stmt = (sql: string) => {
+    let s = stmts.get(sql);
+    if (!s) stmts.set(sql, (s = db.prepare<unknown[], unknown>(sql)));
+    return s as unknown as {
+      run: (...p: unknown[]) => { changes: number; lastInsertRowid: number | bigint };
+      get: (...p: unknown[]) => unknown;
+      all: (...p: unknown[]) => unknown[];
+    };
+  };
+  return {
+    run: (sql: string, params: unknown[] = []) => stmt(sql).run(...params),
+    get: <R = Record<string, unknown>>(sql: string, params: unknown[] = []) =>
+      stmt(sql).get(...params) as R | undefined,
+    all: <R = Record<string, unknown>>(sql: string, params: unknown[] = []) =>
+      stmt(sql).all(...params) as R[],
+  };
+}
+
 export function referenceColumns(native: boolean) {
   return native
     ? {
@@ -264,12 +284,12 @@ function destination(db: Database, table: string, row: Row, index: Index) {
   const dest = task.status === "migrated" ? task : null;
   check(dest || !row.busy, "active " + table + " references excluded " + task.legacyKey);
   check(!dest || !oldComment || comment, "orphan comment " + oldComment);
-  const locator = task.status === "excluded" ? JSON.stringify(task.archiveLocator) : null;
-  const issue = dest?.issueId ?? null,
-    identifier = dest?.identifier ?? null,
-    cid = dest ? (comment?.id ?? null) : null;
-
-  return { issue, identifier, locator, cid };
+  return {
+    issue: dest?.issueId ?? null,
+    identifier: dest?.identifier ?? null,
+    locator: task.status === "excluded" ? JSON.stringify(task.archiveLocator) : null,
+    cid: dest ? (comment?.id ?? null) : null,
+  };
 }
 function needsUpdate(
   row: Row,
@@ -290,7 +310,6 @@ function needsUpdate(
       !row.linear_comment_id,
     "conflicting " + table + " reference",
   );
-
   return true;
 }
 
@@ -302,34 +321,35 @@ const dimensions: Record<string, string> = {
   issue_verdicts: "field",
 };
 function referenceRows(db: Database, table: string, busy: string) {
-  const columns = [
+  const cols = [
     "rowid AS rid",
     "linear_issue_id",
     "linear_issue_key",
     "excluded_archive_locator",
-    "(" + busy + ") AS busy",
+    `(${busy}) AS busy`,
+    table === "notices" ? "key" : "task_key",
+    ...(!["asks", "notes", "notices"].includes(table) ? ["task_id"] : []),
+    ...(table === "crew_reports" ? ["comment_id"] : []),
+    ...(table === "crew_reports" || table === "notices" ? ["linear_comment_id"] : []),
+    ...(dimensions[table] ? [`${dimensions[table]} AS dimension`] : []),
   ];
-  if (table === "notices") columns.push("key");
-  else columns.push("task_key");
-  if (table !== "asks" && table !== "notes" && table !== "notices") columns.push("task_id");
-  if (table === "crew_reports") columns.push("comment_id");
-  if (table === "crew_reports" || table === "notices") columns.push("linear_comment_id");
-  const dimension = dimensions[table];
-  if (dimension) columns.push(dimension + " AS dimension");
-  return db.prepare<[], Row>(`SELECT ${columns.join(",")} FROM ${table}`).all();
+  return db.prepare<[], Row>(`SELECT ${cols.join(",")} FROM ${table}`).all();
 }
-type Destination = ReturnType<typeof destination>;
-function reserveDestination(seen: Set<string>, table: string, row: Row, dest: Destination) {
+function reserveDestination(
+  seen: Set<string>,
+  table: string,
+  row: Row,
+  dest: ReturnType<typeof destination>,
+) {
   const issue = dest?.issue ?? row.linear_issue_id;
-  const comment = dest?.cid ?? row.linear_comment_id;
   const unique =
     table === "crew_reports"
-      ? comment
+      ? (dest?.cid ?? row.linear_comment_id)
       : row.dimension !== undefined && issue
         ? JSON.stringify([row.dimension, issue])
         : null;
   if (unique == null) return;
-  check(!seen.has(unique), "duplicate native destination in " + table + " at row " + row.rid);
+  check(!seen.has(unique), `duplicate native destination in ${table} at row ${row.rid}`);
   seen.add(unique);
 }
 function migrateRows(db: Database, index: Index, apply: boolean) {
@@ -356,25 +376,32 @@ function migrateRows(db: Database, index: Index, apply: boolean) {
   if (apply) for (const write of writes) write();
   return { tables, changed: writes.length };
 }
+const INERT_COLS = [
+  ["captains", "merge_task_key"],
+  ["captains", "dream_task_key"],
+  ["issue_verdicts_carried", "task_id"],
+  ["issue_verdicts", "mirrored_at"],
+  ["issue_verdicts", "mirror_abandoned_at"],
+] as const;
 export function referenceStore(db: Database, native: boolean) {
   // Invalidate the verified index if a maintenance edit touches the sealed body.
   db.exec(`
  CREATE TRIGGER IF NOT EXISTS invalidate_manifest AFTER UPDATE ON migration_manifest BEGIN DELETE FROM migration_checkpoints; END;
  CREATE TRIGGER IF NOT EXISTS remove_manifest AFTER DELETE ON migration_manifest BEGIN DELETE FROM migration_checkpoints; END;`);
-  const marker = db.prepare<[], { digest: string }>(
-    "SELECT digest FROM migration_checkpoints JOIN migration_manifest USING(version) WHERE version=1",
-  );
-  const read = db.prepare<[], { body: string; digest: string }>(
-    "SELECT body,digest FROM migration_manifest JOIN migration_checkpoints USING(version) WHERE version=1",
-  );
-  let cache: { digest: string; index: ReturnType<typeof indexManifest> } | undefined;
+  const { run, get } = sqlOps(db);
+  const readManifest = () =>
+    get<{ body: string; digest: string }>(
+      "SELECT body,digest FROM migration_manifest JOIN migration_checkpoints USING(version) WHERE version=1",
+    );
+  let cache: { digest: string; index: Index } | undefined;
   function stored() {
-    const current = marker.get();
+    const current = get<{ digest: string }>(
+      "SELECT digest FROM migration_checkpoints JOIN migration_manifest USING(version) WHERE version=1",
+    );
     if (!current) return null;
     if (cache?.digest === current.digest) return cache.index;
-    const row = read.get();
-    if (!row) return null;
-    if (hash(row.body) !== row.digest) return null;
+    const row = readManifest();
+    if (!row || hash(row.body) !== row.digest) return null;
     cache = { digest: row.digest, index: indexManifest(schema.parse(JSON.parse(row.body))) };
     return cache.index;
   }
@@ -386,9 +413,7 @@ export function referenceStore(db: Database, native: boolean) {
       if (!index || migrateRows(db, index, false).changed)
         throw new Error("incomplete Captain mappings");
       const audit = JSON.parse(
-        db
-          .prepare<[], { audit: string }>("SELECT audit FROM migration_checkpoints WHERE version=1")
-          .get()!.audit,
+        get<{ audit: string }>("SELECT audit FROM migration_checkpoints WHERE version=1")!.audit,
       );
       if (
         audit.totalTasks !== index.ids.size ||
@@ -399,7 +424,7 @@ export function referenceStore(db: Database, native: boolean) {
       return index;
     },
     taskRef: (t: { key: string; id: string }) => (native ? t.id : t.key),
-    oldKey(k: string) {
+    oldKey: (k: string) => {
       const index = stored();
       return index ? (index.keys.get(k) ?? null) : undefined;
     },
@@ -407,43 +432,32 @@ export function referenceStore(db: Database, native: boolean) {
     migrateReferences(input: string, raw: string, apply: boolean) {
       const manifest = schema.parse(JSON.parse(input));
       const index = verify(manifest, raw);
-      const { counts } = index;
       const body = JSON.stringify(manifest);
+      const digest = hash(body);
       return db.transaction(() => {
-        const previous = read.get();
+        const previous = readManifest();
         check(
           previous ||
-            !db
-              .prepare(
-                "SELECT version FROM migration_manifest UNION SELECT version FROM migration_checkpoints",
-              )
-              .get(),
+            !get(
+              "SELECT version FROM migration_manifest UNION SELECT version FROM migration_checkpoints",
+            ),
           "incomplete migration checkpoint",
         );
         check(
-          !previous || (previous.body === body && previous.digest === hash(body)),
+          !previous || (previous.body === body && previous.digest === digest),
           "different or incomplete migration checkpoint",
         );
         const { tables, changed } = migrateRows(db, index, apply);
-        const inert: Record<string, number> = {};
-        for (const [table, col] of [
-          ["captains", "merge_task_key"],
-          ["captains", "dream_task_key"],
-          ["issue_verdicts_carried", "task_id"],
-          ["issue_verdicts", "mirrored_at"],
-          ["issue_verdicts", "mirror_abandoned_at"],
-        ] as const) {
-          inert[col === "task_id" ? table : col] = db
-            .prepare<[], { n: number }>(`SELECT count(${col}) AS n FROM ${table}`)
-            .get()!.n;
-        }
-        const audit = { ...counts, tables, inert, changed };
+        const inert = Object.fromEntries(
+          INERT_COLS.map(([t, c]) => [
+            c === "task_id" ? t : c,
+            get<{ n: number }>(`SELECT count(${c}) AS n FROM ${t}`)!.n,
+          ]),
+        );
+        const audit = { ...index.counts, tables, inert, changed };
         if (apply && !previous) {
-          db.prepare("INSERT INTO migration_manifest VALUES(1,?)").run(body);
-          db.prepare("INSERT INTO migration_checkpoints VALUES(1,?,?)").run(
-            hash(body),
-            JSON.stringify(audit),
-          );
+          run("INSERT INTO migration_manifest VALUES(1,?)", [body]);
+          run("INSERT INTO migration_checkpoints VALUES(1,?,?)", [digest, JSON.stringify(audit)]);
         }
         return audit;
       })();

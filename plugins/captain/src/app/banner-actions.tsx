@@ -4,10 +4,7 @@
  * form (a secret request, a sudo approval). Each is the item's primary button;
  * none of them answers an ask.
  */
-import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { surface } from "@bb-plugins/ui/surface";
 import {
-  experimental_useRpcMutation as useRpcMutation,
   useBbNavigate,
   useRealtimeConnectionState,
   useSdk,
@@ -16,7 +13,7 @@ import {
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { cn } from "@bb-plugins/ui/utils";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { BANNER_ACTION, StillSkeleton } from "./banner-dismiss.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import {
   BROWSER_PLUGIN_ID,
@@ -28,7 +25,7 @@ import {
   type ItemLink,
 } from "../contract/link.ts";
 import type { BlockedItem, QueueItem, SecretRequestRef } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
+import { useCaptainMutation } from "./rpc-hooks.ts";
 
 type Navigate = ReturnType<typeof useBbNavigate>;
 type Sdk = ReturnType<typeof useSdk>;
@@ -95,11 +92,10 @@ export function formSelector(
   // A plan-mode request is an `approval` interaction that bb shows as its plan review.
   if (item.plan) return FORM_SELECTORS.plan;
   const kind = item.interactionKind.toLowerCase();
-  if (kind.includes("approval")) return FORM_SELECTORS.approval;
-  if (kind.includes("question")) return FORM_SELECTORS.question;
-  if (kind.includes("plan")) return FORM_SELECTORS.plan;
-  if (kind === "plugin" || kind === "form") return FORM_SELECTORS.plugin;
-  return FORM_ROOTS;
+  for (const key of ["approval", "question", "plan"] as const) {
+    if (kind.includes(key)) return FORM_SELECTORS[key];
+  }
+  return kind === "plugin" || kind === "form" ? FORM_SELECTORS.plugin : FORM_ROOTS;
 }
 
 /** Which of a composer's forms a row's interaction shows: its kind, and its place among them. */
@@ -159,10 +155,11 @@ const FORM_POLL_MS = 100;
 function threadComposer(threadId: string, layout: SplitLayout): Element | null {
   const pane = layout?.panes.find((each) => each.threadId === threadId);
   if (pane !== undefined) {
-    const root = [...document.querySelectorAll("[data-split-pane-id]")].find(
-      (each) => each.getAttribute("data-split-pane-id") === pane.paneId,
+    return (
+      [...document.querySelectorAll("[data-split-pane-id]")]
+        .find((each) => each.getAttribute("data-split-pane-id") === pane.paneId)
+        ?.querySelector("[data-app-composer]") ?? null
     );
-    return root?.querySelector("[data-app-composer]") ?? null;
   }
   if (layout !== null || !window.location.pathname.endsWith(`/threads/${threadId}`)) return null;
   const composers = document.querySelectorAll("[data-app-composer]");
@@ -316,11 +313,7 @@ export const usePageVisible = (): boolean =>
  * is visible and connected, and by `recheck` just before the button acts.
  * Any read in this window that finds it ended ends it here at once.
  */
-export function useSessionState(ref: BrowserSessionRef | null): {
-  state: SessionState;
-  note: SessionNote;
-  recheck: (signal?: AbortSignal) => Promise<SessionRead>;
-} {
+export function useSessionState(ref: BrowserSessionRef | null) {
   const sdk = useSdk();
   const visible = usePageVisible();
   const connected = useRealtimeConnectionState() === "connected";
@@ -328,9 +321,11 @@ export function useSessionState(ref: BrowserSessionRef | null): {
   const sessionId = ref?.sessionId ?? null;
   const threadId = ref?.threadId ?? null;
   const note = useSessionNote(sessionId);
-  const keep = useCallback((id: string, state: SessionState) => {
-    setRead((current) => (current?.id === id && current.state === state ? current : { id, state }));
-  }, []);
+  const keep = useCallback(
+    (id: string, state: SessionState) =>
+      setRead((cur) => (cur?.id === id && cur.state === state ? cur : { id, state })),
+    [],
+  );
   const recheck = useCallback(
     async (signal?: AbortSignal): Promise<SessionRead> => {
       if (sessionId === null || threadId === null) return { state: "unknown", sessions: null };
@@ -343,19 +338,19 @@ export function useSessionState(ref: BrowserSessionRef | null): {
   useEffect(() => {
     if (sessionId === null || threadId === null || !visible || !connected) return;
     const stop = new AbortController();
-    const poll = async () => {
-      const result = await readSession(sdk, { sessionId, threadId }, stop.signal);
-      if (!stop.signal.aborted) keep(sessionId, result.state);
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), SESSION_RECHECK_MS);
+    const poll = () =>
+      void readSession(sdk, { sessionId, threadId }, stop.signal).then(
+        (res) => !stop.signal.aborted && keep(sessionId, res.state),
+      );
+    poll();
+    const timer = window.setInterval(poll, SESSION_RECHECK_MS);
     return () => {
       stop.abort();
       window.clearInterval(timer);
     };
   }, [sdk, sessionId, threadId, visible, connected, keep]);
   const known = sessionId !== null && read?.id === sessionId ? read.state : "checking";
-  return { state: note.ended ? "ended" : known, note, recheck };
+  return { state: (note.ended ? "ended" : known) as SessionState, note, recheck };
 }
 
 /** The label browser-automation leases its desktop tabs under. */
@@ -376,32 +371,23 @@ async function revealDesktopTab(
 ): Promise<boolean> {
   const now = Date.now();
   const open = sessions.filter(
-    (each) =>
-      each.threadId === ref.threadId && each.backend === "desktop" && sessionIsOpen(each, now),
+    (s) => s.threadId === ref.threadId && s.backend === "desktop" && sessionIsOpen(s, now),
   );
   if (open.length !== 1 || open[0]?.id !== ref.sessionId) return false;
   const browsers = sdk.experimental_desktopBrowsers;
   const { instances } = await browsers.listInstances({ hostId: ref.hostId });
   const controlled: { scope: Parameters<typeof browsers.listTabs>[0]; tabId: string }[] = [];
-  for (const instance of instances) {
+  for (const { instanceId, generation } of instances) {
     signal.throwIfAborted();
-    const scope = {
-      hostId: ref.hostId,
-      instanceId: instance.instanceId,
-      generation: instance.generation,
-      threadId: ref.threadId,
-    };
-    const { tabs } = await browsers.listTabs(scope);
-    for (const tab of tabs) {
-      if (tab.control?.controllerLabel === AUTOMATION_CONTROLLER) {
+    const scope = { hostId: ref.hostId, instanceId, generation, threadId: ref.threadId };
+    for (const tab of (await browsers.listTabs(scope)).tabs) {
+      if (tab.control?.controllerLabel === AUTOMATION_CONTROLLER)
         controlled.push({ scope, tabId: tab.tabId });
-      }
     }
   }
-  const [only, ...others] = controlled;
-  if (only === undefined || others.length > 0) return false;
+  if (controlled.length !== 1) return false;
   signal.throwIfAborted();
-  await browsers.revealTab({ ...only.scope, tabId: only.tabId });
+  await browsers.revealTab({ ...controlled[0]!.scope, tabId: controlled[0]!.tabId });
   return true;
 }
 
@@ -482,15 +468,14 @@ async function openBrowser(browser: BrowserSessionRef, ctx: DirectContext): Prom
   try {
     const signal = AbortSignal.timeout(SESSION_READ_MS * 2);
     const read = (await ctx.session?.recheck(signal)) ?? { state: "unknown", sessions: null };
-    if (read.state === "ended") {
-      ctx.tell?.(ENDED_ON_OPEN);
-      return;
-    }
+    if (read.state === "ended") return void ctx.tell?.(ENDED_ON_OPEN);
     if (browser.backend !== "desktop") return;
-    const tied =
-      read.sessions !== null &&
-      (await revealDesktopTab(browser, ctx.sdk, read.sessions, signal).catch(() => false));
-    if (!tied) ctx.tell?.(UNTIED_TAB);
+    if (
+      !read.sessions ||
+      !(await revealDesktopTab(browser, ctx.sdk, read.sessions, signal).catch(() => false))
+    ) {
+      ctx.tell?.(UNTIED_TAB);
+    }
   } finally {
     noteSession(browser.sessionId, { opening: false });
   }
@@ -541,11 +526,10 @@ export const itemBrowser = (item: QueueItem | undefined): BrowserSessionRef | nu
  * item, which keeps its buttons exactly as before.
  */
 export function directActions(item: QueueItem, ctx: DirectContext): DirectAction[] {
-  const actions: DirectAction[] = [];
   const form = item.kind === "blocked" ? formAction(item, ctx) : null;
-  if (form !== null) actions.push(form);
-  if ((item.kind === "ask" || item.kind === "note") && item.link != null) {
-    const link = item.link;
+  const actions: DirectAction[] = form ? [form] : [];
+  if ((item.kind === "ask" || item.kind === "note") && item.link) {
+    const { link } = item;
     const check = checkLinkUrl(link.url);
     if (check.ok) {
       actions.push(
@@ -560,8 +544,8 @@ export function directActions(item: QueueItem, ctx: DirectContext): DirectAction
     }
   }
   const browser = itemBrowser(item);
-  const browserAct = browser !== null ? browserAction(browser, actions.length === 0, ctx) : null;
-  if (browserAct !== null) actions.push(browserAct);
+  const browserAct = browser && browserAction(browser, actions.length === 0, ctx);
+  if (browserAct) actions.push(browserAct);
   return actions;
 }
 
@@ -575,7 +559,7 @@ export function useReopen(
   tell: (message: string) => void,
   fail: (message: string) => void,
 ): (() => void) | undefined {
-  const mutation = useRpcMutation({ contract: captainContract, method: "reopenBrowser" });
+  const mutation = useCaptainMutation("reopenBrowser");
   if (browser === null || browser.threadId === captainId) return undefined;
   return () => {
     if (sessionNoteStore.get(browser.sessionId).reopen !== undefined) return;
@@ -625,12 +609,7 @@ const STATUS_TEXT: Record<PreviewStatus, string> = {
   reconnecting: "Reconnecting…",
   unavailable: "Preview unavailable",
 };
-const PREVIEW_BUTTON = cn(
-  TAP,
-  surface.bannerHover,
-  TEXT_ACTION_PRESS,
-  "rounded-sm px-1 hover:text-foreground",
-);
+const PREVIEW_BUTTON = cn(BANNER_ACTION, "rounded-sm px-1 hover:text-foreground");
 
 /**
  * A headless session's live view, collapsible, and collapsed on a compact
@@ -692,11 +671,10 @@ export function BrowserPreview({
         if (stop.signal.aborted) return;
         // A session past its lease answers at once with no frame; it has ended.
         if (result.session.state !== "ready" || result.session.expiresAt <= Date.now()) {
-          noteSession(session.sessionId, { ended: true });
-          return;
+          return noteSession(session.sessionId, { ended: true });
         }
         failures = 0;
-        if (result.frame !== null) {
+        if (result.frame) {
           sequence.current = result.frame.sequence;
           setFrame(result.frame);
         }
@@ -704,11 +682,7 @@ export function BrowserPreview({
         wait = Math.max(0, PREVIEW_MIN_INTERVAL_MS - (Date.now() - started));
       } catch {
         if (stop.signal.aborted) return;
-        failures += 1;
-        if (failures >= PREVIEW_MAX_FAILURES) {
-          setStatus("unavailable");
-          return;
-        }
+        if (++failures >= PREVIEW_MAX_FAILURES) return setStatus("unavailable");
         // Frames stopped arriving: the view is no longer live.
         setStatus("reconnecting");
         wait = Math.min(1_000 * 2 ** failures, PREVIEW_MAX_BACKOFF_MS);
@@ -724,27 +698,24 @@ export function BrowserPreview({
   if (session.backend !== "local" || ended) return null;
   const label = frame?.title.trim() || "Headless browser";
   const live = status === "live";
-  const imgAlt = live ? `Live view of ${label}` : `Last view of ${label}`;
-  const imgClass = cn("size-full object-contain", !live && "opacity-60");
-  const showViewport = open && (frame !== null || status === "connecting");
   return (
     <figure
       data-captain-browser-preview=""
       aria-label={`Browser preview: ${label}`}
       className="m-0 flex min-w-0 flex-col gap-1"
     >
-      {showViewport ? (
-        <div className="relative w-full max-w-md overflow-hidden rounded-md border border-border bg-muted aspect-video">
+      {open && (frame !== null || status === "connecting") ? (
+        <div className="relative aspect-video w-full max-w-md overflow-hidden rounded-md border border-border bg-muted">
           {frame ? (
             <img
-              alt={imgAlt}
+              alt={`${live ? "Live" : "Last"} view of ${label}`}
               src={`data:${frame.mimeType};base64,${frame.data}`}
               width={frame.width}
               height={frame.height}
-              className={imgClass}
+              className={cn("size-full object-contain", !live && "opacity-60")}
             />
           ) : (
-            <Skeleton aria-hidden className="size-full rounded-none motion-reduce:animate-none" />
+            <StillSkeleton aria-hidden className="size-full rounded-none" />
           )}
         </div>
       ) : null}
