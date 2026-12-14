@@ -1,3 +1,4 @@
+import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { grid } from "../../lib/inbox-window";
 import { requestNewThread } from "../../lib/new-thread";
 import { RailMenuContent, RailSubContent } from "./rail-menu";
@@ -39,6 +40,15 @@ export function onRail(item: Item, value: unknown) {
   const mode = visibility(value, item.id);
   return mode === "Always show" || (mode === "When badged" && item.badge !== null);
 }
+
+function headerWidths(controlSize: number, coarse: boolean) {
+  // Only the controls grow to the coarse .gtd-tile minimum. The logo keeps
+  // the host size and needs one gap plus two grid units of leading space.
+  const tile = coarse ? Math.max(44, controlSize) : controlSize;
+  const optionsWidth = tile * 2 + grid;
+  return { tile, optionsWidth, logoWidth: optionsWidth + controlSize + 3 * grid };
+}
+
 export function RailHeader({
   width,
   controlSize,
@@ -52,8 +62,9 @@ export function RailHeader({
   const sdk = useSdk();
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const { tile, optionsWidth, logoWidth } = headerWidths(controlSize, usePointerCoarse());
   // bb replaces this header together with the inbox for pages with a sidebar.
-  if (isCompactViewport || width < controlSize) return null;
+  if (isCompactViewport || width < tile) return null;
   async function save(patch: Record<string, string | boolean>) {
     setSaving(true);
     try {
@@ -70,7 +81,7 @@ export function RailHeader({
   return (
     <div className="flex w-full min-w-0 items-center justify-end gap-1">
       {/* get-bb/bb apps/web/public/brand/bb-logo-flat-black.svg, tinted by the theme. */}
-      {width >= controlSize * 3 + 4 * grid && (
+      {width >= logoWidth && (
         <svg
           className="pointer-events-none mr-auto shrink-0 text-foreground"
           style={{ marginLeft: 2 * grid }}
@@ -86,7 +97,7 @@ export function RailHeader({
           />
         </svg>
       )}
-      {width >= controlSize * 2 + grid && (
+      {width >= optionsWidth && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
