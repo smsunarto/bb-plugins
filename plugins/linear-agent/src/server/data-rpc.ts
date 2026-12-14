@@ -656,6 +656,7 @@ export function registerDataRpc(
   bb.rpc.register(dataContract, handlers, { experimental_discoverable: false });
   return {
     handlers,
+    headroom: (org: string) => runtime.run(Linear.use((l) => l.dataHeadroom(org))),
     // Deliberately private to the CLI. Check the current owner before cleanup.
     async archive(
       input: Pick<DataInput<"dataIssueUpdate">, "organizationId" | "teamId" | "issueId">,

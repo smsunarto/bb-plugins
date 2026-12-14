@@ -951,7 +951,8 @@ test.each([
 });
 
 async function probe(
-  mode: "success" | "no costs" | "stall" | "missing" | "lost" | "archive failure",
+  mode: "success" | "no costs" | "stall" | "missing" | "lost" | "archive failure" | "partial",
+  prior = 0,
 ) {
   const clock = { now: T0 };
   let row = { ...issue, archivedAt: null as string | null };
@@ -1017,6 +1018,7 @@ async function probe(
       return { result: { success: mode !== "archive failure" } };
     }
     if (query.includes("commentCreate(")) {
+      if (mode === "partial" && comments.length === 2) return { result: { success: false } };
       const c = {
         ...comment,
         id: crypto.randomUUID(),
@@ -1053,6 +1055,8 @@ async function probe(
   const { store, harness } = await loadPlugin({ clock, fetch });
   cleanups.push(() => harness.lifecycle.dispose());
   seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
+  for (let i = 0; i < prior; i++)
+    await harness.behavior.callRpc("dataTeams", samples.dataTeams, caller);
   const result = await harness.behavior.runCli(
     mode === "archive failure" ? [...probeArgs, "--comments", "1"] : probeArgs,
   );
@@ -1066,6 +1070,9 @@ test("data-probe measures the actual v1.1 reads, writes and backward pages", asy
   expect(exit).toBe(0);
   expect(archived).toEqual([row.id]);
   expect(report.issues100Over5000).toBe(true);
+  expect(
+    report.calls.filter((c: { call: string }) => c.call.startsWith("dataIssue.")),
+  ).toHaveLength(3);
   expect(report.calls).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -1151,9 +1158,53 @@ test("data-probe reports cleanup failure and honors the comment count", async ()
   expect(exit).toBe(1);
 });
 
-test("absent costs leave room for cleanup under the conservative gate", async () => {
-  const { report, archived, row } = await probe("no costs");
+test.each([0, 15])("headerless probe drains and archives after %i prior calls", async (prior) => {
+  const { report, archived, row } = await probe("no costs", prior);
   expect(report.issues100Over5000).toBeNull();
   expect(report.pagination.error).toContain("complexity");
+  expect(report.pagination.createdCount).toBeGreaterThan(0);
+  expect(report.pagination).toMatchObject({
+    pagesFetched: 1,
+    missingNumbers: [],
+    uniqueReturnedCount: report.pagination.createdCount,
+  });
+  expect(report.authorship.dataComments).toEqual(report.authorship.dataComment);
+  expect(report.calls).toContainEqual(
+    expect.objectContaining({ call: "dataComments", complexityPresent: false }),
+  );
   expect(archived).toEqual([row.id]);
+  expect(report.cleanup[0].archived).toBe(true);
+  expect(report.reads.archived.dataIssue.ok).toBe(true);
+});
+test("probe refuses before writing when the shared gate cannot cover cleanup", async () => {
+  const { report, fetch, exit } = await probe("no costs", 111);
+  expect(exit).toBe(1);
+  expect(report.error).toContain("dataIssueCreate: shared");
+  expect(
+    fetch.mock.calls.some(([, init]) => JSON.parse(init.body).query.startsWith("mutation")),
+  ).toBe(false);
+});
+test("a partial comment failure preserves the error and drains confirmed comments", async () => {
+  const { report } = await probe("partial");
+  expect(report.pagination).toMatchObject({
+    createdCount: 2,
+    error: "rejected",
+    pagesFetched: 1,
+    uniqueReturnedCount: 2,
+    missingNumbers: [],
+  });
+  expect(report.error).toBe("dataCommentCreate: rejected");
+  expect(report.cleanup[0].archived).toBe(true);
+});
+test("shared headroom reflects request count, updated charges and expiry without spending", () => {
+  const gate = new RateGate({ load: () => null, save: () => {} });
+  for (let i = 0; i < 1499; i++) {
+    const observe = gate.admitData("org", i * 1100, false);
+    if (typeof observe !== "function") throw new Error("unexpected throttle");
+    observe(new Headers({ "x-complexity": "1" }));
+  }
+  expect(gate.dataHeadroom("org", 1700000)).toBe(1);
+  expect(gate.dataHeadroom("org", 1700000)).toBe(1);
+  expect(gate.dataHeadroom("other", 1700000)).toBe(120);
+  expect(gate.dataHeadroom("org", 5400000)).toBe(120);
 });

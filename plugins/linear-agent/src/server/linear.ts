@@ -120,6 +120,7 @@ export class Linear extends Context.Service<
       schema: S,
       admission?: RequestOptions,
     ): Effect.Effect<S["Type"], LinearCallError>;
+    dataHeadroom(organizationId: string): Effect.Effect<number>;
     /** Smoke test: the app user the workspace's token acts as. */
     viewer(organizationId: string): Effect.Effect<{ id: string; name: string }, LinearCallError>;
   }
@@ -459,6 +460,7 @@ export class Linear extends Context.Service<
           );
 
         return Linear.of({
+          dataHeadroom: (org) => Effect.sync(() => gate.dataHeadroom(org, now())),
           startInstall,
           denyInstall: (state) => Effect.sync(() => store.takeOAuthState(state, now()) !== null),
           completeInstall,

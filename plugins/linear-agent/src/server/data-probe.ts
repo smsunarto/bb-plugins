@@ -77,10 +77,20 @@ function required<T>(result: { ok: true; value: T } | { ok: false; code: string 
   return result.value;
 }
 
+function reason(error: unknown) {
+  const parsed = failure.safeParse(error);
+  return parsed.success
+    ? parsed.data.code
+    : error instanceof ProbeFailure
+      ? error.message
+      : "failed";
+}
+
 export async function dataProbe(data: ProbeData, key: string, confirm: string, count: number) {
   const teamKey = key.trim().toUpperCase();
   const calls: ReturnType<typeof measurement>[] = [];
-  let observedPoints = 0;
+  // Owner check, archive, then both archived reads.
+  const cleanupCalls = 4;
   const cleanup: { issueId: string; archived: boolean; error: string | null }[] = [];
   const pagination = {
     createdCount: 0,
@@ -118,23 +128,12 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
       experimental_caller: { kind: "plugin", pluginId: "linear-agent" } as const,
       experimental_signal: new AbortController().signal,
       observe: (endpoint: string, headers: Headers) => {
-        const sample = measurement(call, endpoint, headers);
-        calls.push(sample);
-        const points = Number(sample["x-complexity"]);
-        observedPoints += points > 0 && Number.isFinite(points) ? points : 10000;
+        calls.push(measurement(call, endpoint, headers));
       },
     };
   }
   function record(result: { ok: boolean; code?: string }) {
     if (!result.ok) report.failures[current] = result.code ?? "failed";
-  }
-  function reason(error: unknown) {
-    const parsed = failure.safeParse(error);
-    return parsed.success
-      ? parsed.data.code
-      : error instanceof ProbeFailure
-        ? error.message
-        : "failed";
   }
   async function resolveTeam() {
     const { organizations } = required(api.dataWorkspaces({}, ctx(current)));
@@ -170,7 +169,7 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
     const issueId = crypto.randomUUID();
     const target = { ...team, issueId };
     async function reads(label: string, id: string) {
-      report.reads[label] = {
+      const snapshot = {
         id,
         dataIssues: await api.dataIssues(
           { ...team, ids: [id], first: 100 },
@@ -178,6 +177,12 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
         ),
         dataIssue: await api.dataIssue({ ...team, id }, ctx("dataIssue." + label)),
       };
+      report.reads[label] = snapshot;
+      return snapshot.dataIssue;
+    }
+    async function requireRoom(callsBeforeCleanup: number) {
+      if ((await data.headroom(organizationId)) < cleanupCalls + callsBeforeCleanup)
+        throw new ProbeFailure("shared request or complexity budget reserved for cleanup");
     }
     record(await api.dataStateMap(team, ctx("dataStateMap")));
     for (const first of [100, 50]) {
@@ -186,6 +191,9 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
     const cost = calls.findLast((c) => c.call === "dataIssues.first100")?.["x-complexity"];
     if (cost && Number.isFinite(Number(cost))) report.issues100Over5000 = Number(cost) > 5000;
     await reads("missing", crypto.randomUUID());
+    current = "dataIssueCreate";
+    // Create (2), fresh reads (2), update (2), both attachments (2).
+    await requireRoom(8);
     const created = await api.dataIssueCreate(
       {
         ...team,
@@ -200,8 +208,7 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
         report.error = "dataIssueCreate: " + created.code;
         return report;
       }
-      await reads("fresh", issueId);
-      const issue = await api.dataIssue({ ...team, id: issueId }, ctx("dataIssue.markdown"));
+      const issue = await reads("fresh", issueId);
       record(issue);
       if (issue.ok) report.markdown.issue = compare(markdown, issue.value.description);
       record(
@@ -235,10 +242,8 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
       let previous = 0;
       try {
         for (let n = 1; n <= count; n++) {
-          // Without x-complexity, 120 requests exhaust the entire hourly
-          // allowance. Leave room for a page, archive and verification.
-          if (observedPoints >= 1100000)
-            throw new ProbeFailure("complexity budget reserved for cleanup");
+          // Owner check and write, first comment readback, and at least one list page.
+          await requireRoom(2 + (n === 1 ? 1 : 0) + Math.ceil(n / 100));
           const body = "Probe " + n + (n === 1 ? "\n\n" + markdown : "");
           const comment = required(
             await api.dataCommentCreate({ ...target, body }, ctx("dataCommentCreate")),
@@ -257,16 +262,28 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
             }
           }
         }
-        await drain();
       } catch (error) {
         pagination.error = reason(error);
+        report.error = "dataCommentCreate: " + pagination.error;
+      }
+      if (numbers.size) {
+        try {
+          await drain();
+        } catch (error) {
+          const message = reason(error);
+          pagination.error = pagination.error
+            ? pagination.error + "; dataComments: " + message
+            : message;
+          report.error ??= "dataComments: " + message;
+        }
       }
       pagination.uniqueReturnedCount = seen.size;
       pagination.missingNumbers = Array.from(numbers.values()).filter((n) => !seen.has(n));
-      if (pagination.error) report.error = current + ": " + pagination.error;
+
       async function drain() {
         let continuation: string | undefined;
         for (let i = 0; i < 10; i++) {
+          await requireRoom(1);
           const result = await api.dataComments({ ...target, continuation }, ctx("dataComments"));
           if (!result.ok) {
             pagination.stalled = i > 0 && result.code === "rejected";
@@ -286,7 +303,7 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
           continuation = result.value.continuation;
         }
         pagination.stalled = true;
-        pagination.error = "page limit";
+        throw new ProbeFailure("page limit");
       }
     }
     if (Object.keys(report.failures).length) report.error ??= "Some data calls failed";

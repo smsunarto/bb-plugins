@@ -53,6 +53,10 @@ interface Bucket {
   usage: { at: number; points: number }[];
 }
 
+const DATA_REQUESTS = 1500;
+const DATA_POINTS = 1200000;
+const MAX_QUERY_COST = 10000;
+
 export class RateGate {
   private readonly buckets = new Map<string, Bucket>();
 
@@ -94,21 +98,36 @@ export class RateGate {
     return Math.max(1, Math.ceil(((needed - bucket.tokens) * 3_600_000) / RATE_PER_HOUR));
   }
 
+  /** Worst-case foreground calls remaining in the rolling hour. This snapshot
+   * spends no tokens and grants no admission. All calls still pass admitData. */
+  dataHeadroom(org: string, now: number) {
+    const bucket = this.buckets.get(org);
+    if (bucket && Math.max(bucket.blockedUntil, bucket.dataUntil) > now) return 0;
+    let requests = DATA_REQUESTS;
+    let points = DATA_POINTS;
+    for (const charge of bucket?.usage ?? []) {
+      if (charge.at + 3600000 <= now) continue;
+      requests--;
+      points -= charge.points;
+    }
+    return Math.max(0, Math.min(requests, Math.floor(points / MAX_QUERY_COST)));
+  }
+
   /** Charge the maximum query cost until Linear reports the actual cost.
    * A missing header leaves that conservative reservation in place. */
   admitData(org: string, now: number, background: boolean, endpoint = "default") {
     const bucket = this.bucket(org, now);
     const usage = bucket.usage;
     while (usage[0] && usage[0].at + 3600000 <= now) usage.shift();
-    const ceiling = background ? 1100 : 1500;
+    const ceiling = background ? 1100 : DATA_REQUESTS;
     const points = usage.reduce((sum, r) => sum + r.points, 0);
     const until = Math.max(bucket.dataUntil, bucket.endpointUntil.get(endpoint) ?? 0);
     if (until > now) return until - now;
-    if (usage.length >= ceiling || points + 10000 > (background ? 900000 : 1200000))
+    if (usage.length >= ceiling || points + MAX_QUERY_COST > (background ? 900000 : DATA_POINTS))
       return (usage[0]?.at ?? now) + 3600000 - now;
     const wait = this.take(org, now, { stream: background });
     if (wait) return wait;
-    const charge = { at: now, points: 10000 };
+    const charge = { at: now, points: MAX_QUERY_COST };
     usage.push(charge);
     return (headers: Headers) => {
       const actual = Number(headers.get("x-complexity"));
