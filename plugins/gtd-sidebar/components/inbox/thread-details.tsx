@@ -7,6 +7,15 @@ import { isLongLivedThread } from "../../lib/long-lived";
 import { MachineGlobe } from "./machine-globe";
 import { useMachineColors, useRemoteMachine } from "./machine-appearance";
 
+// The row link covers its title. Put the tooltip on the actual hover target.
+function tooltipTarget(label: HTMLElement) {
+  return (
+    label
+      .closest("[data-sidebar-rename-row]")
+      ?.querySelector<HTMLAnchorElement>("a[data-sidebar-thread-id]") ?? label
+  );
+}
+
 // One observer for every label. It runs after layout, reads each label once,
 // then writes only the flags that changed, so a list mounting a thousand rows
 // never forces a layout per row.
@@ -19,10 +28,19 @@ function observeOverflow(element: HTMLElement) {
     }));
     for (const { target, overflowing } of measured) {
       if (target.dataset.overflowing !== overflowing) target.dataset.overflowing = overflowing;
+      const owner = tooltipTarget(target);
+      if (overflowing === "true") {
+        if (owner.title !== target.textContent) owner.title = target.textContent ?? "";
+      } else if (owner.hasAttribute("title")) {
+        owner.removeAttribute("title");
+      }
     }
   });
   overflowObserver.observe(element);
-  return () => overflowObserver?.unobserve(element);
+  return () => {
+    overflowObserver?.unobserve(element);
+    tooltipTarget(element).removeAttribute("title");
+  };
 }
 
 export function FadingText({ text, className }: { text: string; className?: string }) {

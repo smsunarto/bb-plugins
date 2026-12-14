@@ -16,9 +16,6 @@ export interface SheetOrigin {
   viewportHeight: number;
   /** The row's own DOM, copied as the press landed. */
   lift: HTMLElement;
-  /** The custom properties the row's padding resolves against in its group. */
-  groupIndent: string;
-  leafGroupIndent: string;
 }
 
 /**
@@ -29,7 +26,6 @@ export interface SheetOrigin {
  */
 export function captureSheetOrigin(row: HTMLElement): SheetOrigin {
   const rect = row.getBoundingClientRect();
-  const style = getComputedStyle(row);
   const lift = row.cloneNode(true) as HTMLElement;
   for (const element of [lift, ...lift.querySelectorAll<HTMLElement>("*")]) {
     // The row's link is an overlay with nothing to draw. Left in, bb's thread
@@ -52,8 +48,6 @@ export function captureSheetOrigin(row: HTMLElement): SheetOrigin {
     height: rect.height,
     viewportHeight: window.innerHeight,
     lift,
-    groupIndent: style.getPropertyValue("--gtd-group-indent"),
-    leafGroupIndent: style.getPropertyValue("--gtd-leaf-group-indent"),
   };
 }
 
@@ -147,17 +141,7 @@ export function ThreadActionSheet({
           <div aria-hidden className="gtd-sheet-scrim" />
           <div className="gtd-sheet-spacer" />
           <div ref={mountGroup} className="gtd-sheet-group">
-            <div
-              aria-hidden
-              inert
-              className="gtd-sheet-lift"
-              style={
-                {
-                  "--gtd-group-indent": origin.groupIndent || undefined,
-                  "--gtd-leaf-group-indent": origin.leafGroupIndent || undefined,
-                } as CSSProperties
-              }
-            />
+            <div aria-hidden inert className="gtd-sheet-lift" />
             <div className="gtd-sheet-row">
               <div
                 // Theme tokens only: a `dark:` variant would follow the OS, not bb's theme.

@@ -130,6 +130,9 @@ import {
   encodeWindowedNav,
   shelfKey,
   shelfInset,
+  compactShelfInset,
+  grid,
+  depthStep,
   windowSegments,
   type InboxWindowSegment,
 } from "../../lib/inbox-window";
@@ -506,7 +509,13 @@ function InboxList({
         <DndContext {...sidebarDrag.contextProps}>
           <div
             data-gtd-sidebar-thread-list=""
-            style={{ "--gtd-shelf-inset": `${shelfInset}px` } as React.CSSProperties}
+            style={
+              {
+                "--gtd-shelf-inset": `${isCompactViewport ? compactShelfInset : shelfInset}px`,
+                "--gtd-row-gap": `${grid}px`,
+                "--gtd-depth-step": `${depthStep}px`,
+              } as React.CSSProperties
+            }
             className="relative flex min-h-0 flex-1 flex-col"
             onClickCapture={onClickCapture}
           >
@@ -1554,7 +1563,10 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
       <div
         aria-hidden
         // The loaded plain header's height, so the rows land where they load.
-        className={cn("flex items-center pl-2", isCompactViewport ? "h-11" : "h-9 pt-2")}
+        className={cn(
+          "flex items-center pl-(--gtd-shelf-inset)",
+          isCompactViewport ? "h-12 pt-1" : "h-10 pt-2",
+        )}
       >
         <Skeleton className="h-2.5 w-16 motion-reduce:animate-none" />
       </div>
@@ -1566,8 +1578,10 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
           // Loaded rows' height (app.css --gtd-thread-row-height), so the
           // rows land where the placeholders stood.
           className={cn(
-            "mt-(--gtd-row-gap) flex items-center pr-2 pl-7",
-            isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
+            "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-shelf-inset)",
+            isCompactViewport
+              ? "h-10 pointer-coarse:h-11"
+              : "gtd-placeholder-row h-(--gtd-thread-row-height)",
           )}
         >
           <Skeleton className={cn("h-3 motion-reduce:animate-none", width)} />
@@ -1666,7 +1680,7 @@ function ShelfHeader({
         data-index={measureIndex}
         className={cn(
           "gtd-shelf-header flex items-center gap-2 pr-2",
-          isCompactViewport ? "min-h-11" : "h-9 pt-2",
+          isCompactViewport ? "h-12 pt-1" : "h-10 pt-2",
         )}
       >
         {title}
@@ -1681,7 +1695,7 @@ function ShelfHeader({
     <h2
       ref={measureRef}
       data-index={measureIndex}
-      className={cn("gtd-shelf-header group/shelf flex", !isCompactViewport && "pt-2")}
+      className={cn("gtd-shelf-header group/shelf flex", isCompactViewport ? "pt-1" : "pt-2")}
     >
       <button
         type="button"
@@ -1710,23 +1724,19 @@ function ShelfHeader({
         // and the whole header is the hit target for collapsing the shelf.
         className={cn(
           "gtd-shelf-toggle flex min-w-0 cursor-pointer items-center gap-2 pr-2 text-left",
-          isCompactViewport ? "min-h-11" : "h-7 pointer-coarse:h-11",
+          isCompactViewport ? "min-h-11" : "h-8 pointer-coarse:h-11",
         )}
       >
-        <span className="flex min-w-0 items-center gap-0.5">
-          {title}
-          {/* Linear's section disclosure: after the label, pointing down while
-              the shelf is open and turning right as it folds. */}
-          <Icon
-            name="ChevronDown"
-            aria-hidden
-            className={cn(
-              "gtd-chevron-motion gtd-shelf-chevron shrink-0",
-              isCompactViewport ? "size-4" : "size-3",
-              folded && "-rotate-90",
-            )}
-          />
-        </span>
+        <Icon
+          name="ChevronDown"
+          aria-hidden
+          className={cn(
+            "gtd-chevron-motion gtd-shelf-chevron shrink-0",
+            isCompactViewport ? "size-4" : "size-3",
+            folded && "-rotate-90",
+          )}
+        />
+        {title}
         {/* No rule after the label (user feedback on BBP-310): an empty
             spacer keeps a folded shelf's count at the right edge. */}
         <span aria-hidden className="flex-1" />

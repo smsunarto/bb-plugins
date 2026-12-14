@@ -151,7 +151,7 @@ const SlimRowBody = memo(function SlimRowBody({
             "group-hover/slim:text-foreground",
           )}
         >
-          {isCompactViewport ? title : <FadingText text={title} />}
+          <FadingText text={title} />
         </span>
       )}
       <SlimRowStatus

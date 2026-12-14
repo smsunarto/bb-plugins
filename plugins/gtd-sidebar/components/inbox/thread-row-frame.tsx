@@ -16,17 +16,13 @@ import {
 import { Icon } from "../hugeicon";
 import { cn } from "@bb-plugins/ui/utils";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
+import { compactShelfInset, depthStep } from "../../lib/inbox-window";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
 import { openMenuFromKeyboard } from "./menu-surface";
 import { LIST_HOVER_TRANSITION, ROW_HOVER, ROW_HOVER_FILL } from "./row-motion";
 import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
 import { useRowDescribedBy } from "./status-slot";
 import type { DispatchRowCommand } from "./thread-actions";
-
-/** Horizontal step per nesting level, in px. Mirrors --gtd-depth-step in app.css. */
-const DEPTH_STEP = 16;
-/** The touch disclosure column: app.css `.gtd-disclosure-touch` width. */
-const MOBILE_DISCLOSURE_WIDTH = 32;
 
 export function useThreadSplit(threadId: string) {
   const { splitProps, layout } = useSidebarThreadSplit(threadId);
@@ -97,20 +93,14 @@ export function rowMenuFill(
  * A compact-viewport row's left padding, shared by cards and slim rows so a
  * family keeps its columns when it moves between shelves.
  */
-export function compactRowPaddingLeft(depth: number, childCount: number): string {
-  return depth > 0 || childCount > 0
-    ? `calc(${MOBILE_DISCLOSURE_WIDTH + 8 + depth * DEPTH_STEP}px + var(--gtd-group-indent, 0px))`
-    : "calc(24px + var(--gtd-leaf-group-indent, 0px))";
+export function compactRowPaddingLeft(depth: number): string {
+  return `${compactShelfInset + depth * depthStep}px`;
 }
 
-export function threadRowStyle(
-  depth: number,
-  childCount: number,
-  isCompactViewport: boolean,
-): CSSProperties {
+export function threadRowStyle(depth: number, isCompactViewport: boolean): CSSProperties {
   return {
     "--gtd-depth": depth,
-    ...(isCompactViewport ? { paddingLeft: compactRowPaddingLeft(depth, childCount) } : {}),
+    ...(isCompactViewport ? { paddingLeft: compactRowPaddingLeft(depth) } : {}),
   } as CSSProperties;
 }
 
@@ -167,7 +157,7 @@ export function ThreadHierarchy({
 }) {
   const guideOffsets: number[] = [];
   for (let level = 0; level < guides.length; level++) {
-    if (guides[level] === "1") guideOffsets.push(12 + level * DEPTH_STEP);
+    if (guides[level] === "1") guideOffsets.push(depthStep + level * depthStep);
   }
   return (
     <>
@@ -178,7 +168,7 @@ export function ThreadHierarchy({
           ))}
           <span
             className={cn("gtd-tree-line", lastChild && "gtd-tree-line-last")}
-            style={{ left: 12 + (depth - 1) * DEPTH_STEP }}
+            style={{ left: depth * depthStep }}
           />
         </span>
       ) : null}
@@ -306,8 +296,8 @@ export function ThreadRowFrame({
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
       data-sidebar-rename-row=""
       data-action-count={actionCount}
-      className={className}
-      style={threadRowStyle(depth, childCount, isCompactViewport)}
+      className={cn(className, childCount > 0 ? "gtd-parent" : "gtd-leaf")}
+      style={threadRowStyle(depth, isCompactViewport)}
     >
       <ThreadHierarchy
         threadId={thread.id}

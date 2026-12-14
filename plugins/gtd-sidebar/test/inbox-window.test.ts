@@ -243,6 +243,9 @@ describe("estimateInboxItemSize", () => {
   it("sizes compact cards and project headers to 44px plus the gap on a coarse pointer", () => {
     const coarse = { isCompactViewport: true, isCoarsePointer: true };
     expect(estimateInboxItemSize(card, coarse)).toBe(48);
+    expect(
+      estimateInboxItemSize({ kind: "shelf", key: "shelf:waiting", shelf: "waiting" }, coarse),
+    ).toBe(48);
     expect(estimateInboxItemSize(header, coarse)).toBe(48);
     expect(estimateInboxItemSize(slim, coarse)).toBe(48);
   });
@@ -254,24 +257,24 @@ describe("estimateInboxItemSize", () => {
     expect(estimateInboxItemSize(slim, fine)).toBe(48);
   });
 
-  it("keeps the 36px row pitch and Linear's 28px headers, plus a 1px gap, for a fine pointer", () => {
+  it("keeps groups and threads on a 36px pitch with 8px above shelves", () => {
     const wide = { isCompactViewport: false, isCoarsePointer: false };
     expect(estimateInboxItemSize(card, wide)).toBe(36);
-    expect(estimateInboxItemSize(header, wide)).toBe(29);
+    expect(estimateInboxItemSize(header, wide)).toBe(36);
     expect(estimateInboxItemSize(slim, wide)).toBe(36);
     expect(
       estimateInboxItemSize({ kind: "shelf", key: "shelf:waiting", shelf: "waiting" }, wide),
-    ).toBe(36);
+    ).toBe(40);
     expect(
       estimateInboxItemSize({ kind: "shelf", key: "shelf:nextAction", shelf: "nextAction" }, wide),
-    ).toBe(36);
+    ).toBe(40);
   });
 
   it("keeps 44px targets in the desktop layout on a coarse pointer", () => {
     const wideTouch = { isCompactViewport: false, isCoarsePointer: true };
-    expect(estimateInboxItemSize(card, wideTouch)).toBe(45);
-    expect(estimateInboxItemSize(header, wideTouch)).toBe(45);
-    expect(estimateInboxItemSize(slim, wideTouch)).toBe(45);
+    expect(estimateInboxItemSize(card, wideTouch)).toBe(48);
+    expect(estimateInboxItemSize(header, wideTouch)).toBe(48);
+    expect(estimateInboxItemSize(slim, wideTouch)).toBe(48);
     // A folding shelf's toggle grows; Next Action's plain label does not.
     expect(
       estimateInboxItemSize({ kind: "shelf", key: "shelf:waiting", shelf: "waiting" }, wideTouch),
@@ -281,6 +284,6 @@ describe("estimateInboxItemSize", () => {
         { kind: "shelf", key: "shelf:nextAction", shelf: "nextAction" },
         wideTouch,
       ),
-    ).toBe(36);
+    ).toBe(40);
   });
 });

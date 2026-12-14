@@ -243,11 +243,11 @@ function Rail() {
       <nav
         aria-label="Navigation"
         data-testid="app-nav-rail"
-        className="flex min-h-0 w-full flex-1 flex-col items-center gap-1.5 pb-2"
+        className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 pb-2"
       >
         <div className="relative min-h-0 w-full flex-1">
           <div ref={ref} className="gtd-rail-scroll">
-            <div className="flex flex-col items-center gap-1.5 py-0.5">
+            <div className="flex flex-col items-center gap-1 py-1 max-md:py-0">
               <ServerMenu />
               <Home actions={actions} isHomeActive={isHomeActive} />
               {shown.map((i) => (

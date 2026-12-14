@@ -33,12 +33,12 @@ import { ROW_HOVER } from "../inbox/row-motion";
 import { markScrolled, revealFocusedRow, useNavScroll } from "./nav-scroll";
 
 /**
- * Linear's nav row (BBP-310): 28px, the rows' radius, a 6px icon gap, an
+ * Linear's nav row (BBP-310): 32px, the rows' radius, an 8px icon gap, an
  * instant hover fill that lifts the label, and a selected fill one step
  * stronger than hover.
  */
 const ROW_CLASS = cn(
-  "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2",
+  "flex h-8 w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2",
   // A coarse pointer keeps a 44px target at every width; the phone nav sets its own.
   "pointer-coarse:h-11",
   "text-left text-[13px] leading-none font-medium text-sidebar-foreground",
@@ -80,11 +80,11 @@ export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigat
         <nav
           aria-label="Navigation"
           data-gtd-phone-nav={isPhone || undefined}
-          className={cn("flex shrink-0 flex-col px-2 py-1", !isPhone && "gap-px")}
+          className={cn("flex shrink-0 flex-col px-2 py-1", !isPhone && "gap-1")}
         >
           <div
             ref={scroller}
-            className={cn("relative flex min-h-0 flex-col", !isPhone && "gap-px")}
+            className={cn("relative flex min-h-0 flex-col", !isPhone && "gap-1")}
             data-gtd-nav-scroll=""
             onScroll={markScrolled}
             onFocus={revealFocusedRow}
@@ -132,7 +132,7 @@ function NewCaptainRow() {
       className={ROW_CLASS}
       onClick={() => openNewCaptain()}
     >
-      <Icon name="Anchor" className="gtd-nav-icon size-3.5 shrink-0" aria-hidden />
+      <Icon name="Anchor" className="gtd-nav-icon size-4 shrink-0" aria-hidden />
       <span className={LABEL_CLASS}>New Captain</span>
     </button>
   );
@@ -170,7 +170,7 @@ const NavigationRow = memo(function NavigationRow({
         if (event.button === 1) actions.activate(item.id, { target: "tab" });
       }}
     >
-      <NavigationIcon icon={item.icon} className="gtd-nav-icon size-3.5 shrink-0" />
+      <NavigationIcon icon={item.icon} className="gtd-nav-icon size-4 shrink-0" />
       <span className={LABEL_CLASS}>{item.label}</span>
       {showShortcut && item.shortcut !== null ? (
         <ShortcutHint
@@ -212,7 +212,7 @@ function MoreRow({ hidden, actions }: { hidden: NavigationItem[]; actions: Navig
           title={title}
           className={ROW_CLASS}
         >
-          <Icon name="MoreHorizontal" className="gtd-nav-icon size-3.5 shrink-0" aria-hidden />
+          <Icon name="MoreHorizontal" className="gtd-nav-icon size-4 shrink-0" aria-hidden />
           <span className={LABEL_CLASS}>More</span>
           {tone && (
             <span
