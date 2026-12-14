@@ -500,7 +500,12 @@ async function listTaskPullRequests(
   store: TasksApiStore,
   taskId: string,
 ): Promise<TaskPullRequestsResult> {
-  const taskThreads = store.tasks.listTaskThreads(taskId);
+  return pullRequestsForThreads(bb, store.tasks.listTaskThreads(taskId));
+}
+export async function pullRequestsForThreads(
+  bb: BbPluginApi,
+  taskThreads: readonly Pick<StoredTaskThread, "threadId" | "liveStatus">[],
+): Promise<TaskPullRequestsResult> {
   const threadIds = taskThreads.map((taskThread) => taskThread.threadId);
   const statuses = await readThreadPullRequests(bb, taskThreads);
 

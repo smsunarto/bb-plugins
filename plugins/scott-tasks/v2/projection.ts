@@ -1,0 +1,499 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { pullRequestsForThreads } from "../api";
+import { liveStatusFromThread } from "../lifecycle/live-status";
+import { failure, type Input, type Method } from "../shared/v2-contract";
+import { applyLinks, budget, type Cache, type Scope } from "./cache";
+import { fail, type Comment, type Data, type Issue, type Workflow } from "./data";
+const priorities = ["none", "urgent", "high", "medium", "low"];
+function task(scope: Scope, row: Issue, map?: Workflow) {
+  if (row.team.id !== scope.teamId) fail("wrong_team");
+  const status = map?.states.find((s) => s.id === row.state.id)?.status;
+  if (!status) fail("invalid_state_map");
+  const statusChangedAt =
+    status === "done"
+      ? row.completedAt
+      : status === "canceled"
+        ? row.canceledAt
+        : status === "in_progress"
+          ? row.startedAt
+          : null;
+  return {
+    ...scope,
+    id: row.id,
+    key: row.identifier,
+    url: row.url,
+    title: row.title,
+    description: row.description ?? "",
+    priority: priorities[row.priority],
+    stateId: row.state.id,
+    status,
+    parentId: row.parent?.id ?? null,
+    updatedAt: row.updatedAt,
+    statusChangedAt,
+  };
+}
+function comment(row: Comment, taskId: string) {
+  if (row.issueId !== taskId) fail("scope_mismatch");
+  const actor = row.botActor ?? row.externalUser ?? row.user;
+  return {
+    ...row,
+    taskId,
+    authorName: actor?.name || "Unknown",
+    actorId: actor?.id ?? null,
+    actorKind: row.botActor ? "bot" : row.externalUser ? "external" : row.user ? "user" : "unknown",
+    source: { kind: "external", threadId: null },
+  };
+}
+function hash(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function page<T extends { id: string } | { teamId: string }>(
+  method: Method,
+  input: { cursor?: string; limit: number },
+  items: T[],
+  snapshot: {
+    generation: string;
+    revision: string;
+    asOf: string;
+    complete: boolean;
+    freshness: string;
+  },
+  partial = false,
+) {
+  const { cursor, ...query } = input;
+  // Cached task and crew rows already have a membership revision. Avoid hashing
+  // thousands of issue descriptions for every page.
+  const membership =
+    method === "listTasks" || method === "crewSnapshot"
+      ? items.map((row) => ("id" in row ? row.id : row.teamId))
+      : items;
+  const token = hash([method, query, snapshot.generation, snapshot.revision, membership]);
+  const offset = cursor ? Number(cursor.split(".")[1]) : 0;
+  if (
+    cursor &&
+    (cursor !== token + "." + offset ||
+      !Number.isSafeInteger(offset) ||
+      offset <= 0 ||
+      offset >= items.length)
+  )
+    fail("stale_cursor");
+  const end = offset + input.limit;
+  const last = end >= items.length;
+  return {
+    ok: true,
+    snapshot,
+    items: items.slice(offset, end),
+    nextCursor: last ? null : token + "." + end,
+    truncated: last && partial,
+  };
+}
+export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
+  const { organizations, projectMap } = await d.call("dataWorkspaces", {});
+  const items: { organizationId: string; teamId: string; key: string; name: string }[] = [];
+  const mapped = new Set<string>();
+  let label = false;
+  const pending = organizations.values();
+  async function discoverNext(): Promise<void> {
+    const next = pending.next();
+    if (next.done) return;
+    const org = next.value;
+    append(org, await d.pages("dataTeams", { organizationId: org.id }));
+    return discoverNext();
+  }
+  await Promise.all([discoverNext(), discoverNext()]);
+  function append(
+    org: (typeof organizations)[number],
+    rows: { key: string; name: string; id: string }[],
+  ) {
+    const organizationId = org.id;
+    const existing = cache.orgs.get(organizationId);
+    existing?.checkGrant(org.appUserId, org.scopes);
+    existing?.checkTeams(rows);
+    for (const t of rows) {
+      items.push({ organizationId, teamId: t.id, key: t.key, name: t.name });
+      const entries = projectMap.filter(
+        (m) =>
+          m.team === t.key &&
+          (m.workspace === null
+            ? organizations.length === 1
+            : m.workspace === organizationId ||
+              m.workspace.toLowerCase() === org.urlKey.toLowerCase()),
+      );
+      const plain = entries
+        .filter((m) => !m.label)
+        .sort((a, b) => Number(!!a.workspace) - Number(!!b.workspace))
+        .at(-1);
+      if (plain?.projectId === input.bbProjectId) mapped.add(t.id);
+      if (entries.some((m) => m.label && m.projectId === input.bbProjectId)) label = true;
+    }
+  }
+  for (const [id, o] of cache.orgs)
+    if (!organizations.some((org) => org.id === id)) {
+      o.reset();
+      cache.orgs.delete(id);
+    }
+  items.sort((a, b) => a.key.localeCompare(b.key) || a.teamId.localeCompare(b.teamId));
+  const teamIds = [...mapped].sort();
+  const resolution =
+    teamIds.length > 1
+      ? { kind: "ambiguous", teamIds }
+      : teamIds.length
+        ? { kind: "mapped", teamId: teamIds[0] }
+        : label
+          ? { kind: "labelScoped" }
+          : null;
+  return {
+    ...page("listTeams", input, items, {
+      generation: cache.generation,
+      revision: hash([items, resolution]),
+      asOf: new Date().toISOString(),
+      freshness: "current",
+      complete: true,
+    }),
+    projectMap: resolution,
+  };
+}
+export function handlers(cache: Cache, d: Data, scope: Scope) {
+  const { b, org } = cache.bind(scope);
+  const snapshot = (cached = false) => ({
+    generation: cache.generation,
+    revision: b.revision,
+    asOf: new Date(cached && b.delta ? b.delta : Date.now()).toISOString(),
+    complete: !cached || (!!b.full && !b.truncated),
+    freshness:
+      cached && (!b.full || org.linkDirty || b.stale || budget(org.level).stale || b.dirty.size)
+        ? "stale"
+        : "current",
+  });
+  const target = (issueId: string) => ({ ...scope, issueId });
+  async function workflow(fresh = false, check = false) {
+    if (!fresh && b.workflow && !b.stale) return b.workflow;
+    const map = await d.call("dataStateMap", scope).catch((e) => {
+      if (failure.safeParse(e).data?.error.code === "invalid_state_map") {
+        b.workflow = undefined;
+        b.problem = "invalid_state_map";
+        b.full = 0;
+        if (check) b.change([], true);
+      }
+      throw e;
+    });
+    b.setMap(map, check);
+    return map;
+  }
+  async function issue(id: string) {
+    const rows = await d.pages("dataIssues", { ...scope, ids: [id] });
+    if (rows.length && rows[0].id !== id) fail("scope_mismatch");
+    if (rows.length) return rows[0];
+    const row = await d.call("dataIssue", { ...scope, id }).catch((e) => {
+      if (failure.safeParse(e).data?.error.code === "unauthorized") fail("not_found");
+      throw e;
+    });
+    if (row.id !== id) fail("scope_mismatch");
+    return row;
+  }
+  const { comments, links, live } = details(cache, d, scope);
+
+  return {
+    async getStateMap(i) {
+      const map = await workflow(i.consistency === "fresh");
+      return { ok: true, snapshot: snapshot(i.consistency === "snapshot"), ...map };
+    },
+    async watchChanges(i) {
+      const result = await b.watch(i.since, i.waitMs, d.signal);
+      return { ok: true, snapshot: snapshot(true), ...result };
+    },
+    async getTaskByKey(i) {
+      const row = await d.call("dataIssue", { ...scope, id: i.taskKey });
+      if (row.identifier !== i.taskKey) fail("not_found");
+      const projected = task(scope, row, await workflow(i.consistency === "fresh"));
+      return { ok: true, snapshot: snapshot(), task: projected };
+    },
+    async getTask(i) {
+      const row = await issue(i.taskId);
+      const projected = task(scope, row, await workflow(i.consistency === "fresh"));
+      return { ok: true, snapshot: snapshot(), task: projected };
+    },
+    async listTasks(i) {
+      if (b.problem) fail(b.problem);
+      if (!b.full) fail(i.cursor ? "stale_cursor" : "warming", 2000);
+      const f = i.filter;
+      const ids = f.kind === "ids" ? new Set<string>(f.taskIds) : null;
+      const statuses = f.kind === "children" ? null : new Set(f.statuses);
+      const rows = [...b.issues.values()].sort(
+        (a, c) =>
+          (f.kind === "children"
+            ? (a.subIssueSortOrder ?? Infinity) - (c.subIssueSortOrder ?? Infinity)
+            : a.sortOrder - c.sortOrder) || a.id.localeCompare(c.id),
+      );
+      const items = rows
+        .map((row) => task(scope, row, b.workflow))
+        .filter((t) =>
+          f.kind === "children"
+            ? t.parentId === f.parentTaskId
+            : statuses?.has(t.status) && (!ids || ids.has(t.id)),
+        );
+      return page("listTasks", i, items, snapshot(true), b.truncated);
+    },
+    async listAttachments(i) {
+      const rows = await d.pages("dataAttachments", target(i.taskId));
+      const items = rows
+        .filter((a) => a.metadata.bbKind !== "thread")
+        .sort((a, c) => a.createdAt.localeCompare(c.createdAt) || a.id.localeCompare(c.id))
+        .map((a) => ({
+          id: a.id,
+          fileName: a.title || a.url,
+          commentId: z.uuid().safeParse(a.metadata.bbCommentId).data ?? null,
+        }));
+      return page("listAttachments", i, items, snapshot());
+    },
+    async listTaskThreads(i) {
+      const fresh = i.consistency === "fresh";
+      const p = page(
+        "listTaskThreads",
+        i,
+        (await links(fresh)).filter((l) => l.taskId === i.taskId),
+        snapshot(!fresh),
+      );
+      return { ...p, items: await live(p.items) };
+    },
+    async listTaskPullRequests(i) {
+      const fresh = i.consistency === "fresh";
+      const rows = await live((await links(fresh)).filter((l) => l.taskId === i.taskId));
+      const prs = await pullRequestsForThreads(
+        d.bb,
+        rows.map((r) => ({ ...r, liveStatus: r.liveStatus === "unknown" ? "idle" : r.liveStatus })),
+      );
+      return { ok: true, snapshot: snapshot(!fresh), ...prs };
+    },
+    async crewSnapshot(i) {
+      if (b.problem) fail(b.problem);
+      if (!b.full) fail(i.cursor ? "stale_cursor" : "warming", 2000);
+      const wanted = new Set<string>(i.threadIds);
+      const rows = (await links(false))
+        .flatMap((l) => {
+          const row = b.issues.get(l.taskId);
+          if (!row || !wanted.has(l.threadId)) return [];
+          const parent = row.parent && b.issues.get(row.parent.id);
+          return [
+            {
+              ...l,
+              task: task(scope, row, b.workflow),
+              parentTask: parent ? task(scope, parent, b.workflow) : null,
+              lastNotifyingComment: null,
+            },
+          ];
+        })
+        .sort(
+          (a, c) =>
+            a.threadId.localeCompare(c.threadId) ||
+            a.taskId.localeCompare(c.taskId) ||
+            a.id.localeCompare(c.id),
+        );
+      const p = page("crewSnapshot", i, rows, snapshot(true), b.truncated);
+      return { ...p, items: await live(p.items) };
+    },
+    async createTask(i) {
+      const map = await workflow(true, true);
+      if (map.mapRevision !== i.mapRevision) fail("conflict");
+      return recordWrite(
+        b,
+        await d.call("dataIssueCreate", {
+          ...scope,
+          id: i.id,
+          fields: {
+            title: i.title,
+            description: i.description,
+            priority: priorities.indexOf(i.priority),
+            stateId: map.destinations[i.status],
+          },
+        }),
+        map,
+      );
+    },
+    async updateTask(i) {
+      const [current, map] = await Promise.all([
+        d.call("dataIssue", { ...scope, id: i.taskId }),
+        workflow(true, true),
+      ]);
+      if (
+        current.id !== i.taskId ||
+        current.state.id !== i.expectedStateId ||
+        map.mapRevision !== i.mapRevision
+      )
+        fail("conflict");
+      return recordWrite(
+        b,
+        await d.call("dataIssueUpdate", {
+          ...target(i.taskId),
+          fields: { stateId: map.destinations[i.status] },
+        }),
+        map,
+      );
+    },
+    async taskThreadsAttach(i) {
+      if (!cache.prefix) fail("unavailable");
+      const { projectId } = await d.bb.sdk.threads.get({ threadId: i.threadId });
+      const url =
+        cache.prefix + encodeURIComponent(projectId) + "/threads/" + encodeURIComponent(i.threadId);
+      const row = await d.call("dataAttachmentUpsert", {
+        ...target(i.taskId),
+        url,
+        title: "bb thread",
+        metadata: {
+          bbKind: "thread",
+          bbVersion: 1,
+          bbThreadId: i.threadId,
+          ...(i.presetName === null ? {} : { bbPresetName: i.presetName }),
+        },
+      });
+      b.links.set(row.id, row);
+      b.change([i.taskId]);
+      return { ok: true, threadId: i.threadId, attachmentId: row.id };
+    },
+    async taskThreadsDetach(i) {
+      const link = (await links(true)).find(
+        (l) => l.id === i.attachmentId && l.threadId === i.threadId && l.taskId === i.taskId,
+      );
+      if (!link) fail("scope_mismatch");
+      await d.call("dataAttachmentDelete", {
+        ...target(i.taskId),
+        id: link.id,
+        url: b.links.get(link.id)?.url,
+      });
+      b.links.delete(link.id);
+      b.change([i.taskId]);
+      return { ok: true, threadId: i.threadId };
+    },
+    async createComment(i) {
+      const row = await d.call("dataCommentCreate", {
+        ...target(i.taskId),
+        id: i.id,
+        body: i.body,
+      });
+      b.change([i.taskId]);
+      return { ok: true, comment: comment(row, i.taskId) };
+    },
+    async getComment(i) {
+      const row = await d
+        .call("dataComment", { organizationId: scope.organizationId, id: i.commentId })
+        .catch(async (e) => {
+          if (failure.safeParse(e).data?.error.code !== "unauthorized") throw e;
+          const found = (await comments(i.taskId)).find((c) => c.id === i.commentId);
+          if (!found) fail("not_found");
+          return found;
+        });
+      if ("issue" in row && row.issue.team.id !== scope.teamId) fail("wrong_team");
+      return { ok: true, snapshot: snapshot(), comment: comment(row, i.taskId) };
+    },
+    async listComments(i) {
+      return page(
+        "listComments",
+        i,
+        (await comments(i.taskId)).map((c) => comment(c, i.taskId)),
+        snapshot(),
+      );
+    },
+  } satisfies {
+    [M in Exclude<Method, "version" | "listTeams">]: (i: Input<M>) => Promise<unknown>;
+  };
+}
+
+function details(cache: Cache, d: Data, scope: Scope) {
+  const { b, org } = cache.bind(scope);
+  async function comments(taskId: string) {
+    const rows: Comment[] = [];
+    const seen = new Set<string>();
+    let continuation: string | undefined;
+    for (;;) {
+      const result = await d.call("dataComments", {
+        ...scope,
+        issueId: taskId,
+        ...(continuation ? { continuation } : {}),
+      });
+      rows.push(...result.nodes);
+      if (!result.continuation) break;
+      if (seen.has(result.continuation)) fail("invalid_response");
+      continuation = result.continuation;
+      seen.add(continuation);
+    }
+    return rows.sort(
+      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+    );
+  }
+  async function links(fresh: boolean) {
+    if (!cache.prefix) fail("unavailable");
+    if (fresh) {
+      const revision = b.revision;
+      const rows = await d.pages("dataAttachments", {
+        organizationId: scope.organizationId,
+        teamIds: [scope.teamId],
+        urlPrefix: cache.prefix,
+      });
+      if (revision !== b.revision) fail("stale_cursor");
+      applyLinks(b, rows, true);
+    } else if (!org.linkFull) fail("warming", 2000);
+    return [...b.links.values()]
+      .flatMap((a) => {
+        const { bbThreadId, bbPresetName, bbKind } = a.metadata;
+        if (
+          bbKind !== "thread" ||
+          typeof bbThreadId !== "string" ||
+          !bbThreadId ||
+          !a.url.startsWith(cache.prefix)
+        )
+          return [];
+        const [project, segment, id, ...rest] = a.url.slice(cache.prefix.length).split("/");
+        if (
+          !project ||
+          segment !== "threads" ||
+          id !== encodeURIComponent(bbThreadId) ||
+          rest.length
+        )
+          return [];
+        return [
+          {
+            id: a.id,
+            taskId: a.issue.id,
+            threadId: bbThreadId,
+            presetName: typeof bbPresetName === "string" ? bbPresetName : null,
+            attachedAt: a.createdAt,
+            updatedAt: a.updatedAt,
+          },
+        ];
+      })
+      .sort((a, b) => a.attachedAt.localeCompare(b.attachedAt) || a.id.localeCompare(b.id));
+  }
+  async function live<T extends { threadId: string }>(items: T[]) {
+    const result = [];
+    for (let i = 0; i < items.length; i += 12) {
+      d.signal.throwIfAborted();
+      result.push(
+        ...(await Promise.all(
+          items.slice(i, i + 12).map(async (item) => {
+            try {
+              return {
+                ...item,
+                liveStatus:
+                  liveStatusFromThread(await d.bb.sdk.threads.get({ threadId: item.threadId })) ??
+                  "unknown",
+              };
+            } catch {
+              return { ...item, liveStatus: "unknown" as const };
+            }
+          }),
+        )),
+      );
+    }
+    return result;
+  }
+  return { comments, links, live };
+}
+function recordWrite(b: import("./cache").Binding, row: Issue, map: Workflow) {
+  const scope = b.scope;
+
+  if (b.issues.has(row.id) || b.issues.size < 2000) b.issues.set(row.id, row);
+  else b.truncated = true;
+  b.change([row.id]);
+  return { ok: true, task: task(scope, row, map) };
+}

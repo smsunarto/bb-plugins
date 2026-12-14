@@ -1,0 +1,807 @@
+import { stateMap } from "../../linear-agent/src/server/state-map";
+import { isStaleTasksCursor } from "../../captain/src/server/tasks-client";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { test, expect, onTestFinished, vi } from "vitest";
+import { dataContract } from "../../linear-agent/src/server/data-contract";
+import { selectTasksClient, collectEvidence } from "../../captain/src/server/tasks-v2";
+import { contract, wireName, type Method, type Input } from "../shared/v2-contract";
+import samples from "../shared/v2-fixtures/methods.json";
+import { registerV2 } from "./index";
+import { budget, Binding } from "./cache";
+const sample = <M extends Method>(m: M, extra: object = {}): Input<M> =>
+  contract[m].input.parse({ ...samples.find((s) => s.method === m)?.input, ...extra }) as Input<M>;
+const { organizationId, teamId, taskId } = sample("getTask");
+const scope = { organizationId, teamId };
+const watch = sample("watchChanges", { ...scope, since: null, waitMs: 0 });
+const list = sample("listTeams", { bbProjectId: "p", limit: 10 });
+const workflow = contract.getStateMap.output.parse(samples[0].output);
+if (!workflow.ok) throw Error();
+const states = workflow.states.map((s, position) => ({
+  ...s,
+  position,
+  color: "red",
+  type: s.status,
+}));
+const map = { ...workflow, states };
+const stamps = { createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" };
+const issue = {
+  ...stamps,
+  id: taskId,
+  team: { id: teamId },
+  identifier: "OPS-1",
+  number: 1,
+  title: "task",
+  description: null,
+  priority: 0,
+  parent: null,
+  labelIds: [],
+  state: states[1],
+  sortOrder: 0,
+  subIssueSortOrder: null,
+  startedAt: null,
+  completedAt: null,
+  canceledAt: null,
+  archivedAt: null,
+  trashed: false,
+  dueDate: null,
+  url: "https://linear.app/test",
+};
+const comment = {
+  ...stamps,
+  id: sample("getComment").commentId,
+  issueId: taskId,
+  parentId: null,
+  body: "Hi",
+  user: null,
+  externalUser: null,
+  botActor: null,
+};
+const appUrl = "https://bb.example.org";
+function link(threadId: string, id: string = crypto.randomUUID()) {
+  return {
+    ...stamps,
+    id,
+    title: "link",
+    url: appUrl + "/projects/p/threads/" + threadId,
+    metadata: { bbKind: "thread", bbThreadId: threadId },
+    issue,
+  };
+}
+const file = { ...link("file"), metadata: { bbCommentId: comment.id } };
+const page = (nodes: unknown[], endCursor: string | null = null) => ({
+  nodes,
+  pageInfo: { endCursor, hasNextPage: !!endCursor },
+});
+const ok = (value: unknown) => ({ ok: true, value });
+const denied = (code: string) => ({ ok: false, code, retryAfterMs: null, retryable: false });
+const epoch = crypto.randomUUID();
+const team = { id: teamId, name: "Ops", key: "OPS", color: null };
+const mapping = { workspace: null, team: "OPS", projectId: "p", label: null };
+const discovery = {
+  organizations: [
+    { id: organizationId, name: "org", urlKey: "org", appUserId: "bot", scopes: ["read", "write"] },
+  ],
+  projectMap: [mapping],
+};
+type Key = keyof typeof dataContract;
+function setup(incompatible = false) {
+  const replies: Partial<Record<Key, unknown>> = {
+    dataVersion: ok("1.1"),
+    dataWorkspaces: ok(discovery),
+    dataTeams: ok(page([team])),
+    dataSubscribe: ok({ feedEpoch: epoch }),
+    dataStateMap: ok(map),
+    dataIssue: ok(issue),
+    dataIssues: ok(page([issue])),
+    dataIssueCreate: ok(issue),
+    dataIssueUpdate: ok(issue),
+    dataAttachmentUpsert: ok(link("thr_a", sample("taskThreadsDetach").attachmentId)),
+    dataAttachmentDelete: ok(true),
+    dataComment: ok({ ...comment, issue }),
+    dataCommentCreate: ok(comment),
+    dataComments: ok({ nodes: [comment], continuation: null }),
+  };
+  const links = [link("other"), link("thr_a", sample("taskThreadsDetach").attachmentId)];
+  const calls: { method: string; input: Record<string, unknown> }[] = [];
+  const errors: unknown[] = [];
+  const tasks = createFakePluginHost({
+    pluginId: "scott-tasks",
+    appUrl,
+    sdk: {
+      threads: {
+        get: async ({ threadId }) => {
+          if (threadId === "other") throw Error();
+          return { id: threadId, projectId: "p", status: "idle" } as never;
+        },
+      },
+      plugins: {
+        callRpc: async ({ pluginId, method, input, outputSchema }) => {
+          if (pluginId === "source-control") throw Error();
+          const key = method as Key;
+          if (incompatible && method === "dataVersion") return outputSchema.parse(ok("1.0"));
+          if (replies[key] instanceof Error) throw replies[key];
+          const schema = dataContract[key];
+          try {
+            const args = schema.input.parse(input);
+            calls.push({ method, input: args });
+            const reply = replies[key] ?? ok(page("teamIds" in args ? links : [file]));
+            const value = typeof reply === "function" ? await reply(args) : reply;
+            return outputSchema.parse(schema.output.parse(value));
+          } catch (e) {
+            errors.push(e);
+            throw e;
+          }
+        },
+      },
+    },
+  });
+  const db = vi.spyOn(tasks.bb.storage, "database").mockImplementation(() => {
+    throw Error("SQLite");
+  });
+  const toggle = registerV2(tasks.bb);
+  toggle(true);
+  const call = (method: string, input: unknown, pluginId = "captain") =>
+    tasks.harness.callRpc(method, input, { experimental_caller: { kind: "plugin", pluginId } });
+  const wire: string[] = [];
+  const overrides = new Map<string, () => unknown>();
+  const captain = createFakePluginHost({
+    pluginId: "captain",
+    sdk: {
+      plugins: {
+        callRpc: async ({ method, input, outputSchema }) => {
+          wire.push(method);
+          const override = overrides.get(method);
+          return outputSchema.parse(override ? await override() : await call(method, input));
+        },
+      },
+    },
+  });
+  onTestFinished(async () => {
+    vi.useRealTimers();
+    await captain.harness.lifecycle.dispose();
+    await tasks.harness.lifecycle.dispose();
+    expect(errors).toEqual([]);
+    expect(db).not.toHaveBeenCalled();
+  });
+  const client = selectTasksClient(captain.bb as Parameters<typeof selectTasksClient>[0], "v2");
+  const warm = async () => {
+    await client.getStateMap(sample("getStateMap"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  return {
+    legacy: selectTasksClient(captain.bb as Parameters<typeof selectTasksClient>[0]),
+    client,
+    replies,
+    links,
+    calls,
+    toggle,
+    call,
+    wire,
+    overrides,
+    warm,
+  };
+}
+test("all registered RPCs via Captain, no database access, v1 dark mode", async () => {
+  const { client, wire, warm, toggle, call, calls } = setup();
+  expect(await client.version({})).toMatchObject({ major: 2 });
+  await warm();
+  for (const method of Object.keys(contract) as Method[]) {
+    const input =
+      method === "listTeams"
+        ? list
+        : method === "watchChanges"
+          ? watch
+          : method === "updateTask"
+            ? sample(method, { expectedStateId: states[1].id })
+            : sample(method);
+    const result = await client[method](input as never);
+    expect(result, method).toMatchObject({ ok: true });
+    expect(wire).toContain(wireName(method));
+  }
+  expect(calls.filter((c) => c.method === "dataSubscribe").every((c) => c.input.background)).toBe(
+    true,
+  );
+  expect(calls.find((c) => c.method === "dataIssueCreate")?.input).toMatchObject({
+    id: taskId,
+    fields: { stateId: states[1].id },
+  });
+  toggle(false);
+  for (const m of Object.keys(contract) as Method[])
+    expect(await call(wireName(m), {})).toMatchObject(
+      m === "version" ? { major: 1 } : { error: { code: "unavailable", outcome: "no_write" } },
+    );
+});
+test("cold warming and crew filtering before pagination, missing threads and PRs", async () => {
+  const { client, warm } = setup();
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({ error: { code: "warming" } });
+  await warm();
+  expect(await client.crewSnapshot(sample("crewSnapshot", { limit: 1 }))).toMatchObject({
+    items: [{ threadId: "thr_a", parentTask: null, lastNotifyingComment: null }],
+    nextCursor: null,
+  });
+  expect(await client.listTaskThreads(sample("listTaskThreads"))).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ liveStatus: "unknown" })]),
+  });
+  expect(await client.listTaskPullRequests(sample("listTaskPullRequests"))).toMatchObject({
+    unavailableThreadIds: expect.arrayContaining(["thr_a"]),
+  });
+  expect(await client.listAttachments(sample("listAttachments"))).toMatchObject({
+    items: [{ commentId: comment.id }],
+  });
+});
+test("UUID absence, archive check, scope mismatch and denial", async () => {
+  const { client, replies } = setup();
+  replies.dataIssues = ok(page([]));
+  replies.dataIssue = denied("wrong_team");
+  expect(await client.getTask(sample("getTask"))).toMatchObject({ error: { code: "wrong_team" } });
+  replies.dataIssue = denied("missing_grant");
+  expect(await client.getTask(sample("getTask"))).toMatchObject({ error: { code: "not_found" } });
+  replies.dataIssue = ok({ ...issue, archivedAt: stamps.updatedAt });
+  expect(await client.getTask(sample("getTask"))).toMatchObject({ task: { id: taskId } });
+  replies.dataIssues = denied("missing_grant");
+  expect(await client.getTask(sample("getTask"))).toMatchObject({
+    error: { code: "unauthorized" },
+  });
+  replies.dataComment = ok({ ...comment, issue, issueId: crypto.randomUUID() });
+  expect(await client.getComment(sample("getComment"))).toMatchObject({
+    error: { code: "scope_mismatch" },
+  });
+  expect(await client.getTaskByKey(sample("getTaskByKey", { taskKey: "OLD-1" }))).toMatchObject({
+    error: { code: "not_found" },
+  });
+});
+test("state conflicts and uncertain versus refused mutations", async () => {
+  const { client, replies, calls } = setup();
+  expect(await client.updateTask(sample("updateTask"))).toMatchObject({
+    error: { code: "conflict" },
+  });
+  expect(await client.createTask(sample("createTask", { mapRevision: "old" }))).toMatchObject({
+    error: { code: "conflict" },
+  });
+  replies.dataStateMap = denied("invalid_state_map");
+  expect(await client.createTask(sample("createTask"))).toMatchObject({
+    error: { code: "invalid_state_map" },
+  });
+  expect(calls.some((c) => c.method === "dataIssueCreate")).toBe(false);
+  replies.dataCommentCreate = denied("missing_grant");
+  expect(await client.createComment(sample("createComment"))).toMatchObject({
+    error: { outcome: "no_write" },
+  });
+  replies.dataCommentCreate = denied("unknown_outcome");
+  expect(await client.createComment(sample("createComment"))).toMatchObject({
+    error: { outcome: "unknown" },
+  });
+  expect(await client.getComment(sample("getComment"))).toMatchObject({
+    comment: { id: comment.id },
+  });
+});
+test("project mappings include stale keys, labels, ambiguous and plain teams", async () => {
+  const { client, replies } = setup();
+  expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "mapped", teamId } });
+  replies.dataWorkspaces = ok({ ...discovery, projectMap: [{ ...mapping, label: "x" }] });
+  expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "labelScoped" } });
+  replies.dataWorkspaces = ok({ ...discovery, projectMap: [{ ...mapping, team: "OLD" }] });
+  expect(await client.listTeams(list)).toMatchObject({ projectMap: null });
+  replies.dataTeams = ok(page([team, { ...team, key: "B", id: crypto.randomUUID() }]));
+  replies.dataWorkspaces = ok({ ...discovery, projectMap: [mapping, { ...mapping, team: "B" }] });
+  expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "ambiguous" } });
+});
+test("feed caller, long poll, epoch and sequence gaps, lifecycle generation", async () => {
+  const { client, warm, call, toggle } = setup();
+  await warm();
+  const send = (seq: number, feedEpoch = epoch, caller = "linear-agent") =>
+    call(
+      "linearDataChanged",
+      { feedEpoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      caller,
+    );
+  await expect(send(1, epoch, "captain")).rejects.toThrow();
+  const initial = await client.watchChanges(watch);
+  if (!initial.ok) throw Error();
+  const since = initial.snapshot.revision;
+  const poll = client.watchChanges({ ...watch, since, waitMs: 7000 });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await send(1);
+  expect(await poll).toMatchObject({ kind: "changed", issueIds: [taskId] });
+  await send(3);
+  const reset = await client.watchChanges({ ...watch, since });
+  if (!reset.ok) throw Error();
+  expect(reset.kind).toBe("reset");
+  await send(4, crypto.randomUUID());
+  expect(await client.watchChanges({ ...watch, since: reset.snapshot.revision })).toMatchObject({
+    kind: "reset",
+  });
+  toggle(false);
+  toggle(true);
+  expect(await client.watchChanges(watch)).toMatchObject({ error: { code: "incompatible" } });
+});
+test("revision and membership invalidate cursors, drain comment continuations", async () => {
+  const { client, warm, replies } = setup();
+  await warm();
+  const continuation = crypto.randomUUID();
+  const reply = {
+    ...comment,
+    id: crypto.randomUUID(),
+    parentId: comment.id,
+    createdAt: stamps.updatedAt,
+  };
+  replies.dataComments = (i: { continuation?: string }) =>
+    i.continuation
+      ? ok({ nodes: [reply], continuation: null })
+      : ok({ nodes: [comment], continuation });
+  const args = sample("listComments", { limit: 1 });
+  const first = await client.listComments(args);
+  if (!first.ok || !first.nextCursor) throw Error();
+  const next = { ...args, cursor: first.nextCursor };
+  expect(await client.listComments(next)).toMatchObject({ items: [{ id: reply.id }] });
+  replies.dataComments = ok({ nodes: [comment], continuation: null });
+  expect(await client.listComments(next)).toMatchObject({ error: { code: "stale_cursor" } });
+  replies.dataComments = ok({ nodes: [comment, reply], continuation: null });
+  await client.createComment(sample("createComment"));
+  expect(await client.listComments(next)).toMatchObject({ error: { code: "stale_cursor" } });
+});
+test("2000 issue cap, deterministic pages and partial evidence", async () => {
+  const { client, warm, replies } = setup();
+  const rows = Array.from({ length: 2001 }, (_, sortOrder) => ({
+    ...issue,
+    id: crypto.randomUUID(),
+    sortOrder,
+  }));
+  replies.dataIssues = ({ after = "0" }: { after?: string }) =>
+    ok(page(rows.slice(+after, +after + 100), +after < 2000 ? String(+after + 100) : null));
+  await warm();
+  const args = sample("listTasks", { limit: 500 });
+  let cursor;
+  for (let i = 0; i < 4; i++) {
+    const r = await client.listTasks({ ...args, cursor });
+    if (!r.ok) throw Error(r.error.code);
+    expect(r.snapshot.complete).toBe(false);
+    expect(r.items).toHaveLength(500);
+    expect(r.items[0].id).toBe(rows[i * 500].id);
+    expect(r.truncated).toBe(i === 3);
+    cursor = r.nextCursor ?? undefined;
+  }
+  expect(await collectEvidence(() => client.listTasks(args))).toMatchObject({
+    error: { code: "invalid_response" },
+  });
+});
+test("children and status/ID intersections, parent join and B7", async () => {
+  const { client, warm, replies } = setup();
+  const parent = { ...issue, id: crypto.randomUUID(), state: states[0] };
+  const child = { ...issue, parent, subIssueSortOrder: 2 };
+  const earlier = { ...child, id: crypto.randomUUID(), subIssueSortOrder: 1 };
+  replies.dataIssues = ok(page([child, parent, earlier]));
+  await warm();
+  expect(
+    await client.listTasks(
+      sample("listTasks", { filter: { kind: "children", parentTaskId: parent.id } }),
+    ),
+  ).toMatchObject({ items: [{ id: earlier.id }, { id: taskId }] });
+  expect(
+    await client.listTasks(
+      sample("listTasks", {
+        filter: { kind: "ids", taskIds: [parent.id, taskId], statuses: ["backlog"] },
+      }),
+    ),
+  ).toMatchObject({ items: [{ id: parent.id }] });
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({
+    items: [{ parentTask: { id: parent.id } }],
+  });
+  for (const state of states) {
+    replies.dataIssue = ok({
+      ...issue,
+      state,
+      startedAt: stamps.createdAt,
+      completedAt: stamps.updatedAt,
+      canceledAt: stamps.updatedAt,
+    });
+    const statusChangedAt =
+      state.status === "in_progress"
+        ? stamps.createdAt
+        : ["canceled", "done"].includes(state.status)
+          ? stamps.updatedAt
+          : null;
+    expect(await client.getTaskByKey(sample("getTaskByKey"))).toMatchObject({
+      task: { statusChangedAt },
+    });
+  }
+});
+test("watch overflow and expiry, four rate budget steps", async () => {
+  vi.useFakeTimers();
+  const b = new Binding(scope);
+  const since = b.revision;
+  b.change(Array.from({ length: 501 }, () => crypto.randomUUID()));
+  const signal = new AbortController().signal;
+  expect(await b.watch(since, 0, signal)).toEqual({ kind: "reset" });
+  const next = b.revision;
+  b.change([taskId]);
+  vi.advanceTimersByTime(601000);
+  expect(await b.watch(next, 0, signal)).toEqual({ kind: "reset" });
+  vi.useRealTimers();
+  expect(
+    [0, 1, 2, 3, 4]
+      .map(budget)
+      .map((x) => [x.window / 1000, x.full / 60000, x.delta / 60000, x.stale]),
+  ).toEqual([
+    [30, 60, 5, false],
+    [120, 60, 5, false],
+    [120, 180, 5, false],
+    [120, 180, 15, false],
+    [120, 180, 15, true],
+  ]);
+});
+test("Captain blocks writes after missing required RPC and recovers explicitly", async () => {
+  const { client, overrides, wire } = setup();
+  overrides.set("v2GetTask", () => {
+    throw Error("missing");
+  });
+  expect((await client.getTask(sample("getTask"))).ok).toBe(false);
+  expect((await client.createTask(sample("createTask"))).ok).toBe(false);
+  expect(wire).not.toContain("v2CreateTask");
+  overrides.clear();
+  client.invalidate();
+  expect((await client.createTask(sample("createTask"))).ok).toBe(true);
+});
+test("malformed replies, lost writes and caller cancellation", async () => {
+  const { client, overrides, wire } = setup();
+  const aborted = AbortSignal.abort();
+  expect(await client.createTask(sample("createTask"), aborted)).toMatchObject({
+    error: { outcome: "no_write" },
+  });
+  expect(wire).toHaveLength(0);
+  overrides.set("v2CreateTask", () => ({ ok: false }));
+  expect(await client.createTask(sample("createTask"))).toMatchObject({
+    error: { outcome: "unknown" },
+  });
+  client.invalidate();
+  overrides.set("v2CreateTask", () => {
+    throw Error("lost");
+  });
+  expect(await client.createTask(sample("createTask"))).toMatchObject({
+    error: { outcome: "unknown" },
+  });
+  expect(await client.getTask(sample("getTask"))).toMatchObject({ task: { id: taskId } });
+});
+
+test("background rate failures degrade to stale while fresh calls retain reserve", async () => {
+  vi.useFakeTimers();
+  const { client, replies, calls } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  replies.dataSubscribe = denied("rate_limited");
+  await vi.advanceTimersByTimeAsync(360000);
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    snapshot: { freshness: "current" },
+  });
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(calls.filter((c) => c.method === "dataSubscribe")).toHaveLength(5);
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    snapshot: { freshness: "stale" },
+  });
+  expect(await client.getTask(sample("getTask"))).toMatchObject({
+    snapshot: { freshness: "current" },
+  });
+  expect(
+    [...calls].reverse().find((c) => c.method === "dataIssues")?.input.background,
+  ).toBeUndefined();
+});
+test("coalesced webhook, safety delta, subscription renewal and hourly workflow change", async () => {
+  vi.useFakeTimers();
+  const { client, calls, call, replies } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  for (const seq of [1, 2])
+    await call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+  await vi.advanceTimersByTimeAsync(29000);
+  expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(calls.filter((c) => c.method === "dataIssues").map((c) => c.input.ids)).toEqual([
+    undefined,
+    [taskId],
+  ]);
+  await vi.advanceTimersByTimeAsync(270000);
+  expect(calls.find((c) => c.method === "dataIssues" && c.input.since)?.input.background).toBe(
+    true,
+  );
+  expect(calls.filter((c) => c.method === "dataSubscribe")).toHaveLength(2);
+  replies.dataStateMap = ok({ ...map, mapRevision: "r2" });
+  await vi.advanceTimersByTimeAsync(3290000);
+  const prior = await client.watchChanges(watch);
+  if (!prior.ok) throw Error();
+  await vi.advanceTimersByTimeAsync(11000);
+  expect(await client.watchChanges({ ...watch, since: prior.snapshot.revision })).toMatchObject({
+    kind: "changed",
+    workflowChanged: true,
+  });
+});
+test("grant changes reset and prewrite detects workflow changes", async () => {
+  const { client, replies, warm } = setup();
+  await warm();
+  const initial = await client.watchChanges(watch);
+  if (!initial.ok) throw Error();
+  replies.dataStateMap = ok({ ...map, mapRevision: "r2" });
+  await client.createTask(sample("createTask"));
+  expect(await client.watchChanges({ ...watch, since: initial.snapshot.revision })).toMatchObject({
+    kind: "changed",
+    workflowChanged: true,
+  });
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    organizations: [{ ...discovery.organizations[0], scopes: ["read"] }],
+  });
+  await client.listTeams(list);
+  expect(await client.watchChanges({ ...watch, since: initial.snapshot.revision })).toMatchObject({
+    kind: "reset",
+  });
+});
+test("budgeted retry once, warming beyond budget, no write retry", async () => {
+  vi.useFakeTimers();
+  const { client, replies, wire } = setup();
+  replies.dataIssue = { ...denied("rate_limited"), retryAfterMs: 20 };
+  const p = client.getTaskByKey(sample("getTaskByKey"));
+  await vi.advanceTimersByTimeAsync(300);
+  expect(await p).toMatchObject({ error: { code: "rate_limited" } });
+  expect(wire.filter((m) => m === "v2GetTaskByKey")).toHaveLength(2);
+  replies.dataCommentCreate = { ...denied("rate_limited"), retryAfterMs: 20 };
+  expect(await client.createComment(sample("createComment"))).toMatchObject({
+    error: { outcome: "no_write" },
+  });
+  expect(wire.filter((m) => m === "v2CreateComment")).toHaveLength(1);
+});
+test("deadline bounds hung reads, transport cancellation after submission", async () => {
+  vi.useFakeTimers();
+  const { client, replies, overrides } = setup();
+  replies.dataIssue = () => new Promise(() => {});
+  const read = client.getTaskByKey(sample("getTaskByKey"));
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(await read).toMatchObject({ error: { code: "timeout" } });
+  client.invalidate();
+  overrides.set("v2CreateComment", () => new Promise(() => {}));
+  const controller = new AbortController();
+  const write = client.createComment(sample("createComment"), controller.signal);
+  await vi.advanceTimersByTimeAsync(5);
+  controller.abort();
+  expect(await write).toMatchObject({ error: { code: "aborted", outcome: "unknown" } });
+  client.invalidate();
+  const hung = client.createComment(sample("createComment"));
+  await vi.advanceTimersByTimeAsync(10001);
+  expect(await hung).toMatchObject({ error: { code: "timeout", outcome: "unknown" } });
+});
+test("concurrent calls share version with independent cancellation, invalidate on reconnect", async () => {
+  const { client, wire } = setup();
+  const controller = new AbortController();
+  const first = client.getTask(sample("getTask"), controller.signal);
+  const second = client.getTask(sample("getTask"));
+  controller.abort();
+  expect(await first).toMatchObject({ error: { code: "aborted" } });
+  expect((await second).ok).toBe(true);
+  expect(wire).toEqual(["version", "v2GetTask"]);
+  client.invalidate();
+  await client.getTask(sample("getTask"));
+  expect(wire.slice(-2)).toEqual(["version", "v2GetTask"]);
+});
+test("closed inputs, missing capabilities and malformed fresh evidence refuse writes", async () => {
+  const { client, overrides, wire, call } = setup();
+  const invalid = { ...sample("createTask"), extra: true };
+  expect(await client.createTask(invalid)).toMatchObject({ error: { code: "invalid_input" } });
+  expect(wire).toEqual([]);
+  expect(await call("v2CreateTask", invalid)).toMatchObject({ error: { outcome: "no_write" } });
+  overrides.set("version", () => ({ ok: true, major: 2, minor: 0, capabilities: [] }));
+  expect(await client.createTask(sample("createTask"))).toMatchObject({
+    error: { code: "incompatible" },
+  });
+  overrides.clear();
+  const output = samples.find((s) => s.method === "getTask")?.output;
+  for (const bad of [
+    null,
+    { ...output, snapshot: { ...output?.snapshot, complete: false } },
+    { ...output, task: { ...output?.task, id: crypto.randomUUID() } },
+  ]) {
+    overrides.set("v2GetTask", () => bad);
+    expect(await client.getTask(sample("getTask"))).toMatchObject({
+      error: { code: "invalid_response" },
+    });
+  }
+});
+test("stale continuation restarts once and discards prior pages", async () => {
+  const { client, replies, warm } = setup();
+  await warm();
+  const items = [file, { ...file, id: crypto.randomUUID() }];
+  let n = 0;
+  replies.dataAttachments = () => ok(page(++n === 1 ? items : items.slice(1)));
+  const read = (cursor?: Input<"listAttachments">["cursor"]) =>
+    client.listAttachments(sample("listAttachments", { limit: 1, cursor }));
+  expect(await collectEvidence(read)).toMatchObject({ ok: true, items: [{ id: items[1].id }] });
+  expect(n).toBe(3);
+});
+test("wrong-issue detach and inconsistent unknown write fail closed", async () => {
+  const { client, overrides, warm, calls } = setup();
+  await warm();
+  expect(
+    await client.taskThreadsDetach(sample("taskThreadsDetach", { taskId: crypto.randomUUID() })),
+  ).toMatchObject({ error: { code: "scope_mismatch" } });
+  expect(calls.some((c) => c.method === "dataAttachmentDelete")).toBe(false);
+  overrides.set("v2CreateComment", () => ({
+    ok: false,
+    error: { code: "unknown_outcome", outcome: "no_write", message: "", retryAfterMs: null },
+  }));
+  expect(await client.createComment(sample("createComment"))).toMatchObject({
+    error: { outcome: "unknown" },
+  });
+});
+test("default Captain mode retains legacy cursor detection", async () => {
+  const { legacy, overrides, wire } = setup();
+  overrides.set("listTasks", () => {
+    throw Error(
+      "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
+    );
+  });
+  expect(await legacy.listOpenTasks({ limit: 1 }).catch(isStaleTasksCursor)).toBe(true);
+  expect(wire).toEqual(["listTasks"]);
+});
+test("Linear classification, lowest position and ambiguous review refusal", async () => {
+  const { client, replies } = setup();
+  const rows = states.map((s, i) => ({
+    ...s,
+    type: ["backlog", "unstarted", "started", "started", "completed", "canceled"][i],
+    name: i === 3 ? "In Review" : s.name,
+  }));
+  const triage = {
+    ...rows[0],
+    type: "triage",
+    name: "Triage",
+    position: -1,
+    id: crypto.randomUUID(),
+  };
+  const review = { ...rows[3], id: crypto.randomUUID() };
+  const read = async (input: Parameters<typeof stateMap>[1]) => {
+    const value = stateMap(teamId, input, "");
+    replies.dataStateMap = value ? ok(value) : denied("invalid_state_map");
+    return client.getStateMap(sample("getStateMap"));
+  };
+  expect(await read([...rows, triage])).toMatchObject({ destinations: { backlog: triage.id } });
+  expect(await read([...rows, review])).toMatchObject({ error: { code: "invalid_state_map" } });
+  expect(await read(rows.filter((r) => r !== rows[3]))).toMatchObject({
+    error: { code: "invalid_state_map" },
+  });
+});
+test("per issue link upsert, isolated stores, and detach ownership", async () => {
+  const { client, warm, replies, links } = setup();
+  const other = setup();
+  const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
+  replies.dataIssues = ok(page([issue, child]));
+  await Promise.all([warm(), other.warm()]);
+  const attach = async (row: typeof issue | typeof child, id: string) => {
+    const a = {
+      ...link("thr_a", id),
+      issue: row,
+      metadata: { bbKind: "thread", bbThreadId: "thr_a", bbPresetName: "review" },
+    };
+    replies.dataAttachmentUpsert = ok(a);
+    expect(
+      await client.taskThreadsAttach(
+        sample("taskThreadsAttach", { taskId: row.id, presetName: "review" }),
+      ),
+    ).toMatchObject({ attachmentId: id });
+  };
+  await attach(issue, links[1].id);
+  const childLink = crypto.randomUUID();
+  await attach(child, childLink);
+  const crew = await client.crewSnapshot(sample("crewSnapshot"));
+  if (!crew.ok) throw Error();
+  expect(crew.items).toHaveLength(2);
+  expect(crew.items.find((item) => item.id === childLink)).toMatchObject({
+    parentTask: { id: taskId },
+    presetName: "review",
+  });
+  expect(await other.client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({
+    items: [{ presetName: null }],
+  });
+});
+test("cold generation switch aborts concurrent reads and old long polls", async () => {
+  const { client, warm, toggle, overrides } = setup();
+  await warm();
+  overrides.set("v2ListTeams", () => new Promise(() => {}));
+  const pending = client.listTeams(list);
+  toggle(false);
+  toggle(true);
+  expect(await client.getTask(sample("getTask"))).toMatchObject({
+    error: { code: "incompatible" },
+  });
+  expect(await pending).toMatchObject({ error: { code: "aborted" } });
+});
+test("watch returns unchanged at 7s and cancels waiters on backend switch", async () => {
+  const { client, warm, toggle } = setup();
+  await warm();
+  vi.useFakeTimers();
+  const first = await client.watchChanges(watch);
+  if (!first.ok) throw Error();
+  const args = { ...watch, since: first.snapshot.revision, waitMs: 7000 };
+  const poll = client.watchChanges(args);
+  await vi.advanceTimersByTimeAsync(7000);
+  expect(await poll).toMatchObject({ kind: "unchanged" });
+  const pending = client.watchChanges(args);
+  await vi.advanceTimersByTimeAsync(1);
+  toggle(false);
+  expect((await pending).ok).toBe(false);
+});
+test("invalid native keys, missing handshake and warming budget", async () => {
+  const { client, overrides, wire, call } = setup();
+  for (const taskKey of ["BBP-03", "TOOLONGX-1", "bbp-3"])
+    expect(await call("v2GetTaskByKey", { ...sample("getTaskByKey"), taskKey })).toMatchObject({
+      error: { code: "invalid_input" },
+    });
+  overrides.set("version", () => {
+    throw Error("missing");
+  });
+  expect(await client.getTask(sample("getTask"))).toMatchObject({ error: { code: "unavailable" } });
+  expect(wire).toEqual(["version"]);
+  overrides.clear();
+  vi.useFakeTimers();
+  overrides.set(
+    "v2GetTask",
+    () =>
+      new Promise((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              ok: false,
+              error: { code: "warming", message: "", retryAfterMs: 3000, outcome: "no_write" },
+            }),
+          8000,
+        ),
+      ),
+  );
+  const pending = client.getTask(sample("getTask"));
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(await pending).toMatchObject({ error: { code: "warming" } });
+});
+test("incompatible Linear version refuses negotiation and direct submissions", async () => {
+  const { client, call, calls } = setup(true);
+  expect(await client.version({})).toMatchObject({
+    error: { code: "incompatible", outcome: "no_write" },
+  });
+  expect(await call("v2CreateTask", sample("createTask"))).toMatchObject({
+    error: { code: "incompatible", outcome: "no_write" },
+  });
+  expect(calls).toEqual([]);
+});
+test("Linear transport before versus after mutation dispatch", async () => {
+  const { client, replies } = setup();
+  replies.dataStateMap = Error("offline");
+  expect(await client.createTask(sample("createTask"))).toMatchObject({
+    error: { outcome: "no_write" },
+  });
+  client.invalidate();
+  replies.dataStateMap = ok(map);
+  replies.dataIssueCreate = Error("lost");
+  expect(await client.createTask(sample("createTask"))).toMatchObject({
+    error: { outcome: "unknown" },
+  });
+});
+test("page direct and reply files, then refuse a second stale restart", async () => {
+  const { client, warm, replies, wire, overrides } = setup();
+  await warm();
+  const direct = {
+    ...file,
+    id: crypto.randomUUID(),
+    metadata: {},
+    createdAt: "2025-12-01T00:00:00Z",
+  };
+  replies.dataAttachments = ok(page([file, direct]));
+  const read = (cursor?: Input<"listAttachments">["cursor"]) =>
+    client.listAttachments(sample("listAttachments", { limit: 1, cursor }));
+  expect(await collectEvidence(read)).toMatchObject({
+    items: [{ commentId: null }, { commentId: comment.id }],
+  });
+  overrides.set("v2ListAttachments", () => ({
+    ok: false,
+    error: { code: "stale_cursor", message: "", outcome: "no_write", retryAfterMs: null },
+  }));
+  expect(await collectEvidence(read)).toMatchObject({ error: { code: "stale_cursor" } });
+  expect(wire.filter((m) => m === "v2ListAttachments")).toHaveLength(4);
+});
