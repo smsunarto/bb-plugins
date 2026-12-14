@@ -686,11 +686,11 @@ button.gtd-disclosure {
   .gtd-disclosure.gtd-project-group-icon {
     height: 44px;
   }
-  /* The 24px glyph column stays; the hit area reaches 44px wide. */
+  /* The scrollport leaves 8px before L1. Extend the other 12px to the right. */
   .gtd-disclosure:not(.gtd-project-group-icon, .gtd-disclosure-touch)::before {
     content: "";
     position: absolute;
-    inset: 0 -10px;
+    inset: 0 -12px 0 -8px;
   }
   .gtd-project-group-new {
     width: 44px;

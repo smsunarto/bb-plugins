@@ -60,6 +60,24 @@
   const chevronsByTitle = {};
   const iconOffset = compact ? 22 : 18;
   const chevronOffset = compact ? 38 : 32;
+  const touch = compact || matchMedia("(pointer: coarse)").matches;
+  const scrollport = pinned.closest("[data-gtd-thread-scroll]").getBoundingClientRect();
+  const hitWidths = [];
+  function checkTouchTarget(button) {
+    const box = button.getBoundingClientRect();
+    const y = box.top + box.height / 2;
+    if (y < scrollport.top || y >= scrollport.bottom) return;
+    // Hit-test through pseudo-elements and clipping, counting only a continuous span.
+    const hits = (x) => document.elementFromPoint(x, y)?.closest("button") === button;
+    let left = Math.floor(box.left + box.width / 2);
+    let right = left;
+    while (hits(left - 1)) left--;
+    while (hits(right)) right++;
+    const width = right - left;
+    if (width < 44 || box.height < 44)
+      throw new Error(`${button.ariaLabel} hit area is ${width}×${box.height}`);
+    hitWidths.push(width);
+  }
   function checkLead(row, title) {
     const x = title.getBoundingClientRect().left;
     const depth = Number(row.style.getPropertyValue("--gtd-depth"));
@@ -73,8 +91,7 @@
     const glyph = button.querySelector("svg").getBoundingClientRect();
     if (glyph.left !== x - chevronOffset || glyph.right > (icon?.left ?? x))
       throw new Error(`${button.ariaLabel} at ${glyph.left}, expected ${x - chevronOffset}`);
-    if (compact && (button.offsetWidth < 44 || button.offsetHeight < 44))
-      throw new Error("Small touch target");
+    if (touch) checkTouchTarget(button);
     chevronsByTitle[x] = glyph.left;
   }
 
@@ -101,8 +118,17 @@
       trailing ??= right;
       if (right !== trailing) throw new Error(`Trailing edge at ${right}, expected ${trailing}`);
     }
+    if (touch && !hitWidths.length) throw new Error("Show a disclosure to check its hit area");
     return { rows, trailing };
   }
   const { rows, trailing } = checkRows();
-  return { grouped: Boolean(project), rows, rootX, chevronsByTitle, iconOffset, trailing };
+  return {
+    hitWidths,
+    grouped: Boolean(project),
+    rows,
+    rootX,
+    chevronsByTitle,
+    iconOffset,
+    trailing,
+  };
 })();
