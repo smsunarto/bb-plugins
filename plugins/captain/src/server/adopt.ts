@@ -290,12 +290,25 @@ const failedAdoption = (
   notes: [] as string[],
 });
 
+// A failed new attach has already changed bb parent. The dialog retries as
+// a plain adoption, while the pending target and old role still identify the move.
+function interruptedMove(deps: CommandDeps, captain: Captain, threadId: string, taskId: string) {
+  if (
+    !deps.store.native ||
+    deps.store.pendingAdoption(threadId, captain.threadId)?.taskId !== taskId
+  )
+    return;
+  const prior = deps.store.crewRole(threadId);
+  return prior?.captainId !== captain.threadId ? prior?.captainId : undefined;
+}
+
 async function attachAndRecordAdoption(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
   role: Role,
   threadId: string,
+  moveFrom?: string,
 ): Promise<{ item: Item; notes: string[] } | null> {
   const metaWrite = await writeAdoptionMetadata(deps, captain.threadId, threadId, task, role);
   if (!metaWrite.ok) {
@@ -325,34 +338,37 @@ async function attachAndRecordAdoption(
       `rerun bb captain dispatch ${task.key} --thread ${threadId}`,
     );
   }
-  const attachedAt = bindCrewIssue(deps, {
-    threadId,
-    task,
-    captainId: captain.threadId,
-    role,
-    rung: null,
-    presetName: ROLE_SPECS[role].label,
+  deps.store.transaction(() => {
+    if (deps.store.native && moveFrom) deps.store.retireMovedBindings(threadId, moveFrom, task.id);
+    const attachedAt = bindCrewIssue(deps, {
+      threadId,
+      task,
+      captainId: captain.threadId,
+      role,
+      rung: null,
+      presetName: ROLE_SPECS[role].label,
+    });
+    recordDispatched(deps, captain, task);
+    const prior = deps.store.crewRole(threadId);
+    const newCaptain = prior?.captainId !== captain.threadId;
+    const newRole = newCaptain || prior?.role !== role;
+    // New to this Captain: only rules from now on top its messages. A role change keeps unseen rules.
+    deps.store.finishAdoption(
+      threadId,
+      newRole
+        ? {
+            threadId,
+            captainId: captain.threadId,
+            role,
+            reportDueSince: null,
+            contractSent: false,
+            attachedAt,
+          }
+        : null,
+      newCaptain ? deps.store.latestRuleId(captain.threadId) : null,
+    );
+    if (!newRole) deps.store.markCrewAttached(threadId, attachedAt);
   });
-  recordDispatched(deps, captain, task);
-  const prior = deps.store.crewRole(threadId);
-  const newCaptain = prior?.captainId !== captain.threadId;
-  const newRole = newCaptain || prior?.role !== role;
-  // New to this Captain: only rules from now on top its messages. A role change keeps unseen rules.
-  deps.store.finishAdoption(
-    threadId,
-    newRole
-      ? {
-          threadId,
-          captainId: captain.threadId,
-          role,
-          reportDueSince: null,
-          contractSent: false,
-          attachedAt,
-        }
-      : null,
-    newCaptain ? deps.store.latestRuleId(captain.threadId) : null,
-  );
-  if (!newRole) deps.store.markCrewAttached(threadId, attachedAt);
   return null;
 }
 
@@ -402,6 +418,7 @@ async function adopt(
     };
   }
 
+  const source = flags.moveFrom ?? interruptedMove(deps, captain, threadId, task.id);
   await flags.beforeWrite?.(task);
   deps.store.beginAdoption(threadId, captain.threadId, task);
   if (thread.parentThreadId !== captain.threadId || thread.parentNotifications !== "stuck") {
@@ -411,7 +428,7 @@ async function adopt(
       parentNotifications: "stuck",
     });
   }
-  const failed = await attachAndRecordAdoption(deps, captain, task, role, threadId);
+  const failed = await attachAndRecordAdoption(deps, captain, task, role, threadId, source);
   if (failed !== null) return failed;
   const notes: string[] = [];
   let contract = deps.store.crewRole(threadId)?.contractSent === true ? "sent" : "on first tell";

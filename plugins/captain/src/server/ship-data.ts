@@ -132,15 +132,70 @@ export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isF
   return DIRECT_SHIP_OWNERS.has(owner) || DIRECT_SHIP_REPOS.has(lower);
 }
 
+// Continuations use the marker's content column, relative to its parent.
+// Keep original lines for field matching: quoted text cannot set ship policy.
+type Container = number | "quote";
+function continuation(line: string, stack: Container[]) {
+  let depth = 0;
+  for (const container of stack) {
+    if (container === "quote") {
+      const quote = /^ {0,3}> ?/u.exec(line);
+      if (!quote) break;
+      line = line.slice(quote[0].length);
+    } else {
+      if (line.trim() && !line.startsWith(" ".repeat(container))) break;
+      line = line.slice(container);
+    }
+    depth++;
+  }
+  return { depth, line };
+}
+function openContainers(line: string, stack: Container[]) {
+  while (line) {
+    const quote = /^ {0,3}> ?/u.exec(line);
+    if (quote) {
+      stack.push("quote");
+      line = line.slice(quote[0].length);
+      continue;
+    }
+    const marker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])( +|$)/u.exec(line);
+    if (!marker) break;
+    const spaces = marker[1]!.length;
+    const width = marker[0].length - spaces + (spaces >= 1 && spaces <= 4 ? spaces : 1);
+    stack.push(width);
+    line = line.slice(width);
+  }
+  return line;
+}
+function expandTabs(line: string) {
+  if (!line.includes("\t")) return line;
+  let extra = 0;
+  return line.replace(/\t/gu, (_, offset: number) => {
+    const width = 4 - ((offset + extra) % 4);
+    extra += width - 1;
+    return " ".repeat(width);
+  });
+}
 function outsideFences(text: string | null | undefined) {
   let fence = "";
+  const stack: Container[] = [];
   const lines: string[] = [];
-  for (const line of text?.split(/\r\n?|\n/u) ?? []) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+  for (const raw of text?.split(/\r\n?|\n/u) ?? []) {
+    const expanded = expandTabs(raw);
+    const { line, depth } = continuation(expanded, stack);
+    if (depth < stack.length) {
+      stack.length = depth;
+      fence = "";
+    }
     if (fence) {
-      if (match && match[1]!.startsWith(fence) && /^[ \t]*$/u.test(match[2]!)) fence = "";
-    } else if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) fence = match[1]!;
-    else lines.push(line);
+      const close = /^ {0,3}(`{3,}|~{3,}) *$/u.exec(line);
+      if (close?.[1]?.startsWith(fence)) fence = "";
+      continue;
+    }
+    const content = openContainers(line, stack);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
+    if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) fence = match[1]!;
+    else lines.push(raw);
   }
   return lines;
 }
@@ -1303,6 +1358,10 @@ export function verifyNativePolicy(
       "reconcile the brief, Drive and PR before shipping",
     );
   if (repo.toLowerCase() !== info.nameWithOwner.toLowerCase()) reject("Repo");
+  if (
+    parseRepoLinesFromDrive(brief ?? null).some((name) => name.toLowerCase() !== repo.toLowerCase())
+  )
+    reject("Repo");
   if (
     classified.pr &&
     parseRepoFromPrUrl(classified.pr.url)?.repo.toLowerCase() !== classified.repo.toLowerCase()

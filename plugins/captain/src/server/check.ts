@@ -128,7 +128,12 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     // Retry the wakes of `bb captain report` reports a send missed. A report
     // that turns undeliverable pushes from its settle, whatever its crew is doing.
-    await deps.tasks.recoverWrites?.(signal);
+    const recovery =
+      deps.tasks.recoverWrites && deps.store.pendingIntents().length
+        ? withDeadline(deps.tasks.recoverWrites, 10_000, signal).catch((error: unknown) => {
+            if (!signal?.aborted) deps.bb.log.warn("write recovery paused: " + errorMessage(error));
+          })
+        : null;
     await retryReports(deps, signal);
     signal?.throwIfAborted();
     const captains = deps.store
@@ -176,6 +181,12 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       else deps.store.failComment(id);
     }
     signal?.throwIfAborted();
+    if (recovery) {
+      await recovery;
+      signal?.throwIfAborted();
+      // Deliver reports recovered during this pass without delaying previously due wakes.
+      await retryReports(deps, signal);
+    }
     const busy =
       (deps.store.native && deps.store.pendingIntents().length > 0) ||
       deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||

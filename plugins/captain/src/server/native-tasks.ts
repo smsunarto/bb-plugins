@@ -21,6 +21,14 @@ function one(options: Scope[]) {
     pause("unbound or ambiguous team; select one bound bb project");
   return scope;
 }
+function issueScope(scopes: Scope[], task: TasksTask) {
+  return one(
+    scopes.filter(
+      (s) =>
+        s.repo.linearTeamId === task.teamId && s.repo.linearOrganizationId === task.organizationId,
+    ),
+  );
+}
 const noPresets = async () => [];
 const disabled = async () => pause("legacy provisioning unavailable in v2");
 export function nativeTasks(
@@ -63,6 +71,17 @@ export function nativeTasks(
       return [scope];
     });
     return one(found.flat());
+  }
+  function reserveAsked(scopes: () => Scope[]): NonNullable<TasksClient["reserveAsked"]> {
+    return (task, askId, body, author) => {
+      const scope = issueScope(scopes(), task);
+      writes.reserve(
+        scope,
+        { body, taskId: task.id, taskKey: task.key, evidence: { kind: "asked", askId } },
+        scope.captainId,
+        author,
+      );
+    };
   }
   function scoped(captainId?: string, bbProjectId?: string): TasksClient {
     function scopes() {
@@ -141,6 +160,7 @@ export function nativeTasks(
     return {
       forCaptain: scoped,
       recoverWrites: writes.recover,
+      reserveAsked: reserveAsked(scopes),
       listPresets: noPresets,
       createPreset: disabled,
       createProject: disabled,

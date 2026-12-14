@@ -64,8 +64,9 @@ export function journal(db: Database) {
       !!db.prepare("SELECT 1 FROM write_intents WHERE operation_id=? AND status='pending'").get(id),
     pendingIntents: () =>
       db
-        .prepare<[], Intent>(
-          "SELECT * FROM write_intents WHERE status='pending' ORDER BY updated_at,rowid LIMIT 20",
+        .prepare<[], Intent & { updated_at: number }>(
+          `SELECT *,row_number() OVER (PARTITION BY captain_id ORDER BY updated_at,rowid) AS turn
+ FROM write_intents WHERE status='pending' ORDER BY turn,updated_at,rowid LIMIT 20`,
         )
         .all(),
     finishIntent: db.transaction(

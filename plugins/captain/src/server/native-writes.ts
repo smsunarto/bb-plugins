@@ -1,3 +1,4 @@
+import { mapLimit } from "./deadline.ts";
 import type { Evidence } from "./tasks-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
@@ -181,62 +182,74 @@ export function nativeWrites(
     running.set(id, promise);
     return promise;
   }
+  function reserve(scope: Scope, p: Payload, thread: string, author: string) {
+    const { captainId: c, repo } = scope,
+      org = repo.linearOrganizationId!,
+      team = repo.linearTeamId!;
+    const payload = JSON.stringify(p),
+      hash = digest("task" in p ? payload : p.body);
+    const kind =
+      "task" in p ? (p.adopt ? "adopt_task" : "create_task") : "comment_" + p.evidence.kind;
+    const id = randomUUID();
+    const i = store.reserveIntent(
+      {
+        operation_id: id,
+        logical_key: identity(p, c, thread, org, team, hash),
+        captain_id: c,
+        organization_id: org,
+        team_id: team,
+        issue_id: "task" in p ? id : p.taskId,
+        kind,
+        sender_thread_id: thread,
+        sender_role: "evidence" in p && "role" in p.evidence ? p.evidence.role : null,
+        author_name: author,
+        payload_json: payload,
+        payload_fingerprint: hash,
+        status: "pending",
+        created_at: now(),
+      },
+      "evidence" in p && !("role" in p.evidence),
+    );
+    if (i.status === "quarantined") pause("quarantined: " + i.quarantine_reason);
+    if (
+      i.captain_id !== c ||
+      i.organization_id !== org ||
+      i.team_id !== team ||
+      ("taskId" in p && i.issue_id !== p.taskId)
+    )
+      pause("intent scope changed");
+    return { i, id };
+  }
   return {
+    reserve,
     async submit(
       scope: Scope,
       p: Payload,
       thread: string,
       author: string,
     ): Promise<Task | Comment | { id: string; title?: never }> {
-      const { captainId: c, repo } = scope,
-        org = repo.linearOrganizationId!,
-        team = repo.linearTeamId!;
-      const payload = JSON.stringify(p),
-        hash = digest("task" in p ? payload : p.body);
-      const kind =
-        "task" in p ? (p.adopt ? "adopt_task" : "create_task") : "comment_" + p.evidence.kind;
-      const id = randomUUID();
-      const i = store.reserveIntent(
-        {
-          operation_id: id,
-          logical_key: identity(p, c, thread, org, team, hash),
-          captain_id: c,
-          organization_id: org,
-          team_id: team,
-          issue_id: "task" in p ? id : p.taskId,
-          kind,
-          sender_thread_id: thread,
-          sender_role: "evidence" in p && "role" in p.evidence ? p.evidence.role : null,
-          author_name: author,
-          payload_json: payload,
-          payload_fingerprint: hash,
-          status: "pending",
-          created_at: now(),
-        },
-        "evidence" in p && !("role" in p.evidence),
-      );
-      if (i.status === "quarantined") pause("quarantined: " + i.quarantine_reason);
-      if (
-        i.captain_id !== c ||
-        i.organization_id !== org ||
-        i.team_id !== team ||
-        ("taskId" in p && i.issue_id !== p.taskId)
-      )
-        pause("intent scope changed");
+      const { i, id } = reserve(scope, p, thread, author);
       if (i.status === "committed") return { id: i.operation_id } as const;
       return run(i, i.operation_id === id);
     },
     async recover(signal?: AbortSignal) {
-      for (const i of store.pendingIntents()) {
-        signal?.throwIfAborted();
-        try {
-          if (store.isPending(i.operation_id)) await run(i, false, signal);
-        } catch (error) {
+      await mapLimit(
+        store.pendingIntents(),
+        2,
+        async (i) => {
+          // Rotate even an aborted attempt behind other Captains and untried intents.
+          if (!store.isPending(i.operation_id)) return;
+          store.finishIntent(i, "pending", null, Math.max(now(), i.updated_at + 1));
           signal?.throwIfAborted();
-          store.finishIntent(i, "pending", null, now());
-          warn(i.operation_id + ": " + String(error));
-        }
-      }
+          try {
+            await run(i, false, signal);
+          } catch (error) {
+            signal?.throwIfAborted();
+            warn(i.operation_id + ": " + String(error));
+          }
+        },
+        signal,
+      );
     },
   };
 }

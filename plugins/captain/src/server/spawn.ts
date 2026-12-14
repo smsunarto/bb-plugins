@@ -96,7 +96,7 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
       joinOrNone(
         input.attachments,
         (a) =>
-          `- ${a.fileName} · ${a.id}\n  Fetch with: bb tasks attachment get ${a.id} --out <path>`,
+          `- ${a.fileName} · ${a.id}${a.commentId ? " (comment " + a.commentId + ")" : ""}\n  Fetch with: bb tasks attachment get ${a.id} --out <path>`,
       ),
     ],
     [
@@ -104,7 +104,7 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
       joinOrNone(
         input.recentComments,
         (c) =>
-          `### ${c.authorName} · ${c.kind}${c.parentId === undefined ? "" : ` · ${c.threadId ?? "external"} · ${c.id}${c.parentId ? " reply to " + c.parentId : ""}`} · ${c.createdAt ?? ""}\n\n${c.body}`,
+          `### ${c.authorName} · ${c.kind}${c.parentId === undefined ? "" : ` · ${c.threadId ?? "external"} · ${c.id}${c.parentId ? " reply to " + c.parentId : ""}`} · ${c.createdAt ?? ""}\n\n${c.body}${c.parentId === undefined ? "" : (c.attachments ?? []).map((a) => "\n- " + a.fileName + " · " + a.id).join("")}`,
         "\n\n",
       ),
     ],
@@ -124,7 +124,11 @@ function collectAttachments(
 ): TasksAttachment[] {
   const byId = new Map(taskAttachments.map((a) => [a.id, a]));
   for (const comment of comments) {
-    for (const attachment of comment.attachments ?? []) byId.set(attachment.id, attachment);
+    for (const attachment of comment.attachments ?? [])
+      byId.set(
+        attachment.id,
+        comment.parentId === undefined ? attachment : { ...attachment, commentId: comment.id },
+      );
   }
   return [...byId.values()];
 }
@@ -549,6 +553,34 @@ export function isNeverAttachedCrew(
   return !deps.store.hasCrewRow(threadId);
 }
 
+function nativeExisting(
+  store: SpawnDeps["store"],
+  captainId: string,
+  crew: readonly CrewThread[],
+  taskId: string,
+  role: Role,
+) {
+  const local = new Set(
+    store
+      .threadsOnIssue(taskId)
+      .filter((b) => b.captainId === captainId && b.role === role && b.liveStatus !== "detached")
+      .map((b) => b.threadId),
+  );
+  return crew.find(
+    ({ thread, meta, crewRole, held }) =>
+      local.has(thread.id) &&
+      thread.archivedAt == null &&
+      thread.deletedAt == null &&
+      thread.status !== "error" &&
+      !held &&
+      meta?.captainId === captainId &&
+      meta.issueId === taskId &&
+      meta.role === role &&
+      crewRole?.captainId === captainId &&
+      crewRole.role === role,
+  );
+}
+
 /**
  * Dedupe before spawning: return an existing crew thread for `(taskId, role)`
  * from either live Tasks attachments or a never-attached thread carrying this
@@ -563,7 +595,9 @@ export function findExistingCrewForTask(
   taskKey: string,
   role: Role,
 ): CrewThread | undefined {
-  const attached = crewOnTask(crew, deps.store.native ? { id: taskId } : taskKey, role)[0];
+  const attached = deps.store.native
+    ? nativeExisting(deps.store, captainId, crew, taskId, role)
+    : crewOnTask(crew, taskKey, role)[0];
   if (attached !== undefined) return attached;
   const matched = crew
     .filter((member) => {

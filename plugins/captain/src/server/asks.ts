@@ -386,6 +386,20 @@ function newAskOptionBlockers(
   return fixed ? detailBlockers : [...detailBlockers, ...optionLabelBlockers(options)];
 }
 
+function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraft) {
+  if (!deps.store.native) return recordAsk(deps, captain, draft);
+  return deps.store.transaction(() => {
+    const result = recordAsk(deps, captain, draft);
+    if (!result.existing && result.task)
+      deps.tasks.forCaptain!(captain.threadId).reserveAsked!(
+        result.task,
+        result.ask.id,
+        askedComment(result.ask, result.options),
+        captain.name + " Captain",
+      );
+    return result;
+  });
+}
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
   const target = draft.task;
@@ -452,7 +466,7 @@ export async function openAsk(
   captain: Captain,
   draft: AskDraft,
 ): Promise<{ item: Item; notes: string[] }> {
-  const { ask: initial, existing, task, options } = recordAsk(deps, captain, draft);
+  const { ask: initial, existing, task, options } = recordAskAndComment(deps, captain, draft);
   let ask = initial;
   // A rerun of an open ask takes each half of the action it names; see `mergeAction`.
   if (existing !== null) {
@@ -981,17 +995,10 @@ export async function resolveAsk(
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
   const notes: string[] = [];
-  if (
-    answer !== null &&
-    ask.answer === null &&
-    deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback })
-  ) {
+  if (answer !== null && ask.answer === null && recordAnswer(deps, ask, answer, by, feedback)) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-    const warning = deps.store.maintenance().enabled
-      ? null
-      : await postAnsweredComment(deps, captain, ask, answer, feedback);
-    if (warning !== null) notes.push(`warning: ${warning}`);
+    await postRecordedAnswer(deps, captain, ask, answer, feedback, notes);
   } else if (feedback !== null && feedback !== ask.feedback) {
     notes.push(
       `note: ${ask.id} was already answered, so it keeps its feedback; the new one was ignored`,
@@ -1104,11 +1111,29 @@ export async function dismissAsk(
   return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
 }
 
+function recordAnswer(
+  deps: CommandDeps,
+  ask: Ask,
+  answer: string,
+  by: ReturnType<typeof answerer>,
+  feedback: string | null,
+) {
+  const save = () => deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback });
+  if (!deps.store.native || !ask.issueId) return save();
+  // Cold answers may need remote discovery before we know the organization and team.
+  return deps.store.transaction(() => {
+    if (!save()) return false;
+    deps.store.holdComment(ask.id);
+    return true;
+  });
+}
+
 async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask, notes: string[]) {
   if (
     deps.store.native &&
     ask.answer !== null &&
-    deps.store.hasAskIntent("answered", ask.id) &&
+    (deps.store.hasAskIntent("answered", ask.id) ||
+      deps.store.heldComments().some((c) => c.id === ask.id)) &&
     !deps.store.maintenance().enabled
   ) {
     const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true);
@@ -1118,4 +1143,19 @@ async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask,
     deps.wakeCheck();
     notes.push("Task comment queued for retry");
   }
+}
+
+async function postRecordedAnswer(
+  deps: CommandDeps,
+  captain: Captain,
+  ask: Ask,
+  answer: string,
+  feedback: string | null,
+  notes: string[],
+) {
+  if (deps.store.maintenance().enabled) return;
+  const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
+  if (warning !== null) notes.push("warning: " + warning);
+  if (deps.store.native && (!warning || deps.store.hasAskIntent("answered", ask.id)))
+    deps.store.finishComment(ask.id);
 }

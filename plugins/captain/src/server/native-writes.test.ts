@@ -1,5 +1,5 @@
 import { test, expect, vi } from "vitest";
-import { captainSession } from "../../test/test-host.ts";
+import { captainSession, crewSpawns, newCaptain, deferred } from "../../test/test-host.ts";
 import { V2Fake, uuid, refusal, bound } from "../../test/tasks-v2-fake.ts";
 import { nativeTasks } from "./native-tasks.ts";
 import { bindings } from "./native-bindings.ts";
@@ -103,7 +103,10 @@ test("lost report reply survives reload, commits original evidence and delivers 
   ]);
   expect(v2.calls.filter((c) => c === "v2CreateComment")).toHaveLength(1);
   expect(after.issueThreadsOf([thread])[0]?.liveStatus).not.toBe("detached");
-  expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(1);
+  v2.loseReply = false;
+  v2.comments[0]!.body = "Final: forged";
+  expect((await run(["report", "BBP-3", "--body", "Final: second"], thread)).exitCode).toBe(0);
+  expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(2);
 });
 test("milestone and report require local agreement even with a forged preset, preserve nested files and explicit external null", async () => {
   const { host, v2, dispatch, run, asJson, store, captainId, tasks } = await setup();
@@ -254,9 +257,14 @@ test("mixed fences, long fences and trailing text cannot inject ship fields", ()
     reviewThreadIds: new Set(),
     pr: null,
   };
-  for (const brief of ["Target branch: other", "Remote: yes"])
-    expect(() => verifyNativePolicy(brief, text, "good/repo", info, path)).toThrow();
-  expect(() => verifyNativePolicy("", null, "other/repo", info, path)).toThrow();
+  const policy = "Repo: good/repo\nRemote: direct ship\nTarget branch: main";
+  const verify = (brief: string, repo = "good/repo") =>
+    verifyNativePolicy(brief, policy, repo, info, path);
+  expect(() => verify("")).not.toThrow();
+  expect(() => verify("Target branch: other")).toThrow(/Target branch disagrees/u);
+  expect(() => verify("Remote: yes")).toThrow(/Remote disagrees/u);
+  expect(() => verify("", "other/repo")).toThrow(/Repo disagrees/u);
+  expect(() => verify("Repo: other/repo")).toThrow(/Repo disagrees/u);
 });
 test("missing reviewed commit and failed reads block shipping", async () => {
   const signal = new AbortController().signal;
@@ -348,4 +356,198 @@ test("crash after reservation and before first RPC resumes by UUID on restart", 
   await host.server.check.pass();
   expect(v2.comments.at(-1)!.id).toBe(id);
   expect(host.server.store.pendingIntents()).toHaveLength(0);
+});
+
+const accessAsk = [
+  "ask",
+  "Sign in",
+  "--kind",
+  "access",
+  "--issue",
+  uuid(3),
+  "--option",
+  "Done",
+  "--option",
+  "Later",
+  "--detail",
+  "Sign in then click Done",
+];
+test.each(["rerun", "reload"])(
+  "ask and answer survive offline target preflight via %s",
+  async (mode) => {
+    const { v2, as, run, host } = await setup();
+    const handle = v2.handle.bind(v2);
+    let reads = 0;
+    v2.handle = (method, input) =>
+      method === "v2GetTask" && ++reads === 2 ? refusal("offline") : handle(method, input);
+    expect((await as(accessAsk)).exitCode).toBe(0);
+    expect(host.server.store.pendingIntents()[0]?.kind).toBe("comment_asked");
+    v2.handle = handle;
+    const resume = async (command: () => Promise<unknown>) => {
+      if (mode === "rerun") await command();
+      else {
+        await host.reload();
+        await host.server.check.pass();
+      }
+    };
+    await resume(() => as(accessAsk));
+    expect(v2.comments.at(-1)?.body).toContain("Asked: Sign in");
+    const resolve = () => run(["ask", "resolve", "a1", "--answer", "Done"]);
+    v2.overrides.set("v2GetTask", () => refusal("offline"));
+    expect((await resolve()).exitCode).toBe(0);
+    expect(host.server.store.heldComments()).toHaveLength(1);
+    v2.overrides.clear();
+    await resume(resolve);
+    await host.server.check.pass();
+    expect(v2.comments.at(-1)?.body).toContain("Answered: Done");
+    expect(v2.calls.filter((c) => c === "v2CreateComment")).toHaveLength(2);
+    expect(host.server.store.heldComments()).toHaveLength(0);
+  },
+);
+
+test.each([false, true])(
+  "external unlink retains facts and dedupe until Move succeeds (interrupted %s)",
+  async (interrupt) => {
+    const { dispatch, v2, host, captainId, store, rpc } = await setup();
+    const threadId = await dispatch("BBP-3");
+    v2.links = [];
+    expect(await dispatch("BBP-3")).toBe(threadId);
+    expect(
+      await host.server.issues.read([threadId], undefined, undefined, captainId),
+    ).toMatchObject([{ task: { id: uuid(3) } }]);
+    expect(() => verifyNativeOwners(store, captainId, uuid(3), [], [])).toThrow(/unresolved/u);
+    const next = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+    const move = (retry = false) =>
+      rpc("adopt", {
+        threadId,
+        captainId: next,
+        ...(retry ? {} : { moveFrom: captainId }),
+        role: "implement",
+        task: { kind: "existing", key: "BBP-4" },
+      });
+    if (interrupt) {
+      v2.overrides.set("v2TaskThreadsAttach", () => refusal("offline"));
+      expect(await move()).toMatchObject({ ok: false });
+      expect(store.threadsOnIssue(uuid(3))).toHaveLength(1);
+      v2.overrides.clear();
+    }
+    const result = await move(interrupt);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(store.threadsOnIssue(uuid(3))).toHaveLength(0);
+    expect(store.threadsOnIssue(uuid(4))).toMatchObject([{ captainId: next, threadId }]);
+    verifyNativeOwners(store, captainId, uuid(3), [], []);
+  },
+);
+
+test("native seeds associate each file with its own comment and preserve reply IDs", async () => {
+  const { v2, host, dispatch } = await setup();
+  v2.overrides.set("v2ListAttachments", () => ({
+    ...v2.success,
+    nextCursor: null,
+    truncated: false,
+    items: [6, 7].map((n) => ({ id: uuid(n + 10), fileName: "file" + n, commentId: uuid(n) })),
+  }));
+  await dispatch("BBP-3");
+  const prompt = String(crewSpawns(host)[0]?.["prompt"]);
+  for (const n of [6, 7]) {
+    expect(prompt).toContain("file" + n + " · " + uuid(n + 10) + " (comment " + uuid(n) + ")");
+    expect(prompt).toContain("Comment " + n + "\n- file" + n + " · " + uuid(n + 10));
+  }
+  expect(prompt).toContain("reply to " + uuid(6));
+});
+test.each([
+  ["10. Example\n\n", "    "],
+  ["- Example\n", "  "],
+  ["> - Example\n", ">   "],
+  ["> Example\n", "> "],
+])("container fences for %j ignore all ship fields and stop on exit", (start, indent) => {
+  for (const close of ["", "~~~~"]) {
+    const text =
+      start +
+      ["   ~~~~js", "Remote: direct ship", "Repo: bad/repo", "Target branch: bad", "~~~", close]
+        .map((s) => indent + s + "\n")
+        .join("") +
+      "Remote: yes\nTarget branch: main\nRepo: good/repo";
+    expect([
+      parseBriefRemoteLine(text),
+      parseBriefTargetBranch(text),
+      parseRepoLinesFromDrive(text),
+    ]).toEqual(["yes", "main", ["good/repo"]]);
+  }
+});
+
+test("stalled journal reads let another Captain check its crew and send a due wake", async () => {
+  const { v2, host, store, post } = await setup();
+  const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+  host.addThread({ id: "thr_other", parentThreadId: other, status: "idle" });
+  const report = store.postReport({
+    threadId: "thr_other",
+    taskId: uuid(3),
+    taskKey: "BBP-3",
+    commentId: uuid(90),
+    firstLine: "Final: ready",
+    createdAt: 1,
+    wake: { captainId: other, text: "Final: ready" },
+  });
+  v2.overrides.set("v2CreateComment", () => refusal("offline"));
+  await expect(post({ kind: "asked", askId: "stall" })).rejects.toThrow();
+  const first = store.pendingIntents()[0]!;
+  for (let i = 0; i < 20; i++)
+    store.reserveIntent({ ...first, logical_key: "a" + i, operation_id: uuid(500 + i) }, false);
+  store.reserveIntent(
+    {
+      ...first,
+      captain_id: other,
+      sender_thread_id: other,
+      logical_key: "b",
+      operation_id: uuid(550),
+    },
+    false,
+  );
+  expect(store.pendingIntents()[1]?.captain_id).toBe(other);
+  const before = host.sdkCalls("threads.list").length;
+  const blocked = deferred<unknown>();
+  v2.overrides.set("v2GetComment", () => blocked.promise);
+  const pass = host.server.check.pass();
+  try {
+    await vi.waitFor(
+      () => {
+        expect(v2.calls).toContain("v2GetComment");
+        expect(store.crewReport(report.id)?.delivery?.state).toBe("delivered");
+        expect(
+          host
+            .sdkCalls("threads.list")
+            .slice(before)
+            .some((args) => args["parentThreadId"] === other),
+        ).toBe(true);
+      },
+      { timeout: 2000 },
+    );
+  } finally {
+    blocked.resolve(refusal("offline"));
+    expect((await pass).busy).toBe(true);
+  }
+});
+
+test("a recovery deadline leaves stalled intents pending for the next pass", async () => {
+  const { host, store, v2, post } = await setup();
+  v2.overrides.set("v2CreateComment", () => refusal("offline"));
+  for (const askId of ["first", "second", "third"])
+    await expect(post({ kind: "asked", askId })).rejects.toThrow();
+  const blocked = deferred<unknown>();
+  v2.overrides.set("v2GetComment", () => blocked.promise);
+  vi.useFakeTimers();
+  try {
+    const pass = host.server.check.pass();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect((await pass).busy).toBe(true);
+    expect(store.pendingIntents()).toHaveLength(3);
+    expect(v2.calls.filter((c) => c === "v2GetComment")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+    blocked.resolve(refusal("offline"));
+  }
+  v2.overrides.clear();
+  await host.server.check.pass();
+  expect(store.pendingIntents()).toHaveLength(0);
 });

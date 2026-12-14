@@ -75,7 +75,7 @@ const attachmentSchema = z.object({
   id: z.string(),
   fileName: z.string(),
 });
-export type TasksAttachment = z.infer<typeof attachmentSchema>;
+export type TasksAttachment = z.infer<typeof attachmentSchema> & { commentId?: string | null };
 
 const snapshotTaskSchema = taskSchema.extend({ statusChangedAt: z.string().optional() });
 export type TaskFieldValue = {
@@ -196,6 +196,7 @@ export function isStaleTasksCursor(error: unknown): boolean {
 }
 
 export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
+  reserveAsked?: (task: TasksTask, askId: string, body: string, author: string) => void;
   recoverWrites?: (signal?: AbortSignal) => Promise<void>;
   nativeCrew?: (
     threadIds: readonly string[],

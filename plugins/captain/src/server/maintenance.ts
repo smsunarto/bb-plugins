@@ -127,6 +127,8 @@ export function maintenanceTables(db: Database) {
         .run(id),
     retryComment: (id: string) =>
       db.prepare("DELETE FROM held_comment_failures WHERE id=?").run(id).changes > 0,
+    holdComment: (id: string) =>
+      db.prepare("INSERT OR IGNORE INTO held_answer_comments VALUES(?)").run(id),
     finishComment: (id: string) =>
       db.prepare("DELETE FROM held_answer_comments WHERE id=?").run(id),
     setMaintenance(enabled: boolean, actor: string, at: number, reason: string | null) {
