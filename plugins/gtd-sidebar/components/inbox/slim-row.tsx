@@ -23,6 +23,7 @@ import {
 import { useSettleWait } from "./pending-archives";
 
 interface SlimRowProps {
+  isCaptain: boolean;
   thread: PluginSidebarThread;
   isUnread: boolean;
   isActive: boolean;
@@ -50,6 +51,7 @@ export const SlimRow = memo(function SlimRow(props: SlimRowProps) {
  * because a `<button>` inside an `<a>` is invalid interactive nesting.
  */
 const SlimRowBody = memo(function SlimRowBody({
+  isCaptain,
   thread,
   isUnread,
   isActive,
@@ -126,11 +128,12 @@ const SlimRowBody = memo(function SlimRowBody({
       toggleThread={toggleThread}
       command={command}
       actionCount={isCompactViewport ? 0 : 1}
+      containerProps={{ "data-gtd-captain": String(isCaptain) }}
       className={rowClassName}
       anchorClassName={isCompactViewport ? undefined : "rounded-lg"}
       onSplitPointerDown={onSplitPointerDown}
     >
-      <HostLead host={thread.host} />
+      <HostLead host={thread.host} isCaptain={isCaptain} />
       {rename.isEditing ? (
         // The title's classes minus the click-through and the clip, which
         // would hide the editor's error below the row.

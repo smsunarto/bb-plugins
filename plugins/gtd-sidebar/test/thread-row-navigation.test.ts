@@ -4255,6 +4255,35 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(flat.querySelector(".gtd-project-group-rows"), null);
     });
 
+    it.each([false, true])(
+      "hides a shelved Captain's machine but leads its remote crew title (compact %s)",
+      async (isCompactViewport) => {
+        const host = { id: "remote", name: "Remote", experimental_icon: "machine:unknown" };
+        const state = captainHostState([
+          thread("hidden-root", { originPluginId: "captain", host }),
+          thread("ordinary", { parentThreadId: "hidden-root", host }),
+        ]);
+        const view = mount({ ...state, plugins: CAPTAIN_RUNNING }, { isCompactViewport }, "local", {
+          rpc: {
+            captains: async () => ({ ids: ["hidden-root"] }),
+            hiddenCaptains: async () => ({ ids: ["hidden-root"] }),
+            needsYou: async () => ({ "hidden-root": 0 }),
+          } as never,
+        });
+        const group = await waitFor(() => {
+          const group = view.slot.container.querySelector("[data-gtd-shelved-group]");
+          assert.ok(group);
+          return group;
+        });
+        fireEvent.click(group.querySelector("button")!);
+        const captain = row(view.slot, "hidden-root").parentElement!;
+        const crew = row(view.slot, "ordinary").parentElement!;
+        assert.ok(group.contains(captain) && group.contains(crew));
+        assert.equal(captain.querySelector(".gtd-host-lead"), null);
+        assert.ok(crew.querySelector(".gtd-host-lead + .gtd-thread-title"));
+      },
+    );
+
     it("keeps parked Captains on Snoozed/Settled with restore actions and lifts raised-hand Captains to Next Action ungrouped", async () => {
       const threads = [
         thread("thr_c_asking", {

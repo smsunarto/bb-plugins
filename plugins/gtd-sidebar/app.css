@@ -93,6 +93,8 @@
    cannot shade the row's translucent fill. The ring sits outside the box,
    so nothing inside shifts as the row lifts. */
 .gtd-sheet-lift {
+  /* The touch sheet portals outside the list. Match its compact gutter. */
+  --gtd-icon-center: 20px;
   flex: none;
   width: var(--gtd-lift-width);
   height: var(--gtd-lift-height);
@@ -318,9 +320,9 @@
   margin-left: calc(-4px - var(--gtd-icon-center));
   margin-right: calc(var(--gtd-icon-center) - 16px);
 }
-/* Share the gutter on remote parents. Move only the glyph, keeping the
+/* Reserve the same gutter on local and remote parents. Move only the glyph, keeping the
    disclosure's hit area intact and the trailing controls in place. */
-.gtd-parent:has(.gtd-host-lead) > .gtd-disclosure > svg {
+.gtd-parent:not([data-gtd-captain="true"]) > .gtd-disclosure > svg {
   translate: -10px 0;
 }
 .gtd-host-lead svg {

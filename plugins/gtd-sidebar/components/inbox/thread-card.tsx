@@ -44,7 +44,7 @@ export {
 } from "./thread-row-frame";
 
 interface ThreadCardProps {
-  leadHost: PluginSidebarThread["host"];
+  isCaptain: boolean;
   thread: PluginSidebarThread;
   isUnread: boolean;
   shelf: ActiveThreadShelf;
@@ -112,7 +112,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
  * the user or the agent can act next.
  */
 const ThreadCardBody = memo(function ThreadCardBody({
-  leadHost,
+  isCaptain,
   thread,
   isUnread,
   shelf,
@@ -168,7 +168,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
 
   const title = (
     <>
-      <HostLead host={leadHost} />
+      <HostLead host={thread.host} isCaptain={isCaptain} />
       <ThreadTitle
         editor={rename.editor}
         title={titleText}
@@ -237,6 +237,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       onSplitPointerDown={onSplitPointerDown}
       containerRef={setNestRef}
       containerProps={{
+        "data-gtd-captain": String(isCaptain),
         "data-sidebar-thread-active": isActive ? "true" : undefined,
         "data-sidebar-thread-focused":
           isFocusedInSplit === undefined ? undefined : String(isFocusedInSplit),

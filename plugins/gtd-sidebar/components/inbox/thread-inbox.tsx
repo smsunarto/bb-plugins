@@ -343,6 +343,7 @@ function InboxList({
     if (shelf === "snoozed" || shelf === "settled") {
       return (
         <SlimRow
+          isCaptain={captainIds.has(thread.id)}
           isUnread={row.isUnread}
           thread={thread}
           isActive={thread.id === activeThreadId}
@@ -361,9 +362,7 @@ function InboxList({
     }
     return (
       <ThreadCard
-        leadHost={
-          shelf === "captains" && row.depth === 0 && !shelvedIds.has(thread.id) ? null : thread.host
-        }
+        isCaptain={captainIds.has(thread.id)}
         isUnread={row.isUnread}
         thread={thread}
         shelf={shelf}

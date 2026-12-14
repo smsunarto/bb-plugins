@@ -1,8 +1,27 @@
 // Run in a test instance with an expanded Pinned project and a Captain with
 // expanded crew, both leaf and parent Captains, and remote parents and leaves.
+// Include local and remote parents in Pinned and expand Shelved with remote crew.
+// Repeat during a long press on a uniquely titled remote row to check the lift.
 // Keep the pointer off the list so timestamps are visible.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
 (() => {
+  const lift = document.querySelector(".gtd-sheet-lift");
+  if (lift) return checkLift(lift);
+  function checkLift(lift) {
+    const title = lift.querySelector(".gtd-thread-title")?.textContent;
+    const originals = Array.from(document.querySelectorAll("[data-sidebar-rename-row]")).filter(
+      (row) => row.querySelector(".gtd-thread-title")?.textContent === title,
+    );
+    if (!title || originals.length !== 1) throw new Error("Lift a uniquely titled thread");
+    const positions = {};
+    for (const selector of ["button.gtd-disclosure svg", ".gtd-host-lead", ".gtd-thread-title"]) {
+      const x = originals[0].querySelector(selector)?.getBoundingClientRect().left;
+      const lifted = lift.querySelector(selector)?.getBoundingClientRect().left;
+      if (x !== lifted) throw new Error(selector + " moved from " + x + " to " + lifted);
+      positions[selector] = x;
+    }
+    return { title, positions };
+  }
   const project = document.querySelector('section[aria-label="Pinned"] [data-project-id]');
   const captains = document.querySelector('section[aria-label="Captains"]');
   const name = project?.querySelector(".gtd-project-group-name");
@@ -12,27 +31,56 @@
     section.querySelector(".gtd-shelf-label").getBoundingClientRect().left;
   const pinned = project.closest("section");
   if (headerX(captains) !== headerX(pinned)) throw new Error("Captains header is indented");
+  const shelved = captains.querySelector("[data-gtd-shelved-group]");
+  if (!shelved) throw new Error("Show a shelved Captain and its remote crew");
+  const parentKinds = new Set();
+  let chevronX;
   const captainKinds = new Set();
-  const remoteKinds = new Set();
-  let iconOffset;
-  for (const lead of document.querySelectorAll(".gtd-host-lead")) {
-    if (!lead.getClientRects().length) continue;
-    const row = lead.closest("[data-sidebar-rename-row]");
-    const chevron = row.querySelector("button.gtd-disclosure svg")?.getBoundingClientRect();
-    const icon = lead.querySelector("svg").getBoundingClientRect();
-    const title = lead.nextElementSibling.getBoundingClientRect();
-    if (
-      icon.right > title.left ||
-      title.left - icon.right > 10 ||
-      (chevron && chevron.right > icon.left)
-    ) {
-      throw new Error("Expected [chevron] [machine] title");
+  const iconOffset = checkLeads();
+  function checkLeads() {
+    const remoteKinds = new Set();
+    let iconOffset;
+    for (const lead of document.querySelectorAll(".gtd-host-lead")) {
+      if (!lead.getClientRects().length) continue;
+      const row = lead.closest("[data-sidebar-rename-row]");
+      const chevron = row.querySelector("button.gtd-disclosure svg")?.getBoundingClientRect();
+      const icon = lead.querySelector("svg").getBoundingClientRect();
+      const title = lead.nextElementSibling.getBoundingClientRect();
+      if (
+        icon.right > title.left ||
+        title.left - icon.right > 10 ||
+        (chevron && chevron.right > icon.left)
+      ) {
+        throw new Error("Expected [chevron] [machine] title");
+      }
+      iconOffset ??= title.left - icon.left;
+      if (title.left - icon.left !== iconOffset) throw new Error("Machine column shifted");
+      remoteKinds.add(Boolean(chevron));
     }
-    iconOffset ??= title.left - icon.left;
-    if (title.left - icon.left !== iconOffset) throw new Error("Machine column shifted");
-    remoteKinds.add(Boolean(chevron));
+    if (remoteKinds.size !== 2) throw new Error("Show remote parent and leaf rows");
+    return iconOffset;
   }
-  if (remoteKinds.size !== 2) throw new Error("Show remote parent and leaf rows");
+  function checkIdentity(title, container, depth) {
+    const row = title.closest("[data-sidebar-rename-row]");
+    const button = row.querySelector("button.gtd-disclosure");
+    if (container === project && depth === 0 && button) {
+      const left = button.querySelector("svg").getBoundingClientRect().left;
+      chevronX ??= left;
+      if (left !== chevronX) throw new Error("Pinned sibling chevrons staggered");
+      parentKinds.add(Boolean(row.querySelector(".gtd-host-lead")));
+    }
+    if (
+      container === shelved &&
+      depth === 1 &&
+      !row.querySelector(".gtd-host-lead + .gtd-thread-title")
+    )
+      throw new Error("Missing remote Shelved crew lead");
+    if ((container === captains || container === shelved) && depth === 0) {
+      if (row.querySelector(".gtd-host-lead, [data-machine-id]"))
+        throw new Error("Captain has a machine icon");
+      if (container === captains) captainKinds.add(Boolean(button));
+    }
+  }
   let trailing;
   function checkRows(container, depth, rootX, required = true) {
     const rows = Array.from(container.querySelectorAll(".gtd-thread-title")).filter(
@@ -44,12 +92,7 @@
     );
     if (required && !rows.length) throw new Error(`No visible rows at depth ${depth}`);
     for (const title of rows) {
-      if (container === captains && depth === 0) {
-        const row = title.closest("[data-sidebar-rename-row]");
-        if (row.querySelector(".gtd-host-lead, [data-machine-id]"))
-          throw new Error("Captain has a machine icon");
-        captainKinds.add(Boolean(row.querySelector("button.gtd-disclosure")));
-      }
+      checkIdentity(title, container, depth);
       const x = title.getBoundingClientRect().left;
       const expected = rootX + 16 * depth;
       if (x !== expected) throw new Error(`Depth ${depth} starts at ${x}, expected ${expected}`);
@@ -63,10 +106,15 @@
   }
   const roots = checkRows(captains, 0, projectX);
   if (captainKinds.size !== 2) throw new Error("Show parent and leaf Captains");
+  const threads = checkRows(project, 0, projectX + 16);
+  if (parentKinds.size !== 2) throw new Error("Show local and remote parents in Pinned");
   return {
+    chevronX,
+    shelvedCaptains: checkRows(shelved, 0, projectX + 16),
+    shelvedCrew: checkRows(shelved, 1, projectX + 16),
     iconOffset,
     projectX,
-    threads: checkRows(project, 0, projectX + 16),
+    threads,
     captains: roots,
     crew: checkRows(captains, 1, projectX),
     grandchildren: checkRows(captains, 2, projectX, false),
