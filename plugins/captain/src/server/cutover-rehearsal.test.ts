@@ -6,6 +6,7 @@ import {
   excludedEntry,
   migratedEntry,
   migrationManifest,
+  refusal,
   runPasses,
   task,
   uuid,
@@ -204,7 +205,10 @@ test.each([1, 2])("four stages from a fresh legacy Captain %i", async () => {
     excluded: 1,
     held: 1,
   });
-  expect(v2.calls).toContain("v2GetComment");
+  expect(v2.calls).toContain("v2ListTasks");
+  expect(v2.calls).toContain("v2ListComments");
+  expect(v2.calls).not.toContain("v2GetTask");
+  expect(v2.calls).not.toContain("v2GetComment");
   v2.tasks[0]!.url = "https://linear.app/team/issue/WRONG-1";
   await out("canary", "canonical issue mismatch");
   v2.tasks[0]!.url = task(3).url;
@@ -650,4 +654,215 @@ test("canary fails when an unbound legacy repo still has migrated issues", async
   const res = await run("canary");
   expect(res.exitCode).not.toBe(0);
   expect(res.stdout).toContain("select one granted team");
+});
+test("canary batches team task lookups and paginated issue comment lookups, catching mismatches", async () => {
+  const f = await fixture(3);
+  const { host, captainId, thread, sql, v2, db, ok, out, path, read } = f;
+  const ram = v2.addTeam("RAM", "proj_rampage");
+  sql
+    .prepare(
+      "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,'proj_rampage','RAMPAGE')",
+    )
+    .run(captainId);
+  const ram1 = host.addTask("RAMPAGE-1");
+  const ram2 = host.addTask("RAMPAGE-2");
+  const addOwner = sql.prepare(
+    "INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES(?,?,?,'claimed',1)",
+  );
+  addOwner.run(captainId, ram1.id, ram1.key);
+  addOwner.run(captainId, ram2.id, ram2.key);
+  const addReport = sql.prepare(
+    "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state,delivery_attempts) VALUES(?,?,?,?,1,2,'delivered',1)",
+  );
+  const primaryId = host.tasks.tasks[0]!.id;
+  addReport.run(thread, primaryId, key, "legacy-report-2");
+  addReport.run(thread, primaryId, key, "legacy-report-page2");
+  addReport.run(thread, ram1.id, ram1.key, "legacy-report-ram");
+
+  for (const n of [100, 101, 102]) v2.tasks.push(task(n));
+  const ramTask = (n: number) => ({
+    ...task(n),
+    organizationId: ram.organizationId,
+    teamId: ram.teamId,
+    key: "RAM-" + n,
+    url: "https://linear.app/team/issue/RAM-" + n,
+  });
+  const ramTask1 = ramTask(200);
+  const ramTask2 = ramTask(201);
+  v2.tasks.push(ramTask1, ramTask2);
+
+  // Add enough comments on uuid(3) so legacy-report-page2 lands on page 2 (limit 500).
+  const baseComment = v2.comments[0]!;
+  for (let i = 0; i < 503; i++) {
+    v2.comments.push({
+      ...baseComment,
+      id: uuid(600 + i),
+      taskId: uuid(3),
+      parentId: null,
+      body: "Filler " + i,
+    });
+  }
+  const page2Comment = {
+    ...baseComment,
+    id: uuid(510),
+    taskId: uuid(3),
+    parentId: null,
+    body: "Page 2 report",
+  };
+  const ramComment = {
+    ...baseComment,
+    id: uuid(520),
+    taskId: uuid(200),
+    parentId: null,
+    body: "RAM report",
+  };
+  v2.comments.push(page2Comment, ramComment);
+
+  const manifest = JSON.parse(read("manifest"));
+  const page = JSON.parse(read("export").trim()).tasks;
+  page.push(
+    {
+      id: ram1.id,
+      key: ram1.key,
+      projectKey: "RAMPAGE",
+      aliases: [],
+      parentId: null,
+      title: "Ram 1",
+      status: "todo",
+    },
+    {
+      id: ram2.id,
+      key: ram2.key,
+      projectKey: "RAMPAGE",
+      aliases: [],
+      parentId: null,
+      title: "Ram 2",
+      status: "todo",
+    },
+  );
+  const updated = migrationManifest([page], [], manifest.dependencies);
+  for (const t of manifest.tasks) {
+    if (t.status === "excluded") t.archiveLocator.exportDigest = updated.digest;
+    if (t.status === "migrated" && t.legacyTaskId === primaryId) {
+      t.comments.push(
+        { legacyCommentId: "legacy-report-2", commentId: uuid(7), origin: "proven" },
+        { legacyCommentId: "legacy-report-page2", commentId: uuid(510), origin: "proven" },
+      );
+    }
+  }
+  updated.manifest.tasks = [
+    ...manifest.tasks,
+    migratedEntry(ram1.id, ram1.key, "RAMPAGE", 200, {
+      organizationId: ram.organizationId,
+      teamId: ram.teamId,
+      identifier: ramTask1.key,
+      url: ramTask1.url,
+      comments: [{ legacyCommentId: "legacy-report-ram", commentId: uuid(520), origin: "proven" }],
+    }),
+    migratedEntry(ram2.id, ram2.key, "RAMPAGE", 201, {
+      organizationId: ram.organizationId,
+      teamId: ram.teamId,
+      identifier: ramTask2.key,
+      url: ramTask2.url,
+    }),
+  ];
+  writeFileSync(path("manifest"), JSON.stringify(updated.manifest));
+  writeFileSync(path("export"), updated.raw);
+
+  await toV2(f);
+  v2.calls.length = 0;
+
+  expect(await ok("canary")).toMatchObject({
+    teams: 2,
+    migrated: 6,
+    reports: 4,
+  });
+  expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+  expect(v2.callsOf("v2GetTask")).toHaveLength(0);
+  expect(v2.callsOf("v2ListComments")).toHaveLength(3);
+  expect(v2.callsOf("v2GetComment")).toHaveLength(0);
+  expect(v2.calls.every((m) => /^(version|v2Get|v2List)/u.test(m))).toBe(true);
+  expect(db().state().rollback_closed_at).toBeNull();
+
+  // Missing migrated issue is caught.
+  const removedTask = v2.tasks.pop()!;
+  await out("canary", `canonical issue mismatch ${uuid(201)}`);
+  v2.tasks.push(removedTask);
+
+  // Mismatched issue URL is caught.
+  ramTask1.url = "https://linear.app/team/issue/WRONG-200";
+  await out("canary", `canonical issue mismatch ${uuid(200)}`);
+  ramTask1.url = "https://linear.app/team/issue/RAM-200";
+
+  // Missing paginated report comment is caught.
+  const idx = v2.comments.findIndex((c) => c.id === uuid(510));
+  const [removedComment] = v2.comments.splice(idx, 1);
+  await out("canary", `report mismatch ${uuid(510)}`);
+  v2.comments.push(removedComment!);
+
+  // A cold team returning warming falls back cleanly to getTask without failing canary.
+  v2.calls.length = 0;
+  let warmingHits = 0;
+  const restore = v2.intercept((method, input, next) => {
+    if (method === "v2ListTasks" && (input as { teamId?: string }).teamId === ram.teamId) {
+      warmingHits++;
+      return refusal("warming", 2000);
+    }
+    return next();
+  });
+  try {
+    expect(await ok("canary")).toMatchObject({ teams: 2, migrated: 6, reports: 4 });
+    expect(warmingHits).toBe(1);
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(1);
+    expect(v2.callsOf("v2GetTask")).toHaveLength(2);
+    expect(db().state().rollback_closed_at).toBeNull();
+  } finally {
+    restore();
+  }
+});
+test("canary retries rate_limited responses across version, checkTeams, listTasks and listComments", async () => {
+  const f = await fixture(2);
+  const { v2, db, ok } = f;
+  v2.tasks.push(task(100), task(101));
+  await toV2(f);
+  v2.calls.length = 0;
+
+  // Fail >=3 times on read RPCs (tasks-v2 performs at most 1 internal retry per call)
+  // and 1 time on version (never retried inside tasks-v2) so cutover's retry loop is exercised.
+  const remaining = new Map<string, number>([
+    ["version", 1],
+    ["v2ListTeams", 3],
+    ["v2GetStateMap", 3],
+    ["v2ListTasks", 3],
+    ["v2ListComments", 3],
+  ]);
+  const hit = new Map<string, number>();
+  const restore = v2.intercept((method, _input, next) => {
+    const left = remaining.get(method) ?? 0;
+    if (left > 0) {
+      remaining.set(method, left - 1);
+      hit.set(method, (hit.get(method) ?? 0) + 1);
+      return refusal("rate_limited", 1);
+    }
+    return next();
+  });
+  try {
+    expect(await ok("canary")).toMatchObject({
+      teams: 1,
+      migrated: 3,
+      reports: 1,
+    });
+    expect([...remaining.values()].every((n) => n === 0)).toBe(true);
+    expect(hit.get("version")).toBe(1);
+    expect(hit.get("v2ListTeams")).toBe(3);
+    expect(hit.get("v2GetStateMap")).toBe(3);
+    expect(hit.get("v2ListTasks")).toBe(3);
+    expect(hit.get("v2ListComments")).toBe(3);
+    expect(v2.callsOf("v2GetTask")).toHaveLength(0);
+    expect(v2.callsOf("v2GetComment")).toHaveLength(0);
+    expect(v2.calls.every((m) => /^(version|v2Get|v2List)/u.test(m))).toBe(true);
+    expect(db().state().rollback_closed_at).toBeNull();
+  } finally {
+    restore();
+  }
 });
