@@ -2009,3 +2009,44 @@ test.each(["dataTeams", "dataStateMap"] as const)(
     expect(calls.filter((c) => c.method === method)).toHaveLength(1);
   },
 );
+
+test.each(["cold", "repeat"])("a %s gap during an issue read cannot hide a child", async (mode) => {
+  vi.useFakeTimers();
+  const { client, call, replies, toggle } = setup();
+  const other = crypto.randomUUID();
+  const notify = (seq: number) =>
+    call(
+      "linearDataChanged",
+      {
+        feedEpoch: epoch,
+        seq,
+        changes: [{ organizationId, teamId: other, entity: "Issue", id: crypto.randomUUID() }],
+      },
+      "linear-agent",
+    );
+  const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
+  let reads = 0;
+  replies.dataIssues = async ({ background }: { background?: boolean }) => {
+    if (background) {
+      if (mode === "cold") await notify(2);
+      return ok(page([]));
+    }
+    if (++reads === 1 && mode === "repeat") {
+      await notify(4);
+      return ok(page([]));
+    }
+    return ok(page([child]));
+  };
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  if (mode === "repeat") await notify(2);
+  const binding = toggle.current()?.orgs.get(organizationId)?.bindings.get(teamId);
+  expect(binding?.full).toBeGreaterThan(0);
+  expect(binding?.uncertain).toBeDefined();
+  const args = sample("listTasks", { filter: { kind: "children", parentTaskId: taskId } });
+  expect(await client.listTasks(args)).toMatchObject({
+    snapshot: { complete: true, freshness: "current" },
+    items: [{ id: child.id }],
+  });
+  expect(reads).toBe(mode === "cold" ? 1 : 2);
+});

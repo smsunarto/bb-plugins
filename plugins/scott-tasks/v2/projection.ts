@@ -281,12 +281,14 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
     const query = f.kind === "children" ? { parentId: f.parentTaskId } : { ids: f.taskIds };
     for (let attempt = 0; attempt < 2; attempt++) {
       const revision = b.revision;
+      // A repeated gap replaces uncertainty without advancing the revision.
+      const uncertain = b.uncertain;
       const [fresh, map] = await Promise.all([
         d.pages("dataIssues", { ...scope, ...query }),
         workflow(),
       ]);
       if (invalidations !== b.invalidations) fail(i.cursor ? "stale_cursor" : "warming", 2000);
-      if (revision !== b.revision) {
+      if (revision !== b.revision || uncertain !== b.uncertain) {
         if (i.cursor) fail("stale_cursor");
         continue;
       }

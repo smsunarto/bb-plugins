@@ -232,18 +232,10 @@ class Organization {
     private readonly stop: AbortSignal,
   ) {}
   reconcileGap() {
-    // A high first sequence may be a subscriber reload or a missed delivery.
-    // Cold bindings already have a full scan scheduled.
-    let affected = false;
-    for (const b of this.bindings.values()) {
-      if (!this.seq && !b.full) continue;
-      b.markUncertain(true);
-      affected = true;
-    }
-    if (affected) {
-      this.linkFull = 0;
-      this.linkGeneration++;
-    }
+    // Even a cold binding may have started its first scan before the gap.
+    for (const b of this.bindings.values()) b.markUncertain(true);
+    this.linkFull = 0;
+    this.linkGeneration++;
   }
   checkGrant(actor: string, scopes: string[]) {
     const grant = JSON.stringify([actor, [...scopes].sort()]);
