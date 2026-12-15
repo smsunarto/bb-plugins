@@ -1,3 +1,4 @@
+import { BURST } from "../src/server/rate-gate.ts";
 /**
  * Phase 3, the conversation: follow-ups, stop, questions and keepalive, with
  * a fake Linear (agentLinear) and a fake thread source (threadWorld). Each
@@ -1418,7 +1419,7 @@ describe("keepalive (done-means 4)", () => {
       Effect.gen(function* () {
         // Streamed steps of other sessions spend the bucket down to its reserve.
         let posted = 0;
-        for (let i = 0; i < 40; i += 1) {
+        for (let i = 0; i < BURST; i += 1) {
           const step = yield* createActivity(
             "org-1",
             { sessionId: "other", key: `step-${i}`, content: { type: "thought", body: "…" } },

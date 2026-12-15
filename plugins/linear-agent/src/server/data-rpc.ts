@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from "@get-bb/plugin-sdk";
 import { Effect, Schema } from "effect";
@@ -183,21 +184,19 @@ export function registerDataRpc(
     function watch(endpoint: string) {
       return observe ? { observeHeaders: (headers: Headers) => observe(endpoint, headers) } : {};
     }
-    async function waitForAdmission(
-      local: boolean | undefined,
-      delay: number | null,
-      budget: number,
-    ) {
-      if (!observe || !local || !delay || delay > budget) return 0;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      return delay;
+    // Share the local wait allowance across checks, pages and the write.
+    let waitBudget = background ? 0 : observe ? 15000 : 3000;
+    async function waitForAdmission(local: boolean | undefined, delay: number | null) {
+      if (!local || mayHaveWritten || !delay || delay < 0 || delay > waitBudget) return false;
+      waitBudget -= delay;
+      await sleep(delay, undefined, { signal }).catch(() => fail("offline"));
+      return true;
     }
     async function request(
       endpoint: string,
       query: string,
       variables: Record<string, unknown>,
       mutation = false,
-      waitBudget = 15000,
     ): Promise<unknown> {
       if (signal.aborted) fail("offline");
       mayHaveWritten = mutation;
@@ -217,9 +216,8 @@ export function registerDataRpc(
       switch (e._tag) {
         case "LinearRateLimited": {
           if (e.local) mayHaveWritten = false;
-          // Only the CLI waits, and only when nothing was submitted.
-          const waited = await waitForAdmission(e.local, e.retryAfterMs, waitBudget);
-          if (waited) return request(endpoint, query, variables, mutation, waitBudget - waited);
+          if (await waitForAdmission(e.local, e.retryAfterMs))
+            return request(endpoint, query, variables, mutation);
           fail("rate_limited", e.retryAfterMs);
         }
         case "TokenUnavailable":

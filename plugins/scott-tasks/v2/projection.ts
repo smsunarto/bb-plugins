@@ -41,6 +41,25 @@ export function task(scope: Scope, row: Issue, map?: Workflow) {
     statusChangedAt,
   };
 }
+function projectTasks(
+  scope: Scope,
+  rows: Issue[],
+  map: Workflow | undefined,
+  f: Input<"listTasks">["filter"],
+) {
+  const statuses = f.kind === "children" ? null : new Set(f.statuses);
+  rows.sort(
+    (a, c) =>
+      (f.kind === "children"
+        ? (a.subIssueSortOrder ?? Infinity) - (c.subIssueSortOrder ?? Infinity)
+        : a.sortOrder - c.sortOrder) || a.id.localeCompare(c.id),
+  );
+  return rows
+    .map((row) => task(scope, row, map))
+    .filter((t) =>
+      f.kind === "children" ? t.parentId === f.parentTaskId : statuses?.has(t.status),
+    );
+}
 function requestedIssues(
   scope: Scope,
   ids: Set<string>,
@@ -143,7 +162,9 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
     const next = pending.next();
     if (next.done) return;
     const org = next.value;
-    append(org, await d.pages("dataTeams", { organizationId: org.id }));
+    const cached = cache.organization(org.id);
+    cached.checkGrant(org.appUserId, org.scopes);
+    append(org, await cached.loadTeams(d));
     return discoverNext();
   }
   await Promise.all([discoverNext(), discoverNext()]);
@@ -152,9 +173,6 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
     rows: { key: string; name: string; id: string }[],
   ) {
     const organizationId = org.id;
-    const existing = cache.orgs.get(organizationId);
-    existing?.checkGrant(org.appUserId, org.scopes);
-    existing?.checkTeams(rows);
     for (const t of rows) {
       items.push({ organizationId, teamId: t.id, key: t.key, name: t.name });
       const entries = projectMap.filter(
@@ -209,6 +227,17 @@ async function appActor(d: Data, scope: Scope) {
   if (!org) fail("unauthorized");
   return org.appUserId;
 }
+async function issue(d: Data, scope: Scope, id: string) {
+  const rows = await d.pages("dataIssues", { ...scope, ids: [id] });
+  if (rows.length && rows[0].id !== id) fail("scope_mismatch");
+  if (rows.length) return rows[0];
+  const row = await d.call("dataIssue", { ...scope, id }).catch((e) => {
+    if (e instanceof MissingGrant) fail("not_found");
+    throw e;
+  });
+  if (row.id !== id) fail("scope_mismatch");
+  return row;
+}
 export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | "cli" = "rpc") {
   const { b, org } = cache.bind(scope);
   const snapshot = (cached = false) => ({
@@ -232,7 +261,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
   const target = (issueId: string) => ({ ...scope, issueId });
   async function workflow(fresh = false, check = false) {
     if (!fresh && b.workflow && !b.stale) return b.workflow;
-    const map = await d.call("dataStateMap", scope).catch((e) => {
+    const map = await b.loadMap(d).catch((e) => {
       if (failure.safeParse(e).data?.error.code === "invalid_state_map") {
         b.workflow = undefined;
         b.problem = "invalid_state_map";
@@ -244,16 +273,23 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
     b.setMap(map, check);
     return map;
   }
-  async function issue(id: string) {
-    const rows = await d.pages("dataIssues", { ...scope, ids: [id] });
-    if (rows.length && rows[0].id !== id) fail("scope_mismatch");
-    if (rows.length) return rows[0];
-    const row = await d.call("dataIssue", { ...scope, id }).catch((e) => {
-      if (e instanceof MissingGrant) fail("not_found");
-      throw e;
-    });
-    if (row.id !== id) fail("scope_mismatch");
-    return row;
+  async function targetedTasks(
+    i: Input<"listTasks">,
+    f: Extract<Input<"listTasks">["filter"], { kind: "ids" | "children" }>,
+  ) {
+    const invalidations = b.invalidations;
+    const query = f.kind === "children" ? { parentId: f.parentTaskId } : { ids: f.taskIds };
+    const [fresh, map] = await Promise.all([
+      d.pages("dataIssues", { ...scope, ...query }),
+      workflow(),
+    ]);
+    if (invalidations !== b.invalidations) fail(i.cursor ? "stale_cursor" : "warming", 2000);
+    const rows =
+      f.kind === "ids"
+        ? requestedIssues(scope, new Set(f.taskIds), new Map(), fresh)
+        : fresh.filter((row) => !row.archivedAt && !row.trashed);
+    const items = projectTasks(scope, rows, map, f);
+    return page("listTasks", i, items, snapshot(), false, overflowRevision(rows, new Map()));
   }
   const { comments, links, live } = details(cache, d, scope);
 
@@ -273,15 +309,21 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       return { ok: true, snapshot: snapshot(), task: projected };
     },
     async getTask(i) {
-      const row = await issue(i.taskId);
+      const cached =
+        i.consistency === "snapshot" && b.full && !b.dirty.has(i.taskId) && b.issues.get(i.taskId);
+      if (cached)
+        return { ok: true, snapshot: snapshot(true), task: task(scope, cached, b.workflow) };
+      const row = await issue(d, scope, i.taskId);
       const projected = task(scope, row, await workflow(i.consistency === "fresh"));
       return { ok: true, snapshot: snapshot(), task: projected };
     },
     async listTasks(i) {
       if (b.problem) fail(b.problem);
       const unavailable = i.cursor ? "stale_cursor" : "warming";
-      if (!b.full) fail(unavailable, 2000);
       const f = i.filter;
+      if ((f.kind === "children" || f.kind === "ids") && snapshot(true).freshness === "stale")
+        return targetedTasks(i, f);
+      if (!b.full) fail(unavailable, 2000);
       let rows: Issue[];
       if (f.kind === "ids") {
         const ids = new Set<string>(f.taskIds);
@@ -291,18 +333,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         if (revision !== b.revision) fail(unavailable, 2000);
         rows = requestedIssues(scope, ids, b.issues, extra);
       } else rows = [...b.issues.values()];
-      const statuses = f.kind === "children" ? null : new Set(f.statuses);
-      rows.sort(
-        (a, c) =>
-          (f.kind === "children"
-            ? (a.subIssueSortOrder ?? Infinity) - (c.subIssueSortOrder ?? Infinity)
-            : a.sortOrder - c.sortOrder) || a.id.localeCompare(c.id),
-      );
-      const items = rows
-        .map((row) => task(scope, row, b.workflow))
-        .filter((t) =>
-          f.kind === "children" ? t.parentId === f.parentTaskId : statuses?.has(t.status),
-        );
+      const items = projectTasks(scope, rows, b.workflow, f);
       const stamp = snapshot(true);
       if (f.kind === "ids")
         return page(
@@ -389,7 +420,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       return { ...p, items: await live(p.items) };
     },
     async createTask(i) {
-      const map = await workflow(true, true);
+      const map = await workflow(b.workflow?.mapRevision !== i.mapRevision, true);
       if (map.mapRevision !== i.mapRevision) fail("conflict");
       return recordWrite(
         b,
@@ -525,13 +556,13 @@ function details(cache: Cache, d: Data, scope: Scope) {
     if (!cache.prefix) fail("unavailable");
     if (issueId) {
       const revision = b.revision;
-      const rows = await d.pages("dataAttachments", {
-        organizationId: scope.organizationId,
-        teamIds: [scope.teamId],
-        urlPrefix: cache.prefix,
-      });
+      const rows = await issueLinks(cache, d, scope, issueId);
       if (revision !== b.revision) fail("stale_cursor");
-      applyLinks(b, rows, { issueId });
+      applyLinks(
+        b,
+        rows.filter((row) => row.url.startsWith(cache.prefix)),
+        { issueId },
+      );
     } else if (!org.linkFull) fail("warming", 2000);
     return threadLinks([...b.links.values()], cache.prefix);
   }
@@ -566,8 +597,11 @@ export function recordWrite(b: import("./cache").Binding, row: Issue, map: Workf
   const previous = b.issues.get(row.id);
   const result = { ok: true, task: task(scope, row, map) };
   if (previous && Date.parse(previous.updatedAt) > Date.parse(row.updatedAt)) return result;
-  if (previous || b.issues.size < 2000) b.issues.set(row.id, row);
-  else b.truncated = true;
+  if (previous || b.issues.size < 2000) {
+    b.issues.set(row.id, row);
+    b.written.add(row);
+    if (b.dirty.has(row.id)) b.expediteWrite(row.id);
+  } else b.truncated = true;
   b.change([row.id]);
   return result;
 }

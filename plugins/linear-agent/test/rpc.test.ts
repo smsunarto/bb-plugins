@@ -1,3 +1,4 @@
+import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
 /**
  * Phase 5: the linked-issue card's server reads (rpc.ts). `linkedIssue`
  * answers from bb's session rows with no Linear call; `issueState` reads
@@ -250,8 +251,8 @@ describe("linked-issue card reads", () => {
       },
       clock.now,
     );
-    // 20 tool reads leave the 10 reserved tokens; the card's read is refused.
-    for (let i = 0; i < 20; i += 1) {
+    // Tool reads leave only reserved tokens; the card's read is refused.
+    for (let i = 0; i < BURST - STREAM_RESERVE; i += 1) {
       await started.loaded.harness.behavior.callAgentTool(
         "linear_get_issue",
         { issue: "ENG-42" },

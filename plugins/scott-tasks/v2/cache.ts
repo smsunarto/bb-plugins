@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { failure } from "../shared/v2-contract";
-import { Data, type Attachment, type Issue, type Workflow } from "./data";
+import { Data, fail, type Attachment, type Issue, type Workflow } from "./data";
 export const feed = z.object({
   feedEpoch: z.uuid(),
   seq: z.int().positive(),
@@ -35,12 +35,32 @@ export class Binding {
   // and actual changes seen by fresh reads until that scan settles.
   linkJournal?: Map<string, Attachment | null>;
   dirty = new Map<string, symbol>();
+  written = new WeakSet<Issue>();
+  // Webhooks have no timestamp. Confirm a possible write echo on the next
+  // tick instead of ignoring a concurrent edit or waiting a full window.
+  expediteWrite(id: string) {
+    const row = this.issues.get(id);
+    if (row && this.written.delete(row)) this.refetch = Date.now() - budget(4).window;
+  }
   invalidations = 0;
   uncertain?: { since: number };
   lastAttempt = 0;
   lastUncertainScan = 0;
 
   workflow?: Workflow;
+  private loadingMap?: Promise<Workflow>;
+  loadMap(d: Data) {
+    const generation = this.invalidations;
+    return (this.loadingMap ??= d
+      .call("dataStateMap", this.scope)
+      .then((map) => {
+        if (generation !== this.invalidations) fail("unavailable");
+        return map;
+      })
+      .finally(() => {
+        if (generation === this.invalidations) this.loadingMap = undefined;
+      }));
+  }
   reconciled?: string;
   full = 0;
   delta = 0;
@@ -99,6 +119,7 @@ export class Binding {
   }
   invalidate() {
     this.invalidations++;
+    this.loadingMap = undefined;
     this.uncertain = undefined;
     this.lastUncertainScan = 0;
 
@@ -145,6 +166,7 @@ export class Binding {
       : { kind: "changed", issueIds, workflowChanged: entries.some((h) => h.workflowChanged) };
   }
 }
+type Team = { id: string; key: string; name: string };
 class Organization {
   bindings = new Map<string, Binding>();
   epoch = "";
@@ -153,6 +175,32 @@ class Organization {
   links = 0;
   linkFull = 0;
   teams = 0;
+  private rows?: Team[];
+  private loadingTeams?: Promise<Team[]>;
+  loadTeams(d: Data) {
+    if (this.rows && Date.now() - this.teams < minute) return Promise.resolve(this.rows);
+    const generation = this.resets;
+    return (this.loadingTeams ??= d
+      .pages("dataTeams", { organizationId: this.organizationId })
+      .then((rows) => {
+        if (generation !== this.resets) fail("unavailable");
+        this.checkTeams(rows);
+        this.rows = rows;
+        this.teams = Date.now();
+        return rows;
+      })
+      .catch((error) => {
+        if (
+          generation === this.resets &&
+          failure.safeParse(error).data?.error.code === "unauthorized"
+        )
+          this.reset();
+        throw error;
+      })
+      .finally(() => {
+        if (generation === this.resets) this.loadingTeams = undefined;
+      }));
+  }
   level = 0;
   lastLimit = 0;
   linkDirty = 0;
@@ -177,6 +225,7 @@ class Organization {
   }
   reset() {
     this.resets++;
+    this.rows = this.loadingTeams = undefined;
     this.nextCold = 0;
     this.linkDirty = 0;
     this.links = this.linkFull = this.teams = 0;
@@ -256,12 +305,16 @@ export class Cache {
     for (const org of this.orgs.values()) org.reset();
     this.orgs.clear();
   }
-  bind(scope: Scope) {
-    let org = this.orgs.get(scope.organizationId);
+  organization(id: string) {
+    let org = this.orgs.get(id);
     if (!org) {
-      org = new Organization(scope.organizationId);
-      this.orgs.set(scope.organizationId, org);
+      org = new Organization(id);
+      this.orgs.set(id, org);
     }
+    return org;
+  }
+  bind(scope: Scope) {
+    const org = this.organization(scope.organizationId);
     let b = org.bindings.get(scope.teamId);
     if (!b) {
       b = new Binding(scope);
@@ -298,6 +351,7 @@ export class Cache {
         continue;
       }
       b.dirty.set(key, Symbol());
+      if (c.entity === "Issue") b.expediteWrite(key);
       b.change([key]);
       if (!b.refetch) b.refetch = Date.now();
     }
@@ -308,7 +362,7 @@ export class Cache {
     const now = Date.now();
     for (const org of this.orgs.values()) {
       if (this.active >= 2 || this.stop.signal.aborted) return;
-      if (org.busy || now < org.retry) continue;
+      if (!org.bindings.size || org.busy || now < org.retry) continue;
       const policy = budget(org.level);
       if (org.linkDirty && now - org.linkDirty >= policy.window) {
         org.linkFull = 0;
@@ -334,6 +388,10 @@ export class Cache {
       void this.refresh(org, data, now, due)
         .catch((error) => {
           const e = failure.safeParse(error).data?.error;
+          if (e?.code === "rate_limited" && e.retryAfterMs !== null && e.retryAfterMs <= 5000) {
+            org.retry = Date.now() + e.retryAfterMs;
+            return;
+          }
           org.retry = Date.now() + Math.max(30000, e?.retryAfterMs ?? 0);
           if (e?.code === "rate_limited") {
             org.lastLimit = Date.now();
@@ -352,15 +410,11 @@ export class Cache {
     const policy = budget(org.level);
     if (now - org.renewal >= 5 * minute) await this.renew(org, d, now);
     if (!this.orgs.has(organizationId)) return;
-    if (now - org.teams >= 60 * minute) {
-      org.checkTeams(await d.pages("dataTeams", { organizationId }));
-      org.teams = now;
-    }
-    // Pace additional cold bindings across a ten-minute fill window.
+    await org.loadTeams(d);
     // One team per turn keeps slow fills from monopolizing a worker or delaying renewal.
     const b = due.find((candidate) => org.bindings.has(candidate.scope.teamId));
     if (b) {
-      if (!b.full && org.bindings.size > 1) org.nextCold = now + (10 * minute) / org.bindings.size;
+      if (!b.full && org.bindings.size > 1) org.nextCold = now + 1000;
 
       try {
         await this.refreshTeam(b, d, now, policy);
@@ -369,12 +423,13 @@ export class Cache {
         if (code !== "invalid_state_map" && code !== "unauthorized") throw error;
         b.invalidate();
         org.linkFull = 0;
+        if (code === "unauthorized") org.teams = 0;
         b.problem = code;
         b.retry = now + 5 * minute;
       }
     }
     await this.refreshLinks(org, d, now, policy);
-    if (org.level && now - org.lastLimit >= 60 * minute) org.level = 0;
+    if (org.level && now - org.lastLimit >= 5 * minute) org.level = 0;
   }
   private async renew(org: Organization, d: Data, now: number) {
     const { organizationId } = org;
@@ -410,7 +465,7 @@ export class Cache {
     const workflow = b.workflow;
     const uncertainty = b.uncertain;
 
-    const map = full ? await d.call("dataStateMap", b.scope) : undefined;
+    const map = full ? await b.loadMap(d) : undefined;
     const ids = [...scan.pending.keys()];
     const query = full ? {} : delta ? { since: new Date(b.delta - minute).toISOString() } : { ids };
     const rows = await d.pages("dataIssues", { ...b.scope, ...query }, 2000);

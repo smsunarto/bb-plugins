@@ -25,7 +25,7 @@
  */
 
 export const RATE_PER_HOUR = 3_600;
-export const BURST = 30;
+export const BURST = 90;
 export const STREAM_RESERVE = 10;
 /** How long a 429 without Retry-After closes the workspace. */
 export const DEFAULT_BLOCK_MS = 60_000;
@@ -169,7 +169,9 @@ export class RateGate {
       ] as const) {
         const prefix = "x-ratelimit-" + kind;
         const remaining = headers.get(prefix + "-remaining");
-        const until = Number(headers.get(prefix + "-reset"));
+        const reset = headers.get(prefix + "-reset");
+        if (reset === null) continue;
+        const until = Number(reset);
         if (remaining === null || Number(remaining) > reserve || !Number.isFinite(until)) continue;
         if (kind === "endpoint-requests")
           bucket.endpointUntil.set(

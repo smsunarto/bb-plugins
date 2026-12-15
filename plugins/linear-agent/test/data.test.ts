@@ -228,8 +228,13 @@ test("1901 comments resume after throttling with UUID ties across page boundarie
       pageInfo: { hasPreviousPage: n < 19, endCursor: String(n + 1) },
     },
   }));
-  const { call, clock, calls } = await setup({ ...access, result: page() }, ...pages);
-  await call("dataIssues", samples.dataIssues);
+  const prime = BURST - STREAM_RESERVE - 19;
+  const { call, clock, calls } = await setup(
+    ...Array.from({ length: prime }, () => ({ ...access, result: page() })),
+    ...pages,
+  );
+  for (let n = 0; n < prime; n++) await call("dataIssues", samples.dataIssues);
+  calls.splice(0, prime - 1);
   const received = [];
   let continuation: string | undefined;
   for (let n = 0; n < 20; n++) {
@@ -1251,4 +1256,56 @@ test("4999 remaining upstream requests allow a complete probe", async () => {
     error: null,
   });
   expect(report.cleanup[0].archived).toBe(true);
+});
+
+test.each([false, true])(
+  "foreground admission waits for refill (mutation %s)",
+  async (mutation) => {
+    const { call, calls, clock } = await setup(
+      ...(mutation ? [access, write(issue)] : [{ ...access, result: issue }]),
+    );
+    const gate = new RateGate({ load: () => null, save: () => {} });
+    gate.take(org.organizationId, T0, { tokens: BURST - Number(mutation) });
+    const admit = gate.admitData.bind(gate);
+    using spy = vi.spyOn(RateGate.prototype, "admitData").mockImplementation((...args) => {
+      const result = admit(...args);
+      if (typeof result === "number") clock.now += result;
+      return result;
+    });
+    const result = mutation
+      ? await call("dataIssueCreate", samples.dataIssueCreate)
+      : await call("dataIssue", get);
+    expect(result).toMatchObject({ ok: true });
+    expect(spy).toHaveBeenCalledTimes(mutation ? 3 : 2);
+    expect(calls).toHaveLength(mutation ? 2 : 1);
+  },
+);
+test("abort wakes a waiting RPC before another admission", async () => {
+  const { harness, calls } = await setup();
+  const controller = new AbortController();
+  using spy = vi.spyOn(RateGate.prototype, "admitData").mockReturnValue(3000);
+  const pending = harness.behavior.callRpc("dataIssue", get, {
+    ...caller,
+    signal: controller.signal,
+  });
+  await waitFor(
+    () => spy.mock.calls.length,
+    (n) => n === 1,
+  );
+  controller.abort();
+  expect(await pending).toMatchObject({ code: "offline" });
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveLength(0);
+}, 2000);
+test("short upstream 429 and background local refusal never wait", async () => {
+  const { call, calls } = await setup(
+    new Response(null, { status: 429, headers: { "retry-after": "1" } }),
+  );
+  using spy = vi.spyOn(RateGate.prototype, "admitData");
+  expect(await call("dataIssue", get)).toMatchObject({ code: "rate_limited" });
+  expect(await call("dataIssues", { ...samples.dataIssues, background: true })).toMatchObject({
+    code: "rate_limited",
+  });
+  expect(spy).toHaveBeenCalledTimes(2);
+  expect(calls).toHaveLength(1);
 });

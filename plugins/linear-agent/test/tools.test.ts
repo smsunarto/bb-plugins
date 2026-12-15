@@ -1,3 +1,4 @@
+import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
 /**
  * Phase 5: the agent tools (tools.ts, issue-api.ts) against a fake Linear:
  * each tool's call, the workspace scope (not installed, several installed,
@@ -406,23 +407,23 @@ describe("rate gate", () => {
   test("tools never spend the tokens kept for a session's exactly-once writes", async () => {
     const linear = agentLinear();
     const started = await start({ linear });
-    // The clock stands still: the bucket of 30 does not refill. A read takes
-    // one token only while 10 stay behind, so 20 go and the 21st is refused.
+    const available = BURST - STREAM_RESERVE;
     const results = [];
-    for (let i = 0; i < 21; i += 1) {
+    for (let i = 0; i <= available; i += 1) {
       results.push(await call(started, "linear_get_issue", { issue: "ENG-42" }));
     }
-    expect(results.slice(0, 20).every((result) => !isError(result))).toBe(true);
-    expect(text(results[20]!)).toMatch(/rate budget for this workspace is spent/);
-    expect(linear.opsNamed("IssueDetail")).toHaveLength(20);
+    expect(results.slice(0, available).every((result) => !isError(result))).toBe(true);
+    expect(text(results[available]!)).toMatch(/rate budget for this workspace is spent/);
+    expect(linear.opsNamed("IssueDetail")).toHaveLength(available);
   });
 
   test("a write's calls are paid together, so a low bucket never strands it halfway", async () => {
     const linear = agentLinear();
     const started = await start({ linear });
-    // 17 reads leave 13 tokens: an update with a label and an assignee needs
+    // Leave 13 tokens: an update with a label and an assignee needs
     // 5 (scope, teams, labels, user, update) plus the reserve of 10.
-    for (let i = 0; i < 17; i += 1) await call(started, "linear_get_issue", { issue: "ENG-42" });
+    for (let i = 0; i < BURST - 13; i += 1)
+      await call(started, "linear_get_issue", { issue: "ENG-42" });
     const refused = await call(started, "linear_update_issue", {
       issue: "ENG-42",
       addLabels: ["Bug"],
@@ -438,9 +439,10 @@ describe("rate gate", () => {
   test("a further page of teams is admitted as streamed, so it never spends the reserve", async () => {
     const linear = agentLinear({ teamFiller: 300 });
     const started = await start({ linear });
-    // 17 reads leave 13: the update prepays 3 (scope, first teams page, update),
+    // Leave 13: the update prepays 3 (scope, first teams page, update),
     // leaving 10, and the second teams page may not take one of those.
-    for (let i = 0; i < 17; i += 1) await call(started, "linear_get_issue", { issue: "ENG-42" });
+    for (let i = 0; i < BURST - 13; i += 1)
+      await call(started, "linear_get_issue", { issue: "ENG-42" });
     const refused = await call(started, "linear_update_issue", {
       issue: "ENG-42",
       priority: "low",
@@ -453,8 +455,9 @@ describe("rate gate", () => {
   test("with a token to spare above the reserve, the second page and the update go through", async () => {
     const linear = agentLinear({ teamFiller: 300 });
     const started = await start({ linear });
-    // 16 reads leave 14: 3 prepaid, then 1 for the second page, leaving the 10.
-    for (let i = 0; i < 16; i += 1) await call(started, "linear_get_issue", { issue: "ENG-42" });
+    // Leave 14: 3 prepaid, then 1 for the second page, leaving the 10.
+    for (let i = 0; i < BURST - 14; i += 1)
+      await call(started, "linear_get_issue", { issue: "ENG-42" });
     const fits = await call(started, "linear_update_issue", { issue: "ENG-42", priority: "low" });
     expect(isError(fits)).toBe(false);
     expect(linear.opsNamed("GrantedTeams")).toHaveLength(2);

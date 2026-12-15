@@ -69,7 +69,7 @@ function setup(incompatible = false, cli = false) {
           try {
             const args = schema.input.parse(input);
             calls.push({ method, input: args });
-            const reply = replies[key] ?? ok(page("teamIds" in args ? links : [file]));
+            const reply = replies[key] ?? ok(page("teamIds" in args ? links : [file, ...links]));
             const value = typeof reply === "function" ? await reply(args) : reply;
             return outputSchema.parse(schema.output.parse(value));
           } catch (e) {
@@ -219,7 +219,7 @@ test("state conflicts and uncertain versus refused mutations", async () => {
     error: { code: "conflict" },
   });
   replies.dataStateMap = denied("invalid_state_map");
-  expect(await client.createTask(sample("createTask"))).toMatchObject({
+  expect(await client.createTask(sample("createTask", { mapRevision: "unseen" }))).toMatchObject({
     error: { code: "invalid_state_map" },
   });
   expect(calls.some((c) => c.method === "dataIssueCreate")).toBe(false);
@@ -236,12 +236,14 @@ test("state conflicts and uncertain versus refused mutations", async () => {
   });
 });
 test("project mappings include stale keys, labels, ambiguous and plain teams", async () => {
+  vi.useFakeTimers();
   const { client, replies } = setup();
   expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "mapped", teamId } });
   replies.dataWorkspaces = ok({ ...discovery, projectMap: [{ ...mapping, label: "x" }] });
   expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "labelScoped" } });
   replies.dataWorkspaces = ok({ ...discovery, projectMap: [{ ...mapping, team: "OLD" }] });
   expect(await client.listTeams(list)).toMatchObject({ projectMap: null });
+  await vi.advanceTimersByTimeAsync(60001);
   replies.dataTeams = ok(page([team, { ...team, key: "B", id: crypto.randomUUID() }]));
   replies.dataWorkspaces = ok({ ...discovery, projectMap: [mapping, { ...mapping, team: "B" }] });
   expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "ambiguous" } });
@@ -584,7 +586,7 @@ test("grant changes reset and prewrite detects workflow changes", async () => {
   const initial = await client.watchChanges(watch);
   if (!initial.ok) throw Error();
   replies.dataStateMap = ok({ ...map, mapRevision: "r2" });
-  await client.createTask(sample("createTask"));
+  await client.createTask(sample("createTask", { mapRevision: "r2" }));
   expect(await client.watchChanges({ ...watch, since: initial.snapshot.revision })).toMatchObject({
     kind: "changed",
     workflowChanged: true,
@@ -1683,4 +1685,156 @@ test("native pages reach the 501st row and detach reads one issue without thread
       nextCursor: null,
     });
   }
+});
+
+test("concurrent discovery shares team reads until expiration or a grant reset", async () => {
+  vi.useFakeTimers();
+  const { client, calls, replies } = setup();
+  const count = () => calls.filter((c) => c.method === "dataTeams").length;
+  await Promise.all([client.listTeams(list), client.listTeams(list)]);
+  await client.listTeams(list);
+  expect(count()).toBe(1);
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    organizations: [{ ...discovery.organizations[0], appUserId: "new" }],
+  });
+  await client.listTeams(list);
+  expect(count()).toBe(2);
+  await vi.advanceTimersByTimeAsync(60001);
+  replies.dataTeams = denied("missing_grant");
+  expect(await client.listTeams(list)).toMatchObject({ error: { code: "unauthorized" } });
+  replies.dataTeams = ok(page([team]));
+  expect(await client.listTeams(list)).toMatchObject({ ok: true });
+  expect(count()).toBe(4);
+});
+test("shared state map, matching create and snapshot avoid redundant reads", async () => {
+  const { client, calls, warm } = setup();
+  await warm();
+  calls.length = 0;
+  const read = () => client.getStateMap(sample("getStateMap", { consistency: "fresh" }));
+  await Promise.all([read(), read()]);
+  expect(calls.filter((c) => c.method === "dataStateMap")).toHaveLength(1);
+  calls.length = 0;
+  expect(await client.createTask(sample("createTask"))).toMatchObject({ ok: true });
+  expect(await client.getTask(sample("getTask", { consistency: "snapshot" }))).toMatchObject({
+    task: { id: taskId },
+  });
+  expect(calls.filter((c) => c.method !== "dataVersion").map((c) => c.method)).toEqual([
+    "dataIssueCreate",
+  ]);
+  expect(await client.createTask(sample("createTask", { mapRevision: "old" }))).toMatchObject({
+    error: { code: "conflict" },
+  });
+  expect(calls.filter((c) => c.method === "dataStateMap")).toHaveLength(1);
+});
+test("fresh thread and pull request reads use only issue attachments", async () => {
+  const { client, calls, warm } = setup();
+  await warm();
+  calls.length = 0;
+  expect(
+    await client.listTaskThreads(sample("listTaskThreads", { consistency: "fresh" })),
+  ).toMatchObject({ ok: true });
+  expect(
+    await client.listTaskPullRequests(sample("listTaskPullRequests", { consistency: "fresh" })),
+  ).toMatchObject({ ok: true });
+  expect(calls.filter((c) => c.method === "dataAttachments").map((c) => c.input)).toEqual(
+    Array.from({ length: 2 }, () => ({ ...scope, issueId: taskId, first: 100 })),
+  );
+});
+test("immediate dispatch after create and webhook pages current children and IDs", async () => {
+  const { client, calls, warm, call, replies } = setup();
+  await warm();
+  expect(await client.createTask(sample("createTask"))).toMatchObject({ ok: true });
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq: 1, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+    "linear-agent",
+  );
+  const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
+  const second = { ...child, id: crypto.randomUUID(), subIssueSortOrder: 1 };
+  replies.dataIssues = ok(
+    page([
+      child,
+      second,
+      { ...child, id: crypto.randomUUID(), trashed: true },
+      { ...child, id: crypto.randomUUID(), archivedAt: stamps.updatedAt },
+    ]),
+  );
+  const args = sample("listTasks", {
+    limit: 1,
+    filter: { kind: "children", parentTaskId: taskId },
+  });
+  const first = await client.listTasks(args);
+  const snapshot = { complete: true, freshness: "current" };
+  expect(first).toMatchObject({ snapshot, items: [{ id: second.id }] });
+  if (!first.ok || !first.nextCursor) throw Error();
+  expect(await client.listTasks({ ...args, cursor: first.nextCursor })).toMatchObject({
+    snapshot,
+    items: [{ id: child.id }],
+    nextCursor: null,
+  });
+  expect(
+    await client.listTasks(
+      sample("listTasks", { filter: { kind: "ids", taskIds: [child.id], statuses: ["todo"] } }),
+    ),
+  ).toMatchObject({ snapshot, items: [{ id: child.id }] });
+  expect(
+    calls
+      .filter((c) => c.method === "dataIssues")
+      .slice(-3)
+      .map((c) => c.input),
+  ).toMatchObject([{ parentId: taskId }, { parentId: taskId }, { ids: [child.id] }]);
+});
+test("short bucket refusals never degrade an organization", async () => {
+  vi.useFakeTimers();
+  const { client, replies, toggle } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  replies.dataSubscribe = { ...denied("rate_limited"), retryAfterMs: 1000 };
+  await vi.advanceTimersByTimeAsync(305000);
+  expect(toggle.current()?.orgs.get(organizationId)?.level).toBe(0);
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    snapshot: { freshness: "current" },
+  });
+});
+test("thirteen teams warm within thirteen ticks and a write echo reconciles on the next tick", async () => {
+  vi.useFakeTimers();
+  const { client, replies, calls, call, toggle } = setup();
+  const teams = [
+    team,
+    ...Array.from({ length: 12 }, (_, n) => ({ ...team, id: crypto.randomUUID(), key: "T" + n })),
+  ];
+  replies.dataTeams = ok(page(teams));
+  replies.dataIssues = ({ teamId: id }: { teamId: string }) =>
+    ok(page([{ ...issue, team: { id } }]));
+  await Promise.all(
+    teams.map((t) => client.watchChanges(sample("watchChanges", { ...watch, teamId: t.id }))),
+  );
+  await vi.advanceTimersByTimeAsync(13000);
+  expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(13);
+  expect(calls.filter((c) => c.method === "dataTeams")).toHaveLength(1);
+  await client.createTask(sample("createTask"));
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq: 1, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+    "linear-agent",
+  );
+  const b = toggle.current()?.orgs.get(organizationId)?.bindings.get(teamId);
+  expect(b?.dirty.has(taskId)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(b?.dirty.has(taskId)).toBe(false);
+  expect([...calls].reverse().find((c) => c.method === "dataIssues")?.input.ids).toEqual([taskId]);
+});
+test("a healthy refresh clears sustained degradation after five minutes", async () => {
+  vi.useFakeTimers();
+  const { client, replies, toggle } = setup();
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  replies.dataSubscribe = denied("rate_limited");
+  await vi.advanceTimersByTimeAsync(391000);
+  const org = toggle.current()?.orgs.get(organizationId);
+  expect(org?.level).toBe(4);
+  replies.dataSubscribe = ok({ feedEpoch: epoch });
+  await vi.advanceTimersByTimeAsync(331000);
+  expect(org?.level).toBe(0);
 });
