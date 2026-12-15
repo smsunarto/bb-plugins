@@ -155,6 +155,23 @@ describe("every banner item has Dismiss", () => {
 });
 
 describe("Dismiss holds for the Undo window, then sends once", () => {
+  test("Undo opens above the clipped card and stays open for a second dismissal", async () => {
+    const show = vi.fn();
+    const previous = HTMLElement.prototype.showPopover;
+    HTMLElement.prototype.showPopover = show;
+    try {
+      const { slot } = await renderTwoAndDismissFirst();
+      const undo = await slot.findByRole("status");
+      expect(undo.getAttribute("popover")).toBe("manual");
+      expect(show.mock.contexts[0]).toBe(undo);
+      fireEvent.click(slot.getByRole("button", { name: "Dismiss" }));
+      expect((await slot.findByRole("status")).textContent).toContain("2 items");
+      expect(show).toHaveBeenCalledTimes(1);
+    } finally {
+      HTMLElement.prototype.showPopover = previous;
+    }
+  });
+
   test("hides the ask at once and sends nothing until the window passes", async () => {
     const { slot, of, card, expectDismissed } = await renderTwoAndDismissFirst();
     expect((await slot.findByRole("status")).textContent).toContain(

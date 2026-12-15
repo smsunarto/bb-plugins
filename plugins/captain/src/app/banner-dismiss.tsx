@@ -315,15 +315,17 @@ export function useDismiss(
   };
 }
 
-const FOOT_BAR = cn(
-  surface.divider,
-  "flex min-h-8 min-w-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5",
-);
+const FOOT_BAR = cn("flex min-h-8 min-w-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5");
+
+function showUndo(node: HTMLOutputElement | null) {
+  node?.showPopover?.();
+}
 
 /**
  * `Dismissed · Undo` while any Dismiss is inside its window, and the reason
- * when the server refused one. A status line at the banner's foot: the next
- * item shows above it at once, and Undo brings the dismissed ones back.
+ * when the server refused one. The host clips its card, so use the top layer
+ * with the frame as the anchor. Manual popovers survive outside
+ * clicks while the user dismisses more items. Only the store owns expiry.
  */
 export function UndoBar({
   dismissed,
@@ -350,7 +352,7 @@ export function UndoBar({
           <output
             key={text}
             data-captain-dismiss-failed=""
-            className={cn(FOOT_BAR, "items-start py-2 text-destructive")}
+            className={cn(FOOT_BAR, surface.divider, "items-start py-2 text-destructive")}
           >
             <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{text}</span>
@@ -360,7 +362,14 @@ export function UndoBar({
       {dismissed === null ? null : (
         <output
           data-captain-undo=""
-          className={cn(FOOT_BAR, "items-center py-1 text-muted-foreground")}
+          popover="manual"
+          ref={showUndo}
+          className={cn(
+            FOOT_BAR,
+            surface.edge,
+            "fixed [position-anchor:--captain-banner] inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 items-center rounded-lg py-1 text-muted-foreground shadow-md",
+            "supports-[bottom:anchor(top)]:bottom-[max(1rem,anchor(top,50%)_+_0.5rem)] supports-[left:anchor(center)]:left-[anchor(center,50%)]",
+          )}
         >
           <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate" title={`Dismissed · ${dismissed.label}`}>
@@ -369,7 +378,7 @@ export function UndoBar({
           </span>
           <BannerButton
             action
-            className="h-6 shrink-0 px-2 font-medium text-foreground"
+            className="h-6 shrink-0 whitespace-nowrap px-2 font-medium text-foreground max-sm:min-h-11"
             title="Undo — put it back on the banner"
             data-captain-undo-button=""
             onClick={onUndo}
