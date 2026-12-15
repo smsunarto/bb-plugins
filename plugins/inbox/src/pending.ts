@@ -12,8 +12,22 @@ type Thread = {
 };
 const load = limit(6);
 
+// Only new queries need initial data. Index prior revisions once per batch.
+export function priorPending(client: QueryClient) {
+  let index: Map<string, Pending | null> | undefined;
+  return (id: string) => {
+    if (!index) {
+      index = new Map();
+      for (const [key, value] of client.getQueriesData<Pending | null>({ queryKey: ["Agents"] })) {
+        if (typeof key[1] === "string" && value !== undefined) index.set(key[1], value);
+      }
+    }
+    return index.get(id);
+  };
+}
+
 export function pendingQuery(
-  client: QueryClient,
+  prior: ReturnType<typeof priorPending>,
   thread: Thread,
   fetch: (id: string, revision: number) => Promise<Pending | null>,
   poll: boolean,
@@ -26,10 +40,7 @@ export function pendingQuery(
     // A changed attention timestamp can precede the interaction response. Keep
     // this thread's prior row until the server confirms its new revision.
     initialDataUpdatedAt: 0,
-    initialData: () =>
-      client
-        .getQueriesData<Pending | null>({ queryKey: ["Agents", id] })
-        .findLast(([, value]) => value !== undefined)?.[1],
+    initialData: () => prior(id),
     select: (last): Item | null =>
       last && {
         ...last,
@@ -45,7 +56,6 @@ export function pendingQuery(
 export function combinePending(results: UseQueryResult<Item | null>[]) {
   return {
     data: results.flatMap((r) => (r.data ? [r.data] : [])),
-    dataUpdatedAt: results.reduce((time, r) => Math.max(time, r.dataUpdatedAt), 0),
     isError: results.some((r) => r.isError),
     isPending: results.length > 0 && results.every((r) => r.isPending),
     isSuccess: results.every((r) => r.isSuccess),

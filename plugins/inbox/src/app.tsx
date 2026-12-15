@@ -1,4 +1,5 @@
-import { pendingQuery, combinePending } from "./pending";
+import { clockSnapshot, subscribeClock } from "./clock";
+import { priorPending, pendingQuery, combinePending } from "./pending";
 import { limit } from "./queue";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Input } from "@bb-plugins/ui/input";
@@ -10,7 +11,16 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
-import { useId, memo, useCallback, useMemo, useEffect, useRef, useState } from "react";
+import {
+  useSyncExternalStore,
+  useId,
+  memo,
+  useCallback,
+  useMemo,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
@@ -52,13 +62,14 @@ function useMoves() {
 function useInbox(pane = true) {
   const rpc = useRpc<typeof contract>();
   const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
+  const prior = priorPending(client);
   const agents = useQueries(
     {
       queries: threads
         .filter((t) => t.hasPendingInteraction && !t.isArchived && !t.isHidden)
         .map((t) =>
           pendingQuery(
-            client,
+            prior,
             t,
             (threadId, revision) => rpc.call("pending", { threadId, revision }),
             !pane,
@@ -78,7 +89,7 @@ function useInbox(pane = true) {
   );
   const queries = [agents, github];
   const state = useMoves();
-  const now = Math.max(agents.dataUpdatedAt, github.dataUpdatedAt);
+  const now = useSyncExternalStore(subscribeClock, clockSnapshot);
   const a = agents.data,
     g = github.data;
   const top = useMemo(() => g?.slice(0, 50) ?? [], [g]);

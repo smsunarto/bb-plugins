@@ -1,7 +1,8 @@
+import { clockSnapshot, subscribeClock } from "../src/clock";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { QueriesObserver, QueryClient } from "@tanstack/react-query";
-import { expect, test } from "bun:test";
-import { pendingQuery, combinePending } from "../src/pending";
+import { expect, spyOn, test } from "bun:test";
+import { priorPending, pendingQuery, combinePending } from "../src/pending";
 import { rows, selectedRow } from "../src/model";
 import plugin from "../src/server";
 
@@ -36,7 +37,7 @@ test("badge and pane retain A while B is pending, read A/B/C once and refresh on
   });
   const options = (id: string, latestAttentionAt = 1) =>
     pendingQuery(
-      client,
+      priorPending(client),
       { id, latestAttentionAt, displayTitle: id, providerId: "agent" },
       (threadId, revision) =>
         harness.behavior.callRpc("pending", { threadId, revision }) as Promise<{
@@ -91,4 +92,80 @@ test("badge and pane retain A while B is pending, read A/B/C once and refresh on
     client.clear();
     await harness.lifecycle.dispose();
   }
+});
+
+test("removing the last pending agent keeps an expired GitHub detail open", () => {
+  const client = new QueryClient();
+  const now = Date.now() + 1000;
+  const githubTime = now - 30000;
+  const items = [
+    { id: "G", time: 100, sender: "Ana", title: "Review", place: "repo", target: "", body: "" },
+  ];
+  client.setQueryData(["GitHub"], items, { updatedAt: githubTime });
+  const moves = { "GitHub:G": { tab: "Later" as const, moved: githubTime + 10000 - 86400000 } };
+  const agent = pendingQuery(
+    priorPending(client),
+    { id: "A", latestAttentionAt: 1, displayTitle: "A", providerId: "agent" },
+    async () => null,
+    false,
+  );
+  client.setQueryData(agent.queryKey, { time: 123, body: "Approval" }, { updatedAt: now });
+  const observer = new QueriesObserver(client, [agent]);
+  const browser = Object.assign(new EventTarget(), {
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: browser });
+  const date = spyOn(Date, "now").mockReturnValue(now);
+  const stop = subscribeClock(() => {});
+  function draw() {
+    const agents = combinePending(
+      observer.getCurrentResult() as Parameters<typeof combinePending>[0],
+    );
+    const time = clockSnapshot();
+    const all = [
+      ...rows("Agents", agents.data, moves, time),
+      ...rows("GitHub", client.getQueryData<typeof items>(["GitHub"])!, moves, time),
+    ];
+    return all.filter((row) => row.tab === "Needs you");
+  }
+  try {
+    expect(draw().map((r) => r.key)).toEqual(["Agents:A:123", "GitHub:G"]);
+    const focus = "GitHub:G";
+    expect(selectedRow(draw(), focus, true)?.key).toBe(focus);
+    observer.setQueries([]);
+    expect(draw().map((r) => r.key)).toEqual([focus]);
+    date.mockReturnValue(githubTime);
+    browser.dispatchEvent(new Event("focus"));
+    expect(selectedRow(draw(), focus, true)?.key).toBe(focus);
+    date.mockReturnValue(now + 60000);
+    browser.dispatchEvent(new Event("focus"));
+    expect(clockSnapshot()).toBe(now + 60000);
+  } finally {
+    stop();
+    date.mockRestore();
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+    observer.destroy();
+    client.clear();
+  }
+});
+
+test("cold pending queries share one cache scan", () => {
+  const client = new QueryClient();
+  const scans = spyOn(client, "getQueriesData");
+  const prior = priorPending(client);
+  const options = Array.from({ length: 100 }, (_, i) =>
+    pendingQuery(
+      prior,
+      { id: String(i), latestAttentionAt: 1, displayTitle: "A", providerId: "agent" },
+      async () => null,
+      false,
+    ),
+  );
+  const observer = new QueriesObserver(client, options);
+  expect(scans).toHaveBeenCalledTimes(1);
+  observer.destroy();
+  client.clear();
 });
