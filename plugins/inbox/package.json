@@ -20,8 +20,8 @@
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {
-        "light": "./assets/icon.svg",
-        "dark": "./assets/icon.svg"
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
       }
     },
     "name": "Inbox",
@@ -32,6 +32,7 @@
   "devDependencies": {
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
+    "@radix-ui/react-checkbox": "^1.4.1",
     "@radix-ui/react-slot": "^1.5.0",
     "@tanstack/react-query": "^5.101.4",
     "zod": "^4.4.3",
