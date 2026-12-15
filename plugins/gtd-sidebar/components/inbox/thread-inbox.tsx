@@ -29,7 +29,6 @@ import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
-import { Icon } from "../hugeicon";
 import {
   rowActionPlan,
   type ActiveThreadShelf,
@@ -932,7 +931,14 @@ function Family({
   children: React.ReactNode;
 }) {
   const remote = useRemoteMachine(root.thread.host);
-  const hasMachine = remote && !layout.captainIds.has(root.thread.id);
+  const captain = layout.captainIds.has(root.thread.id);
+  // Shelved is a nested shelf. Its Captains still have no machine slot.
+  if (captain && !layout.onShelf) {
+    return (
+      <FamilyColumns value={layout.grouped ? "shelved" : "flat-shelved"}>{children}</FamilyColumns>
+    );
+  }
+  const hasMachine = remote && !captain;
   const needsBothSlots =
     !layout.grouped || (layout.onShelf && hasMachine && root.children.length > 0);
   const columns = needsBothSlots
@@ -1757,15 +1763,6 @@ function ShelfHeader({
         )}
       >
         {title}
-        <Icon
-          name="ChevronDown"
-          aria-hidden
-          className={cn(
-            "gtd-chevron-motion gtd-shelf-chevron shrink-0",
-            isCompactViewport ? "size-4" : "size-3",
-            folded && "-rotate-90",
-          )}
-        />
         {/* No rule after the label (user feedback on BBP-310): an empty
             spacer keeps a folded shelf's count at the right edge. */}
         <span aria-hidden className="flex-1" />

@@ -310,16 +310,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
             </span>
           )}
           <FadingText text={name} className="gtd-project-group-name" />
-          {/* Linear's team row: the fold triangle follows the name. */}
-          <Icon
-            name="ChevronDown"
-            aria-hidden
-            className={cn(
-              "gtd-chevron-motion gtd-project-group-fold",
-              isCompactViewport ? "size-4" : "size-3",
-              !expanded && "-rotate-90",
-            )}
-          />
           {expanded ? null : (
             <span
               className={cn("gtd-project-group-count", attention > 0 && "gtd-project-group-attn")}

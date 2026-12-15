@@ -1,5 +1,5 @@
 // Run with mixed.py in grouped and flat modes. Expand Rampage, Shelved,
-// Studio Captain, Shared parent and the Next Action project. Keep the pointer off the list for timestamps.
+// Studio Captain (beside Recorder), Shared parent and the Next Action project. Keep the pointer off the list for timestamps.
 // Repeat during a long press on a uniquely titled remote row to check the lift.
 // agent-browser --session <id> eval "$(cat scripts/gtd-sidebar-layout.js)"
 (async () => {
@@ -57,20 +57,54 @@
   }
   fixture(shelved, "Crew task", true);
   fixture(shelved, "Local crew", false);
-  fixture(shelved, "Studio Captain", false);
-  if (!fixture(captains, "Rampage", false).querySelector("button.gtd-disclosure"))
-    throw new Error("Show a Captain parent");
-  fixture(captains, "Personal", false);
-  fixture(pinned, "Update docs", true);
-  fixture(document, "Shared parent", true);
-  fixture(document, "Shared child", true);
-  for (const row of [
-    fixture(pinned, "Release checklist", true),
-    fixture(pinned, "Local parent", false),
-  ]) {
-    if (!row.querySelector("button.gtd-disclosure")) throw new Error("Show both Pinned parents");
+  const geometry = checkShelved();
+  function checkShelved() {
+    const parent = fixture(shelved, "Studio Captain", false);
+    const sibling = fixture(shelved, "Recorder", false);
+    const titleX = (row) => row.querySelector(".gtd-thread-title").getBoundingClientRect().left;
+    const glyph = parent.querySelector("button.gtd-disclosure svg").getBoundingClientRect();
+    const inset =
+      glyph.left - parent.querySelector("[data-sidebar-thread-id]").getBoundingClientRect().left;
+    const headerStep =
+      shelved.querySelector(".gtd-project-group-name").getBoundingClientRect().left -
+      captains.querySelector(".gtd-shelf-label").getBoundingClientRect().left;
+    const headerChevrons = document.querySelectorAll(
+      '.gtd-shelf-toggle [data-icon="ChevronDown"], .gtd-project-group-toggle [data-icon="ChevronDown"]',
+    ).length;
+    const gap = titleX(parent) - glyph.right;
+    const geometry = {
+      inset,
+      gap,
+      headerStep,
+      headerChevrons,
+      titles: [titleX(parent), titleX(sibling)],
+    };
+    if (
+      inset < 4 ||
+      headerStep !== 16 ||
+      headerChevrons ||
+      gap !== (compact ? 12 : 10) ||
+      titleX(parent) !== titleX(sibling) ||
+      sibling.querySelector("button.gtd-disclosure")
+    )
+      throw new Error("Shelved geometry: " + JSON.stringify(geometry));
+    return geometry;
   }
-
+  checkFixtures();
+  function checkFixtures() {
+    if (!fixture(captains, "Rampage", false).querySelector("button.gtd-disclosure"))
+      throw new Error("Show a Captain parent");
+    fixture(captains, "Personal", false);
+    fixture(pinned, "Update docs", true);
+    fixture(document, "Shared parent", true);
+    fixture(document, "Shared child", true);
+    for (const row of [
+      fixture(pinned, "Release checklist", true),
+      fixture(pinned, "Local parent", false),
+    ]) {
+      if (!row.querySelector("button.gtd-disclosure")) throw new Error("Show both Pinned parents");
+    }
+  }
   const chevronsByTitle = {};
   const iconOffset = compact ? 22 : 18;
   const chevronOffset = compact ? 38 : 32;
@@ -116,9 +150,20 @@
       throw new Error(`Machine shifted on ${title.textContent}`);
     if (!button) return;
     const glyph = button.querySelector("svg").getBoundingClientRect();
-    const expectedCenter = project
-      ? column + 16 * Math.max(0, level - 1)
-      : x - chevronOffset + glyph.width / 2;
+    const bounds = row.querySelector("[data-sidebar-thread-id]").getBoundingClientRect();
+    if (
+      glyph.left < bounds.left + 4 ||
+      glyph.right > bounds.right - 4 ||
+      glyph.top < bounds.top + 4 ||
+      glyph.bottom > bounds.bottom - 4
+    )
+      throw new Error(button.ariaLabel + " outside row");
+    const expectedCenter =
+      shelved.contains(row) && depth === 0
+        ? x - (compact ? 20 : 16)
+        : project
+          ? column + 16 * Math.max(0, level - 1)
+          : x - chevronOffset + glyph.width / 2;
     if (center(glyph) !== expectedCenter || glyph.right > (icon?.left ?? x))
       throw new Error(
         `${button.ariaLabel} centered at ${center(glyph)}, expected ${expectedCenter}`,
@@ -176,9 +221,28 @@
     list.scrollTop = top;
     return buttons.length * 2;
   }
+  async function checkHeaders() {
+    const headers = [
+      ...document.querySelectorAll(".gtd-shelf-toggle, .gtd-project-group-toggle"),
+    ].reverse();
+    for (const header of headers) {
+      if (touch && header.getBoundingClientRect().height < 44)
+        throw new Error(header.textContent + " header under 44px");
+      for (let i = 0; i < 2; i++) {
+        const before = header.ariaExpanded;
+        header.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (header.ariaExpanded === before)
+          throw new Error(header.textContent + " failed to toggle");
+      }
+    }
+    return headers.length * 2;
+  }
   const { rows, trailing } = checkRows();
   return {
+    geometry,
     armClicks: await checkArms(),
+    headerClicks: await checkHeaders(),
     hitWidths,
     grouped: Boolean(project),
     rows,

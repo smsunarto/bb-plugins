@@ -102,7 +102,9 @@ export function compactRowPaddingLeft(depth: number): string {
 export function threadRowStyle(depth: number, isCompactViewport: boolean): CSSProperties {
   return {
     "--gtd-depth": depth,
-    ...(isCompactViewport ? { paddingLeft: compactRowPaddingLeft(depth) } : {}),
+    ...(isCompactViewport
+      ? { paddingLeft: `calc(${compactRowPaddingLeft(depth)} + var(--gtd-family-inset, 0px))` }
+      : {}),
   } as CSSProperties;
 }
 
@@ -136,12 +138,14 @@ export function familyPanelId(threadId: string): string {
   return `gtd-family-${threadId}`;
 }
 
-// In grouped mode only families directly on the shelf start in the folder column.
-export const FamilyColumns = createContext<"flat" | "shelf" | "shared" | "project">("flat");
+// Shelf roots use a single icon column, including the nested Captains shelf.
+export const FamilyColumns = createContext<
+  "flat" | "shelf" | "shared" | "project" | "shelved" | "flat-shelved"
+>("flat");
 
 function useDisclosureColumn(depth: number) {
   const columns = useContext(FamilyColumns);
-  if (columns === "flat") return undefined;
+  if (columns === "flat" || (columns === "flat-shelved" && depth > 0)) return undefined;
   return depth === 0 && columns !== "project" ? "gtd-root-disclosure" : "gtd-nested-disclosure";
 }
 
