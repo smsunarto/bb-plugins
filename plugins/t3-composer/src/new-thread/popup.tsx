@@ -161,11 +161,15 @@ export default function Popup({
           if (!(event.target instanceof Element && event.target.hasAttribute("data-t3-scrim")))
             event.preventDefault();
         }}
-        className="max-h-[92dvh] max-w-3xl gap-2 overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="max-h-[92dvh] max-w-3xl gap-2 max-md:[&_[data-promptbox-action-row]_button]:min-h-11! max-md:[&_[data-promptbox-action-row]_button]:min-w-11! overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <div className="flex min-w-0 items-center justify-between pl-1">
           <DialogTitle className="truncate text-sm font-medium">New thread</DialogTitle>
-          <DialogClose disabled={sending} aria-label="Close" className={control + " size-7"}>
+          <DialogClose
+            disabled={sending}
+            aria-label="Close"
+            className={control + " size-7 max-md:size-11 pointer-coarse:size-11"}
+          >
             {icon}
           </DialogClose>
         </div>
