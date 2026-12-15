@@ -1,6 +1,11 @@
-import { getMediaQuerySnapshot } from "@bb-plugins/ui/hooks/use-media-query";
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { getMediaQuerySnapshot, subscribeMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
-import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import type {
+  ComposerSelection,
+  PluginComposerApi,
+  PluginCommandContext,
+} from "@get-bb/plugin-sdk/app";
 import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
@@ -10,10 +15,11 @@ type PopupComponent = typeof import("./popup").default;
 export const PopupEditor = createContext<RefObject<HTMLElement | null> | "passive" | null>(null);
 const eventName = "t3-composer:new-thread";
 
-export function openNewThread(projectId: string | null) {
-  window.dispatchEvent(
+export function openNewThread({ projectId, navigate }: PluginCommandContext) {
+  const unhandled = window.dispatchEvent(
     new CustomEvent(eventName, { cancelable: true, detail: { projectId, source: "command" } }),
   );
+  if (unhandled) navigate.toCompose({ projectId: projectId ?? undefined, focusPrompt: true });
 }
 
 export function NewThreadOverlay() {
@@ -32,25 +38,28 @@ export function NewThreadOverlay() {
     opener: HTMLElement | null;
   } | null>(null);
   useLayoutEffect(() => {
+    const compact = () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
     let Popup: PopupComponent | undefined;
     let pending: AbortController | undefined;
     async function loadPopup() {
       Popup = (await import("./popup")).default;
       return Popup;
     }
-    const idle = window.requestIdleCallback?.(
-      () => {
-        // Retry on demand if speculative loading fails.
-        void loadPopup().catch(() => {});
-      },
-      { timeout: 500 },
-    );
+    const idle = compact()
+      ? undefined
+      : window.requestIdleCallback?.(
+          () => {
+            // Retry on demand if speculative loading fails.
+            void loadPopup().catch(() => {});
+          },
+          { timeout: 500 },
+        );
     function cancel() {
       pending?.abort();
       pending = undefined;
     }
     function open(event: Event) {
-      if (!(event instanceof CustomEvent) || !event.detail) return;
+      if (compact() || !(event instanceof CustomEvent) || !event.detail) return;
       event.preventDefault();
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
@@ -99,7 +108,7 @@ export function NewThreadOverlay() {
       );
       void loadPopup().then(
         (component) => {
-          if (signal.aborted) return;
+          if (signal.aborted || compact()) return;
           cancel();
           return show(component);
         },
@@ -108,8 +117,17 @@ export function NewThreadOverlay() {
         },
       );
     }
+    // Snapshot the destination before responsive dialog children can remount.
+    const unsubscribe = subscribeMediaQuery(COMPACT_VIEWPORT_QUERY, () => {
+      if (!compact()) return;
+      cancel();
+      const current = composer.current;
+      if (current) setSelection(current.isEmpty ? null : current.selection);
+      setRequest(null);
+    });
     window.addEventListener(eventName, open);
     return () => {
+      unsubscribe();
       if (idle !== undefined) window.cancelIdleCallback(idle);
       cancel();
       window.removeEventListener(eventName, open);

@@ -51,7 +51,7 @@ export default definePluginApp((app) => {
     id: "new-thread",
     title: "New thread",
     defaultShortcut: { mod: true, key: "n" },
-    run: ({ projectId }) => openNewThread(projectId),
+    run: openNewThread,
   });
   app.slots.experimental_appOverlay({ id: "new-thread", component: NewThreadOverlay });
   // BB's branch picker, styled like the machine selector beside it.

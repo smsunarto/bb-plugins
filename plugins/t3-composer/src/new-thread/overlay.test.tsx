@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { createContext, useContext, useEffect, useMemo, useState, type ComponentType } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -112,7 +113,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function mount() {
+async function mount(toCompose = vi.fn()) {
   const app = await loadPluginApp(() => import("../../app"));
   Renderer = app.composers[0]!.component;
   const command = app.commands.find((c) => c.id === "new-thread")!;
@@ -124,7 +125,7 @@ async function mount() {
   onTestFinished(() => slot.unmount());
   return async (projectId = "proj_a") => {
     await act(async () => {
-      await command.run({ projectId } as PluginCommandContext);
+      await command.run({ projectId, navigate: { toCompose } } as unknown as PluginCommandContext);
     });
   };
 }
@@ -327,4 +328,60 @@ it("leaves typing alone and cancels a pending open on Escape", async () => {
   const restored = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
   expect(restored).not.toBe(prompt);
   expect(restored.value).toBe("ab");
+});
+
+function phone() {
+  vi.stubGlobal("innerWidth", 390);
+  stubMatchMedia((query) => query === COMPACT_VIEWPORT_QUERY);
+}
+
+// gtd-sidebar runs each caller's page action only when dispatch returns true.
+it.each([
+  ["rail", "proj_a", document.createElement("button")],
+  ["inbox FAB", null, undefined],
+  ["thread header menu", "proj_b", null],
+] as const)("leaves the %s page action intact at 390px", async (_, projectId, opener) => {
+  phone();
+  await mount();
+  const request = new CustomEvent("t3-composer:new-thread", {
+    cancelable: true,
+    detail: { projectId, opener },
+  });
+  expect(window.dispatchEvent(request)).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("routes the New thread command bound to Mod+N to compose at 390px", async () => {
+  phone();
+  const page = vi.fn();
+  const open = await mount(page);
+  await open();
+  expect(page).toHaveBeenCalledWith({ projectId: "proj_a", focusPrompt: true });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("closes on rotation and restores the desktop draft and destination on demand", async () => {
+  const viewport = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === COMPACT_VIEWPORT_QUERY
+      ? viewport
+      : Object.assign(new EventTarget(), { matches: false }),
+  );
+  function resize(matches: boolean) {
+    act(() => {
+      viewport.matches = matches;
+      viewport.dispatchEvent(new Event("change"));
+    });
+  }
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Keep on desktop" } });
+  resize(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  resize(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await open();
+  expect(await screen.findByDisplayValue("Keep on desktop")).toBeTruthy();
+  expect(screen.getByText("proj_b")).toBeTruthy();
 });
