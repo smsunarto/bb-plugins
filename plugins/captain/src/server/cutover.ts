@@ -193,16 +193,26 @@ export async function operation(d: CommandDeps, action: Action, mode?: string) {
 
 type Index = ReturnType<CommandDeps["store"]["verifyApplied"]>;
 type Checks = ReturnType<CommandDeps["store"]["cutover"]["checks"]>;
+const migratedProjectsOf = (index: Index) =>
+  new Set([...index.issues.values()].map((t) => t.legacyProject));
+const needsTeamCheck = (
+  repo: { linearTeamId?: string | null; tasksProjectKey: string | null },
+  migratedProjects: ReadonlySet<string>,
+) =>
+  Boolean(
+    repo.linearTeamId || (repo.tasksProjectKey && migratedProjects.has(repo.tasksProjectKey)),
+  );
 async function checkTeams(
   native: NonNullable<CommandDeps["native"]>,
   store: CommandDeps["store"],
   index: Index,
   checks: Checks,
 ) {
+  const migratedProjects = migratedProjectsOf(index);
   let teams = 0;
   for (const c of store.liveCaptains()) {
     for (const repo of c.repos) {
-      if (!repo.linearTeamId && !repo.tasksProjectKey) continue;
+      if (!needsTeamCheck(repo, migratedProjects)) continue;
       const selected = await native.plan(
         repo.bbProjectId,
         { team: repo.linearTeamId ?? "" },
