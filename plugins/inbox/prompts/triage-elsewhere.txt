@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:967-967
+export const ELSEWHERE = 'Already waiting on the person reading, elsewhere:';

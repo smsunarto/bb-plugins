@@ -1,0 +1,8 @@
+// Dream 0.1.69 bundle: main/attention/external-draft.mts:60-66
+    `Draft a concise, ready-to-send reply for this ${request.source} conversation.`,
+    `Subject / thread: ${request.title}`,
+    `From: ${request.sender}`,
+    request.instructions ? `Instructions: ${request.instructions}` : '',
+    '',
+    'Conversation:',
+    ...request.messages.map((m) => `${m.mine ? 'You' : m.from}: ${m.text}`),

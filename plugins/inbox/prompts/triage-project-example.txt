@@ -1,0 +1,6 @@
+// Dream 0.1.69 bundle: shared/outside-projects.mts:328-332
+  const where = [ex.source, ex.workspace, ex.place].filter(Boolean).join(', ');
+  const who = ex.fromId && ex.fromId.includes('@') ? `${ex.from} <${ex.fromId}>` : ex.from;
+  const target = ex.project ?? NO_PROJECT_CHOICE;
+  const reason = ex.why ? ` (reason: ${oneLine(ex.why, 160)})` : '';
+  return `- ${where} from ${who} "${oneLine(ex.title || ex.text, 100)}" -> ${target}${reason}`;

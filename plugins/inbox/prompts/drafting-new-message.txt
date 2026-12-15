@@ -1,0 +1,4 @@
+// Dream 0.1.69 bundle: shared/new-message.mts:42-44
+    'To give the owner a new message to someone, with no conversation to answer, put it in one of these blocks as the last thing in your answer. The app draws it as a card with a Send button, and only their click sends it:',
+    ...blocks,
+    'Take the address from their mail or from them, never a guess. Without one, ask for it rather than drawing a card.',

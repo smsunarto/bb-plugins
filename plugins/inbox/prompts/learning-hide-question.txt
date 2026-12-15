@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:896-896
+  return { name, type: 'predicate', instructions: [`The person reading took this message out of their inbox without saying why: ${examplesOf(lesson)}.`, SAME_KIND_AS_HIDDEN].join(' ') };

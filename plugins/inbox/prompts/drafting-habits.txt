@@ -1,0 +1,8 @@
+// Dream 0.1.69 bundle: shared/reply-draft.mts:13-19
+  '- how they open (a greeting, the name alone, or straight in) and how they sign off (thanks, their name, or nothing);',
+  '- their capitals, punctuation and contractions, as they use them;',
+  '- how long their messages are, and how many lines;',
+  '- their tone and the words they reach for;',
+  '- how much they say: where theirs give the answer and what happens next, or a thanks, so does this one.',
+  'A word or two where they write a sentence reads curt, not like them.',
+  'Never invent a habit their messages do not show. With none of their messages to go on, write plainly and briefly.',

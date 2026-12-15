@@ -1,0 +1,4 @@
+// Dream 0.1.69 bundle: main/attention/inbox-reads.mts:27-29
+  `To send a file or picture with a reply or a new message on ${names.join(', ').replace(/, ([^,]*)$/, ' or $1')}, put one more block right after that message's block, whose language is \`files\`, with each file's full path on its own line:`,
+  '```files\n/full/path/to/the-file.pdf\n```',
+  'The card shows each file with an × before they send, and they can add more. Name only a file they asked to send, or one you made for this message. The message may then say it is attached. Never tell them to attach a file by hand.',

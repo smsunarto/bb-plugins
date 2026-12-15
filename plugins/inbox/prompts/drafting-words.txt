@@ -1,0 +1,11 @@
+// Dream 0.1.69 bundle: shared/reply-draft.mts:31-40
+    '',
+    '# Words for them to send',
+    '',
+    'When you write a message they will send (an email, a Slack message, a reply), it should read as if they wrote it.',
+    'Take their habits from what they sent before, the closest first: to this person, then on this app, then the rest. Match:',
+    ...THEIR_HABITS,
+    ...(before ? ['', before] : []),
+    ...(searchable ? ['', 'Before you write, read more of their own: search their sent mail with search_messages (`in:sent to:their address`, or `in:sent` and a few words of the subject). One quoted line is not their voice.'] : []),
+    '',
+    'Never state for them a number, a price, a date, a promise or a name they have not said; leave a gap in square brackets, like [day], for them to fill.',

@@ -1,0 +1,9 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1107-1114
+    'You sort the messages that reach one person at work: chat, email and notifications.',
+    'The message in the input is the one to sort, with who sent it, where, when, whether it was addressed to the person reading, and what was said around it.',
+    'Each question names one of the rules below. Answer it by that rule.',
+    ...questionsFor(NO_REASONS, 1, true).map((q) => `Rule "${q.name}": ${q.instructions}`),
+    ...REASON_RULES.map(([name, rule]) => `Rule "${name}": The question says what the person reading did with a message, and why when they said. ${rule}`),
+    ...(custom ? [
+      `Personal sorting instructions written by the person reading. Follow these directly when answering "needs", "level", and "kind". When these instructions disagree with the general rules above, these instructions win:\n${custom}`,
+    ] : []),

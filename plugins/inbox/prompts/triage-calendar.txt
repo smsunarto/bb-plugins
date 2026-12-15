@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1052-1052
+  return `Today is ${after(0)}. Tomorrow is ${after(1)}. The days after: ${later.join('; ')}.`;

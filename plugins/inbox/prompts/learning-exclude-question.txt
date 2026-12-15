@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:907-907
+  return { name, type: 'predicate', instructions: [`The person reading moved a message into their inbox and said why: "${oneLine(lesson.why, 300)}".`, WHAT_THEIR_WORDS_TAKE_OUT].join(' ') };

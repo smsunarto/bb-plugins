@@ -1,0 +1,7 @@
+// Dream 0.1.69 bundle: shared/outside-projects.mts:319-324
+  const parts = [p.name];
+  if (p.oneLiner?.trim()) parts.push(oneLine(p.oneLiner, 160));
+  if (p.gitRemote?.trim()) parts.push(`repo: ${p.gitRemote}`);
+  else if (p.repoName?.trim() && compactToken(p.repoName) !== compactToken(p.name)) parts.push(`repo: ${p.repoName}`);
+  if (p.context?.trim()) parts.push(oneLine(p.context, 240));
+  return `- ${p.slug}: ${parts.join(' - ')}`;

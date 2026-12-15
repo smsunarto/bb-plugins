@@ -1,0 +1,11 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1002-1011
+        'The input is one message from a workplace chat, an email or a notification, with who sent it, where, whether it was addressed to the person reading,',
+        'and sometimes what was said just before and after it. A message that answers what the person reading just said is to them.',
+        'A question that someone else went on to answer no longer needs them.',
+        'Does that person need to read or answer it themselves?',
+        'Yes when it asks them something, waits on them, needs their decision or approval, reports something broken that is theirs to deal with,',
+        'or tells them something they must know to do their work today. Yes for a bill or invoice they still have to pay themselves, or a payment that failed.',
+        'No when it is talk between other people, a question someone else has answered or is handling, a routine notice that all is well,',
+        'social chat, news with nothing for them to do, a receipt for something already paid, a confirmation of something already done or that will happen on its own,',
+        'marketing (a promotion, a sale, an offer, an advert or a newsletter),',
+        'or a thank-you or acknowledgment that asks them nothing further.',

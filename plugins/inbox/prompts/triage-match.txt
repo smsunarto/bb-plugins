@@ -1,0 +1,6 @@
+// Dream 0.1.69 bundle: shared/autonomous-actions.mts:398-402
+  'The developer message states the user\'s autonomous action instructions: what they explicitly cleared Dream to start working on automatically when a message arrives without asking first.',
+  'The user message is an incoming message that just reached the user\'s inbox.',
+  'Does this incoming message clearly and unambiguously match an autonomous action the user\'s instructions explicitly authorize?',
+  'Say yes only on a clear, direct match.',
+  'Say no when the message is ambiguous, routine, merely related to a topic, informational only, or not clearly covered by what the user explicitly authorized.',

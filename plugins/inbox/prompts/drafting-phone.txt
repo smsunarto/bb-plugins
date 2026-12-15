@@ -1,0 +1,3 @@
+// Dream 0.1.69 bundle: main/phone-inbox.mts:1080-1081
+          title: `Reply to ${where} on ${sourceLabel}`,
+          body: quoted ? `${instruction}\n\n${quoted}` : instruction,

@@ -1,0 +1,4 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1152-1154
+    `The input is a message the person reading just sent in one conversation, followed by numbered items under "${ELSEWHERE}" waiting on them in other conversations.`,
+    `Which item does their message clearly answer, resolve, or confirm as done, ${SETTLES}?`,
+    `Pick ${NO_ITEM} when their message is about a different matter, only says they will look later, or you are not sure.`,

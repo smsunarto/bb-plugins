@@ -1,0 +1,5 @@
+// Dream 0.1.69 bundle: shared/sorting-instructions.mts:4-7
+  '- Show messages that ask you something, wait on you, need your decision or approval, or report something broken that is yours to deal with.',
+  '- Show bills or invoices you still need to pay yourself, failed payments, verification codes, sign-in alerts, and changed or cancelled meetings.',
+  '- Mark something urgent when something you own is broken or blocked now, or someone waits on you within hours. High when it needs an answer today. Medium for ordinary questions or forms due later this week. Low for notices that can wait.',
+  '- Hide talk between other people, questions someone else already answered or is handling, routine notices that all is well, receipts for what is already paid, marketing, and bare thank-yous.',

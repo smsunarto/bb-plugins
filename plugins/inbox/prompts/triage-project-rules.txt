@@ -1,0 +1,11 @@
+// Dream 0.1.69 bundle: shared/outside-projects.mts:363-372
+    'You assign one workplace message (email, Slack, Linear, GitHub, or Asana) to the project it belongs to.',
+    'Projects can represent any organizing system this person uses: companies, products, clients, functional domains (such as Marketing, Product, Engineering, Sales, Recruiting, or Ops), or personal areas.',
+    'Use topic, intent, and functional domain as well as sender, email domain, workspace, channel, repository, issue prefix, subject, conversation history, and project descriptions.',
+    `Pick "${NO_PROJECT_CHOICE}" when the message is generic or does not clearly belong to any listed project.`,
+    'Projects:',
+    ...candidates.map(projectLine),
+    ...(shownExamples.length ? [
+      'How this person previously assigned similar messages (follow these and their reasons strongly when the sender, domain, channel, or topic matches):',
+      ...shownExamples.map(exampleLine),
+    ] : []),

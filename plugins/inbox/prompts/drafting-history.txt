@@ -1,0 +1,28 @@
+// Dream 0.1.69 bundle: shared/attention-cases.mts:394-420
+  if (styleNote) {
+    lines.push('How the person wants their replies to sound:');
+    lines.push(styleNote);
+  }
+  if (styleSamples.length) {
+    lines.push('Reference examples of their writing style to match:');
+    styleSamples.forEach((sample, index) => {
+      lines.push(`- Example ${index + 1}:\n${quoted(sample.text, WRITING_SAMPLE_MAX_CHARS)}`);
+    });
+  }
+  if (feedback.length) {
+    lines.push('Their feedback on earlier drafts, on the messages most like this one first. What is about how any reply is written holds for this one too; what is about that message alone does not:');
+    for (const f of feedback) lines.push(`- On ${f.to}'s "${oneLine(f.text, 120)}": "${oneLine(f.feedback, 500)}"`);
+  }
+  if (cases.length) {
+    lines.push('How the person answered messages like this before, the closest first:');
+    for (const c of cases) lines.push(`- ${c.from.name}${source && c.source !== source ? ` on ${appName(c.source)}` : ''}: "${oneLine(c.text)}" -> ${didInWords(c)}`);
+  }
+  if (spread.length) lines.push(`What they did: ${spread.map((s) => `${s.label.toLowerCase()} ${s.count}`).join(', ')}.`);
+  if (rules.length) {
+    lines.push('How they want replies written:');
+    for (const r of rules) lines.push(`- ${r.sentence}`);
+  }
+  if (own.length) {
+    lines.push(`How the person writes on ${source ? appName(source) : 'this app'}, in their own words as they sent them, the closest first:`);
+    for (const w of own) lines.push(`- ${w.to === 'here' ? 'In this conversation' : `To ${w.to}`}:\n${quoted(w.text)}`);
+  }

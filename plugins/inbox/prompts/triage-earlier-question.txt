@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:993-993
+    ...(earlier ? [{ name: 'settles-earlier', type: 'predicate' as const, instructions: settlesQuestion(`their earlier message, under "${EARLIER}"`) }] : []),

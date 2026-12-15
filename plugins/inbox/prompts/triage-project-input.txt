@@ -1,0 +1,16 @@
+// Dream 0.1.69 bundle: shared/outside-projects.mts:336-350
+  const ws = workspaceOf(event);
+  const who = event.fromId && event.fromId.includes('@') ? `${event.from} <${event.fromId}>` : event.from;
+  const where = [event.source, ws, event.place].filter(Boolean).join(', ');
+  const before = (event.before ?? []).slice(-3).map((b) => `- ${b.from}: ${oneLine(b.text, 200)}`);
+  return [
+    reader ? `The person reading: ${reader}` : '',
+    `From: ${who}`,
+    `Where: ${where}`,
+    event.recipients?.length ? `To/CC: ${event.recipients.slice(0, 6).join(', ')}` : '',
+    event.title ? `Subject/Title: ${oneLine(event.title, 200)}` : '',
+    before.length ? 'Earlier in this conversation:' : '',
+    ...before,
+    'Message:',
+    event.text.slice(0, 1500),
+  ].filter(Boolean).join('\n');

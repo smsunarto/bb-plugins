@@ -1,0 +1,3 @@
+// Dream 0.1.69 bundle: shared/attention.mts:881-882
+  'The input is a new message. Do their words say, with "not", "don\'t", "except", "but", "only" or by naming it, that a message like the new one is one they do not want to see?',
+  'No when their words say nothing of the kind, or when what they said they want covers the new message.',

@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/autonomous-actions.mts:419-419
+        content: [{ type: 'input_text', text: `User's autonomous action instructions:\n${rules}` }],

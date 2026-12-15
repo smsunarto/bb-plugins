@@ -1,0 +1,16 @@
+// Dream 0.1.69 bundle: shared/attention.mts:916-930
+  if (lesson.about.length === 0) {
+    const scope = lesson.source ? ` in ${appName(lesson.source)}` : '';
+    const action = lesson.level
+      ? `set priority to ${lesson.level.to} for`
+      : lesson.to === 'hidden'
+        ? 'hide'
+        : 'show';
+    return [
+      `The person reading wrote a rule${scope} to ${action} messages matching: "${oneLine(lesson.why, 300)}".`,
+    ];
+  }
+  return [
+    `The person reading ${didToIt(lesson)} and said why.`,
+    `${lesson.about.length > 1 ? 'Those messages were' : 'That message was'}: ${examplesOf(lesson)}. What they said: "${oneLine(lesson.why, 300)}".`,
+  ];

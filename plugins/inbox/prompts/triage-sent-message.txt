@@ -1,0 +1,7 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1144-1149
+    reader ? `The person reading: ${reader}` : '',
+    `Where they just wrote: ${[appName(event.source), event.place ?? event.thread].filter(Boolean).join(', ')}`,
+    'Message the person reading just sent:',
+    event.text.slice(0, 1500),
+    ELSEWHERE,
+    ...elsewhere.map((x, i) => `${i + 1}. ${elsewhereLine(x)}`),

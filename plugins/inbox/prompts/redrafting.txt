@@ -1,0 +1,5 @@
+// Dream 0.1.69 bundle: shared/reply-draft.mts:124-127
+    'When they give you the gist or ask for a rewrite or a different option, write one complete reply in a',
+    'single unlabelled `reply` block. Apply their feedback directly. If the last draft sounded too much like',
+    'their starting point, change the phrasing and structure while keeping their meaning. Never ask them to pick',
+    'a tone.',

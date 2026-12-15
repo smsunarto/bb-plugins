@@ -1,0 +1,3 @@
+// Dream 0.1.69 bundle: shared/attention.mts:899-900
+const examplesOf = (lesson: Lesson): string => lesson.about.slice(0, 3)
+  .map((a) => `"${a.from}${a.place ? ` in ${a.place}` : ''}: ${a.title ? `${oneLine(a.title, 120)}: ` : ''}${oneLine(a.text, 160)}"`).join(' and ');

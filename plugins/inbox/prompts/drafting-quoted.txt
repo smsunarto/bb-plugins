@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: main/phone-inbox.mts:1077-1077
+        const quoted = (conv?.messages ?? []).slice(-8).map((m) => `From ${m.mine ? 'You' : (m.from?.name || 'Someone')}:\n\n${m.text ?? ''}`).join('\n\n');
