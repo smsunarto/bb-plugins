@@ -346,11 +346,16 @@ describe("storage", () => {
 
 test("plugin-only subscription coalesces verified events, tolerates a failed subscriber and ignores replays", async () => {
   const received: unknown[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const { deliver, post, harness, store } = await listening({
     sdk: {
       plugins: {
         callRpc: async (args: unknown) => {
           received.push(args);
+          if (received.length === 1) await slow;
           throw new Error("subscriber unloaded");
         },
       },
@@ -402,6 +407,13 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
   expect(await subscribe("late")).toEqual(subscribed);
   expect((await deliver(event("Issue", { id: "duplicate" }), "1")).status).toBe(200);
   expect((await deliver(event("Issue", { id: "other", teamId: "t" }), "6")).status).toBe(200);
+  // A slow consumer blocks its next sequence only. The late subscriber
+  // confirms the second batch flushed before we release the first RPC.
+  await vi.waitFor(() =>
+    expect(received[1]).toMatchObject({ pluginId: "late", input: { seq: 1 } }),
+  );
+  expect(received).toHaveLength(2);
+  release();
   await vi.waitFor(() => expect(received).toHaveLength(3));
   for (const [pluginId, seq] of [
     ["late", 1],

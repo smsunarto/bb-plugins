@@ -17,7 +17,8 @@ const payload = z.object({
  * The subscriber checks the linear-agent caller on linearDataChanged. */
 export function dataFeed(bb: BbPluginApi, store: Store) {
   const feedEpoch = crypto.randomUUID();
-  const subscribers = new Map<string, Map<string, number>>();
+  type Subscriber = { seq: number; tail: Promise<unknown> };
+  const subscribers = new Map<string, Map<string, Subscriber>>();
   const pending = new Map<string, z.infer<typeof change>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   bb.onDispose(() => {
@@ -35,30 +36,29 @@ export function dataFeed(bb: BbPluginApi, store: Store) {
     }
     pending.clear();
     for (const [org, changes] of batches) {
-      if (!store.installation(org)) continue;
       const listeners = subscribers.get(org);
       if (!listeners) continue;
-      for (const [pluginId, last] of listeners) {
-        const seq = last + 1;
-        listeners.set(pluginId, seq);
-        void Promise.resolve()
-          .then(() =>
-            bb.sdk.plugins.callRpc({
+      for (const [pluginId, listener] of listeners) {
+        const seq = ++listener.seq;
+        listener.tail = listener.tail
+          .then(() => {
+            if (!subscribers.has(org) || !store.installation(org)) return;
+            return bb.sdk.plugins.callRpc({
               pluginId,
               method: "linearDataChanged",
               input: { feedEpoch, seq, changes },
               outputSchema: z.unknown(),
               signal: AbortSignal.timeout(5000),
-            }),
-          )
+            });
+          })
           .catch(() => bb.log.debug("Linear change notification missed"));
       }
     }
   }
   return {
     subscribe(org: string, plugin: string) {
-      const set = subscribers.get(org) ?? new Map<string, number>();
-      if (!set.has(plugin)) set.set(plugin, 0);
+      const set = subscribers.get(org) ?? new Map<string, Subscriber>();
+      if (!set.has(plugin)) set.set(plugin, { seq: 0, tail: Promise.resolve() });
       subscribers.set(org, set);
       return { feedEpoch };
     },

@@ -269,7 +269,16 @@ test("feed caller, long poll, epoch and sequence gaps, lifecycle generation", as
   const reset = await client.watchChanges({ ...watch, since });
   if (!reset.ok) throw Error();
   expect(reset.kind).toBe("reset");
-  await send(4, crypto.randomUUID());
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    snapshot: { complete: true, freshness: "stale" },
+  });
+  const org = toggle.current()?.orgs.get(organizationId);
+  expect(org?.linkFull).toBe(0);
+  await send(2);
+  expect(org?.seq).toBe(3);
+  await send(1, crypto.randomUUID());
+  expect(org?.seq).toBe(1);
+  expect(org?.bindings.get(teamId)?.full).toBe(0);
   expect(await client.watchChanges({ ...watch, since: reset.snapshot.revision })).toMatchObject({
     kind: "reset",
   });
@@ -1837,4 +1846,73 @@ test("a healthy refresh clears sustained degradation after five minutes", async 
   replies.dataSubscribe = ok({ feedEpoch: epoch });
   await vi.advanceTimersByTimeAsync(331000);
   expect(org?.level).toBe(0);
+});
+
+test("first sequence after Tasks reload adopts the running feed without cooling any team", async () => {
+  vi.useFakeTimers();
+  const { client, call, replies, toggle } = setup();
+  const teams = [
+    team,
+    ...Array.from({ length: 12 }, (_, n) => ({ ...team, id: crypto.randomUUID(), key: "T" + n })),
+  ];
+  replies.dataTeams = ok(page(teams));
+  replies.dataIssues = ({ teamId: id }: { teamId: string }) =>
+    ok(page(id === teamId ? [issue] : []));
+  await Promise.all(
+    teams.map((t) => client.watchChanges(sample("watchChanges", { ...watch, teamId: t.id }))),
+  );
+  await vi.advanceTimersByTimeAsync(13000);
+  const org = toggle.current()?.orgs.get(organizationId);
+  if (!org) throw Error();
+  expect(org.epoch).toBe(epoch);
+  expect(org.seq).toBe(0);
+  const send = (seq: number) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+  await send(43);
+  expect(org.seq).toBe(43);
+  expect(org.bindings.size).toBe(13);
+  expect(org.bindings.get(teamId)?.dirty.has(taskId)).toBe(true);
+  for (const b of org.bindings.values()) {
+    expect(b.full).toBeGreaterThan(0);
+    expect(b.uncertain).toBeUndefined();
+  }
+  await send(45);
+  for (const b of org.bindings.values()) {
+    expect(b.full).toBeGreaterThan(0);
+    expect(b.uncertain).toBeDefined();
+  }
+  await vi.advanceTimersByTimeAsync(13000);
+  for (const b of org.bindings.values()) expect(b.uncertain).toBeUndefined();
+  expect(org.linkFull).toBeGreaterThan(0);
+});
+
+test("a link scan started before a sequence gap cannot certify the index", async () => {
+  vi.useFakeTimers();
+  const { client, call, replies, toggle, links } = setup();
+  const send = (seq: number) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+  let scans = 0;
+  replies.dataAttachments = async () => {
+    if (++scans === 1) {
+      await send(43);
+      await send(45);
+    }
+    return ok(page(links));
+  };
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(10);
+  const org = toggle.current()?.orgs.get(organizationId);
+  expect(scans).toBe(1);
+  expect(org?.linkFull).toBe(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(scans).toBe(2);
+  expect(org?.linkFull).toBeGreaterThan(0);
 });

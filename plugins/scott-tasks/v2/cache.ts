@@ -174,6 +174,7 @@ class Organization {
   renewal = 0;
   links = 0;
   linkFull = 0;
+  linkGeneration = 0;
   teams = 0;
   private rows?: Team[];
   private loadingTeams?: Promise<Team[]>;
@@ -225,6 +226,7 @@ class Organization {
   }
   reset() {
     this.resets++;
+    this.linkGeneration++;
     this.rows = this.loadingTeams = undefined;
     this.nextCold = 0;
     this.linkDirty = 0;
@@ -328,12 +330,20 @@ export class Cache {
     for (const id of new Set(changes.map((c) => c.organizationId))) {
       const org = this.orgs.get(id);
       if (!org) continue;
-      if (org.epoch !== feedEpoch || org.seq + 1 !== seq) {
+      if (org.epoch && org.epoch !== feedEpoch) {
         org.reset();
         org.renewal = 0;
+        org.seq = 0;
+      }
+      // The publisher retains its sequence across subscriber reloads.
+      // Only a gap after our first delivery proves we missed a batch.
+      if (org.seq > 0 && seq !== org.seq + 1) {
+        for (const binding of org.bindings.values()) binding.markUncertain(true);
+        org.linkFull = 0;
+        org.linkGeneration++;
       }
       org.epoch = feedEpoch;
-      org.seq = seq;
+      org.seq = Math.max(org.seq, seq);
       for (const c of changes) {
         if (c.organizationId !== id) continue;
         this.invalidate(org, c);
@@ -531,7 +541,7 @@ export class Cache {
     const full = now - org.linkFull >= policy.full;
     if (!full && now - org.links < policy.delta) return;
     const bindings = [...org.bindings.values()];
-    const resets = org.resets;
+    const generation = org.linkGeneration;
     if (this.prefix && bindings.length) {
       for (const b of bindings) b.linkJournal = new Map();
       try {
@@ -543,7 +553,7 @@ export class Cache {
         });
         if (
           bindings.length !== org.bindings.size ||
-          resets !== org.resets ||
+          generation !== org.linkGeneration ||
           bindings.some((b) => org.bindings.get(b.scope.teamId) !== b)
         )
           return;
