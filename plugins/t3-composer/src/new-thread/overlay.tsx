@@ -44,7 +44,7 @@ export function NewThreadOverlay() {
   useLayoutEffect(() => {
     const compact = () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
     let Popup: PopupComponent | undefined;
-    let pending: AbortController | undefined;
+    let invocation = 0;
     async function loadPopup() {
       Popup = (await import("./popup")).default;
       return Popup;
@@ -58,12 +58,21 @@ export function NewThreadOverlay() {
           },
           { timeout: 500 },
         );
-    function cancel() {
-      pending?.abort();
-      pending = undefined;
+    function invalidatePending() {
+      window.removeEventListener("keydown", escape, true);
+      return ++invocation;
+    }
+    function escape(key: KeyboardEvent) {
+      if (key.key !== "Escape") return;
+      key.preventDefault();
+      key.stopImmediatePropagation();
+      invalidatePending();
     }
     function open(event: Event) {
-      if (compact() || !(event instanceof CustomEvent) || !event.detail) return;
+      if (!(event instanceof CustomEvent) || !event.detail) return;
+      // Even a page fallback supersedes a desktop request still loading its chunk.
+      const id = invalidatePending();
+      if (compact()) return;
       event.preventDefault();
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
@@ -95,34 +104,22 @@ export function NewThreadOverlay() {
         });
       }
       if (Popup) return show(Popup);
-      cancel();
-      pending = new AbortController();
-      const { signal } = pending;
-      window.addEventListener(
-        "keydown",
-        (key) => {
-          if (key.key !== "Escape") return;
-          key.preventDefault();
-          key.stopImmediatePropagation();
-          cancel();
-        },
-        { capture: true, signal },
-      );
+      window.addEventListener("keydown", escape, true);
       void loadPopup().then(
         (component) => {
-          if (signal.aborted) return;
-          cancel();
+          if (id !== invocation) return;
+          window.removeEventListener("keydown", escape, true);
           return show(component);
         },
         () => {
-          if (!signal.aborted) cancel();
+          if (id === invocation) window.removeEventListener("keydown", escape, true);
         },
       );
     }
     window.addEventListener(eventName, open);
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
-      cancel();
+      invalidatePending();
       window.removeEventListener(eventName, open);
     };
   }, []);
