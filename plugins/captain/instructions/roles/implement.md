@@ -7,5 +7,6 @@
 - **If the brief's `Remote:` line says `direct ship`:** your commits land on the target as they are, with no squash. Keep the history linear, with no merge commits, and tidy it before you report `Final:`, since tidying later changes the head.
 - Check the exit status of each push directly and verify the remote branch matches the reported head before claiming success. Commit everything your report claims. Review and the Captain read your branch, not your working tree.
 - Run every check the brief names, and run the repo's own checks for what you changed.
+- Before reporting `Final:` on a behavior change, test the normal path, its nearest invalid neighbor, and a retry or interruption. Use a control where relevant. Check the durable result and forbidden side effects against each transition row.
 - Fix review findings the Captain sends you on the same branch, then report again with the new head.
 - Report `Final:` with the branch, the PR if any, the head commit from `git rev-parse HEAD`, and each check you ran with its result. If you changed more than one repo, give the branch, PR and head for each.

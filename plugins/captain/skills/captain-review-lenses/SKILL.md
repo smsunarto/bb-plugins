@@ -31,7 +31,8 @@ Pick the lenses the change needs, run one background subagent per lens, and merg
 ## Merge the batch
 
 - Check each finding against the code yourself. Drop what you cannot confirm.
-- Merge duplicates across lenses into one finding that names every lens that found it.
+- Merge by violated invariant. Name every lens that found the defect and return one fixture family per defect, grouping its reproducer, neighboring cases and control.
+- List untested boundaries separately from confirmed findings, even when the finding count is zero.
 - Order findings by severity: `high` breaks behavior, security, or the brief; `medium` is a real defect reachable in normal use or an exploitable security defect; `low` is a cleanup. Drop unreachable non-security edge cases or list them separately as follow-ups.
 - Report one batch, as your Review contract says: the head you reviewed, then each finding with file, line, severity, lens and steps to reproduce.
 

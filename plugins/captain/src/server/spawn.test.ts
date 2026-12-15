@@ -1,4 +1,4 @@
-import { V2Fake } from "../../test/tasks-v2-fake.ts";
+import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
 import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
@@ -19,6 +19,7 @@ describe("crew seed prompt and title", () => {
   test("buildSeedPrompt formats sections with required report-back contract", () => {
     expect(
       buildSeedPrompt({
+        role: "implement",
         task: {
           key: "TASK-1",
           title: "Delegate work",
@@ -96,6 +97,7 @@ describe("crew seed prompt and title", () => {
 
   test("omits Report-back contract when blank and never falls back to inlined scott-tasks prompt text", () => {
     const base = {
+      role: "implement" as const,
       task: { key: "CRW-1", title: "Crew task", description: "" },
       project: { name: "Crew", linkedBbProjectId: "proj_demo" },
       subtasks: [],
@@ -1029,4 +1031,49 @@ test("native fallback skips a removed binding after a rate-limit error", async (
   await s.pass();
   expect([s.spawns().length, s.store.fallback(failed)]).toEqual([1, null]);
   expect(v2.calls).not.toContain("v2TaskThreadsAttach");
+});
+
+test("Review and rate-limit replacement keep the branch and exclude claims, replies and unselected files", async () => {
+  const v2 = new V2Fake();
+  v2.tasks.find((t) => t.id === target.taskId)!.description =
+    "Check durable state. Target branch: main";
+  for (const comment of v2.comments) {
+    comment.authorName = "SENTINEL author";
+    comment.body = comment.parentId ? "SENTINEL reply" : "Final: SENTINEL summary";
+  }
+  const files = v2.attachments.get(target.taskId)!;
+  files[1]!.fileName = "SENTINEL reply.txt";
+  files.push({ id: uuid(81), fileName: "SENTINEL unapproved", commentId: null });
+  v2.attachments.set(uuid(4), [{ id: uuid(82), fileName: "SENTINEL foreign", commentId: null }]);
+  const s = await spawnSession({ tasksMode: "v2", v2, tasks: [] });
+  await s.rpc("setLadder", { ...TWO_RUNGS, role: "review" });
+  const first = await s.dispatch("BBP-3", "Review", [
+    "--base-branch",
+    "feat/blind",
+    ...[8, 9, 82, 83].flatMap((n) => ["--neutral-attachment", uuid(n)]),
+  ]);
+  failRateLimit(s.host, first, "creq_blind");
+  await s.pass();
+  expect(s.spawns()).toHaveLength(2);
+  for (const spawn of s.spawns()) {
+    const prompt = String(spawn["prompt"]);
+    expect(prompt).toContain("Check durable state. Target branch: main");
+    expect(prompt).toContain("feat/blind");
+    expect(prompt).toContain(P1);
+    expect(prompt).not.toMatch(/SENTINEL|Recent comments/u);
+    for (const n of [9, 81, 82, 83]) expect(prompt).not.toContain(uuid(n));
+  }
+  expect(s.spawns()[0]?.["prompt"]).toContain("direct · " + uuid(8));
+  expect(s.spawns()[1]?.["prompt"]).not.toContain(uuid(8));
+  await s.dispatchOk("BBP-3", "Implement");
+  const control = String(s.spawns()[2]?.["prompt"]);
+  for (const piece of [
+    "Recent comments",
+    "SENTINEL summary",
+    "SENTINEL reply.txt",
+    "SENTINEL reply",
+    "SENTINEL unapproved",
+    "SENTINEL author",
+  ])
+    expect(control).toContain(piece);
 });

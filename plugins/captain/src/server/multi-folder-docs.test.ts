@@ -44,10 +44,14 @@ describe("multi-folder projects", () => {
     expect(read("README.md")).toContain('bb environment repos "$BB_ENVIRONMENT_ID" --json');
   });
 
-  test("Review checks every repo Implement changed, not only the reported ones", () => {
+  test("Review enumerates independently and Captain checks the inventory", () => {
     const review = read("instructions/roles/review.md");
-    expect(review).toContain("Review every repo Implement changed");
+    expect(review).toContain("Independently enumerate and review every repo");
     expect(review).toContain("bb environment repos <environment id> --json");
-    expect(review).toMatch(/missing from Implement's report is a finding/u);
+    expect(review).toContain("Leave task comments and Implement's report unread");
+    const captain = read("instructions/captain.md");
+    expect(captain).toContain(
+      "Compare Implement's repo inventory with `bb environment repos <environment id> --json`",
+    );
   });
 });

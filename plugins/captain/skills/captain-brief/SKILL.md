@@ -16,6 +16,7 @@ A brief is the task's description. Every role dispatched on the task reads the s
    - Before naming a library, component, doc, or third-party API, verify and link the exact reference (URL, package, or file path). Resolve any ambiguous name — or ask the user — before dispatching.
    - Match `Remote:` to `CAPTAIN.md`'s push rules and `captain-ship`'s direct-ship list: `direct ship` for a direct-ship repo, `yes` for the PR path, or `none` for local-only commits. `captain-ship` classifies the repo again at ship time.
    - Write each done-means item as a check you can run yourself from the commits, tests, PR, pushed branch, or a run. List platform hard limits (sizes, character caps, API surface, target version) and realistic live-environment parity as checkable items.
+   - For a state machine or durable workflow, give each risky transition a compact row under `initial state | event | expected durable result | forbidden side effect | check`. Name what must still hold after a restart.
    - **For bug hunts:** use functional or QA wording, phrase known security issues neutrally, and require every repro to go through the real entry path.
 4. Create the task: `bb captain create --project <KEY> --title "<title>" --description-file <Drive>/briefs/<slug>.md`. It prints the new key and lists the task on your Overview.
 5. Dispatch it: `bb captain dispatch <key> --role Implement`. Implement plans its own work before it builds.

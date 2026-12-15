@@ -4,6 +4,7 @@ import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import { requireTask, type CommandDeps } from "./commands/deps.ts";
 import {
   crewMetadataPayload,
+  parseCrewMetadata,
   crewOnTask,
   isActive,
   LIVE_STATUSES,
@@ -192,7 +193,7 @@ export async function adoptThread(
   flags: AdoptFlags,
 ): Promise<{ item: Item; notes: string[] }> {
   const plan = await validateAdoption(deps, captain, keys, roleNames, flags);
-  if ("blockers" in plan) throw new Refusal(plan.blockers);
+  if (plan.blockers !== undefined) throw new Refusal(plan.blockers);
   if (plan.task === undefined) throw new Error("adoption without a unit");
   return await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
 }
@@ -211,7 +212,7 @@ export async function checkAdoption(
   moveFrom?: string,
 ): Promise<Blocker[]> {
   const plan = await validateAdoption(deps, captain, [], [roleName], DEFAULT_ADOPT_FLAGS, true);
-  if ("blockers" in plan) return plan.blockers;
+  if (plan.blockers !== undefined) return plan.blockers;
   return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null, moveFrom);
 }
 
@@ -349,6 +350,44 @@ async function attachAndRecordAdoption(
   return null;
 }
 
+async function hasReviewHistory(
+  deps: CommandDeps,
+  captain: Captain,
+  crew: readonly CrewThread[],
+  task: TasksTask,
+  threadId: string,
+): Promise<boolean> {
+  const tasks = tasksFor(deps.tasks, captain.threadId);
+  const bound = (id: string, priorRole: string | null) =>
+    id === threadId || priorRole === "implement";
+  const history =
+    deps.store.threadsOnIssue(task.id).some((row) => bound(row.threadId, row.role)) ||
+    crew.some(
+      (m) =>
+        bound(m.thread.id, m.role) &&
+        (m.meta?.taskId === task.id || m.rows.some((row) => row.task.id === task.id)),
+    ) ||
+    deps.store.pendingAdoption(threadId, captain.threadId)?.taskId === task.id;
+  if (history) return true;
+  const [links, comments, metadata] = await tasksOrRefuse(() =>
+    Promise.all([
+      tasks.taskThreads(task.id),
+      tasks.listComments(task.id),
+      withDeadline(
+        (signal) => deps.bb.sdk.threads.getPluginMetadata({ threadId, signal }),
+        SPAWN_SDK_DEADLINE_MS,
+      ),
+    ]),
+  );
+  const prior = parseCrewMetadata(metadata);
+  return (
+    comments.length > 0 ||
+    links.some((link) => link.threadId === threadId || /Implement/iu.test(link.presetName ?? "")) ||
+    prior?.taskId === task.id ||
+    prior?.issueId === task.id
+  );
+}
+
 /**
  * Bring an existing thread into the crew: parent and `stuck`, attached to the
  * task with the role's preset, its role recorded. An active thread gets the
@@ -373,6 +412,12 @@ async function adopt(
     flags.moveFrom,
   );
   if (blockers.length > 0) throw new Refusal(blockers);
+  // Check before a move can detach the source or change parent or metadata.
+  if (role === "review" && (await hasReviewHistory(deps, captain, crew, task, threadId)))
+    refuseWith(
+      `Review must start fresh because ${task.key} has prior task or Implement history`,
+      `bb captain dispatch ${task.key} --role Review`,
+    );
   const other = adoptionCrew(crew, task.id, deps.store.native).find(
     (member) => member.role === role && member.thread.id !== threadId,
   );

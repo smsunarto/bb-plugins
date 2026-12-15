@@ -640,3 +640,39 @@ describe("moving crew between Captains and the adoption goal", () => {
     });
   });
 });
+
+test.each(["same thread", "other thread", "comments"])(
+  "Review adoption refuses %s history before CLI or menu writes",
+  async (history) => {
+    const s = await adoptHost();
+    const key = EXISTING.key;
+    if (history === "comments") {
+      s.host.tasks.comments.push({
+        id: "01JCMT00000000000000000001",
+        taskId: s.host.tasks.tasks[0]!.id,
+        body: "Final: claims",
+        authorName: "Worker",
+        source: "agent",
+        threadId: "thr_old",
+        notifyParent: false,
+        delivery: { state: "delivered" },
+        createdAt: "2026-07-15T17:01:00.000Z",
+      });
+    } else if (history === "same thread") await s.dispatchSideOk();
+    else expect((await s.cli(["dispatch", key, "--role", "Implement"])).exitCode).toBe(0);
+    const writes = () => [
+      s.host.sdkCalls("threads.update").length,
+      s.host.sdkCalls("threads.updatePluginMetadata").length,
+      taskCalls(s.host, "taskThreadsAttach").length,
+      taskCalls(s.host, "taskThreadsDetach").length,
+      s.sideRole(),
+      s.host.server.store.pendingAdoption("thr_side", s.captainId),
+    ];
+    const before = writes();
+    const cli = await s.dispatchSide(key, "Review", s.captainId, ["--again"]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stdout + cli.stderr).toContain("bb captain dispatch BBPLUGINS-1 --role Review");
+    expect((await s.adopt({ role: "review", task: EXISTING })).ok).toBe(false);
+    expect(writes()).toEqual(before);
+  },
+);
