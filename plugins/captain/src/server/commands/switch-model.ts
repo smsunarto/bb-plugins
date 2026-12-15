@@ -180,8 +180,11 @@ async function transfer(
   await ensureStorageRoot(deps);
   const from = registry.driveDir(source);
   if (!from || !(await lstat(from)).isDirectory()) throw new Error("Drive unavailable");
-  let crew = await listAllChildren(bb, source);
-  const schedules = await deps.routines.list(pending?.message ? pending.successor : source);
+  const [children, schedules] = await Promise.all([
+    listAllChildren(bb, source),
+    deps.routines.list(pending?.message ? pending.successor : source),
+  ]);
+  let crew = children;
   const inspect = async (thread: SourceThread) => {
     // On retry, held source messages must stay recoverable by drainQueue.
     const queued = pending
@@ -349,9 +352,10 @@ function routineWarnings(
   const { store } = deps;
   const pending = store.modelMove(source);
   const rows = pending && !pending.message ? store.routinesOf(source) : schedules;
+  const byId = new Map(schedules.map((r) => [r.id, r]));
   const warnings: string[] = [];
   for (const r of rows) {
-    const schedule = schedules.find((row) => row.id === r.id);
+    const schedule = byId.get(r.id);
     const active = store.moveStep(source, `resume:${r.id}`) || schedule?.automation?.enabled;
     const unavailable =
       !pending && schedule?.automationError && !("at" in r.schedule && r.schedule.at <= deps.now());
