@@ -154,7 +154,8 @@ function focusedActions() {
   for (const [root, actions] of panels) if (root.contains(document.activeElement)) return actions;
   return undefined;
 }
-function Inbox() {
+
+function useView() {
   const { queries, all, state, now } = useInbox();
   const ready = queries.some((q) => !q.isPending);
   const navigate = useBbNavigate();
@@ -172,22 +173,8 @@ function Inbox() {
   const [undo, setUndo] = useState<State>();
   const [error, setError] = useState("");
   const root = useRef<HTMLDivElement>(null);
-  const day = new Date(now);
-  day.setHours(0, 0, 0, 0);
-  if (received === "This week") day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
-  const group = all.filter((r) => r.tab === tab);
-  const list = group
-    .filter(
-      (r) =>
-        (source === "All" || source === r.source) &&
-        (!priority.length || priority.includes(r.priority)) &&
-        (received === "Any time" || r.time >= day.getTime()),
-    )
-    .sort(
-      (a, b) =>
-        (sort === "Priority" && levels.indexOf(a.priority) - levels.indexOf(b.priority)) ||
-        b.time - a.time,
-    );
+
+  const { group, list } = filterRows(all, tab, source, priority, received, sort, now);
   const current = list.find((r) => r.key === focus) ?? (detail && focus ? undefined : list[0]);
   if (detail && !current) open(false);
   const index = current ? list.indexOf(current) : -1;
@@ -208,6 +195,98 @@ function Inbox() {
     collapse(false);
     setMenu("");
   }
+
+  return {
+    queries,
+    all,
+    state,
+    ready,
+    navigate,
+    tab,
+    setTab,
+    source,
+    setSource,
+    sort,
+    setSort,
+    priority,
+    setPriority,
+    received,
+    setReceived,
+    select,
+    focus,
+    setFocus,
+    detail,
+    open,
+    collapsed,
+    collapse,
+    menu,
+    setMenu,
+    reason,
+    setReason,
+    undo,
+    setUndo,
+    error,
+    setError,
+    root,
+    group,
+    list,
+    current,
+    index,
+    active,
+    visibleTabs,
+    reset,
+  };
+}
+type View = ReturnType<typeof useView>;
+function filterRows(
+  all: Row[],
+  tab: Tab,
+  source: string,
+  priority: string[],
+  received: string,
+  sort: string,
+  now: number,
+) {
+  const priorities = new Set(priority);
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  if (received === "This week") day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
+  const group = all.filter((r) => r.tab === tab);
+  const list = group
+    .filter(
+      (r) =>
+        (source === "All" || source === r.source) &&
+        (!priority.length || priorities.has(r.priority)) &&
+        (received === "Any time" || r.time >= day.getTime()),
+    )
+    .sort(
+      (a, b) =>
+        (sort === "Priority" && levels.indexOf(a.priority) - levels.indexOf(b.priority)) ||
+        b.time - a.time,
+    );
+
+  return { group, list };
+}
+function actionsFor(view: View) {
+  const {
+    navigate,
+    current,
+    index,
+    list,
+    state,
+    active,
+    detail,
+    reason,
+    setReason,
+    setError,
+    setMenu,
+    select,
+    open,
+    setFocus,
+    undo,
+    setUndo,
+    reset,
+  } = view;
   function save(next: State) {
     try {
       localStorage.setItem(storage, JSON.stringify(next));
@@ -229,7 +308,8 @@ function Inbox() {
     if (change.tab) {
       select([]);
       open(false);
-      setFocus(list.slice(index + 1).find((r) => !keys.includes(r.key))?.key ?? "");
+      const moved = new Set(keys);
+      setFocus(list.slice(index + 1).find((r) => !moved.has(r.key))?.key ?? "");
     }
   }
   function move(tab: Tab, hidden = false) {
@@ -249,6 +329,32 @@ function Inbox() {
     if (current.source === "Agents") navigate.toThread(current.target);
     else window.open(current.target, "_blank", "noopener,noreferrer");
   }
+
+  return { update, move, restore, step, original };
+}
+type Actions = ReturnType<typeof actionsFor>;
+function useKeys(view: View, actions: Actions) {
+  const {
+    root,
+    detail,
+    open,
+    tab,
+    setTab,
+    menu,
+    setMenu,
+    current,
+    list,
+    select,
+    reset,
+    visibleTabs,
+    undo,
+    setSource,
+    setPriority,
+    setReceived,
+    setSort,
+  } = view;
+  const { step, original, move, restore } = actions;
+  const prefix = useRef(0);
   function rowShortcut(k: string) {
     const actions: Record<string, () => void> = {
       j: () => step(1),
@@ -274,13 +380,32 @@ function Inbox() {
     action();
     return true;
   }
+
+  function modified(k: string) {
+    if (detail && (k === "arrowup" || k === "arrowdown"))
+      return rowShortcut(k === "arrowup" ? "pageup" : "pagedown");
+    if (k !== "a" || detail) return false;
+    select(list.map((r) => r.key));
+
+    return true;
+  }
+  function jump(k: string) {
+    if (k === "g") {
+      prefix.current = timestamp() + 1200;
+      return true;
+    }
+    if (timestamp() > prefix.current) return false;
+    prefix.current = 0;
+    const dest = tabs[["i", "p", "l", "e"].indexOf(k)];
+    if (!dest || !visibleTabs.includes(dest)) return false;
+    reset();
+    setTab(dest);
+    return true;
+  }
   function handleGlobal(e: KeyboardEvent, k: string) {
-    if (e.ctrlKey || e.metaKey) {
-      if (detail && (k === "arrowup" || k === "arrowdown"))
-        return rowShortcut(k === "arrowup" ? "pageup" : "pagedown");
-      if (k !== "a" || detail) return false;
-      select(list.map((r) => r.key));
-    } else if (k === "escape") {
+    if (e.ctrlKey || e.metaKey) return modified(k);
+    if (!menu && jump(k)) return true;
+    if (k === "escape") {
       if (menu) setMenu("");
       else if (detail) open(false);
       else select([]);
@@ -304,6 +429,56 @@ function Inbox() {
     e.preventDefault();
     e.stopPropagation();
   }
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    el.addEventListener("keydown", keys);
+    panels.set(el, {
+      ...(current
+        ? {
+            done: () => rowShortcut("e"),
+            later: () => rowShortcut("l"),
+            hide: () => rowShortcut("h"),
+          }
+        : {}),
+      ...(undo ? { undo: restore } : {}),
+      ...(!detail
+        ? {
+            filter: () => setMenu("Filters"),
+            clear: () => {
+              setSource("All");
+              setPriority([]);
+              setReceived("Any time");
+              setSort("Priority");
+              reset();
+            },
+          }
+        : {}),
+    });
+    return () => {
+      panels.delete(el);
+      el.removeEventListener("keydown", keys);
+    };
+  });
+}
+function menuFor(view: View, actions: Actions) {
+  const {
+    detail,
+    menu,
+    setMenu,
+    priority,
+    setPriority,
+    received,
+    setReceived,
+    sort,
+    setSort,
+    source,
+    group,
+    list,
+    reason,
+    setReason,
+  } = view;
+  const { update, move } = actions;
   function choose(name: string, value: string) {
     if (name === "Filters") {
       setMenu(value);
@@ -430,6 +605,7 @@ function Inbox() {
               <input
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
+                aria-label="Reason"
                 placeholder="Add a reason (optional)"
               />
             )
@@ -438,37 +614,206 @@ function Inbox() {
       </Popover>
     );
   }
-  useEffect(() => {
-    const el = root.current;
-    if (!el) return;
-    el.addEventListener("keydown", keys);
-    panels.set(el, {
-      ...(current
-        ? {
-            done: () => rowShortcut("e"),
-            later: () => rowShortcut("l"),
-            hide: () => rowShortcut("h"),
-          }
-        : {}),
-      ...(undo ? { undo: restore } : {}),
-      ...(!detail
-        ? {
-            filter: () => setMenu("Filters"),
-            clear: () => {
-              setSource("All");
-              setPriority([]);
-              setReceived("Any time");
-              setSort("Priority");
-              reset();
-            },
-          }
-        : {}),
-    });
-    return () => {
-      panels.delete(el);
-      el.removeEventListener("keydown", keys);
-    };
-  });
+
+  return popup;
+}
+type Popup = ReturnType<typeof menuFor>;
+function ThreadDetail({
+  view,
+  actions,
+  popup,
+  current,
+}: {
+  view: View;
+  actions: Actions;
+  popup: Popup;
+  current: Row;
+}) {
+  const { index, tab, list, open } = view;
+  const { step, original } = actions;
+  return (
+    <>
+      <header>
+        <Button variant="ghost" onClick={() => open(false)} title="Back to Inbox (Esc)">
+          ‹ Inbox
+        </Button>
+        <span title={current.title}>{current.title}</span>
+        <Button
+          variant="ghost"
+          title="Previous thread (K)"
+          disabled={!index}
+          onClick={() => step(-1)}
+        >
+          ↑
+        </Button>
+        <Button
+          variant="ghost"
+          title="Next thread (J)"
+          disabled={index === list.length - 1}
+          onClick={() => step(1)}
+        >
+          ↓
+        </Button>
+        {popup(
+          "More",
+          "More actions",
+          ["Later", "Hide", "Forward", "Ask an agent"],
+          [],
+          "MoreHorizontal",
+        )}
+      </header>
+      <section key={current.key}>
+        <main>
+          <h2 title={current.title}>{current.title}</h2>
+          <header>
+            {popup("Classification", "Asks you", classifications, [
+              current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
+            ])}
+            {popup("Priority", current.priority, levels, [current.priority])}
+            {popup(
+              "Automation",
+              current.automation ?? "Ask me first",
+              ["Ask me first", "Always ask", "Never automate"],
+              [current.automation ?? "Ask me first"],
+            )}
+          </header>
+          <History row={current} />
+        </main>
+      </section>
+      <footer>
+        <input disabled placeholder="Reply…" aria-label="Reply" />
+        <Button shape="round" onClick={original}>
+          Open in {current.source === "Agents" ? "bb" : current.source}
+        </Button>
+      </footer>
+    </>
+  );
+}
+function Threads({ view, actions, popup }: { view: View; actions: Actions; popup: Popup }) {
+  const {
+    visibleTabs,
+    tab,
+    setTab,
+    all,
+    source,
+    setSource,
+    reset,
+    group,
+    undo,
+    queries,
+    collapsed,
+    collapse,
+    list,
+    active,
+    focus,
+    setFocus,
+    select,
+    open,
+  } = view;
+  const { restore, move } = actions;
+  const selected = new Set(active);
+  return (
+    <>
+      <nav>
+        <header>
+          {visibleTabs.map((t) => (
+            <Button
+              key={t}
+              variant="ghost"
+              title={t}
+              aria-pressed={tab === t}
+              onClick={() => {
+                reset();
+                setTab(t);
+              }}
+            >
+              <span>{t}</span>
+              {all.filter((r) => r.tab === t).length || ""}
+            </Button>
+          ))}
+        </header>
+        <header>
+          {["All", ...sources].map((s) => (
+            <Button
+              key={s}
+              shape="round"
+              variant="ghost"
+              aria-pressed={s === source}
+              title={s}
+              onClick={() => {
+                reset();
+                setSource(s);
+              }}
+            >
+              {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
+              {s} {s === "All" ? "" : group.filter((r) => r.source === s).length}
+            </Button>
+          ))}
+
+          {undo && (
+            <Button variant="ghost" title="Undo" onClick={restore}>
+              ↶
+            </Button>
+          )}
+          {popup("Filters", "Inbox view and filters", filters, [], "SlidersHorizontal")}
+        </header>
+      </nav>
+      {queries.map(
+        (q, i) =>
+          q.isError && (
+            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
+              {sources[i]} unavailable · Retry
+            </Button>
+          ),
+      )}
+      <section>
+        {tab === "In progress" && (
+          <Button variant="ghost" onClick={() => collapse(!collapsed)}>
+            {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
+          </Button>
+        )}
+        {!list.length && queries.every((q) => q.isSuccess) && (
+          <p className="quiet">
+            {group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]}
+          </p>
+        )}
+        {!collapsed &&
+          list.map((r) => (
+            <Mail
+              key={r.key}
+              r={r}
+              focused={r.key === focus}
+              selected={selected.has(r.key)}
+              toggle={(checked) =>
+                select(checked ? [...active, r.key] : active.filter((k) => k !== r.key))
+              }
+              show={() => {
+                setFocus(r.key);
+                open(true);
+              }}
+            />
+          ))}
+      </section>
+      {!!active.length && (
+        <footer>
+          <span>{active.length} selected</span>
+          <Button variant="ghost" onClick={() => select([])}>
+            Cancel
+          </Button>
+          <Button shape="round" onClick={() => move("Closed")}>
+            E Done
+          </Button>
+        </footer>
+      )}
+    </>
+  );
+}
+function Inbox() {
+  const view = useView();
+  const { error, ready, detail, current, root } = view;
+  const actions = actionsFor(view);
+  useKeys(view, actions);
+  const popup = menuFor(view, actions);
   if (!ready) return null;
   return (
     <div
@@ -481,155 +826,9 @@ function Inbox() {
     >
       {error && <p role="alert">{error}</p>}
       {detail && current ? (
-        <>
-          <header>
-            <Button variant="ghost" onClick={() => open(false)} title="Back to Inbox (Esc)">
-              ‹ Inbox
-            </Button>
-            <span title={current.title}>{current.title}</span>
-            <Button
-              variant="ghost"
-              title="Previous thread (K)"
-              disabled={!index}
-              onClick={() => step(-1)}
-            >
-              ↑
-            </Button>
-            <Button
-              variant="ghost"
-              title="Next thread (J)"
-              disabled={index === list.length - 1}
-              onClick={() => step(1)}
-            >
-              ↓
-            </Button>
-            {popup(
-              "More",
-              "More actions",
-              ["Later", "Hide", "Forward", "Ask an agent"],
-              [],
-              "MoreHorizontal",
-            )}
-          </header>
-          <section key={current.key}>
-            <main>
-              <h2 title={current.title}>{current.title}</h2>
-              <header>
-                {popup("Classification", "Asks you", classifications, [
-                  current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
-                ])}
-                {popup("Priority", current.priority, levels, [current.priority])}
-                {popup(
-                  "Automation",
-                  current.automation ?? "Ask me first",
-                  ["Ask me first", "Always ask", "Never automate"],
-                  [current.automation ?? "Ask me first"],
-                )}
-              </header>
-              <History row={current} />
-            </main>
-          </section>
-          <footer>
-            <input disabled placeholder="Reply…" aria-label="Reply" />
-            <Button shape="round" onClick={original}>
-              Open in {current.source === "Agents" ? "bb" : current.source}
-            </Button>
-          </footer>
-        </>
+        <ThreadDetail view={view} actions={actions} popup={popup} current={current} />
       ) : (
-        <>
-          <nav>
-            <header>
-              {visibleTabs.map((t) => (
-                <Button
-                  key={t}
-                  variant="ghost"
-                  title={t}
-                  aria-pressed={tab === t}
-                  onClick={() => {
-                    reset();
-                    setTab(t);
-                  }}
-                >
-                  <span>{t}</span>
-                  {all.filter((r) => r.tab === t).length || ""}
-                </Button>
-              ))}
-            </header>
-            <header>
-              {["All", ...sources].map((s) => (
-                <Button
-                  key={s}
-                  shape="round"
-                  variant="ghost"
-                  aria-pressed={s === source}
-                  title={s}
-                  onClick={() => {
-                    reset();
-                    setSource(s);
-                  }}
-                >
-                  {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
-                  {s} {s === "All" ? "" : group.filter((r) => r.source === s).length}
-                </Button>
-              ))}
-
-              {undo && (
-                <Button variant="ghost" title="Undo" onClick={restore}>
-                  ↶
-                </Button>
-              )}
-              {popup("Filters", "Inbox view and filters", filters, [], "SlidersHorizontal")}
-            </header>
-          </nav>
-          {queries.map(
-            (q, i) =>
-              q.isError && (
-                <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
-                  {sources[i]} unavailable · Retry
-                </Button>
-              ),
-          )}
-          <section>
-            {tab === "In progress" && (
-              <Button variant="ghost" onClick={() => collapse(!collapsed)}>
-                {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
-              </Button>
-            )}
-            {!list.length && queries.every((q) => q.isSuccess) && (
-              <p className="quiet">
-                {group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]}
-              </p>
-            )}
-            {!collapsed &&
-              list.map((r) => (
-                <Mail
-                  key={r.key}
-                  r={r}
-                  focused={r.key === focus}
-                  selected={active.includes(r.key)}
-                  toggle={(checked) =>
-                    select(checked ? [...active, r.key] : active.filter((k) => k !== r.key))
-                  }
-                  show={() => {
-                    setFocus(r.key);
-                    open(true);
-                  }}
-                />
-              ))}
-          </section>
-          {!!active.length && (
-            <footer>
-              <span>{active.length} selected</span>
-              <Button variant="ghost" onClick={() => select([])}>
-                Cancel
-              </Button>
-              <Button shape="round" onClick={() => move("Closed")}>
-                E Done
-              </Button>
-            </footer>
-          )}
-        </>
+        <Threads view={view} actions={actions} popup={popup} />
       )}
     </div>
   );

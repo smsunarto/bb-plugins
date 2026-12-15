@@ -24,8 +24,8 @@ export const contract = defineRpcContract({
 });
 
 function agents(bb: BbPluginApi): Source {
-  async function pendingMessages(threadId: string) {
-    const pending = await bb.sdk.threads.interactions.list({ threadId });
+  async function pendingMessages(threadId: string, signal?: AbortSignal) {
+    const pending = await bb.sdk.threads.interactions.list({ threadId, signal });
     return pending.map(({ payload: p, createdAt }) => {
       let body: string;
       if ("questions" in p) body = p.questions.map((q) => q.prompt).join("\n");
@@ -71,17 +71,22 @@ function agents(bb: BbPluginApi): Source {
       const signal = AbortSignal.timeout(15000);
       for (let offset = 0; ; offset += 100) {
         const page = await bb.sdk.threads.list({ limit: 100, offset, archived: false, signal });
-        for (const t of page.filter((t) => t.hasPendingInteraction)) {
-          const last = (await pendingMessages(t.id)).at(-1);
-          if (last)
-            items.push({
-              ...last,
-              id: t.id + ":" + last.time,
-              target: t.id,
-              sender: t.providerId,
-              place: t.environmentName ?? "bb",
-              title: t.title ?? t.titleFallback ?? "Untitled thread",
-            });
+        const waiting = page.filter((t) => t.hasPendingInteraction);
+        for (let i = 0; i < waiting.length; i += 6) {
+          const batch = waiting.slice(i, i + 6);
+          const messages = await Promise.all(batch.map((t) => pendingMessages(t.id, signal)));
+          for (const [j, t] of batch.entries()) {
+            const last = messages[j]?.at(-1);
+            if (last)
+              items.push({
+                ...last,
+                id: t.id + ":" + last.time,
+                target: t.id,
+                sender: t.providerId,
+                place: t.environmentName ?? "bb",
+                title: t.title ?? t.titleFallback ?? "Untitled thread",
+              });
+          }
         }
         if (page.length < 100) return items;
       }
