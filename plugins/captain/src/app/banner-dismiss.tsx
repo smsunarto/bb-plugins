@@ -367,8 +367,12 @@ export function UndoBar({
           className={cn(
             FOOT_BAR,
             surface.edge,
-            "fixed [position-anchor:--captain-banner] inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 items-center rounded-lg py-1 text-muted-foreground shadow-md",
-            "supports-[bottom:anchor(top)]:bottom-[max(1rem,anchor(top,50%)_+_0.5rem)] supports-[left:anchor(center)]:left-[anchor(center,50%)]",
+            "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 items-center rounded-lg py-1 text-muted-foreground shadow-md",
+            // Name the anchor in each function. A default position-anchor
+            // also applies the card's scroll offset after clamping.
+            // A tall next ask can push the anchor offscreen. Leave room for
+            // the 54px touch pill and a gap below the safe area.
+            "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_4rem)] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
           )}
         >
           <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
