@@ -1,3 +1,4 @@
+import { readFile, stat } from "node:fs/promises";
 import {
   experimental_resolveHostPath,
   type BbPluginApi,
@@ -166,6 +167,46 @@ async function callerHostId(bb: Pick<BbPluginApi, "sdk">, ctx: PluginCliContext)
   return primaryHostId;
 }
 
+const FILE_TOO_LARGE_RE = /HTTP 413|exceeds the \d+\s*MB limit/iu;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function readLocalCallerFile(absolute: string, maxBytes: number): Promise<string> {
+  if (Number.isFinite(maxBytes)) {
+    let size: number;
+    try {
+      size = (await stat(absolute)).size;
+    } catch (error) {
+      refuseWith(
+        `could not read ${absolute}: ${errorMessage(error)}`,
+        "check the path on the calling machine",
+      );
+    }
+    if (size > maxBytes) {
+      refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
+    }
+  }
+  let buf: Buffer;
+  try {
+    buf = await readFile(absolute);
+  } catch (error) {
+    refuseWith(
+      `could not read ${absolute}: ${errorMessage(error)}`,
+      "check the path on the calling machine",
+    );
+  }
+  if (buf.byteLength > maxBytes) {
+    refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    refuseWith(`${absolute} is not UTF-8 text`, "pass a text file");
+  }
+}
+
 /**
  * Read a UTF-8 file named on the invoking machine. `run` executes on the
  * server, so a path argument is read through `bb.sdk.files` on the caller's host.
@@ -189,16 +230,21 @@ export async function readCallerFile(
   try {
     file = await bb.sdk.files.read({ hostId, path: absolute });
   } catch (error) {
-    refuseWith(
-      `could not read ${absolute}: ${(error as Error).message}`,
-      "check the path on the calling machine",
-    );
+    const message = errorMessage(error);
+    if (
+      maxBytes > DRIVE_FILE_MAX_BYTES &&
+      FILE_TOO_LARGE_RE.test(message) &&
+      (await bb.sdk.system.config()).primaryHostId === hostId
+    ) {
+      return readLocalCallerFile(absolute, maxBytes);
+    }
+    refuseWith(`could not read ${absolute}: ${message}`, "check the path on the calling machine");
   }
   if (file.contentEncoding !== "utf8") {
     refuseWith(`${absolute} is not UTF-8 text`, "pass a text file");
   }
   if (Buffer.byteLength(file.content) > maxBytes) {
-    refuseWith(`${absolute} is over ${DRIVE_FILE_MAX_BYTES} bytes`, "pass a smaller file");
+    refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
   }
   return file.content;
 }
