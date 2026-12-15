@@ -1090,3 +1090,22 @@ test.each([true, false])(
     expect(store.duePauses(captainId, host.now() + 60_000)).toHaveLength(fail ? 1 : 0);
   },
 );
+
+test("Drive tokens resolve only in the wake and invalid neighbors prevent delivery", async () => {
+  const { create, host, captainId, fire, store } = await routineHost();
+  const instruction = "Read `drive:briefs/daily.md` and drive:second.md.";
+  const r = await create({ instruction });
+  expect((await fire(r)).state).toBe("sent");
+  const text = routineSends(host, captainId)[0]!.text;
+  expect(text).toContain(host.storageRoot + "/" + captainId + "/briefs/daily.md");
+  expect(text).toContain(host.storageRoot + "/" + captainId + "/second.md.");
+  expect(store.routine(r.id)?.instruction).toBe(instruction);
+  for (const path of ["../escape.md", "/absolute.md"]) {
+    const bad = await create({ name: path, instruction: instruction + " drive:" + path });
+    expect(await fire(bad)).toMatchObject({
+      state: "skipped",
+      run: { reason: expect.stringContaining("Drive") },
+    });
+  }
+  expect(routineSends(host, captainId)).toHaveLength(1);
+});

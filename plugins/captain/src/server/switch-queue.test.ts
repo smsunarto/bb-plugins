@@ -156,3 +156,11 @@ test("multiple replacement candidates stay held for reconciliation", async () =>
   expect(store.holdsDispatch(next)).toBe(true);
   expect(host.queued.get(next)).toHaveLength(2);
 });
+
+test("quiet preflight names simultaneous thread and queue conditions", async () => {
+  const { host, id, move } = await switchSession();
+  host.updateThread(id, { status: "active", activeBackgroundAgentCount: 2, queuedMessageCount: 3 });
+  const result = await move();
+  for (const condition of ["status=active", "activeBackgroundAgentCount=2", "queuedMessageCount=3"])
+    expect(result.stderr).toContain(condition);
+});

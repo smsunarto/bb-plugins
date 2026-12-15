@@ -1,4 +1,4 @@
-import { refuseWith } from "../output.ts";
+import { Refusal, refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
@@ -165,12 +165,27 @@ export function switchTables(db: Database) {
     moveRow<Move & { message: string }>("model_deliveries", id);
   const moving = new Set<string>();
   const activity = new Map<string, number>();
+  const maintenanceBlockers = (id: string) => {
+    const counts = get<{ write_intents: number; crew_reports: number }>(
+      `SELECT
+      (SELECT COUNT(*) FROM write_intents WHERE captain_id=? AND status='pending') AS write_intents,
+      (SELECT COUNT(*) FROM crew_reports WHERE captain_id=? AND delivery_state='pending') AS crew_reports`,
+      [id, id],
+    )!;
+    return Object.entries({ activity: activity.get(id) ?? 0, ...counts })
+      .filter(([, count]) => count > 0)
+      .map(([key, count]) => ({
+        reason: `Captain ${id} in flight: ${key}=${count}`,
+        fix: "Wait for delivery and retry",
+      }));
+  };
   const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
   const requireAvailable = (id: string) => {
     if (isMoving(id)) refuseWith("Captain is moving; retry", "wait for switch-model to finish");
   };
   return {
     modelMove,
+    maintenanceBlockers,
     activityIds: () => [...activity.keys(), ...moving],
     pendingDelivery,
     holdsDispatch: (id: string) =>
@@ -203,14 +218,8 @@ export function switchTables(db: Database) {
       }
     },
     async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
-      if (
-        activity.has(id) ||
-        get("SELECT 1 FROM write_intents WHERE captain_id=? AND status='pending' LIMIT 1", [id]) ||
-        get("SELECT 1 FROM crew_reports WHERE captain_id=? AND delivery_state='pending' LIMIT 1", [
-          id,
-        ])
-      )
-        throw new Error("Captain activity or report in flight. Wait for delivery and retry");
+      const blockers = maintenanceBlockers(id);
+      if (blockers.length) throw new Refusal(blockers);
       moving.add(id);
       try {
         return await work();

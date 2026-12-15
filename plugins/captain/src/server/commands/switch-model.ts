@@ -1,4 +1,4 @@
-import { drainQueue, requireIdle } from "./switch-queue.ts";
+import { drainQueue, idleBlockers, requireIdle } from "./switch-queue.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { cp, lstat, rm } from "node:fs/promises";
 import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, ICONS_TAG, crewTag } from "../../contract/rpc.ts";
@@ -8,7 +8,8 @@ import { foldersArea } from "../captain-project.ts";
 import { listChildren, rawCrewMetadata } from "../crew.ts";
 import { errorMessage, withCaptainLock, withDeadline } from "../deadline.ts";
 import { refreshIcon } from "../icon.ts";
-import { guard, refuseWith, render } from "../output.ts";
+import { drivePreview } from "../routines.ts";
+import { Refusal, refuse, guard, refuseWith, render } from "../output.ts";
 import { setPushLevel } from "../push.ts";
 import { OWNER_TABLES } from "../store/switch.ts";
 import { CAPTAIN_JSON_OPTIONS, ensureStorageRoot, type CommandDeps } from "./deps.ts";
@@ -86,24 +87,27 @@ export function switchModelCommand(deps: CommandDeps) {
                 warnings,
               );
             }
-            const run = () => move(deps, source, captain.name, target, options["dry-run"]);
-            const data = await (options["dry-run"]
-              ? run()
-              : deps.store.withMaintenance(source, run));
+            const data = await move(deps, source, captain.name, target, options["dry-run"]);
             return render(
               [
                 {
                   id: source,
                   ok: true,
                   state: options["dry-run"] ? "planned" : "switched",
-                  detail: data.plan.join("\n"),
+                  detail: [
+                    ...data.plan,
+                    ...data.blockers.map((b) => `Blocked: ${b.reason}. ${b.fix}`),
+                    ...data.warnings,
+                  ].join("\n"),
                   data,
                 },
               ],
               options.json,
             );
           } catch (error) {
-            if (deps.store.modelMove(source)) recheckDispatch(deps.bb);
+            if (error instanceof MoveRefusal) return error.render(options.json);
+            if (error instanceof Refusal) throw error;
+            if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
             const committed = Boolean(deps.store.pendingDelivery(source));
             if (options.abort && committed)
               return refuseWith("Switch already committed", DELIVER_FIX);
@@ -122,14 +126,38 @@ export function switchModelCommand(deps: CommandDeps) {
   });
 }
 
+class MoveRefusal extends Refusal {
+  readonly warnings: string[];
+  constructor(blockers: Refusal["blockers"], warnings: string[]) {
+    super(blockers);
+    this.warnings = warnings;
+  }
+  render(json: boolean) {
+    const result = refuse("captain switch-model", this.blockers, json);
+    if (json && result.stdout) {
+      const refusal: Record<string, unknown> = JSON.parse(result.stdout);
+      result.stdout = JSON.stringify({ ...refusal, warnings: this.warnings }) + "\n";
+    }
+    return { ...result, stderr: [result.stderr, ...this.warnings].join("\n") };
+  }
+}
+
 async function move(deps: CommandDeps, source: string, name: string, target: Target, dry: boolean) {
   const settings = JSON.stringify(target);
   const delivery = deps.store.pendingDelivery(source);
   if (!delivery) return transfer(deps, source, name, target, dry, settings);
   if (delivery.settings !== settings)
     throw new Error(`Finish the pending switch to ${delivery.settings} first`);
-  if (!dry) await release(deps, source, delivery.successor, delivery.message, name, target);
-  return { plan: [`Deliver continuation to ${delivery.successor}`], successor: delivery.successor };
+  if (!dry)
+    await deps.store.withMaintenance(source, () =>
+      release(deps, source, delivery.successor, delivery.message, name, target),
+    );
+  return {
+    blockers: deps.store.maintenanceBlockers(source),
+    warnings: [],
+    plan: [`Deliver continuation to ${delivery.successor}`],
+    successor: delivery.successor,
+  };
 }
 
 async function transfer(
@@ -153,47 +181,77 @@ async function transfer(
   const from = registry.driveDir(source);
   if (!from || !(await lstat(from)).isDirectory()) throw new Error("Drive unavailable");
   let crew = await listAllChildren(bb, source);
-  if (dry) return preview(deps, old, name, environmentId, settings, pending?.successor, from, crew);
-  requireIdleCrew(crew);
-  if (!pending) await requireQuiet(deps, source);
-  else if (old.archivedAt === null) await requireIdle(deps, source);
-  const threadId =
-    pending?.successor ?? (await spawnSuccessor(deps, old, environmentId, name, target));
-  const to = registry.driveDir(threadId);
-  if (!to) throw new Error("Successor Drive unavailable");
-  let message = pending?.message;
-  if (!message) {
-    await requireIdle(deps, source);
-    message = await prepareSuccessor(deps, source, threadId, name, target);
-    await deps.routines.switchSchedules(source, source, false);
-    await copyDrive(deps, old.projectId, from, to);
-    await requireIdle(deps, source);
-    crew = await listAllChildren(bb, source);
-    requireIdleCrew(crew);
-    store.bindMove(source, threadId, message, to);
-    registry.switched(source, threadId);
-  }
-  // Re-read remaining children on retry. Metadata is written before the parent,
-  // so a failed update always leaves the child discoverable under the source.
-  await moveCrew(deps, crew, source, threadId);
-  invalidateSwitchUi(deps, source, threadId);
-  if (old.archivedAt === null) {
-    if (!store.moveStep(source, "unmarked")) {
-      await threads.updatePluginMetadata({ threadId: source, remove: ["captain"] });
-      store.markMoveStep(source, "unmarked");
+  const schedules = await deps.routines.list(pending?.message ? pending.successor : source);
+  const inspect = async (thread: SourceThread) => {
+    // On retry, held source messages must stay recoverable by drainQueue.
+    const queued = pending
+      ? undefined
+      : (await threads.queuedMessages.list({ threadId: source })).length;
+    const blockers = [
+      ...(pending?.message && thread.archivedAt !== null
+        ? []
+        : idleBlockers(thread, "source", queued)),
+      ...crewBlockers(crew),
+      ...store.maintenanceBlockers(source),
+    ];
+    const warnings = routineWarnings(deps, source, from, schedules, blockers);
+    if (!dry && blockers.length) throw new MoveRefusal(blockers, warnings);
+    return { blockers, warnings };
+  };
+  const report = await inspect(old);
+  if (dry)
+    return {
+      ...preview(
+        deps,
+        old,
+        name,
+        environmentId,
+        settings,
+        pending?.successor,
+        from,
+        crew,
+        schedules,
+      ),
+      ...report,
+    };
+  return store.withMaintenance(source, async () => {
+    const threadId =
+      pending?.successor ?? (await spawnSuccessor(deps, old, environmentId, name, target));
+    const to = registry.driveDir(threadId);
+    if (!to) throw new Error("Successor Drive unavailable");
+    let message = pending?.message;
+    if (!message) {
+      await requireIdle(deps, source);
+      message = await prepareSuccessor(deps, source, threadId, name, target);
+      await deps.routines.switchSchedules(source, source, false);
+      await copyDrive(deps, old.projectId, from, to);
+      crew = await listAllChildren(bb, source);
+      await inspect(await threads.get({ threadId: source }));
+      store.bindMove(source, threadId, message, to);
+      registry.switched(source, threadId);
     }
-    if ((await listAllChildren(bb, source)).length) throw new Error("Source still has children");
-    await drainQueue(deps, source, source, threadId);
-    await requireQuiet(deps, source);
-    await threads.archive({ threadId: source });
-  }
-  // Queue inspection and archive are separate SDK calls. Pick up any row
-  // admitted between them, including on a retry after an archive timeout.
-  await drainQueue(deps, source, source, threadId, { archived: true });
-  await deps.routines.switchSchedules(source, threadId, true);
-  store.finishMove(source, "commit");
-  if (store.pendingDelivery(source)) await release(deps, source, threadId, message, name, target);
-  return { plan: [`${source} → ${threadId} ${settings}`], successor: threadId };
+    // Re-read remaining children on retry. Metadata is written before the parent,
+    // so a failed update always leaves the child discoverable under the source.
+    await moveCrew(deps, crew, source, threadId);
+    invalidateSwitchUi(deps, source, threadId);
+    if (old.archivedAt === null) {
+      if (!store.moveStep(source, "unmarked")) {
+        await threads.updatePluginMetadata({ threadId: source, remove: ["captain"] });
+        store.markMoveStep(source, "unmarked");
+      }
+      if ((await listAllChildren(bb, source)).length) throw new Error("Source still has children");
+      await drainQueue(deps, source, source, threadId);
+      await requireQuiet(deps, source);
+      await threads.archive({ threadId: source });
+    }
+    // Queue inspection and archive are separate SDK calls. Pick up any row
+    // admitted between them, including on a retry after an archive timeout.
+    await drainQueue(deps, source, source, threadId, { archived: true });
+    await deps.routines.switchSchedules(source, threadId, true);
+    store.finishMove(source, "commit");
+    if (store.pendingDelivery(source)) await release(deps, source, threadId, message, name, target);
+    return { ...report, plan: [`${source} → ${threadId} ${settings}`], successor: threadId };
+  });
 }
 
 async function copyDrive({ bb }: CommandDeps, projectId: string, from: string, to: string) {
@@ -272,15 +330,47 @@ async function requireQuiet(
   source: string,
   role: "source" | "successor" = "source",
 ) {
-  const thread = await requireIdle(deps, source, role);
-  if (
-    thread.queuedMessageCount > 0 ||
-    (await deps.bb.sdk.threads.queuedMessages.list({ threadId: source })).length
-  )
-    throw new Error("Wait for an unarchived, idle Captain with no queued messages");
+  const thread = await deps.bb.sdk.threads.get({ threadId: source });
+  const blockers = idleBlockers(
+    thread,
+    role,
+    (await deps.bb.sdk.threads.queuedMessages.list({ threadId: source })).length,
+  );
+  if (blockers.length) throw new Refusal(blockers);
 }
 
-async function preview(
+function routineWarnings(
+  deps: CommandDeps,
+  source: string,
+  from: string,
+  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
+  blockers: Refusal["blockers"],
+) {
+  const { store } = deps;
+  const pending = store.modelMove(source);
+  const rows = pending && !pending.message ? store.routinesOf(source) : schedules;
+  const warnings: string[] = [];
+  for (const r of rows) {
+    const schedule = schedules.find((row) => row.id === r.id);
+    const active = store.moveStep(source, `resume:${r.id}`) || schedule?.automation?.enabled;
+    const unavailable =
+      !pending && schedule?.automationError && !("at" in r.schedule && r.schedule.at <= deps.now());
+    if (unavailable)
+      blockers.push({
+        reason: `Check Automation for routine ${r.id} before switching: ${schedule.automationError}`,
+        fix: "Repair or remove the routine first",
+      });
+    const preview = drivePreview(r.instruction, from);
+    if (!preview) continue;
+    const state = active ? "active" : unavailable ? "unknown" : "paused";
+    const reason = `Routine ${r.id} (${state}) uses ${from}. Edit preview: ${preview}`;
+    if (active) blockers.push({ reason, fix: "Edit or pause the routine before switching" });
+    else warnings.push(`Warning: ${reason}`);
+  }
+  return warnings;
+}
+
+function preview(
   deps: CommandDeps,
   old: SourceThread,
   name: string,
@@ -289,11 +379,12 @@ async function preview(
   successor: string | undefined,
   from: string,
   crew: Awaited<ReturnType<typeof listChildren>>,
+  schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
 ) {
   const { store } = deps;
   const source = old.id;
   const pending = store.modelMove(source);
-  const schedules = await deps.routines.list(pending?.message ? pending.successor : source);
+
   const plan: string[] = [];
   if (!successor)
     plan.push(
@@ -451,19 +542,29 @@ async function prepareSuccessor(
   return held.id;
 }
 
-function requireIdleCrew(crew: Awaited<ReturnType<typeof listChildren>>) {
-  const busy = crew.find(
-    (c) =>
-      (c.archivedAt === null && c.status !== "idle") ||
-      c.activity.activeBackgroundAgentCount > 0 ||
-      c.activity.activeBackgroundCommandCount > 0 ||
-      c.activity.activeWorkflowCount > 0 ||
-      c.queuedWork !== "none",
-  );
-  if (busy)
-    throw new Error(
-      `Wait for crew ${busy.id} to be idle or archived with no running work or queued messages`,
-    );
+function crewBlockers(crew: Awaited<ReturnType<typeof listChildren>>) {
+  return crew.flatMap((c) => {
+    const counts = Object.entries(c.activity)
+      .filter(([, value]) => value > 0)
+      .map(([key, value]) => `${key}=${value}`);
+    const archived = c.archivedAt !== null;
+    if ((archived || c.status === "idle") && !counts.length && c.queuedWork === "none") return [];
+    return [
+      {
+        threadId: c.id,
+        archived,
+        status: c.status,
+        queuedWork: c.queuedWork,
+        ...c.activity,
+        reason: [
+          `crew ${c.id} ${archived ? "archived" : "live"} status=${c.status}`,
+          ...counts,
+          `queuedWork=${c.queuedWork}`,
+        ].join(" "),
+        fix: `Inspect with bb thread show ${c.id} --json and wait for work to finish`,
+      },
+    ];
+  });
 }
 
 async function release(

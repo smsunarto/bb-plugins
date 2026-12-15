@@ -1,3 +1,4 @@
+import { Refusal } from "../output.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { CommandDeps } from "./deps.ts";
 
@@ -11,13 +12,28 @@ export async function requireIdle(
   role: "source" | "successor" = "source",
 ) {
   const thread = await bb.sdk.threads.get({ threadId });
-  if (
-    thread.archivedAt !== null ||
-    (thread.status !== "idle" && !(role === "successor" && thread.status === "pending")) ||
-    thread.activeBackgroundAgentCount > 0
-  )
-    throw new Error("Wait for an unarchived, idle Captain with no queued messages");
+  const blockers = idleBlockers(thread, role);
+  if (blockers.length) throw new Refusal(blockers);
   return thread;
+}
+
+export function idleBlockers(
+  thread: Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>,
+  role: "source" | "successor",
+  queued?: number,
+) {
+  const conditions = [];
+  if (thread.archivedAt !== null) conditions.push(`archivedAt=${thread.archivedAt}`);
+  if (thread.status !== "idle" && !(role === "successor" && thread.status === "pending"))
+    conditions.push(`status=${thread.status}`);
+  if (thread.activeBackgroundAgentCount > 0)
+    conditions.push(`activeBackgroundAgentCount=${thread.activeBackgroundAgentCount}`);
+  if (queued !== undefined && (queued || thread.queuedMessageCount))
+    conditions.push(`queuedMessageCount=${thread.queuedMessageCount} (listed=${queued})`);
+  return conditions.map((condition) => ({
+    reason: `${role} ${thread.id} ${condition}`,
+    fix: `Wait for an unarchived, idle Captain${queued === undefined ? "" : " with no queued messages"}. Inspect with bb thread show ${thread.id} --json`,
+  }));
 }
 
 function sameMessage(a: Row, b: Row) {

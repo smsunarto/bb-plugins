@@ -270,6 +270,7 @@ function pad(value: number): string {
 /** A routine with its live schedule state; `automation` is null when Automations did not answer. */
 export const routineViewSchema = routineSchema
   .extend({
+    drivePreview: z.string().optional(),
     /** The schedule in words. */
     when: z.string(),
     automation: z

@@ -567,3 +567,12 @@ test("presets fill the New routine form without saving and hide any already-name
       .map((b) => b.dataset["routinePreset"]),
   ).toEqual(["unreviewed-work-digest"]);
 });
+
+test("Drive preview leaves the saved instruction visible", async () => {
+  const instruction = "Read /storage/thr_old/file.md";
+  const drivePreview = "Read drive:file.md";
+  const { openRow } = await renderRoutines({ routines: [routine({ instruction, drivePreview })] });
+  const panel = await openRow();
+  expect(panel.textContent).toContain(instruction);
+  expect(panel.textContent).toContain(drivePreview);
+});

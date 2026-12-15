@@ -1,3 +1,5 @@
+import { resolveDrivePath } from "./drive.ts";
+import { dirname } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import type { z } from "zod";
@@ -37,6 +39,7 @@ import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
  */
 
 export type RoutinesDeps = {
+  driveDir: (id: string) => string | null;
   bb: Pick<BbPluginApi, "sdk" | "rpc" | "log" | "server" | "onDispose">;
   store: Store;
   files: InstructionFiles;
@@ -279,6 +282,27 @@ function parseFields(
   return parsed.data;
 }
 
+// A sibling thread root can remain in paused prose after a move.
+export function drivePreview(text: string, root: string) {
+  const preview = text.replaceAll(root + "/", "drive:");
+  return preview === text ? undefined : preview;
+}
+
+function routinePreview(c: Ctx, routine: Routine) {
+  const root = c.driveDir(routine.captainId);
+  if (!root) return {};
+  const prefix = dirname(root) + "/";
+  const preview = routine.instruction
+    .split(prefix)
+    .map((part, i) => {
+      if (!i) return part;
+      const match = /^thr_[\w-]+\//u.exec(part);
+      return match ? "drive:" + part.slice(match[0].length) : prefix + part;
+    })
+    .join("");
+  return preview === routine.instruction ? {} : { drivePreview: preview };
+}
+
 async function view(c: Ctx, routine: Routine): Promise<RoutineView> {
   const tz = "at" in routine.schedule ? c.defaultTimezone : routine.schedule.timezone;
   const found = targetOf(c, routine);
@@ -302,6 +326,7 @@ async function view(c: Ctx, routine: Routine): Promise<RoutineView> {
   const delivered = oneShotDelivered(routine);
   return {
     ...routine,
+    ...routinePreview(c, routine),
     when: describeSchedule(routine.schedule, tz),
     lastRun: c.store.routineRuns(routine.id, 1)[0] ?? null,
     automation,
@@ -646,9 +671,26 @@ async function fire(
     if (c.delivering.has(routine.id)) return skip("previous delivery in flight");
     const isTest = trigger === "test";
     const wake = `${wakeToken(routine.id)}${JSON.stringify(routine.name)} · ${isTest ? "test" : "scheduled"}`;
+    let instruction: string;
+    try {
+      instruction = routine.instruction.replace(
+        /(?<![\w/])drive:([^\s"'\x60<>()[\]{},;!?]+)/gu,
+        (_, token: string) => {
+          const root = c.driveDir(routine.captainId);
+          if (!root) throw new Error("Drive unavailable");
+          // Leave sentence punctuation outside the path, preserving ".." for validation.
+          const period = /[^./]\.$/u.test(token);
+          return period
+            ? resolveDrivePath(root, token.slice(0, -1)) + "."
+            : resolveDrivePath(root, token);
+        },
+      );
+    } catch (error) {
+      return skip(errorMessage(error));
+    }
     const text = `${wake}\n\n${c.files.read("routine", {
       id: routine.id,
-      instruction: routine.instruction,
+      instruction,
       why: isTest ? "as a test run" : "on its schedule",
     })}`;
     // Claim before reading the queue, so reload cannot create a second reader
@@ -1151,6 +1193,7 @@ export function createRoutines(deps: RoutinesDeps) {
     (...args: A) =>
       fn(c, ...args);
   return {
+    drivePreview: bind(routinePreview),
     parseFields: bind(parseFields),
     view: bind(view),
     list: (captainId: string) => Promise.all(c.store.routinesOf(captainId).map((r) => view(c, r))),
