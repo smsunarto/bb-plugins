@@ -14,7 +14,7 @@
 .dream footer,
 .dream nav,
 .dream .mail,
-.mail button {
+.mail > button {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -52,7 +52,7 @@
   text-align: left;
 }
 .dream nav button,
-.mail button,
+.mail > button,
 .dream article header,
 .quiet,
 .inbox-menu small {
@@ -89,7 +89,7 @@
   gap: 0;
   border-radius: var(--radius);
 }
-.mail button {
+.mail > button {
   flex: 1;
   height: 100%;
   gap: 16px;
@@ -102,25 +102,25 @@
   height: 44px;
   cursor: pointer;
 }
-.mail label input,
-.mail label svg {
+.mail label [role="checkbox"],
+.mail label > svg {
   grid-area: 1/1;
 }
-.mail label input,
-.mail:hover label svg,
-.mail label:has(input:checked) svg,
-.mail label:focus-within svg {
+.mail label [role="checkbox"],
+.mail:hover label > svg,
+.mail label:has([aria-checked="true"]) > svg,
+.mail label:focus-within > svg {
   opacity: 0;
 }
-.mail:hover label input,
-.mail label input:checked,
-.mail label input:focus {
+.mail:hover label [role="checkbox"],
+.mail label [aria-checked="true"],
+.mail label [role="checkbox"]:focus {
   opacity: 1;
 }
-.mail label svg {
+.mail label > svg {
   pointer-events: none;
 }
-.mail button span:first-child {
+.mail > button > span:first-child {
   flex: 0 0 23%;
 }
 .mail small {
@@ -205,13 +205,13 @@
   .dream .mail {
     height: 70px;
   }
-  .mail button {
+  .mail > button {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 2px 6px;
     padding: 10px 4px;
   }
-  .mail button span:last-of-type {
+  .mail > button > span:last-of-type {
     grid-row: 2;
     grid-column: 1/3;
   }
@@ -242,28 +242,56 @@
   position: sticky;
   display: block;
   float: right;
-  top: 0;
+  top: var(--offset, 0);
   width: 3px;
-  height: 12%;
+  height: var(--thumb, 0);
   margin-left: -3px;
   background: var(--muted-foreground);
   opacity: 0;
   pointer-events: none;
   border-radius: var(--radius);
-  animation: inbox-scroll linear;
-  animation-timeline: scroll(nearest);
+  transition: opacity 150ms;
 }
-@keyframes inbox-scroll {
-  from {
-    top: 0;
-  }
-  to {
-    top: 88%;
-  }
+.dream section[data-scrolling]::before {
+  opacity: 0.55;
 }
-@media (hover: hover) {
-  .dream section:hover::before {
-    opacity: 0.5;
+.dream .selection {
+  margin: 0 0 10px auto;
+  width: fit-content;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+.dream .selection span {
+  flex: initial;
+}
+.dream .mail time {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.dream .mail time span {
+  flex: 0 1 auto;
+}
+.dream .mail label [role="checkbox"] {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+}
+@container (max-width:760px) {
+  .dream .selection {
+    gap: 2px;
+    padding: 4px 6px;
+  }
+  .dream .selection span {
+    font-size: 12px;
+  }
+  .mail > button time {
+    grid-column: 2;
+    grid-row: 1;
   }
 }
 @media (max-width: 760px) {
@@ -285,4 +313,21 @@
 }
 .dream article p {
   white-space: pre-wrap;
+}
+@container (max-width:760px) {
+  .dream .mail label [role="checkbox"] {
+    width: 44px;
+    height: 44px;
+    border: 13px solid transparent;
+    box-shadow: none;
+    background-clip: padding-box;
+    border-radius: calc(13px + var(--radius));
+  }
+  .dream .mail label [aria-checked="false"]::before {
+    content: "";
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
 }

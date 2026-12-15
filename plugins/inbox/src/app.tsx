@@ -1,64 +1,120 @@
-import { definePluginApp, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { limit } from "./queue";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Input } from "@bb-plugins/ui/input";
+import { readMoves, writeMoves, undoMoves, prefix, legacy, type Undo } from "./storage";
+import {
+  experimental_useSidebarThreads,
+  definePluginApp,
+  useBbNavigate,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useId, memo, useCallback, useMemo, useEffect, useRef, useState } from "react";
 import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import type { contract } from "./server";
-import {
-  age,
-  apply,
-  levels,
-  rows,
-  sources,
-  tabs,
-  type Change,
-  type Row,
-  type State,
-  type Tab,
-} from "./model";
+import { age, levels, rows, sources, tabs, type Change, type Row, type Tab } from "./model";
 import "./style.css";
 
 const timestamp = () => Date.now();
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } });
-const storage = "inbox.moves.v1";
-function useInbox() {
+const movesKey = ["moves"];
+function refreshMoves() {
+  client.setQueryData(movesKey, readMoves(localStorage));
+}
+function useMoves() {
+  const { data } = useQuery(
+    {
+      queryKey: movesKey,
+      queryFn: () => readMoves(localStorage),
+      initialData: () => readMoves(localStorage),
+      staleTime: Infinity,
+    },
+    client,
+  );
+  useEffect(() => {
+    function receive(e: StorageEvent) {
+      if (!e.key || e.key === legacy || e.key.startsWith(prefix)) refreshMoves();
+    }
+    window.addEventListener("storage", receive);
+    return () => window.removeEventListener("storage", receive);
+  }, []);
+  return data;
+}
+function useInbox(enabled = true) {
   const rpc = useRpc<typeof contract>();
   const queries = useQueries(
     {
       queries: sources.map((source) => ({
         queryKey: [source],
         queryFn: () => rpc.call("list", { source }),
-        refetchInterval: 60000,
+        enabled,
+        refetchInterval: enabled ? 60000 : (false as const),
       })),
     },
     client,
   );
-  const { data: state = {} } = useQuery<State>(
-    {
-      queryKey: [storage],
-      queryFn: () => JSON.parse(localStorage.getItem(storage) ?? "{}") as State,
-      staleTime: Infinity,
-    },
-    client,
+  const state = useMoves();
+  const [agents, github] = queries;
+  const now = Math.max(agents!.dataUpdatedAt, github!.dataUpdatedAt);
+  const a = agents!.data,
+    g = github!.data;
+  const all = useMemo(
+    () => [...rows("Agents", a ?? [], state, now), ...rows("GitHub", g ?? [], state, now)],
+    [a, g, state, now],
   );
-  const now = Math.max(...queries.map((q) => q.dataUpdatedAt));
-  const all = queries.flatMap((q, i) => rows(sources[i]!, q.data ?? [], state, now));
-  return { queries, all, state, now };
+  return { queries, all, now };
 }
 function useBadge() {
-  const count = useInbox().all.filter((r) => r.tab === "Needs you").length;
+  // Observe the panel cache and bb's existing sidebar data. Never start a list read for a badge.
+  const { all } = useInbox(false);
+  const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
+  const count = useMemo(() => {
+    const byThread = new Map(
+      all.filter((r) => r.source === "Agents").map((r) => [r.target, r.tab]),
+    );
+    const waiting = threads.filter(
+      (t) => t.hasPendingInteraction && (byThread.get(t.id) ?? "Needs you") === "Needs you",
+    );
+    return (
+      waiting.length + all.filter((r) => r.source === "GitHub" && r.tab === "Needs you").length
+    );
+  }, [all, threads]);
   return count ? { count, label: count + " need you" } : null;
 }
 function Glyph({ name }: { name: string }) {
   return <Icon name={name} className="size-4" aria-hidden />;
 }
+const loadHistory = limit(2);
 function History({ row }: { row: Row }) {
   const rpc = useRpc<typeof contract>();
   const { data, isError } = useQuery(
     {
       queryKey: ["history", row.key],
-      queryFn: () => rpc.call("history", { source: row.source, target: row.target }),
+      queryFn: async ({ signal }) => {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 180);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+        signal.throwIfAborted();
+        return loadHistory(
+          () =>
+            rpc.call("history", {
+              source: row.source,
+              target: row.target,
+              ...(row.trigger ? { trigger: row.trigger } : {}),
+            }),
+          signal,
+        );
+      },
     },
     client,
   );
@@ -93,7 +149,7 @@ const empty = [
   "Nothing is waiting for later.",
   "Nothing done yet. Finished threads wait in Needs you.",
 ];
-function Mail({
+const Mail = memo(function Mail({
   r,
   focused,
   selected,
@@ -103,20 +159,35 @@ function Mail({
   r: Row;
   focused: boolean;
   selected: boolean;
-  toggle: (checked: boolean) => void;
-  show: () => void;
+  toggle: (key: string, checked: boolean) => void;
+  show: (key: string) => void;
 }) {
+  const checkbox = useId();
   const tab = r.tab;
+  const elapsed = age(tab === "Needs you" ? r.time : (r.moved ?? r.time));
+  const status =
+    tab === "Closed"
+      ? r.hidden
+        ? "Dream hid "
+        : "You marked done "
+      : tab === "In progress"
+        ? "Waiting on " + r.sender + " "
+        : "";
   return (
     <div className="mail" data-focused={focused}>
-      <label title={"Select " + r.title}>
-        <input type="checkbox" checked={selected} onChange={(e) => toggle(e.target.checked)} />
+      <label htmlFor={checkbox} title={"Select " + r.title}>
+        <Checkbox
+          id={checkbox}
+          aria-label={"Select " + r.title}
+          checked={selected}
+          onCheckedChange={(v) => toggle(r.key, v === true)}
+        />
         <Glyph name={r.source === "Agents" ? "Bot" : "Github"} />
       </label>
       <button
         title={[r.sender, r.place, r.title, r.body].join(" · ")}
         onClick={() => {
-          show();
+          show(r.key);
         }}
       >
         <span>
@@ -126,20 +197,14 @@ function Mail({
           <b>{r.title}</b>　{r.body}
         </span>
         <small title={r.priority}>{"▮".repeat(4 - levels.indexOf(r.priority))}</small>
-        <time>
-          {tab === "Closed"
-            ? r.hidden
-              ? "Dream hid "
-              : "You marked done "
-            : tab === "In progress"
-              ? "Waiting on " + r.sender + " "
-              : ""}
-          {age(tab === "Needs you" ? r.time : (r.moved ?? r.time))}
+        <time title={status + elapsed}>
+          {status && <span>{status}</span>}
+          {elapsed}
         </time>
       </button>
     </div>
   );
-}
+});
 const commands = {
   done: "Done",
   later: "Later",
@@ -156,7 +221,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, state, now } = useInbox();
+  const { queries, all, now } = useInbox();
   const ready = queries.some((q) => !q.isPending);
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
@@ -170,17 +235,38 @@ function useView() {
   const [collapsed, collapse] = useState(false);
   const [menu, setMenu] = useState("");
   const [reason, setReason] = useState("");
-  const [undo, setUndo] = useState<State>();
+  const [undo, setUndo] = useState<Undo>();
   const [error, setError] = useState("");
   const root = useRef<HTMLDivElement>(null);
 
-  const { group, list } = filterRows(all, tab, source, priority, received, sort, now);
-  const current = list.find((r) => r.key === focus) ?? (detail && focus ? undefined : list[0]);
+  const { group, list } = useMemo(
+    () => filterRows(all, tab, source, priority, received, sort, now),
+    [all, tab, source, priority, received, sort, now],
+  );
+  const visibleTabs = useMemo(
+    () => tabs.filter((t) => t !== "Later" || all.some((r) => r.tab === t)),
+    [all],
+  );
+  if (!visibleTabs.includes(tab)) setTab("Needs you");
+  const show = useCallback((key: string) => {
+    setFocus(key);
+    open(true);
+  }, []);
+  const toggle = useCallback(
+    (key: string, checked: boolean) =>
+      select((old) => (checked ? [...old, key] : old.filter((k) => k !== key))),
+    [],
+  );
+  const current = collapsed
+    ? undefined
+    : (list.find((r) => r.key === focus) ?? (detail && focus ? undefined : list[0]));
   if (detail && !current) open(false);
   const index = current ? list.indexOf(current) : -1;
-  const visible = new Set(list.map((r) => r.key));
-  const active = selected.filter((k) => visible.has(k));
-  const visibleTabs = tabs.filter((t) => t !== "Later" || all.some((r) => r.tab === t));
+  const visible = useMemo(() => new Set(list.map((r) => r.key)), [list]);
+  const active = useMemo(
+    () => (collapsed ? [] : selected.filter((k) => visible.has(k))),
+    [collapsed, selected, visible],
+  );
   useEffect(() => {
     if (ready) root.current?.focus({ preventScroll: !detail });
   }, [ready, detail]);
@@ -199,7 +285,6 @@ function useView() {
   return {
     queries,
     all,
-    state,
     ready,
     navigate,
     tab,
@@ -234,6 +319,8 @@ function useView() {
     index,
     active,
     visibleTabs,
+    show,
+    toggle,
     reset,
   };
 }
@@ -273,7 +360,6 @@ function actionsFor(view: View) {
     current,
     index,
     list,
-    state,
     active,
     detail,
     reason,
@@ -287,10 +373,10 @@ function actionsFor(view: View) {
     setUndo,
     reset,
   } = view;
-  function save(next: State) {
+  function save(operation: () => void) {
     try {
-      localStorage.setItem(storage, JSON.stringify(next));
-      client.setQueryData([storage], next);
+      operation();
+      refreshMoves();
       setError("");
       return true;
     } catch {
@@ -301,8 +387,12 @@ function actionsFor(view: View) {
   function update(change: Change) {
     if (!current) return;
     const keys = active.length && !detail ? active : [current.key];
-    if (!save(apply(state, keys, { ...change, ...(reason ? { reason } : {}) }))) return;
-    setUndo(state);
+    if (
+      !save(() =>
+        setUndo(writeMoves(localStorage, keys, { ...change, ...(reason ? { reason } : {}) })),
+      )
+    )
+      return;
     setMenu("");
     setReason("");
     if (change.tab) {
@@ -316,12 +406,13 @@ function actionsFor(view: View) {
     update({ tab, hidden, moved: timestamp() });
   }
   function restore() {
-    if (undo && save(undo)) {
+    if (undo && save(() => undoMoves(localStorage, undo))) {
       setUndo(undefined);
       reset();
     }
   }
   function step(delta: number) {
+    view.root.current?.focus({ preventScroll: true });
     setFocus(list[Math.max(0, Math.min(list.length - 1, index + delta))]?.key ?? "");
   }
   function original() {
@@ -330,7 +421,10 @@ function actionsFor(view: View) {
     else window.open(current.target, "_blank", "noopener,noreferrer");
   }
 
-  return { update, move, restore, step, original };
+  function done() {
+    move(view.tab === "Later" ? "Needs you" : "Closed");
+  }
+  return { update, move, restore, step, original, done };
 }
 type Actions = ReturnType<typeof actionsFor>;
 function useKeys(view: View, actions: Actions) {
@@ -353,7 +447,7 @@ function useKeys(view: View, actions: Actions) {
     setReceived,
     setSort,
   } = view;
-  const { step, original, move, restore } = actions;
+  const { step, original, move, restore, done } = actions;
   const prefix = useRef(0);
   function rowShortcut(k: string) {
     const actions: Record<string, () => void> = {
@@ -361,15 +455,15 @@ function useKeys(view: View, actions: Actions) {
       arrowdown: () => step(1),
       k: () => step(-1),
       arrowup: () => step(-1),
-      enter: () => (detail ? original() : open(true)),
-      e: () => move(tab === "Later" ? "Needs you" : "Closed"),
+      enter: () => (detail ? original() : current && view.show(current.key)),
+      e: done,
       h: () => move("Closed", true),
       x: () => move("Closed", current?.source !== "Agents"),
       l: () => move("Later"),
       m: () => move("Needs you"),
       o: original,
       p: () => {
-        open(true);
+        if (current) view.show(current.key);
         setMenu("Priority");
       },
       pageup: () => root.current?.querySelector("section")?.scrollBy(0, -400),
@@ -384,7 +478,7 @@ function useKeys(view: View, actions: Actions) {
   function modified(k: string) {
     if (detail && (k === "arrowup" || k === "arrowdown"))
       return rowShortcut(k === "arrowup" ? "pageup" : "pagedown");
-    if (k !== "a" || detail) return false;
+    if (k !== "a" || detail || view.collapsed) return false;
     select(list.map((r) => r.key));
 
     return true;
@@ -602,7 +696,7 @@ function menuFor(view: View, actions: Actions) {
             </small>
           ) : (
             ["Classification", "Priority"].includes(name) && (
-              <input
+              <Input
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 aria-label="Reason"
@@ -681,7 +775,7 @@ function ThreadDetail({
         </main>
       </section>
       <footer>
-        <input disabled placeholder="Reply…" aria-label="Reply" />
+        <Input disabled placeholder="Reply…" aria-label="Reply" />
         <Button shape="round" onClick={original}>
           Open in {current.source === "Agents" ? "bb" : current.source}
         </Button>
@@ -706,11 +800,11 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
     list,
     active,
     focus,
-    setFocus,
+    show,
+    toggle,
     select,
-    open,
   } = view;
-  const { restore, move } = actions;
+  const { restore, move, done } = actions;
   const selected = new Set(active);
   return (
     <>
@@ -768,7 +862,13 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
       )}
       <section>
         {tab === "In progress" && (
-          <Button variant="ghost" onClick={() => collapse(!collapsed)}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              select([]);
+              collapse(!collapsed);
+            }}
+          >
             {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
           </Button>
         )}
@@ -784,24 +884,24 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               r={r}
               focused={r.key === focus}
               selected={selected.has(r.key)}
-              toggle={(checked) =>
-                select(checked ? [...active, r.key] : active.filter((k) => k !== r.key))
-              }
-              show={() => {
-                setFocus(r.key);
-                open(true);
-              }}
+              toggle={toggle}
+              show={show}
             />
           ))}
       </section>
       {!!active.length && (
-        <footer>
+        <footer className="selection">
           <span>{active.length} selected</span>
           <Button variant="ghost" onClick={() => select([])}>
             Cancel
           </Button>
-          <Button shape="round" onClick={() => move("Closed")}>
-            E Done
+          {tab !== "Later" && (
+            <Button variant="ghost" onClick={() => move("Later")}>
+              L Later
+            </Button>
+          )}
+          <Button shape="round" onClick={done}>
+            {tab === "Later" ? "Back to inbox" : "E Done"}
           </Button>
         </footer>
       )}
@@ -809,6 +909,9 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
   );
 }
 function Inbox() {
+  const fade = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(fade.current), []);
+
   const view = useView();
   const { error, ready, detail, current, root } = view;
   const actions = actionsFor(view);
@@ -818,6 +921,16 @@ function Inbox() {
   return (
     <div
       role="application"
+      onScrollCapture={(e) => {
+        const area = e.target;
+        if (!(area instanceof HTMLElement) || area.tagName !== "SECTION") return;
+        const fraction = area.clientHeight / area.scrollHeight;
+        area.style.setProperty("--thumb", 100 * fraction + "%");
+        area.style.setProperty("--offset", (100 * area.scrollTop) / area.scrollHeight + "%");
+        area.dataset.scrolling = "true";
+        clearTimeout(fade.current);
+        fade.current = setTimeout(() => delete area.dataset.scrolling, 700);
+      }}
       aria-label="Inbox"
       className="dream"
       data-bb-plugin="inbox"

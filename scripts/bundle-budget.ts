@@ -14,7 +14,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   dotfiles: { initial: 180, total: 860 },
   genui: 1170,
   "gtd-sidebar": 520,
-  inbox: 90,
+  inbox: 100,
   "kitchen-sink": { initial: 400, total: 570 },
   "linear-agent": 230,
   monokai: 70,

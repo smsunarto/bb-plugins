@@ -3,11 +3,13 @@ import { promisify } from "node:util";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+import { limit } from "./queue";
 const message = z.object({ sender: z.string(), body: z.string(), time: z.number() });
 const item = z.object({
   id: z.string(),
   place: z.string(),
   title: z.string(),
+  trigger: z.string().optional(),
   target: z.string(),
   ...message.shape,
 });
@@ -15,12 +17,15 @@ export type Item = z.infer<typeof item>;
 type Message = z.infer<typeof message>;
 interface Source {
   list(): Promise<Item[]>;
-  history(target: string): Promise<Message[]>;
+  history(target: string, trigger?: string): Promise<Message[]>;
 }
 const source = z.enum(["Agents", "GitHub"]);
 export const contract = defineRpcContract({
   list: { input: z.object({ source }), output: item.array() },
-  history: { input: z.object({ source, target: z.string() }), output: message.array() },
+  history: {
+    input: z.object({ source, target: z.string(), trigger: z.string().optional() }),
+    output: message.array(),
+  },
 });
 
 function agents(bb: BbPluginApi): Source {
@@ -95,29 +100,67 @@ function agents(bb: BbPluginApi): Source {
 }
 
 // gh supplies its own signed-in account. Only fixed GET routes are supported.
-async function read(path: string) {
-  const { stdout } = await promisify(execFile)(
-    "gh",
-    [
-      "api",
-      "--hostname",
-      "github.com",
-      "--method",
-      "GET",
-      "-H",
-      "Accept: application/vnd.github.text+json",
-      path,
-    ],
-    { timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
-  );
-  return JSON.parse(stdout) as unknown;
+const gh = limit(4);
+async function read(path: string): Promise<unknown> {
+  const paged = path.includes("per_page=100") && !path.startsWith("/notifications");
+  const load = async (url: string) =>
+    gh(async () => {
+      const { stdout } = await promisify(execFile)(
+        "gh",
+        [
+          "api",
+          "--hostname",
+          "github.com",
+          "--method",
+          "GET",
+          "-H",
+          "Accept: application/vnd.github.text+json",
+          ...(paged ? ["--include"] : []),
+          url,
+        ],
+        { timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
+      );
+      return stdout;
+    });
+  const raw = await load(path);
+  if (!paged) return JSON.parse(raw);
+  return latestPage(load, path, raw);
+}
+export async function latestPage(
+  load: (url: string) => Promise<string>,
+  path: string,
+  raw: string,
+) {
+  // GitHub orders these endpoints oldest first. Follow the last page number
+  // on the same fixed route, including the preceding page for a short tail.
+  function page(response: string) {
+    const split = response.match(/\r?\n\r?\n/);
+    if (!split) throw new Error("Missing response headers");
+    const headers = response.slice(0, split.index);
+    const last = Number(headers.match(/[?&]page=(\d+)[^>]*>;\s*rel="last"/i)?.[1] ?? 1);
+    return {
+      last,
+      items: z.array(z.unknown()).parse(JSON.parse(response.slice(split.index! + split[0].length))),
+    };
+  }
+  const first = page(raw);
+  if (first.last === 1) return first.items;
+  const at = async (n: number) => page(await load(path + "&page=" + n)).items;
+  const tail = await at(first.last);
+  const before = first.last === 2 ? first.items : await at(first.last - 1);
+  return [...before, ...tail].slice(-100);
 }
 const notification = z.object({
   id: z.string(),
   updated_at: z.string(),
   reason: z.string(),
   repository: z.object({ full_name: z.string() }),
-  subject: z.object({ title: z.string(), url: z.string().nullable(), type: z.string() }),
+  subject: z.object({
+    title: z.string(),
+    latest_comment_url: z.string().nullable().optional(),
+    url: z.string().nullable(),
+    type: z.string(),
+  }),
 });
 // A bounded read-only GraphQL batch avoids one request per notification.
 // Keep the notification reason if the account cannot read issue content.
@@ -171,7 +214,56 @@ async function previews(items: Item[]) {
     if (latest?.bodyText) item.body = latest.bodyText.slice(0, 300);
   });
 }
+const post = z.object({
+  user: z.object({ login: z.string() }).nullable(),
+  body_text: z.string().nullish(),
+  body: z.string().nullish(),
+  created_at: z.string().optional(),
+  submitted_at: z.string().nullable().optional(),
+  state: z.string().optional(),
+  path: z.string().optional(),
+  id: z.number().optional(),
+});
+function toMessage(m: z.infer<typeof post>): Message {
+  const heading = m.path ?? m.state?.replaceAll("_", " ");
+  return {
+    sender: m.user?.login ?? "GitHub",
+    time: Date.parse(m.submitted_at ?? m.created_at ?? ""),
+    body: [heading, m.body_text ?? m.body].filter(Boolean).join("\n").slice(0, 8000),
+  };
+}
 export function github(get = read): Source {
+  async function toItem(n: z.infer<typeof notification>): Promise<Item> {
+    const repo = n.repository.full_name;
+    const match = n.subject.url?.match(/\/(issues|pulls)\/(\d+)$/);
+    const path = match ? "/" + (match[1] === "pulls" ? "pull" : "issues") + "/" + match[2] : "";
+    const trigger = n.subject.latest_comment_url?.match(
+      /\/(issues\/comments|pulls\/comments|pulls\/\d+\/reviews)\/\d+$/,
+    )?.[0];
+    const other = n.subject.url?.match(
+      /\/(releases|commits|discussions|actions\/runs)\/([a-zA-Z0-9]+)$/,
+    );
+    let target = "https://github.com/" + repo + path;
+    if (other) {
+      const route = other[1] === "commits" ? "commit" : other[1];
+      if (route === "releases") {
+        const release = await get("/repos/" + repo + other[0]).catch(() => null);
+        const url = z.object({ html_url: z.string() }).safeParse(release).data?.html_url;
+        if (url?.startsWith(target + "/releases/")) target = url;
+      } else target += "/" + route + "/" + other[2];
+    }
+    return {
+      ...(trigger ? { trigger } : {}),
+      id: n.id + ":" + n.updated_at,
+      target,
+      place: repo + (match ? " #" + match[2] : ""),
+      time: Date.parse(n.updated_at),
+      title: n.subject.title,
+      sender: repo.split("/")[0] ?? "GitHub",
+      body: n.reason.replaceAll("_", " "),
+    };
+  }
+
   return {
     async list() {
       const items: Item[] = [];
@@ -179,47 +271,52 @@ export function github(get = read): Source {
         const rows = notification
           .array()
           .parse(await get("/notifications?per_page=100&page=" + page));
-        for (const n of rows) {
-          const repo = n.repository.full_name;
-          const match = n.subject.url?.match(/\/(issues|pulls)\/(\d+)$/);
-          const path = match
-            ? "/" + (match[1] === "pulls" ? "pull" : "issues") + "/" + match[2]
-            : "";
-          items.push({
-            id: n.id + ":" + n.updated_at,
-            target: "https://github.com/" + repo + path,
-            place: repo + (match ? " #" + match[2] : ""),
-            time: Date.parse(n.updated_at),
-            title: n.subject.title,
-            sender: repo.split("/")[0] ?? "GitHub",
-            body: n.reason.replaceAll("_", " "),
-          });
-        }
+        items.push(...(await Promise.all(rows.map(toItem))));
         if (rows.length < 100) break;
       }
       if (get === read) await previews(items).catch(() => undefined);
       return items;
     },
-    async history(target) {
+    async history(target, trigger) {
       const match = target.match(
-        /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)$/,
+        /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)$/,
       );
       if (!match) return [];
-      const path = "/repos/" + match[1] + "/issues/" + match[2];
-      const schema = z.object({
-        user: z.object({ login: z.string() }).nullable(),
-        body_text: z.string().nullable(),
-        created_at: z.string(),
-      });
-      const [first, comments] = await Promise.all([
-        get(path),
-        get(path + "/comments?per_page=100"),
+      const repo = "/repos/" + match[1],
+        issue = repo + "/issues/" + match[3],
+        pull = repo + "/pulls/" + match[3];
+      const paths = [issue + "/comments?per_page=100"];
+      if (match[2] === "pull")
+        paths.push(pull + "/reviews?per_page=100", pull + "/comments?per_page=100");
+      const [first, pages, extra] = await Promise.all([
+        get(issue),
+        Promise.all(
+          paths.map(async (path) =>
+            post
+              .array()
+              .parse(await get(path))
+              .map(toMessage),
+          ),
+        ),
+        trigger && /^\/(?:issues\/comments|pulls\/comments|pulls\/\d+\/reviews)\/\d+$/.test(trigger)
+          ? get(repo + trigger).catch(() => null)
+          : null,
       ]);
-      return [schema.parse(first), ...schema.array().parse(comments)].map((m) => ({
-        sender: m.user?.login ?? "GitHub",
-        body: m.body_text?.slice(0, 8000) ?? "",
-        time: Date.parse(m.created_at),
-      }));
+      const messages = pages
+        .flat()
+        .filter((m) => Number.isFinite(m.time))
+        .sort((a, b) => a.time - b.time)
+        .slice(-100);
+      const hit = post.safeParse(extra);
+      if (hit.success) {
+        const m = toMessage(hit.data);
+        if (
+          Number.isFinite(m.time) &&
+          !messages.some((x) => x.time === m.time && x.sender === m.sender && x.body === m.body)
+        )
+          messages.push(m);
+      }
+      return [toMessage(post.parse(first)), ...messages.sort((a, b) => a.time - b.time)];
     },
   };
 }
@@ -228,6 +325,6 @@ export default function plugin(bb: BbPluginApi) {
   const sources = { Agents: agents(bb), GitHub: github() };
   bb.rpc.register(contract, {
     list: ({ source }) => sources[source].list(),
-    history: ({ source, target }) => sources[source].history(target),
+    history: ({ source, target, trigger }) => sources[source].history(target, trigger),
   });
 }
