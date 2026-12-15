@@ -1,4 +1,4 @@
-import { drainQueue, idleBlockers, requireIdle } from "./switch-queue.ts";
+import { drainQueue, idleBlockers, requireIdle, unmovableQueueBlockers } from "./switch-queue.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { cp, lstat, rm } from "node:fs/promises";
 import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, ICONS_TAG, crewTag } from "../../contract/rpc.ts";
@@ -105,8 +105,11 @@ export function switchModelCommand(deps: CommandDeps) {
               options.json,
             );
           } catch (error) {
-            if (error instanceof MoveRefusal) return error.render(options.json);
-            if (error instanceof Refusal) throw error;
+            if (error instanceof Refusal) {
+              appendAbortHint(deps.store, source, error.blockers);
+              if (error instanceof MoveRefusal) return error.render(options.json);
+              throw error;
+            }
             if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
             const committed = Boolean(deps.store.pendingDelivery(source));
             if (options.abort && committed)
@@ -124,6 +127,16 @@ export function switchModelCommand(deps: CommandDeps) {
       });
     },
   });
+}
+
+function appendAbortHint(
+  store: CommandDeps["store"],
+  source: string,
+  blockers: Refusal["blockers"],
+) {
+  const first = blockers[0];
+  if (first && store.modelMove(source))
+    first.fix += `. To undo the pending move before editing, run bb captain switch-model --captain ${source} --abort`;
 }
 
 class MoveRefusal extends Refusal {
@@ -180,28 +193,28 @@ async function transfer(
   await ensureStorageRoot(deps);
   const from = registry.driveDir(source);
   if (!from || !(await lstat(from)).isDirectory()) throw new Error("Drive unavailable");
-  const [children, schedules] = await Promise.all([
-    listAllChildren(bb, source),
-    deps.routines.list(pending?.message ? pending.successor : source),
-  ]);
-  let crew = children;
   const inspect = async (thread: SourceThread) => {
-    // On retry, held source messages must stay recoverable by drainQueue.
-    const queued = pending
-      ? undefined
-      : (await threads.queuedMessages.list({ threadId: source })).length;
+    const [crew, schedules, rows] = await Promise.all([
+      listAllChildren(bb, source),
+      deps.routines.list(pending?.message ? pending.successor : source),
+      threads.queuedMessages.list({ threadId: source }),
+    ]);
+    // Ordinary held messages on retries are forwarded by drainQueue.
+    const queued = pending ? undefined : rows.length;
     const blockers = [
       ...(pending?.message && thread.archivedAt !== null
         ? []
         : idleBlockers(thread, "source", queued)),
+      ...unmovableQueueBlockers(source, rows),
       ...crewBlockers(crew),
       ...store.maintenanceBlockers(source),
     ];
     const warnings = routineWarnings(deps, source, from, schedules, blockers);
     if (!dry && blockers.length) throw new MoveRefusal(blockers, warnings);
-    return { blockers, warnings };
+    if (dry) appendAbortHint(store, source, blockers);
+    return { crew, schedules, report: { blockers, warnings } };
   };
-  const report = await inspect(old);
+  let { crew, schedules, report } = await inspect(old);
   if (dry)
     return {
       ...preview(
@@ -228,8 +241,7 @@ async function transfer(
       message = await prepareSuccessor(deps, source, threadId, name, target);
       await deps.routines.switchSchedules(source, source, false);
       await copyDrive(deps, old.projectId, from, to);
-      crew = await listAllChildren(bb, source);
-      await inspect(await threads.get({ threadId: source }));
+      ({ crew, report } = await inspect(await threads.get({ threadId: source })));
       store.bindMove(source, threadId, message, to);
       registry.switched(source, threadId);
     }
@@ -351,20 +363,18 @@ function routineWarnings(
 ) {
   const { store } = deps;
   const pending = store.modelMove(source);
-  const rows = pending && !pending.message ? store.routinesOf(source) : schedules;
-  const byId = new Map(schedules.map((r) => [r.id, r]));
+
   const warnings: string[] = [];
-  for (const r of rows) {
-    const schedule = byId.get(r.id);
-    const active = store.moveStep(source, `resume:${r.id}`) || schedule?.automation?.enabled;
+  for (const r of schedules) {
+    const active = store.moveStep(source, `resume:${r.id}`) || r.automation?.enabled;
     const unavailable =
-      !pending && schedule?.automationError && !("at" in r.schedule && r.schedule.at <= deps.now());
+      !pending && r.automationError && !("at" in r.schedule && r.schedule.at <= deps.now());
     if (unavailable)
       blockers.push({
-        reason: `Check Automation for routine ${r.id} before switching: ${schedule.automationError}`,
+        reason: `Check Automation for routine ${r.id} before switching: ${r.automationError}`,
         fix: "Repair or remove the routine first",
       });
-    const preview = drivePreview(r.instruction, from);
+    const preview = drivePreview(r.instruction, [from]);
     if (!preview) continue;
     const state = active ? "active" : unavailable ? "unknown" : "paused";
     const reason = `Routine ${r.id} (${state}) uses ${from}. Edit preview: ${preview}`;

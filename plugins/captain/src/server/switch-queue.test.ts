@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { queuedRow } from "../../test/test-host.ts";
-import { releasedFor, switchSession } from "../../test/tasks-v2-fake.ts";
+import { beforeBinding, releasedFor, switchSession } from "../../test/tasks-v2-fake.ts";
 
 const msg = (key: string) => queuedRow(key, "Review this", { kind: "plugin" });
 
@@ -163,4 +163,27 @@ test("quiet preflight names simultaneous thread and queue conditions", async () 
   const result = await move();
   for (const condition of ["status=active", "activeBackgroundAgentCount=2", "queuedMessageCount=3"])
     expect(result.stderr).toContain(condition);
+});
+
+test.each(["claimed", "retry", "held"])("pre-bind retry checks %s source rows", async (kind) => {
+  const { host, id, move, registry, store } = await beforeBinding();
+  const row = msg("qm_review");
+  if (kind === "claimed") Object.assign(row, { state: "claimed" });
+  if (kind === "retry") Object.assign(row, { payload: { kind: "retry" } });
+  host.queued.set(id, [row]);
+  const dry = await move(id, "--dry-run", "--json");
+  const live = await move();
+  expect(JSON.parse(dry.stdout!).results[0].blockers).toHaveLength(kind === "held" ? 0 : 1);
+  if (kind === "held") {
+    expect(live.exitCode, live.stderr).toBe(0);
+    expect(registry.byName("Plugins")?.threadId).not.toBe(id);
+    return;
+  }
+  expect(live.exitCode).toBe(1);
+  expect(live.stderr).toContain("qm_review");
+  expect(live.stderr).toContain(kind);
+  expect(live.stderr).toContain("--abort");
+  expect(store.modelMove(id)?.message).toBeNull();
+  expect(host.queued.get(id)).toEqual([row]);
+  expect(registry.byName("Plugins")?.threadId).toBe(id);
 });

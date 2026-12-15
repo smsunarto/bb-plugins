@@ -3,6 +3,7 @@ import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
 export const OWNER_TABLES = [
+  "captain_predecessors",
   "captain_repos",
   "crew_roles",
   "asks",
@@ -35,6 +36,10 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
   };
   return {
     moveStep,
+    predecessorIds: (id: string) =>
+      all<{ former_id: string }>("SELECT former_id FROM captain_predecessors WHERE captain_id=?", [
+        id,
+      ]).map((row) => row.former_id),
     markMoveStep: (source: string, step: string) => {
       run("INSERT OR IGNORE INTO model_move_steps VALUES(?,?)", [source, step]);
     },
@@ -86,6 +91,17 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           throw new Error("Captain changed during switch");
         for (const table of OWNER_TABLES)
           run(`UPDATE ${table} SET captain_id=? WHERE captain_id=?`, [successor, source]);
+        // Abort transferred the history back to its original owner. Drop only its self-entry.
+        if (message === null)
+          run("DELETE FROM captain_predecessors WHERE captain_id=? AND former_id=?", [
+            successor,
+            successor,
+          ]);
+        else
+          run("INSERT INTO captain_predecessors(captain_id,former_id) VALUES(?,?)", [
+            successor,
+            source,
+          ]);
         for (const table of ["captain_icons", "served_instructions"])
           run(`UPDATE ${table} SET thread_id=? WHERE thread_id=?`, [successor, source]);
         // Running crew get the new Drive path through the normal instruction diff.
@@ -154,6 +170,8 @@ export function switchTables(db: Database) {
    CREATE TABLE IF NOT EXISTS model_move_steps (
     source TEXT NOT NULL REFERENCES model_moves(source) ON DELETE CASCADE,
     step TEXT NOT NULL, PRIMARY KEY(source,step));
+   CREATE TABLE IF NOT EXISTS captain_predecessors (
+    captain_id TEXT NOT NULL, former_id TEXT NOT NULL, PRIMARY KEY(captain_id,former_id));
    CREATE TABLE IF NOT EXISTS model_deliveries (
     source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT NOT NULL);`);
   const ops = sqlOps(db);

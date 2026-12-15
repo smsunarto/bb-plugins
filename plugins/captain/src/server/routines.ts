@@ -1,5 +1,5 @@
-import { resolveDrivePath } from "./drive.ts";
 import { dirname } from "node:path";
+import { resolveDrivePath } from "./drive.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import type { z } from "zod";
@@ -282,25 +282,41 @@ function parseFields(
   return parsed.data;
 }
 
-// A sibling thread root can remain in paused prose after a move.
-export function drivePreview(text: string, root: string) {
-  const preview = text.replaceAll(root + "/", "drive:");
+// Match literal roots without treating storage directory names as regular expressions.
+export function drivePreview(text: string, roots: readonly string[]) {
+  let preview = text;
+  for (const root of roots) {
+    preview = preview
+      .replaceAll(root + "/", (match, offset: number, input: string) => {
+        const tail = input.slice(offset + match.length);
+        return rootReplacement(tail) ?? "drive:";
+      })
+      .replaceAll(
+        root,
+        (match, offset: number, input: string) =>
+          rootReplacement(input.slice(offset + match.length)) ?? match,
+      );
+  }
   return preview === text ? undefined : preview;
+}
+
+function rootReplacement(tail: string) {
+  if (/^\.(?:$|[\s"'\x60<>()[\]{},;!?])/u.test(tail)) return "drive:./";
+  return /^(?:$|[\s"'\x60<>()[\]{},;!?])/u.test(tail) ? "drive:." : undefined;
 }
 
 function routinePreview(c: Ctx, routine: Routine) {
   const root = c.driveDir(routine.captainId);
-  if (!root) return {};
-  const prefix = dirname(root) + "/";
-  const preview = routine.instruction
-    .split(prefix)
-    .map((part, i) => {
-      if (!i) return part;
-      const match = /^thr_[\w-]+\//u.exec(part);
-      return match ? "drive:" + part.slice(match[0].length) : prefix + part;
-    })
-    .join("");
-  return preview === routine.instruction ? {} : { drivePreview: preview };
+  if (!root || !routine.instruction.includes(dirname(root) + "/")) return {};
+  const roots = [
+    root,
+    ...c.store
+      .predecessorIds(routine.captainId)
+      .map((id) => c.driveDir(id))
+      .filter((dir): dir is string => dir !== null),
+  ];
+  const preview = drivePreview(routine.instruction, roots);
+  return preview === undefined ? {} : { drivePreview: preview };
 }
 
 async function view(c: Ctx, routine: Routine): Promise<RoutineView> {
@@ -678,6 +694,8 @@ async function fire(
         (_, token: string) => {
           const root = c.driveDir(routine.captainId);
           if (!root) throw new Error("Drive unavailable");
+          if (token === "." || token === "./") return root;
+          if (token === "./.") return root + ".";
           // Leave sentence punctuation outside the path, preserving ".." for validation.
           const period = /[^./]\.$/u.test(token);
           return period

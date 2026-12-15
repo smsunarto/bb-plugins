@@ -85,9 +85,13 @@ async function copyMessage(
   store.recordForward(source, { ...entry, copy: copy.id });
 }
 
-function checkRows(rows: Row[]) {
-  if (rows.some((row) => row.state === "claimed" || row.payload?.kind === "retry"))
-    throw new Error("Wait for claimed messages and retries to finish");
+export function unmovableQueueBlockers(threadId: string, rows: readonly Row[]) {
+  return rows
+    .filter((row) => row.state === "claimed" || row.payload?.kind === "retry")
+    .map((row) => ({
+      reason: `Thread ${threadId} queued message ${row.id} state=${row.state}${row.payload?.kind === "retry" ? " payload.kind=retry" : ""}`,
+      fix: "Wait for claimed messages and retries to finish",
+    }));
 }
 
 export async function drainQueue(
@@ -101,7 +105,8 @@ export async function drainQueue(
   const queue = bb.sdk.threads.queuedMessages;
   if (!archived) await requireIdle(deps, from, from === source ? "source" : "successor");
   const rows = [...(await queue.list({ threadId: from }))];
-  checkRows(rows);
+  const blockers = unmovableQueueBlockers(from, rows);
+  if (blockers.length) throw new Refusal(blockers);
   await resumeForward(deps, source, from, to, rows);
   for (const row of rows) {
     if (row.id !== heldId && !row.systemNotice?.kind.startsWith("ownership-"))

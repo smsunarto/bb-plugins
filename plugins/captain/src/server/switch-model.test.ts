@@ -653,3 +653,61 @@ test("preview active and paused literals, preserve custom prose and resolve agai
     "Read drive:briefs/foo.md",
   );
 });
+
+test.each(["active", "paused", "enabled during copy"])(
+  "standalone Drive root in a routine that is %s",
+  async (mode) => {
+    const { host, id, store, auto, move, registry } = await switchSession();
+    const row = store.routinesOf(id)[0]!;
+    const root = join(host.storageRoot, id);
+    const instruction = `cd "${root}" && cat NOTES.md`;
+    host.bb.storage
+      .database()
+      .prepare("UPDATE routines SET instruction=? WHERE id=?")
+      .run(instruction, row.id);
+    const automation = auto(row);
+    automation.enabled = mode === "active";
+    if (mode === "enabled during copy")
+      host.projectRead.wait = async () => {
+        automation.enabled = true;
+      };
+    const dry = JSON.parse((await move(id, "--dry-run", "--json")).stdout!).results[0];
+    expect(dry.blockers).toHaveLength(mode === "active" ? 1 : 0);
+    expect(JSON.stringify(dry)).toContain("drive:.");
+    const result = await move();
+    expect(result.exitCode, result.stderr).toBe(mode === "paused" ? 0 : 1);
+    expect(mode === "paused" ? result.stdout : result.stderr).toContain('cd "drive:."');
+    expect(registry.byName("Plugins")?.threadId === id).toBe(mode !== "paused");
+    expect(store.routine(row.id)?.instruction).toBe(instruction);
+    if (mode === "enabled during copy") {
+      expect(result.stderr).toContain("--abort");
+      expect(store.modelMove(id)?.message).toBeNull();
+    }
+  },
+);
+
+test("preview follows chained ownership and drops only the aborted move", async () => {
+  const { host, id, store } = await switchSession();
+  const b = "thr_second",
+    c = "thr_third";
+  const root = (key: string) => join(host.storageRoot, key);
+  const other = root("thr_other") + "/b";
+  const row = store.routinesOf(id)[0]!;
+  host.bb.storage
+    .database()
+    .prepare("UPDATE routines SET instruction=? WHERE id=?")
+    .run(`Read ${root(id)}/a ${root(b)}/b ${root(c)}/c ${other}`, row.id);
+  const preview = () => host.server.routines.drivePreview(store.routine(row.id)!).drivePreview;
+  expect(preview()).toBe(`Read drive:a ${root(b)}/b ${root(c)}/c ${other}`);
+  store.startMove(id, b, "{}", []);
+  store.bindMove(id, b, "held", root(b));
+  store.finishMove(id, "commit");
+  store.startMove(b, c, "{}", []);
+  store.bindMove(b, c, "held", root(c));
+  expect(preview()).toBe(`Read drive:a drive:b drive:c ${other}`);
+  store.bindMove(c, b, null, root(b));
+  store.finishMove(b, "abort");
+  expect(store.predecessorIds(b)).toEqual([id]);
+  expect(store.predecessorIds(c)).toEqual([]);
+  expect(preview()).toBe(`Read drive:a drive:b ${root(c)}/c ${other}`);
+});

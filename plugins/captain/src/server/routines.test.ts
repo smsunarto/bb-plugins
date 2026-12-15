@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
-import type { RoutineOwner } from "./routines.ts";
+import { drivePreview, type RoutineOwner } from "./routines.ts";
 import {
   captainHost,
   captainSession,
@@ -1093,14 +1093,17 @@ test.each([true, false])(
 
 test("Drive tokens resolve only in the wake and invalid neighbors prevent delivery", async () => {
   const { create, host, captainId, fire, store } = await routineHost();
-  const instruction = "Read `drive:briefs/daily.md` and drive:second.md.";
+  const instruction =
+    'Read `drive:briefs/daily.md` and drive:second.md. Roots "drive:." "drive:./" Check drive:./.';
   const r = await create({ instruction });
   expect((await fire(r)).state).toBe("sent");
   const text = routineSends(host, captainId)[0]!.text;
   expect(text).toContain(host.storageRoot + "/" + captainId + "/briefs/daily.md");
   expect(text).toContain(host.storageRoot + "/" + captainId + "/second.md.");
+  const root = host.storageRoot + "/" + captainId;
+  expect(text).toContain(`Roots "${root}" "${root}" Check ${root}.`);
   expect(store.routine(r.id)?.instruction).toBe(instruction);
-  for (const path of ["../escape.md", "/absolute.md"]) {
+  for (const path of ["..", "../escape.md", "/absolute.md"]) {
     const bad = await create({ name: path, instruction: instruction + " drive:" + path });
     expect(await fire(bad)).toMatchObject({
       state: "skipped",
@@ -1108,4 +1111,17 @@ test("Drive tokens resolve only in the wake and invalid neighbors prevent delive
     });
   }
   expect(routineSends(host, captainId)).toHaveLength(1);
+});
+
+test("Drive previews distinguish a standalone root, punctuation and longer sibling IDs", () => {
+  const root = "/storage/thr_1";
+  expect(
+    drivePreview(
+      `cd "${root}" && cat "${root}/" Check ${root}. Read ${root}/abc.md and ${root}0/file`,
+      [root],
+    ),
+  ).toBe(
+    'cd "drive:." && cat "drive:." Check drive:./. Read drive:abc.md and /storage/thr_10/file',
+  );
+  expect(drivePreview(root + "0/file", [root])).toBeUndefined();
 });
