@@ -33,6 +33,8 @@ export default function Popup({
   editorRef,
   closing,
   dismiss: beginExit,
+  error,
+  submit: trackSubmission,
   close,
 }: {
   draftKey: string;
@@ -40,37 +42,34 @@ export default function Popup({
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
-  close: (restore: boolean) => void;
+  error: string | null;
+  submit: (send: () => Promise<{ threadId: string }>) => Promise<{ threadId: string } | undefined>;
+  close: () => void;
 }) {
   const titleId = useId();
   const navigate = useBbNavigate();
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
-  const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const sheet = useMediaQuery("(max-width: 767px), (pointer: coarse)");
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   async function submit(request: NewThreadRequest) {
-    setError(null);
     setSending(true);
     try {
-      const result = await start.mutate(request);
-      close(false);
-      navigate.toThread(result.threadId);
-    } catch (cause) {
+      const result = await trackSubmission(() => start.mutate(request));
+      if (result) navigate.toThread(result.threadId);
+    } finally {
       setSending(false);
-      setError(cause instanceof Error ? cause.message : "Could not start the thread.");
-      throw cause;
     }
   }
   function dismiss(open: boolean) {
     if (open || sending || closing) return;
-    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
+    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close();
     else beginExit();
   }
   useEffect(() => {
     if (!closing) return;
-    const timer = window.setTimeout(() => close(true), 100);
+    const timer = window.setTimeout(() => close(), 100);
     return () => window.clearTimeout(timer);
   }, [closing, close]);
   const content = (

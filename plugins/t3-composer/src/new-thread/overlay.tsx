@@ -2,6 +2,7 @@ import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewpor
 import { getMediaQuerySnapshot, subscribeMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import type {
+  ComposerDraftSnapshot,
   ComposerSelection,
   PluginComposerApi,
   PluginCommandContext,
@@ -22,12 +23,21 @@ export function openNewThread({ projectId, navigate }: PluginCommandContext) {
   if (unhandled) navigate.toCompose({ projectId: projectId ?? undefined, focusPrompt: true });
 }
 
+function newDraftKey() {
+  return "t3-composer:new-thread:" + crypto.getRandomValues(new Uint32Array(4)).join("-");
+}
+
+type Submission = {
+  detached: boolean;
+  draft?: ComposerDraftSnapshot;
+};
+
 export function NewThreadOverlay() {
   // The overlay lives for the tab. Keep its SDK storage key and destination
   // together across popup unmounts, independent of other windows.
-  const [draftKey] = useState(
-    () => "t3-composer:new-thread:" + crypto.getRandomValues(new Uint32Array(4)).join("-"),
-  );
+  const [draftKey, setDraftKey] = useState(newDraftKey);
+  const submission = useRef<Submission | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [selection, setSelection] = useState<ComposerSelection | null>(null);
   const composer = useRef<PluginComposerApi>(null);
   const editorRef = useRef<HTMLElement>(null);
@@ -75,7 +85,12 @@ export function NewThreadOverlay() {
       const { projectId, source } = event.detail;
       const opener = event.detail.opener ?? document.activeElement;
       function show(component: PopupComponent) {
+        // A late SDK clear or failed-send restore still targets the old key.
+        const previous = submission.current;
+        const fork = previous?.detached;
+        if (fork) submission.current = null;
         flushSync(() => {
+          if (fork) setDraftKey(newDraftKey());
           // A hardware keyboard can reopen a touch sheet mid-dismissal.
           setPhase(
             source === "command" || !getMediaQuerySnapshot(POINTER_COARSE_QUERY)
@@ -91,6 +106,7 @@ export function NewThreadOverlay() {
               },
           );
         });
+        if (fork && previous.draft) composer.current?.replace(previous.draft);
       }
       if (Popup) return show(Popup);
       cancel();
@@ -122,7 +138,12 @@ export function NewThreadOverlay() {
       if (!compact()) return;
       cancel();
       const current = composer.current;
-      if (current) setSelection(current.isEmpty ? null : current.selection);
+      const sending = submission.current;
+      if (sending && !sending.detached) {
+        sending.detached = true;
+        if (current && !current.isEmpty) sending.draft = current.draft;
+      }
+      if (current) setSelection(current.isEmpty && !sending ? null : current.selection);
       setRequest(null);
     });
     window.addEventListener(eventName, open);
@@ -144,11 +165,33 @@ export function NewThreadOverlay() {
           closing={phase === "closing"}
           dismiss={() => setPhase("closing")}
           seed={selection ?? { projectId: request.projectId ?? undefined }}
-          close={(restore) => {
+          error={error}
+          submit={async (send) => {
+            const owner: Submission = { detached: false };
+            submission.current = owner;
+            setError(null);
+            try {
+              const result = await send();
+              if (submission.current !== owner) return;
+              setSelection(null);
+              if (owner.detached) return;
+              setRequest(null);
+              return result;
+            } catch (cause) {
+              const message =
+                cause instanceof Error ? cause.message : "Could not start the thread.";
+              setError(owner.detached ? "Previous thread: " + message : message);
+              throw cause;
+            } finally {
+              if (submission.current === owner) submission.current = null;
+            }
+          }}
+          close={() => {
+            setError(null);
             const current = composer.current;
-            setSelection(restore && current && !current.isEmpty ? current.selection : null);
+            setSelection(current && !current.isEmpty ? current.selection : null);
             setRequest(null);
-            if (restore) request.opener?.focus({ preventScroll: true });
+            request.opener?.focus({ preventScroll: true });
           }}
         />
       </PopupComposer.Provider>

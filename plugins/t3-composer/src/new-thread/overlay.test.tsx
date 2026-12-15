@@ -58,7 +58,18 @@ function TestComposer(props: NewThreadComposerProps) {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, [key]);
-  const handle = useMemo(() => ({ selection, isEmpty: !text }), [selection, text]);
+  const handle = useMemo(
+    () => ({
+      selection,
+      isEmpty: !text,
+      draft: { text, mentions: [], attachments: [] },
+      replace(next: { text: string }) {
+        setText(next.text);
+        localStorage.setItem(key, next.text);
+      },
+    }),
+    [selection, text, key],
+  );
   const send = async () => {
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
@@ -360,7 +371,7 @@ it("routes the New thread command bound to Mod+N to compose at 390px", async () 
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("closes on rotation and restores the desktop draft and destination on demand", async () => {
+function rotatingViewport() {
   const viewport = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", (query: string) =>
     query === COMPACT_VIEWPORT_QUERY
@@ -373,6 +384,51 @@ it("closes on rotation and restores the desktop draft and destination on demand"
       viewport.dispatchEvent(new Event("change"));
     });
   }
+  return resize;
+}
+
+it.each(["resolve", "reject"])(
+  "keeps the reopened popup when the previous send settles (%s)",
+  async (outcome) => {
+    const rotate = rotatingViewport();
+    const open = await mount();
+    await open();
+    fireEvent.click(await screen.findByText("proj_a"));
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "First draft" } });
+    let settle!: () => void;
+    mutate.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        settle = () =>
+          outcome === "resolve"
+            ? resolve({ threadId: "thr_done" })
+            : reject(new Error("Machine offline"));
+      }),
+    );
+    fireEvent.click(screen.getByText("Send"));
+    expect(mutate).toHaveBeenCalledOnce();
+    rotate(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rotate(false);
+    await open();
+    const prompt = await screen.findByDisplayValue("First draft");
+    fireEvent.change(prompt, { target: { value: "Second draft" } });
+    await act(async () => {
+      settle();
+    });
+    expect(toThread).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("Second draft")).toBe(prompt);
+    expect(screen.getByText("proj_b")).toBeTruthy();
+    if (outcome === "reject")
+      expect(screen.getByRole("alert").textContent).toContain("Machine offline");
+    fireEvent.click(screen.getByLabelText("Close"));
+    await open();
+    expect(await screen.findByDisplayValue("Second draft")).toBeTruthy();
+    expect(screen.getByText("proj_b")).toBeTruthy();
+  },
+);
+
+it("closes on rotation and restores the desktop draft and destination on demand", async () => {
+  const resize = rotatingViewport();
   const open = await mount();
   await open();
   fireEvent.click(await screen.findByText("proj_a"));
