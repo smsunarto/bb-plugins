@@ -25,6 +25,18 @@ export function budget(level: number) {
     stale: level >= 4,
   };
 }
+// A coalesced read belongs to the cache. Each waiter can leave independently.
+function sharedData(d: Data, stop: AbortSignal) {
+  return new Data(d.bb, AbortSignal.any([stop, AbortSignal.timeout(30000)]), d.background);
+}
+function join<T>(pending: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    void pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 export class Binding {
   revision: string = crypto.randomUUID();
   history: { from: string; time: number; ids: string[]; workflowChanged: boolean }[] = [];
@@ -51,7 +63,7 @@ export class Binding {
   private loadingMap?: Promise<Workflow>;
   loadMap(d: Data) {
     const generation = this.invalidations;
-    return (this.loadingMap ??= d
+    this.loadingMap ??= sharedData(d, this.stop)
       .call("dataStateMap", this.scope)
       .then((map) => {
         if (generation !== this.invalidations) fail("unavailable");
@@ -59,7 +71,8 @@ export class Binding {
       })
       .finally(() => {
         if (generation === this.invalidations) this.loadingMap = undefined;
-      }));
+      });
+    return join(this.loadingMap, d.signal);
   }
   reconciled?: string;
   full = 0;
@@ -69,7 +82,10 @@ export class Binding {
   retry = 0;
   problem?: "invalid_state_map" | "unauthorized";
   truncated = false;
-  constructor(readonly scope: Scope) {}
+  constructor(
+    readonly scope: Scope,
+    private readonly stop: AbortSignal,
+  ) {}
   confirmLink(issueId: string, id: string, row: Attachment | null) {
     if (row) this.links.set(id, row);
     else this.links.delete(id);
@@ -181,7 +197,7 @@ class Organization {
   loadTeams(d: Data) {
     if (this.rows && Date.now() - this.teams < minute) return Promise.resolve(this.rows);
     const generation = this.resets;
-    return (this.loadingTeams ??= d
+    this.loadingTeams ??= sharedData(d, this.stop)
       .pages("dataTeams", { organizationId: this.organizationId })
       .then((rows) => {
         if (generation !== this.resets) fail("unavailable");
@@ -200,7 +216,8 @@ class Organization {
       })
       .finally(() => {
         if (generation === this.resets) this.loadingTeams = undefined;
-      }));
+      });
+    return join(this.loadingTeams, d.signal);
   }
   level = 0;
   lastLimit = 0;
@@ -210,7 +227,24 @@ class Organization {
   nextCold = 0;
   retry = 0;
   busy = false;
-  constructor(readonly organizationId: string) {}
+  constructor(
+    readonly organizationId: string,
+    private readonly stop: AbortSignal,
+  ) {}
+  reconcileGap() {
+    // A high first sequence may be a subscriber reload or a missed delivery.
+    // Cold bindings already have a full scan scheduled.
+    let affected = false;
+    for (const b of this.bindings.values()) {
+      if (!this.seq && !b.full) continue;
+      b.markUncertain(true);
+      affected = true;
+    }
+    if (affected) {
+      this.linkFull = 0;
+      this.linkGeneration++;
+    }
+  }
   checkGrant(actor: string, scopes: string[]) {
     const grant = JSON.stringify([actor, [...scopes].sort()]);
     if (this.grant && this.grant !== grant) this.reset();
@@ -310,7 +344,7 @@ export class Cache {
   organization(id: string) {
     let org = this.orgs.get(id);
     if (!org) {
-      org = new Organization(id);
+      org = new Organization(id, this.stop.signal);
       this.orgs.set(id, org);
     }
     return org;
@@ -319,7 +353,7 @@ export class Cache {
     const org = this.organization(scope.organizationId);
     let b = org.bindings.get(scope.teamId);
     if (!b) {
-      b = new Binding(scope);
+      b = new Binding(scope, this.stop.signal);
       org.bindings.set(scope.teamId, b);
       org.linkFull = 0;
       this.tick();
@@ -335,13 +369,7 @@ export class Cache {
         org.renewal = 0;
         org.seq = 0;
       }
-      // The publisher retains its sequence across subscriber reloads.
-      // Only a gap after our first delivery proves we missed a batch.
-      if (org.seq > 0 && seq !== org.seq + 1) {
-        for (const binding of org.bindings.values()) binding.markUncertain(true);
-        org.linkFull = 0;
-        org.linkGeneration++;
-      }
+      if (org.epoch === feedEpoch && seq !== org.seq + 1) org.reconcileGap();
       org.epoch = feedEpoch;
       org.seq = Math.max(org.seq, seq);
       for (const c of changes) {

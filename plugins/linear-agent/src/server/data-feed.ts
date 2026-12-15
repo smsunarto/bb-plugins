@@ -17,58 +17,72 @@ const payload = z.object({
  * The subscriber checks the linear-agent caller on linearDataChanged. */
 export function dataFeed(bb: BbPluginApi, store: Store) {
   const feedEpoch = crypto.randomUUID();
-  type Subscriber = { seq: number; tail: Promise<unknown> };
+  type Subscriber = {
+    org: string;
+    pluginId: string;
+    seq: number;
+    pending: Map<string, z.infer<typeof change>>;
+    inFlight: boolean;
+    overflowed: boolean;
+  };
   const subscribers = new Map<string, Map<string, Subscriber>>();
-  const pending = new Map<string, z.infer<typeof change>>();
+  const ready = new Set<Subscriber>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   bb.onDispose(() => {
     clearTimeout(timer);
-    pending.clear();
+    ready.clear();
     subscribers.clear();
   });
-  function flush() {
-    timer = undefined;
-    const batches = new Map<string, z.infer<typeof change>[]>();
-    for (const item of pending.values()) {
-      const batch = batches.get(item.organizationId) ?? [];
-      batch.push(item);
-      batches.set(item.organizationId, batch);
-    }
-    pending.clear();
-    for (const [org, changes] of batches) {
-      const listeners = subscribers.get(org);
-      if (!listeners) continue;
-      for (const [pluginId, listener] of listeners) {
-        const seq = ++listener.seq;
-        listener.tail = listener.tail
-          .then(() => {
-            if (!subscribers.has(org) || !store.installation(org)) return;
-            return bb.sdk.plugins.callRpc({
-              pluginId,
-              method: "linearDataChanged",
-              input: { feedEpoch, seq, changes },
-              outputSchema: z.unknown(),
-              signal: AbortSignal.timeout(5000),
-            });
-          })
-          .catch(() => bb.log.debug("Linear change notification missed"));
+  async function drain(listener: Subscriber) {
+    const { org, pluginId, pending } = listener;
+    if (listener.inFlight) return;
+    while (pending.size && subscribers.has(org)) {
+      const changes = [...pending.values()];
+      pending.clear();
+      // Skip a sequence to force reconciliation if any hint was discarded.
+      listener.seq += listener.overflowed ? 2 : 1;
+      listener.overflowed = false;
+      listener.inFlight = true;
+      try {
+        if (!store.installation(org)) return;
+        await bb.sdk.plugins.callRpc({
+          pluginId,
+          method: "linearDataChanged",
+          input: { feedEpoch, seq: listener.seq, changes },
+          outputSchema: z.unknown(),
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        bb.log.debug("Linear change notification missed");
+      } finally {
+        listener.inFlight = false;
       }
     }
+  }
+  function flush() {
+    timer = undefined;
+    for (const listener of ready) void drain(listener);
+    ready.clear();
   }
   return {
     subscribe(org: string, plugin: string) {
       const set = subscribers.get(org) ?? new Map<string, Subscriber>();
-      if (!set.has(plugin)) set.set(plugin, { seq: 0, tail: Promise.resolve() });
+      if (!set.has(plugin))
+        set.set(plugin, {
+          org,
+          pluginId: plugin,
+          seq: 0,
+          pending: new Map(),
+          inFlight: false,
+          overflowed: false,
+        });
       subscribers.set(org, set);
       return { feedEpoch };
     },
     append(event: NewEvent) {
-      if (
-        !event.organizationId ||
-        !subscribers.has(event.organizationId) ||
-        !change.shape.entity.safeParse(event.type).success
-      )
-        return;
+      if (!event.organizationId) return;
+      const listeners = subscribers.get(event.organizationId);
+      if (!listeners || !change.shape.entity.safeParse(event.type).success) return;
       const body = payload.safeParse(JSON.parse(event.payload));
       if (!body.success) return;
       const d = body.data.data;
@@ -80,7 +94,12 @@ export function dataFeed(bb: BbPluginApi, store: Store) {
         issueId: d.issueId ?? d.issue?.id ?? null,
       });
       if (!item.success) return;
-      pending.set(JSON.stringify(item.data), item.data);
+      const key = JSON.stringify(item.data);
+      for (const listener of listeners.values()) {
+        if (listener.pending.size >= 500 && !listener.pending.has(key)) listener.overflowed = true;
+        else listener.pending.set(key, item.data);
+        ready.add(listener);
+      }
       timer ??= setTimeout(flush, 50);
     },
   };

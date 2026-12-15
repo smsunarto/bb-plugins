@@ -279,17 +279,25 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
   ) {
     const invalidations = b.invalidations;
     const query = f.kind === "children" ? { parentId: f.parentTaskId } : { ids: f.taskIds };
-    const [fresh, map] = await Promise.all([
-      d.pages("dataIssues", { ...scope, ...query }),
-      workflow(),
-    ]);
-    if (invalidations !== b.invalidations) fail(i.cursor ? "stale_cursor" : "warming", 2000);
-    const rows =
-      f.kind === "ids"
-        ? requestedIssues(scope, new Set(f.taskIds), new Map(), fresh)
-        : fresh.filter((row) => !row.archivedAt && !row.trashed);
-    const items = projectTasks(scope, rows, map, f);
-    return page("listTasks", i, items, snapshot(), false, overflowRevision(rows, new Map()));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = b.revision;
+      const [fresh, map] = await Promise.all([
+        d.pages("dataIssues", { ...scope, ...query }),
+        workflow(),
+      ]);
+      if (invalidations !== b.invalidations) fail(i.cursor ? "stale_cursor" : "warming", 2000);
+      if (revision !== b.revision) {
+        if (i.cursor) fail("stale_cursor");
+        continue;
+      }
+      const rows =
+        f.kind === "ids"
+          ? requestedIssues(scope, new Set(f.taskIds), new Map(), fresh)
+          : fresh.filter((row) => !row.archivedAt && !row.trashed);
+      const items = projectTasks(scope, rows, map, f);
+      return page("listTasks", i, items, snapshot(), false, overflowRevision(rows, new Map()));
+    }
+    fail("stale_cursor");
   }
   const { comments, links, live } = details(cache, d, scope);
 

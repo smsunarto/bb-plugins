@@ -1,3 +1,4 @@
+import { dataFeed } from "../src/server/data-feed.ts";
 import { dataContract } from "../src/server/data-contract.ts";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
@@ -431,3 +432,65 @@ test("plugin-only subscription coalesces verified events, tolerates a failed sub
       }),
     );
 });
+
+test.each([false, true])(
+  "slow feed subscriber coalesces batches and signals overflow (%s)",
+  async (overflow) => {
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const received: unknown[] = [];
+    const { bb, harness, store } = await loadPlugin({
+      sdk: {
+        plugins: {
+          callRpc: async ({ input }) => {
+            received.push(input);
+            await slow;
+            return null as never;
+          },
+        },
+      },
+    });
+    disposers.push(() => harness.lifecycle.dispose());
+    seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
+    const feed = dataFeed(bb, store);
+    feed.subscribe("org-1", "consumer");
+    const append = (id: string) =>
+      feed.append({
+        deliveryId: id,
+        bodySha256: "",
+        type: "Issue",
+        action: "update",
+        organizationId: "org-1",
+        agentSessionId: null,
+        webhookTimestamp: T0,
+        receivedAt: T0,
+        payload: JSON.stringify({ data: { id } }),
+        hookdeckEventId: null,
+        hookdeckAttempt: null,
+      });
+    vi.useFakeTimers();
+    try {
+      append("first");
+      await vi.advanceTimersByTimeAsync(50);
+      for (let i = 0; i < 10; i++) {
+        append("same");
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      if (overflow) for (let i = 0; i < 550; i++) append(String(i));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(received).toHaveLength(1);
+      release();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(received).toHaveLength(2);
+      expect(received[1]).toMatchObject({
+        seq: overflow ? 3 : 2,
+        changes: expect.arrayContaining([expect.objectContaining({ id: "same" })]),
+      });
+      expect(received[1]).toHaveProperty("changes.length", overflow ? 500 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

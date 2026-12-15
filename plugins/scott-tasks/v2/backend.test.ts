@@ -1,3 +1,4 @@
+import { Data } from "./data";
 import samples from "../shared/v2-fixtures/methods.json";
 import { stateMap } from "../../linear-agent/src/server/state-map";
 import { isStaleTasksCursor } from "../../captain/src/server/tasks-client";
@@ -479,7 +480,7 @@ test("children and status/ID intersections, parent join and B7", async () => {
 });
 test("watch overflow and expiry, four rate budget steps", async () => {
   vi.useFakeTimers();
-  const b = new Binding(scope);
+  const b = new Binding(scope, new AbortController().signal);
   const since = b.revision;
   b.change(Array.from({ length: 501 }, () => crypto.randomUUID()));
   const signal = new AbortController().signal;
@@ -1878,8 +1879,9 @@ test("first sequence after Tasks reload adopts the running feed without cooling 
   expect(org.bindings.get(teamId)?.dirty.has(taskId)).toBe(true);
   for (const b of org.bindings.values()) {
     expect(b.full).toBeGreaterThan(0);
-    expect(b.uncertain).toBeUndefined();
+    expect(b.uncertain).toBeDefined();
   }
+  expect(org.linkFull).toBe(0);
   await send(45);
   for (const b of org.bindings.values()) {
     expect(b.full).toBeGreaterThan(0);
@@ -1916,3 +1918,94 @@ test("a link scan started before a sequence gap cannot certify the index", async
   expect(scans).toBe(2);
   expect(org?.linkFull).toBeGreaterThan(0);
 });
+
+test.each(["children", "ids"] as const)(
+  "a superseded %s query retries once and refuses a second race",
+  async (kind) => {
+    const { warm, call, replies } = setup();
+    await warm();
+    let seq = 0;
+    const notify = () =>
+      call(
+        "linearDataChanged",
+        { feedEpoch: epoch, seq: ++seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+        "linear-agent",
+      );
+    await notify();
+    const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
+    const filter =
+      kind === "children"
+        ? { kind, parentTaskId: taskId }
+        : { kind, taskIds: [child.id], statuses: ["todo"] };
+    const args = sample("listTasks", { filter });
+    let reads = 0;
+    replies.dataIssues = async () => {
+      if (++reads === 2) return ok(page([child]));
+      await notify();
+      return ok(page([]));
+    };
+    expect(await call("v2ListTasks", args)).toMatchObject({
+      items: [{ id: child.id }],
+      snapshot: { complete: true, freshness: "current" },
+    });
+    expect(reads).toBe(2);
+    expect(await call("v2ListTasks", args)).toMatchObject({ error: { code: "stale_cursor" } });
+    expect(reads).toBe(4);
+  },
+);
+test("a webhook during a targeted continuation rejects that cursor without retry", async () => {
+  const { warm, call, replies } = setup();
+  await warm();
+  const notify = (seq: number) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+  await notify(1);
+  const args = sample("listTasks", {
+    limit: 1,
+    filter: { kind: "children", parentTaskId: taskId },
+  });
+  const rows = [1, 2].map(() => ({ ...issue, id: crypto.randomUUID(), parent: { id: taskId } }));
+  let reads = 0;
+  replies.dataIssues = async () => {
+    if (++reads === 2) await notify(2);
+    return ok(page(rows));
+  };
+  const first = contract.listTasks.output.parse(await call("v2ListTasks", args));
+  if (!first.ok || !first.nextCursor) throw Error();
+  expect(await call("v2ListTasks", { ...args, cursor: first.nextCursor })).toMatchObject({
+    error: { code: "stale_cursor" },
+  });
+  expect(reads).toBe(2);
+});
+test.each(["dataTeams", "dataStateMap"] as const)(
+  "aborting the first %s caller leaves the joiner live",
+  async (method) => {
+    const { tasks, toggle, replies, calls } = setup();
+    const cache = toggle.current();
+    if (!cache) throw Error();
+    vi.spyOn(cache, "tick").mockImplementation(() => {});
+    const { org, b } = cache.bind(scope);
+    const gate = deferred();
+    replies[method] = async () => {
+      await gate.promise;
+      return ok(method === "dataTeams" ? page([team]) : map);
+    };
+    const load = (signal: AbortSignal) => {
+      const d = new Data(tasks.bb, signal);
+      return method === "dataTeams" ? org.loadTeams(d) : b.loadMap(d);
+    };
+    const controller = new AbortController();
+    const first = load(controller.signal);
+    const second = load(cache.stop.signal);
+    controller.abort();
+    await expect(first).rejects.toBe(controller.signal.reason);
+    gate.resolve();
+    await expect(second).resolves.toMatchObject(
+      method === "dataTeams" ? [{ id: teamId }] : { mapRevision: map.mapRevision },
+    );
+    expect(calls.filter((c) => c.method === method)).toHaveLength(1);
+  },
+);

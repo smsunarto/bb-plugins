@@ -1267,9 +1267,15 @@ test.each([false, true])(
     const gate = new RateGate({ load: () => null, save: () => {} });
     gate.take(org.organizationId, T0, { tokens: BURST - Number(mutation) });
     const admit = gate.admitData.bind(gate);
+    let refillAt = 0;
     using spy = vi.spyOn(RateGate.prototype, "admitData").mockImplementation((...args) => {
+      if (refillAt) expect(performance.now()).toBeGreaterThanOrEqual(refillAt);
       const result = admit(...args);
-      if (typeof result === "number") clock.now += result;
+      if (typeof result === "number") {
+        // Allow for timer rounding at the millisecond boundary.
+        refillAt = performance.now() + result - 1;
+        clock.now += result;
+      }
       return result;
     });
     const result = mutation
