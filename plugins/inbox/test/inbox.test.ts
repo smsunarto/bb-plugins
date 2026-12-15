@@ -1,5 +1,5 @@
 import { limit } from "../src/queue";
-import { writeMoves, readMoves, undoMoves, legacy } from "../src/storage";
+import { writeMoves, readMoves, undoMoves, legacy, refreshEdits, editPrefix } from "../src/storage";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "bun:test";
 import plugin, { github, latestPage, resolveRelease } from "../src/server";
@@ -69,25 +69,18 @@ test("local changes survive serialization, isolate sources and expire after a da
   expect(rows("GitHub", items, state, 86400000)[0]?.tab).toBe("Needs you");
 });
 
-test("Agents lists each waiting thread, skips settled threads and reads history on demand", async () => {
+test("Agents resolves each pending request and reads history only on demand", async () => {
   const payloads = [
     { kind: "user_question", questions: [{ prompt: "When?" }] },
     { kind: "approval", subject: { kind: "plan", plan: "Release plan" } },
     { kind: "approval", subject: { kind: "command" }, reason: "Run tests?" },
     { kind: "plugin/form", title: "Choose a date" },
   ];
-  const threads = payloads.map((_, i) => ({
-    id: String(i),
-    title: "Thread " + i,
-    providerId: "agent",
-    hasPendingInteraction: true,
-  }));
   let reads = 0;
   const { bb, harness } = createFakePluginHost({
     pluginId: "inbox",
     sdk: {
       threads: {
-        list: async () => [...threads, { id: "5", hasPendingInteraction: false }] as never,
         interactions: {
           list: async ({ threadId }) =>
             [{ createdAt: 123, payload: payloads[Number(threadId)] }] as never,
@@ -105,7 +98,13 @@ test("Agents lists each waiting thread, skips settled threads and reads history 
   });
   try {
     plugin(bb);
-    expect(await harness.behavior.callRpc("list", { source: "Agents" })).toEqual(
+    expect(
+      await Promise.all(
+        payloads.map((_, i) =>
+          harness.behavior.callRpc("pending", { threadId: String(i), revision: 123 }),
+        ),
+      ),
+    ).toEqual(
       ["When?", "Release plan", "Run tests?", "Choose a date"].map((body) =>
         expect.objectContaining({ body }),
       ),
@@ -227,27 +226,60 @@ test("one failed reviews endpoint retains the issue, conversation, inline commen
     "/repos/team/project/issues/comments/7",
   ]);
 });
-test("bulk changes emit one write and a single storage read on the other tab", () => {
+test("an interleaved edit survives another window's write and undo", () => {
   const store = fakeStore();
-  let reads = 0,
-    writes = 0;
-  const counted = {
+  const paused = {
     ...store,
-    getItem: (k: string) => {
-      reads++;
-      return store.getItem(k);
-    },
-    setItem: (k: string, v: string) => {
-      writes++;
-      store.setItem(k, v);
+    setItem(key: string, value: string) {
+      writeMoves(store, ["B"], { hidden: true });
+      store.setItem(key, value);
     },
   };
+  const undo = writeMoves(paused, ["A"], { tab: "Closed" });
+  expect(readMoves(store)).toMatchObject({ A: { tab: "Closed" }, B: { hidden: true } });
+  const overlapping = {
+    ...store,
+    removeItem(key: string) {
+      writeMoves(store, ["C"], { tab: "Later" });
+      store.removeItem(key);
+    },
+  };
+  undoMoves(overlapping, undo);
+  expect(readMoves(store)).toEqual({
+    B: { hidden: true },
+    C: { tab: "Later" },
+    old: { priority: "High" },
+  });
+});
+test("a bulk change reads only the modified keys on the other tab, without enumerating storage", () => {
+  const store = fakeStore();
+  const initial = readMoves(store);
   const ids = Array.from({ length: 1000 }, (_, i) => "GitHub:" + i);
-  writeMoves(counted, ids, { tab: "Closed" });
-  expect(writes).toBe(1);
-  reads = 0;
-  expect(Object.keys(readMoves(counted))).toHaveLength(1001);
-  expect(reads).toBe(1);
+  const undo = writeMoves(store, ids, { tab: "Closed" });
+  const reads: string[] = [];
+  const listener = {
+    ...store,
+    key: () => {
+      throw Error("Rescanned storage");
+    },
+    getItem: (k: string) => {
+      reads.push(k);
+      return store.getItem(k);
+    },
+  };
+  const next = refreshEdits(listener, initial, ids);
+  expect(reads).toEqual(ids.map((k) => editPrefix + k));
+  expect(next).toEqual(readMoves(store));
+  undoMoves(store, undo);
+  expect(refreshEdits(listener, next, ids)).toEqual(initial);
+});
+test("existing v3 moves survive first edit, undo and reload", () => {
+  const store = fakeStore();
+  store.setItem("inbox.moves.v3", JSON.stringify({ A: { priority: "Low" } }));
+  const undo = writeMoves(store, ["A"], { tab: "Later" });
+  expect(readMoves(store)).toEqual({ A: { priority: "Low", tab: "Later" } });
+  undoMoves(store, undo);
+  expect(readMoves(store)).toEqual({ A: { priority: "Low" } });
 });
 
 test("obsolete history work never starts while waiting for a slot", async () => {

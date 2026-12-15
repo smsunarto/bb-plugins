@@ -1,7 +1,8 @@
+import { pendingQuery, combinePending } from "./pending";
 import { limit } from "./queue";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Input } from "@bb-plugins/ui/input";
-import { readMoves, writeMoves, undoMoves, storageKey, type Undo } from "./storage";
+import { readMoves, writeMoves, undoMoves, editPrefix, refreshEdits, type Undo } from "./storage";
 import {
   experimental_useSidebarThreads,
   definePluginApp,
@@ -14,14 +15,25 @@ import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import type { contract } from "./server";
-import { age, levels, rows, sources, tabs, type Change, type Row, type Tab } from "./model";
+import {
+  age,
+  levels,
+  rows,
+  selectedRow,
+  sources,
+  tabs,
+  type Change,
+  type Row,
+  type State,
+  type Tab,
+} from "./model";
 import "./style.css";
 
 const timestamp = () => Date.now();
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } });
 const movesKey = ["moves"];
-function refreshMoves() {
-  client.setQueryData(movesKey, readMoves(localStorage));
+function refreshMoves(ids: Iterable<string>) {
+  client.setQueryData<State>(movesKey, (state) => refreshEdits(localStorage, state ?? {}, ids));
 }
 function useMoves() {
   const { data } = useQuery(
@@ -40,32 +52,35 @@ function useMoves() {
 function useInbox(pane = true) {
   const rpc = useRpc<typeof contract>();
   const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
-  const pending = useMemo(
-    () =>
-      threads
-        .filter((t) => t.hasPendingInteraction)
-        .map((t) => t.id)
-        .sort(),
-    [threads],
-  );
-  const queries = useQueries(
+  const agents = useQueries(
     {
-      queries: sources.map((source) => ({
-        queryKey: [source, source === "Agents" ? pending : null],
-        queryFn: () =>
-          source === "Agents" && !pending.length
-            ? Promise.resolve([])
-            : rpc.call("list", { source, ...(source === "Agents" ? { threadIds: pending } : {}) }),
-        refetchInterval: pane ? (false as const) : 60000,
-      })),
+      queries: threads
+        .filter((t) => t.hasPendingInteraction && !t.isArchived && !t.isHidden)
+        .map((t) =>
+          pendingQuery(
+            client,
+            t,
+            (threadId, revision) => rpc.call("pending", { threadId, revision }),
+            !pane,
+          ),
+        ),
+      combine: combinePending,
     },
     client,
   );
+  const github = useQuery(
+    {
+      queryKey: ["GitHub"],
+      queryFn: () => rpc.call("list", { source: "GitHub" }),
+      refetchInterval: pane ? false : 60000,
+    },
+    client,
+  );
+  const queries = [agents, github];
   const state = useMoves();
-  const [agents, github] = queries;
-  const now = Math.max(agents!.dataUpdatedAt, github!.dataUpdatedAt);
-  const a = agents!.data,
-    g = github!.data;
+  const now = Math.max(agents.dataUpdatedAt, github.dataUpdatedAt);
+  const a = agents.data,
+    g = github.data;
   const top = useMemo(() => g?.slice(0, 50) ?? [], [g]);
   const { data: extra } = useQuery(
     {
@@ -90,11 +105,23 @@ function useInbox(pane = true) {
 }
 function useBadge() {
   useEffect(() => {
+    const changed = new Set<string>();
+    let frame = 0;
     function receive(e: StorageEvent) {
-      if (!e.key || e.key === storageKey) refreshMoves();
+      if (!e.key?.startsWith(editPrefix)) return;
+      changed.add(e.key.slice(editPrefix.length));
+      if (!frame)
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          refreshMoves(changed);
+          changed.clear();
+        });
     }
     window.addEventListener("storage", receive);
-    return () => window.removeEventListener("storage", receive);
+    return () => {
+      window.removeEventListener("storage", receive);
+      cancelAnimationFrame(frame);
+    };
   }, []);
   const { all } = useInbox(false);
   const count = all.filter((r) => r.tab === "Needs you").length;
@@ -277,9 +304,7 @@ function useView() {
       select((old) => (checked ? [...old, key] : old.filter((k) => k !== key))),
     [],
   );
-  const current = collapsed
-    ? undefined
-    : (list.find((r) => r.key === focus) ?? (detail && focus ? undefined : list[0]));
+  const current = collapsed ? undefined : selectedRow(list, focus, detail);
   if (detail && !current) open(false);
   const index = current ? list.indexOf(current) : -1;
   const visible = useMemo(() => new Set(list.map((r) => r.key)), [list]);
@@ -394,10 +419,10 @@ function actionsFor(view: View) {
     setUndo,
     reset,
   } = view;
-  function save(operation: () => void) {
+  function save(keys: string[], operation: () => void) {
     try {
       operation();
-      refreshMoves();
+      refreshMoves(keys);
       setError("");
       return true;
     } catch {
@@ -409,7 +434,7 @@ function actionsFor(view: View) {
     if (!current) return;
     const keys = active.length && !detail ? active : [current.key];
     if (
-      !save(() =>
+      !save(keys, () =>
         setUndo(writeMoves(localStorage, keys, { ...change, ...(reason ? { reason } : {}) })),
       )
     )
@@ -428,7 +453,13 @@ function actionsFor(view: View) {
     update({ tab, hidden, moved: timestamp() });
   }
   function restore() {
-    if (undo && save(() => undoMoves(localStorage, undo))) {
+    if (
+      undo &&
+      save(
+        undo.map((edit) => edit.key),
+        () => undoMoves(localStorage, undo),
+      )
+    ) {
       setUndo(undefined);
       reset();
     }

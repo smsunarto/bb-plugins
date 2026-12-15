@@ -16,14 +16,18 @@ const item = z.object({
 export type Item = z.infer<typeof item>;
 type Message = z.infer<typeof message>;
 interface Source {
-  list(threadIds?: string[]): Promise<Item[]>;
+  list(): Promise<Item[]>;
   history(target: string, trigger?: string, onPartial?: () => void): Promise<Message[]>;
 }
 const source = z.enum(["Agents", "GitHub"]);
 export const contract = defineRpcContract({
   list: {
-    input: z.object({ source, threadIds: z.string().array().optional() }),
+    input: z.object({ source: z.literal("GitHub") }),
     output: item.array(),
+  },
+  pending: {
+    input: z.object({ threadId: z.string(), revision: z.number() }),
+    output: message.pick({ time: true, body: true }).nullable(),
   },
   previews: {
     input: z.object({ targets: z.string().array().max(50) }),
@@ -36,7 +40,7 @@ export const contract = defineRpcContract({
   },
 });
 
-function agents(bb: BbPluginApi): Source {
+function agents(bb: BbPluginApi) {
   async function pendingMessages(threadId: string, signal?: AbortSignal) {
     const pending = await bb.sdk.threads.interactions.list({ threadId, signal });
     return pending.map(({ payload: p, createdAt }) => {
@@ -48,8 +52,22 @@ function agents(bb: BbPluginApi): Source {
       return { sender: "Agent", body: body.slice(0, 8000), time: createdAt };
     });
   }
+  const active = new Map<string, Promise<{ time: number; body: string } | null>>();
   return {
-    async history(threadId) {
+    pending(threadId: string, revision: number) {
+      const key = threadId + ":" + revision;
+      const current = active.get(key);
+      if (current) return current;
+      const read = pendingMessages(threadId, AbortSignal.timeout(15000))
+        .then((messages) => {
+          const last = messages.at(-1);
+          return last ? { time: last.time, body: last.body.slice(0, 96) } : null;
+        })
+        .finally(() => active.delete(key));
+      active.set(key, read);
+      return read;
+    },
+    async history(threadId: string) {
       const events = await bb.sdk.threads.events.list({
         threadId,
         limit: 60,
@@ -78,37 +96,6 @@ function agents(bb: BbPluginApi): Source {
           });
       }
       return [...history, ...(await pendingMessages(threadId))];
-    },
-    async list(threadIds) {
-      const items: Item[] = [];
-      const signal = AbortSignal.timeout(15000);
-      for (let offset = 0; ; offset += 100) {
-        const page = await bb.sdk.threads.list({
-          limit: 100,
-          ...(threadIds ? { threadIds: threadIds.slice(offset, offset + 100) } : { offset }),
-          archived: false,
-          signal,
-        });
-        const waiting = page.filter((t) => t.hasPendingInteraction);
-        for (let i = 0; i < waiting.length; i += 6) {
-          const batch = waiting.slice(i, i + 6);
-          const messages = await Promise.all(batch.map((t) => pendingMessages(t.id, signal)));
-          for (const [j, t] of batch.entries()) {
-            const last = messages[j]?.at(-1);
-            if (last)
-              items.push({
-                ...last,
-                body: last.body.slice(0, 240),
-                id: t.id + ":" + last.time,
-                target: t.id,
-                sender: t.providerId,
-                place: t.environmentName ?? "bb",
-                title: t.title ?? t.titleFallback ?? "Untitled thread",
-              });
-          }
-        }
-        if (threadIds ? offset + 100 >= threadIds.length : page.length < 100) return items;
-      }
     },
   };
 }
@@ -357,7 +344,8 @@ export function github(get = read): Source {
 export default function plugin(bb: BbPluginApi) {
   const sources = { Agents: agents(bb), GitHub: github() };
   bb.rpc.register(contract, {
-    list: ({ source, threadIds }) => sources[source].list(threadIds),
+    list: () => sources.GitHub.list(),
+    pending: ({ threadId, revision }) => sources.Agents.pending(threadId, revision),
     previews: ({ targets }) => previews(targets),
     release: ({ target }) => resolveRelease(target),
     async history({ source, target, trigger }) {

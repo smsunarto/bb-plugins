@@ -36,3 +36,8 @@ export function age(time: number) {
   if (min < 1440) return Math.floor(min / 60) + "h";
   return Math.floor(min / 1440) + "d";
 }
+
+// An open detail never falls through to whichever row is first after refresh.
+export function selectedRow(list: Row[], focus: string, detail: boolean) {
+  return list.find((r) => r.key === focus) ?? (detail ? undefined : list[0]);
+}

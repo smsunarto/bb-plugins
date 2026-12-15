@@ -1,44 +1,71 @@
 import type { Change, State } from "./model";
 
 export const legacy = "inbox.moves.v1";
-const prefix = "inbox.item.v2:";
-export const storageKey = "inbox.moves.v3";
-type Store = Pick<Storage, "length" | "key" | "getItem" | "setItem">;
-export type Undo = Array<{ key: string; before?: Change; after: Change }>;
+export const editPrefix = "inbox:edit:";
+const oldPrefix = "inbox.item.v2:";
+type Store = Pick<Storage, "length" | "key" | "getItem" | "setItem" | "removeItem">;
+export type Undo = Array<{ key: string; before: string | null; after: string }>;
+
+// Old formats are read-only fallbacks. A new edit always takes precedence.
+function fallback(store: Store) {
+  const snapshot = store.getItem("inbox.moves.v3");
+  const values: State = JSON.parse(snapshot ?? store.getItem(legacy) ?? "{}");
+  return (id: string): Change | undefined => {
+    const old = snapshot === null ? store.getItem(oldPrefix + id) : null;
+    return old ? JSON.parse(old) : values[id];
+  };
+}
 
 export function readMoves(store: Store): State {
-  const raw = store.getItem(storageKey);
-  if (raw !== null) return JSON.parse(raw);
-  // Only scan legacy entries on migration. Keep the old data available for rollback.
-  const moves: State = JSON.parse(store.getItem(legacy) ?? "{}");
+  const snapshot = store.getItem("inbox.moves.v3");
+  const moves: State = JSON.parse(snapshot ?? store.getItem(legacy) ?? "{}");
+  const edits: State = {};
   for (let i = 0; i < store.length; i++) {
     const key = store.key(i);
-    if (key?.startsWith(prefix)) {
-      const value = store.getItem(key);
-      if (value) moves[key.slice(prefix.length)] = JSON.parse(value);
-    }
+    if (key?.startsWith(editPrefix))
+      edits[key.slice(editPrefix.length)] = JSON.parse(store.getItem(key) ?? "{}");
+    else if (!snapshot && key?.startsWith(oldPrefix))
+      moves[key.slice(oldPrefix.length)] = JSON.parse(store.getItem(key) ?? "{}");
   }
-  return moves;
+  return { ...moves, ...edits };
+}
+
+// Re-read only the touched keys. A later write can already have overtaken a
+// storage event, so the current value wins over the event's old payload.
+export function refreshEdits(store: Store, state: State, ids: Iterable<string>): State {
+  const next = { ...state };
+  for (const id of ids) {
+    const raw = store.getItem(editPrefix + id);
+    if (raw !== null) next[id] = JSON.parse(raw);
+    else delete next[id];
+  }
+  return next;
 }
 
 export function undoMoves(store: Store, undo: Undo) {
-  const moves = readMoves(store);
   for (const { key, before, after } of undo) {
-    if (JSON.stringify(moves[key]) !== JSON.stringify(after)) continue;
-    if (before) moves[key] = before;
-    else delete moves[key];
+    const name = editPrefix + key;
+    if (store.getItem(name) !== after) continue;
+    if (before === null) store.removeItem(name);
+    else store.setItem(name, before);
   }
-  store.setItem(storageKey, JSON.stringify(moves));
 }
 
 export function writeMoves(store: Store, keys: string[], change: Change): Undo {
-  const moves = readMoves(store);
-  const undo = keys.map((key) => {
-    const before = moves[key];
-    const after = { ...before, ...change };
-    moves[key] = after;
-    return { key, before, after };
-  });
-  store.setItem(storageKey, JSON.stringify(moves));
-  return undo;
+  const undo: Undo = [];
+  let previous: ReturnType<typeof fallback> | undefined;
+  try {
+    for (const key of keys) {
+      const name = editPrefix + key;
+      const before = store.getItem(name);
+      const base = before ? JSON.parse(before) : (previous ??= fallback(store))(key);
+      const after = JSON.stringify({ ...base, ...change });
+      store.setItem(name, after);
+      undo.push({ key, before: before ?? (base ? JSON.stringify(base) : null), after });
+    }
+    return undo;
+  } catch (error) {
+    undoMoves(store, undo);
+    throw error;
+  }
 }
