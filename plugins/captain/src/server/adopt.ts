@@ -164,7 +164,9 @@ async function validateAdoption(
   roleNames: readonly string[],
   flags: AdoptFlags,
   pendingTask = false,
-) {
+): Promise<
+  { blockers: Blocker[] } | { crew: CrewThread[]; task: TasksTask | undefined; role: Role }
+> {
   const { roles, uniqueKeys, blockers } = validateRungAndRoles(deps.store, roleNames, flags.rung, {
     keys,
     expectedKeys: pendingTask ? 0 : 1,
@@ -193,7 +195,7 @@ export async function adoptThread(
   flags: AdoptFlags,
 ): Promise<{ item: Item; notes: string[] }> {
   const plan = await validateAdoption(deps, captain, keys, roleNames, flags);
-  if (plan.blockers !== undefined) throw new Refusal(plan.blockers);
+  if ("blockers" in plan) throw new Refusal(plan.blockers);
   if (plan.task === undefined) throw new Error("adoption without a unit");
   return await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
 }
@@ -212,7 +214,7 @@ export async function checkAdoption(
   moveFrom?: string,
 ): Promise<Blocker[]> {
   const plan = await validateAdoption(deps, captain, [], [roleName], DEFAULT_ADOPT_FLAGS, true);
-  if (plan.blockers !== undefined) return plan.blockers;
+  if ("blockers" in plan) return plan.blockers;
   return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null, moveFrom);
 }
 
