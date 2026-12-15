@@ -588,3 +588,66 @@ test("inventory flags a stale closed link read-only, then the first check clears
   await ok("dry-run");
   await ok("apply");
 });
+test("canary skips unbound closed-only legacy repos while still verifying bound repos", async () => {
+  const f = await fixture();
+  const { host, captainId, sql, ok, path, read } = f;
+  const manifest = JSON.parse(read("manifest"));
+  const page = JSON.parse(read("export").trim()).tasks;
+  page.push({
+    id: "closed_rampage",
+    key: "RAMPAGE-1",
+    projectKey: "RAMPAGE",
+    aliases: [],
+    parentId: null,
+    title: "Closed legacy repo task",
+    status: "done",
+  });
+  const updated = migrationManifest([page], [], manifest.dependencies);
+  for (const t of manifest.tasks)
+    if (t.status === "excluded") t.archiveLocator.exportDigest = updated.digest;
+  updated.manifest.tasks = [
+    ...manifest.tasks,
+    excludedEntry("closed_rampage", "RAMPAGE-1", "RAMPAGE", updated.digest, 1, page.length - 1),
+  ];
+  writeFileSync(path("manifest"), JSON.stringify(updated.manifest));
+  writeFileSync(path("export"), updated.raw);
+  sql
+    .prepare(
+      "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,'proj_rampage','RAMPAGE')",
+    )
+    .run(captainId);
+  await toV2(f);
+  expect(host.server.store.captain(captainId)?.repos).toEqual([
+    expect.objectContaining({
+      bbProjectId: "proj_plugins",
+      tasksProjectKey: "BBPLUGINS",
+      linearTeamId: uuid(2),
+    }),
+    expect.objectContaining({
+      bbProjectId: "proj_rampage",
+      tasksProjectKey: "RAMPAGE",
+      linearTeamId: null,
+    }),
+  ]);
+  expect(await ok("canary")).toMatchObject({
+    teams: 1,
+    ships: 1,
+    reports: 1,
+    migrated: 1,
+    excluded: 2,
+  });
+});
+test("canary fails when an unbound legacy repo still has migrated issues", async () => {
+  const f = await fixture();
+  const { host, captainId, run } = f;
+  await toV2(f);
+  host
+    .database()
+    .prepare(
+      "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,'proj_rampage','BBPLUGINS')",
+    )
+    .run(captainId);
+  const res = await run("canary");
+  expect(res.exitCode).not.toBe(0);
+  expect(res.stdout).toContain("select one granted team");
+});
