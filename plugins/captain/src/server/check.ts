@@ -98,6 +98,27 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
   let pokeTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
   const refusals: Refusals = new Map();
+  const watches = new Map<string, AbortController>();
+
+  const releaseWatch = (captainId: string) => {
+    const controller = watches.get(captainId);
+    if (!controller) return;
+    watches.delete(captainId);
+    controller.abort();
+  };
+  const releaseAllWatches = () => {
+    for (const id of watches.keys()) releaseWatch(id);
+  };
+  const syncWatch = (captainId: string, needed: boolean) => {
+    if (!needed) {
+      releaseWatch(captainId);
+      return;
+    }
+    if (disposed || watches.has(captainId) || !deps.tasks.watchBinding) return;
+    const controller = new AbortController();
+    watches.set(captainId, controller);
+    deps.tasks.watchBinding(captainId, controller.signal, () => {});
+  };
 
   /** Run a pass soon, sharing it with every other poke in the debounce window. Never waits for it. */
   const poke = () => {
@@ -113,14 +134,17 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
   const rearm = (threadId: string) => void refusals.delete(threadId);
 
   /** One pass; a call while one runs shares it, so passes never overlap within this instance. */
-  const pass = (signal?: AbortSignal): Promise<PassResult> =>
-    deps.store.maintenance().enabled
-      ? Promise.resolve({ busy: false, skipped: [] })
-      : (running ??= deps.store
-          .guarded("freeze", () => runPass(signal))
-          .finally(() => {
-            running = null;
-          }));
+  const pass = (signal?: AbortSignal): Promise<PassResult> => {
+    if (deps.store.maintenance().enabled) {
+      releaseAllWatches();
+      return Promise.resolve({ busy: false, skipped: [] });
+    }
+    return (running ??= deps.store
+      .guarded("freeze", () => runPass(signal))
+      .finally(() => {
+        running = null;
+      }));
+  };
 
   async function runPass(signal: AbortSignal | undefined): Promise<PassResult> {
     signal?.throwIfAborted();
@@ -141,6 +165,10 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       Math.max(100, Math.floor(captainDeadlineMs / 3)),
     );
     const seenLiveThreadIds = new Set<string>();
+    const activeCaptains = new Set(
+      captains.filter((c) => !deps.store.isMoving(c.threadId)).map((c) => c.threadId),
+    );
+    for (const id of watches.keys()) if (!activeCaptains.has(id)) releaseWatch(id);
     const outcomes = await mapLimit(captains, CAPTAIN_CONCURRENCY, async (captain) => {
       if (signal?.aborted || deps.store.isMoving(captain.threadId)) return { crew: 0 };
       try {
@@ -153,6 +181,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
                 seenLiveThreadIds,
                 refusals,
                 scoped,
+                syncWatch,
                 options.fallback,
                 reconcileBudgetMs,
               ),
@@ -198,6 +227,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     register(bb: Pick<BbPluginApi, "background" | "events" | "log" | "onDispose">): void {
       bb.onDispose(() => {
         disposed = true;
+        releaseAllWatches();
         if (pokeTimer !== null) clearTimeout(pokeTimer);
         pokeTimer = null;
         wakeSleep?.();
@@ -443,6 +473,7 @@ async function checkCaptain(
   seenLiveThreadIds: Set<string>,
   refusals: Refusals,
   signal: AbortSignal,
+  syncWatch: (captainId: string, needed: boolean) => void,
   fallbackOptions?: FallbackOptions,
   reconcileBudgetMs = RECONCILE_BUDGET_MS,
 ): Promise<{ crew: number }> {
@@ -475,16 +506,14 @@ async function checkCaptain(
     ? threadIds
     : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
   // At most one crew read per pass, shared across fallbacks, stalls, backfill, and reconcile.
-  const lease = new AbortController();
-  if (snapshotIds.length)
-    deps.tasks.watchBinding?.(captain.threadId, AbortSignal.any([signal, lease.signal]), () => {});
+  syncWatch(captain.threadId, snapshotIds.length > 0);
   const sharedRows = await readPassSnapshot(
     deps,
     captain.threadId,
     snapshotIds,
     needRows.length > 0,
     signal,
-  ).finally(() => lease.abort());
+  );
   signal.throwIfAborted();
 
   if (needsFallback && sharedRows !== null) {

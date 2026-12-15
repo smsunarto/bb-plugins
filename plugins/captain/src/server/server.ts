@@ -61,7 +61,7 @@ function buildTasks(
     return { tasks: selectTasksClient(bb, "v1", options.tasksDeadlineMs) };
   }
   const client = selectTasksClient(bb, "v2");
-  const native = bindings(client, store, registry, warn);
+  const native = bindings(client, store, registry, warn, now);
   const tasks = nativeTasks(client, native, store, {
     expectedActorId: options.expectedActorId,
     now,

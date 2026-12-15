@@ -1,6 +1,9 @@
 import { expect, test } from "vitest";
 import { captainHost, newCaptain, writeDrive } from "../../test/test-host.ts";
 import { bound, uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
+import { bindings, VALIDATE_TTL_MS } from "./native-bindings.ts";
+import { contract } from "./tasks-v2-contract.ts";
+import { selectTasksClient } from "./tasks-v2.ts";
 
 const create = (project = "BBP") => `create --project ${project} --title Native`;
 const unboundArgs = ["--name", "Test", "--repo", "bb-plugins", "--unbound"];
@@ -180,4 +183,50 @@ test("native project pages respect the requested limit and cursor", async () => 
   expect(first.nextCursor).toBeTruthy();
   const second = await tasks.listOpenTasks({ projectId, limit: 1, cursor: first.nextCursor! });
   expect(second.tasks.map((t) => t.key)).toEqual(["BBP-4"]);
+});
+
+test("validate caches within TTL and invalidates immediately on expiry, binding change, or grant/conflict fault", async () => {
+  let clock = 100_000;
+  const { v2, host, store, registry, scope, captainId } = await v2Session({ clearCalls: true });
+  const client = selectTasksClient(host.bb, "v2");
+  const binds = bindings(
+    client,
+    store,
+    registry,
+    () => {},
+    () => clock,
+  );
+
+  await binds.validate(scope);
+  await binds.validate(scope);
+  expect(v2.callsOf("v2ListTeams")).toHaveLength(1);
+  expect(v2.callsOf("v2GetStateMap")).toHaveLength(1);
+
+  // Expiry after VALIDATE_TTL_MS forces revalidation.
+  clock += VALIDATE_TTL_MS + 1;
+  await binds.validate(scope);
+  expect(v2.callsOf("v2ListTeams")).toHaveLength(2);
+
+  // Any unauthorized/scope_mismatch/wrong_team/conflict client failure invalidates immediately.
+  for (const code of ["unauthorized", "scope_mismatch", "wrong_team", "conflict"] as const) {
+    const before = v2.callsOf("v2ListTeams").length;
+    v2.fail("v2GetTask", code);
+    await client.getTask(
+      contract.getTask.input.parse({
+        organizationId: bound.organizationId,
+        teamId: bound.teamId,
+        taskId: uuid(3),
+        consistency: "fresh",
+      }),
+    );
+    v2.overrides.delete("v2GetTask");
+    await binds.validate(scope);
+    expect(v2.callsOf("v2ListTeams")).toHaveLength(before + 1);
+  }
+
+  // Binding changes via registry invalidate immediately.
+  const beforeRepoChange = v2.callsOf("v2ListTeams").length;
+  registry.setRepos(captainId, store.captain(captainId)!.repos);
+  await binds.validate(scope);
+  expect(v2.callsOf("v2ListTeams")).toHaveLength(beforeRepoChange + 1);
 });

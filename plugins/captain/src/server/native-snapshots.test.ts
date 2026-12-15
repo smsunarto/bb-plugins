@@ -575,3 +575,78 @@ test("unwatched crew scope mismatch hides only the denied team's tasks", async (
   });
   expect(store.ownedTaskIds(captainId).has(uuid(4))).toBe(true);
 });
+
+test("unwatched issues.read batches missing bindings in chunks of 50 without getTask fan-out and handles warming", async () => {
+  const { v2, host, store, captainId } = await setup();
+  const threadIds: string[] = [];
+  for (let i = 0; i < 60; i++) {
+    const n = 200 + i;
+    const row = task(n);
+    v2.tasks.push(row);
+    const threadId = `thr_batch_${i}`;
+    threadIds.push(threadId);
+    store.bindIssueThread({
+      threadId,
+      taskId: row.id,
+      taskKey: row.key,
+      captainId,
+      role: "implement",
+      rung: 1,
+      presetName: "Implement",
+      liveStatus: "idle",
+      source: "dispatch",
+      attachedAt: 1,
+      updatedAt: 1,
+    });
+  }
+  v2.links = [];
+  v2.calls = [];
+  const rows = await host.server.issues.read(threadIds, undefined, undefined, captainId);
+  expect(rows).toHaveLength(60);
+  expect(v2.callsOf("v2GetTask")).toHaveLength(0);
+  expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+
+  // Warming degrades cleanly without hammering v2GetTask.
+  v2.calls = [];
+  v2.fail("v2ListTasks", "warming");
+  const warmingRows = await host.server.issues.read(threadIds, undefined, undefined, captainId);
+  expect(warmingRows).toEqual([]);
+  expect(v2.callsOf("v2GetTask")).toHaveLength(0);
+});
+
+test("repeated background check passes reuse watchBinding instead of tearing down and revalidating every pass", async () => {
+  const { v2, host, dispatch } = await setup();
+  const thread = await dispatch("BBP-3");
+  host.updateThread(thread, { status: "idle" });
+  v2.hang("v2WatchChanges");
+  v2.calls = [];
+
+  await host.server.check.pass();
+  const teamsAfterFirst = v2.callsOf("v2ListTeams").length;
+  const mapsAfterFirst = v2.callsOf("v2GetStateMap").length;
+  expect(teamsAfterFirst).toBeLessThanOrEqual(1);
+  expect(mapsAfterFirst).toBeLessThanOrEqual(1);
+
+  // Subsequent passes reuse the active watch with zero new validation or team scans.
+  await host.server.check.pass();
+  await host.server.check.pass();
+  expect(v2.callsOf("v2ListTeams")).toHaveLength(teamsAfterFirst);
+  expect(v2.callsOf("v2GetStateMap")).toHaveLength(mapsAfterFirst);
+  expect(v2.callsOf("v2ListTasks")).toHaveLength(1);
+});
+
+test("dispatch listSubtasks accepts stale and warming snapshots cleanly without Incomplete evidence", async () => {
+  const { v2, host, dispatch } = await setup();
+  const staleSnap = { ...v2.success.snapshot, freshness: "stale" };
+  v2.overrides.set("v2ListTasks", () =>
+    v2.pageOf([v2.tasks[1], v2.tasks[2]], { snapshot: staleSnap }),
+  );
+  await dispatch("BBP-3");
+  expect(crewSpawns(host)[0]?.["prompt"]).toContain("BBP-4");
+  expect(crewSpawns(host)[0]?.["prompt"]).toContain("BBP-5");
+
+  // Warming on subtasks degrades to empty subtasks list instead of failing dispatch.
+  v2.fail("v2ListTasks", "warming");
+  await dispatch("BBP-4");
+  expect(crewSpawns(host)[1]?.["prompt"]).toContain("## Sub-tasks\n\nNone.");
+});

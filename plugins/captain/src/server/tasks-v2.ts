@@ -20,7 +20,11 @@ import {
 
 type Host = Pick<BbPluginApi, "sdk">;
 type Methods = { [M in Method]: (input: Input<M>, signal?: AbortSignal) => Promise<Result<M>> };
-export type TasksClientV2 = Methods & { invalidate: () => void };
+export type TasksClientV2 = Methods & {
+  invalidate: () => void;
+  onFailure?: (listen: (error: Failure["error"], input: unknown) => void) => () => void;
+  onReset?: (listen: () => void) => () => void;
+};
 type Code = Failure["error"]["code"];
 type Success = Exclude<Result<Method>, Failure>;
 
@@ -184,6 +188,8 @@ function nativeClient(bb: Host): TasksClientV2 {
   let ready = false;
   let blocked: Method | undefined;
   let pending: Promise<Result<"version">> | undefined;
+  const failureListeners = new Set<(error: Failure["error"], input: unknown) => void>();
+  const resetListeners = new Set<() => void>();
   function reset(fault?: Method) {
     blocked = fault;
     pending = undefined;
@@ -192,6 +198,7 @@ function nativeClient(bb: Host): TasksClientV2 {
     generation = undefined;
     ready = false;
     old.abort();
+    for (const listen of resetListeners) listen();
   }
   async function negotiate(signal: AbortSignal) {
     const version = await send(bb, "version", {}, signal);
@@ -261,6 +268,7 @@ function nativeClient(bb: Host): TasksClientV2 {
         ? result
         : failed("aborted", "Superseded", contract[method].write);
     if (!result.ok) {
+      for (const listen of failureListeners) listen(result.error, input);
       if (["invalid_response", "incompatible", "unavailable"].includes(result.error.code))
         reset(blocked ?? method);
       return result;
@@ -282,7 +290,22 @@ function nativeClient(bb: Host): TasksClientV2 {
       (input: Input<Method>, signal?: AbortSignal) => call(name as Method, input, signal),
     ]),
   ) as Methods;
-  return { ...methods, invalidate: () => reset() };
+  return {
+    ...methods,
+    invalidate: () => reset(),
+    onFailure: (listen) => {
+      failureListeners.add(listen);
+      return () => {
+        failureListeners.delete(listen);
+      };
+    },
+    onReset: (listen) => {
+      resetListeners.add(listen);
+      return () => {
+        resetListeners.delete(listen);
+      };
+    },
+  };
 }
 
 export function selectTasksClient(bb: Host, mode?: "v1", deadlineMs?: number): TasksClient;
