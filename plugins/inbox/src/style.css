@@ -196,6 +196,7 @@
   .dream header {
     gap: 3px;
   }
+  .dream footer input,
   .dream button,
   .inbox-menu button {
     min-height: 44px;

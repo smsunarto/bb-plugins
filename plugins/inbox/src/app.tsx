@@ -1,7 +1,7 @@
 import { limit } from "./queue";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Input } from "@bb-plugins/ui/input";
-import { readMoves, writeMoves, undoMoves, prefix, legacy, type Undo } from "./storage";
+import { readMoves, writeMoves, undoMoves, storageKey, type Undo } from "./storage";
 import {
   experimental_useSidebarThreads,
   definePluginApp,
@@ -33,24 +33,30 @@ function useMoves() {
     },
     client,
   );
-  useEffect(() => {
-    function receive(e: StorageEvent) {
-      if (!e.key || e.key === legacy || e.key.startsWith(prefix)) refreshMoves();
-    }
-    window.addEventListener("storage", receive);
-    return () => window.removeEventListener("storage", receive);
-  }, []);
   return data;
 }
-function useInbox(enabled = true) {
+// The badge owns background refresh. Both surfaces observe the same revisioned
+// rows, while only a mounted Inbox requests the richer GitHub previews.
+function useInbox(pane = true) {
   const rpc = useRpc<typeof contract>();
+  const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
+  const pending = useMemo(
+    () =>
+      threads
+        .filter((t) => t.hasPendingInteraction)
+        .map((t) => t.id)
+        .sort(),
+    [threads],
+  );
   const queries = useQueries(
     {
       queries: sources.map((source) => ({
-        queryKey: [source],
-        queryFn: () => rpc.call("list", { source }),
-        enabled,
-        refetchInterval: enabled ? 60000 : (false as const),
+        queryKey: [source, source === "Agents" ? pending : null],
+        queryFn: () =>
+          source === "Agents" && !pending.length
+            ? Promise.resolve([])
+            : rpc.call("list", { source, ...(source === "Agents" ? { threadIds: pending } : {}) }),
+        refetchInterval: pane ? (false as const) : 60000,
       })),
     },
     client,
@@ -60,27 +66,38 @@ function useInbox(enabled = true) {
   const now = Math.max(agents!.dataUpdatedAt, github!.dataUpdatedAt);
   const a = agents!.data,
     g = github!.data;
-  const all = useMemo(
-    () => [...rows("Agents", a ?? [], state, now), ...rows("GitHub", g ?? [], state, now)],
-    [a, g, state, now],
+  const top = useMemo(() => g?.slice(0, 50) ?? [], [g]);
+  const { data: extra } = useQuery(
+    {
+      queryKey: ["previews", top.map((row) => row.id)],
+      enabled: pane && top.length > 0,
+      queryFn: () => rpc.call("previews", { targets: top.map((r) => r.target) }),
+    },
+    client,
   );
-  return { queries, all, now };
+  const all = useMemo(() => {
+    const items = rows("GitHub", g ?? [], state, now);
+    if (pane)
+      extra?.forEach((preview, i) => {
+        const row = items[i];
+        if (!row || row.target !== preview.target) return;
+        if (preview.sender) row.sender = preview.sender;
+        if (preview.body) row.body = preview.body;
+      });
+    return [...rows("Agents", a ?? [], state, now), ...items];
+  }, [a, g, state, now, extra, pane]);
+  return { queries, all, now, rpc };
 }
 function useBadge() {
-  // Observe the panel cache and bb's existing sidebar data. Never start a list read for a badge.
+  useEffect(() => {
+    function receive(e: StorageEvent) {
+      if (!e.key || e.key === storageKey) refreshMoves();
+    }
+    window.addEventListener("storage", receive);
+    return () => window.removeEventListener("storage", receive);
+  }, []);
   const { all } = useInbox(false);
-  const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
-  const count = useMemo(() => {
-    const byThread = new Map(
-      all.filter((r) => r.source === "Agents").map((r) => [r.target, r.tab]),
-    );
-    const waiting = threads.filter(
-      (t) => t.hasPendingInteraction && (byThread.get(t.id) ?? "Needs you") === "Needs you",
-    );
-    return (
-      waiting.length + all.filter((r) => r.source === "GitHub" && r.tab === "Needs you").length
-    );
-  }, [all, threads]);
+  const count = all.filter((r) => r.tab === "Needs you").length;
   return count ? { count, label: count + " need you" } : null;
 }
 function Glyph({ name }: { name: string }) {
@@ -121,7 +138,10 @@ function History({ row }: { row: Row }) {
   return (
     <>
       {isError && <p>Couldn’t load the conversation. Open the original to read it.</p>}
-      {(data?.length ? data : [row]).map((m) => (
+      {data?.partial && (
+        <output>Some messages couldn’t load. Open the original for the full conversation.</output>
+      )}
+      {(data?.messages.length ? data.messages : [row]).map((m) => (
         <article key={m.sender + m.time + m.body.slice(0, 30)}>
           <header>
             <b title={m.sender}>{m.sender}</b>
@@ -221,7 +241,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, now } = useInbox();
+  const { queries, all, now, rpc } = useInbox();
   const ready = queries.some((q) => !q.isPending);
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
@@ -287,6 +307,7 @@ function useView() {
     all,
     ready,
     navigate,
+    rpc,
     tab,
     setTab,
     source,
@@ -396,6 +417,7 @@ function actionsFor(view: View) {
     setMenu("");
     setReason("");
     if (change.tab) {
+      view.root.current?.focus({ preventScroll: true });
       select([]);
       open(false);
       const moved = new Set(keys);
@@ -415,12 +437,25 @@ function actionsFor(view: View) {
     view.root.current?.focus({ preventScroll: true });
     setFocus(list[Math.max(0, Math.min(list.length - 1, index + delta))]?.key ?? "");
   }
-  function original() {
+  async function original() {
     if (!current) return;
-    if (current.source === "Agents") navigate.toThread(current.target);
-    else window.open(current.target, "_blank", "noopener,noreferrer");
+    if (current.source === "Agents") return navigate.toThread(current.target);
+    if (!/\/releases\/\d+$/.test(current.target)) {
+      window.open(current.target, "_blank", "noopener,noreferrer");
+      return;
+    }
+    // Reserve the tab while the click still carries user activation.
+    const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
+    try {
+      const url = await view.rpc.call("release", { target: current.target });
+      if (tab) tab.location.replace(url);
+      else window.location.assign(url);
+    } catch {
+      tab?.close();
+      setError("Couldn’t open this release. Try again.");
+    }
   }
-
   function done() {
     move(view.tab === "Later" ? "Needs you" : "Closed");
   }
@@ -892,14 +927,18 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
       {!!active.length && (
         <footer className="selection">
           <span>{active.length} selected</span>
-          <Button variant="ghost" onClick={() => select([])}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              view.root.current?.focus({ preventScroll: true });
+              select([]);
+            }}
+          >
             Cancel
           </Button>
-          {tab !== "Later" && (
-            <Button variant="ghost" onClick={() => move("Later")}>
-              L Later
-            </Button>
-          )}
+          <Button variant="ghost" onClick={() => move("Later")}>
+            L Later
+          </Button>
           <Button shape="round" onClick={done}>
             {tab === "Later" ? "Back to inbox" : "E Done"}
           </Button>

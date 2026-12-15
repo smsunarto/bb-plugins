@@ -2,8 +2,24 @@ import { limit } from "../src/queue";
 import { writeMoves, readMoves, undoMoves, legacy } from "../src/storage";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, test } from "bun:test";
-import plugin, { github, latestPage } from "../src/server";
-import { apply, rows } from "../src/model";
+import plugin, { github, latestPage, resolveRelease } from "../src/server";
+import { rows } from "../src/model";
+function fakeStore() {
+  const data = new Map<string, string>([[legacy, JSON.stringify({ old: { priority: "High" } })]]);
+  return {
+    get length() {
+      return data.size;
+    },
+    key: (i: number) => [...data.keys()][i] ?? null,
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v);
+    },
+    removeItem: (k: string) => {
+      data.delete(k);
+    },
+  };
+}
 const sample = {
   id: "7",
   updated_at: "2026-12-01T12:00:00Z",
@@ -42,8 +58,11 @@ test("notification maps to the PR and reads issue, review and inline discussion"
 test("local changes survive serialization, isolate sources and expire after a day", async () => {
   const items = await github(async () => [sample]).list();
   const key = rows("GitHub", items, {}, 0)[0]!.key;
-  const before = apply({}, [key], { tab: "Closed", hidden: true });
-  const state = apply(JSON.parse(JSON.stringify(before)), [key], { tab: "Later", moved: 0 });
+  const store = fakeStore();
+  writeMoves(store, [key], { tab: "Closed", hidden: true });
+  const before = readMoves(store);
+  writeMoves(store, [key], { tab: "Later", moved: 0 });
+  const state = readMoves(store);
   expect(rows("GitHub", items, before, 1)[0]?.hidden).toBe(true);
   expect(rows("Agents", items, state, 1)[0]?.tab).toBe("Needs you");
   expect(rows("GitHub", items, state, 1)[0]?.tab).toBe("Later");
@@ -92,30 +111,20 @@ test("Agents lists each waiting thread, skips settled threads and reads history 
       ),
     );
     expect(reads).toBe(0);
-    expect(await harness.behavior.callRpc("history", { source: "Agents", target: "0" })).toEqual([
-      expect.objectContaining({ body: "Hello" }),
-      expect.objectContaining({ body: "When?" }),
-    ]);
+    expect(await harness.behavior.callRpc("history", { source: "Agents", target: "0" })).toEqual({
+      partial: false,
+      messages: [
+        expect.objectContaining({ body: "Hello" }),
+        expect.objectContaining({ body: "When?" }),
+      ],
+    });
   } finally {
     await harness.lifecycle.dispose();
   }
 });
 
 test("a second window and undo never overwrite other items or newer edits", () => {
-  const data = new Map<string, string>([[legacy, JSON.stringify({ old: { priority: "High" } })]]);
-  const store = {
-    get length() {
-      return data.size;
-    },
-    key: (i: number) => [...data.keys()][i] ?? null,
-    getItem: (k: string) => data.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      data.set(k, v);
-    },
-    removeItem: (k: string) => {
-      data.delete(k);
-    },
-  };
+  const store = fakeStore();
   const a = writeMoves(store, ["a", "old"], { tab: "Closed" });
   const b = writeMoves(store, ["b"], { hidden: true });
   expect(readMoves(store)).toEqual({
@@ -170,23 +179,75 @@ test("PR history includes change requests, inline feedback and a triggering comm
   ]);
 });
 
-test("release opens the release page from its subject", async () => {
+test("release lookup is deferred and cannot hold back a neighboring issue", async () => {
   const url = "https://github.com/team/project/releases/tag/v1";
-  const gh = github(async (path) =>
-    path.startsWith("/notifications")
-      ? [
-          {
-            ...sample,
-            subject: {
-              ...sample.subject,
-              type: "Release",
-              url: "https://api.github.com/repos/team/project/releases/123",
-            },
+  const calls: string[] = [];
+  const get = async (path: string) => {
+    calls.push(path);
+    if (path.startsWith("/notifications"))
+      return [
+        sample,
+        {
+          ...sample,
+          id: "8",
+          subject: {
+            ...sample.subject,
+            type: "Release",
+            url: "https://api.github.com/repos/team/project/releases/123",
           },
-        ]
-      : { html_url: url },
+        },
+      ];
+    return { html_url: url };
+  };
+  const items = await github(get).list();
+  expect(items).toHaveLength(2);
+  expect(calls).toHaveLength(1);
+  expect(await resolveRelease(items[1]!.target, get)).toBe(url);
+  expect(calls[1]).toBe("/repos/team/project/releases/123");
+});
+test("one failed reviews endpoint retains the issue, conversation, inline comment and trigger", async () => {
+  const gh = github(async (path) => {
+    const msg = { user: null, body_text: path, created_at: sample.updated_at };
+    if (path.includes("/reviews?")) throw Error("unavailable");
+    return path.includes("per_page") ? [msg] : msg;
+  });
+  let partial = false;
+  const items = await gh.history(
+    "https://github.com/team/project/pull/123",
+    "/issues/comments/7",
+    () => {
+      partial = true;
+    },
   );
-  expect((await gh.list())[0]?.target).toBe(url);
+  expect(partial).toBe(true);
+  expect(items.map((i) => i.body)).toEqual([
+    "/repos/team/project/issues/123",
+    "/repos/team/project/issues/123/comments?per_page=100",
+    "/repos/team/project/pulls/123/comments?per_page=100",
+    "/repos/team/project/issues/comments/7",
+  ]);
+});
+test("bulk changes emit one write and a single storage read on the other tab", () => {
+  const store = fakeStore();
+  let reads = 0,
+    writes = 0;
+  const counted = {
+    ...store,
+    getItem: (k: string) => {
+      reads++;
+      return store.getItem(k);
+    },
+    setItem: (k: string, v: string) => {
+      writes++;
+      store.setItem(k, v);
+    },
+  };
+  const ids = Array.from({ length: 1000 }, (_, i) => "GitHub:" + i);
+  writeMoves(counted, ids, { tab: "Closed" });
+  expect(writes).toBe(1);
+  reads = 0;
+  expect(Object.keys(readMoves(counted))).toHaveLength(1001);
+  expect(reads).toBe(1);
 });
 
 test("obsolete history work never starts while waiting for a slot", async () => {

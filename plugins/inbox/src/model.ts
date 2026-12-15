@@ -29,11 +29,6 @@ export function rows(source: Provider, items: Item[], state: State, now: number)
     };
   });
 }
-export function apply(state: State, keys: string[], change: Change) {
-  const next = { ...state };
-  for (const key of keys) next[key] = { ...state[key], ...change };
-  return next;
-}
 export function age(time: number) {
   const min = Math.floor((Date.now() - time) / 60000);
   if (min < 1) return "now";

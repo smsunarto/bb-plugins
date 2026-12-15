@@ -16,15 +16,23 @@ const item = z.object({
 export type Item = z.infer<typeof item>;
 type Message = z.infer<typeof message>;
 interface Source {
-  list(): Promise<Item[]>;
-  history(target: string, trigger?: string): Promise<Message[]>;
+  list(threadIds?: string[]): Promise<Item[]>;
+  history(target: string, trigger?: string, onPartial?: () => void): Promise<Message[]>;
 }
 const source = z.enum(["Agents", "GitHub"]);
 export const contract = defineRpcContract({
-  list: { input: z.object({ source }), output: item.array() },
+  list: {
+    input: z.object({ source, threadIds: z.string().array().optional() }),
+    output: item.array(),
+  },
+  previews: {
+    input: z.object({ targets: z.string().array().max(50) }),
+    output: z.array(z.object({ target: z.string(), body: z.string(), sender: z.string() })),
+  },
+  release: { input: z.object({ target: z.string() }), output: z.string() },
   history: {
     input: z.object({ source, target: z.string(), trigger: z.string().optional() }),
-    output: message.array(),
+    output: z.object({ messages: message.array(), partial: z.boolean() }),
   },
 });
 
@@ -71,11 +79,16 @@ function agents(bb: BbPluginApi): Source {
       }
       return [...history, ...(await pendingMessages(threadId))];
     },
-    async list() {
+    async list(threadIds) {
       const items: Item[] = [];
       const signal = AbortSignal.timeout(15000);
       for (let offset = 0; ; offset += 100) {
-        const page = await bb.sdk.threads.list({ limit: 100, offset, archived: false, signal });
+        const page = await bb.sdk.threads.list({
+          limit: 100,
+          ...(threadIds ? { threadIds: threadIds.slice(offset, offset + 100) } : { offset }),
+          archived: false,
+          signal,
+        });
         const waiting = page.filter((t) => t.hasPendingInteraction);
         for (let i = 0; i < waiting.length; i += 6) {
           const batch = waiting.slice(i, i + 6);
@@ -85,6 +98,7 @@ function agents(bb: BbPluginApi): Source {
             if (last)
               items.push({
                 ...last,
+                body: last.body.slice(0, 240),
                 id: t.id + ":" + last.time,
                 target: t.id,
                 sender: t.providerId,
@@ -93,7 +107,7 @@ function agents(bb: BbPluginApi): Source {
               });
           }
         }
-        if (page.length < 100) return items;
+        if (threadIds ? offset + 100 >= threadIds.length : page.length < 100) return items;
       }
     },
   };
@@ -164,7 +178,8 @@ const notification = z.object({
 });
 // A bounded read-only GraphQL batch avoids one request per notification.
 // Keep the notification reason if the account cannot read issue content.
-async function previews(items: Item[]) {
+async function previews(targets: string[]) {
+  const items = targets.map((target) => ({ target, body: "", sender: "" }));
   const fields = items.slice(0, 50).flatMap((item, i) => {
     const m = item.target.match(
       /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)$/,
@@ -185,7 +200,7 @@ async function previews(items: Item[]) {
         "){author{login} bodyText comments(last:1){nodes{author{login} bodyText}}}}",
     ];
   });
-  if (!fields.length) return;
+  if (!fields.length) return [];
   const { stdout } = await promisify(execFile)(
     "gh",
     ["api", "--hostname", "github.com", "graphql", "-f", "query=query {" + fields.join(" ") + "}"],
@@ -213,6 +228,7 @@ async function previews(items: Item[]) {
     if (latest?.author) item.sender = latest.author.login;
     if (latest?.bodyText) item.body = latest.bodyText.slice(0, 300);
   });
+  return items;
 }
 const post = z.object({
   user: z.object({ login: z.string() }).nullable(),
@@ -232,8 +248,39 @@ function toMessage(m: z.infer<typeof post>): Message {
     body: [heading, m.body_text ?? m.body].filter(Boolean).join("\n").slice(0, 8000),
   };
 }
+export async function resolveRelease(target: string, get = read) {
+  const match = target.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/(\d+)$/);
+  if (!match) throw new Error("Invalid release");
+  const release = await get("/repos/" + match[1] + "/releases/" + match[2]);
+  const url = z.object({ html_url: z.string() }).parse(release).html_url;
+  if (!url.startsWith("https://github.com/" + match[1] + "/releases/"))
+    throw new Error("Invalid release URL");
+  return url;
+}
+function mergeDiscussion(
+  results: PromiseSettledResult<Message[]>[],
+  extra: PromiseSettledResult<Message | null>,
+) {
+  const pages = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  const messages = pages
+    .flat()
+    .filter((m) => Number.isFinite(m.time))
+    .sort((a, b) => a.time - b.time)
+    .slice(-100);
+  if (extra.status === "fulfilled" && extra.value) {
+    const m = extra.value;
+    if (
+      Number.isFinite(m.time) &&
+      !messages.some((x) => x.time === m.time && x.sender === m.sender && x.body === m.body)
+    )
+      messages.push(m);
+  }
+  messages.sort((a, b) => a.time - b.time);
+  return messages;
+}
+
 export function github(get = read): Source {
-  async function toItem(n: z.infer<typeof notification>): Promise<Item> {
+  function toItem(n: z.infer<typeof notification>): Item {
     const repo = n.repository.full_name;
     const match = n.subject.url?.match(/\/(issues|pulls)\/(\d+)$/);
     const path = match ? "/" + (match[1] === "pulls" ? "pull" : "issues") + "/" + match[2] : "";
@@ -246,11 +293,7 @@ export function github(get = read): Source {
     let target = "https://github.com/" + repo + path;
     if (other) {
       const route = other[1] === "commits" ? "commit" : other[1];
-      if (route === "releases") {
-        const release = await get("/repos/" + repo + other[0]).catch(() => null);
-        const url = z.object({ html_url: z.string() }).safeParse(release).data?.html_url;
-        if (url?.startsWith(target + "/releases/")) target = url;
-      } else target += "/" + route + "/" + other[2];
+      target += "/" + route + "/" + other[2];
     }
     return {
       ...(trigger ? { trigger } : {}),
@@ -271,13 +314,12 @@ export function github(get = read): Source {
         const rows = notification
           .array()
           .parse(await get("/notifications?per_page=100&page=" + page));
-        items.push(...(await Promise.all(rows.map(toItem))));
+        items.push(...rows.map(toItem));
         if (rows.length < 100) break;
       }
-      if (get === read) await previews(items).catch(() => undefined);
       return items;
     },
-    async history(target, trigger) {
+    async history(target, trigger, onPartial) {
       const match = target.match(
         /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)$/,
       );
@@ -288,35 +330,26 @@ export function github(get = read): Source {
       const paths = [issue + "/comments?per_page=100"];
       if (match[2] === "pull")
         paths.push(pull + "/reviews?per_page=100", pull + "/comments?per_page=100");
-      const [first, pages, extra] = await Promise.all([
-        get(issue),
-        Promise.all(
-          paths.map(async (path) =>
-            post
-              .array()
-              .parse(await get(path))
-              .map(toMessage),
-          ),
+      const validTrigger =
+        trigger &&
+        /^\/(?:issues\/comments|pulls\/comments|pulls\/\d+\/reviews)\/\d+$/.test(trigger);
+      const [first, extra, ...results] = await Promise.allSettled([
+        get(issue).then((data) => toMessage(post.parse(data))),
+        validTrigger
+          ? get(repo + trigger).then((data) => toMessage(post.parse(data)))
+          : Promise.resolve(null),
+        ...paths.map(async (path) =>
+          post
+            .array()
+            .parse(await get(path))
+            .map(toMessage),
         ),
-        trigger && /^\/(?:issues\/comments|pulls\/comments|pulls\/\d+\/reviews)\/\d+$/.test(trigger)
-          ? get(repo + trigger).catch(() => null)
-          : null,
-      ]);
-      const messages = pages
-        .flat()
-        .filter((m) => Number.isFinite(m.time))
-        .sort((a, b) => a.time - b.time)
-        .slice(-100);
-      const hit = post.safeParse(extra);
-      if (hit.success) {
-        const m = toMessage(hit.data);
-        if (
-          Number.isFinite(m.time) &&
-          !messages.some((x) => x.time === m.time && x.sender === m.sender && x.body === m.body)
-        )
-          messages.push(m);
-      }
-      return [toMessage(post.parse(first)), ...messages.sort((a, b) => a.time - b.time)];
+      ] as const);
+      if ([first, extra, ...results].some((result) => result.status === "rejected")) onPartial?.();
+      const messages = mergeDiscussion(results, extra);
+      if (first.status === "fulfilled") messages.unshift(first.value);
+      else if (!messages.length) throw first.reason;
+      return messages;
     },
   };
 }
@@ -324,7 +357,15 @@ export function github(get = read): Source {
 export default function plugin(bb: BbPluginApi) {
   const sources = { Agents: agents(bb), GitHub: github() };
   bb.rpc.register(contract, {
-    list: ({ source }) => sources[source].list(),
-    history: ({ source, target, trigger }) => sources[source].history(target, trigger),
+    list: ({ source, threadIds }) => sources[source].list(threadIds),
+    previews: ({ targets }) => previews(targets),
+    release: ({ target }) => resolveRelease(target),
+    async history({ source, target, trigger }) {
+      let partial = false;
+      const messages = await sources[source].history(target, trigger, () => {
+        partial = true;
+      });
+      return { messages, partial };
+    },
   });
 }
