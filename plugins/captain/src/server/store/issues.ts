@@ -326,17 +326,20 @@ export function issuesTables(db: Database, native = false) {
         issueThreadValues(binding),
       );
     },
-    retireMovedBindings(threadId: string, from: string, target: string) {
-      run("DELETE FROM issue_threads WHERE thread_id=? AND captain_id=? AND linear_issue_id<>?", [
-        threadId,
-        from,
-        target,
-      ]);
+    retireMovedBindings(threadId: string, from: string, target: string, at: number) {
+      // Preserve prior Implement work for blind Review checks after a move.
+      run(
+        `UPDATE issue_threads SET live_status = 'detached', updated_at = ?
+         WHERE thread_id = ? AND captain_id = ? AND linear_issue_id <> ?
+           AND COALESCE(live_status, '') <> 'detached'`,
+        [at, threadId, from, target],
+      );
     },
-    threadsOnIssue: (taskId: string) =>
-      all<RawIssueThread>(`SELECT ${threadCols} FROM issue_threads WHERE ${idColumn}=?`, [
-        taskId,
-      ]).map(toIssueThread),
+    threadsOnIssue: (taskId: string, options?: { includeDetached?: boolean }) =>
+      all<RawIssueThread>(
+        `SELECT ${threadCols} FROM issue_threads WHERE ${idColumn} = ?${options?.includeDetached ? "" : " AND COALESCE(live_status, '') <> 'detached'"}`,
+        [taskId],
+      ).map(toIssueThread),
     issueThreadsOf: (threadIds: readonly string[]): IssueThread[] =>
       threadsOfStmt.all(idList(threadIds)).map(toIssueThread),
     putVerdict(v: IssueVerdict, at: number): void {

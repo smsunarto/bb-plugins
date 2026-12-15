@@ -1039,7 +1039,7 @@ test("Review and rate-limit replacement keep the branch and exclude claims, repl
     "Check durable state. Target branch: main";
   for (const comment of v2.comments) {
     comment.authorName = "SENTINEL author";
-    comment.body = comment.parentId ? "SENTINEL reply" : "Final: SENTINEL summary";
+    comment.body = comment.parentId ? "SENTINEL reply body" : "Final: SENTINEL summary";
   }
   const files = v2.attachments.get(target.taskId)!;
   files[1]!.fileName = "SENTINEL reply.txt";
@@ -1071,7 +1071,7 @@ test("Review and rate-limit replacement keep the branch and exclude claims, repl
     "Recent comments",
     "SENTINEL summary",
     "SENTINEL reply.txt",
-    "SENTINEL reply",
+    "SENTINEL reply body",
     "SENTINEL unapproved",
     "SENTINEL author",
   ])

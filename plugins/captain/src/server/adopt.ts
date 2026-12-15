@@ -21,7 +21,8 @@ import {
 import { errorMessage, mapLimit, withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS, type Role } from "./roles.ts";
+import { DETACHED } from "./issues.ts";
+import { roleOfPreset, ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, bindCrewIssue, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
 import { tasksFor, TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
 
@@ -319,7 +320,8 @@ async function attachAndRecordAdoption(
     return fail(error.message, `rerun bb captain dispatch ${task.key} --thread ${threadId}`);
   }
   deps.store.transaction(() => {
-    if (deps.store.native && moveFrom) deps.store.retireMovedBindings(threadId, moveFrom, task.id);
+    if (deps.store.native && moveFrom)
+      deps.store.retireMovedBindings(threadId, moveFrom, task.id, deps.now());
     const attachedAt = bindCrewIssue(deps, {
       threadId,
       task,
@@ -363,18 +365,19 @@ async function hasReviewHistory(
   const bound = (id: string, priorRole: string | null) =>
     id === threadId || priorRole === "implement";
   const history =
-    deps.store.threadsOnIssue(task.id).some((row) => bound(row.threadId, row.role)) ||
+    deps.store
+      .threadsOnIssue(task.id, { includeDetached: true })
+      .some((row) => bound(row.threadId, row.role)) ||
     crew.some(
       (m) =>
         bound(m.thread.id, m.role) &&
         (m.meta?.taskId === task.id || m.rows.some((row) => row.task.id === task.id)),
-    ) ||
-    deps.store.pendingAdoption(threadId, captain.threadId)?.taskId === task.id;
+    );
   if (history) return true;
   const [links, comments, metadata] = await tasksOrRefuse(() =>
     Promise.all([
       tasks.taskThreads(task.id),
-      tasks.listComments(task.id),
+      tasks.listComments(task.id, undefined, []),
       withDeadline(
         (signal) => deps.bb.sdk.threads.getPluginMetadata({ threadId, signal }),
         SPAWN_SDK_DEADLINE_MS,
@@ -384,7 +387,9 @@ async function hasReviewHistory(
   const prior = parseCrewMetadata(metadata);
   return (
     comments.length > 0 ||
-    links.some((link) => link.threadId === threadId || /Implement/iu.test(link.presetName ?? "")) ||
+    links.some(
+      (link) => link.threadId === threadId || roleOfPreset(link.presetName ?? "") === "implement",
+    ) ||
     prior?.taskId === task.id ||
     prior?.issueId === task.id
   );
@@ -520,7 +525,12 @@ async function liveTasks(
       const thread = await deps.bb.sdk.threads.get({ threadId });
       if (thread.archivedAt != null || thread.deletedAt != null) return;
       for (const b of bindings)
-        if (b.threadId === threadId && b.captainId === role.captainId && b.role === role.role)
+        if (
+          b.liveStatus !== DETACHED &&
+          b.threadId === threadId &&
+          b.captainId === role.captainId &&
+          b.role === role.role
+        )
           add(threadId, b.taskId, b.taskKey);
     });
     return live;
