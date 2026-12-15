@@ -27,18 +27,64 @@ export function unwrap<T>(value: T | Failure): Exclude<T, Failure> {
   return value as Exclude<T, Failure>;
 }
 
+export const VALIDATE_TTL_MS = 30_000;
+const INVALIDATE_CODES = new Set([
+  "unauthorized",
+  "scope_mismatch",
+  "wrong_team",
+  "conflict",
+  "invalid_state_map",
+]);
+
 export function bindings(
   client: TasksClientV2,
   store: Store,
   registry: Registry,
   warn: (message: string) => void,
+  now: () => number = Date.now,
 ) {
   const maps = new Map<string, Workflow>();
-  // Concurrent detail reads for one repo may share the grant check, never a later operation.
+  // Concurrent detail reads for one repo may share the grant check, and recent
+  // successful validations are reused for a short TTL until any binding or grant fault.
   const pending = new Map<string, ReturnType<typeof check>>();
+  const validated = new Map<
+    string,
+    { scope: Scope; value: Awaited<ReturnType<typeof check>>; expiresAt: number }
+  >();
   // A watch owns this validation until a reset or workflow change. Project mappings
   // are project-specific even when two Captains share an installation.
   const watched = new Map<string, ReturnType<typeof check>>();
+
+  function invalidateCaptain(captainId: string) {
+    for (const [key, entry] of validated)
+      if (entry.scope.captainId === captainId) validated.delete(key);
+  }
+  function invalidateTeam(
+    organizationId: string | null | undefined,
+    teamId: string | null | undefined,
+  ) {
+    if (!organizationId || !teamId) {
+      validated.clear();
+      return;
+    }
+    for (const [key, entry] of validated) {
+      if (
+        entry.scope.repo.linearOrganizationId === organizationId &&
+        entry.scope.repo.linearTeamId === teamId
+      )
+        validated.delete(key);
+    }
+  }
+  registry.onReposChanged?.(invalidateCaptain);
+  client.onReset?.(() => validated.clear());
+  client.onFailure?.((error, input) => {
+    if (!INVALIDATE_CODES.has(error.code)) return;
+    const target =
+      typeof input === "object" && input !== null
+        ? (input as { organizationId?: string; teamId?: string })
+        : undefined;
+    invalidateTeam(target?.organizationId, target?.teamId);
+  });
 
   async function workflow(
     organizationId: string,
@@ -81,6 +127,13 @@ export function bindings(
     if (!repo || projectId({ ...scope, repo }) !== projectId(scope)) pause("repo binding changed");
     return repo;
   }
+
+  const isCurrent = (scope: Scope) =>
+    registry
+      .get(scope.captainId)
+      ?.repos.some(
+        (repo) => projectId({ captainId: scope.captainId, repo }) === projectId(scope),
+      ) === true;
 
   function refresh(scope: Scope, key: string) {
     const repo = current(scope);
@@ -164,10 +217,24 @@ export function bindings(
       };
     },
     validate(scope: Scope) {
+      current(scope);
       const key = projectId(scope);
+      const cached = validated.get(key);
+      if (cached && cached.expiresAt > now()) return Promise.resolve(cached.value);
+      if (cached) validated.delete(key);
       let read = pending.get(key);
       if (!read) {
-        read = check(scope).finally(() => pending.delete(key));
+        read = check(scope)
+          .then((value) => {
+            if (isCurrent(scope))
+              validated.set(key, { scope, value, expiresAt: now() + VALIDATE_TTL_MS });
+            return value;
+          })
+          .catch((error) => {
+            validated.delete(key);
+            throw error;
+          })
+          .finally(() => pending.delete(key));
         pending.set(key, read);
       }
       return read;
@@ -181,16 +248,14 @@ export function bindings(
       const keys = new Map(items.map((t) => [`${t.organizationId}/${t.teamId}`, t.key]));
       for (const scope of scopes) {
         const key = keys.get(`${scope.repo.linearOrganizationId}/${scope.repo.linearTeamId}`);
-        if (key !== undefined) refresh(scope, key);
+        if (key !== undefined) {
+          if (scope.repo.linearTeamKey !== key) validated.delete(projectId(scope));
+          refresh(scope, key);
+        }
       }
     },
     current,
-    isCurrent: (scope: Scope) =>
-      registry
-        .get(scope.captainId)
-        ?.repos.some(
-          (repo) => projectId({ captainId: scope.captainId, repo }) === projectId(scope),
-        ) === true,
+    isCurrent,
     snapshot(scope: Scope) {
       current(scope);
       const key = `${scope.repo.linearOrganizationId}/${scope.repo.linearTeamId}/${scope.repo.bbProjectId}`;
@@ -205,9 +270,14 @@ export function bindings(
       return read;
     },
     invalidateSnapshot({ repo }: Scope) {
+      invalidateTeam(repo.linearOrganizationId, repo.linearTeamId);
       const prefix = `${repo.linearOrganizationId}/${repo.linearTeamId}/`;
       for (const key of watched.keys()) if (key.startsWith(prefix)) watched.delete(key);
     },
+    invalidateValidation: (scope?: Scope) =>
+      scope
+        ? invalidateTeam(scope.repo.linearOrganizationId, scope.repo.linearTeamId)
+        : validated.clear(),
     watchRepos: registry.watchRepos,
   };
 }

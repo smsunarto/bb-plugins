@@ -1252,6 +1252,7 @@ export async function captainHost(options: FakeOptions = {}) {
     ...host,
     ...exposed,
     ...hostHelpers(state, () => current),
+    currentHarness: () => current.harness,
     get server() {
       return server;
     },

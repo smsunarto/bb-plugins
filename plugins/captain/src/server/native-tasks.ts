@@ -18,6 +18,9 @@ type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnaps
 type Row<M extends Paged> = Extract<Result<M>, { ok: true }>["items"][number];
 type Snapshots = ReturnType<typeof nativeSnapshots>;
 
+const ALL_STATUSES = [...OPEN_STATUSES, "done", "canceled"] as const;
+const SNAPSHOT_TASK_BATCH_SIZE = 50;
+
 function one(options: Scope[]) {
   const [scope] = options;
   if (!scope || options.length !== 1)
@@ -72,18 +75,77 @@ async function readLinks(client: TasksClientV2, input: object, signal?: AbortSig
   );
 }
 
+function checkRevision(
+  prior: { revision: string; generation: string } | undefined,
+  next: { revision: string; generation: string },
+  retryable: boolean,
+): "ok" | "retry" {
+  if (!prior || (prior.revision === next.revision && prior.generation === next.generation))
+    return "ok";
+  if (retryable) return "retry";
+  pause("inconsistent task revision");
+}
+
+async function readTaskPagesOnce(
+  client: TasksClientV2,
+  input: {
+    organizationId: string;
+    teamId: string;
+    filter: object;
+  },
+  opts: { retryable: boolean; allowWarming?: boolean; maxItems?: number; signal?: AbortSignal },
+): Promise<Row<"listTasks">[] | "retry" | "warming"> {
+  const items: Row<"listTasks">[] = [];
+  let stamp: { revision: string; generation: string } | undefined;
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await client.listTasks(
+      contract.listTasks.input.parse({ ...input, cursor, limit: 500 }),
+      opts.signal,
+    );
+    if (!page.ok && opts.allowWarming && page.error.code === "warming") return "warming";
+    if (!page.ok && opts.retryable && page.error.code === "stale_cursor") return "retry";
+    const row = unwrap(page);
+    if (checkRevision(stamp, row.snapshot, opts.retryable) === "retry") return "retry";
+    stamp = row.snapshot;
+    items.push(...row.items);
+    if (opts.maxItems !== undefined && items.length >= opts.maxItems)
+      return items.slice(0, opts.maxItems);
+    if (row.truncated || !row.nextCursor) return items;
+    if (cursors.has(row.nextCursor)) pause("invalid task continuation");
+    cursor = row.nextCursor;
+    cursors.add(cursor);
+  }
+}
+
+async function readTaskPages(
+  client: TasksClientV2,
+  input: {
+    organizationId: string;
+    teamId: string;
+    filter: object;
+  },
+  opts: { allowWarming?: boolean; maxItems?: number; signal?: AbortSignal } = {},
+): Promise<Row<"listTasks">[] | "warming"> {
+  const first = await readTaskPagesOnce(client, input, { ...opts, retryable: true });
+  if (first !== "retry") return first;
+  const second = await readTaskPagesOnce(client, input, { ...opts, retryable: false });
+  return second === "retry" ? pause("stale_cursor: task list incomplete after restart") : second;
+}
+
+const excludedMessage = (taskKey: string, archiveLocator: unknown) =>
+  `archived ${taskKey} ${JSON.stringify(archiveLocator)}; use --issue <uuid> for a current occupant`;
+
 function checkLegacyKey(store: Store, taskKey: string) {
   const old = store.oldKey(taskKey);
   if (old === undefined) pause("missing or incomplete migration manifest; use --issue <uuid>");
-  if (old?.status === "excluded")
-    pause(
-      `archived ${taskKey} ${JSON.stringify(old.archiveLocator)}; use --issue <uuid> for a current occupant`,
-    );
+  if (old?.status === "excluded") return { old: null, excluded: old, destination: "" };
   const destination = old
     ? `${old.identifier} ${linearUrl(old.url) ?? ""}; use --issue <uuid> for a current occupant`
     : "";
   if (old && old.legacyKey !== taskKey) pause(`legacy alias ${taskKey} maps to ${destination}`);
-  return { old, destination };
+  return { old, excluded: null, destination };
 }
 
 function watchBinding(
@@ -216,7 +278,20 @@ function makeScopeCtx(shared: Shared, captainId?: string, bbProjectId?: string) 
       id: { organizationId, teamId, taskId: detail.taskId },
     };
   }
-  async function lookupScope(taskKey: string) {
+  function localScope(taskId: string, candidates: Scope[]): Scope | null {
+    if (bbProjectId) return candidates.length === 1 ? candidates[0]! : null;
+    const mapped = store.issueScope(taskId);
+    if (mapped) {
+      const matches = candidates.filter((s) => sameTeam(s, mapped));
+      return matches.length === 1 ? matches[0]! : null;
+    }
+    const options = [...(seen.get(taskId)?.values() ?? [])].filter(
+      (s) => !captainId || s.captainId === captainId,
+    );
+    if (options.length === 1) return options[0]!;
+    return candidates.length === 1 ? candidates[0]! : null;
+  }
+  async function lookupScope(taskKey: string, allowMissing = false) {
     const prefix = taskKey.split("-")[0];
     const match = (s: Scope) => s.repo.linearTeamKey === prefix;
     const bound = scopes();
@@ -225,6 +300,7 @@ function makeScopeCtx(shared: Shared, captainId?: string, bbProjectId?: string) 
       await bindings.refreshKeys(bound);
       candidates = scopes().filter(match);
     }
+    if (!candidates.length && allowMissing) return null;
     const scope = one(candidates);
     const { organizationId, teamId, grants } = await bindings.validate(scope);
     const repos = store.captain(scope.captainId)?.repos ?? [];
@@ -235,7 +311,7 @@ function makeScopeCtx(shared: Shared, captainId?: string, bbProjectId?: string) 
     if (matches.length > 1) pause("ambiguous team key; use --issue <uuid>");
     return { scope, organizationId, teamId, prefix };
   }
-  return { scopes, byId, target, lookupScope };
+  return { scopes, byId, localScope, target, lookupScope };
 }
 
 type ScopeCtx = ReturnType<typeof makeScopeCtx>;
@@ -319,9 +395,105 @@ type WriteKeys =
   | "detachThread"
   | "createComment";
 
+async function loadScopeChunks(
+  { client, bindings, snapshots, remember }: Shared,
+  scope: Scope,
+  ids: readonly string[],
+  result: Map<string, TasksTask>,
+  signal?: AbortSignal,
+): Promise<"done" | "warming"> {
+  const entry = snapshots.active(scope);
+  const { organizationId, teamId } = await (entry
+    ? bindings.snapshot(scope)
+    : bindings.validate(scope));
+  for (let i = 0; i < ids.length; i += SNAPSHOT_TASK_BATCH_SIZE) {
+    signal?.throwIfAborted();
+    const chunk = ids.slice(i, i + SNAPSHOT_TASK_BATCH_SIZE);
+    const items = await readTaskPages(
+      client,
+      {
+        organizationId,
+        teamId,
+        filter: { kind: "ids", taskIds: chunk, statuses: [...ALL_STATUSES] },
+      },
+      { allowWarming: true, signal },
+    );
+    if (items === "warming") return "warming";
+    for (const task of items) result.set(task.id, remember(scope, task));
+  }
+  return "done";
+}
+
+function fillFromActiveSnapshots(
+  shared: Shared,
+  candidates: Scope[],
+  wanted: ReadonlySet<string>,
+  result: Map<string, TasksTask>,
+) {
+  for (const scope of candidates) {
+    const items = shared.snapshots.active(scope)?.peek()?.items;
+    if (!items) continue;
+    for (const task of items)
+      if (wanted.has(task.id) && !result.has(task.id))
+        result.set(task.id, shared.remember(scope, task));
+  }
+}
+
+function groupByLocalScope(
+  ids: readonly string[],
+  candidates: Scope[],
+  localScope: (taskId: string, candidates: Scope[]) => Scope | null,
+) {
+  const byScope = new Map<string, { scope: Scope; ids: string[] }>();
+  const unmapped: string[] = [];
+  for (const id of ids) {
+    const scope = localScope(id, candidates);
+    if (!scope) {
+      unmapped.push(id);
+      continue;
+    }
+    const key = projectId(scope);
+    const bucket = byScope.get(key) ?? byScope.set(key, { scope, ids: [] }).get(key)!;
+    bucket.ids.push(id);
+  }
+  return { byScope, unmapped };
+}
+
+async function readSnapshotTasks(
+  shared: Shared,
+  candidates: Scope[],
+  ids: readonly string[],
+  localScope: (taskId: string, candidates: Scope[]) => Scope | null,
+  signal?: AbortSignal,
+  deniedProjects?: Map<string, string>,
+): Promise<Map<string, TasksTask>> {
+  const result = new Map<string, TasksTask>();
+  if (!ids.length || !candidates.length) return result;
+  const wanted = new Set(ids);
+  fillFromActiveSnapshots(shared, candidates, wanted, result);
+  const remaining = [...wanted].filter((id) => !result.has(id));
+  if (!remaining.length) return result;
+  const { byScope, unmapped } = groupByLocalScope(remaining, candidates, localScope);
+  const warming = new Set<string>();
+  const load = async (scope: Scope, scopeIds: readonly string[]) => {
+    const key = projectId(scope);
+    if (deniedProjects?.has(key) || warming.has(key)) return;
+    if ((await loadScopeChunks(shared, scope, scopeIds, result, signal)) === "warming")
+      warming.add(key);
+  };
+  for (const { scope, ids: scopeIds } of byScope.values()) await load(scope, scopeIds);
+  let pending = unmapped.filter((id) => !result.has(id));
+  for (const scope of candidates) {
+    if (!pending.length) break;
+    await load(scope, pending);
+    pending = pending.filter((id) => !result.has(id));
+  }
+  return result;
+}
+
 function readMethods(
   shared: Shared,
-  { scopes, byId, target, lookupScope }: ScopeCtx,
+  { scopes, byId, localScope, target, lookupScope }: ScopeCtx,
 ): Omit<TasksClient, "forCaptain" | WriteKeys> {
   const { client, bindings, store, snapshots, remember, rows } = shared;
   const nativeCrew: NonNullable<TasksClient["nativeCrew"]> = (ids, signal, denied) =>
@@ -374,6 +546,8 @@ function readMethods(
       const task = await entry.detail(id);
       return task ? remember(scope, task) : null;
     },
+    snapshotTasks: (ids, signal, denied) =>
+      readSnapshotTasks(shared, scopes(), ids, localScope, signal, denied),
     allAttachments: async (id) => rows("listAttachments", (await target(id)).detail),
     listProjects: async () =>
       scopes().map((s) => ({
@@ -384,10 +558,14 @@ function readMethods(
         linkedBbProjectId: null,
       })),
     async getTaskByKey(taskKey) {
-      const { old, destination } = checkLegacyKey(store, taskKey);
+      const { old, excluded, destination } = checkLegacyKey(store, taskKey);
+      const archived = () => pause(excludedMessage(taskKey, excluded!.archiveLocator));
       try {
-        if (!/^[A-Z][A-Z0-9]{0,6}-[1-9][0-9]*$/u.test(taskKey)) pause("invalid native issue key");
-        const { scope, organizationId, teamId, prefix } = await lookupScope(taskKey);
+        if (!/^[A-Z][A-Z0-9]{0,6}-[1-9][0-9]*$/u.test(taskKey))
+          return excluded ? archived() : pause("invalid native issue key");
+        const looked = await lookupScope(taskKey, excluded !== null);
+        if (!looked) return archived();
+        const { scope, organizationId, teamId, prefix } = looked;
         if (old && (old.teamId !== teamId || old.organizationId !== organizationId))
           pause("wrong team");
         if (bindings.current(scope).linearTeamKey !== prefix)
@@ -400,7 +578,10 @@ function readMethods(
             consistency: "fresh",
           }),
         );
-        if (!result.ok && result.error.code === "not_found" && !old) return null;
+        if (!result.ok && result.error.code === "not_found") {
+          if (excluded) return archived();
+          if (!old) return null;
+        }
         const { task } = unwrap(result);
         if (old && old.issueId !== task.id) pause("legacy key collision");
         return remember(scope, task);
@@ -453,13 +634,16 @@ function readMethods(
         scope,
         id: { organizationId, teamId },
       } = await target(taskId);
-      return (
-        await rows("listTasks", {
+      const items = await readTaskPages(
+        client,
+        {
           organizationId,
           teamId,
           filter: { kind: "children", parentTaskId: taskId },
-        })
-      ).map((t) => remember(scope, t));
+        },
+        { allowWarming: true, maxItems: SNAPSHOT_MAX_THREADS },
+      );
+      return items === "warming" ? [] : items.map((t) => remember(scope, t));
     },
     listAttachments: async (taskId) =>
       (await rows("listAttachments", (await target(taskId)).detail)).filter(

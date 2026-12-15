@@ -1,3 +1,4 @@
+import { isNotFound } from "./audience.ts";
 import type { LegacyEvidence } from "./store/cutover.ts";
 import type { CrewRow } from "./tasks-client.ts";
 import { PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
@@ -498,41 +499,51 @@ async function deliver(
   kind: string,
   message: string,
   send: (message: string) => Promise<void>,
-) {
+): Promise<boolean> {
   const j = d.store.cutover;
   const prior = j.recovery(id, kind);
-  if (prior?.ack_at != null) return;
-  if (prior) {
-    if (
-      await received(
-        d,
+  if (prior?.ack_at != null) return false;
+  let remembered = Boolean(prior);
+  try {
+    if (prior) {
+      if (
+        await received(
+          d,
+          id,
+          prior.message,
+          prior.after_seq,
+          new Set<string>(JSON.parse(prior.prior_queued)),
+        )
+      ) {
+        j.ack(id, kind);
+        return false;
+      }
+    } else {
+      const queued = await d.bb.sdk.threads.queuedMessages.list({ threadId: id });
+      const latest = await d.bb.sdk.threads.events.list({
+        threadId: id,
+        order: "desc",
+        limit: "1",
+        signal: AbortSignal.timeout(10000),
+      });
+      j.remember(
         id,
-        prior.message,
-        prior.after_seq,
-        new Set<string>(JSON.parse(prior.prior_queued)),
-      )
-    ) {
-      j.ack(id, kind);
-      return;
+        kind,
+        message,
+        latest[0]?.seq ?? -1,
+        queued.map((r) => r.id),
+      );
+      remembered = true;
     }
-  } else {
-    const queued = await d.bb.sdk.threads.queuedMessages.list({ threadId: id });
-    const latest = await d.bb.sdk.threads.events.list({
-      threadId: id,
-      order: "desc",
-      limit: "1",
-      signal: AbortSignal.timeout(10000),
-    });
-    j.remember(
-      id,
-      kind,
-      message,
-      latest[0]?.seq ?? -1,
-      queued.map((r) => r.id),
-    );
+    await send(prior?.message ?? message);
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+    if (!remembered) j.remember(id, kind, message, -1, []);
+    j.ack(id, kind);
+    return false;
   }
-  await send(prior?.message ?? message);
   j.ack(id, kind);
+  return true;
 }
 
 async function resumeSchedules(d: CommandDeps) {

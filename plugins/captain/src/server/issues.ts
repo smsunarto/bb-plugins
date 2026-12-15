@@ -366,6 +366,55 @@ export function liveStatusFromThread(thread: {
         : "idle";
 }
 
+async function fillMissingTasks(
+  scoped: TasksClient,
+  missing: readonly string[],
+  facts: Map<string, TaskFacts>,
+  fetchTask: (id: string) => Promise<CrewTask | null>,
+  signal?: AbortSignal,
+  deniedProjects?: Map<string, string>,
+): Promise<void> {
+  if (missing.length === 0) return;
+  if (scoped.snapshotTasks) {
+    const loaded = await scoped.snapshotTasks(missing, signal, deniedProjects);
+    for (const [id, task] of loaded) facts.set(id, { task, parentUpdatedAt: null });
+    return;
+  }
+  await mapLimit(
+    missing,
+    4,
+    async (id) => {
+      const task = await fetchTask(id);
+      if (task) facts.set(id, { task, parentUpdatedAt: null });
+    },
+    signal,
+  );
+}
+
+async function fillParentTimes(
+  facts: Map<string, TaskFacts>,
+  fetchTask: (id: string) => Promise<CrewTask | null>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const parents = new Map<string, TaskFacts[]>();
+  for (const fact of facts.values()) {
+    const parent = fact.task.parentId;
+    if (!parent || fact.parentUpdatedAt) continue;
+    const children = parents.get(parent) ?? [];
+    children.push(fact);
+    parents.set(parent, children);
+  }
+  await mapLimit(
+    [...parents],
+    4,
+    async ([id, children]) => {
+      const parent = facts.get(id)?.task ?? (await fetchTask(id));
+      if (parent) for (const child of children) child.parentUpdatedAt = parent.updatedAt;
+    },
+    signal,
+  );
+}
+
 export function createIssues(deps: IssuesDeps) {
   let disposed = false;
   /** Each Captain bind's sequence number, by `<thread> <task>`, so a read begun before it leaves it alone. */
@@ -492,33 +541,9 @@ export function createIssues(deps: IssuesDeps) {
               .map((b) => b.taskId),
           ),
         ];
-        await mapLimit(
-          missing,
-          4,
-          async (id) => {
-            const task = await fetchTask(id);
-            if (task) facts.set(id, { task, parentUpdatedAt: null });
-          },
-          signal,
-        );
+        await fillMissingTasks(scoped, missing, facts, fetchTask, signal, deniedProjects);
         signal?.throwIfAborted();
-        const parents = new Map<string, TaskFacts[]>();
-        for (const fact of facts.values()) {
-          const parent = fact.task.parentId;
-          if (!parent || fact.parentUpdatedAt) continue;
-          const children = parents.get(parent) ?? [];
-          children.push(fact);
-          parents.set(parent, children);
-        }
-        await mapLimit(
-          [...parents],
-          4,
-          async ([id, children]) => {
-            const parent = facts.get(id)?.task ?? (await fetchTask(id));
-            if (parent) for (const child of children) child.parentUpdatedAt = parent.updatedAt;
-          },
-          signal,
-        );
+        await fillParentTimes(facts, fetchTask, signal);
         signal?.throwIfAborted();
         const links = new Map(rows.map((row) => [bindingKey(row.threadId, row.task.id), row]));
         const times = new Map(

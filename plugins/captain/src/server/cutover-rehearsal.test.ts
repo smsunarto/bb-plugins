@@ -866,3 +866,52 @@ test("canary retries rate_limited responses across version, checkTeams, listTask
     restore();
   }
 });
+test("recover skips deleted threads (HTTP 404), records ack, and continues to live Captains and crew", async () => {
+  const f = await fixture();
+  const { host, captainId, thread, db, ok, freeze } = f;
+  const ghost = "thr_ghost_captain";
+  host
+    .database()
+    .prepare(
+      "INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES(?,'Ghost','proj_plugins',1)",
+    )
+    .run(ghost);
+  host
+    .database()
+    .prepare(
+      "INSERT INTO routines(id,captain_id,name,instruction,schedule,automation_id,created_at,updated_at) VALUES('r_ghost',?,'Ghost sweep','sweep','{\"cron\":\"0 9 * * *\",\"timezone\":\"UTC\"}','auto_ghost',1,1)",
+    )
+    .run(ghost);
+  await toV2(f);
+  const freezeAt = host.database().prepare("SELECT at FROM captain_maintenance").get() as {
+    at: number;
+  };
+  host
+    .database()
+    .prepare(
+      "INSERT INTO routine_runs(routine_id,trigger,status,reason,at) VALUES('r_ghost','schedule','skipped','Captain maintenance',?)",
+    )
+    .run(freezeAt.at + 1);
+  await freeze(false);
+  const notFound = () => Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
+  host
+    .currentHarness()
+    .sdk.stub("threads.queuedMessages.list", async (req: { threadId: string }) => {
+      if (req.threadId === ghost) throw notFound();
+      return host.queued.get(req.threadId) ?? [];
+    });
+  const first = await ok("recover");
+  expect(first.sent).toEqual([captainId, thread, thread]);
+  expect(first.sent).not.toContain(ghost);
+  expect(first.resumed).not.toContain("r_ghost");
+  expect(db().recovery(ghost, "switch")?.ack_at).toBeTypeOf("number");
+  expect(
+    db()
+      .missedSchedules()
+      .map((m) => m.id),
+  ).not.toContain("r_ghost");
+  // Rerun is a clean no-op without retrying the deleted thread.
+  const second = await ok("recover");
+  expect(second.sent).toEqual([]);
+  expect(second.resumed).toEqual([]);
+});

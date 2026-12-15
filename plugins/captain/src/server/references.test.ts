@@ -8,6 +8,7 @@ import {
   migrationManifest,
   openTestAsk,
   sha256,
+  task,
   uuid,
   V2Fake,
   v2Session,
@@ -442,4 +443,24 @@ test("tell limits concurrent native lookups to four before matching crew", async
   await stderr(["tell", ...keys, "--message", "Hello"], "no live");
   expect(v2.callsOf("v2GetTaskByKey")).toHaveLength(keys.length);
   expect(peak).toBe(4);
+});
+test("live Linear issue wins over excluded legacy key while absent excluded key still refuses with archiveLocator", async () => {
+  const { v2, ok, stderr, store } = await v2Session({ manifest: null });
+  const { manifest, raw, migrated } = fixture();
+  store.migrateReferences(JSON.stringify(manifest), raw, true);
+
+  // BBP-8 is excluded and not in Linear yet: refuse with archiveLocator.
+  await stderr("task show BBP-8", "exportDigest");
+
+  // Post-cutover Linear creates a new live issue BBP-8: live Linear key wins without --issue.
+  v2.tasks.push({ ...task(8), key: "BBP-8", title: "Live post-cutover BBP-8" });
+  const shown = JSON.parse((await ok("task show BBP-8 --json")).stdout);
+  expect(shown.task).toMatchObject({
+    id: uuid(8),
+    key: "BBP-8",
+    title: "Live post-cutover BBP-8",
+  });
+
+  // Migrated renamed key (BBP-3 -> BBP-4) still refuses with migration destination.
+  await stderr("task show BBP-3", migrated.url);
 });

@@ -31,11 +31,19 @@ export function createRegistry(store: Store) {
    */
   const driveBaselines = new Map<string, string>();
   const listeners = new Map<string, Set<(repos: Repo[]) => void>>();
+  const repoChangeListeners = new Set<(captainId: string) => void>();
   function publish(id: string) {
+    for (const listen of repoChangeListeners) listen(id);
     for (const listen of listeners.get(id) ?? []) listen(captains.get(id)?.repos ?? []);
   }
 
   return {
+    onReposChanged(listen: (captainId: string) => void) {
+      repoChangeListeners.add(listen);
+      return () => {
+        repoChangeListeners.delete(listen);
+      };
+    },
     watchRepos(id: string, signal: AbortSignal, listen: (repos: Repo[]) => void) {
       if (signal.aborted) return;
       const group = listeners.get(id) ?? new Set();
