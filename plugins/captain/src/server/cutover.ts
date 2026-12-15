@@ -1,7 +1,7 @@
 import type { LegacyEvidence } from "./store/cutover.ts";
 import type { CrewRow } from "./tasks-client.ts";
 import { PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
-import { contract } from "./tasks-v2-contract.ts";
+import { contract, type Failure, type Result } from "./tasks-v2-contract.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { inventory, sessions } from "./cutover-inventory.ts";
@@ -85,7 +85,7 @@ async function canary(d: CommandDeps) {
   const { tasksMode, phase } = store.cutover.state();
   if (!client || !native || tasksMode !== "v2" || phase !== "applied")
     throw new Error("switch and reload v2 first");
-  const version = unwrap(await client.version({}));
+  const version = unwrap(await retryRateLimited(() => client.version({})));
   const index = store.verifyApplied();
   const checks = store.cutover.checks();
   const teams = await checkTeams(native, store, index, checks);
@@ -193,6 +193,58 @@ export async function operation(d: CommandDeps, action: Action, mode?: string) {
 
 type Index = ReturnType<CommandDeps["store"]["verifyApplied"]>;
 type Checks = ReturnType<CommandDeps["store"]["cutover"]["checks"]>;
+type MigratedIssue =
+  ReturnType<Index["issues"]["values"]> extends IterableIterator<infer T> ? T : never;
+type TaskItem = Extract<Result<"listTasks">, { ok: true }>["items"][number];
+
+const ALL_STATUSES = ["backlog", "todo", "in_progress", "in_review", "done", "canceled"] as const;
+const CANARY_TASK_BATCH_SIZE = 50;
+const CANARY_PAGE_LIMIT = 500;
+const CANARY_RATE_LIMIT_ATTEMPTS = 12;
+const CANARY_STALE_CURSOR_RESTARTS = 2;
+
+const rateLimitDelay = (retryAfterMs: number | null | undefined) =>
+  Math.min(Math.max(retryAfterMs ?? 1000, 100), 15_000);
+const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function rateLimitRetryAfter(error: unknown): number | null | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as {
+    code?: unknown;
+    problem?: unknown;
+    retryAfterMs?: unknown;
+    cause?: unknown;
+  };
+  if (record.code === "rate_limited" || record.problem === "rate_limited")
+    return typeof record.retryAfterMs === "number" ? record.retryAfterMs : null;
+  return record.cause !== undefined && record.cause !== error
+    ? rateLimitRetryAfter(record.cause)
+    : undefined;
+}
+
+async function retryRateLimited<T extends { ok: true }>(
+  run: () => Promise<T | Failure>,
+): Promise<T | Failure> {
+  for (let attempt = 1; ; attempt++) {
+    const result = await run();
+    if (result.ok || result.error.code !== "rate_limited" || attempt >= CANARY_RATE_LIMIT_ATTEMPTS)
+      return result;
+    await waitMs(rateLimitDelay(result.error.retryAfterMs));
+  }
+}
+
+async function retryRateLimitedThrow<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      const retryAfterMs = rateLimitRetryAfter(error);
+      if (retryAfterMs === undefined || attempt >= CANARY_RATE_LIMIT_ATTEMPTS) throw error;
+      await waitMs(rateLimitDelay(retryAfterMs));
+    }
+  }
+}
+
 const migratedProjectsOf = (index: Index) =>
   new Set([...index.issues.values()].map((t) => t.legacyProject));
 const needsTeamCheck = (
@@ -213,10 +265,8 @@ async function checkTeams(
   for (const c of store.liveCaptains()) {
     for (const repo of c.repos) {
       if (!needsTeamCheck(repo, migratedProjects)) continue;
-      const selected = await native.plan(
-        repo.bbProjectId,
-        { team: repo.linearTeamId ?? "" },
-        c.repos,
+      const selected = await retryRateLimitedThrow(() =>
+        native.plan(repo.bbProjectId, { team: repo.linearTeamId ?? "" }, c.repos),
       );
       if (
         selected.linearOrganizationId !== repo.linearOrganizationId ||
@@ -239,48 +289,170 @@ async function checkTeams(
   return teams;
 }
 
+function verifyTask(
+  expected: MigratedIssue,
+  task: { id: string; key: string; url: string } | undefined,
+) {
+  if (
+    !task ||
+    task.id !== expected.issueId ||
+    task.key !== expected.identifier ||
+    !linearUrl(task.url) ||
+    task.url !== expected.url
+  )
+    throw new Error(`canonical issue mismatch ${expected.issueId}`);
+}
+
+async function walkPagesOnce<T>(
+  label: string,
+  read: (
+    cursor: string | undefined,
+  ) => Promise<{ ok: true; items: T[]; nextCursor: string | null } | Failure>,
+  onPage: (items: T[]) => boolean | void,
+  opts: { allowWarming?: boolean; allowStale?: boolean },
+): Promise<"done" | "warming" | "stale"> {
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await retryRateLimited(() => read(cursor));
+    if (!page.ok) {
+      if (opts.allowWarming && page.error.code === "warming") return "warming";
+      if (opts.allowStale && page.error.code === "stale_cursor") return "stale";
+    }
+    const data = unwrap(page);
+    if (onPage(data.items) === false || data.nextCursor === null) return "done";
+    if (!data.nextCursor || seen.has(data.nextCursor))
+      throw new Error(`non-advancing cursor ${label}`);
+    cursor = data.nextCursor;
+    seen.add(cursor);
+  }
+}
+
+async function fetchTaskChunk(
+  client: NonNullable<CommandDeps["client"]>,
+  organizationId: string,
+  teamId: string,
+  taskIds: string[],
+): Promise<Map<string, TaskItem> | "warming"> {
+  for (let restart = 0; ; restart++) {
+    const found = new Map<string, TaskItem>();
+    const outcome = await walkPagesOnce(
+      teamId,
+      (cursor) =>
+        client.listTasks(
+          contract.listTasks.input.parse({
+            organizationId,
+            teamId,
+            limit: CANARY_PAGE_LIMIT,
+            ...(cursor ? { cursor } : {}),
+            filter: { kind: "ids", taskIds, statuses: [...ALL_STATUSES] },
+          }),
+        ),
+      (items) => {
+        for (const item of items) found.set(item.id, item);
+      },
+      { allowWarming: true, allowStale: restart < CANARY_STALE_CURSOR_RESTARTS },
+    );
+    if (outcome === "warming") return "warming";
+    if (outcome === "done") return found;
+  }
+}
+
+async function checkTeamIssues(
+  client: NonNullable<CommandDeps["client"]>,
+  issues: MigratedIssue[],
+) {
+  let warming = false;
+  for (let i = 0; i < issues.length; i += CANARY_TASK_BATCH_SIZE) {
+    const chunk = issues.slice(i, i + CANARY_TASK_BATCH_SIZE);
+    if (!warming) {
+      const first = chunk[0]!;
+      const found = await fetchTaskChunk(
+        client,
+        first.organizationId,
+        first.teamId,
+        chunk.map((t) => t.issueId),
+      );
+      if (found === "warming") warming = true;
+      else {
+        for (const t of chunk) verifyTask(t, found.get(t.issueId));
+        continue;
+      }
+    }
+    for (const t of chunk) {
+      const { task } = unwrap(
+        await retryRateLimited(() =>
+          client.getTask(
+            contract.getTask.input.parse({
+              organizationId: t.organizationId,
+              teamId: t.teamId,
+              taskId: t.issueId,
+              consistency: "snapshot",
+            }),
+          ),
+        ),
+      );
+      verifyTask(t, task);
+    }
+  }
+}
+
+async function checkReportComments(
+  client: NonNullable<CommandDeps["client"]>,
+  t: MigratedIssue,
+  issueId: string,
+  expected: ReadonlySet<string>,
+) {
+  let remaining = new Set(expected);
+  for (let restart = 0; ; restart++) {
+    remaining = new Set(expected);
+    const outcome = await walkPagesOnce(
+      issueId,
+      (cursor) =>
+        client.listComments(
+          contract.listComments.input.parse({
+            organizationId: t.organizationId,
+            teamId: t.teamId,
+            taskId: issueId,
+            consistency: "fresh",
+            limit: CANARY_PAGE_LIMIT,
+            ...(cursor ? { cursor } : {}),
+          }),
+        ),
+      (items) => {
+        for (const comment of items) if (comment.taskId === issueId) remaining.delete(comment.id);
+        return remaining.size > 0;
+      },
+      { allowStale: restart < CANARY_STALE_CURSOR_RESTARTS },
+    );
+    if (outcome === "done") break;
+  }
+  if (remaining.size > 0) throw new Error(`report mismatch ${[...remaining][0]}`);
+}
+
 async function checkIssues(
   client: NonNullable<CommandDeps["client"]>,
   index: Index,
   checks: Checks,
 ) {
+  const byTeam = new Map<string, MigratedIssue[]>();
   for (const t of index.issues.values()) {
-    const { organizationId, teamId, issueId } = t;
-    const { task } = unwrap(
-      await client.getTask(
-        contract.getTask.input.parse({
-          organizationId,
-          teamId,
-          taskId: issueId,
-          consistency: "fresh",
-        }),
-      ),
-    );
-    if (
-      task.id !== issueId ||
-      task.key !== t.identifier ||
-      !linearUrl(task.url) ||
-      task.url !== t.url
-    )
-      throw new Error(`canonical issue mismatch ${issueId}`);
+    const key = `${t.organizationId}\0${t.teamId}`;
+    const group = byTeam.get(key) ?? byTeam.set(key, []).get(key)!;
+    group.push(t);
   }
+  for (const issues of byTeam.values()) await checkTeamIssues(client, issues);
+  const reportsByIssue = new Map<string, { task: MigratedIssue; comments: Set<string> }>();
   for (const r of checks.reports) {
     const t = index.issues.get(r.issue);
     if (!t || !r.comment) throw new Error(`unmapped report ${r.issue}`);
-    const { comment } = unwrap(
-      await client.getComment(
-        contract.getComment.input.parse({
-          organizationId: t.organizationId,
-          teamId: t.teamId,
-          taskId: r.issue,
-          commentId: r.comment,
-          consistency: "fresh",
-        }),
-      ),
-    );
-    if (comment.taskId !== r.issue || comment.id !== r.comment)
-      throw new Error(`report mismatch ${r.comment}`);
+    const group =
+      reportsByIssue.get(r.issue) ??
+      reportsByIssue.set(r.issue, { task: t, comments: new Set() }).get(r.issue)!;
+    group.comments.add(r.comment);
   }
+  for (const [issueId, { task: t, comments }] of reportsByIssue)
+    await checkReportComments(client, t, issueId, comments);
 }
 
 // A send can succeed just before the acknowledgement transaction fails.
