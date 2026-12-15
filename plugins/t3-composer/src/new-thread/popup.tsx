@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/
 import { Icon } from "@bb-plugins/ui/icon";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
-import { useMediaQuery, usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
+import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { newThreadContract } from "./contract";
 
 // The context rows, attachments and toolbar all change height independently.
@@ -28,48 +28,50 @@ export function measureSheet(body: HTMLDivElement) {
 }
 
 export default function Popup({
+  sheet,
   draftKey,
   seed,
   editorRef,
   closing,
   dismiss: beginExit,
-  error,
-  submit: trackSubmission,
   close,
 }: {
+  sheet: boolean;
   draftKey: string;
   seed: ComposerSelection;
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
-  error: string | null;
-  submit: (send: () => Promise<{ threadId: string }>) => Promise<{ threadId: string } | undefined>;
-  close: () => void;
+  close: (restore: boolean) => void;
 }) {
   const titleId = useId();
   const navigate = useBbNavigate();
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
+  const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const sheet = useMediaQuery("(max-width: 767px), (pointer: coarse)");
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   async function submit(request: NewThreadRequest) {
+    setError(null);
     setSending(true);
     try {
-      const result = await trackSubmission(() => start.mutate(request));
-      if (result) navigate.toThread(result.threadId);
-    } finally {
+      const result = await start.mutate(request);
+      close(false);
+      navigate.toThread(result.threadId);
+    } catch (cause) {
       setSending(false);
+      setError(cause instanceof Error ? cause.message : "Could not start the thread.");
+      throw cause;
     }
   }
   function dismiss(open: boolean) {
     if (open || sending || closing) return;
-    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close();
+    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
     else beginExit();
   }
   useEffect(() => {
     if (!closing) return;
-    const timer = window.setTimeout(() => close(), 100);
+    const timer = window.setTimeout(() => close(true), 100);
     return () => window.clearTimeout(timer);
   }, [closing, close]);
   const content = (

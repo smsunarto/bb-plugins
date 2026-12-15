@@ -58,18 +58,7 @@ function TestComposer(props: NewThreadComposerProps) {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, [key]);
-  const handle = useMemo(
-    () => ({
-      selection,
-      isEmpty: !text,
-      draft: { text, mentions: [], attachments: [] },
-      replace(next: { text: string }) {
-        setText(next.text);
-        localStorage.setItem(key, next.text);
-      },
-    }),
-    [selection, text, key],
-  );
+  const handle = useMemo(() => ({ selection, isEmpty: !text }), [selection, text]);
   const send = async () => {
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
@@ -371,73 +360,34 @@ it("routes the New thread command bound to Mod+N to compose at 390px", async () 
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-function rotatingViewport() {
+it("keeps the same popup across rotation through a failed send and a successful retry", async () => {
   const viewport = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", (query: string) =>
-    query === COMPACT_VIEWPORT_QUERY
+    query.includes(COMPACT_VIEWPORT_QUERY)
       ? viewport
       : Object.assign(new EventTarget(), { matches: false }),
   );
-  function resize(matches: boolean) {
-    act(() => {
-      viewport.matches = matches;
-      viewport.dispatchEvent(new Event("change"));
-    });
-  }
-  return resize;
-}
-
-it.each(["resolve", "reject"])(
-  "keeps the reopened popup when the previous send settles (%s)",
-  async (outcome) => {
-    const rotate = rotatingViewport();
-    const open = await mount();
-    await open();
-    fireEvent.click(await screen.findByText("proj_a"));
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "First draft" } });
-    let settle!: () => void;
-    mutate.mockReturnValueOnce(
-      new Promise((resolve, reject) => {
-        settle = () =>
-          outcome === "resolve"
-            ? resolve({ threadId: "thr_done" })
-            : reject(new Error("Machine offline"));
-      }),
-    );
-    fireEvent.click(screen.getByText("Send"));
-    expect(mutate).toHaveBeenCalledOnce();
-    rotate(true);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    rotate(false);
-    await open();
-    const prompt = await screen.findByDisplayValue("First draft");
-    fireEvent.change(prompt, { target: { value: "Second draft" } });
-    await act(async () => {
-      settle();
-    });
-    expect(toThread).not.toHaveBeenCalled();
-    expect(screen.getByDisplayValue("Second draft")).toBe(prompt);
-    expect(screen.getByText("proj_b")).toBeTruthy();
-    if (outcome === "reject")
-      expect(screen.getByRole("alert").textContent).toContain("Machine offline");
-    fireEvent.click(screen.getByLabelText("Close"));
-    await open();
-    expect(await screen.findByDisplayValue("Second draft")).toBeTruthy();
-    expect(screen.getByText("proj_b")).toBeTruthy();
-  },
-);
-
-it("closes on rotation and restores the desktop draft and destination on demand", async () => {
-  const resize = rotatingViewport();
   const open = await mount();
   await open();
   fireEvent.click(await screen.findByText("proj_a"));
-  fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Keep on desktop" } });
-  resize(true);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  resize(false);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await open();
-  expect(await screen.findByDisplayValue("Keep on desktop")).toBeTruthy();
+  const prompt = screen.getByLabelText("Prompt");
+  fireEvent.change(prompt, { target: { value: "Keep through rotation" } });
+  act(() => {
+    viewport.matches = true;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  expect(screen.getByDisplayValue("Keep through rotation")).toBe(prompt);
+
+  mutate
+    .mockRejectedValueOnce(new Error("Machine offline"))
+    .mockResolvedValueOnce({ threadId: "thr_done" });
+  fireEvent.click(screen.getByText("Send"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Machine offline");
+  expect(screen.getByDisplayValue("Keep through rotation")).toBe(prompt);
   expect(screen.getByText("proj_b")).toBeTruthy();
+  expect(toThread).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText("Send"));
+  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_done"));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
