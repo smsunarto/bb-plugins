@@ -1,0 +1,51 @@
+{
+  "name": "@smsunarto/bb-plugin-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "prompts/",
+    "assets/",
+    "src/",
+    "dist/"
+  ],
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "bb": ">=0.48.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.234"
+  },
+  "bb": {
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/icon.svg",
+        "dark": "./assets/icon.svg"
+      }
+    },
+    "name": "Inbox",
+    "description": "Threads and notifications waiting for you",
+    "server": "./src/server.ts",
+    "app": "./src/app.tsx"
+  },
+  "devDependencies": {
+    "@bb-plugins/ui": "workspace:*",
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@radix-ui/react-slot": "^1.5.0",
+    "@tanstack/react-query": "^5.101.4",
+    "zod": "^4.4.3",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "bun-types": "^1.4.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "^6.0.0"
+  },
+  "scripts": {
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test ./test"
+  }
+}

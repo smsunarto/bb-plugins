@@ -1,0 +1,23 @@
+// main/row-label.mts:156-177
+    'Here is a work thread: the message that opened it, and the latest thing',
+    'written on it. Write a short name for the thread AS IT STANDS NOW: 3 to 6',
+    'words, never a sentence, sentence case, no quotes, no trailing punctuation, naming the thing',
+    'being worked on rather than restating the sentence. If the opening line is',
+    'already a short name, keep its words and only fix the case. If it asks for',
+    'several things, name all of them, as in "Onboarding flow and pricing page".',
+    'Name it in the words the opening line uses, the ones its owner would look for it by:',
+    'never a code name, file name or technical term the opening line did not use.',
+    'Reply with the',
+    'name and nothing else.',
+    '',
+    '--- opened with ---',
+    cut(item?.title, 300),
+    // A teammate's run is titled with its own part of a message that may have
+    // woken several (shared/teammates.mts `runTitle`); the whole would mix them.
+    // A task asked in a chat carries the chat after its ask
+    // (renderer/src/team/agent-mentions.ts taskBrief); the oldest lines of it
+    // are not what the thread is about.
+    (item?.labels ?? []).some((l) => String(l).startsWith('teammate:')) ? '' : cut(String(item?.body ?? '').split(/\n---\n\nAsked by /)[0], 1200),
+    '--- latest ---',
+    latest || '(nothing written yet)',
+    '---',

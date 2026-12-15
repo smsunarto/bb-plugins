@@ -1,0 +1,662 @@
+import { definePluginApp, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { CompactButton as Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import type { contract } from "./server";
+import {
+  age,
+  apply,
+  levels,
+  rows,
+  sources,
+  tabs,
+  type Change,
+  type Row,
+  type State,
+  type Tab,
+} from "./model";
+import "./style.css";
+
+const timestamp = () => Date.now();
+const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } });
+const storage = "inbox.moves.v1";
+function useInbox() {
+  const rpc = useRpc<typeof contract>();
+  const queries = useQueries(
+    {
+      queries: sources.map((source) => ({
+        queryKey: [source],
+        queryFn: () => rpc.call("list", { source }),
+        refetchInterval: 60000,
+      })),
+    },
+    client,
+  );
+  const { data: state = {} } = useQuery<State>(
+    {
+      queryKey: [storage],
+      queryFn: () => JSON.parse(localStorage.getItem(storage) ?? "{}") as State,
+      staleTime: Infinity,
+    },
+    client,
+  );
+  const now = Math.max(...queries.map((q) => q.dataUpdatedAt));
+  const all = queries.flatMap((q, i) => rows(sources[i]!, q.data ?? [], state, now));
+  return { queries, all, state, now };
+}
+function useBadge() {
+  const count = useInbox().all.filter((r) => r.tab === "Needs you").length;
+  return count ? { count, label: count + " need you" } : null;
+}
+function Glyph({ name }: { name: string }) {
+  return <Icon name={name} className="size-4" aria-hidden />;
+}
+function History({ row }: { row: Row }) {
+  const rpc = useRpc<typeof contract>();
+  const { data, isError } = useQuery(
+    {
+      queryKey: ["history", row.key],
+      queryFn: () => rpc.call("history", { source: row.source, target: row.target }),
+    },
+    client,
+  );
+  return (
+    <>
+      {isError && <p>Couldn’t load the conversation. Open the original to read it.</p>}
+      {(data?.length ? data : [row]).map((m) => (
+        <article key={m.sender + m.time + m.body.slice(0, 30)}>
+          <header>
+            <b title={m.sender}>{m.sender}</b>
+            <span />
+            {row.source} · {age(m.time)}
+          </header>
+          <p>{m.body}</p>
+        </article>
+      ))}
+    </>
+  );
+}
+const filters = ["Sort", "Priority", "Received"];
+const classifications = [
+  "Needs your attention",
+  "Waiting for a reply",
+  "Later",
+  "Done",
+  "Hide from inbox",
+  "Rules ↗",
+];
+const empty = [
+  "Nothing needs you.",
+  "Nothing is running.",
+  "Nothing is waiting for later.",
+  "Nothing done yet. Finished threads wait in Needs you.",
+];
+function Mail({
+  r,
+  focused,
+  selected,
+  toggle,
+  show,
+}: {
+  r: Row;
+  focused: boolean;
+  selected: boolean;
+  toggle: (checked: boolean) => void;
+  show: () => void;
+}) {
+  const tab = r.tab;
+  return (
+    <div className="mail" data-focused={focused}>
+      <label title={"Select " + r.title}>
+        <input type="checkbox" checked={selected} onChange={(e) => toggle(e.target.checked)} />
+        <Glyph name={r.source === "Agents" ? "Bot" : "Github"} />
+      </label>
+      <button
+        title={[r.sender, r.place, r.title, r.body].join(" · ")}
+        onClick={() => {
+          show();
+        }}
+      >
+        <span>
+          <b>{r.sender}</b> {r.place}
+        </span>
+        <span>
+          <b>{r.title}</b>　{r.body}
+        </span>
+        <small title={r.priority}>{"▮".repeat(4 - levels.indexOf(r.priority))}</small>
+        <time>
+          {tab === "Closed"
+            ? r.hidden
+              ? "Dream hid "
+              : "You marked done "
+            : tab === "In progress"
+              ? "Waiting on " + r.sender + " "
+              : ""}
+          {age(tab === "Needs you" ? r.time : (r.moved ?? r.time))}
+        </time>
+      </button>
+    </div>
+  );
+}
+const commands = {
+  done: "Done",
+  later: "Later",
+  hide: "Hide",
+  undo: "Undo",
+  filter: "Filter…",
+  clear: "Clear filter",
+};
+type Action = keyof typeof commands;
+const panels = new Map<HTMLElement, Partial<Record<Action, () => void>>>();
+function focusedActions() {
+  for (const [root, actions] of panels) if (root.contains(document.activeElement)) return actions;
+  return undefined;
+}
+function Inbox() {
+  const { queries, all, state, now } = useInbox();
+  const ready = queries.some((q) => !q.isPending);
+  const navigate = useBbNavigate();
+  const [tab, setTab] = useState<Tab>("Needs you");
+  const [source, setSource] = useState("All");
+  const [sort, setSort] = useState("Priority");
+  const [priority, setPriority] = useState<string[]>([]);
+  const [received, setReceived] = useState("Any time");
+  const [selected, select] = useState<string[]>([]);
+  const [focus, setFocus] = useState("");
+  const [detail, open] = useState(false);
+  const [collapsed, collapse] = useState(false);
+  const [menu, setMenu] = useState("");
+  const [reason, setReason] = useState("");
+  const [undo, setUndo] = useState<State>();
+  const [error, setError] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  if (received === "This week") day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
+  const group = all.filter((r) => r.tab === tab);
+  const list = group
+    .filter(
+      (r) =>
+        (source === "All" || source === r.source) &&
+        (!priority.length || priority.includes(r.priority)) &&
+        (received === "Any time" || r.time >= day.getTime()),
+    )
+    .sort(
+      (a, b) =>
+        (sort === "Priority" && levels.indexOf(a.priority) - levels.indexOf(b.priority)) ||
+        b.time - a.time,
+    );
+  const current = list.find((r) => r.key === focus) ?? (detail && focus ? undefined : list[0]);
+  if (detail && !current) open(false);
+  const index = current ? list.indexOf(current) : -1;
+  const visible = new Set(list.map((r) => r.key));
+  const active = selected.filter((k) => visible.has(k));
+  const visibleTabs = tabs.filter((t) => t !== "Later" || all.some((r) => r.tab === t));
+  useEffect(() => {
+    if (ready) root.current?.focus({ preventScroll: !detail });
+  }, [ready, detail]);
+  useEffect(() => {
+    if (!detail && focus)
+      root.current?.querySelector("[data-focused=true]")?.scrollIntoView({ block: "nearest" });
+  }, [focus, detail]);
+  function reset() {
+    select([]);
+    setFocus("");
+    open(false);
+    collapse(false);
+    setMenu("");
+  }
+  function save(next: State) {
+    try {
+      localStorage.setItem(storage, JSON.stringify(next));
+      client.setQueryData([storage], next);
+      setError("");
+      return true;
+    } catch {
+      setError("Couldn’t save inbox changes.");
+      return false;
+    }
+  }
+  function update(change: Change) {
+    if (!current) return;
+    const keys = active.length && !detail ? active : [current.key];
+    if (!save(apply(state, keys, { ...change, ...(reason ? { reason } : {}) }))) return;
+    setUndo(state);
+    setMenu("");
+    setReason("");
+    if (change.tab) {
+      select([]);
+      open(false);
+      setFocus(list.slice(index + 1).find((r) => !keys.includes(r.key))?.key ?? "");
+    }
+  }
+  function move(tab: Tab, hidden = false) {
+    update({ tab, hidden, moved: timestamp() });
+  }
+  function restore() {
+    if (undo && save(undo)) {
+      setUndo(undefined);
+      reset();
+    }
+  }
+  function step(delta: number) {
+    setFocus(list[Math.max(0, Math.min(list.length - 1, index + delta))]?.key ?? "");
+  }
+  function original() {
+    if (!current) return;
+    if (current.source === "Agents") navigate.toThread(current.target);
+    else window.open(current.target, "_blank", "noopener,noreferrer");
+  }
+  function rowShortcut(k: string) {
+    const actions: Record<string, () => void> = {
+      j: () => step(1),
+      arrowdown: () => step(1),
+      k: () => step(-1),
+      arrowup: () => step(-1),
+      enter: () => (detail ? original() : open(true)),
+      e: () => move(tab === "Later" ? "Needs you" : "Closed"),
+      h: () => move("Closed", true),
+      x: () => move("Closed", current?.source !== "Agents"),
+      l: () => move("Later"),
+      m: () => move("Needs you"),
+      o: original,
+      p: () => {
+        open(true);
+        setMenu("Priority");
+      },
+      pageup: () => root.current?.querySelector("section")?.scrollBy(0, -400),
+      pagedown: () => root.current?.querySelector("section")?.scrollBy(0, 400),
+    };
+    const action = actions[k];
+    if (!action) return false;
+    action();
+    return true;
+  }
+  function handleGlobal(e: KeyboardEvent, k: string) {
+    if (e.ctrlKey || e.metaKey) {
+      if (detail && (k === "arrowup" || k === "arrowdown"))
+        return rowShortcut(k === "arrowup" ? "pageup" : "pagedown");
+      if (k !== "a" || detail) return false;
+      select(list.map((r) => r.key));
+    } else if (k === "escape") {
+      if (menu) setMenu("");
+      else if (detail) open(false);
+      else select([]);
+    } else if (k === "tab" && !detail && !menu && e.target === root.current) {
+      reset();
+      const n = visibleTabs.length;
+      setTab(visibleTabs[(visibleTabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + n) % n]!);
+    } else if (k === "u" || k === "z") restore();
+    else return undefined;
+    return true;
+  }
+  function keys(e: KeyboardEvent) {
+    if ((e.target instanceof HTMLInputElement && e.target.type !== "checkbox") || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const handled = handleGlobal(e, k);
+    if (handled === false) return;
+    if (!handled) {
+      if (!current || menu || (k === "enter" && e.target instanceof HTMLButtonElement)) return;
+      if (!rowShortcut(k)) return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  function choose(name: string, value: string) {
+    if (name === "Filters") {
+      setMenu(value);
+      return;
+    }
+    if (name === "Sort") setSort(value);
+    else if (name === "Received") setReceived(value);
+    else if (name === "Priority" && detail) {
+      update({ priority: value });
+      return;
+    } else if (name === "Priority") {
+      setPriority(
+        value === "Any"
+          ? []
+          : priority.includes(value)
+            ? priority.filter((p) => p !== value)
+            : [...priority, value],
+      );
+      return;
+    } else if (name === "Automation") {
+      update({ automation: value });
+      return;
+    } else {
+      move(
+        tabs[classifications.indexOf(value)] ?? "Closed",
+        value === "Hide" || value === "Hide from inbox",
+      );
+      return;
+    }
+    setMenu("");
+  }
+  function popup(
+    name: string,
+    label: string,
+    options: string[],
+    checked: string[] = [],
+    glyph?: string,
+  ) {
+    const nested = name === "Filters" && filters.includes(menu) && !detail;
+    const submenus: Record<string, string[]> = {
+      Sort: ["Priority", "Received"],
+      Received: ["Today", "This week", "Any time"],
+      Priority: ["Any", ...levels],
+    };
+    const choices: Record<string, string[]> = {
+      Sort: [sort],
+      Received: [received],
+      Priority: priority.length ? priority : ["Any"],
+    };
+    const values = nested ? submenus[menu]! : options;
+    const selected = nested ? choices[menu]! : checked;
+    function hint(v: string, i: number) {
+      if (selected.includes(v)) return "✓";
+      if (name === "Filters" && !nested) return [sort, priority.join(", ") || "Any", received][i];
+      return v === "Later" ? "24h" : "";
+    }
+    return (
+      <Popover
+        open={menu === name || nested}
+        onOpenChange={(v) => {
+          setMenu(v ? name : "");
+          setReason("");
+        }}
+      >
+        <PopoverTrigger asChild>
+          <Button
+            variant="ghost"
+            shape="round"
+            title={label}
+            aria-label={label}
+            data-filtered={
+              name === "Filters" &&
+              (source !== "All" ||
+                priority.length > 0 ||
+                received !== "Any time" ||
+                sort !== "Priority")
+            }
+          >
+            {glyph ? (
+              <Glyph name={glyph} />
+            ) : (
+              <>
+                <span>{label}</span>⌄
+              </>
+            )}
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent
+          onKeyDown={(e) => {
+            if (
+              name === "Priority" &&
+              detail &&
+              levels[Number(e.key) - 1] &&
+              !(e.target instanceof HTMLInputElement)
+            )
+              update({ priority: levels[Number(e.key) - 1] });
+          }}
+          className="inbox-menu"
+          data-bb-plugin="inbox"
+        >
+          {nested && (
+            <Button variant="ghost" onClick={() => setMenu("Filters")}>
+              ‹ {menu}
+            </Button>
+          )}
+          {values.map((v, i) => (
+            <Button
+              key={v}
+              variant="ghost"
+              title={v}
+              disabled={["Forward", "Ask an agent", "Rules ↗"].includes(v)}
+              onClick={() => choose(nested ? menu : name, v)}
+            >
+              <span>{v}</span>
+              {hint(v, i)}
+            </Button>
+          ))}
+          {name === "Filters" ? (
+            <small>
+              Showing {list.length} of {group.length}
+            </small>
+          ) : (
+            ["Classification", "Priority"].includes(name) && (
+              <input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Add a reason (optional)"
+              />
+            )
+          )}
+        </PopoverContent>
+      </Popover>
+    );
+  }
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    el.addEventListener("keydown", keys);
+    panels.set(el, {
+      ...(current
+        ? {
+            done: () => rowShortcut("e"),
+            later: () => rowShortcut("l"),
+            hide: () => rowShortcut("h"),
+          }
+        : {}),
+      ...(undo ? { undo: restore } : {}),
+      ...(!detail
+        ? {
+            filter: () => setMenu("Filters"),
+            clear: () => {
+              setSource("All");
+              setPriority([]);
+              setReceived("Any time");
+              setSort("Priority");
+              reset();
+            },
+          }
+        : {}),
+    });
+    return () => {
+      panels.delete(el);
+      el.removeEventListener("keydown", keys);
+    };
+  });
+  if (!ready) return null;
+  return (
+    <div
+      role="application"
+      aria-label="Inbox"
+      className="dream"
+      data-bb-plugin="inbox"
+      tabIndex={-1}
+      ref={root}
+    >
+      {error && <p role="alert">{error}</p>}
+      {detail && current ? (
+        <>
+          <header>
+            <Button variant="ghost" onClick={() => open(false)} title="Back to Inbox (Esc)">
+              ‹ Inbox
+            </Button>
+            <span title={current.title}>{current.title}</span>
+            <Button
+              variant="ghost"
+              title="Previous thread (K)"
+              disabled={!index}
+              onClick={() => step(-1)}
+            >
+              ↑
+            </Button>
+            <Button
+              variant="ghost"
+              title="Next thread (J)"
+              disabled={index === list.length - 1}
+              onClick={() => step(1)}
+            >
+              ↓
+            </Button>
+            {popup(
+              "More",
+              "More actions",
+              ["Later", "Hide", "Forward", "Ask an agent"],
+              [],
+              "MoreHorizontal",
+            )}
+          </header>
+          <section key={current.key}>
+            <main>
+              <h2 title={current.title}>{current.title}</h2>
+              <header>
+                {popup("Classification", "Asks you", classifications, [
+                  current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
+                ])}
+                {popup("Priority", current.priority, levels, [current.priority])}
+                {popup(
+                  "Automation",
+                  current.automation ?? "Ask me first",
+                  ["Ask me first", "Always ask", "Never automate"],
+                  [current.automation ?? "Ask me first"],
+                )}
+              </header>
+              <History row={current} />
+            </main>
+          </section>
+          <footer>
+            <input disabled placeholder="Reply…" aria-label="Reply" />
+            <Button shape="round" onClick={original}>
+              Open in {current.source === "Agents" ? "bb" : current.source}
+            </Button>
+          </footer>
+        </>
+      ) : (
+        <>
+          <nav>
+            <header>
+              {visibleTabs.map((t) => (
+                <Button
+                  key={t}
+                  variant="ghost"
+                  title={t}
+                  aria-pressed={tab === t}
+                  onClick={() => {
+                    reset();
+                    setTab(t);
+                  }}
+                >
+                  <span>{t}</span>
+                  {all.filter((r) => r.tab === t).length || ""}
+                </Button>
+              ))}
+            </header>
+            <header>
+              {["All", ...sources].map((s) => (
+                <Button
+                  key={s}
+                  shape="round"
+                  variant="ghost"
+                  aria-pressed={s === source}
+                  title={s}
+                  onClick={() => {
+                    reset();
+                    setSource(s);
+                  }}
+                >
+                  {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
+                  {s} {s === "All" ? "" : group.filter((r) => r.source === s).length}
+                </Button>
+              ))}
+
+              {undo && (
+                <Button variant="ghost" title="Undo" onClick={restore}>
+                  ↶
+                </Button>
+              )}
+              {popup("Filters", "Inbox view and filters", filters, [], "SlidersHorizontal")}
+            </header>
+          </nav>
+          {queries.map(
+            (q, i) =>
+              q.isError && (
+                <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
+                  {sources[i]} unavailable · Retry
+                </Button>
+              ),
+          )}
+          <section>
+            {tab === "In progress" && (
+              <Button variant="ghost" onClick={() => collapse(!collapsed)}>
+                {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
+              </Button>
+            )}
+            {!list.length && queries.every((q) => q.isSuccess) && (
+              <p className="quiet">
+                {group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]}
+              </p>
+            )}
+            {!collapsed &&
+              list.map((r) => (
+                <Mail
+                  key={r.key}
+                  r={r}
+                  focused={r.key === focus}
+                  selected={active.includes(r.key)}
+                  toggle={(checked) =>
+                    select(checked ? [...active, r.key] : active.filter((k) => k !== r.key))
+                  }
+                  show={() => {
+                    setFocus(r.key);
+                    open(true);
+                  }}
+                />
+              ))}
+          </section>
+          {!!active.length && (
+            <footer>
+              <span>{active.length} selected</span>
+              <Button variant="ghost" onClick={() => select([])}>
+                Cancel
+              </Button>
+              <Button shape="round" onClick={() => move("Closed")}>
+                E Done
+              </Button>
+            </footer>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+export default definePluginApp((app) => {
+  app.commands.register({
+    id: "open-inbox",
+    title: "Open Inbox",
+    run: ({ navigate }) => navigate.toPluginPanel("inbox"),
+  });
+  for (const key of Object.keys(commands) as Action[]) {
+    app.commands.register({
+      id: key,
+      title: "Inbox: " + commands[key],
+      experimental_keyScope: "pluginPage",
+      isAvailable: () => !!focusedActions()?.[key],
+      run: () => {
+        focusedActions()?.[key]?.();
+      },
+    });
+  }
+  app.slots.navPanel({
+    id: "inbox",
+    title: "Inbox",
+    icon: "Inbox",
+    path: "inbox",
+    component: Inbox,
+    experimental_useBadge: useBadge,
+  });
+});

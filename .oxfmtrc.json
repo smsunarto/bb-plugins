@@ -10,6 +10,7 @@
     "**/*.template.css",
     "**/generated/**",
     "packages/video-player/src/player.ts",
+    "plugins/inbox/prompts/briefs/**",
     "plugins/monokai/themes/**",
     "plugins/gtd-sidebar/CHANGELOG.md",
     "plugins/monokai/CHANGELOG.md",
