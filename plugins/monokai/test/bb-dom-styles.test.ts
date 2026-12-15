@@ -144,9 +144,6 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
         const edge = document.querySelector('[data-sidebar="inset-edge"]')!;
         const panel = document.querySelector('aside[data-surface-tone="sidebar"]')!;
         const insetStyle = getComputedStyle(inset);
-        // bb's title-bar stub. bb Monokai's framed dark page reuses the
-        // pseudo-element for its panel seam corners, which take no area
-        // without a right panel, so the check is that nothing paints.
         const seam = getComputedStyle(inset, "::after");
         return {
           edgeDisplay: getComputedStyle(edge).display,
