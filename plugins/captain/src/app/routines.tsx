@@ -626,6 +626,19 @@ function renderRoutineDetails(
           </TapButton>
         </div>
       )}
+      {routine.drivePreview && (
+        <Detail label="Drive path">
+          <p className="m-0 text-muted-foreground">
+            This path can point to the wrong Drive after a move. Review this edit before saving.
+          </p>
+          <p
+            data-captain-prose=""
+            className="m-0 min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
+          >
+            {routine.drivePreview}
+          </p>
+        </Detail>
+      )}
       <Detail label="Instruction">
         <p
           data-captain-prose=""
@@ -1071,7 +1084,7 @@ function RoutineForm({
             id={`${id}-instruction`}
             rows={4}
             maxLength={ROUTINE_INSTRUCTION_MAX}
-            placeholder="What the Captain does on each run"
+            placeholder="What to do each run. Use drive:<path> for Drive files."
             className="min-h-24 resize-y text-sm"
             {...bindText("instruction")}
           />

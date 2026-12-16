@@ -448,6 +448,14 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
   async (stage) => {
     const s = await switchSession({ queueSendDown: false });
     const { host, id, store, registry } = s;
+    const database = host.bb.storage.database();
+    const drive = join(host.storageRoot, id);
+    database
+      .prepare("UPDATE routines SET instruction=?,id='r18' WHERE id=?")
+      .run("Custom  bytes\n", store.routinesOf(id)[0]!.id);
+    database
+      .prepare("INSERT INTO served_instructions VALUES(?,?,?,'text','hash',1)")
+      .run(id, id, JSON.stringify({ drive }));
     const initial = store.routinesOf(id);
     const disabled = s.auto(initial[0]!);
     disabled.enabled = false;
@@ -464,8 +472,17 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
     if (stage === "resume") host.automations.failNext.add("automations_resume");
     expect((await s.move()).exitCode).toBe(1);
     const next = store.modelMove(id)!.successor;
+    if (stage === "archive") expect((await s.move()).exitCode).toBe(1);
     host.sdkFailing.clear();
     const res = await s.abort();
+    expect(store.routinesOf(id)).toEqual(initial);
+    expect(
+      database
+        .prepare(
+          "SELECT json_extract(spec,'$.drive') AS drive FROM served_instructions WHERE captain_id=?",
+        )
+        .get(id),
+    ).toEqual({ drive });
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
     expect(store.modelMove(id)).toBeNull();
@@ -526,4 +543,171 @@ test("an unrepairable target cannot trap the source during abort", async () => {
   expect(result.stderr).toContain(lost!.id);
   expect(store.isMoving(id)).toBe(false);
   expect(auto(other!)?.enabled).toBe(true);
+});
+
+test("preflight lists every live and archived blocker without writing, then rechecks at binding", async () => {
+  const { host, id, addMember, move, store, registry } = await switchSession();
+  const db = host.bb.storage.database();
+  const empty = {
+    activeBackgroundAgentCount: 0,
+    activeBackgroundCommandCount: 0,
+    activeWorkflowCount: 0,
+    activePlanModeCount: 0,
+  };
+  const keys = Object.keys(empty);
+  for (let i = 0; i < 6; i++)
+    addMember("thr_busy" + i, {
+      archivedAt: i >= 3 ? 1 : null,
+      activity: { ...empty, [keys[i % 4]!]: i + 1 },
+      queuedWork: i === 4 ? "failed" : i === 5 ? "waiting" : "none",
+    });
+  const insert = `INSERT INTO write_intents VALUES('op','key','create_task','${id}','org','team',NULL,'sender',NULL,'author','hash','{}','pending',NULL,NULL,1,1)`;
+  db.exec(
+    `${insert}; INSERT INTO crew_reports(thread_id,task_id,task_key,captain_id,notify,created_at,delivery_state) VALUES('thr_busy0','task','P-1','${id}',1,1,'pending')`,
+  );
+  const changes = () => db.prepare("SELECT total_changes() AS n").get();
+  const before = changes();
+  const dry = await move(id, "--dry-run", "--json");
+  const blockers = JSON.parse(dry.stdout!).results[0].blockers;
+  expect(blockers).toHaveLength(8);
+  const live = await move();
+  for (let i = 0; i < 6; i++) {
+    const threadId = "thr_busy" + i;
+    expect(blockers).toContainEqual(
+      expect.objectContaining({
+        threadId,
+        archived: i >= 3,
+        status: "idle",
+        [keys[i % 4]!]: i + 1,
+      }),
+    );
+    expect(live.stderr).toContain(`bb thread show ${threadId} --json`);
+    expect(live.stderr).toContain(`${keys[i % 4]}=${i + 1}`);
+  }
+  for (const condition of [
+    "queuedWork=waiting",
+    "queuedWork=failed",
+    "write_intents=1",
+    "crew_reports=1",
+  ])
+    expect(live.stderr).toContain(condition);
+  expect(changes()).toEqual(before);
+  expect(host.threads.size).toBe(7);
+  db.exec("DELETE FROM write_intents; DELETE FROM crew_reports");
+  host.updateThread("thr_busy0", { activity: empty });
+  expect((await move()).stderr?.match(/bb thread show/gu)).toHaveLength(5);
+  for (let i = 1; i < 6; i++)
+    host.updateThread("thr_busy" + i, { activity: empty, queuedWork: "none" });
+  db.exec(`CREATE TRIGGER inject AFTER INSERT ON model_moves BEGIN ${insert}; END;`);
+  expect((await move()).stderr).toContain("write_intents=1");
+  expect(registry.byName("Plugins")?.threadId).toBe(id);
+  expect(store.modelMove(id)?.message).toBeNull();
+});
+
+test("preview active and paused literals, preserve custom prose and resolve against the current owner", async () => {
+  const { host, id, move, moveOk, registry, store, auto } = await switchSession({
+    queueSendDown: false,
+  });
+  const db = host.bb.storage.database();
+  const from = join(host.storageRoot, id);
+  const texts = {
+    r52: "Read " + from + "/briefs/foo.md",
+    r53: "Read drive:briefs/daily.md",
+    r18: "Keep  my\ncustom prose.\n",
+    r54: "Read " + from + "/paused.md",
+  };
+  const initial = store.routinesOf(id);
+  Object.entries(texts).forEach(([key, text], i) =>
+    db.prepare("UPDATE routines SET id=?,instruction=? WHERE id=?").run(key, text, initial[i]!.id),
+  );
+  auto(store.routine("r54")!).enabled = false;
+  for (const output of [(await move(id, "--dry-run")).stdout, (await move()).stderr]) {
+    for (const expected of [
+      "r52 (active)",
+      "drive:briefs/foo.md",
+      "r54 (paused)",
+      "drive:paused.md",
+    ])
+      expect(output).toContain(expected);
+  }
+  expect(host.threads.size).toBe(1);
+  const refusal = JSON.parse((await move(id, "--json")).stdout!);
+  expect(refusal.warnings).toEqual([expect.stringContaining("r54 (paused)")]);
+  expect(refusal.blockers).toHaveLength(1);
+  auto(store.routine("r52")!).enabled = false;
+  const fire = () =>
+    host.server.routines.fire("r53", {
+      automationId: store.routine("r53")!.automationId!,
+      runId: null,
+    });
+  await fire();
+  expect(host.sent.at(-1)?.text).toContain(from + "/briefs/daily.md");
+  await moveOk();
+  const next = registry.byName("Plugins")!.threadId;
+  await fire();
+  expect(host.sent.at(-1)?.text).toContain(join(host.storageRoot, next, "briefs/daily.md"));
+  expect(host.sent.at(-1)?.text).not.toContain(from);
+  for (const [key, instruction] of Object.entries(texts))
+    expect(store.routine(key)).toMatchObject({ captainId: next, instruction });
+  expect((await host.server.routines.view(store.routine("r52")!)).drivePreview).toBe(
+    "Read drive:briefs/foo.md",
+  );
+});
+
+test.each(["active", "paused", "enabled during copy"])(
+  "standalone Drive root in a routine that is %s",
+  async (mode) => {
+    const { host, id, store, auto, move, registry } = await switchSession();
+    const row = store.routinesOf(id)[0]!;
+    const root = join(host.storageRoot, id);
+    const instruction = `cd "${root}" && cat NOTES.md`;
+    host.bb.storage
+      .database()
+      .prepare("UPDATE routines SET instruction=? WHERE id=?")
+      .run(instruction, row.id);
+    const automation = auto(row);
+    automation.enabled = mode === "active";
+    if (mode === "enabled during copy")
+      host.projectRead.wait = async () => {
+        automation.enabled = true;
+      };
+    const dry = JSON.parse((await move(id, "--dry-run", "--json")).stdout!).results[0];
+    expect(dry.blockers).toHaveLength(mode === "active" ? 1 : 0);
+    expect(JSON.stringify(dry)).toContain("drive:.");
+    const result = await move();
+    expect(result.exitCode, result.stderr).toBe(mode === "paused" ? 0 : 1);
+    expect(mode === "paused" ? result.stdout : result.stderr).toContain('cd "drive:."');
+    expect(registry.byName("Plugins")?.threadId === id).toBe(mode !== "paused");
+    expect(store.routine(row.id)?.instruction).toBe(instruction);
+    if (mode === "enabled during copy") {
+      expect(result.stderr).toContain("--abort");
+      expect(store.modelMove(id)?.message).toBeNull();
+    }
+  },
+);
+
+test("preview follows chained ownership and drops only the aborted move", async () => {
+  const { host, id, store } = await switchSession();
+  const b = "thr_second",
+    c = "thr_third";
+  const root = (key: string) => join(host.storageRoot, key);
+  const other = root("thr_other") + "/b";
+  const row = store.routinesOf(id)[0]!;
+  host.bb.storage
+    .database()
+    .prepare("UPDATE routines SET instruction=? WHERE id=?")
+    .run(`Read ${root(id)}/a ${root(b)}/b ${root(c)}/c ${other}`, row.id);
+  const preview = () => host.server.routines.drivePreview(store.routine(row.id)!).drivePreview;
+  expect(preview()).toBe(`Read drive:a ${root(b)}/b ${root(c)}/c ${other}`);
+  store.startMove(id, b, "{}", []);
+  store.bindMove(id, b, "held", root(b));
+  store.finishMove(id, "commit");
+  store.startMove(b, c, "{}", []);
+  store.bindMove(b, c, "held", root(c));
+  expect(preview()).toBe(`Read drive:a drive:b drive:c ${other}`);
+  store.bindMove(c, b, null, root(b));
+  store.finishMove(b, "abort");
+  expect(store.predecessorIds(b)).toEqual([id]);
+  expect(store.predecessorIds(c)).toEqual([]);
+  expect(preview()).toBe(`Read drive:a drive:b ${root(c)}/c ${other}`);
 });

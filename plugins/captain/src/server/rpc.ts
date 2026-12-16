@@ -681,6 +681,7 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
       ),
       lastRun: deps.store.routineRuns(routine.id, 1)[0] ?? null,
       ...(last ?? { automation: null, automationError: null, done: false, missed: false }),
+      ...deps.routines.drivePreview(routine),
       scheduleLoading: last === undefined,
     };
   };

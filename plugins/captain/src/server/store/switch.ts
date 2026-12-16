@@ -1,8 +1,9 @@
-import { refuseWith } from "../output.ts";
+import { Refusal, refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
 export const OWNER_TABLES = [
+  "captain_predecessors",
   "captain_repos",
   "crew_roles",
   "asks",
@@ -35,6 +36,10 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
   };
   return {
     moveStep,
+    predecessorIds: (id: string) =>
+      all<{ former_id: string }>("SELECT former_id FROM captain_predecessors WHERE captain_id=?", [
+        id,
+      ]).map((row) => row.former_id),
     markMoveStep: (source: string, step: string) => {
       run("INSERT OR IGNORE INTO model_move_steps VALUES(?,?)", [source, step]);
     },
@@ -86,6 +91,17 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           throw new Error("Captain changed during switch");
         for (const table of OWNER_TABLES)
           run(`UPDATE ${table} SET captain_id=? WHERE captain_id=?`, [successor, source]);
+        // Abort transferred the history back to its original owner. Drop only its self-entry.
+        if (message === null)
+          run("DELETE FROM captain_predecessors WHERE captain_id=? AND former_id=?", [
+            successor,
+            successor,
+          ]);
+        else
+          run("INSERT INTO captain_predecessors(captain_id,former_id) VALUES(?,?)", [
+            successor,
+            source,
+          ]);
         for (const table of ["captain_icons", "served_instructions"])
           run(`UPDATE ${table} SET thread_id=? WHERE thread_id=?`, [successor, source]);
         // Running crew get the new Drive path through the normal instruction diff.
@@ -154,6 +170,8 @@ export function switchTables(db: Database) {
    CREATE TABLE IF NOT EXISTS model_move_steps (
     source TEXT NOT NULL REFERENCES model_moves(source) ON DELETE CASCADE,
     step TEXT NOT NULL, PRIMARY KEY(source,step));
+   CREATE TABLE IF NOT EXISTS captain_predecessors (
+    captain_id TEXT NOT NULL, former_id TEXT NOT NULL, PRIMARY KEY(captain_id,former_id));
    CREATE TABLE IF NOT EXISTS model_deliveries (
     source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT NOT NULL);`);
   const ops = sqlOps(db);
@@ -165,12 +183,27 @@ export function switchTables(db: Database) {
     moveRow<Move & { message: string }>("model_deliveries", id);
   const moving = new Set<string>();
   const activity = new Map<string, number>();
+  const maintenanceBlockers = (id: string) => {
+    const counts = get<{ write_intents: number; crew_reports: number }>(
+      `SELECT
+      (SELECT COUNT(*) FROM write_intents WHERE captain_id=? AND status='pending') AS write_intents,
+      (SELECT COUNT(*) FROM crew_reports WHERE captain_id=? AND delivery_state='pending') AS crew_reports`,
+      [id, id],
+    )!;
+    return Object.entries({ activity: activity.get(id) ?? 0, ...counts })
+      .filter(([, count]) => count > 0)
+      .map(([key, count]) => ({
+        reason: `Captain ${id} in flight: ${key}=${count}`,
+        fix: "Wait for delivery and retry",
+      }));
+  };
   const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
   const requireAvailable = (id: string) => {
     if (isMoving(id)) refuseWith("Captain is moving; retry", "wait for switch-model to finish");
   };
   return {
     modelMove,
+    maintenanceBlockers,
     activityIds: () => [...activity.keys(), ...moving],
     pendingDelivery,
     holdsDispatch: (id: string) =>
@@ -203,14 +236,8 @@ export function switchTables(db: Database) {
       }
     },
     async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
-      if (
-        activity.has(id) ||
-        get("SELECT 1 FROM write_intents WHERE captain_id=? AND status='pending' LIMIT 1", [id]) ||
-        get("SELECT 1 FROM crew_reports WHERE captain_id=? AND delivery_state='pending' LIMIT 1", [
-          id,
-        ])
-      )
-        throw new Error("Captain activity or report in flight. Wait for delivery and retry");
+      const blockers = maintenanceBlockers(id);
+      if (blockers.length) throw new Refusal(blockers);
       moving.add(id);
       try {
         return await work();

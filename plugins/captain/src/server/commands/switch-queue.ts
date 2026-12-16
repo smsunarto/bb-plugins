@@ -1,3 +1,4 @@
+import { Refusal } from "../output.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { CommandDeps } from "./deps.ts";
 
@@ -11,13 +12,28 @@ export async function requireIdle(
   role: "source" | "successor" = "source",
 ) {
   const thread = await bb.sdk.threads.get({ threadId });
-  if (
-    thread.archivedAt !== null ||
-    (thread.status !== "idle" && !(role === "successor" && thread.status === "pending")) ||
-    thread.activeBackgroundAgentCount > 0
-  )
-    throw new Error("Wait for an unarchived, idle Captain with no queued messages");
+  const blockers = idleBlockers(thread, role);
+  if (blockers.length) throw new Refusal(blockers);
   return thread;
+}
+
+export function idleBlockers(
+  thread: Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>,
+  role: "source" | "successor",
+  queued?: number,
+) {
+  const conditions = [];
+  if (thread.archivedAt !== null) conditions.push(`archivedAt=${thread.archivedAt}`);
+  if (thread.status !== "idle" && !(role === "successor" && thread.status === "pending"))
+    conditions.push(`status=${thread.status}`);
+  if (thread.activeBackgroundAgentCount > 0)
+    conditions.push(`activeBackgroundAgentCount=${thread.activeBackgroundAgentCount}`);
+  if (queued !== undefined && (queued || thread.queuedMessageCount))
+    conditions.push(`queuedMessageCount=${thread.queuedMessageCount} (listed=${queued})`);
+  return conditions.map((condition) => ({
+    reason: `${role} ${thread.id} ${condition}`,
+    fix: `Wait for an unarchived, idle Captain${queued === undefined ? "" : " with no queued messages"}. Inspect with bb thread show ${thread.id} --json`,
+  }));
 }
 
 function sameMessage(a: Row, b: Row) {
@@ -69,9 +85,13 @@ async function copyMessage(
   store.recordForward(source, { ...entry, copy: copy.id });
 }
 
-function checkRows(rows: Row[]) {
-  if (rows.some((row) => row.state === "claimed" || row.payload?.kind === "retry"))
-    throw new Error("Wait for claimed messages and retries to finish");
+export function unmovableQueueBlockers(threadId: string, rows: readonly Row[]) {
+  return rows
+    .filter((row) => row.state === "claimed" || row.payload?.kind === "retry")
+    .map((row) => ({
+      reason: `Thread ${threadId} queued message ${row.id} state=${row.state}${row.payload?.kind === "retry" ? " payload.kind=retry" : ""}`,
+      fix: "Wait for claimed messages and retries to finish",
+    }));
 }
 
 export async function drainQueue(
@@ -85,7 +105,8 @@ export async function drainQueue(
   const queue = bb.sdk.threads.queuedMessages;
   if (!archived) await requireIdle(deps, from, from === source ? "source" : "successor");
   const rows = [...(await queue.list({ threadId: from }))];
-  checkRows(rows);
+  const blockers = unmovableQueueBlockers(from, rows);
+  if (blockers.length) throw new Refusal(blockers);
   await resumeForward(deps, source, from, to, rows);
   for (const row of rows) {
     if (row.id !== heldId && !row.systemNotice?.kind.startsWith("ownership-"))
