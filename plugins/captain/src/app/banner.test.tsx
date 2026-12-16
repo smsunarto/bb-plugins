@@ -2332,3 +2332,57 @@ test("planReserve holds shown lines with heading flags and reads only the shown 
   for (let run = 0; run < 100; run += 1) planReserve(huge, 12);
   expect((performance.now() - started) / 100).toBeLessThan(1);
 });
+
+test.each(["Approve", "Reject"])(
+  "maintenance banner binds %s to the displayed recovery scope",
+  async (label) => {
+    const scope = {
+      id: crypto.randomUUID(),
+      incident: "INC-123",
+      action: "rollback",
+      head: "a".repeat(40),
+      expiresAt: Date.now() + 60000,
+    };
+    const answerMaintenance = vi.fn(() => ({ ok: true }));
+    const { slot } = A.renderCaptainBanner(banner, {
+      rpc: {
+        captains: () => ({ ids: [CAPTAIN], maintenance: true }),
+        maintenanceStatus: () => ({
+          enabled: true,
+          actor: "operator",
+          at: 1,
+          reason: "Cutover paused",
+          blocked: "Task mutations",
+          stage: "frozen",
+          rollback: "local-unclosed",
+          warning: "Check external Linear safety",
+          operator: "Use blocker",
+          pending: { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 },
+          decisions: [{ ...scope, state: "open" }],
+        }),
+        answerMaintenance,
+      },
+    });
+    const button = await within(slot.container).findByRole("button", { name: label });
+    expect(button.className).toContain("truncate");
+    for (const text of [
+      "operator",
+      "Cutover paused",
+      "frozen",
+      "Task mutations",
+      "local-unclosed",
+      "Check external Linear safety",
+      scope.head,
+      scope.incident,
+      new Date(scope.expiresAt).toISOString(),
+    ])
+      expect(slot.container.textContent).toContain(text);
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(answerMaintenance.mock.calls[0]?.at(0)).toEqual({
+        ...scope,
+        answer: label === "Approve" ? "approved" : "rejected",
+      }),
+    );
+  },
+);

@@ -1,7 +1,14 @@
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { userInfo } from "node:os";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { CAPTAINS_TAG } from "../contract/rpc.ts";
+import { randomUUID } from "node:crypto";
+import {
+  CAPTAINS_TAG,
+  recoveryScope,
+  type RecoveryAnswer,
+  type RecoveryDecision,
+  type MaintenanceStatus,
+} from "../contract/rpc.ts";
 import { JSON_OPTION, type CommandDeps } from "./commands/deps.ts";
 import { guard, refuseWith } from "./output.ts";
 import type { Database } from "./store/migrations.ts";
@@ -22,6 +29,17 @@ export function maintenanceTables(db: Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS captain_maintenance (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL, actor TEXT, at INTEGER, reason TEXT);
  INSERT OR IGNORE INTO captain_maintenance(singleton,enabled) VALUES(1,0);
+ CREATE TABLE IF NOT EXISTS maintenance_decisions(
+ id TEXT PRIMARY KEY, incident TEXT NOT NULL, action TEXT NOT NULL, head TEXT NOT NULL,
+ expiresAt INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+ CREATE TABLE IF NOT EXISTS maintenance_decision_audit(
+ id TEXT NOT NULL REFERENCES maintenance_decisions(id), event TEXT NOT NULL,
+ actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(id,event));
+ CREATE TRIGGER IF NOT EXISTS retire_maintenance_decisions AFTER UPDATE ON captain_maintenance
+ BEGIN
+ INSERT INTO maintenance_decision_audit SELECT id,'cancelled',NEW.actor,NEW.at FROM maintenance_decisions WHERE state='open';
+ UPDATE maintenance_decisions SET state='cancelled' WHERE state='open';
+ END;
  CREATE TABLE IF NOT EXISTS held_routine_events (id TEXT PRIMARY KEY, action TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS held_pauses (
  captain_id TEXT NOT NULL, routine_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
@@ -60,6 +78,7 @@ export function maintenanceTables(db: Database) {
   let active = 0;
   return {
     maintenance,
+    ...decisionStore(db, maintenance),
     guardedCount: () => active,
     requireNotArchiving,
     async withArchive<T>(id: string, work: () => Promise<T>) {
@@ -146,6 +165,161 @@ export function maintenanceTables(db: Database) {
   };
 }
 
+function decisionStore(db: Database, maintenance: () => { enabled: boolean }) {
+  const { run, get, all } = sqlOps(db);
+  return {
+    decisions: (now: number) =>
+      all<RecoveryDecision>(
+        `SELECT id,incident,action,head,expiresAt,
+ CASE WHEN state='open' AND expiresAt<=? THEN 'expired' ELSE state END AS state
+ FROM maintenance_decisions ORDER BY rowid DESC`,
+        [now],
+      ),
+    recordDecision(
+      input: Omit<RecoveryAnswer, "answer"> & { answer: "open" | RecoveryAnswer["answer"] },
+      actor: string,
+      now: number,
+    ) {
+      const { id, incident, action, head, expiresAt, answer } = input;
+      db.transaction(() => {
+        if (!maintenance().enabled) refuseWith("Maintenance is off", "check maintenance status");
+        if (expiresAt <= now) refuseWith("Decision expired", "open a fresh decision");
+        if (expiresAt - now > 86400000)
+          refuseWith("Expiry exceeds 24 hours", "use a shorter decision window");
+        if (
+          action === "rollback" &&
+          answer !== "rejected" &&
+          get("SELECT 1 FROM cutover_state WHERE rollback_closed_at IS NOT NULL")
+        )
+          refuseWith("Rollback window closed", "follow the recovery runbook");
+        if (answer === "open")
+          run(
+            "INSERT INTO maintenance_decisions(id,incident,action,head,expiresAt) VALUES(?,?,?,?,?)",
+            [id, incident, action, head, expiresAt],
+          );
+        else if (
+          !run(
+            "UPDATE maintenance_decisions SET state=? WHERE id=? AND incident=? AND action=? AND head=? AND expiresAt=? AND state='open'",
+            [answer, id, incident, action, head, expiresAt],
+          ).changes
+        )
+          refuseWith(
+            "Decision already answered, cancelled or scope mismatch",
+            "check maintenance status",
+          );
+        run("INSERT INTO maintenance_decision_audit VALUES(?,?,?,?)", [id, answer, actor, now]);
+      })();
+    },
+  };
+}
+
+export function maintenanceStatus({ store, now, tasksMode }: CommandDeps): MaintenanceStatus {
+  const freeze = store.maintenance();
+  const c = store.cutover;
+  const state = c.state();
+  const pending = {
+    ...c.pendingRecovery(),
+    missedSchedules: c.missedSchedules(freeze.enabled ? freeze.at : null).length,
+  };
+  const rollback = state.rollback_closed_at === null ? "local-unclosed" : "closed";
+  const phase = c.busy()
+    ? "busy"
+    : incomplete(state, tasksMode)
+      ? "incomplete"
+      : freeze.enabled
+        ? "frozen"
+        : "idle";
+  return {
+    ...freeze,
+    pending,
+    rollback,
+    stage: `${phase} · ${state.phase} (${state.tasksMode}) · ${pending.reports} reports, ${pending.answers} answers, ${pending.recoveries} recoveries, ${pending.missedSchedules} missed schedules pending`,
+    warning:
+      rollback === "closed"
+        ? "Rollback window closed."
+        : "Local state cannot prove external Linear or wrapper rollback safety.",
+    blocked: freeze.enabled
+      ? "Task mutations, review, ship, dispatch, ask, tell, verdict, report, milestone and frozen RPCs"
+      : "None",
+    operator:
+      "Operators can act via CLI or banner without a wake. Captains can use bb captain post --kind blocker. Recovery decisions never authorize review or ship.",
+    decisions: store.decisions(now()).filter((d, i) => i < 10 || d.state === "open"),
+  };
+}
+function incomplete(
+  state: ReturnType<CommandDeps["store"]["cutover"]["state"]>,
+  mode: CommandDeps["tasksMode"],
+) {
+  return (
+    ["applying", "reverting"].includes(state.phase) ||
+    (state.phase === "applied" && state.tasksMode === "v1") ||
+    (state.phase !== "initial" && state.tasksMode !== mode)
+  );
+}
+export function recordRecovery(
+  deps: CommandDeps,
+  input: RecoveryAnswer | (Omit<RecoveryAnswer, "answer"> & { answer: "open" }),
+  actor: string,
+) {
+  deps.store.recordDecision(input, actor, deps.now());
+  deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
+  return { ok: true };
+}
+function decisionLine(d: RecoveryDecision) {
+  return [
+    d.id,
+    d.state,
+    d.incident,
+    d.action,
+    d.head,
+    d.expiresAt,
+    new Date(d.expiresAt).toISOString(),
+  ].join("  ");
+}
+export function decisionCommand(deps: CommandDeps, verb: "open" | "approve" | "reject" | "list") {
+  return cliCommand({
+    summary: "Record local operator recovery decisions only. No execution, review or ship grants.",
+    options: {
+      json: JSON_OPTION,
+      id: { type: "string", description: "Decision ID for answers" },
+      incident: { type: "string", description: "Incident key" },
+      action: { type: "string", description: "resume-cutover or rollback" },
+      head: { type: "string", description: "Full lowercase Git SHA" },
+      expires: { type: "string", description: "Expiry in Unix milliseconds, within 24 hours" },
+    },
+    run({ options: o }, ctx) {
+      return guard("captain maintenance decision", o.json, async () => {
+        if (verb === "list") {
+          const rows = deps.store.decisions(deps.now());
+          return {
+            exitCode: 0,
+            stdout: (o.json ? JSON.stringify(rows) : rows.map(decisionLine).join("\n")) + "\n",
+          };
+        }
+        if (ctx.threadId !== undefined)
+          refuseWith("Operator only", "use the operator CLI or banner");
+        const parsed = recoveryScope.safeParse({
+          incident: o.incident,
+          action: o.action,
+          head: o.head,
+          expiresAt: Number(o.expires),
+        });
+        if (!parsed.success)
+          refuseWith(
+            "Invalid recovery scope",
+            "supply --incident KEY --action resume-cutover|rollback --head SHA40 --expires UNIX_MS",
+          );
+        const id = verb === "open" ? randomUUID() : o.id;
+        if (!id) refuseWith("Missing decision ID", "pass --id");
+        const state = verb === "open" ? "open" : verb === "approve" ? "approved" : "rejected";
+        recordRecovery(deps, { ...parsed.data, id, answer: state }, userInfo().username);
+        const row = { ...parsed.data, id, state } as const;
+        return { exitCode: 0, stdout: (o.json ? JSON.stringify(row) : decisionLine(row)) + "\n" };
+      });
+    },
+  });
+}
+
 export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "status") {
   return cliCommand({
     summary: "Show or change maintenance for all Captains on this server",
@@ -158,13 +332,7 @@ export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "st
         if (action !== "status") {
           const cutover = deps.store.cutover;
           const state = cutover.state();
-          if (
-            cutover.busy() ||
-            (action === "off" &&
-              (["applying", "reverting"].includes(state.phase) ||
-                (state.phase === "applied" && state.tasksMode === "v1") ||
-                (state.phase !== "initial" && state.tasksMode !== deps.tasksMode)))
-          )
+          if (cutover.busy() || (action === "off" && incomplete(state, deps.tasksMode)))
             refuseWith("migration incomplete", "finish migration and reload the selected mode");
           deps.store.setMaintenance(
             action === "on",
@@ -175,13 +343,19 @@ export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "st
           deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
           if (action === "off") deps.wakeCheck();
         }
-        const state = deps.store.maintenance();
+        const state = maintenanceStatus(deps);
         const line = [
           "Maintenance",
           state.enabled ? "on" : "off",
           state.actor,
           state.at === null ? null : new Date(state.at).toISOString(),
           state.reason,
+          "\nBlocked: " + state.blocked,
+          "\nRecovery: " + state.stage,
+          "\nRollback: " + state.rollback,
+          state.warning,
+          "\n" + state.operator,
+          ...state.decisions.map((d) => "\n" + decisionLine(d)),
         ]
           .filter(Boolean)
           .join("  ");

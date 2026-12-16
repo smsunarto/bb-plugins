@@ -1,5 +1,10 @@
 import { cutoverCommand, migrateCommand } from "./commands/migrate.ts";
-import { dropCommentCommand, maintenanceCommand, type Policy } from "./maintenance.ts";
+import {
+  decisionCommand,
+  dropCommentCommand,
+  maintenanceCommand,
+  type Policy,
+} from "./maintenance.ts";
 import {
   roleShowCommand,
   roleSetCommand,
@@ -55,6 +60,10 @@ export function captainCli(deps: CommandDeps) {
     "migrate rollback": cutoverCommand(deps, "rollback"),
     "migrate apply": migrateCommand(deps, true),
     "maintenance drop-comment": dropCommentCommand(deps),
+    "maintenance decision open": decisionCommand(deps, "open"),
+    "maintenance decision approve": decisionCommand(deps, "approve"),
+    "maintenance decision reject": decisionCommand(deps, "reject"),
+    "maintenance decision list": decisionCommand(deps, "list"),
     "maintenance status": maintenanceCommand(deps, "status"),
     "maintenance on": maintenanceCommand(deps, "on"),
     "maintenance off": maintenanceCommand(deps, "off"),
@@ -128,6 +137,10 @@ export const commandPolicies = {
   "migrate rollback": "allow",
   "migrate apply": "allow",
   "maintenance drop-comment": "freeze",
+  "maintenance decision open": "allow",
+  "maintenance decision approve": "allow",
+  "maintenance decision reject": "allow",
+  "maintenance decision list": "allow",
   "maintenance status": "allow",
   "maintenance on": "allow",
   "maintenance off": "allow",

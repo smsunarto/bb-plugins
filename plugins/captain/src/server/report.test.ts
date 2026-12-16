@@ -619,9 +619,17 @@ test("maintenance holds a report and a ship answer through reload and resumes ea
   });
   expect(tasks.comments).toHaveLength(before);
   expect(taskWakes()).toHaveLength(0);
+  expect(JSON.parse((await as(["maintenance", "status", "--json"])).stdout).pending).toMatchObject({
+    reports: 1,
+    answers: 1,
+  });
   await ok(as(["maintenance", "off"]));
   await passAt(210_000);
   await passAt(220_000);
+  expect(JSON.parse((await as(["maintenance", "status", "--json"])).stdout).pending).toMatchObject({
+    reports: 0,
+    answers: 0,
+  });
   expect(taskWakes()).toHaveLength(1);
   expect(tasks.comments.filter((c) => c.body.includes("Answered: Ship"))).toHaveLength(1);
   expect(askWakes(host, captainId, ask.id)).toHaveLength(1);

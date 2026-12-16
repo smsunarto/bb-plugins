@@ -38,7 +38,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
-import type { Policy } from "./maintenance.ts";
+import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts";
 import { tasksFor } from "./tasks-client.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
@@ -209,6 +209,9 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
       bb.rpc.experimental_invalidate([LADDERS_TAG]);
       return ladderOf(role);
     },
+    maintenanceStatus: () => maintenanceStatus(deps),
+    answerMaintenance: (input, { experimental_caller: caller }) =>
+      asUser(caller, "Operator only", () => recordRecovery(deps, input, "operator (banner)")),
     captains: () => ({
       ...(deps.store.maintenance().enabled ? { maintenance: true } : {}),
       ids: deps.store.liveCaptainIdentities().map((c) => c.threadId),
@@ -829,6 +832,8 @@ export const isContextGone = (error: unknown): boolean =>
 type RpcName = keyof ExperimentalPluginRpcHandlersWithContext<typeof captainContract>;
 
 const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
+  maintenanceStatus: "allow",
+  answerMaintenance: "allow",
   reportPreviewResult: "record",
   resolveAsk: "record",
   finishSteps: "record",
