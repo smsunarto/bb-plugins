@@ -222,7 +222,11 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
   ])
     await stderr(args, migrated.url);
   expect(store.ownedTaskIds(captainId)).toEqual(new Set());
+  expect(v2.calls).not.toContain("v2UpdateTask");
   await ok("claim BBP-5");
+  expect(v2.callsOf("v2UpdateTask")).toHaveLength(1);
+  expect(v2.tasks[2]?.delegate).toBe("app");
+  v2.calls = [];
   await stderr(`release BBP-5 ${key}`, migrated.url);
   expect(store.ownedTaskIds(captainId)).toEqual(new Set([uuid(5)]));
   await stderr("task show ABC-7", "alias");

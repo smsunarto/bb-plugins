@@ -451,3 +451,21 @@ test("upserting a seed link leaves a second fake unchanged", async () => {
     items: [{ id: uuid(12), presetName: null }],
   });
 });
+
+test("optional capabilities share negotiation and refresh on invalidate", async () => {
+  const supports = () => client.supports("delegate-app");
+  expect(await Promise.all([supports(), supports()])).toEqual([true, true]);
+  fake.capabilities = fake.capabilities.filter((c) => c !== "delegate-app");
+  expect(await supports()).toBe(true);
+  expect(fake.calls).toEqual(["version"]);
+  client.invalidate();
+  expect(await supports()).toBe(false);
+  expect(fake.calls).toEqual(["version", "version"]);
+  client.invalidate();
+  throwMissing("version");
+  expect(await supports()).toBe(false);
+});
+test("delegate-only update ignores an explicitly undefined status", async () => {
+  unwrap(await client.updateTask({ ...scope, status: undefined, delegate: "app" }));
+  expect(fake.tasks[0]?.delegate).toBe("app");
+});

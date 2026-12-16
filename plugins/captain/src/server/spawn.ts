@@ -19,7 +19,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
-import { TasksError, tasksFor } from "./tasks-client.ts";
+import { delegateTask, TasksError, tasksFor } from "./tasks-client.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -441,9 +441,11 @@ export async function advanceTaskToInProgress(
   signal?: AbortSignal,
 ): Promise<string | null> {
   signal?.throwIfAborted();
-  if (task.status !== "backlog" && task.status !== "todo") return null;
+  if (task.status !== "backlog" && task.status !== "todo")
+    return delegateTask(deps.tasks, task, "app", signal);
   try {
     await deps.tasks.updateTaskStatus({
+      delegate: "app",
       taskId: task.id,
       status: "in_progress",
       authorName: `${captain.name} Captain`,
@@ -658,14 +660,16 @@ export type ReconcileOptions = {
 };
 
 export async function finishAttachedCrew(
-  deps: Pick<SpawnDeps, "bb" | "tasks">,
-  captain: Pick<Captain, "name">,
+  deps: Pick<SpawnDeps, "bb" | "tasks" | "store" | "now">,
+  captain: Pick<Captain, "name" | "threadId">,
   task: Pick<TasksTask, "id" | "key" | "status">,
   threadId: string,
   notes: string[],
   setPush: boolean,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  // Publish ownership before the first remote delegation. A concurrent release must stay released.
+  recordDispatched(deps, captain, task);
   const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
   if (statusNote !== null) notes.push(statusNote);
   if (setPush) {
@@ -734,7 +738,6 @@ export async function reconcileCrewMember(
   recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
   await finishAttachedCrew(deps, captain, task, thread.id, notes, true, signal);
   signal?.throwIfAborted();
-  recordDispatched(deps, captain, task);
   return notes;
 }
 

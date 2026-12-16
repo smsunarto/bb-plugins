@@ -146,12 +146,18 @@ export function nativeWrites(
       return null;
     };
     const send = async () => {
+      const delegate = "task" in p && (await client.supports("delegate-app", signal));
       store.cutover.close();
       bindings.current(scope);
       const result =
         "task" in p
           ? await client.createTask(
-              contract.createTask.input.parse({ ...p.task, mapRevision, id }),
+              contract.createTask.input.parse({
+                ...p.task,
+                mapRevision,
+                id,
+                ...(delegate ? { delegate: "app" } : {}),
+              }),
               signal,
             )
           : await client.createComment(

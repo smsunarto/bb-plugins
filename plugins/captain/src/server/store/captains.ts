@@ -196,7 +196,7 @@ export function captainsTables(db: Database, native = false) {
 }
 
 export function taskOwnersTables(db: Database, native = false) {
-  const { run, all } = sqlOps(db);
+  const { run, all, get } = sqlOps(db);
   const { idColumn, keyColumn } = referenceColumns(native);
   return {
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
@@ -213,6 +213,22 @@ export function taskOwnersTables(db: Database, native = false) {
         [o.captainId, o.taskId, o.taskKey, o.source, o.at],
       );
     },
+    ownsTask: (captainId: string, taskId: string) =>
+      Boolean(
+        get(
+          `SELECT 1 FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ? AND ${idColumn} = ? LIMIT 1`,
+          [captainId, taskId],
+        ),
+      ),
+    hasLiveTaskOwner: (taskId: string) =>
+      Boolean(
+        get(
+          `SELECT 1 FROM captains c WHERE c.archived_at IS NULL AND EXISTS (
+             SELECT 1 FROM task_owners o WHERE o.captain_id=c.thread_id AND o.${idColumn}=?
+           ) LIMIT 1`,
+          [taskId],
+        ),
+      ),
     /** The ids of the tasks a Captain owns. */
     ownedTaskIds: (captainId: string): Set<string> =>
       new Set(

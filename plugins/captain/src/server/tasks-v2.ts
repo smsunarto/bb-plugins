@@ -10,6 +10,7 @@ import {
 } from "./tasks-client.ts";
 import {
   capabilities,
+  type optionalCapabilities,
   contract,
   wireName,
   type Failure,
@@ -21,6 +22,10 @@ import {
 type Host = Pick<BbPluginApi, "sdk">;
 type Methods = { [M in Method]: (input: Input<M>, signal?: AbortSignal) => Promise<Result<M>> };
 export type TasksClientV2 = Methods & {
+  supports: (
+    capability: (typeof optionalCapabilities)[number],
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
   invalidate: () => void;
   onFailure?: (listen: (error: Failure["error"], input: unknown) => void) => () => void;
   onReset?: (listen: () => void) => () => void;
@@ -86,7 +91,7 @@ const fieldMatch = (
   input: Record<string, unknown>,
   target: Record<string, unknown>,
   pairs: readonly (readonly [string, string])[],
-) => pairs.every(([k, f]) => !(k in input) || target[f] === input[k]);
+) => pairs.every(([k, f]) => input[k] === undefined || target[f] === input[k]);
 
 function matches(input: Input<Method>, response: Success) {
   if (!validStamp(input, response)) return false;
@@ -186,6 +191,7 @@ function nativeClient(bb: Host): TasksClientV2 {
   let lifetime = new AbortController();
   let generation: string | undefined;
   let ready = false;
+  let advertised = new Set<string>();
   let blocked: Method | undefined;
   let pending: Promise<Result<"version">> | undefined;
   const failureListeners = new Set<(error: Failure["error"], input: unknown) => void>();
@@ -196,6 +202,7 @@ function nativeClient(bb: Host): TasksClientV2 {
     const old = lifetime;
     lifetime = new AbortController();
     generation = undefined;
+    advertised.clear();
     ready = false;
     old.abort();
     for (const listen of resetListeners) listen();
@@ -207,7 +214,7 @@ function nativeClient(bb: Host): TasksClientV2 {
       reset(blocked);
       return version;
     }
-    const advertised = new Set("capabilities" in version ? version.capabilities : []);
+    advertised = new Set("capabilities" in version ? version.capabilities : []);
     if (
       !("major" in version) ||
       version.major !== 2 ||
@@ -292,6 +299,11 @@ function nativeClient(bb: Host): TasksClientV2 {
   ) as Methods;
   return {
     ...methods,
+    async supports(capability, signal) {
+      if (signal?.aborted) return false;
+      if ((!ready || pending) && !(await handshake(signal)).ok) return false;
+      return advertised.has(capability);
+    },
     invalidate: () => reset(),
     onFailure: (listen) => {
       failureListeners.add(listen);

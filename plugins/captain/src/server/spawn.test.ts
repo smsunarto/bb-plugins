@@ -442,6 +442,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       { taskId: task.id, threadId, presetName: "Captain Implement · 1" },
     ]);
     expect(task.status).toBe("in_progress");
+    expect(taskCalls(host, "updateTask")[0]?.input).not.toHaveProperty("delegate");
     expect(host.threads.get(threadId)?.originPluginId).toBe("captain");
   });
 

@@ -1,6 +1,6 @@
 import { grantDenied, problem, nativeSnapshots, type LinkBatch } from "./native-snapshots.ts";
 import { linearUrl } from "../contract/task-url.ts";
-import { mapLimit } from "./deadline.ts";
+import { createKeyedLock, mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
 import { pause, projectId, unwrap, type Scope, type Bindings } from "./native-bindings.ts";
 import {
@@ -231,7 +231,18 @@ function makeShared(
     for (const item of found) if (item && "error" in item) throw item.error;
     pause("not_found", { code: "not_found" });
   }
-  return { client, bindings, store, snapshots, writes, seen, remember, rows, discover };
+  return {
+    client,
+    bindings,
+    store,
+    snapshots,
+    writes,
+    seen,
+    remember,
+    rows,
+    discover,
+    repairDelegate: createKeyedLock(),
+  };
 }
 
 type Shared = ReturnType<typeof makeShared>;
@@ -384,6 +395,7 @@ type WriteKeys =
   | "createProject"
   | "linkProject"
   | "createTask"
+  | "setTaskDelegate"
   | "updateTaskStatus"
   | "attachThread"
   | "detachThread"
@@ -683,8 +695,27 @@ function readMethods(
   };
 }
 
-function writeMethods(shared: Shared, { scopes, target }: ScopeCtx): Pick<TasksClient, WriteKeys> {
+function writeMethods(
+  shared: Shared,
+  { scopes, target, byId }: ScopeCtx,
+): Pick<TasksClient, WriteKeys> {
   const { client, bindings, store, writes, remember, rows } = shared;
+  const desired = (taskId: string) => (store.hasLiveTaskOwner(taskId) ? ("app" as const) : null);
+  // Initial writes can overlap: a new owner must not wait for a lost reply.
+  // Serialize repairs across Captains and recheck ownership on both sides of every RPC.
+  function reconcileDelegate(scope: Scope, taskId: string, signal?: AbortSignal) {
+    return shared.repairDelegate(taskId, async () => {
+      for (;;) {
+        const { organizationId, teamId } = await bindings.validate(scope);
+        const delegate = desired(taskId);
+        const args = contract.updateTask.input.parse({ organizationId, teamId, taskId, delegate });
+        store.cutover.close();
+        const r = await client.updateTask(args, signal);
+        if (delegate === desired(taskId)) return remember(scope, unwrap(r).task);
+        if (!r.ok && r.error.outcome !== "unknown") unwrap(r);
+      }
+    });
+  }
   const hasThread = async (detail: object, threadId: string, signal?: AbortSignal) =>
     (await rows("listTaskThreads", detail, signal)).some((l) => l.threadId === threadId);
   return {
@@ -718,20 +749,42 @@ function writeMethods(shared: Shared, { scopes, target }: ScopeCtx): Pick<TasksC
       if (!("title" in row) || row.title === undefined) pause("missing task");
       return remember(scope, row);
     },
-    async updateTaskStatus({ taskId, status }) {
+    async setTaskDelegate({ taskId, delegate }, signal) {
+      if (!(await client.supports("delegate-app", signal))) return;
+      const scope = await byId(taskId);
+      const { organizationId, teamId } = await bindings.validate(scope);
+      if (delegate !== desired(taskId)) return;
+      store.cutover.close();
+      const args = contract.updateTask.input.parse({ organizationId, teamId, taskId, delegate });
+      const r = await client.updateTask(args, signal);
+      if (r.ok ? delegate !== desired(taskId) : r.error.outcome === "unknown") {
+        await reconcileDelegate(scope, taskId, signal);
+        return;
+      }
+      remember(scope, unwrap(r).task);
+    },
+    async updateTaskStatus({ taskId, status, delegate }) {
       const t = await target(taskId);
-      const args = contract.updateTask.input.parse({
-        ...t.id,
-        status,
-        mapRevision: t.mapRevision,
-        expectedStateId: t.task.stateId,
-      });
+      const delegating = delegate !== undefined && (await client.supports("delegate-app"));
       for (let attempt = 0; ; attempt++) {
+        const delegation = delegating ? { delegate: desired(taskId) } : {};
+        const args = contract.updateTask.input.parse({
+          ...delegation,
+          ...t.id,
+          status,
+          mapRevision: t.mapRevision,
+          expectedStateId: t.task.stateId,
+        });
         store.cutover.close();
         const r = await client.updateTask(args);
+        if (r.ok && delegating && delegation.delegate !== desired(taskId))
+          return reconcileDelegate(t.scope, taskId);
         if (r.ok || r.error.outcome !== "unknown") return remember(t.scope, unwrap(r).task);
         const current = unwrap(await client.getTask(t.detail)).task;
-        if (current.status === status) return remember(t.scope, current);
+        if (current.status === status) {
+          if (!delegating) return remember(t.scope, current);
+          return reconcileDelegate(t.scope, taskId);
+        }
         if (current.stateId !== args.expectedStateId) pause("conflict: intervening status change");
         if (attempt) pause("status change unconfirmed");
       }

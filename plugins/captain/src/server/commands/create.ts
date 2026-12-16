@@ -12,7 +12,7 @@ import { crewTag } from "../../contract/rpc.ts";
 import { readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker, tasksOrRefuse } from "../crew.ts";
 import { refuse, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
-import { TasksError } from "../tasks-client.ts";
+import { delegateTask, tasksFor, TasksError } from "../tasks-client.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
 const START_STATUSES = ["backlog", "todo"] as const;
@@ -187,6 +187,7 @@ const TASK_POSITIONAL = {
 
 function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
   const claim = kind === "claim";
+  const delegate = claim ? "app" : null;
   return cliCommand({
     summary: claim
       ? "Make existing tasks this Captain's, so its Overview lists them"
@@ -210,25 +211,32 @@ function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
           );
           const blockers = resolved.flatMap((e) => ("blocker" in e ? [e.blocker] : []));
           if (blockers.length > 0) throw new Refusal(blockers);
-          const items: Item[] = resolved
-            .flatMap((e) => ("task" in e ? [e.task] : []))
-            .map((task) => {
-              const state = claim
-                ? (deps.store.recordTaskOwner({
-                    captainId: captain.threadId,
-                    taskId: task.id,
-                    taskKey: task.key,
-                    source: "claimed",
-                    at: deps.now(),
-                  }),
-                  "claimed")
-                : deps.store.releaseTaskOwner(captain.threadId, task.id)
-                  ? "released"
-                  : "not owned";
-              return { id: task.key, ok: true, state, detail: oneLine(task.title) };
-            });
+          const tasks = tasksFor(deps.tasks, captain.threadId);
+          const items: Item[] = [];
+          const notes: string[] = [];
+          for (const entry of resolved) {
+            if (!("task" in entry)) continue;
+            const { task } = entry;
+            const state = claim
+              ? (deps.store.recordTaskOwner({
+                  captainId: captain.threadId,
+                  taskId: task.id,
+                  taskKey: task.key,
+                  source: "claimed",
+                  at: deps.now(),
+                }),
+                "claimed")
+              : deps.store.releaseTaskOwner(captain.threadId, task.id)
+                ? "released"
+                : "not owned";
+            if (claim || (state === "released" && !deps.store.hasLiveTaskOwner(task.id))) {
+              const note = await delegateTask(tasks, task, delegate);
+              if (note) notes.push(note);
+            }
+            items.push({ id: task.key, ok: true, state, detail: oneLine(task.title) });
+          }
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
-          return render(items, options.json);
+          return render(items, options.json, notes);
         },
       ),
   });
