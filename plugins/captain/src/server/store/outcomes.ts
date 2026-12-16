@@ -1,4 +1,4 @@
-import { ensureColumns, type Database } from "./migrations.ts";
+import { idList, IN_IDS, ensureColumns, type Database } from "./migrations.ts";
 import { referenceColumns, sqlOps } from "./references.ts";
 
 type Kind = "report" | "routine";
@@ -98,6 +98,12 @@ export function outcomes(db: Database, native: boolean) {
         [owner, owner, before],
       );
     },
+    pendingQueuedWakeIds(owner: string, at: number) {
+      return all<{ id: string }>(
+        `SELECT wake_id id FROM routine_runs WHERE ${runs} AND status='queued' AND ${pending} AND wake_id IS NOT NULL AND at<=?`,
+        [owner, at],
+      ).map((row) => row.id);
+    },
     handleOutcome(
       owner: string,
       action: string,
@@ -105,6 +111,7 @@ export function outcomes(db: Database, native: boolean) {
       task?: string,
       thread?: string,
       key?: string,
+      dequeued: readonly string[] = [],
     ) {
       const reportsChanged =
         task || key
@@ -114,8 +121,8 @@ export function outcomes(db: Database, native: boolean) {
             ).changes
           : 0;
       const runsChanged = run(
-        `UPDATE routine_runs SET outcome_state='handled',outcome_action=?,outcome_at=? WHERE ${runs} AND status='sent' AND ${pending} AND at<=?`,
-        [action, at, owner, at],
+        `UPDATE routine_runs SET outcome_state='handled',outcome_action=?,outcome_at=? WHERE ${runs} AND ${pending} AND at<=? AND (status='sent' OR (status='queued' AND wake_id ${IN_IDS}))`,
+        [action, at, owner, at, idList(dequeued)],
       ).changes;
       return reportsChanged + runsChanged;
     },
@@ -129,7 +136,12 @@ export function outcomes(db: Database, native: boolean) {
           ? `(${pending} OR (outcome_state='handled' AND outcome_detail IS NULL))`
           : pending;
       return run(
-        `UPDATE ${table(kind)} SET outcome_state='acked',outcome_action='ack',outcome_detail=?,outcome_at=? WHERE ${filter} AND ${eligible}`,
+        `UPDATE ${table(kind)} SET
+ outcome_state=CASE WHEN ${pending} THEN 'acked' ELSE outcome_state END,
+ outcome_action=CASE WHEN ${pending} THEN 'ack' ELSE outcome_action END,
+ outcome_detail=?,
+ outcome_at=CASE WHEN ${pending} THEN ? ELSE outcome_at END
+ WHERE ${filter} AND ${eligible}`,
         [note, at, ...args],
       ).changes;
     },

@@ -231,7 +231,7 @@ async function runDispatchPlan(
         for (const unit of units) {
           const result = await dispatchUnit(deps, plan, unit, crew, flags);
           if (result.item.state === "started")
-            recordOutcome(deps, plan.captain.threadId, "dispatch", deps.now(), unit.task.id);
+            await recordOutcome(deps, plan.captain.threadId, "dispatch", deps.now(), unit.task.id);
           items.push(result.item);
           notes.push(...result.notes);
         }

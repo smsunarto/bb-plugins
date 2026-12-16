@@ -116,7 +116,7 @@ Record a durable outcome or ack before ending a delivered wake silently.
 
 ## Routines
 
-After a scheduled run, even when delivered from the queue, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
+For a quiet scheduled run with no durable action, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
 
 - Every Captain starts with four daily routines in the bb server's time zone: **Backlog grooming** (09:00), **Drive sweep** (09:30), **Rebase crew work** (10:00), and **Stuck crew cleanup** (10:30). They are ordinary routines that the user can pause, change, or remove; a removed default is never recreated.
 - A routine wakes you on a schedule with `[captain] routine <id> "<name>" · scheduled`, or `· test` for a test run. The user did not type it.

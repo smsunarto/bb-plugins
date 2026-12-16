@@ -217,7 +217,7 @@ export async function adoptThread(
   if (plan.task === undefined) throw new Error("adoption without a unit");
   const result = await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
   if (result.item.state === "adopted" && !flags.menu)
-    recordOutcome(deps, captain.threadId, "dispatch", deps.now(), plan.task.id, threadId);
+    await recordOutcome(deps, captain.threadId, "dispatch", deps.now(), plan.task.id, threadId);
   return result;
 }
 

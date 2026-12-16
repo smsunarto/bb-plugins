@@ -120,7 +120,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
           }
           if (action !== "show" && original !== JSON.stringify(r)) {
             r = deps.store.saveRound(r, deps.now());
-            recordOutcome(deps, captain.threadId, "round " + action, deps.now(), t.id);
+            await recordOutcome(deps, captain.threadId, "round " + action, deps.now(), t.id);
           }
           return render(
             [{ id: t.key, ok: true, state: action, detail: JSON.stringify(r), data: r }],

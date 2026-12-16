@@ -541,6 +541,46 @@ describe("bb captain routine", () => {
       outcomeAction: "post",
     });
   });
+  test("only dequeued wakes are handled by the next durable action", async () => {
+    const { host, captainId, addRoutine, fire, as } = await routineCli();
+    host.busy.add(captainId);
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    const run = () => host.server.store.routineRuns("r1")[0]!;
+    expect(run()).toMatchObject({ status: "queued", outcomeState: "pending" });
+    expectCliOk(await as(["post", "Prior turn", "--kind", "result"]));
+    expect(run().outcomeState).toBe("pending");
+    host.queued.delete(captainId);
+    host.setNow(2000);
+    expectCliOk(await as(["post", "Own turn", "--kind", "result"]));
+    expect(run()).toMatchObject({
+      status: "queued",
+      outcomeState: "handled",
+      outcomeAction: "post",
+      outcomeAt: 2000,
+    });
+    const calls = host.sdkCalls("threads.queuedMessages.list").length;
+    expectCliOk(await as(["post", "Later turn", "--kind", "result"]));
+    expect(host.sdkCalls("threads.queuedMessages.list")).toHaveLength(calls);
+    host.busy.delete(captainId);
+    host.setNow(1e6);
+    await host.server.check.pass();
+    expect(host.server.store.surfacedObligations(captainId, host.now())).toEqual([]);
+  });
+  test("queue read failure leaves an uncertain wake pending", async () => {
+    const { host, captainId, addRoutine, fire, as } = await routineCli();
+    host.busy.add(captainId);
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    host.harness.sdk.stub("threads.queuedMessages.list", async () => {
+      throw new Error("offline");
+    });
+    expectCliOk(await as(["post", "Prior turn", "--kind", "result"]));
+    expect(host.server.store.routineRuns("r1")[0]).toMatchObject({
+      status: "queued",
+      outcomeState: "pending",
+    });
+  });
   test.each(["sent", "queued"])(
     "%s test wake records an explicit result after an unrelated post",
     async (mode) => {
@@ -563,8 +603,15 @@ describe("bb captain routine", () => {
         mode === "queued" ? "pending" : "handled",
       );
       const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
+      host.setNow(3000);
       expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
       const saved = host.server.store.routineRuns("r1")[0]!;
+      expect(saved).toMatchObject({
+        outcomeState: mode === "sent" ? "handled" : "acked",
+        outcomeAction: mode === "sent" ? "post" : "ack",
+        outcomeAt: mode === "sent" ? 1000 : 3000,
+        outcomeDetail: "Reviewed queue",
+      });
       host.setNow(host.now() + 1000);
       expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
       expect(host.server.store.routineRuns("r1")[0]).toEqual(saved);

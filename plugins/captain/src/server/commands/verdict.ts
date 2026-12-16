@@ -282,7 +282,7 @@ export function verdictCommand(deps: CommandDeps) {
             reason,
             shipPlan,
           });
-          recordOutcome(deps, captain.threadId, "verdict", deps.now(), task.id);
+          await recordOutcome(deps, captain.threadId, "verdict", deps.now(), task.id);
           return render(items, options.json, notes);
         });
       }),

@@ -388,12 +388,16 @@ test("opening grouped notes records seen once and preserves detail, jump and evi
     [{ ...answer, task: "BBP-12", evidence: [{ token: "one", id: "file" }] }],
   );
   const summary = await slot.findByText(/related note/u);
+  U.noText(card, "Tasks reads use one index");
+  expect(U.queryId(card, "note-jump-to-message")).toBeNull();
+  expect(inputsOf("seeNote")).toEqual([]);
   fireEvent.click(summary);
   await expectSeen(inputsOf, "n1");
   U.hasText(card, "Tasks reads use one index");
   expect(await slot.findByRole("button", { name: "Preview evidence" })).toBeTruthy();
   expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
   fireEvent.click(summary);
+  expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
   fireEvent.click(summary);
   await expectSeen(inputsOf, "n1");
 });

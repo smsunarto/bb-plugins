@@ -51,5 +51,5 @@ Fridays at 16:00, `--cron "0 16 * * 5"`, named **Friday cleanup and digest**:
 
 Once, `--in 2h`: "Check whether BBP-41's PR merged; if not, say why."
 
-After a scheduled run, even when delivered from the queue, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
+For a quiet scheduled run with no durable action, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
 Use `routine show <id> --runs --json` to distinguish delivery status from outcomeState, outcomeAction, outcomeDetail and outcomeAt.

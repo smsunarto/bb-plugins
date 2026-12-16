@@ -299,7 +299,7 @@ export function taskStatusCommand(deps: CommandDeps) {
             );
             if (warning !== null) notes.push(warning);
           }
-          recordOutcome(deps, captain.threadId, "task status", deps.now(), task.id);
+          await recordOutcome(deps, captain.threadId, "task status", deps.now(), task.id);
           // A closed task has nothing left to ship.
           notes.push(...(await supersedeShipAsksOnClose(deps, captain, task, status)));
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);

@@ -248,7 +248,9 @@ const grouped = {
 };
 const expandNotes = async () => {
   await shows(/related note/u);
-  document.querySelector("details")?.setAttribute("open", "");
+  const disclosure = document.querySelector("details")!;
+  disclosure.open = true;
+  await waitFor(() => expect(disclosure.querySelector("[data-captain-answer-row]")).not.toBeNull());
 };
 test.each(["pending", "failed"])(
   "asks and notes render in both surfaces with crew %s",
@@ -366,9 +368,11 @@ const SURFACES: Surface[] = [
       ],
     },
     ASK,
-    // The selected item is the decision, so the note's text shows only in its tab.
     [ASK, NOTE],
-    (s) => U.clickFound(s, "Other…"),
+    async (s) => {
+      await U.clickFound(s, "Other…");
+      await expandNotes();
+    },
   ),
   bSurf("all clear, in progress open", {}, "In progress", [], (s) =>
     U.findId(s, "captain-in-progress-list"),

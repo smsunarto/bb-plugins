@@ -961,6 +961,7 @@ export function RelatedNotes({
   dismiss: (note: QueueItem) => void;
 }) {
   const see = useSeeNote(captainId);
+  const [mountedKey, setMountedKey] = useState<string | null>(null);
   const notes = item.related;
   if (!notes?.length) return null;
   return (
@@ -968,38 +969,43 @@ export function RelatedNotes({
       key={item.key}
       className="col-span-full min-w-0 text-xs"
       onToggle={(event) => {
-        if (event.currentTarget.open) notes.forEach(see);
+        if (event.currentTarget.open) {
+          setMountedKey(item.key);
+          notes.forEach(see);
+        }
       }}
     >
       <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
         {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
       </summary>
-      {notes.map((note) => (
-        <div className="flex min-w-0 flex-col gap-2 py-2" key={note.key}>
-          <details className="min-w-0">
-            <summary
-              className="min-h-11 cursor-pointer truncate font-medium leading-[44px]"
-              title={note.noteKind + " · " + note.text}
-            >
-              {note.noteKind} · {note.text}
-            </summary>
-            <p data-captain-prose="" className="m-0 [overflow-wrap:anywhere]">
-              {note.text}
-            </p>
-          </details>
-          {note.detail ? (
-            <div data-captain-prose="" className="min-w-0 [overflow-wrap:anywhere]">
-              <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
+      {mountedKey === item.key
+        ? notes.map((note) => (
+            <div className="flex min-w-0 flex-col gap-2 py-2" key={note.key}>
+              <details className="min-w-0">
+                <summary
+                  className="min-h-11 cursor-pointer truncate font-medium leading-[44px]"
+                  title={note.noteKind + " · " + note.text}
+                >
+                  {note.noteKind} · {note.text}
+                </summary>
+                <p data-captain-prose="" className="m-0 [overflow-wrap:anywhere]">
+                  {note.text}
+                </p>
+              </details>
+              {note.detail ? (
+                <div data-captain-prose="" className="min-w-0 [overflow-wrap:anywhere]">
+                  <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
+                </div>
+              ) : null}
+              <NoteFooter
+                captainId={captainId}
+                item={note}
+                onDismiss={() => dismiss(note)}
+                onJump={() => see(note)}
+              />
             </div>
-          ) : null}
-          <NoteFooter
-            captainId={captainId}
-            item={note}
-            onDismiss={() => dismiss(note)}
-            onJump={() => see(note)}
-          />
-        </div>
-      ))}
+          ))
+        : null}
     </details>
   );
 }

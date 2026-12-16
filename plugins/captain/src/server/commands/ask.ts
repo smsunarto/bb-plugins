@@ -141,7 +141,7 @@ export function askCommand(deps: CommandDeps) {
           steps,
         });
         if (changed)
-          recordOutcome(
+          await recordOutcome(
             deps,
             captain.threadId,
             "ask",

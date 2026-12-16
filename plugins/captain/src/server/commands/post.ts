@@ -96,7 +96,7 @@ export function postCommand(deps: CommandDeps) {
           ...action,
         });
         if (state !== "exists")
-          recordOutcome(
+          await recordOutcome(
             deps,
             captain.threadId,
             "post",
