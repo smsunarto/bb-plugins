@@ -41,7 +41,13 @@ import {
   reconcileCrewMember,
   spawnCrew,
 } from "../spawn.ts";
-import { TasksError, tasksFor, type TasksProject, type TasksTask } from "../tasks-client.ts";
+import {
+  delegateTask,
+  TasksError,
+  tasksFor,
+  type TasksProject,
+  type TasksTask,
+} from "../tasks-client.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
@@ -405,18 +411,25 @@ async function reconcileExistingUnit(
   existing: CrewThread,
 ): Promise<string[]> {
   const { captain } = plan;
-  const notes =
+  const owned = deps.store.ownedTaskIds(captain.threadId).has(unit.task.id);
+  // Finishing an interrupted attachment already delegates via advanceTaskToInProgress.
+  const finished =
     existing.meta !== null
       ? isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)
         ? await reconcileCrewMember(deps, captain, existing, {
             knownTasks: new Map([[unit.task.id, unit.task]]),
             listProjects: plan.listProjects,
           })
-        : []
+        : null
       : await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt);
   // The task already has this Captain's thread on it, so it is this Captain's.
   recordDispatched(deps, captain, unit.task);
-  return notes;
+  if (finished !== null) return finished;
+  if (!owned) {
+    const note = await delegateTask(tasksFor(deps.tasks, captain.threadId), unit.task, "app");
+    if (note) return [note];
+  }
+  return [];
 }
 
 /** Start one unit, or reconcile/report the existing thread that already has it. */
@@ -502,7 +515,7 @@ async function converge(
   unit: Unit,
   threadId: string,
   createdAt: number,
-): Promise<string[]> {
+): Promise<string[] | null> {
   const existing = deps.store.crewRole(threadId);
   if (existing === null) {
     // A backfilled thread owes a report from its creation, so one that never reports reads as stalled.
@@ -519,7 +532,7 @@ async function converge(
   } else if (existing.attachedAt === null) {
     deps.store.markCrewAttached(threadId, deps.now());
   } else {
-    return [];
+    return null;
   }
   return finishAttachedCrew(
     { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) },

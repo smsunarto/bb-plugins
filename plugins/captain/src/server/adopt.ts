@@ -24,7 +24,13 @@ import type { Captain } from "./registry.ts";
 import { DETACHED } from "./issues.ts";
 import { roleOfPreset, ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, bindCrewIssue, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
-import { tasksFor, TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
+import {
+  delegateTask,
+  tasksFor,
+  TasksError,
+  type TasksProject,
+  type TasksTask,
+} from "./tasks-client.ts";
 
 /**
  * Thread adoption: both `bb captain dispatch --thread` and the thread menu's
@@ -35,6 +41,7 @@ import { tasksFor, TasksError, type TasksProject, type TasksTask } from "./tasks
 export const ADOPT_TASKS_PER_REPO = 100;
 
 export type AdoptFlags = {
+  created?: boolean;
   issue?: string | undefined;
   again: boolean;
   dryRun: boolean;
@@ -460,6 +467,9 @@ async function adopt(
   const failed = await attachAndRecordAdoption(deps, captain, task, role, threadId, source);
   if (failed !== null) return failed;
   const notes: string[] = [];
+  const delegationWarning = flags.created
+    ? null
+    : await delegateTask(tasksFor(deps.tasks, captain.threadId), task, "app");
   let contract = deps.store.crewRole(threadId)?.contractSent === true ? "sent" : "on first tell";
   if (contract !== "sent" && isActive(thread.status)) {
     try {
@@ -479,7 +489,10 @@ async function adopt(
       detail: [`contract ${contract}`, ...notes].join("; "),
       data: { contractSent: contract === "sent" },
     }),
-    notes: await permissionWarnings(deps, threadId),
+    notes: [
+      ...(delegationWarning ? [delegationWarning] : []),
+      ...(await permissionWarnings(deps, threadId)),
+    ],
   };
 }
 
@@ -845,6 +858,7 @@ export async function adoptFromMenu(
     const { item, notes } = await deps.taskGuard(issue ?? key.toUpperCase(), () =>
       adoptThread(deps, captain, [key], [role], thread.id, {
         ...DEFAULT_ADOPT_FLAGS,
+        created,
         issue,
         ...(from === null
           ? {}

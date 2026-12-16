@@ -384,6 +384,7 @@ type WriteKeys =
   | "createProject"
   | "linkProject"
   | "createTask"
+  | "setTaskDelegate"
   | "updateTaskStatus"
   | "attachThread"
   | "detachThread"
@@ -683,7 +684,10 @@ function readMethods(
   };
 }
 
-function writeMethods(shared: Shared, { scopes, target }: ScopeCtx): Pick<TasksClient, WriteKeys> {
+function writeMethods(
+  shared: Shared,
+  { scopes, target, byId }: ScopeCtx,
+): Pick<TasksClient, WriteKeys> {
   const { client, bindings, store, writes, remember, rows } = shared;
   const hasThread = async (detail: object, threadId: string, signal?: AbortSignal) =>
     (await rows("listTaskThreads", detail, signal)).some((l) => l.threadId === threadId);
@@ -718,9 +722,26 @@ function writeMethods(shared: Shared, { scopes, target }: ScopeCtx): Pick<TasksC
       if (!("title" in row) || row.title === undefined) pause("missing task");
       return remember(scope, row);
     },
-    async updateTaskStatus({ taskId, status }) {
+    async setTaskDelegate({ taskId, delegate }, signal) {
+      if (!(await client.supports("delegate-app", signal))) return;
+      const scope = await byId(taskId);
+      const { organizationId, teamId } = await bindings.validate(scope);
+      store.cutover.close();
+      const update = () =>
+        client.updateTask(
+          contract.updateTask.input.parse({ organizationId, teamId, taskId, delegate }),
+          signal,
+        );
+      let r = await update();
+      if (!r.ok && r.error.outcome === "unknown") r = await update();
+      remember(scope, unwrap(r).task);
+    },
+    async updateTaskStatus({ taskId, status, delegate }) {
       const t = await target(taskId);
+      const wantDelegate =
+        delegate !== undefined && (await client.supports("delegate-app")) ? delegate : undefined;
       const args = contract.updateTask.input.parse({
+        ...(wantDelegate !== undefined ? { delegate: wantDelegate } : {}),
         ...t.id,
         status,
         mapRevision: t.mapRevision,
@@ -731,7 +752,11 @@ function writeMethods(shared: Shared, { scopes, target }: ScopeCtx): Pick<TasksC
         const r = await client.updateTask(args);
         if (r.ok || r.error.outcome !== "unknown") return remember(t.scope, unwrap(r).task);
         const current = unwrap(await client.getTask(t.detail)).task;
-        if (current.status === status) return remember(t.scope, current);
+        if (current.status === status) {
+          if (wantDelegate === undefined) return remember(t.scope, current);
+          const repaired = await client.updateTask({ ...t.id, delegate: wantDelegate });
+          return remember(t.scope, unwrap(repaired).task);
+        }
         if (current.stateId !== args.expectedStateId) pause("conflict: intervening status change");
         if (attempt) pause("status change unconfirmed");
       }

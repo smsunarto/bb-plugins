@@ -214,6 +214,10 @@ export function isStaleTasksCursor(error: unknown): boolean {
 }
 
 export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
+  setTaskDelegate?: (
+    input: { taskId: string; delegate: "app" | null },
+    signal?: AbortSignal,
+  ) => Promise<void>;
   watchBinding?: (captainId: string, signal: AbortSignal, notify: () => void) => void;
   deniedProjects?: (captainId: string) => Map<string, string>;
   snapshotTask?: (id: string) => Promise<TasksTask | null>;
@@ -246,6 +250,21 @@ export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
 
 export function tasksFor(tasks: TasksClient, captainId: string, bbProjectId?: string) {
   return tasks.forCaptain?.(captainId, bbProjectId) ?? tasks;
+}
+
+export async function delegateTask(
+  tasks: TasksClient,
+  task: Pick<TasksTask, "id" | "key">,
+  delegate: "app" | null,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    await tasks.setTaskDelegate?.({ taskId: task.id, delegate }, signal);
+    return null;
+  } catch (error) {
+    if (signal?.aborted || !(error instanceof TasksError)) throw error;
+    return `warning: could not ${delegate ? "delegate" : "clear delegation for"} ${task.key}: ${error.message}`;
+  }
 }
 
 const threadIdSchema = z.object({ threadId: z.string() });
@@ -407,8 +426,15 @@ class TasksRpcClient {
   createTask = (input: CreateTasksTaskInput): Promise<TasksTask> =>
     this.#mutate("createTask", input);
 
-  updateTaskStatus = (input: { taskId: string; status: string; authorName: string }) =>
-    this.#mutate("updateTask", input);
+  updateTaskStatus = ({
+    delegate: _delegate,
+    ...input
+  }: {
+    taskId: string;
+    status: string;
+    authorName: string;
+    delegate?: "app" | null;
+  }) => this.#mutate("updateTask", input);
 
   attachThread = async (
     input: { taskId: string; threadId: string; presetName: string },

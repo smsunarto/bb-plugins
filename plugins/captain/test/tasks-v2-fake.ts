@@ -45,7 +45,9 @@ export const version = {
   ok: true,
   major: 2,
   minor: 0,
-  capabilities: "issue-id comment-id team-map snapshot-watch thread-pr files".split(" "),
+  capabilities: "issue-id comment-id team-map snapshot-watch thread-pr files delegate-app".split(
+    " ",
+  ),
 };
 export const refusal = (
   code: Failure["error"]["code"],
@@ -127,12 +129,14 @@ const link = {
 
 type RpcKey = Exclude<Method, "version">;
 type FakeTaskRow = ReturnType<typeof task> & {
+  delegate?: "app" | null | undefined;
   sortOrder?: number;
   archivedAt?: string | null;
   trashed?: boolean;
 };
 
 export class V2Fake {
+  capabilities = [...version.capabilities];
   revision = 1;
   nextLink = 15;
   get success() {
@@ -370,11 +374,13 @@ export class V2Fake {
       const found = this.tasks.find((t) => t.id === a.taskId);
       if (a.status === undefined) {
         if (!found) return refusal("not_found");
+        if (a.delegate !== undefined) found.delegate = a.delegate;
         return this.reply({ ok: true, task: found });
       }
       const map = this.currentMap(a.teamId, a.mapRevision!);
       if (!("destinations" in map)) return map;
       if (!found || found.stateId !== a.expectedStateId) return refusal("conflict");
+      if (a.delegate !== undefined) found.delegate = a.delegate;
       const statusChangedAt = ["done", "canceled", "in_progress"].includes(a.status) ? now : null;
       Object.assign(found, {
         status: a.status,
@@ -408,7 +414,7 @@ export class V2Fake {
     this.calls.push(method);
     const override = this.overrides.get(method);
     if (override) return override();
-    if (method === "version") return version;
+    if (method === "version") return { ...version, capabilities: this.capabilities };
     const key = (
       method.length > 2 && method.startsWith("v2") ? method[2]!.toLowerCase() + method.slice(3) : ""
     ) as RpcKey;
