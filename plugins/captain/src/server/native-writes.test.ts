@@ -623,4 +623,9 @@ test("native preview validates size before download and verifies the bytes", asy
   metadata.sha256 = "wrong";
   await expect(load()).rejects.toThrow();
   expect(store.missingEvidence(captainId)).toHaveLength(1);
+  await ok(["report", "show", token]);
+  expect(store.missingEvidence(captainId)).toHaveLength(1);
+  metadata.sha256 = createHash("sha256").update(bytes).digest("hex");
+  await load();
+  expect(store.missingEvidence(captainId)).toEqual([]);
 });

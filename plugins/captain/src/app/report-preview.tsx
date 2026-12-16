@@ -44,7 +44,12 @@ export function ReportPreview({
   captainId: string;
   evidence: NoteItem["evidence"];
 }) {
-  const [image, setImage] = useState<string | null>(null);
+  type FileRef = { token: string; id: string };
+  const [image, setImage] = useState<{ src: string; ref: FileRef } | null>(null);
+  const outcome = useCaptainMutation("reportPreviewResult");
+  function record(ref: FileRef, loaded: boolean) {
+    void outcome.mutate({ captainId, ...ref, loaded }).catch(() => failed(true));
+  }
   const [index, select] = useState(0);
   const [loading, busy] = useState(false);
   const [error, failed] = useState(false);
@@ -61,11 +66,14 @@ export function ReportPreview({
       const { size, mime, base64 } = await request.mutate({ captainId, ...ref });
       if (size <= 0 || size > PREVIEW_LIMIT || !/^image\/(png|jpeg|webp|gif)$/u.test(mime))
         throw new Error();
-      setImage(
-        base64 === null
-          ? await localImage(ref.id, mime, size)
-          : "data:" + mime + ";base64," + base64,
-      );
+      if (base64 === null) {
+        try {
+          setImage({ ref, src: await localImage(ref.id, mime, size) });
+        } catch {
+          record(ref, false);
+          failed(true);
+        }
+      } else setImage({ ref, src: "data:" + mime + ";base64," + base64 });
     } catch {
       failed(true);
     } finally {
@@ -109,9 +117,12 @@ export function ReportPreview({
       {image && (
         <img
           className="max-h-48 max-w-full object-contain"
-          src={image}
+          key={image.ref.token + ":" + image.ref.id}
+          src={image.src}
+          onLoad={() => record(image.ref, true)}
           alt="Report evidence"
           onError={() => {
+            record(image.ref, false);
             setImage(null);
             failed(true);
           }}

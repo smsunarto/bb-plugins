@@ -61,6 +61,7 @@ export type CrewReportInput = Pick<
 export type PostedReportInput = {
   token?: string;
   submission?: string;
+  imageOffsets?: number[];
   bodyHash?: string;
   declared?: string;
   threadId: string;
@@ -147,6 +148,17 @@ const issueThreadValues = (b: IssueThread) => [
   b.updatedAt,
 ];
 
+function evidenceFailures(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  if (!raw.startsWith('{"')) return { metadata: raw };
+  // Earlier builds stored a single plain-text failure.
+  try {
+    return JSON.parse(raw) as Record<string, string>;
+  } catch {
+    return { metadata: raw };
+  }
+}
+
 function reportTables(
   db: Database,
   { run, get, all }: ReturnType<typeof sqlOps>,
@@ -160,8 +172,10 @@ function reportTables(
     "evidence_error TEXT",
     "declared TEXT",
     "report_hash TEXT",
+    "image_offsets TEXT",
   ]);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS report_token ON crew_reports(lookup_token);
+ CREATE INDEX IF NOT EXISTS report_evidence_error ON crew_reports(captain_id) WHERE evidence_error IS NOT NULL;
  CREATE INDEX IF NOT EXISTS report_files ON crew_reports(captain_id,created_at) WHERE notify=1 AND declared IS NOT NULL;
  CREATE UNIQUE INDEX IF NOT EXISTS report_submission ON crew_reports(submission);
  CREATE TABLE IF NOT EXISTS pending_reports(submission TEXT PRIMARY KEY, prior TEXT NOT NULL);
@@ -206,10 +220,10 @@ function reportTables(
       return rows.length ? rows : undefined;
     },
     reportByToken(captainId: string, token: string) {
-      return get<RawReport>(`${from} AND captain_id=? AND lookup_token=? AND notify=1`, [
-        captainId,
-        token,
-      ]);
+      return get<RawReport & { imageOffsets: string | null; evidenceError: string | null }>(
+        `SELECT ${cols},image_offsets AS imageOffsets,evidence_error AS evidenceError FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND lookup_token=? AND notify=1`,
+        [captainId, token],
+      );
     },
     reportBySubmission(key: string) {
       const row = get<RawReport>(`${from} AND submission=?`, [key]);
@@ -226,18 +240,27 @@ function reportTables(
     finishReport(key: string) {
       run("DELETE FROM pending_reports WHERE submission=?", [key]);
     },
-    evidenceError(id: number, error: string | null) {
-      run("UPDATE crew_reports SET evidence_error=? WHERE id=? AND evidence_error IS NOT ?", [
-        error,
-        id,
-        error,
-      ]);
+    // Each check owns one failure. Only a repeat of that same check can clear it.
+    evidenceError(id: number, error: string | null, check = "metadata") {
+      const prior = get<{ error: string | null }>(
+        "SELECT evidence_error AS error FROM crew_reports WHERE id=?",
+        [id],
+      )?.error;
+      if (!prior && !error) return;
+      const failures = evidenceFailures(prior);
+      if (error === null) delete failures[check];
+      else failures[check] = error;
+      const next = Object.keys(failures).length ? JSON.stringify(failures) : null;
+      if (prior !== next) run("UPDATE crew_reports SET evidence_error=? WHERE id=?", [next, id]);
     },
     missingEvidence: (captainId: string) =>
       all<RawReport & { error: string }>(
         `SELECT ${cols}, evidence_error AS error FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
         [captainId],
-      ),
+      ).map((row) => {
+        row.error = Object.values(evidenceFailures(row.error)).join(" ");
+        return row;
+      }),
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>
       new Map(
         byComment.all(idList(commentIds)).map((row) => [row.commentId ?? "", toCrewReport(row)]),
@@ -287,8 +310,8 @@ function reportTables(
       const at = wake === null ? null : i.createdAt;
       const row = get<RawReport>(
         `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
-           created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at,lookup_token,submission,declared,report_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,COALESCE(?,lower(hex(randomblob(16)))),?,?,?) RETURNING ${cols}`,
+           created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at,lookup_token,submission,declared,report_hash,image_offsets)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,COALESCE(?,lower(hex(randomblob(16)))),?,?,?,?) RETURNING ${cols}`,
         [
           i.threadId,
           i.taskId,
@@ -306,6 +329,7 @@ function reportTables(
           i.submission ?? null,
           i.declared ?? null,
           i.bodyHash ?? null,
+          i.imageOffsets ? JSON.stringify(i.imageOffsets) : null,
         ],
       );
       if (row === undefined) throw new Error("crew report not stored");

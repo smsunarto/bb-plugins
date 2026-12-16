@@ -317,3 +317,36 @@ test("evidence previews are requested only on click and show missing files", asy
   await slot.findByText(/Preview unavailable/u);
   expect(reportPreview).toHaveBeenCalledTimes(1);
 });
+
+test("note previews render exact images, advance and hide", async () => {
+  await A.checkPreview(
+    A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: A.previewRefs }],
+      rpc: A.previewRpc,
+    }),
+  );
+});
+test("local 404 and image decode errors report the exact failed file", async () => {
+  const evidence = [A.previewRefs[0]!];
+  const local = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence }],
+    rpc: {
+      ...A.previewRpc,
+      reportPreview: vi
+        .fn()
+        .mockReturnValueOnce({ ...A.previewImage, base64: null })
+        .mockReturnValue(A.previewImage),
+    },
+  });
+  fireEvent.click(await slot.findByRole("button", { name: "Preview evidence" }));
+  const retry = await slot.findByRole("button", { name: "Retry preview" });
+  expect(local).toHaveBeenCalledTimes(1);
+  const failure = { captainId: CAPTAIN, ...evidence[0], loaded: false };
+  expect(inputsOf("reportPreviewResult")).toEqual([failure]);
+  fireEvent.click(retry);
+  fireEvent.error(await slot.findByRole("img", { name: "Report evidence" }));
+  await waitFor(() => expect(inputsOf("reportPreviewResult")).toEqual([failure, failure]));
+});

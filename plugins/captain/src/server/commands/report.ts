@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { declarations, readReport } from "../report-files.ts";
+import { declarations, readReport, imageOffsets, originalMarkdown } from "../report-files.ts";
 
 import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
@@ -95,8 +95,12 @@ async function recoverLegacy(
   const { threadId, captain, task } = crew;
   // Tasks v1 assigns comment IDs. Remember matching IDs before sending so
   // a lost reply cannot mistake an earlier obligation for this one.
+  const offsets = imageOffsets(body);
   const matches = (await tasksFor(deps.tasks, captain.threadId).listComments(task.id))
-    .filter((c) => c.kind === "agent" && c.threadId === threadId && c.body === body)
+    .filter(
+      (c) =>
+        c.kind === "agent" && c.threadId === threadId && originalMarkdown(c.body, offsets) === body,
+    )
     .map((c) => c.id);
   const prior = deps.store.reserveReport(key, matches);
   if (prior) {
@@ -160,6 +164,7 @@ async function postAndRecord(
     : deps.store.postReport({
         token,
         declared: JSON.stringify(declarations(body)),
+        imageOffsets: imageOffsets(body),
         bodyHash: createHash("sha256").update(body).digest("hex"),
         ...(wakeText && { submission: key }),
         threadId,
@@ -188,6 +193,15 @@ const TASK_POS = {
   description: "Your task's key, such as PLUG-14",
 } as const;
 
+// Reject status statements without limiting which verbs a request may start with.
+function statusClause(action: string) {
+  const [main] = action.split(
+    /\b(?:if|whether|that|when|why|how|where|which|who|until|before|after)\b/iu,
+  );
+  return /^\S+(?:\s+\S+){0,3}\s+(?:is|are|was|were|has|have|had|does|did|cannot|can[’']t|won[’']t|failed(?=$|[.!,:]| with | because | to )|fails|expired(?=$|[.!,:])|timed out|requires|needs)\b/iu.test(
+    main ?? "",
+  );
+}
 export function reportCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Post your Final: or Blocked: report on your task and wake your Captain",
@@ -231,6 +245,7 @@ export function reportCommand(deps: CommandDeps) {
           const action = line.slice(8).trim();
           if (
             [...action].length > 80 ||
+            statusClause(action) ||
             /^(?:I|we|it|the|this|my|waiting|blocked|unable|there|cannot|can you|need|needs|missing|no|not)\b|\?$/iu.test(
               action,
             )

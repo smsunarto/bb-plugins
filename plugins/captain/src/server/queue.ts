@@ -354,7 +354,7 @@ const reportHealth = (
   comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
   evidence = false,
 ): HealthItem =>
-  healthItem(deps, NOTICE.reportHealth(comment.id), {
+  healthItem(deps, evidence ? NOTICE.evidenceHealth(comment.id) : NOTICE.reportHealth(comment.id), {
     title: evidence
       ? `Retry report evidence: ${task}`
       : `Report not delivered${task === null ? "" : `: ${task}`}`,
@@ -599,6 +599,7 @@ async function rowProblem(
 ): Promise<string | null> {
   const notOurs = `${key} is not on this Captain's banner`;
   const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
+  const owned = (ok: boolean) => (ok ? null : notOurs);
   const answerId = strip("health:answer:");
   if (answerId !== null) {
     const ask = deps.store.ask(answerId);
@@ -609,6 +610,9 @@ async function rowProblem(
       ? null
       : notOurs;
   }
+  const evidenceId = strip("health:evidence:");
+  if (evidenceId !== null)
+    return owned(deps.store.missingEvidence(captainId).some((row) => row.commentId === evidenceId));
   const commentId = strip("health:report:");
   if (commentId !== null) {
     const report = deps.store.reportsByComment([commentId]).get(commentId);
@@ -616,7 +620,7 @@ async function rowProblem(
       ? null
       : notOurs;
   }
-  if (key.startsWith("health:")) return key.startsWith(`health:${captainId}:`) ? null : notOurs;
+  if (key.startsWith("health:")) return owned(key.startsWith(`health:${captainId}:`));
   if (threadId === undefined || !(await isCrewOf(deps, captainId, threadId))) return notOurs;
   const pending = await readInteractions(deps, [threadId], AbortSignal.timeout(READ_DEADLINE_MS));
   const id = key.slice("blocked:".length);

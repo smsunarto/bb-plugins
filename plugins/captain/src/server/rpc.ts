@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { parseColumn } from "./store/references.ts";
 import { previewFile } from "./report-files.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { taskDetailUrl } from "../contract/task-url.ts";
@@ -248,10 +250,26 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
+    reportPreviewResult: ({ captainId, token, id, loaded }, { experimental_caller }) =>
+      asUser(experimental_caller, "Only the user can record preview health", () => {
+        live(captainId);
+        const row = deps.store.reportByToken(captainId, token);
+        if (!row?.declared || !parseColumn(row.declared, z.array(z.string()))?.includes(id))
+          throw new Error("Attachment not in this report");
+        deps.store.evidenceError(
+          row.id,
+          loaded ? null : "Could not load image. Retry the attachment preview.",
+          "preview:" + id,
+        );
+        deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        return null;
+      }),
     reportPreview: (input, { experimental_caller }) =>
       asUser(experimental_caller, "Only the user can preview evidence", () => {
         live(input.captainId);
-        return previewFile(deps, input);
+        return previewFile(deps, input).finally(() =>
+          deps.bb.rpc.experimental_invalidate([crewTag(input.captainId)]),
+        );
       }),
     asks: ({ captainId }) => ({
       items: askItems(deps, captainId).map((item) => {
@@ -806,6 +824,7 @@ export const isContextGone = (error: unknown): boolean =>
 type RpcName = keyof ExperimentalPluginRpcHandlersWithContext<typeof captainContract>;
 
 const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
+  reportPreviewResult: "record",
   resolveAsk: "record",
   finishSteps: "record",
   dismiss: "record",

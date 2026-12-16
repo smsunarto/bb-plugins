@@ -399,3 +399,13 @@ test("ship evidence loads on demand and rejects an oversized preview", async () 
   await slot.findByText(/Preview unavailable/u);
   expect(reportPreview).toHaveBeenCalledTimes(1);
 });
+
+test("ship previews render exact images, advance and hide", async () => {
+  await A.checkPreview(
+    A.renderShipBanner(banner, {
+      summary: summary(),
+      ask: { evidence: A.previewRefs },
+      rpc: A.previewRpc,
+    }),
+  );
+});

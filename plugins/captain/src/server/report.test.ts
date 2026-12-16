@@ -733,6 +733,9 @@ test("invalid summaries leave no comments, reports or wakes", async () => {
     "Final: ",
     "Blocked:",
     "Blocked: I cannot proceed",
+    "Blocked: Credentials are missing",
+    "Blocked: API is down",
+    "Blocked: Auth failed",
     "Blocked: " + "a".repeat(81),
   ])
     await fail(s.report(body));
@@ -793,4 +796,113 @@ test("v1 reconciles lost reply after restart and separates a frozen-clock tell",
   await ok(s.report());
   expect(s.tasks.comments).toHaveLength(2);
   expect(new Set(s.wakes().map((w) => w.text))).toHaveProperty("size", 2);
+});
+
+test("imperatives can request a check with a subordinate clause", async () => {
+  const s = await reportHost();
+  for (const action of [
+    "Provide a key",
+    "Choose a target",
+    "Confirm whether CI is green",
+    "Retry failed tests",
+  ])
+    await ok(s.report("Blocked: " + action));
+});
+
+test("lost v1 reply reconciles display dimensions while preserving edits and explicit sizes", async () => {
+  const s = await reportHost();
+  const url = "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file";
+  const body = `Final: proof\nAttachments: file proof.png\n![proof](${url}) ![fixed](${url}&w=4&h=5) ![next](<${url}>)`;
+  s.tasks.attachments.set(s.tasks.tasks[0]!.id, [{ id: "file", fileName: "proof.png" }]);
+  const display = body.replaceAll(/=file(?=[)>])/gu, "=file&w=100&h=200");
+  s.tasks.onComment = () => {
+    s.tasks.comments[0]!.body = display;
+    throw new Error("lost reply");
+  };
+  await fail(s.report(body));
+  s.tasks.onComment = undefined;
+  await s.host.reload();
+  await ok(s.report(body));
+  expect(s.tasks.comments).toHaveLength(1);
+  expect(s.wakes()).toHaveLength(1);
+  const cmd = ["report", "show", s.wakes()[0]!.text.split(" ").at(-1)!];
+  expect((await s.okJson(cmd)).body).toMatchObject({ body });
+  for (const edit of [
+    display.replace("w=4", "w=8"),
+    display.replace("w=100", "w=x"),
+    display + " edited",
+  ]) {
+    s.tasks.comments[0]!.body = edit;
+    await fail(s.as(cmd), "changed");
+  }
+});
+
+test("tell advances the missing-role fallback obligation across reload at frozen time", async () => {
+  const s = await reportHost();
+  s.host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id=?").run(s.crew);
+  await ok(s.report());
+  await ok(s.as(["tell", s.crew, "--message", "Repeat"]));
+  await s.host.reload();
+  await ok(s.report());
+  await ok(s.report());
+  expect(s.tasks.comments).toHaveLength(2);
+  expect(s.wakes()).toHaveLength(2);
+  expect(new Set(s.wakes().map((w) => w.text.split(" ").at(-1))).size).toBe(2);
+});
+
+test("client preview errors survive metadata reads, reload and other files loading", async () => {
+  const s = await reportHost();
+  const files = ["one", "two"].map((id) => ({ id, fileName: id + ".png" }));
+  s.tasks.attachments.set(s.tasks.tasks[0]!.id, files);
+  await ok(s.report("Final: screenshots\nAttachments: one one.png\nAttachments: two two.png"));
+  const token = s.reports()[0]!.token!;
+  const result = (id: string, loaded: boolean) =>
+    s.rpc("reportPreviewResult", { captainId: s.captainId, token, id, loaded });
+  await expect(result("foreign", false)).rejects.toThrow();
+  await result("one", false);
+  await result("two", false);
+  await s.host.reload();
+  await ok(s.as(["report", "show", token]));
+  await result("two", true);
+  expect(s.host.server.store.missingEvidence(s.captainId)).toHaveLength(1);
+  await result("one", true);
+  expect(s.host.server.store.missingEvidence(s.captainId)).toEqual([]);
+});
+
+test("undeliverable and evidence alerts are independently dismissible", async () => {
+  const s = await reportHost();
+  s.host.updateThread(s.crew, { status: "idle", updatedAt: 20000 });
+  await ok(s.failWake());
+  for (let i = 1; i < REPORT_MAX_ATTEMPTS; i++) await s.passAt(s.due()!.nextAttemptAt!);
+  const row = s.reports()[0]!;
+  s.store.evidenceError(row.id, "missing");
+  const keys = async () =>
+    ((await s.rpc("crew", { captainId: s.captainId })) as { items: { key: string }[] }).items.map(
+      (item) => item.key,
+    );
+  const delivery = "health:report:" + row.commentId;
+  const evidence = "health:evidence:" + row.commentId;
+  expect(await keys()).toEqual(expect.arrayContaining([delivery, evidence]));
+  await s.rpc("dismiss", { captainId: s.captainId, key: delivery });
+  expect(await keys()).toContain(evidence);
+  expect(await keys()).not.toContain(delivery);
+  await s.rpc("dismiss", { captainId: s.captainId, key: evidence });
+  expect(await keys()).not.toContain(evidence);
+});
+
+test("missing evidence uses the partial Captain index for either task schema", async () => {
+  const s = await reportHost();
+  for (const column of ["task_id", "linear_issue_id"]) {
+    const plan = s.host.bb.storage
+      .database()
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT * FROM crew_reports WHERE ${column} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
+      )
+      .all(s.captainId);
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining("USING INDEX report_evidence_error"),
+      }),
+    );
+  }
 });

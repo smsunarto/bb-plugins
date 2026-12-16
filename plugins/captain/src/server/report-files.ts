@@ -6,6 +6,30 @@ import { tasksFor, type TasksAttachment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { refuseWith } from "./output.ts";
 
+// Local Tasks adds dimensions only at unsized inline attachment destinations.
+// Record their end offsets, never the body. This preserves already-sized URLs
+// in mixed Markdown and leaves all other edits visible to the hash check.
+const inlineImage =
+  /!\[[^\]\n]*\]\(\s*<?\/api\/v1\/plugins\/scott-tasks\/http\/attachments\/download\?attachmentId=[0-9A-Za-z]+/gu;
+export function imageOffsets(body: string) {
+  return [...body.matchAll(inlineImage)].flatMap((m) => {
+    const end = m.index + m[0].length;
+    return /[\s)>]/u.test(body[end] ?? "") ? [end] : [];
+  });
+}
+export function originalMarkdown(display: string, offsets?: number[]) {
+  const positions = offsets && new Set(offsets);
+  let removed = 0;
+  return display.replace(
+    new RegExp("(" + inlineImage.source + String.raw`)(&w=\d+&h=\d+)(?=[\s)>])`, "gu"),
+    (whole: string, url: string, size: string, index: number) => {
+      if (positions && !positions.has(index + url.length - removed)) return whole;
+      removed += size.length;
+      return url;
+    },
+  );
+}
+
 export function declarations(body: string) {
   return [...body.matchAll(/^[ \t]*Attachments:[ \t]*([^\s]*)/gmu)].map((m) => m[1] ?? "");
 }
@@ -34,6 +58,24 @@ function describe(a: TasksAttachment) {
   };
 }
 
+function verifiedBody(
+  display: string,
+  hash: string | null | undefined,
+  native: boolean,
+  offsets: string | null,
+) {
+  const matches = (body: string) => createHash("sha256").update(body).digest("hex") === hash;
+  if (!hash || matches(display)) return display;
+  if (!native) {
+    const body = originalMarkdown(
+      display,
+      offsets ? z.array(z.number()).parse(JSON.parse(offsets)) : undefined,
+    );
+    if (matches(body)) return body;
+  }
+  throw new Error("Report body changed since submission");
+}
+
 export async function readReport(
   deps: Pick<CommandDeps, "tasks" | "store">,
   captainId: string,
@@ -52,9 +94,8 @@ export async function readReport(
     const comment = comments.find((c) => c.id === row.commentId);
     if (!comment || comment.threadId !== row.threadId || comment.kind !== "agent")
       throw new Error("Report comment missing or ownership changed");
-    if (row.bodyHash && createHash("sha256").update(comment.body).digest("hex") !== row.bodyHash)
-      throw new Error("Report body changed since submission");
-    const ids = declarations(comment.body);
+    const body = verifiedBody(comment.body, row.bodyHash, deps.store.native, row.imageOffsets);
+    const ids = declarations(body);
     if (row.declared != null && row.declared !== JSON.stringify(ids))
       throw new Error("Report attachments changed");
     const taskFiles =
@@ -72,14 +113,14 @@ export async function readReport(
         throw new Error("Missing, expired or foreign attachment: " + id);
       return describe(matches[0]!);
     });
-    deps.store.evidenceError(row.id, null);
+    if (row.evidenceError) deps.store.evidenceError(row.id, null);
     return {
       token,
       taskId: row.taskId,
       taskKey: row.taskKey,
       threadId: row.threadId,
       commentId: comment.id,
-      body: comment.body,
+      body,
       attachments,
     };
   } catch (error) {
@@ -107,12 +148,17 @@ export async function previewFile(
     if (file.sizeBytes === null) throw new Error("Missing attachment size");
     return { mime: file.mime, size: file.sizeBytes, base64: null };
   }
+  const row = deps.store.reportByToken(captainId, token)!;
   try {
-    return await nativeImage(deps, report, id, captainId, file.mime);
+    const image = await nativeImage(deps, report, id, captainId, file.mime);
+    deps.store.evidenceError(row.id, null, "download:" + id);
+    return image;
   } catch {
-    const row = deps.store.reportByToken(captainId, token);
-    if (row)
-      deps.store.evidenceError(row.id, "Could not verify image. Retry the attachment preview.");
+    deps.store.evidenceError(
+      row.id,
+      "Could not verify image. Retry the attachment preview.",
+      "download:" + id,
+    );
     throw new Error("Missing, expired or invalid image");
   }
 }
