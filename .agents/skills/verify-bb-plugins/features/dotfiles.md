@@ -20,7 +20,6 @@ Dotfiles turns one git-tracked dotfiles repository into an editing console. A **
 - `dot-path-guard` refuses to read or save any path outside the file list (`not a tweakable file: <path>`), in the panel and the CLI.
 - `dot-cli` covers `bb dotfiles list|status|cat <path>|render|check [target]|sync [--publish]`. Each prints `host: <machine> · repo: <path>` on stderr.
 - `dot-settings` covers **Dotfiles repo path** (`repoPath`, default `~/git/dotfiles`) and **Machine (bb host id)** (`hostId`) under Settings → Plugins → Dotfiles. A new `repoPath` takes effect on the next request; an open panel keeps its old state until reopened.
-- `dot-telemetry` sends scrubbed Sentry error and timing reports, controlled by the **Send anonymous crash and performance reports** setting (`telemetry`, on by default). <!-- unverified: added from a source audit, not driven -->
 
 ## How to get to it (user POV)
 
