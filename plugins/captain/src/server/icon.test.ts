@@ -106,10 +106,13 @@ describe("a Captain's sidebar icon", () => {
 
   test("settings stores canonical base64 for the validated PNG, and refuses any other image", async () => {
     const { setIcon, expectIcon, invalidations, captainId } = await iconHost();
-    const before = invalidations().length;
     const canonical = { kind: "image", src: PNG_URL };
-    expect(await setIcon({ ...canonical, src: PNG_URL.replace(/=+$/u, "") })).toEqual(canonical);
-    expect(invalidations().slice(before)).toContain(iconTag(captainId));
+    for (const src of [PNG_URL, PNG_URL.replace(/=+$/u, "")]) {
+      const before = invalidations().length;
+      expect(await setIcon({ kind: "image", src })).toEqual(canonical);
+      expect(invalidations().slice(before)).toContain(iconTag(captainId));
+      await expectIcon(canonical);
+    }
 
     // Cut short: no closing IEND chunk.
     const truncated = PNG.subarray(0, -12);

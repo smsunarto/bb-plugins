@@ -471,6 +471,19 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     fs.symlinkSync(real.dir, sym.dir);
     expectFail(sym.try.cleanup(), undefined, { kept: real.bare });
     real.cleanGone();
+
+    // Unstatable parent paths (ENOTDIR / EACCES) still treat the workdir as absent on cleanup.
+    const notDir = join(fx.root, "not-a-dir");
+    fs.writeFileSync(notDir, "x");
+    expectRun(fx.wd(join(notDir, "work")).cleanup(), { out: "status: cleaned" });
+    const priv = join(fx.root, "private-parent");
+    fs.mkdirSync(priv);
+    fs.chmodSync(priv, 0o000);
+    try {
+      expectRun(fx.wd(join(priv, "work")).cleanup(), { out: "status: cleaned" });
+    } finally {
+      fs.chmodSync(priv, 0o700);
+    }
   });
 
   test("the script's bare blobless clone excludes refs/replace while --mirror imports it", () => {

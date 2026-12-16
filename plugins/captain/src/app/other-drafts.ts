@@ -48,6 +48,7 @@ function write(key: string, value: string | null): void {
   const next = value === "" ? null : value;
   if (read(key) === next) return;
   cache.set(key, next);
+  // Storage refused: the draft still clears for this session.
   if (next === null) removeStoredKey(key);
   else writeStoredJson(key, next);
   notify();

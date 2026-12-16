@@ -16,6 +16,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect } from "vitest";
 import type { ShipSummary } from "../src/contract/ship.ts";
+import type { ROUTINE_ENV } from "../src/server/automations-client.ts";
 import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/ship-data.ts";
 import { start, type StartOptions } from "../src/server/server.ts";
 import type { Store } from "../src/server/store.ts";
@@ -1438,9 +1439,12 @@ export function gateAutomations(host: CaptainHost, methods?: readonly string[]) 
   };
 }
 export function wireRoutineRun(host: CaptainHost) {
+  const envKey: typeof ROUTINE_ENV = "BB_CAPTAIN_ROUTINE_ID";
   host.automations.onRun = async (row, runId) => {
-    const routine = host.server.store.allRoutines().find((r) => r.automationId === row.id);
-    if (routine) await host.server.routines.fire(routine.id, { automationId: row.id, runId });
+    await host.server.routines.fire(row.execution.env?.[envKey] as string, {
+      automationId: row.id,
+      runId,
+    });
   };
 }
 export const fireRoutine = (

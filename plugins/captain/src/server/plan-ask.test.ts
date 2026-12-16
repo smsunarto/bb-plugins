@@ -96,7 +96,10 @@ describe("bb captain ask --kind plan", () => {
     const refused = await openPlan(file("over-limit.md", `${atLimit}\n`));
 
     expect(accepted.exitCode).toBe(0);
-    expect(host.server.store.asksOf(captainId)[0]?.detail).toBe(atLimit);
+    expect(refused.exitCode).toBe(1);
+    const asks = host.server.store.asksOf(captainId);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.detail).toBe(atLimit);
     expect(json(refused.stdout).blockers).toEqual([
       {
         reason: `the plan is ${PLAN_MAX_BYTES + 1} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
@@ -118,6 +121,12 @@ describe("bb captain ask --kind plan", () => {
     const cases: readonly [string, Promise<{ stdout: string }>, string, string][] = [
       ["empty file", openPlan(file("empty.md", "  \n\n")), ...needsPlan],
       ["no file", planCmd("--task", "BBPLUGINS-1"), ...needsPlan],
+      [
+        "oversize file",
+        openPlan(file("huge.md", "x".repeat(PLAN_MAX_BYTES + 1))),
+        `the plan is ${PLAN_MAX_BYTES + 1} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
+        "shorten the plan; link longer notes from a Drive file",
+      ],
       [
         "--option",
         openPlan(path, "--option", "Ship it", "--option", "Later"),
