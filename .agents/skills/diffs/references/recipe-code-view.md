@@ -220,6 +220,4 @@ selections, and editor-owned view state across editor instances. The returned
 `editStateKey` is passed to the editor factory. `getEditor(id)` returns the
 current `Editor` instance.
 
-Read [Edit with React](recipe-edit-react.md) or
-[Edit with vanilla JavaScript](recipe-edit-vanilla.md) for the complete editor
-lifecycle.
+Read [Edit with React](recipe-edit-react.md) for the complete editor lifecycle.
