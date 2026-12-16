@@ -159,7 +159,14 @@ export class RateGate {
     if (wait) return wait;
     const charge = { at: now, points: MAX_QUERY_COST };
     usage.push(charge);
-    return (headers: Headers) => {
+    let responded = false;
+    return (headers: Headers | null) => {
+      // Finalization without a response still counts as a request.
+      if (!headers) {
+        if (!responded) charge.points = 500;
+        return;
+      }
+      responded = true;
       const actual = Number(headers.get("x-complexity"));
       if (actual > 0 && Number.isFinite(actual)) charge.points = actual;
       for (const [kind, reserve] of [

@@ -130,6 +130,9 @@ function setup(incompatible = false, cli = false) {
   };
   return {
     tasks,
+    setIncompatible(value: boolean) {
+      incompatible = value;
+    },
     legacy: selectTasksClient(captain.bb as Parameters<typeof selectTasksClient>[0]),
     client,
     replies,
@@ -244,7 +247,7 @@ test("project mappings include stale keys, labels, ambiguous and plain teams", a
   expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "labelScoped" } });
   replies.dataWorkspaces = ok({ ...discovery, projectMap: [{ ...mapping, team: "OLD" }] });
   expect(await client.listTeams(list)).toMatchObject({ projectMap: null });
-  await vi.advanceTimersByTimeAsync(60001);
+  await vi.advanceTimersByTimeAsync(600001);
   replies.dataTeams = ok(page([team, { ...team, key: "B", id: crypto.randomUUID() }]));
   replies.dataWorkspaces = ok({ ...discovery, projectMap: [mapping, { ...mapping, team: "B" }] });
   expect(await client.listTeams(list)).toMatchObject({ projectMap: { kind: "ambiguous" } });
@@ -1712,7 +1715,10 @@ test("concurrent discovery shares team reads until expiration or a grant reset",
   });
   await client.listTeams(list);
   expect(count()).toBe(2);
-  await vi.advanceTimersByTimeAsync(60001);
+  await vi.advanceTimersByTimeAsync(300000);
+  await client.listTeams(list);
+  expect(count()).toBe(2);
+  await vi.advanceTimersByTimeAsync(300001);
   replies.dataTeams = denied("missing_grant");
   expect(await client.listTeams(list)).toMatchObject({ error: { code: "unauthorized" } });
   replies.dataTeams = ok(page([team]));
@@ -1785,6 +1791,11 @@ test("immediate dispatch after create and webhook pages current children and IDs
     items: [{ id: child.id }],
     nextCursor: null,
   });
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq: 2, changes: [{ ...scope, entity: "Issue", id: child.id }] },
+    "linear-agent",
+  );
   expect(
     await client.listTasks(
       sample("listTasks", { filter: { kind: "ids", taskIds: [child.id], statuses: ["todo"] } }),
@@ -1942,15 +1953,15 @@ test.each(["children", "ids"] as const)(
   async (kind) => {
     const { warm, call, replies } = setup();
     await warm();
+    const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
     let seq = 0;
     const notify = () =>
       call(
         "linearDataChanged",
-        { feedEpoch: epoch, seq: ++seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+        { feedEpoch: epoch, seq: ++seq, changes: [{ ...scope, entity: "Issue", id: child.id }] },
         "linear-agent",
       );
     await notify();
-    const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
     const filter =
       kind === "children"
         ? { kind, parentTaskId: taskId }
@@ -2497,10 +2508,10 @@ test("short local retries warn once per code per 30 seconds without degradation"
   await vi.advanceTimersByTimeAsync(30000);
   expect(warnings()).toHaveLength(1);
   expect(org.level).toBe(0);
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(10000);
   expect(warnings()).toHaveLength(2);
   replies.dataAttachments = denied("offline");
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(10000);
   expect(warnings()[2]?.message).toContain("code=offline");
 });
 
@@ -2581,6 +2592,7 @@ test.each([true, false])(
     });
     expect(org.retry).toBe(Date.now() + 120000);
     replies.dataIssues = issues;
+    org.teams = 0;
     replies.dataTeams = ({ background }: { background?: boolean }) =>
       blocked && background ? limited : ok(page([team, other]));
     calls.length = 0;
@@ -2718,3 +2730,122 @@ test.each(["omitted", "mismatched"])(
     }
   },
 );
+
+const byIds = sample("listTasks", {
+  filter: { kind: "ids", taskIds: [taskId], statuses: [issue.state.status] },
+});
+const children = sample("listTasks", { filter: { kind: "children", parentTaskId: taskId } });
+test.each([{ linkDirty: 1 }, { linkStale: true }, { linkUncertain: true }])(
+  "link flags %j do not cool issues",
+  async (flags) => {
+    const { org, calls, client } = await warmPair();
+    Object.assign(org, flags);
+    calls.length = 0;
+    expect(await client.listTasks(byIds)).toMatchObject({
+      items: [{ id: taskId }],
+      snapshot: { freshness: "current" },
+    });
+    await expectLinks(client, "stale");
+    expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(0);
+  },
+);
+test("level four only targets cold or affected slices", async () => {
+  const { org, calls, client } = await warmPair();
+  org.level = 4;
+  const b = org.bindings.get(teamId)!;
+  calls.length = 0;
+  const check = async (input: Input<"listTasks">, freshness: string, count: number) => {
+    expect(await client.listTasks(input)).toMatchObject({ snapshot: { freshness } });
+    expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(count);
+  };
+  await check(byIds, "stale", 0);
+  await check(children, "stale", 0);
+  b.dirty.set(crypto.randomUUID(), Symbol());
+  await check(byIds, "stale", 0);
+  await check(children, "current", 1);
+  b.dirty.set(taskId, Symbol());
+  await check(byIds, "current", 2);
+  b.dirty.clear();
+  b.full = 0;
+  await check(byIds, "current", 3);
+  await check(children, "current", 4);
+});
+test.each(["getTask", "getTaskByKey"] as const)(
+  "%s refreshes a stale or unknown workflow only",
+  async (method) => {
+    const { org, client, calls, replies } = await warmPair();
+    const read = () =>
+      method === "getTask"
+        ? client.getTask(sample("getTask", { consistency: "fresh" }))
+        : client.getTaskByKey(sample("getTaskByKey"));
+    calls.length = 0;
+    const count = () => calls.filter((c) => c.method === "dataStateMap").length;
+    expect(await read()).toMatchObject({ ok: true });
+    expect(count()).toBe(0);
+    org.bindings.get(teamId)!.stale = true;
+    expect(await read()).toMatchObject({ ok: true });
+    expect(count()).toBe(1);
+    org.bindings.get(teamId)!.stale = false;
+    replies.dataIssues = ok(page([]));
+    replies.dataIssue = ok({ ...issue, state: { ...issue.state, id: crypto.randomUUID() } });
+    expect(await read()).toMatchObject({ error: { code: "invalid_state_map" } });
+    expect(count()).toBe(2);
+  },
+);
+test("matching status update reuses map and mismatches validate before writing", async () => {
+  const { client, calls, replies } = await warmPair();
+  calls.length = 0;
+  const update = (mapRevision: string) =>
+    client.updateTask(sample("updateTask", { mapRevision, expectedStateId: issue.state.id }));
+  const count = () => calls.filter((c) => c.method === "dataStateMap").length;
+  expect(await update(map.mapRevision)).toMatchObject({ ok: true });
+  expect(count()).toBe(0);
+  expect(await update("old")).toMatchObject({ error: { code: "conflict" } });
+  expect(count()).toBe(1);
+  replies.dataStateMap = denied("invalid_state_map");
+  expect(await update("old")).toMatchObject({ error: { code: "invalid_state_map" } });
+  expect(count()).toBe(2);
+  expect(calls.filter((c) => c.method === "dataIssueUpdate")).toHaveLength(1);
+});
+test.each([11000, 90])("warm reserve wait %i respects retry floor", async (retryAfterMs) => {
+  const { org, replies, calls } = await warmPair();
+  org.links = 0;
+  calls.length = 0;
+  replies.dataAttachments = { ...denied("rate_limited"), retryAfterMs };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(org.level).toBe(0);
+  expect(org.retry).toBe(Date.now() + Math.max(10000, retryAfterMs));
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(calls.filter((c) => c.method === "dataAttachments")).toHaveLength(1);
+});
+test("watches reuse version until explicit probe, transport loss or new feed", async () => {
+  const { call, calls, replies, setIncompatible } = await warmPair();
+  const poll = () => call(wireName("watchChanges"), watch);
+  const count = () => calls.filter((c) => c.method === "dataVersion").length;
+  calls.length = 0;
+  await poll();
+  await poll();
+  expect(count()).toBe(0);
+  await call("version", {});
+  expect(count()).toBe(1);
+  replies.dataIssues = Error("down");
+  await call(wireName("getTask"), sample("getTask", { consistency: "fresh" }));
+  await poll();
+  expect(count()).toBe(2);
+  await call(
+    "linearDataChanged",
+    {
+      feedEpoch: crypto.randomUUID(),
+      seq: 1,
+      changes: [{ ...scope, entity: "Issue", id: taskId }],
+    },
+    "linear-agent",
+  );
+  await poll();
+  expect(count()).toBe(3);
+  setIncompatible(true);
+  expect(await call("version", {})).toMatchObject({ error: { code: "incompatible" } });
+  setIncompatible(false);
+  expect(await poll()).toMatchObject({ ok: true });
+  expect(count()).toBe(4);
+});

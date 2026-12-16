@@ -675,8 +675,7 @@ export function registerDataRpc(
         await a.check();
         return a.download(url);
       }),
-      dataSubscribe: method("dataSubscribe", async (p, a, caller) => {
-        await a.check();
+      dataSubscribe: method("dataSubscribe", async (p, _a, caller) => {
         return subscribe(p.organizationId, caller);
       }),
     };

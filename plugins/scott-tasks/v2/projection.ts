@@ -259,9 +259,12 @@ async function issue(d: Data, scope: Scope, id: string) {
   if (row.id !== id) fail("scope_mismatch");
   return row;
 }
+function knowsState(map: Workflow | undefined, row: Issue) {
+  return map?.states.some((s) => s.id === row.state.id);
+}
 export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | "cli" = "rpc") {
   const { b, org } = cache.bind(scope);
-  const snapshot = (cached = false) => ({
+  const snapshot = (cached = false, includeLinks = false) => ({
     generation: cache.generation,
     // CLI detail cursors hash the complete fresh membership below. A background
     // team refresh between invocations must not invalidate an unchanged page.
@@ -272,9 +275,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       cached &&
       (!b.full ||
         b.uncertain ||
-        org.linkUncertain ||
-        org.linkStale ||
-        org.linkDirty ||
+        (includeLinks && (org.linkUncertain || org.linkStale || org.linkDirty)) ||
         b.stale ||
         budget(org.level).stale ||
         b.dirty.size)
@@ -328,7 +329,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
 
   return {
     async getStateMap(i) {
-      const map = await workflow(i.consistency === "fresh");
+      const map = await workflow(i.consistency === "fresh", true);
       return { ok: true, snapshot: snapshot(i.consistency === "snapshot"), ...map };
     },
     async watchChanges(i) {
@@ -338,7 +339,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
     async getTaskByKey(i) {
       const row = await d.call("dataIssue", { ...scope, id: i.taskKey });
       if (row.identifier !== i.taskKey) fail("not_found");
-      const projected = task(scope, row, await workflow(i.consistency === "fresh"));
+      const projected = task(scope, row, await workflow(!knowsState(b.workflow, row)));
       return { ok: true, snapshot: snapshot(), task: projected };
     },
     async getTask(i) {
@@ -347,14 +348,20 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       if (cached)
         return { ok: true, snapshot: snapshot(true), task: task(scope, cached, b.workflow) };
       const row = await issue(d, scope, i.taskId);
-      const projected = task(scope, row, await workflow(i.consistency === "fresh"));
+      const projected = task(scope, row, await workflow(!knowsState(b.workflow, row)));
       return { ok: true, snapshot: snapshot(), task: projected };
     },
     async listTasks(i) {
       b.checkProblem();
       const unavailable = i.cursor ? "stale_cursor" : "warming";
       const f = i.filter;
-      if ((f.kind === "children" || f.kind === "ids") && snapshot(true).freshness === "stale")
+      if (
+        (f.kind === "children" || f.kind === "ids") &&
+        (!b.full ||
+          b.uncertain ||
+          b.stale ||
+          (f.kind === "ids" ? f.taskIds.some((id) => b.dirty.has(id)) : b.dirty.size > 0))
+      )
         return targetedTasks(i, f);
       if (!b.full) fail(unavailable, 2000);
       let rows: Issue[];
@@ -410,7 +417,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         "listTaskThreads",
         i,
         source.filter((l) => l.taskId === i.taskId),
-        snapshot(!fresh),
+        snapshot(!fresh, true),
       );
       return { ...p, items: await live(p.items) };
     },
@@ -423,7 +430,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         d.bb,
         rows.map((r) => ({ ...r, liveStatus: r.liveStatus === "unknown" ? "idle" : r.liveStatus })),
       );
-      return { ok: true, snapshot: snapshot(!fresh), ...prs };
+      return { ok: true, snapshot: snapshot(!fresh, true), ...prs };
     },
     async crewSnapshot(i) {
       b.checkProblem();
@@ -449,7 +456,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
             a.taskId.localeCompare(c.taskId) ||
             a.id.localeCompare(c.id),
         );
-      const p = page("crewSnapshot", i, rows, snapshot(true), b.truncated);
+      const p = page("crewSnapshot", i, rows, snapshot(true, true), b.truncated);
       return { ...p, items: await live(p.items) };
     },
     async createTask(i) {
@@ -479,7 +486,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
           ? [undefined, await workflow()]
           : await Promise.all([
               d.call("dataIssue", { ...scope, id: i.taskId }),
-              workflow(true, true),
+              workflow(b.workflow?.mapRevision !== i.mapRevision, true),
             ]);
       if (
         current &&

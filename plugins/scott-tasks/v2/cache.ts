@@ -26,11 +26,16 @@ export function budget(level: number) {
   };
 }
 function foreground(d: Data) {
-  return d.background ? new Data(d.bb, d.signal, false) : d;
+  return d.background ? new Data(d.bb, d.signal, false, d.invalidateVersion) : d;
 }
 // A coalesced read belongs to the cache. Each waiter can leave independently.
 function sharedData(d: Data, stop: AbortSignal) {
-  return new Data(d.bb, AbortSignal.any([stop, AbortSignal.timeout(30000)]), d.background);
+  return new Data(
+    d.bb,
+    AbortSignal.any([stop, AbortSignal.timeout(30000)]),
+    d.background,
+    d.invalidateVersion,
+  );
 }
 function join<T>(pending: Promise<T>, signal: AbortSignal) {
   return new Promise<T>((resolve, reject) => {
@@ -238,7 +243,7 @@ class Organization {
   private rows?: Team[];
   private loadingTeams?: Promise<Team[]>;
   loadTeams(d: Data) {
-    if (this.rows && Date.now() - this.teams < minute) return Promise.resolve(this.rows);
+    if (this.rows && Date.now() - this.teams < 10 * minute) return Promise.resolve(this.rows);
     const generation = this.resets;
     this.loadingTeams ??= sharedData(d, this.stop)
       .pages("dataTeams", { organizationId: this.organizationId })
@@ -369,6 +374,11 @@ type IssueScan = {
   now: number;
 };
 export class Cache {
+  version = { verified: false };
+  invalidateVersion = () => {
+    // A late handshake can only mark its own generation verified.
+    this.version = { verified: false };
+  };
   generation = crypto.randomUUID();
   stop = new AbortController();
   orgs = new Map<string, Organization>();
@@ -408,6 +418,7 @@ export class Cache {
       const org = this.orgs.get(id);
       if (!org) continue;
       if (org.epoch && org.epoch !== feedEpoch) {
+        this.invalidateVersion();
         org.reset();
         org.renewal = 0;
         org.seq = 0;
@@ -468,6 +479,7 @@ export class Cache {
         this.bb,
         AbortSignal.any([this.stop.signal, AbortSignal.timeout(120000)]),
         !startsCold,
+        this.invalidateVersion,
       );
       const resets = org.resets;
       void this.refresh(org, data, now, due)
@@ -481,7 +493,8 @@ export class Cache {
           );
           let retryInMs = Math.max(30000, retryAfterMs ?? 0);
           if (code === "rate_limited") {
-            if (retryAfterMs !== null && retryAfterMs <= 5000) retryInMs = retryAfterMs;
+            if (retryAfterMs !== null && retryAfterMs <= 15000)
+              retryInMs = Math.max(cold ? 1000 : 10000, retryAfterMs);
             else {
               if (cold) retryInMs = Math.min(retryInMs, 2 * minute);
               org.lastLimit = failedAt;
@@ -568,6 +581,7 @@ export class Cache {
     org.checkGrant(grant.appUserId, grant.scopes);
     const { feedEpoch } = await d.call("dataSubscribe", { organizationId });
     if (org.epoch && org.epoch !== feedEpoch) {
+      this.invalidateVersion();
       org.reset();
       org.seq = 0;
     }

@@ -409,6 +409,11 @@ export class Linear extends Context.Service<
             typeof reservation === "function" ? reservation : undefined,
             admission,
           ).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (typeof reservation === "function") reservation(null);
+              }),
+            ),
             Effect.tapError((error) =>
               Effect.sync(() => {
                 if (error._tag !== "LinearRateLimited" || error.local) return;
@@ -422,7 +427,7 @@ export class Linear extends Context.Service<
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
-          observe: ((headers: Headers) => void) | undefined,
+          observe: ((headers: Headers | null) => void) | undefined,
           options: RequestOptions,
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
@@ -451,7 +456,7 @@ export class Linear extends Context.Service<
                             schema,
                             now,
                             withProbe(retry, options),
-                          );
+                          ).pipe(Effect.ensuring(Effect.sync(() => retry?.(null))));
                         }),
                       ),
                 ),
