@@ -21,7 +21,7 @@ import {
 } from "../../core/choose-logic";
 import { ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION, CAPTION_LINE } from "./inputs";
+import { CAPTION_LINE } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { Input } from "@bb-plugins/ui/input";
 import { Label } from "@bb-plugins/ui/label";
@@ -138,7 +138,7 @@ export function EditableTable({ props }: { props: PropsOf<"EditableTable"> }) {
         variant="ghost"
         data-add=""
         onClick={add}
-        className="-ml-2 w-fit gap-1 text-[13px] text-muted-foreground hover:text-foreground"
+        className="w-fit gap-1 text-[13px] text-muted-foreground hover:text-foreground md:pointer-fine:-ml-2 max-md:min-h-11 pointer-coarse:min-h-11"
       >
         <Icon name="Plus" aria-hidden className="size-3.5" />
         Add row
@@ -203,7 +203,7 @@ function EditableRow({
           data-remove=""
           aria-label={`Remove row ${index + 1} of ${tableName}`}
           onClick={onRemove}
-          className="size-7 touch-manipulation text-muted-foreground [&_[data-icon-root]]:size-3.5"
+          className="size-7 touch-manipulation text-muted-foreground max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-3.5"
         >
           <Icon name="X" aria-hidden />
         </BaseButton>
@@ -230,7 +230,7 @@ function CellField({
     const checked = value === true;
     return (
       // Narrow, the box lines up with the fields' left edge; in the table it is centered.
-      <span className="-ml-1 flex h-8 items-center @lg:ml-0 @lg:justify-center">
+      <span className="flex h-8 items-center @lg:justify-center max-md:h-11 pointer-coarse:h-11">
         <Checkbox id={id} data-field="" checked={checked} aria-label={name} onCheckedChange={(next) => onChange(next === true)} />
       </span>
     );

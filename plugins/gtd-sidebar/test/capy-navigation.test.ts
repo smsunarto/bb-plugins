@@ -666,6 +666,66 @@ describe("CapyNavigation", () => {
 });
 
 describe("Linear rail", () => {
+  it("keeps Search in place while the default Source Control destination registers", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    let resolve!: () => void;
+    const ready = new Promise<void>((done) => {
+      resolve = done;
+    });
+    const slot = renderSlot(
+      { component: LinearRail },
+      { isCompactViewport: true, placement: "rail", experimental_Original: () => null },
+      {
+        sdk: {
+          subscribe: () => () => {},
+          plugins: {
+            list: (async () => {
+              await ready;
+              return { plugins: [] };
+            }) as never,
+          },
+        },
+        sidebarNavigation: { items: items(), activeItemId: null },
+      },
+    );
+    const search = slot.getByRole("button", { name: "Search threads" });
+    const placeholder = () => slot.container.querySelector(".gtd-tile[aria-hidden=true]");
+    assert.ok(placeholder());
+    assert.ok(placeholder()!.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.equal(slot.queryByRole("button", { name: "Source Control" }), null);
+    // A server without the plugin must not retain a permanently empty tile.
+    resolve();
+    await waitFor(() => assert.equal(placeholder(), null));
+    assert.equal(slot.getByRole("button", { name: "Search threads" }), search);
+  });
+
+  it("does not reserve a hidden or already registered destination", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    const panel = item(
+      "source-control/source-control",
+      "Source Control",
+      { kind: "open-plugin-panel", pluginId: "source-control", panelId: "source-control" },
+      "extensions",
+    );
+    for (const visible of [true, false]) {
+      const slot = renderSlot(
+        { component: LinearRail },
+        { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
+        {
+          settings: { railVisibility: visible ? "" : panel.id + "=More" },
+          sdk: {
+            subscribe: () => () => {},
+            plugins: { list: (async () => ({ plugins: [] })) as never },
+          },
+          sidebarNavigation: { items: visible ? [...items(), panel] : items(), activeItemId: null },
+        },
+      );
+      assert.equal(slot.container.querySelector(".gtd-tile[aria-hidden=true]"), null);
+      assert.equal(Boolean(slot.queryByRole("button", { name: "Source Control" })), visible);
+      slot.unmount();
+    }
+  });
+
   it("keeps rail choices in More through a failed save and retry", async () => {
     const { LinearRail } = await import("../components/nav/linear-rail.tsx");
     const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");

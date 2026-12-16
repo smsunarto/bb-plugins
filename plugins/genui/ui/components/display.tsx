@@ -30,11 +30,34 @@ export function Text({ props }: { props: Props }) {
   const ref = useEntrance<HTMLDivElement>(FADE);
   return (
     <div ref={ref} className="min-w-0">
-      <Markdown
-        content={text(props.text)}
-        className={cn("min-w-0 text-sm", TONE_TEXT[tone(props.tone)])}
-      />
+      <Prose content={text(props.text)} className={cn("min-w-0 text-sm", TONE_TEXT[tone(props.tone)])} />
     </div>
+  );
+}
+
+/** A paragraph that precedes interactive content in the same block. */
+export function Prose({ content, className }: { content: string; className: string }) {
+  return (
+    <>
+      <Markdown
+        content={content}
+        className={cn(
+          // workaround:genui/lazy-markdown-height begin
+          "peer/prose aria-busy:hidden",
+          // workaround:genui/lazy-markdown-height end
+          className,
+        )}
+      />
+      {/* workaround:genui/lazy-markdown-height begin */}
+      {/* BB renders an empty busy div until Markdown loads. Let the browser
+          wrap the source at the same width and type size during that gap. */}
+      <Skeleton
+        aria-hidden
+        data-prose={content}
+        className={cn(className, "hidden select-none text-transparent [overflow-wrap:break-word] before:content-[attr(data-prose)] peer-aria-busy/prose:block motion-reduce:animate-none")}
+      />
+      {/* workaround:genui/lazy-markdown-height end */}
+    </>
   );
 }
 

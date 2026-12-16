@@ -3,11 +3,17 @@
  * Shapes, sizes, and focus follow shadcn's Vega style (preset b5JNZnXf8);
  * every color is a bb theme token, so the active theme owns the palette. */
 @layer components {
-  .bbui-0e80f44557b1-button {
+  .bbui-e138c742a83e-button,
+  .bbui-e138c742a83e-hit {
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .bbui-e138c742a83e-button {
     display: inline-flex;
     flex-shrink: 0;
     cursor: pointer;
-    user-select: none;
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
@@ -19,24 +25,26 @@
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
     font-weight: 500;
   }
-  .bbui-0e80f44557b1-motion {
+  .bbui-e138c742a83e-motion {
     transition-property: color, background-color, border-color, outline-color, fill, stroke;
     transition-duration: 150ms;
   }
-  .bbui-0e80f44557b1-motion:hover {
-    transition-duration: 0ms;
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-motion:hover {
+      transition-duration: 0ms;
+    }
   }
-  .bbui-0e80f44557b1-row-motion {
+  .bbui-e138c742a83e-row-motion {
     transition: none;
   }
-  .bbui-0e80f44557b1-button:disabled {
+  .bbui-e138c742a83e-button:disabled {
     pointer-events: none;
     opacity: 0.5;
   }
   /* Vega's focus shape: the edge takes --ring and a 2px ring of it sits
    * outside. The ring is the full --ring, not Vega's 50% halo, which sat near
    * 1.4:1 on dark grounds; a theme's --ring owns the 3:1 contrast. */
-  .bbui-0e80f44557b1-button:where(:not(.bbui-0e80f44557b1-native)):focus-visible {
+  .bbui-e138c742a83e-button:where(:not(.bbui-e138c742a83e-native)):focus-visible {
     outline: none;
     border-color: var(--ring);
     --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width, 0px))
@@ -45,114 +53,114 @@
       var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
       var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
   }
-  .bbui-0e80f44557b1-button svg,
-  .bbui-0e80f44557b1-button [data-icon-root] {
+  .bbui-e138c742a83e-button svg,
+  .bbui-e138c742a83e-button [data-icon-root] {
     pointer-events: none;
     flex-shrink: 0;
   }
   /* Filled actions read the theme's control layer. A theme without one keeps
    * bb's ink-on-canvas fill, so --primary stays the link and accent color. */
-  .bbui-0e80f44557b1-default {
+  .bbui-e138c742a83e-default {
     background: var(--control-primary, var(--foreground));
     color: var(--control-primary-foreground, var(--background));
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-default:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-default:hover {
       background: var(
         --control-primary-hover,
         color-mix(in oklab, var(--foreground) 90%, transparent)
       );
     }
   }
-  .bbui-0e80f44557b1-destructive {
+  .bbui-e138c742a83e-destructive {
     background: var(
       --surface-destructive,
       color-mix(in oklab, var(--destructive) 10%, transparent)
     );
     color: var(--destructive-text, var(--destructive));
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-destructive:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-destructive:hover {
       background: color-mix(in oklab, var(--destructive) 20%, transparent);
     }
   }
-  .bbui-0e80f44557b1-destructive:where(:not(.bbui-0e80f44557b1-native)):focus-visible {
+  .bbui-e138c742a83e-destructive:where(:not(.bbui-e138c742a83e-native)):focus-visible {
     border-color: var(--destructive);
     --tw-ring-color: var(--destructive);
   }
-  .bbui-0e80f44557b1-outline {
+  .bbui-e138c742a83e-outline {
     border-color: var(--input);
     background: var(--control-background, transparent);
   }
   /* Vega lifts outline controls and fields with the theme's xs shadow. */
-  .bbui-0e80f44557b1-outline,
-  .bbui-0e80f44557b1-input,
-  .bbui-0e80f44557b1-textarea {
+  .bbui-e138c742a83e-outline,
+  .bbui-e138c742a83e-input,
+  .bbui-e138c742a83e-textarea {
     --tw-shadow: var(--shadow-xs, 0 0 #0000);
     box-shadow:
       var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
       var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow);
   }
-  .bbui-0e80f44557b1-outline.bbui-0e80f44557b1-bordered {
+  .bbui-e138c742a83e-outline.bbui-e138c742a83e-bordered {
     border-color: var(--border);
   }
   /* A quiet ghost: muted ink at rest, foreground on hover or when open. */
-  .bbui-0e80f44557b1-ghost.bbui-0e80f44557b1-muted:where(
+  .bbui-e138c742a83e-ghost.bbui-e138c742a83e-muted:where(
       :not([aria-pressed="true"], [aria-expanded="true"], [data-state="open"])
     ) {
     color: var(--muted-foreground);
   }
   /* Plain: ink only. Muted at rest, foreground on hover or when open. */
-  .bbui-0e80f44557b1-plain {
+  .bbui-e138c742a83e-plain {
     color: var(--muted-foreground);
   }
-  .bbui-0e80f44557b1-plain:where(
+  .bbui-e138c742a83e-plain:where(
     [aria-pressed="true"],
     [aria-expanded="true"],
     [data-state="open"]
   ) {
     color: var(--foreground);
   }
-  .bbui-0e80f44557b1-outline:where([aria-expanded="true"]) {
+  .bbui-e138c742a83e-outline:where([aria-expanded="true"]) {
     background: var(--state-hover);
     color: var(--foreground);
   }
   /* Hover only where a pointer hovers: Chrome Android keeps :hover on the last
    * button tapped, which would leave a fill behind after a tap. */
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-plain:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-plain:hover {
       color: var(--foreground);
     }
-    .bbui-0e80f44557b1-outline:hover,
-    .bbui-0e80f44557b1-ghost:hover {
+    .bbui-e138c742a83e-outline:hover,
+    .bbui-e138c742a83e-ghost:hover {
       background: var(--state-hover);
       color: var(--foreground);
     }
   }
   /* A quiet action that warns on hover: muted ink at rest, destructive ink on hover.
    * After the plain and outline hovers, whose foreground ink it overrides. */
-  .bbui-0e80f44557b1-danger {
+  .bbui-e138c742a83e-danger {
     color: var(--muted-foreground);
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-danger:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-danger:hover {
       color: var(--destructive-text, var(--destructive));
     }
-    .bbui-0e80f44557b1-ghost.bbui-0e80f44557b1-danger:hover {
+    .bbui-e138c742a83e-ghost.bbui-e138c742a83e-danger:hover {
       background: color-mix(in oklab, var(--destructive) 10%, transparent);
       color: var(--destructive-text, var(--destructive));
     }
   }
-  .bbui-0e80f44557b1-secondary {
+  .bbui-e138c742a83e-secondary {
     background: var(--secondary);
     color: var(--secondary-foreground);
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-secondary:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-secondary:hover {
       background: color-mix(in oklch, var(--secondary), var(--foreground) 5%);
     }
   }
-  .bbui-0e80f44557b1-ghost:where(
+  .bbui-e138c742a83e-ghost:where(
     [aria-pressed="true"],
     [aria-expanded="true"],
     [data-state="open"]
@@ -161,8 +169,8 @@
     color: var(--foreground);
   }
   /* An open ghost keeps its open fill under the ghost hover above. */
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-ghost:where(
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-ghost:where(
         [aria-pressed="true"],
         [aria-expanded="true"],
         [data-state="open"]
@@ -171,97 +179,97 @@
       color: var(--foreground);
     }
   }
-  .bbui-0e80f44557b1-link {
+  .bbui-e138c742a83e-link {
     color: var(--primary);
     text-underline-offset: 4px;
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-link:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-link:hover {
       text-decoration-line: underline;
     }
   }
-  .bbui-0e80f44557b1-size-default {
+  .bbui-e138c742a83e-size-default {
     height: 2.25rem;
     padding: 0 0.625rem;
   }
-  .bbui-0e80f44557b1-size-xs {
+  .bbui-e138c742a83e-size-xs {
     height: 1.5rem;
     gap: 0.25rem;
     padding: 0 0.5rem;
     font-size: var(--text-xs, 0.75rem);
     line-height: var(--text-xs--line-height, calc(1 / 0.75));
   }
-  .bbui-0e80f44557b1-size-sm {
+  .bbui-e138c742a83e-size-sm {
     height: 2rem;
     gap: 0.25rem;
     padding: 0 0.625rem;
   }
-  .bbui-0e80f44557b1-size-lg {
+  .bbui-e138c742a83e-size-lg {
     height: 2.5rem;
     padding: 0 0.625rem;
   }
-  .bbui-0e80f44557b1-size-icon {
+  .bbui-e138c742a83e-size-icon {
     height: 2.25rem;
     width: 2.25rem;
   }
-  .bbui-0e80f44557b1-size-icon-xs {
+  .bbui-e138c742a83e-size-icon-xs {
     height: 1.5rem;
     width: 1.5rem;
   }
-  .bbui-0e80f44557b1-size-icon-sm {
+  .bbui-e138c742a83e-size-icon-sm {
     height: 2rem;
     width: 2rem;
   }
-  .bbui-0e80f44557b1-size-icon-lg {
+  .bbui-e138c742a83e-size-icon-lg {
     height: 2.5rem;
     width: 2.5rem;
   }
   /* CompactButton keeps bb's own denser control sizes. */
-  .bbui-0e80f44557b1-compact {
+  .bbui-e138c742a83e-compact {
     gap: 0.375rem;
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-outline {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-outline {
     border-color: var(--border);
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-default {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-default {
     height: 2rem;
     padding: 0 0.75rem;
     font-size: var(--text-xs, 0.75rem);
     line-height: var(--text-xs--line-height, calc(1 / 0.75));
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-sm {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-sm {
     height: 1.75rem;
     padding: 0 0.625rem;
     font-size: var(--text-xs, 0.75rem);
     line-height: var(--text-xs--line-height, calc(1 / 0.75));
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-xs {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-xs {
     height: 1.5rem;
     padding: 0 0.5rem;
     font-size: var(--text-2xs, 0.625rem);
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-icon {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-icon {
     height: 2rem;
     width: 2rem;
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-icon-sm {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-icon-sm {
     height: 1.75rem;
     width: 1.75rem;
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-icon-xs {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-icon-xs {
     height: 1.5rem;
     width: 1.5rem;
   }
-  .bbui-0e80f44557b1-compact.bbui-0e80f44557b1-size-icon-xxs {
+  .bbui-e138c742a83e-compact.bbui-e138c742a83e-size-icon-xxs {
     height: 1.25rem;
     width: 1.25rem;
     border-radius: var(--radius-sm, 0.25rem);
   }
-  .bbui-0e80f44557b1-round {
+  .bbui-e138c742a83e-round {
     border-radius: 9999px;
   }
-  .bbui-0e80f44557b1-input,
-  .bbui-0e80f44557b1-textarea {
+  .bbui-e138c742a83e-input,
+  .bbui-e138c742a83e-textarea {
     display: flex;
     width: 100%;
     min-width: 0;
@@ -272,10 +280,10 @@
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   }
-  .bbui-0e80f44557b1-input {
+  .bbui-e138c742a83e-input {
     height: 2.25rem;
   }
-  .bbui-0e80f44557b1-input::file-selector-button {
+  .bbui-e138c742a83e-input::file-selector-button {
     border: 0;
     background: transparent;
     font-size: var(--text-sm, 0.8125rem);
@@ -283,20 +291,20 @@
     font-weight: 500;
     color: var(--foreground);
   }
-  .bbui-0e80f44557b1-input.bbui-0e80f44557b1-bordered {
+  .bbui-e138c742a83e-input.bbui-e138c742a83e-bordered {
     border-color: var(--border);
     background: var(--background);
   }
-  .bbui-0e80f44557b1-textarea {
+  .bbui-e138c742a83e-textarea {
     min-height: 4rem;
     padding-block: 0.5rem;
   }
-  .bbui-0e80f44557b1-input::placeholder,
-  .bbui-0e80f44557b1-textarea::placeholder {
+  .bbui-e138c742a83e-input::placeholder,
+  .bbui-e138c742a83e-textarea::placeholder {
     color: var(--muted-foreground);
   }
-  .bbui-0e80f44557b1-input:focus-visible,
-  .bbui-0e80f44557b1-textarea:focus-visible {
+  .bbui-e138c742a83e-input:focus-visible,
+  .bbui-e138c742a83e-textarea:focus-visible {
     outline: none;
     border-color: var(--ring);
     --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width, 0px))
@@ -305,20 +313,20 @@
       var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
       var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
   }
-  .bbui-0e80f44557b1-input[aria-invalid="true"],
-  .bbui-0e80f44557b1-textarea[aria-invalid="true"] {
+  .bbui-e138c742a83e-input[aria-invalid="true"],
+  .bbui-e138c742a83e-textarea[aria-invalid="true"] {
     border-color: var(--destructive);
     --tw-ring-color: var(--destructive);
   }
-  .bbui-0e80f44557b1-input:disabled,
-  .bbui-0e80f44557b1-textarea:disabled {
+  .bbui-e138c742a83e-input:disabled,
+  .bbui-e138c742a83e-textarea:disabled {
     cursor: not-allowed;
     opacity: 0.5;
   }
   /* Surfaces: one card, edge, divider, and hairline for every plugin. Edges
    * take the theme's --hairline-width when it sets one. A card spaces its
    * parts with --card-spacing, as Vega's does; set it to make a card denser. */
-  .bbui-0e80f44557b1-card {
+  .bbui-e138c742a83e-card {
     --card-spacing: 1.5rem;
     display: flex;
     flex-direction: column;
@@ -332,14 +340,14 @@
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   }
-  .bbui-0e80f44557b1-card-header {
+  .bbui-e138c742a83e-card-header {
     display: grid;
     grid-auto-rows: min-content;
     align-items: start;
     gap: 0.25rem;
     padding-inline: var(--card-spacing);
   }
-  .bbui-0e80f44557b1-card-title {
+  .bbui-e138c742a83e-card-title {
     min-width: 0;
     overflow: hidden;
     font-size: var(--text-base, 1rem);
@@ -348,61 +356,61 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .bbui-0e80f44557b1-card-description {
+  .bbui-e138c742a83e-card-description {
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
     color: var(--muted-foreground);
   }
-  .bbui-0e80f44557b1-card-content {
+  .bbui-e138c742a83e-card-content {
     padding-inline: var(--card-spacing);
   }
-  .bbui-0e80f44557b1-card-footer {
+  .bbui-e138c742a83e-card-footer {
     display: flex;
     align-items: center;
     padding-inline: var(--card-spacing);
   }
   /* Vega's small card, and bb's xs for dense tiles in panels. */
-  .bbui-0e80f44557b1-card[data-size="sm"] {
+  .bbui-e138c742a83e-card[data-size="sm"] {
     --card-spacing: 1rem;
   }
-  .bbui-0e80f44557b1-card[data-size="xs"] {
+  .bbui-e138c742a83e-card[data-size="xs"] {
     --card-spacing: 0.75rem;
     gap: 0.5rem;
   }
   /* Flush: rows run edge to edge; the card keeps only its edge, radius and fill. */
-  .bbui-0e80f44557b1-card[data-size="flush"] {
+  .bbui-e138c742a83e-card[data-size="flush"] {
     --card-spacing: 0px;
   }
-  .bbui-0e80f44557b1-card:where([data-size="sm"], [data-size="xs"]) .bbui-0e80f44557b1-card-title {
+  .bbui-e138c742a83e-card:where([data-size="sm"], [data-size="xs"]) .bbui-e138c742a83e-card-title {
     font-size: var(--text-sm, 0.8125rem);
     line-height: var(--text-sm--line-height, calc(1.25 / 0.875));
   }
-  .bbui-0e80f44557b1-edge {
+  .bbui-e138c742a83e-edge {
     border: var(--hairline-width, 1px) solid var(--border);
   }
-  .bbui-0e80f44557b1-divider {
+  .bbui-e138c742a83e-divider {
     border-top: var(--hairline-width, 1px) solid var(--border);
   }
   /* The composer's edge: 0.5px and opaque, so stacked surfaces meet without a
    * bright stub where two translucent edges overlap at a rounded corner. */
-  .bbui-0e80f44557b1-hairline {
+  .bbui-e138c742a83e-hairline {
     box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--foreground) 8%, var(--background));
   }
-  .dark .bbui-0e80f44557b1-hairline {
+  .dark .bbui-e138c742a83e-hairline {
     box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--foreground) 18%, var(--background));
   }
   /* Shared prompt-stack banner hover surface: lightens in every theme (white
    * fill + inset hairline on borderless controls or stronger single edge on
    * bordered controls in Light, --state-hover in .dark; primary buttons lighten
    * in every theme), keyed on bb's .dark class, never OS colour scheme. */
-  .bbui-0e80f44557b1-banner-hover {
+  .bbui-e138c742a83e-banner-hover {
     --bb-banner-hover-bg: var(--background);
     --bb-banner-hover-shadow: inset 0 0 0 var(--t3-composer-ring-width, var(--hairline-width, 1px))
       var(--border);
     --bb-banner-hover-border: var(--input);
     --bb-banner-hover-primary-bg: color-mix(in oklab, var(--foreground) 88%, var(--background));
   }
-  .dark .bbui-0e80f44557b1-banner-hover {
+  .dark .bbui-e138c742a83e-banner-hover {
     --bb-banner-hover-bg: var(--state-hover);
     --bb-banner-hover-shadow: none;
     --bb-banner-hover-primary-bg: color-mix(
@@ -411,50 +419,50 @@
       var(--color-white, #fff)
     );
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-banner-hover:hover:not(.bbui-0e80f44557b1-default),
-    .group:hover > .bbui-0e80f44557b1-banner-hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-banner-hover:hover:not(.bbui-e138c742a83e-default),
+    .group:hover > .bbui-e138c742a83e-banner-hover {
       background: var(--bb-banner-hover-bg);
     }
-    .bbui-0e80f44557b1-banner-hover:hover:not(
+    .bbui-e138c742a83e-banner-hover:hover:not(
         :focus-visible,
-        .bbui-0e80f44557b1-default,
-        .bbui-0e80f44557b1-edge,
-        .bbui-0e80f44557b1-outline
+        .bbui-e138c742a83e-default,
+        .bbui-e138c742a83e-edge,
+        .bbui-e138c742a83e-outline
       ),
     .group:hover
-      > .bbui-0e80f44557b1-banner-hover:not(
-        .bbui-0e80f44557b1-default,
-        .bbui-0e80f44557b1-edge,
-        .bbui-0e80f44557b1-outline
+      > .bbui-e138c742a83e-banner-hover:not(
+        .bbui-e138c742a83e-default,
+        .bbui-e138c742a83e-edge,
+        .bbui-e138c742a83e-outline
       ) {
       box-shadow: var(--bb-banner-hover-shadow);
     }
     :root:not(.dark)
-      .bbui-0e80f44557b1-edge.bbui-0e80f44557b1-banner-hover:hover:not(:focus-visible),
+      .bbui-e138c742a83e-edge.bbui-e138c742a83e-banner-hover:hover:not(:focus-visible),
     :root:not(.dark)
-      .bbui-0e80f44557b1-outline.bbui-0e80f44557b1-banner-hover:hover:not(:focus-visible),
-    :root:not(.dark) .group:hover > .bbui-0e80f44557b1-edge.bbui-0e80f44557b1-banner-hover {
+      .bbui-e138c742a83e-outline.bbui-e138c742a83e-banner-hover:hover:not(:focus-visible),
+    :root:not(.dark) .group:hover > .bbui-e138c742a83e-edge.bbui-e138c742a83e-banner-hover {
       border-color: var(--bb-banner-hover-border);
-      --bbui-0e80f44557b1-edge: var(--bb-banner-hover-border);
+      --bbui-e138c742a83e-edge: var(--bb-banner-hover-border);
     }
   }
   /* Drawn as a border: a box thinner than 1px can round to no pixels. */
-  .bbui-0e80f44557b1-separator {
+  .bbui-e138c742a83e-separator {
     flex-shrink: 0;
     border-color: var(--border);
     border-style: solid;
     border-width: 0;
   }
-  .bbui-0e80f44557b1-separator[data-orientation="horizontal"] {
+  .bbui-e138c742a83e-separator[data-orientation="horizontal"] {
     border-top-width: var(--hairline-width, 1px);
     width: 100%;
   }
-  .bbui-0e80f44557b1-separator[data-orientation="vertical"] {
+  .bbui-e138c742a83e-separator[data-orientation="vertical"] {
     border-left-width: var(--hairline-width, 1px);
     align-self: stretch;
   }
-  .bbui-0e80f44557b1-badge {
+  .bbui-e138c742a83e-badge {
     display: inline-flex;
     width: fit-content;
     max-width: 100%;
@@ -472,32 +480,32 @@
     font-weight: 500;
     white-space: nowrap;
   }
-  .bbui-0e80f44557b1-badge > svg,
-  .bbui-0e80f44557b1-badge > [data-icon-root] {
+  .bbui-e138c742a83e-badge > svg,
+  .bbui-e138c742a83e-badge > [data-icon-root] {
     pointer-events: none;
     width: 0.75rem;
     height: 0.75rem;
   }
-  .bbui-0e80f44557b1-badge-default {
+  .bbui-e138c742a83e-badge-default {
     background: var(--control-primary, var(--foreground));
     color: var(--control-primary-foreground, var(--background));
   }
-  .bbui-0e80f44557b1-badge-secondary {
+  .bbui-e138c742a83e-badge-secondary {
     background: var(--secondary);
     color: var(--secondary-foreground);
   }
-  .bbui-0e80f44557b1-badge-destructive {
+  .bbui-e138c742a83e-badge-destructive {
     background: var(
       --surface-destructive,
       color-mix(in oklab, var(--destructive) 10%, transparent)
     );
     color: var(--destructive-text, var(--destructive));
   }
-  .bbui-0e80f44557b1-badge-outline {
+  .bbui-e138c742a83e-badge-outline {
     border-color: var(--border);
     color: var(--foreground);
   }
-  .bbui-0e80f44557b1-badge-count {
+  .bbui-e138c742a83e-badge-count {
     height: 1rem;
     background: var(--surface-raised, var(--secondary));
     padding: 0 0.375rem;
@@ -506,36 +514,36 @@
     font-variant-numeric: tabular-nums;
   }
   /* Status tones: a tinted pill whose hue carries the meaning, for labels such as live/shadow or pass/fail. */
-  .bbui-0e80f44557b1-badge-success {
+  .bbui-e138c742a83e-badge-success {
     border-color: color-mix(in srgb, var(--success) 30%, transparent);
     background: color-mix(in srgb, var(--success) 10%, transparent);
     color: var(--success-foreground, var(--success));
   }
-  .bbui-0e80f44557b1-badge-warning {
+  .bbui-e138c742a83e-badge-warning {
     border-color: color-mix(in srgb, var(--attention, var(--warning)) 40%, transparent);
     background: var(--surface-attention, transparent);
     color: var(--warning-text, var(--warning));
   }
-  .bbui-0e80f44557b1-badge-info {
+  .bbui-e138c742a83e-badge-info {
     border-color: color-mix(in srgb, var(--timeline-accent, var(--primary)) 30%, transparent);
     color: var(--timeline-accent, var(--primary));
   }
-  .bbui-0e80f44557b1-badge-danger {
+  .bbui-e138c742a83e-badge-danger {
     border-color: color-mix(in srgb, var(--destructive) 35%, transparent);
     background: color-mix(in srgb, var(--destructive) 10%, transparent);
     color: var(--destructive-text, var(--destructive));
   }
   /* Small: a 16px chip for dense rows and compact counts. After the variants, so it sets the
    * height a count's own rule would. */
-  .bbui-0e80f44557b1-badge-sm {
+  .bbui-e138c742a83e-badge-sm {
     height: 1rem;
     gap: 0.125rem;
     padding: 0 0.375rem;
     font-size: var(--text-2xs, 0.625rem);
     line-height: 1;
   }
-  .bbui-0e80f44557b1-badge-sm > svg,
-  .bbui-0e80f44557b1-badge-sm > [data-icon-root] {
+  .bbui-e138c742a83e-badge-sm > svg,
+  .bbui-e138c742a83e-badge-sm > [data-icon-root] {
     width: 0.625rem;
     height: 0.625rem;
   }
@@ -546,62 +554,67 @@
    * against the padding box, so a border cannot shave the target. Links stay
    * out: inline in text, the area would cover the lines around them. A
    * caller's position or after: utilities outrank this layer. */
-  @media (width < 48rem) and (pointer: coarse) {
+  @media (width < 48rem), (pointer: coarse) {
     /* Each branch ends in a class, so Blink keys the rule by class instead
      * of testing it against every element (a rule ending in :where() lands
      * in the universal bucket). The :where() keeps the link exclusion at
      * zero specificity. */
-    .bbui-0e80f44557b1-button:where(:not(.bbui-0e80f44557b1-link)),
-    .bbui-0e80f44557b1-hit {
+    .bbui-e138c742a83e-button:where(:not(.bbui-e138c742a83e-link)),
+    .bbui-e138c742a83e-hit {
       position: relative;
     }
-    .bbui-0e80f44557b1-button:where(:not(.bbui-0e80f44557b1-link))::after,
-    .bbui-0e80f44557b1-hit::after {
+    .bbui-e138c742a83e-button:where(:not(.bbui-e138c742a83e-link))::after,
+    .bbui-e138c742a83e-hit::after {
       content: "";
       position: absolute;
       inset: min(0px, calc((100% - 2.75rem) / 2));
     }
   }
   /* Table: shadcn's Vega table, as plain CSS. */
-  .bbui-0e80f44557b1-table-wrap {
+  .bbui-e138c742a83e-table-wrap {
     position: relative;
     width: 100%;
     overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
   }
-  .bbui-0e80f44557b1-table {
+  .bbui-e138c742a83e-table-wrap::-webkit-scrollbar {
+    display: none;
+  }
+  .bbui-e138c742a83e-table {
     width: 100%;
     caption-side: bottom;
     font-size: var(--text-sm, 0.8125rem);
   }
-  .bbui-0e80f44557b1-table-row {
+  .bbui-e138c742a83e-table-row {
     border-bottom: 1px solid var(--border);
     transition: background-color 150ms;
   }
-  .bbui-0e80f44557b1-table-body > tr:last-child {
+  .bbui-e138c742a83e-table-body > tr:last-child {
     border-bottom-width: 0;
   }
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-table-body > .bbui-0e80f44557b1-table-row:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-table-body > .bbui-e138c742a83e-table-row:hover {
       background: color-mix(in srgb, var(--muted) 50%, transparent);
     }
   }
-  .bbui-0e80f44557b1-table-row[data-state="selected"] {
+  .bbui-e138c742a83e-table-row[data-state="selected"] {
     background: var(--muted);
   }
-  .bbui-0e80f44557b1-table-footer {
+  .bbui-e138c742a83e-table-footer {
     border-top: 1px solid var(--border);
     background: color-mix(in srgb, var(--muted) 50%, transparent);
     font-weight: 500;
   }
-  .bbui-0e80f44557b1-table-footer > tr:last-child {
+  .bbui-e138c742a83e-table-footer > tr:last-child {
     border-bottom-width: 0;
   }
-  .bbui-0e80f44557b1-table-caption {
+  .bbui-e138c742a83e-table-caption {
     margin-top: 1rem;
     font-size: var(--text-sm, 0.8125rem);
     color: var(--muted-foreground);
   }
-  .bbui-0e80f44557b1-table-head {
+  .bbui-e138c742a83e-table-head {
     height: 2.5rem;
     padding: 0 0.5rem;
     text-align: left;
@@ -610,7 +623,7 @@
     white-space: nowrap;
     color: var(--foreground);
   }
-  .bbui-0e80f44557b1-table-cell {
+  .bbui-e138c742a83e-table-cell {
     padding: 0.5rem;
     vertical-align: middle;
   }
@@ -618,39 +631,43 @@
 /* Desktop utility overrides must not shrink touch targets. Explicit coarse-
  * pointer utilities remain the caller's escape hatch, as with the old defaults. */
 @layer utilities {
-  :where(.bbui-0e80f44557b1-button:not(.bbui-0e80f44557b1-native)) svg,
-  :where(.bbui-0e80f44557b1-button:not(.bbui-0e80f44557b1-native)) [data-icon-root],
-  .bbui-0e80f44557b1-native svg:not([class*="size-"]) {
+  :where(.bbui-e138c742a83e-button:not(.bbui-e138c742a83e-native)) svg,
+  :where(.bbui-e138c742a83e-button:not(.bbui-e138c742a83e-native)) [data-icon-root],
+  .bbui-e138c742a83e-native svg:not([class*="size-"]) {
     width: 1rem;
     height: 1rem;
   }
-  :where(.bbui-0e80f44557b1-button:not(.bbui-0e80f44557b1-native)):where(
-      .bbui-0e80f44557b1-size-xs,
-      .bbui-0e80f44557b1-size-icon-xs
+  :where(.bbui-e138c742a83e-button:not(.bbui-e138c742a83e-native)):where(
+      .bbui-e138c742a83e-size-xs,
+      .bbui-e138c742a83e-size-icon-xs
     )
     svg,
-  :where(.bbui-0e80f44557b1-button:not(.bbui-0e80f44557b1-native)):where(
-      .bbui-0e80f44557b1-size-xs,
-      .bbui-0e80f44557b1-size-icon-xs
+  :where(.bbui-e138c742a83e-button:not(.bbui-e138c742a83e-native)):where(
+      .bbui-e138c742a83e-size-xs,
+      .bbui-e138c742a83e-size-icon-xs
     )
     [data-icon-root] {
     width: 0.75rem;
     height: 0.75rem;
   }
 
-  @media (hover: hover) {
-    .bbui-0e80f44557b1-default.bbui-0e80f44557b1-banner-hover:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .bbui-e138c742a83e-default.bbui-e138c742a83e-banner-hover:hover {
       background: var(--bb-banner-hover-primary-bg);
     }
   }
 
-  @media (width < 48rem) and (pointer: coarse) {
-    .bbui-0e80f44557b1-input.bbui-0e80f44557b1-input:not([class*="pointer-coarse:h-"]) {
+  @media (width < 48rem), (pointer: coarse) {
+    .bbui-e138c742a83e-input.bbui-e138c742a83e-input:not([class*="pointer-coarse:h-"]) {
       height: 2.75rem;
     }
-    .bbui-0e80f44557b1-input.bbui-0e80f44557b1-input:not([class*="pointer-coarse:text-"]),
-    .bbui-0e80f44557b1-textarea.bbui-0e80f44557b1-textarea:not([class*="pointer-coarse:text-"]) {
-      font-size: var(--text-base, 1rem);
+  }
+
+  /* Wide touchscreens can also focus a field and trigger Safari's automatic zoom. */
+  @media (pointer: coarse) {
+    .bbui-e138c742a83e-input.bbui-e138c742a83e-input,
+    .bbui-e138c742a83e-textarea.bbui-e138c742a83e-textarea {
+      font-size: max(16px, var(--text-base, 1rem));
     }
   }
 
@@ -661,16 +678,16 @@
    * shadow, ring, and focus styles still draw beside it; other themes keep the
    * border. Cards and edges stay borders: a flush child would cover a ring. */
   @media (min-resolution: 2.5dppx) {
-    .bbui-0e80f44557b1-outline,
-    .bbui-0e80f44557b1-input,
-    .bbui-0e80f44557b1-textarea {
-      --bbui-0e80f44557b1-edge: var(--input);
+    .bbui-e138c742a83e-outline,
+    .bbui-e138c742a83e-input,
+    .bbui-e138c742a83e-textarea {
+      --bbui-e138c742a83e-edge: var(--input);
     }
-    .bbui-0e80f44557b1-outline.bbui-0e80f44557b1-bordered,
-    .bbui-0e80f44557b1-input.bbui-0e80f44557b1-bordered {
-      --bbui-0e80f44557b1-edge: var(--border);
+    .bbui-e138c742a83e-outline.bbui-e138c742a83e-bordered,
+    .bbui-e138c742a83e-input.bbui-e138c742a83e-bordered {
+      --bbui-e138c742a83e-edge: var(--border);
     }
-    .bbui-0e80f44557b1-outline:not(
+    .bbui-e138c742a83e-outline:not(
       .border-0,
       .border-t-0,
       .border-r-0,
@@ -685,7 +702,7 @@
       .border-transparent,
       [class*=":border-"]
     ),
-    .bbui-0e80f44557b1-input:not(
+    .bbui-e138c742a83e-input:not(
       .border-0,
       .border-t-0,
       .border-r-0,
@@ -700,7 +717,7 @@
       .border-transparent,
       [class*=":border-"]
     ),
-    .bbui-0e80f44557b1-textarea:not(
+    .bbui-e138c742a83e-textarea:not(
       .border-0,
       .border-t-0,
       .border-r-0,
@@ -720,7 +737,7 @@
         var(--tw-inset-shadow, 0 0 transparent),
         var(--tw-inset-ring-shadow, 0 0 transparent),
         inset 0 0 0 calc(var(--hairline-ring-width, 0px) * var(--hairline-rings, 0))
-          var(--bbui-0e80f44557b1-edge),
+          var(--bbui-e138c742a83e-edge),
         var(--tw-ring-offset-shadow, 0 0 transparent),
         var(--tw-ring-shadow, 0 0 transparent),
         var(--tw-shadow, 0 0 transparent);

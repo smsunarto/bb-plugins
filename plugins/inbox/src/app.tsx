@@ -3,6 +3,7 @@ import { priorPending, pendingQuery, combinePending } from "./pending";
 import { limit } from "./queue";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import { Input } from "@bb-plugins/ui/input";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { readMoves, writeMoves, undoMoves, editPrefix, refreshEdits, type Undo } from "./storage";
 import {
   experimental_useSidebarThreads,
@@ -280,7 +281,6 @@ function focusedActions() {
 
 function useView() {
   const { queries, all, now, rpc } = useInbox();
-  const ready = queries.some((q) => !q.isPending);
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -324,8 +324,8 @@ function useView() {
     [collapsed, selected, visible],
   );
   useEffect(() => {
-    if (ready) root.current?.focus({ preventScroll: !detail });
-  }, [ready, detail]);
+    root.current?.focus({ preventScroll: !detail });
+  }, [detail]);
   useEffect(() => {
     if (!detail && focus)
       root.current?.querySelector("[data-focused=true]")?.scrollIntoView({ block: "nearest" });
@@ -341,7 +341,6 @@ function useView() {
   return {
     queries,
     all,
-    ready,
     navigate,
     rpc,
     tab,
@@ -789,6 +788,26 @@ function menuFor(view: View, actions: Actions) {
   return popup;
 }
 type Popup = ReturnType<typeof menuFor>;
+
+function TabCount({ count }: { count: number }) {
+  return <span className="inbox-count">{count ? count.toLocaleString() : null}</span>;
+}
+
+function InboxSkeleton() {
+  return (
+    <div aria-hidden="true">
+      {["w-2/3", "w-1/2", "w-3/4"].map((width) => (
+        <div key={width} className="inbox-placeholder flex items-center">
+          <div className="grid size-11 shrink-0 place-items-center">
+            <Skeleton className="size-4 rounded-full motion-reduce:animate-none" />
+          </div>
+          <Skeleton className={`h-4 motion-reduce:animate-none ${width}`} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ThreadDetail({
   view,
   actions,
@@ -883,6 +902,8 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
   } = view;
   const { restore, move, done } = actions;
   const selected = new Set(active);
+  const relevant = queries.filter((_, index) => source === "All" || source === sources[index]);
+  const waiting = list.length === 0 && relevant.some((q) => q.isPending);
   return (
     <>
       <nav>
@@ -899,14 +920,15 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               }}
             >
               <span>{t}</span>
-              {all.filter((r) => r.tab === t).length || ""}
+              <TabCount count={all.filter((r) => r.tab === t).length} />
             </Button>
           ))}
         </header>
         <header>
-          {["All", ...sources].map((s) => (
+          {["All", ...sources].map((s, index) => (
             <Button
               key={s}
+              className={s === "All" ? undefined : "inbox-source"}
               shape="round"
               variant="ghost"
               aria-pressed={s === source}
@@ -917,7 +939,14 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               }}
             >
               {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
-              {s} {s === "All" ? "" : group.filter((r) => r.source === s).length}
+              <span>{s}</span>{" "}
+              {s !== "All" && (
+                <span className="inbox-count">
+                  {queries[index - 1]?.isSuccess
+                    ? group.filter((r) => r.source === s).length.toLocaleString()
+                    : "–"}
+                </span>
+              )}
             </Button>
           ))}
 
@@ -929,15 +958,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
           {popup("Filters", "Inbox view and filters", filters, [], "SlidersHorizontal")}
         </header>
       </nav>
-      {queries.map(
-        (q, i) =>
-          q.isError && (
-            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
-              {sources[i]} unavailable · Retry
-            </Button>
-          ),
-      )}
-      <section>
+      <section aria-busy={waiting}>
         {tab === "In progress" && (
           <Button
             variant="ghost"
@@ -949,7 +970,8 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
           </Button>
         )}
-        {!list.length && queries.every((q) => q.isSuccess) && (
+        {waiting && <InboxSkeleton />}
+        {!list.length && relevant.every((q) => q.isSuccess) && (
           <p className="quiet">
             {group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]}
           </p>
@@ -966,6 +988,15 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             />
           ))}
       </section>
+      {/* A slow source failing must not displace another source's visible rows. */}
+      {queries.map(
+        (q, i) =>
+          q.isError && (
+            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
+              {sources[i]} unavailable · Retry
+            </Button>
+          ),
+      )}
       {!!active.length && (
         <footer className="selection">
           <span>{active.length} selected</span>
@@ -994,11 +1025,10 @@ function Inbox() {
   useEffect(() => () => clearTimeout(fade.current), []);
 
   const view = useView();
-  const { error, ready, detail, current, root } = view;
+  const { error, detail, current, root } = view;
   const actions = actionsFor(view);
   useKeys(view, actions);
   const popup = menuFor(view, actions);
-  if (!ready) return null;
   return (
     <div
       role="application"
@@ -1018,12 +1048,12 @@ function Inbox() {
       tabIndex={-1}
       ref={root}
     >
-      {error && <p role="alert">{error}</p>}
       {detail && current ? (
         <ThreadDetail view={view} actions={actions} popup={popup} current={current} />
       ) : (
         <Threads view={view} actions={actions} popup={popup} />
       )}
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }

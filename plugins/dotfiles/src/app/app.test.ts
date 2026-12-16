@@ -3,6 +3,7 @@ import type { ReadyOverview } from "./host-picker.tsx";
 import { afterEach, test } from "bun:test";
 import assert from "node:assert/strict";
 import { installDom } from "@bb-plugins/testing";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import type { ComponentType } from "react";
 
@@ -168,6 +169,49 @@ test("the page prompts for a selection at the panel root", async () => {
   await slot.findByText("Select a file in the sidebar's Files section to edit it here.");
   slot.unmount();
 });
+
+for (const connected of [true, false]) {
+  test(`the phone page keeps the focused machine picker while a host loads and goes ${connected ? "online" : "offline"}`, async () => {
+    const captured = await loadPluginApp(() => import("./app.tsx"));
+    const page = captured.navPanels[0]!.component as ComponentType<PluginNavPanelProps>;
+    const backend = server("host_mac", connected);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    window.localStorage.clear();
+    const slot = renderSlot(
+      {
+        component: (props: PluginNavPanelProps) => {
+          const viewport = { isCompactViewport: true, children: createElement(page, props) };
+          return createElement(CompactViewportOverrideProvider, viewport);
+        },
+      },
+      { subPath: "" },
+      {
+        rpc: {
+          ...backend,
+          overview: async (input: unknown) => {
+            await gate;
+            return backend.overview(input);
+          },
+        },
+      },
+    );
+    try {
+      const picker = await slot.findByRole("combobox", { name: "Machine" });
+      picker.focus();
+      assert.ok(slot.getByLabelText("Loading branch"));
+      finish();
+      await slot.findByText(connected ? "main" : "Branch unavailable");
+      assert.equal(slot.getByRole("combobox", { name: "Machine" }), picker);
+      assert.equal(document.activeElement, picker);
+    } finally {
+      finish();
+      slot.unmount();
+    }
+  });
+}
 
 test("workflows open their source on the picked machine and stay out of Files", async () => {
   const captured = await loadPluginApp(() => import("./app.tsx"));

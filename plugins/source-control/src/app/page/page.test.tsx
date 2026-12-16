@@ -657,11 +657,16 @@ function stubViewport(width: number) {
       }
     },
     /** The ResizeObserver entries for the last resize arrive. */
-    deliver() {
+    deliver(rem = 16) {
       for (const { callback, targets } of observers) {
         const entries = [...targets].map(
           (target) =>
-            ({ target, contentRect: { width: current, height: 800 } }) as ResizeObserverEntry,
+            ({
+              target,
+              contentRect: target.matches("span[aria-hidden=true].h-0")
+                ? { width: rem, height: 0 }
+                : { width: current, height: 800 },
+            }) as ResizeObserverEntry,
         );
         if (entries.length > 0) callback(entries, {} as ResizeObserver);
       }
@@ -855,7 +860,32 @@ test("200 rows mount no more than the visible rows plus 24", async () => {
   // The window's first height guess is 800 px; a row is 56 px tall.
   const visible = Math.ceil(800 / 56);
   expect(navRows(slot).length).toBeLessThanOrEqual(visible + 2 * OVERSCAN);
-  expect(slot.getByText("All 200")).toBeTruthy();
+  expect(slot.getByRole("radio", { name: "All 200" })).toBeTruthy();
+});
+
+test("large text resizes both the mounted rows and the offsets of the virtual list", async () => {
+  const viewport = stubViewport(402);
+  try {
+    const rows = Array.from({ length: 120 }, (_, index) => row(`scott/change-${index}`));
+    const slot = render({ inbox: () => ({ smsunarto: read(rows) }) });
+    await waitFor(() => expect(navRows(slot).length).toBeGreaterThan(1));
+    const geometry = () => {
+      const [first, second] = slot
+        .queryAllByTestId("sc-nav-row")
+        .map((node) => node.closest<HTMLElement>("[data-index]")!);
+      const offset = (element: HTMLElement) =>
+        parseFloat(element.style.transform.slice("translateY(".length));
+      return [parseFloat(first!.style.height), offset(second!) - offset(first!)];
+    };
+    expect(geometry()).toEqual([60, 60]);
+    act(() => viewport.deliver(32));
+    await waitFor(() => expect(geometry()).toEqual([120, 120]));
+    act(() => viewport.deliver(16));
+    await waitFor(() => expect(geometry()).toEqual([60, 60]));
+    slot.unmount();
+  } finally {
+    viewport.restore();
+  }
 });
 
 test("a row opens the review page at its deep link", async () => {

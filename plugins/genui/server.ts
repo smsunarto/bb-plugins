@@ -290,7 +290,7 @@ export default async function plugin(bb: BbPluginApi) {
   const sharing = bb.settings.define({
     shareSelections: {
       type: "boolean",
-      label: "Share selections with the agent",
+      label: "Share selections",
       description:
         "Let the agent read filters shared by interactive blocks in this thread for up to 24 hours. Turning this off clears recent selections.",
       default: true,

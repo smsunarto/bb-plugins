@@ -40,6 +40,23 @@ interface PendingRemoval extends SkillRow {
   readonly host: ReadyOverview["host"];
 }
 
+/** Keep the machine picker still through loading, a host failure and recovery. */
+function BranchLine({ ready, pending }: { ready?: ReadyOverview; pending: boolean }) {
+  const branch = ready?.branch ?? (ready ? "Unknown branch" : "Branch unavailable");
+  return (
+    <div className="mb-1 flex min-h-6 min-w-0 items-center gap-2 text-sm font-medium text-foreground max-md:min-h-11 pointer-coarse:min-h-11">
+      {!ready && pending ? (
+        <Skeleton aria-label="Loading branch" className="h-4 w-28 max-w-full" />
+      ) : (
+        <span className="truncate" title={branch}>
+          {branch}
+        </span>
+      )}
+      {ready && <GitStatusBadge overview={ready} className="shrink-0" />}
+    </div>
+  );
+}
+
 /** The machine header and file list; `workflows` shows the workflow group instead of the rest. */
 export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }): ReactElement {
   const nav = useDotfilesRoute(props.subPath);
@@ -72,14 +89,7 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
   return (
     <>
       <div className="border-b border-border p-3">
-        {ready !== undefined && (
-          <div className="mb-1 flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
-            <span className="truncate" title={ready.branch ?? "Unknown branch"}>
-              {ready.branch ?? "Unknown branch"}
-            </span>
-            <GitStatusBadge overview={ready} className="shrink-0" />
-          </div>
-        )}
+        <BranchLine ready={ready} pending={overview.isPending} />
         <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <HostPicker />
           {ready !== undefined && (

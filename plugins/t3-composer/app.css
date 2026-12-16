@@ -230,7 +230,7 @@
 
 /* Hover fills only where a pointer hovers: a phone keeps :hover on the last
    button tapped, which would leave the fill behind after a tap. */
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-t3-composer][data-promptbox] [data-t3-composer-controls] button:hover {
     background-color: var(--t3-composer-control-fill);
     color: var(--foreground);
@@ -262,7 +262,7 @@
   color: var(--foreground);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu]:hover,
   [data-t3-composer][data-promptbox]
     [data-t3-composer-voice]:not([data-promptbox-submit-action]):hover,
@@ -303,7 +303,7 @@
     color 150ms;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-t3-composer][data-promptbox]
     [data-prompt-suggestion-accept]:hover
     [data-prompt-suggestion-accept-pill] {
@@ -341,7 +341,7 @@
   transition: opacity 150ms;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-t3-composer][data-promptbox] [data-promptbox-submit-action]:enabled:hover {
     background-color: var(--foreground);
     opacity: 0.7;
@@ -442,7 +442,7 @@
   background-color: var(--t3-composer-control-fill);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-t3-composer][data-promptbox] [data-t3-permission] button:hover {
     background-color: var(--t3-composer-control-fill);
   }
@@ -575,7 +575,7 @@
   color: var(--foreground);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   :is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
     > :is([data-follow-up-composer-footer], [data-new-thread-footer])
     button:hover {
@@ -1058,17 +1058,19 @@
   }
 
   [data-t3-composer-menu] [role="menuitem"] {
-    min-height: 36px;
+    min-height: 44px;
   }
 
-  /* BB's icon-only New thread pill keeps its 36px-wide target under the 8px
-     pill padding. The context window button is a fixed 32px and keeps it. */
+  /* Keep the icon-only new-thread action reachable on touchscreens. */
   :is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
     > :is([data-follow-up-composer-footer], [data-new-thread-footer])
     button[aria-label="New thread in this environment"] {
-    min-width: 36px;
+    min-width: 44px;
   }
+}
 
+/* The controls still need room when the compact layout has a mouse or trackpad. */
+@media (pointer: coarse), (width < 48rem) {
   [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu],
   [data-t3-composer][data-promptbox] [data-promptbox-standard-actions] [data-t3-composer-voice],
   [data-t3-composer][data-promptbox] [data-t3-composer-save-draft],
@@ -1390,7 +1392,7 @@
   background: var(--border);
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (width < 48rem) {
   :is([aria-label="Project"], [aria-label="Environment"])[data-bb-portaled-overlay] [cmdk-item] {
     min-height: 44px;
   }
@@ -1417,11 +1419,17 @@
   transition: opacity 120ms ease;
 }
 
-[data-t3-attachments] > :is(:hover, :focus-within) [data-t3-attachment-remove] {
+@media (hover: hover) and (pointer: fine) {
+  [data-t3-attachments] > :hover [data-t3-attachment-remove] {
+    opacity: 1;
+  }
+}
+
+[data-t3-attachments] > :focus-within [data-t3-attachment-remove] {
   opacity: 1;
 }
 
-@media (pointer: coarse) {
+@media (hover: none), (pointer: coarse) {
   [data-t3-attachments] [data-t3-attachment-remove] {
     opacity: 1;
   }

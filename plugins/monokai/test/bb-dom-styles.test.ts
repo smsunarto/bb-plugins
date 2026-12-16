@@ -337,18 +337,211 @@ test("collapses empty sidebar top reserve row only on phones while preserving he
   });
 });
 
-for (const [width, height] of [
-  [1920, 36],
-  [390, 44],
+// workaround:monokai/plugin-page-header begin
+test("only a plugin pane awaiting its header reserves a chrome row", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.setContent(`<style>
+      :root { --bb-app-chrome-row-height: 48px; }
+      main { display: flex; flex-direction: column; }
+      header { height: var(--bb-app-chrome-row-height); }
+    </style>
+    <div data-panel-id="plugin-panel-main-a"><div data-split-pane-id="a"><main><div data-pane-content>Page</div></main></div></div>
+    <div data-panel-id="thread-a"><div data-split-pane-id="a"><main><div data-pane-content>Thread</div></main></div></div>`);
+    await page.addStyleTag({ content: themeCss });
+    const panes = page.locator("[data-pane-content]");
+    const top = async () => (await panes.first().boundingBox())?.y;
+    const before = await top();
+    expect(await panes.first().evaluate((e) => getComputedStyle(e).marginBlockStart)).toBe("48px");
+    expect(await panes.last().evaluate((e) => getComputedStyle(e).marginBlockStart)).toBe("0px");
+    await panes.first().evaluate((e) => e.before(document.createElement("header")));
+    expect(await top()).toBe(before);
+    expect(await panes.first().evaluate((e) => getComputedStyle(e).marginBlockStart)).toBe("0px");
+  } finally {
+    await page.close();
+  }
+});
+// workaround:monokai/plugin-page-header end
+
+// workaround:monokai/agentation-settings-height begin
+test("Agentation's section holds its place and longer settings can grow", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    await page.setContent(`<style>body { margin:0; container:page / inline-size }</style>
+      <div data-testid="plugin-detail-agentation"><div style="height:134px"></div>
+      <div data-testid="plugin-settings-sections">How this works</div></div>`);
+    await page.addStyleTag({ content: themeCss });
+    const top = async () => (await page.getByText("How this works").boundingBox())!.y;
+    const setHeight = (height: number) =>
+      page
+        .locator("[data-testid=plugin-detail-agentation] > div")
+        .first()
+        .evaluate((e, height) => {
+          e.style.height = height + "px";
+        }, height);
+    for (const [width, height] of [
+      [320, 493],
+      [390, 435],
+      [1440, 214],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await setHeight(134);
+      const before = await top();
+      await setHeight(height);
+      expect(await top()).toBe(before);
+      await setHeight(height + 100);
+      expect(await top()).toBeGreaterThan(before);
+    }
+    // A disabled plugin only has an availability notice, with no section after it.
+    await page.getByText("How this works").evaluate((el) => el.remove());
+    await setHeight(34);
+    const notice = page.locator("[data-testid=plugin-detail-agentation] > div");
+    expect((await notice.boundingBox())!.height).toBe(34);
+  } finally {
+    await page.close();
+  }
+});
+// workaround:monokai/agentation-settings-height end
+
+// workaround:monokai/provider-picker-touch begin
+test("the SDK provider strip scrolls before it squeezes a touch target", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    await page.setContent(`<style>
+      [role=group] { display: flex; width: 300px; height: 36px; }
+      button { width: 32px; height: 24px; }
+    </style>
+    <div data-bb-portaled-overlay>
+      <div role="group" aria-label="Providers">${"<button></button>".repeat(11)}</div>
+      <div><span><button aria-controls="error">Show details</button></span></div>
+      <div role="listbox" aria-label="Models"><button aria-controls="details">Details</button></div>
+    </div>
+    <button>Unrelated</button>`);
+    await page.addStyleTag({ content: themeCss });
+    const strip = page.locator('[aria-label="Providers"]');
+    expect(await strip.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+    expect(await strip.evaluate((node) => getComputedStyle(node).overflowX)).toBe("auto");
+    for (const width of [390, 844]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(
+        await page.locator("[data-bb-portaled-overlay] button").evaluateAll((buttons) =>
+          buttons.every((button) => {
+            const { width, height } = button.getBoundingClientRect();
+            return width >= 44 && height >= 44;
+          }),
+        ),
+      ).toBe(true);
+    }
+    expect((await page.locator("body > button").boundingBox())?.height).toBe(24);
+  } finally {
+    await page.close();
+  }
+});
+// workaround:monokai/provider-picker-touch end
+
+// workaround:monokai/plugin-settings-controls begin
+test("plugin settings keep compact switches with a full touch area and one-line labels", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true });
+  try {
+    await page.setContent(`<style>
+      a, button, input { display: block; width: 120px; height: 28px; box-sizing: border-box }
+      [role=switch] { width: 28px; height: 16px; border: 1px solid; }
+      header, [data-control-placement] { display: flex; align-items: start; gap: 16px }
+      p { width: 150px; margin: 0; font: 16px/20px sans-serif; }
+    </style>
+    <main data-page-scroll-viewport>
+      <a href="/settings/plugins/example?view=installed">Plugin details</a>
+      <header><button role="switch">On</button></header>
+      <div data-testid="plugin-detail-example">
+        <div data-settings-anchor="Shared server">
+          <div data-control-placement="trailing">
+            <div>
+              <div><p>Run on each connected machine</p></div>
+              <p>Serve local tools on every connected machine.</p>
+            </div>
+            <button role="switch">Off</button>
+          </div>
+          <button aria-haspopup="menu">Default</button>
+          <input aria-label="Days to keep">
+        </div>
+      </div>
+      <button aria-haspopup="menu">Outside</button>
+    </main>`);
+    await page.addStyleTag({ content: themeCss });
+    for (const width of [320, 960]) {
+      await page.setViewportSize({ width, height: 740 });
+      const sizes = await page
+        .locator("a, button, input")
+        .evaluateAll((controls) =>
+          controls.map((control) => control.getBoundingClientRect().height),
+        );
+      expect(sizes).toEqual([44, 16, 16, 44, 44, 28]);
+      const hits = await page.getByRole("switch").evaluateAll((controls) =>
+        controls.map((control) => {
+          const rect = control.getBoundingClientRect();
+          return [-21, 21].every((dy) =>
+            [-21, 21].every(
+              (dx) =>
+                document.elementFromPoint(
+                  rect.x + rect.width / 2 + dx,
+                  rect.y + rect.height / 2 + dy,
+                ) === control,
+            ),
+          );
+        }),
+      );
+      expect(hits).toEqual([true, true]);
+      expect((await page.locator("p").first().boundingBox())!.height).toBe(20);
+      expect((await page.locator("p").last().boundingBox())!.height).toBeGreaterThan(20);
+    }
+  } finally {
+    await page.close();
+  }
+});
+// workaround:monokai/plugin-settings-controls end
+
+// workaround:monokai/settings-description-toggle begin
+test("plugin description disclosures stay on one line at large text sizes", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true });
+  try {
+    await page.setContent(`<style>
+      span { display: block; width: 55px }
+      button { font: 24px/40px sans-serif; border: 0; padding: 0; }
+    </style>
+    <main data-page-scroll-viewport>
+      <header>
+        <div><div><span><button aria-expanded="false" aria-controls="description">Show more</button></span></div></div>
+        <button aria-expanded="false" aria-controls="actions">Menu</button>
+      </header>
+    </main>`);
+    await page.addStyleTag({ content: themeCss });
+    const button = page.getByRole("button", { name: "Show more" });
+    expect((await button.boundingBox())?.width).toBe(55);
+    expect((await button.boundingBox())?.height).toBe(44);
+    expect(await button.evaluate((el) => getComputedStyle(el).textOverflow)).toBe("ellipsis");
+    expect((await page.getByRole("button", { name: "Menu" }).boundingBox())?.height).toBe(40);
+  } finally {
+    await page.close();
+  }
+});
+// workaround:monokai/settings-description-toggle end
+
+for (const [width, height, hasTouch] of [
+  [1920, 36, false],
+  [390, 44, true],
+  [390, 44, false],
+  [844, 44, true],
 ] as const) {
-  test(`search fields reserve their final height at ${width}px`, async () => {
+  test(`search fields hold their geometry at ${width}px (touch: ${hasTouch})`, async () => {
     const page = await browser.newPage({
       viewport: { width, height: 844 },
-      hasTouch: width === 390,
+      hasTouch,
     });
     try {
       await page.setContent(`<style>input,label {display:block;height:28px;box-sizing:border-box}</style>
         <label><input aria-label="Search settings"></label>
+        <div cmdk-input-wrapper><input cmdk-input></div>
+        <div data-palette-input-band><div data-palette-input-frame><input aria-label="Search threads"></div></div>
         <input aria-label="Search keyboard shortcuts">
         <input aria-label="Search models" data-t3-model-search>
         <input aria-label="Search" data-bb-control>`);
@@ -358,8 +551,18 @@ for (const [width, height] of [
           .locator("label, body > input")
           .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().height));
       expect(await heights()).toEqual([height, height, 28, 28]);
+      const geometry = () =>
+        page.locator("input").evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            return { x, y, width, height, font: getComputedStyle(node).fontSize };
+          }),
+        );
+      const before = await geometry();
+      if (hasTouch) expect(before[0]?.font).toBe("16px");
       await page.addStyleTag({ content: SEARCH_FIELDS_CSS });
       expect(await heights()).toEqual([height, height, 28, 28]);
+      expect(await geometry()).toEqual(before);
     } finally {
       await page.close();
     }

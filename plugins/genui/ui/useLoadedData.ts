@@ -134,7 +134,7 @@ const imageSizes = persistedStore("bb.genui.image-sizes", 1000);
  * shows its picture at once, and one opened on a fresh page holds its final
  * size while the picture is read (see `ImageLoader`).
  */
-export function useImageLoader(scope: FileScope, block: string | null = null): ImageLoader {
+export function useImageLoader(scope: FileScope, block: string | null = null, initialSizes?: Readonly<Record<string, ImageSize>>): ImageLoader {
   const loaders = useLoaders(scope);
   const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
   return useMemo(() => {
@@ -169,7 +169,8 @@ export function useImageLoader(scope: FileScope, block: string | null = null): I
       peek: (src: string) => IMAGES.get(`${scopeKey}|${src}`)?.read ?? null,
       size: (src: string): ImageSize | null => {
         const entry = imageSizes.store().entry(`${scopeKey}|${src}`);
-        return entry === null ? null : { width: entry[0], height: entry[1] };
+        if (entry !== null) return { width: entry[0], height: entry[1] };
+        return initialSizes && Object.hasOwn(initialSizes, src) ? initialSizes[src] : null;
       },
       rememberSize: (src: string, { width, height }: ImageSize) => {
         const key = `${scopeKey}|${src}`;
@@ -187,7 +188,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null): I
         if (entry.read?.ok === true) imageChars -= entry.read.url.length;
       },
     });
-  }, [loaders, scopeKey]);
+  }, [loaders, scopeKey, initialSizes]);
 }
 
 /** data:<type>;base64,<bytes>, decoded here rather than fetched: BB's CSP may refuse data: fetches. */

@@ -551,9 +551,7 @@ function InboxList({
                   )}
                 </InboxContent>
                 {isCompactViewport ? (
-                  <div data-gtd-thread-scroll-clearance="" aria-hidden>
-                    <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" />
-                  </div>
+                  <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" aria-hidden />
                 ) : null}
               </div>
             </RowMenuArea>
@@ -1614,9 +1612,7 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
           // rows land where the placeholders stood.
           className={cn(
             "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-shelf-inset)",
-            isCompactViewport
-              ? "h-10 pointer-coarse:h-11"
-              : "gtd-placeholder-row h-(--gtd-thread-row-height)",
+            isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
           )}
         >
           <Skeleton className={cn("h-3 motion-reduce:animate-none", width)} />

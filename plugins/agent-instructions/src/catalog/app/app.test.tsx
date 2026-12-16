@@ -184,10 +184,39 @@ test("the sidebar lists docs and skills with their state, and the filter narrows
   tab.unmount();
 });
 
+test("the catalog filter keeps focus and applies text typed before the listing arrives", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const tab = await sidebar(
+    "global",
+    server({
+      catalog: async () => {
+        await gate;
+        return listing();
+      },
+    }),
+  );
+  try {
+    const filter = tab.getByRole("searchbox", { name: "Filter the catalog" });
+    filter.focus();
+    fireEvent.change(filter, { target: { value: "run.sh" } });
+    expect(tab.queryByRole("navigation", { name: "Catalog" })).toBeNull();
+    release();
+    const nav = await tab.findByRole("navigation", { name: "Catalog" });
+    expect(document.activeElement).toBe(filter);
+    expect(nav.querySelector('[data-skill="mcp"]')).toBeNull();
+    expect(within(nav).getByRole("button", { name: "scripts/run.sh" })).toBeTruthy();
+  } finally {
+    release();
+    tab.unmount();
+  }
+});
+
 test("collapsed skills mount files on first expansion or a path match and keep them on clear", async () => {
   const tab = await sidebar("global");
   try {
-    const filter = await tab.findByRole("searchbox", { name: "Filter the catalog" });
+    await tab.findByRole("navigation", { name: "Catalog" });
+    const filter = tab.getByRole("searchbox", { name: "Filter the catalog" });
     const dev = tab.container.querySelector<HTMLDetailsElement>('[data-skill="dev"]')!;
     const mcp = tab.container.querySelector<HTMLDetailsElement>('[data-skill="mcp"]')!;
     expect(tab.container.querySelectorAll("details button")).toHaveLength(0);

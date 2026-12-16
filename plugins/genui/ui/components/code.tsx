@@ -1,7 +1,7 @@
 // Code, file snippets, diffs and diagrams drawn by BB's own viewers, so they
 // carry the user's code theme, highlighting and gutters exactly like code
 // elsewhere in BB.
-import { type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   experimental_Diff as HostDiff,
@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import type { PropsOf } from "../../core/types";
 import { useCodeHeight } from "../codeHeight";
-import { useUiRuntime } from "../runtime";
+import { GalleryDrawingHeight, useUiRuntime } from "../runtime";
 import { useSketchFont } from "../sketchFont";
 import { useBackdropColor, useDarkTheme } from "../theme";
 import { optionalText, text, type Props } from "../values";
@@ -233,9 +233,17 @@ export function Diff({ props }: { props: Props }) {
  * frame. A pinched drawing is zoomed inside its own box: the body clips it.
  */
 const DRAWING_CSS = `
-.genui-drawing>div{margin:0;border:0;border-radius:0;background:transparent}
+.genui-drawing>div{--genui-drawing-tools:1.75rem;margin:0;border:0;border-radius:0;background:transparent}
+.genui-drawing>div>pre{max-height:calc(var(--genui-drawing-height,min(24rem,55dvh)) - var(--genui-drawing-tools));overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
+.genui-drawing>div>pre::-webkit-scrollbar{display:none}
 .genui-drawing>div>div:first-child{justify-content:flex-end;padding:0;opacity:.7;transition:opacity 150ms}
-.genui-drawing:hover>div>div:first-child,.genui-drawing>div>div:first-child:focus-within{opacity:1}
+@media (hover:hover) and (pointer:fine){.genui-drawing:hover>div>div:first-child{opacity:1}}
+.genui-drawing>div>div:first-child:focus-within{opacity:1}
+@media (width < 48rem),(pointer:coarse){
+  .genui-drawing>div{--genui-drawing-tools:max(44px,1.75rem)}
+  .genui-drawing>div>div:first-child{min-height:44px;opacity:1}
+  .genui-drawing>div>div:first-child button{min-width:44px;min-height:44px;touch-action:manipulation}
+}
 .genui-drawing>div>div:first-child>span{display:none}
 .genui-drawing>div>div:last-child{padding:0;overflow:hidden}
 .genui-drawing>div>div:last-child>div{transform-origin:0 0}
@@ -293,6 +301,7 @@ function hash(text: string): string {
  * then BB's "Rendering diagram..."), so it moves once, when it draws.
  */
 export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: boolean, source: string): void {
+  const firstVisitHeight = useContext(GalleryDrawingHeight);
   useLayoutEffect(() => {
     const box = element.current;
     if (box === null) return;
@@ -301,11 +310,14 @@ export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: 
     const drawn = () => box.querySelector("svg[aria-roledescription]") !== null;
     // Drawn, or BB showing the source instead (its toggle, or a diagram it couldn't draw).
     const settled = () => drawn() || box.querySelector("pre") !== null;
-    const reserved = DRAWN_HEIGHTS.get(key);
+    const reserved = DRAWN_HEIGHTS.get(key) ?? firstVisitHeight;
     let holding = !settled();
     if (holding && reserved !== undefined) {
       box.style.height = `${reserved}px`;
       box.style.overflow = "clip";
+      // If BB falls back to a source listing, scroll the listing within
+      // this height. An explicit source toggle after a draw gets more room.
+      box.style.setProperty("--genui-drawing-height", `${reserved}px`);
     } else if (holding) {
       box.style.minHeight = `${box.offsetHeight}px`;
     }
@@ -329,6 +341,7 @@ export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: 
       if (drawn()) rememberHeight(key, box.offsetHeight);
     };
     const content = new MutationObserver(() => {
+      if (drawn()) box.style.removeProperty("--genui-drawing-height");
       if (!holding || !settled()) return;
       release();
       if (frame === null) frame = requestAnimationFrame(measure);
@@ -339,9 +352,10 @@ export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: 
       observer.disconnect();
       content.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
+      box.style.removeProperty("--genui-drawing-height");
       release();
     };
-  }, [element, dark, source]);
+  }, [element, dark, source, firstVisitHeight]);
 }
 
 /**

@@ -2412,11 +2412,11 @@
 /* iOS Safari zooms the page into any focused field that renders text under
  * 16px, and bb's viewport meta sets no maximum-scale to stop it. bb keeps the
  * composer editor and the thread search field at 13px, so every field a phone
- * user types into sits at 16px on compact coarse-pointer layouts, the plugins'
+ * user types into sits at 16px on coarse-pointer layouts, the plugins'
  * Markdown editors included: their prose root takes the 15px fluid size. The composer
  * placeholder is hidden separately. Checkbox, radio, range,
  * and file inputs draw no text and keep their native size. */
-@media (max-width: 767px) and (pointer: coarse) {
+@media (pointer: coarse) {
   .dark .bb-markdown-prose[contenteditable="true"],
   .dark input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
   .dark textarea,
@@ -4461,6 +4461,7 @@ diffs-container {
     html.dark {
       -webkit-tap-highlight-color: transparent;
       touch-action: manipulation;
+      overscroll-behavior: none;
     }
 
     .dark button,
@@ -4468,9 +4469,112 @@ diffs-container {
     .dark [role="menuitem"] {
       -webkit-user-select: none;
       user-select: none;
+      -webkit-touch-callout: none;
     }
   }
 }
+
+/* workaround:monokai/plugin-page-header begin */
+/* BB adds the header when the plugin registers its panel. Reserve one
+ * chrome row only in an unbounded plugin pane that has no header yet. */
+[data-panel-id^="plugin-panel-main-"] > [data-split-pane-id] [data-pane-content]:first-child {
+  margin-block-start: var(--bb-app-chrome-row-height);
+}
+/* workaround:monokai/plugin-page-header end */
+
+/* workaround:monokai/agentation-settings-height begin */
+/* The two-row settings skeleton precedes Agentation's three described
+ * fields. Keep the following section still. The page container excludes
+ * the sidebar. Its width determines how many lines the descriptions need.
+ * The last range accounts for the larger type in a compact touch layout. */
+[data-testid="plugin-detail-agentation"] > div:first-child:nth-last-child(2) {
+  min-block-size: 13.5rem;
+}
+@container page (width < 40rem) {
+  [data-testid="plugin-detail-agentation"] > div:first-child:nth-last-child(2) {
+    min-block-size: clamp(18.75rem, 36rem - 53cqi, 25rem);
+  }
+  @media (width < 48rem) and (pointer: coarse) {
+    [data-testid="plugin-detail-agentation"] > div:first-child:nth-last-child(2) {
+      min-block-size: clamp(21rem, 47rem - 80cqi, 31rem);
+    }
+  }
+}
+/* workaround:monokai/agentation-settings-height end */
+
+/* workaround:monokai/provider-picker-touch begin */
+/* The SDK picker gives the plugin a trigger class only. Allow the provider
+ * strip to scroll instead of squeezing the last few touch targets. */
+@media (width < 48rem), (pointer: coarse) {
+  [data-bb-portaled-overlay] [role="group"][aria-label="Providers"] {
+    min-height: 44px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  [data-bb-portaled-overlay] [role="group"][aria-label="Providers"]::-webkit-scrollbar {
+    display: none;
+  }
+  /* The wide popover renders its error next to the provider strip. The
+   * phone sheet puts the same disclosure inside the Models listbox. */
+  [data-bb-portaled-overlay] [role="group"][aria-label="Providers"] > button,
+  [data-bb-portaled-overlay] [role="group"][aria-label="Providers"] + div button[aria-controls],
+  [data-bb-portaled-overlay] [role="listbox"][aria-label="Models"] button[aria-controls] {
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+}
+/* workaround:monokai/provider-picker-touch end */
+
+/* workaround:monokai/plugin-settings-controls begin */
+/* The host renders the form from the plugin's setting descriptors. Limit
+ * this to the plugin page so BB's other settings keep their own geometry. */
+[data-page-scroll-viewport] a[href^="/settings/plugins/"] + header h1 > span,
+[data-testid^="plugin-detail-"] [data-control-placement] > div:first-child > div > p {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (width < 48rem), (pointer: coarse) {
+  [data-page-scroll-viewport] a[href^="/settings/plugins/"]:first-child,
+  [data-testid^="plugin-detail-"] [data-settings-anchor] input[aria-label],
+  [data-testid^="plugin-detail-"] [data-settings-anchor] button[aria-haspopup] {
+    min-height: 44px;
+  }
+
+  /* The 1rem track and thumb are owned by BB. Give each switch a full
+   * row and extend the hit area into its clearance on either side. */
+  [data-page-scroll-viewport] a[href^="/settings/plugins/"] + header > button[role="switch"],
+  [data-testid^="plugin-detail-"] [data-settings-anchor] button[role="switch"] {
+    position: relative;
+    margin-block: max(0px, 22px - 0.5rem);
+  }
+  [data-page-scroll-viewport] a[href^="/settings/plugins/"] + header > button[role="switch"]::after,
+  [data-testid^="plugin-detail-"] [data-settings-anchor] button[role="switch"]::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, 50% - 22px);
+  }
+}
+/* workaround:monokai/plugin-settings-controls end */
+
+/* workaround:monokai/settings-description-toggle begin */
+/* BB places the description disclosure inside the heading's text column.
+ * Its available width shrinks as the icon and toggle scale with the text. */
+@media (width < 48rem), (pointer: coarse) {
+  [data-page-scroll-viewport] header > div > div > span > button[aria-expanded][aria-controls] {
+    min-width: 44px;
+    max-width: 100%;
+    min-height: 44px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    touch-action: manipulation;
+  }
+}
+/* workaround:monokai/settings-description-toggle end */
 
 /* Reserve app/search-fields.ts geometry before bb-dom-styles mounts. */
 input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search], [cmdk-input]),
@@ -4478,13 +4582,38 @@ label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-se
 [cmdk-input-wrapper],
 [data-palette-input-frame] {
   height: 2.25rem;
+  border: var(--hairline-width, 1px) solid transparent;
+  font-size: var(--text-sm, 0.8125rem);
 }
 
-@media (width < 48rem) and (pointer: coarse) {
+/* The icon and input must start at the same inset as the mounted field. */
+label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search])),
+[cmdk-input-wrapper],
+[data-palette-input-frame] {
+  padding-inline: 0.625rem;
+}
+[cmdk-input-wrapper] {
+  margin: 0.5rem 0.5rem 0.25rem;
+}
+[data-palette-input-band] {
+  padding-block: 0.5rem;
+}
+[cmdk-input-wrapper] > input,
+label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search])) > input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search], [cmdk-input]),
+[data-palette-input-frame] input:not([data-bb-control], [data-t3-model-search]),
+[data-palette-input-frame] input[cmdk-input] {
+  height: 100%;
+  padding-block: 0;
+  border: 0;
+  font-size: inherit;
+}
+
+@media (width < 48rem), (pointer: coarse) {
   input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search], [cmdk-input]),
   label:has(> input[aria-label^="Search"]:not([data-bb-control], [data-t3-model-search])),
   [cmdk-input-wrapper],
   [data-palette-input-frame] {
     height: 2.75rem;
+    font-size: max(16px, var(--text-base, 1rem));
   }
 }

@@ -45,7 +45,7 @@ function Keys({ entry }: { entry: ResolvedEntry }): ReactElement {
     return <span className="text-xs text-muted-foreground">Unbound</span>;
   const keys = entry.keys;
   return (
-    <KbdGroup className="flex-wrap">
+    <KbdGroup className="max-w-full flex-wrap">
       {keys.map((key, index) => (
         <Fragment key={key}>
           {index > 0 && !entry.oneOf && <span className="text-xs text-muted-foreground">then</span>}
@@ -76,14 +76,16 @@ function Section({
         </CardTitle>
         {section.note && <CardDescription className="text-xs">{section.note}</CardDescription>}
       </CardHeader>
-      <CardContent>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
+      <CardContent className="@container/shortcuts">
+        <dl className="grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-1 @min-[16rem]/shortcuts:grid-cols-[fit-content(45%)_minmax(0,1fr)] @min-[16rem]/shortcuts:gap-y-2">
           {section.entries.map((entry) => (
             <Fragment key={entry.action}>
-              <dt>
+              <dt className="min-w-0 mt-2 first:mt-0 @min-[16rem]/shortcuts:mt-0">
                 <Keys entry={resolve(entry)} />
               </dt>
-              <dd className="text-sm text-foreground">{entry.action}</dd>
+              <dd className="min-w-0 truncate text-sm text-foreground" title={entry.action}>
+                {entry.action}
+              </dd>
             </Fragment>
           ))}
         </dl>
@@ -118,7 +120,7 @@ export function CheatsheetPage(): ReactElement {
       tabIndex={0}
       aria-label="Vimium Cheatsheet"
       data-vimium-cheatsheet=""
-      className="@container outline-none h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))] md:p-5 md:pb-[calc(1.25rem+var(--plugin-page-bottom-inset,0px))]"
+      className="@container outline-none h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))] md:p-5 md:pb-[calc(1.25rem+var(--plugin-page-bottom-inset,0px))]"
     >
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
         <p className="text-sm text-muted-foreground">

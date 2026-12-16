@@ -60,6 +60,23 @@ describe("gallery", () => {
     expect(Object.keys(GALLERY_LAYOUT.entries).sort()).toEqual(await listGallery());
   });
 
+  it("reserves local pictures and Mermaid drawings on a first visit", async () => {
+    const root = path.join(import.meta.dirname, "gallery");
+    for (const name of await listGallery()) {
+      if (name.startsWith("Diagram")) {
+        const heights = GALLERY_LAYOUT.entries[name].drawing;
+        expect(heights, name).toHaveLength(GALLERY_LAYOUT.widths.length);
+        expect(heights?.every((height) => height > 0), name).toBe(true);
+      }
+      for (const src of galleryInputs(root, await readGallerySpec(name))) {
+        if (!src.startsWith("images/")) continue;
+        const size = GALLERY_LAYOUT.images?.[src];
+        expect(size?.width, src).toBeGreaterThan(0);
+        expect(size?.height, src).toBeGreaterThan(0);
+      }
+    }
+  });
+
   // Logs.ui draws the log it Loads: a shorter log is a shorter example.
   it("fingerprints the files an example reads along with its spec", async () => {
     const source = await readGallerySpec("Logs.ui");

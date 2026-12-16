@@ -42,7 +42,7 @@ const SCALAR_CLASS: Record<JsonKind, string> = {
 };
 
 const ROW_ACTION = cn(
-  "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-sans text-[10.5px] text-muted-foreground transition-colors duration-150 hover:bg-background hover:text-foreground",
+  "inline-flex h-5 shrink-0 cursor-pointer items-center justify-center gap-1 rounded px-1 max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 touch-manipulation font-sans text-[10.5px] text-muted-foreground transition-colors duration-150 hover:bg-background hover:text-foreground",
   FOCUS_RING,
 );
 
@@ -192,14 +192,14 @@ export function Json({ props }: { props: Props }) {
   const caption = isContainer(rootKind) ? `${rootKind} · ${sizeText(value)}` : rootKind;
   return (
     <div ref={fade} className="min-w-0 overflow-hidden rounded-lg border border-border bg-background">
-      <div className="flex h-8 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
+      <div className="flex h-8 items-center justify-between gap-3 max-md:min-h-12 pointer-coarse:min-h-12 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate font-mono text-foreground" title={label ?? undefined}>
             {label ?? "JSON"}
           </span>
           <span className="shrink-0 tabular-nums">{caption}</span>
         </span>
-        <span className="flex shrink-0 items-center gap-1">
+        <span className="flex shrink-0 items-center gap-1 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
           <ShareActionButton
             label={`Share ${label ?? "the JSON"}`}
             tooltip="Share JSON"
@@ -249,7 +249,7 @@ export function Json({ props }: { props: Props }) {
                 onClick={onClick}
                 onKeyDown={(event) => onKeyDown(event, index)}
                 className={cn(
-                  "group relative flex min-h-6 min-w-0 shrink-0 cursor-pointer items-start gap-1 pr-1 hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                  "group relative flex min-h-6 min-w-0 shrink-0 cursor-pointer items-start gap-1 max-md:items-center pointer-coarse:items-center max-md:min-h-11 pointer-coarse:min-h-11 pr-1 hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 )}
                 style={{ paddingLeft: row.depth * INDENT + ROW_PAD }}
               >
@@ -293,7 +293,7 @@ export function Json({ props }: { props: Props }) {
                     </span>
                     <span
                       className={cn(
-                        "flex h-6 shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:group-focus:opacity-100",
+                        "flex h-6 shrink-0 items-center gap-1 max-md:h-11 pointer-coarse:h-11 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:group-focus:opacity-100",
                         row.id === focused && "[@media(hover:none)]:opacity-100",
                       )}
                     >

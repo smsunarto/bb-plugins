@@ -4,7 +4,7 @@
 // a group zooms in on click and a breadcrumb leads back. The list view (a
 // toggle, and always the screen-reader version) has the same level sorted by
 // size.
-import { Fragment, useCallback, useMemo, useState } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@bb-plugins/ui/breadcrumb";
 import { Button } from "@bb-plugins/ui/button";
 import { Progress } from "@bb-plugins/ui/progress";
@@ -155,7 +155,7 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
               "The list view has every item, largest first."
             )}
           </p>
-          <div className="sr-only">
+          <div className="sr-only focus-within:not-sr-only">
             <ListView node={current} unit={unit} onZoom={go} />
           </div>
         </>
@@ -167,15 +167,16 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
 }
 
 /**
- * A callback ref and the element's content box, kept current by a
+ * A ref and the element's content box, kept current by a
  * ResizeObserver; 0 × 0 until measured. The map's height comes from CSS
  * (container queries), so it is read, never set.
  */
-function useBox<T extends HTMLElement>(): [(element: T | null) => () => void, { width: number; height: number }] {
+function useBox<T extends HTMLElement>() {
   const [box, setBox] = useState({ width: 0, height: 0 });
-  const ref = useCallback((element: T | null) => {
-    if (element === null) return () => {};
-    setBox({ width: element.clientWidth, height: element.clientHeight });
+  const ref = useRef<T>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null) return;
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (rect !== undefined) setBox((previous) => (previous.width === rect.width && previous.height === rect.height ? previous : { width: rect.width, height: rect.height }));
@@ -183,7 +184,7 @@ function useBox<T extends HTMLElement>(): [(element: T | null) => () => void, { 
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  return [ref, box];
+  return [ref, box] as const;
 }
 
 function MapView({
@@ -296,7 +297,7 @@ function ListView({ node, unit, onZoom }: { node: TreeNode; unit: string | null;
                     type="button"
                     onClick={() => onZoom(child.path)}
                     aria-label={`${child.name}: ${amount}, ${share}. Open its ${child.children.length} items`}
-                    className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm text-left hover:underline", FOCUS_RING)}
+                    className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm text-left hover:underline max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 touch-manipulation", FOCUS_RING)}
                   >
                     {name}
                     <span aria-hidden className="shrink-0 text-xs text-muted-foreground">
@@ -320,7 +321,7 @@ function ListView({ node, unit, onZoom }: { node: TreeNode; unit: string | null;
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + LIST_PAGE)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
         >
           Show {Math.min(rest, LIST_PAGE)} more of {rest}
         </Button>

@@ -33,7 +33,7 @@ export function GitStatusBadge({
   return (
     <Popover>
       <PopoverTrigger
-        className={`relative rounded-md max-md:min-h-11 max-md:min-w-11 ${className ?? ""}`}
+        className={`relative rounded-md max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${className ?? ""}`}
         aria-label={`${entries.length} uncommitted ${entries.length === 1 ? "change" : "changes"}: show paths`}
       >
         <Badge variant="count">{entries.length} dirty</Badge>
@@ -45,7 +45,7 @@ export function GitStatusBadge({
         >
           Uncommitted changes on {overview.branch}
         </div>
-        <ul className="max-h-72 overflow-y-auto py-1 font-mono text-xs">
+        <ul className="max-h-72 overflow-y-auto overscroll-contain py-1 font-mono text-xs">
           {entries.map((entry) => (
             <li key={entry.path} className="flex min-w-0 gap-2 px-3 py-1">
               <span className="w-5 shrink-0 text-muted-foreground">{entry.status}</span>

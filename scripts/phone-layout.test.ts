@@ -8,6 +8,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import {
   parsePhoneLayoutArgs,
   phoneLayoutScript,
+  pluginLayoutRoots,
   uniqueIssues,
   type PhoneLayoutIssue,
 } from "./phone-layout";
@@ -47,6 +48,46 @@ async function fixtureIssues(): Promise<PhoneLayoutIssue[]> {
 }
 
 describe("phoneLayoutIssues", () => {
+  test("checks the matching host-rendered plugin settings page, including labels marked up as prose", async () => {
+    await page.setContent(`<main data-page-scroll-viewport>
+      <a style="display:block;height:44px" href="/settings/plugins/example?view=installed">Plugin details</a>
+      <header><button role="switch" style="width:28px;height:16px"></button></header>
+      <div data-settings-anchor="Local server">
+        <div data-control-placement="trailing" style="width:130px">
+          <div>
+            <div><p>Enable the local server on each machine</p></div>
+            <p>Provides annotation tools outside of bb.</p>
+          </div>
+        </div>
+      </div>
+    </main>`);
+    const issues = async (id: string) =>
+      JSON.parse(
+        await page.evaluate<string>(phoneLayoutScript(pluginLayoutRoots(id))),
+      ) as PhoneLayoutIssue[];
+    expect((await issues("example")).map((issue) => issue.kind)).toEqual(["target", "wrap"]);
+    expect(await issues("exam")).toEqual([]);
+  });
+
+  test("checks the live link, not the inert copy of the same preview", async () => {
+    const issues = await issuesIn(`
+      <div inert><a href="#note">Preview</a></div>
+      <div><a href="#note">Read more</a></div>
+    `);
+    expect(issues.map((issue) => issue.element)).toEqual(['a "Read more"']);
+  });
+
+  test("ignores a fully clipped form proxy but still checks its trigger and visible selects", async () => {
+    const issues = await issuesIn(`
+      <button role="combobox" style="height:32px">Review mode</button>
+      <select aria-hidden="true" tabindex="-1" style="position:absolute;width:1px;height:1px;clip:rect(0,0,0,0)"></select>
+      <select aria-label="Visible" tabindex="-1" aria-hidden="true" style="height:32px"></select>
+    `);
+    expect(issues.filter((issue) => issue.kind === "target").map((issue) => issue.element)).toEqual(
+      ['button "Review mode"', 'select "Visible"'],
+    );
+  });
+
   test("reports a filled control flush against its row's divider", async () => {
     const issues = await issuesIn(
       `<div class="row"><button class="control ghost">All</button><button class="control filled">Backlog</button></div>`,
@@ -83,6 +124,19 @@ describe("phoneLayoutIssues", () => {
         <span style="overflow: hidden; align-self: center"><button class="control filled">bug</button></span>
       </div>`);
     expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual(['spill button "bug"']);
+  });
+
+  test("checks rows inside a fixed viewer without treating its empty portal as a row", async () => {
+    const issues = await issuesIn(`
+      <div style="height:0">
+        <div role="dialog" style="position:fixed; inset:0; overflow:hidden">
+          <button class="control">Close</button>
+          <div class="row" style="height:36px; border:0"><button class="control">Spill</button></div>
+        </div>
+      </div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      'spill button "Spill"',
+    ]);
   });
 
   test("reports a tap target under 44 px unless a pseudo-element hit area covers it", async () => {

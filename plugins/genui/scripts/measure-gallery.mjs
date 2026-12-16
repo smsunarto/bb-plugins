@@ -13,7 +13,7 @@
 // measured as a phone (touch, a viewport 40 px wider than the column), wider
 // ones in a 1440×900 desktop window with the column narrowed to the width.
 import { execFileSync } from "node:child_process";
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -41,10 +41,8 @@ const fingerprints = JSON.parse(
 );
 const hashOf = (name) => fingerprints[name];
 
-// Runs in the page: mounts every example by scrolling through the gallery,
-// waits until no size changes for a while, then reads each entry's height and
-// its rendered UI's natural height (LiveUi's content element).
-async function measureInPage() {
+// Mount every example by scrolling through the gallery.
+async function mountExamples() {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const scroller = document.querySelector("[data-gallery-body]").closest(".overflow-y-auto");
   const entries = () => [...document.querySelectorAll("[data-gallery-entry]")];
@@ -58,6 +56,15 @@ async function measureInPage() {
     if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2)
       scroller.scrollTop = 0;
   }
+}
+
+// Wait for sizes to settle, then read both entry and LiveUi content heights.
+async function measureInPage() {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const entries = () => [...document.querySelectorAll("[data-gallery-entry]")];
+  const diagrams = entries().filter((entry) => entry.closest('[data-gallery-component="Diagram"]'));
+  const drawing = (entry) =>
+    entry.querySelector(".genui-drawing svg[aria-roledescription]")?.closest(".genui-drawing");
   const read = () =>
     Object.fromEntries(
       entries().map((entry) => {
@@ -81,13 +88,45 @@ async function measureInPage() {
   }
   return {
     sizes: read(),
+    drawings: Object.fromEntries(
+      diagrams.map((entry) => [
+        entry.dataset.galleryEntry,
+        Math.round(drawing(entry).getBoundingClientRect().height),
+      ]),
+    ),
     unmounted: entries().filter((entry) => entry.childElementCount === 0).length,
     steady,
   };
 }
 
+/** File dimensions are independent of the viewport and of the host reading the gallery. */
+async function imageSizes(browser) {
+  const page = await browser.newPage();
+  const images = {};
+  const dir = path.join(root, "gallery", "images");
+  try {
+    for (const name of readdirSync(dir).sort()) {
+      const ext = path.extname(name).slice(1).toLowerCase();
+      if (!["svg", "webp", "jpg", "jpeg", "png", "avif", "gif"].includes(ext)) continue;
+      const type = `image/${ext === "svg" ? "svg+xml" : ext === "jpg" ? "jpeg" : ext}`;
+      const bytes = readFileSync(path.join(dir, name), "base64");
+      images[`images/${name}`] = await page.evaluate(async (url) => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        return { width: image.naturalWidth, height: image.naturalHeight };
+      }, `data:${type};base64,${bytes}`);
+    }
+    return images;
+  } finally {
+    await page.close();
+  }
+}
+
 const browser = cdp === null ? await chromium.launch() : await chromium.connectOverCDP(cdp);
+const images = await imageSizes(browser);
 const measured = {};
+const drawings = {};
 for (const width of widths) {
   const phone = width <= PHONE_MAX;
   const context = await browser.newContext({
@@ -114,11 +153,22 @@ for (const width of widths) {
   );
   if (Math.abs(actual - width) > 1)
     throw new Error(`asked for a ${width}px column, got ${actual}px`);
-  const { sizes, unmounted, steady } = await page.evaluate(measureInPage);
+  await page.evaluate(mountExamples);
+  // A Mermaid placeholder can be perfectly stable while its drawing waits
+  // off screen. Bring each one into view and require the actual SVG.
+  const diagrams = page.locator('[data-gallery-component="Diagram"] [data-gallery-entry]');
+  for (const entry of await diagrams.all()) {
+    await entry.scrollIntoViewIfNeeded();
+    await entry.locator(".genui-drawing svg[aria-roledescription]").first().waitFor();
+  }
+  const { sizes, drawings: drawingSizes, unmounted, steady } = await page.evaluate(measureInPage);
   console.error(
     `${width}px: ${Object.keys(sizes).length} examples, ${unmounted} unmounted, steady ${steady}s`,
   );
+  if (unmounted || steady < 6 || Object.keys(sizes).length !== specs.length)
+    throw new Error(`Incomplete gallery at ${width}px`);
   measured[width] = sizes;
+  drawings[width] = drawingSizes;
   await context.close();
 }
 if (cdp === null) await browser.close();
@@ -126,7 +176,9 @@ if (cdp === null) await browser.close();
 const lines = specs.map((spec) => {
   const name = spec.replace(/\.ui$/, "");
   const sizes = widths.flatMap((width) => measured[width][name] ?? [0, 0]);
-  return `    ${JSON.stringify(spec)}: { hash: ${JSON.stringify(hashOf(spec))}, sizes: [${sizes.join(", ")}] },`;
+  const heights = widths.map((width) => drawings[width][name]);
+  const drawing = heights.every((height) => height > 0) ? `, drawing: [${heights.join(", ")}]` : "";
+  return `    ${JSON.stringify(spec)}: { hash: ${JSON.stringify(hashOf(spec))}, sizes: [${sizes.join(", ")}]${drawing} },`;
 });
 writeFileSync(
   path.join(root, "ui", "galleryLayout.generated.ts"),
@@ -135,6 +187,7 @@ import type { GalleryLayout } from "./galleryLayout";
 
 export const GALLERY_LAYOUT: GalleryLayout = {
   widths: [${widths.join(", ")}],
+  images: ${JSON.stringify(images)},
   entries: {
 ${lines.join("\n")}
   },

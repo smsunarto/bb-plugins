@@ -12,4 +12,4 @@ export function claimEscape(event: KeyboardEvent, handle: () => void): void {
 }
 
 /** Raises a control the plugin sizes itself to a 44px phone touch target. */
-export const TOUCH_TARGET = "max-md:pointer-coarse:min-h-11";
+export const TOUCH_TARGET = "max-md:min-h-11 pointer-coarse:min-h-11";

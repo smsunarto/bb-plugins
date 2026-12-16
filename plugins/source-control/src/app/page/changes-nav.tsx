@@ -1,12 +1,13 @@
 /**
  * The Changes nav (board A, left) and the phone list (board D): every
  * Change from every source, by repository and stack, closest to shipping
- * first. Rows have fixed heights per kind, so the list windows past 50 rows
- * without measuring anything.
+ * first. Each kind has a fixed height in rem, so a window of rows only
+ * needs the size of a single rem, even with large text enabled.
  */
 import {
   memo,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -68,7 +69,7 @@ import {
   type ChangeSources,
   type SourceState,
 } from "./sources.ts";
-import { useListWindow } from "./use-window.ts";
+import { useListWindow, WINDOW_AFTER } from "./use-window.ts";
 
 export type Variant = "nav" | "phone";
 
@@ -79,13 +80,39 @@ export type Item =
   | { kind: "stack"; key: string; size: number }
   | { kind: "row"; key: ChangeKey; row: NavRow; place: "single" | "stacked" | "stackEnd" };
 
-/** Each kind's height in px, gaps included, so a window never measures. */
+/** Each height includes its gap, in CSS pixels at the default root font size. */
 export function itemSize(item: Item): number {
   if (item.kind === "shelf") return item.first ? 28 : 36;
   if (item.kind === "stack") return 33;
   if (item.place === "stacked") return 56;
   if (item.place === "stackEnd") return 65;
   return 60;
+}
+
+/** Only the virtualizer needs pixels. Normal lists size directly in rem. */
+function useRowMetrics(items: readonly Item[]) {
+  const [rem, setRem] = useState(16);
+  const remBox = useRef<HTMLSpanElement>(null);
+  const windowed = items.length > WINDOW_AFTER;
+  useLayoutEffect(() => {
+    const element = remBox.current;
+    if (!windowed || !element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0) setRem(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [windowed]);
+  // TanStack rebuilds its offsets when the item key function changes. Keep it
+  // paired with the estimate so a text resize also invalidates the old offsets.
+  return useMemo(
+    () => ({
+      remBox,
+      sizeOf: (index: number) => (itemSize(items[index]!) * rem) / 16,
+      keyOf: (index: number) => items[index]!.key,
+    }),
+    [items, rem],
+  );
 }
 
 export function flatten(shelves: readonly RepoShelf[]): Item[] {
@@ -149,7 +176,11 @@ function HostChip({ name, phone }: { name: string; phone: boolean }) {
       // The name on hover, once the chip has squeezed down to its icon.
       title={name}
       data-testid="sc-host-chip"
-      className={cx("h-5 justify-start gap-1 rounded-full px-2 py-0", HOST_CHIP_MIN)}
+      className={cx(
+        "h-5 justify-start gap-1 rounded-full px-2 py-0",
+        HOST_CHIP_MIN,
+        phone && "max-w-1/3 shrink-[3]",
+      )}
     >
       <HostIcon />
       <span
@@ -244,7 +275,12 @@ const ChangeRowView = memo(function ChangeRowView({
           fallbackClassName={dots.get(row.author.toLowerCase()) ?? "bg-(--tertiary-foreground)"}
         />
       )}
-      <span className="shrink-0 text-xs leading-4 text-(--tertiary-foreground)">{row.author}</span>
+      <span
+        className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)"
+        title={row.author}
+      >
+        {row.author}
+      </span>
     </>
   ) : null;
   const onClick = (event: MouseEvent) => rowClick(event, row.key, tapChecks, onCheck, onSelect);
@@ -289,7 +325,7 @@ const ChangeRowView = memo(function ChangeRowView({
               {row.title}
             </span>
             {row.updatedAt ? (
-              <span className="shrink-0 text-xs leading-5 text-(--tertiary-foreground)">
+              <span className="shrink-0 text-xs leading-5 tabular-nums text-(--tertiary-foreground)">
                 <RelativeAge render={(now) => shortAge(row.updatedAt!, now)} />
               </span>
             ) : null}
@@ -299,7 +335,10 @@ const ChangeRowView = memo(function ChangeRowView({
             {phone ? (
               <>
                 <RowNumber number={row.number} className="leading-4" />
-                <span className={cx("min-w-0 shrink truncate text-xs leading-4", LINE_TONE[tone])}>
+                <span
+                  className={cx("min-w-0 shrink truncate text-xs leading-4", LINE_TONE[tone])}
+                  title={row.line}
+                >
                   {row.line}
                 </span>
                 {author}
@@ -514,13 +553,14 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
                 : "rounded-sm px-1 py-1 text-xs leading-4",
               // The nav variant also fills the phone's sidebar sheet, where a finger needs more room.
               !phone && "max-md:pointer-coarse:py-2",
-              "max-md:pointer-coarse:min-h-11",
+              "max-md:min-h-11 pointer-coarse:min-h-11",
               "data-[state=on]:font-semibold",
             )}
           >
-            <span className="min-w-0 truncate">
-              {option.label} {counts[option.id]}
-            </span>
+            <span className="min-w-0 truncate" title={option.label}>
+              {option.label}
+            </span>{" "}
+            <span className="shrink-0 tabular-nums">{counts[option.id].toLocaleString()}</span>
           </ToggleGroupItem>
         );
       })}
@@ -819,7 +859,7 @@ function ListItems({
     return (
       <div className="px-2">
         {items.map((item) => (
-          <div key={item.key} style={{ height: itemSize(item) }}>
+          <div key={item.key} style={{ height: `${itemSize(item) / 16}rem` }}>
             {render(item)}
           </div>
         ))}
@@ -966,8 +1006,8 @@ function SelectToggle({ selection, variant }: { selection: BulkSelection; varian
       className={cx(
         "shrink-0 font-normal text-muted-foreground aria-pressed:bg-transparent",
         phone
-          ? "h-8 px-2 text-[14px] leading-5 max-md:pointer-coarse:h-11"
-          : "hidden h-6 px-2 text-xs leading-4 pointer-coarse:inline-flex max-md:pointer-coarse:h-11",
+          ? "h-11 px-2 text-[14px] leading-5"
+          : "hidden h-11 px-2 text-xs leading-4 pointer-coarse:inline-flex",
       )}
     >
       {selection.selecting ? "Done" : "Select"}
@@ -1011,8 +1051,7 @@ export function ChangesList({
   const onSelect = useCallback((key: ChangeKey) => go({ key }), [go]);
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const phone = variant === "phone";
-  const sizeOf = useCallback((index: number) => itemSize(items[index]!), [items]);
-  const keyOf = useCallback((index: number) => items[index]!.key, [items]);
+  const { sizeOf, keyOf, remBox } = useRowMetrics(items);
   const win = useListWindow({ count: items.length, sizeOf, keyOf, list });
   const selection = useNavSelection(items, sources.rowSets);
   const nav = useRef<HTMLElement>(null);
@@ -1078,7 +1117,9 @@ export function ChangesList({
           </div>
         )}
         <Filters counts={merged.counts} variant={variant} />
-        {phone && (merged.counts[filter] > 5 || needle !== "") ? (
+        {/* Keep filtering available as hosts report in, including while the
+            sixth change is pending and when a filter narrows the list. */}
+        {phone ? (
           <Input
             type="search"
             aria-label="Filter changes"
@@ -1097,6 +1138,9 @@ export function ChangesList({
         className={scrollAreaClass(phone, drawer, footer || selection.open)}
       >
         <div ref={setList} className="pb-2">
+          {items.length > WINDOW_AFTER && (
+            <span aria-hidden="true" ref={remBox} className="invisible absolute h-0 w-4" />
+          )}
           {body}
         </div>
       </div>

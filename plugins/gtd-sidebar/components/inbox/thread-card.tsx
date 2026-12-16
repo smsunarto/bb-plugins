@@ -162,7 +162,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       menuState,
       isEditing: rename.isEditing,
     }),
-    isCompactViewport ? "min-h-10 pointer-coarse:min-h-11 py-0" : "rounded-lg",
+    isCompactViewport ? "min-h-11 py-0" : "rounded-lg",
     !isActive && isOpenInSplit && "bg-sidebar-accent/30",
   );
 
@@ -256,9 +256,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
       <div
         className={cn(
           "pointer-events-none relative flex items-center gap-1",
-          isCompactViewport
-            ? "h-10 pointer-coarse:h-11"
-            : "gtd-summary h-(--gtd-thread-row-height)",
+          isCompactViewport ? "h-11" : "gtd-summary h-(--gtd-thread-row-height)",
         )}
       >
         {isCompactViewport ? (

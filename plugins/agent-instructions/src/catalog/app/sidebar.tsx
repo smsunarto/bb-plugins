@@ -73,12 +73,13 @@ function StatusLine({
   const skills = listing.skills.length;
   return (
     <div className="pe-status">
-      <div className="pe-status-row">
-        <span className="pe-meta">
-          {skills} skill{skills === 1 ? "" : "s"} · {listing.docs.length} doc
+      <div className="pe-catalog-status">
+        <span className="pe-meta shrink-0 tabular-nums">
+          {skills.toLocaleString()} skill{skills === 1 ? "" : "s"} ·{" "}
+          {listing.docs.length.toLocaleString()} doc
           {listing.docs.length === 1 ? "" : "s"}
         </span>
-        <span className="pe-meta" data-tone={state.tone}>
+        <span className="pe-meta min-w-0 truncate" title={state.text} data-tone={state.tone}>
           {state.text}
         </span>
         {state.tone !== undefined && (
@@ -86,7 +87,7 @@ function StatusLine({
             type="button"
             variant="link"
             size="sm"
-            className="h-auto p-0 text-xs max-md:min-h-11"
+            className="h-auto p-0 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
             disabled={publish.isPending || listing.blocked !== undefined}
             aria-describedby={listing.blocked === undefined ? undefined : blockedId}
             onClick={() => publish.mutate(null)}
@@ -115,7 +116,7 @@ function StatusLine({
       )}
       {listing.conflicts.length > 0 && (
         <details className="min-w-0">
-          <summary className="pe-meta cursor-pointer" data-tone="warn">
+          <summary className={`pe-meta pe-wrap ${BLOCK_SUMMARY_CLASS}`} data-tone="warn">
             {listing.conflicts.length} sync conflict{listing.conflicts.length === 1 ? "" : "s"} in{" "}
             conflicts/
           </summary>
@@ -129,12 +130,12 @@ function StatusLine({
         </details>
       )}
       {refreshError !== null && (
-        <output className="pe-meta" data-tone="warn">
+        <output className="pe-meta pe-wrap" data-tone="warn">
           Showing the last list; refresh failed: {refreshError}
         </output>
       )}
       {shadows.data?.checked === false && (
-        <p className="pe-meta" data-tone="warn">
+        <p className="pe-meta pe-wrap" data-tone="warn">
           Could not check names against bb's skills: {shadows.data.error}
         </p>
       )}
@@ -223,7 +224,9 @@ const CatalogSkillGroup = memo(function CatalogSkillGroup(props: {
       >
         <summary className="pe-skill-summary">
           <span className="pe-summary-line">
-            <span className="pe-row-label">{skill.name}</span>
+            <span className="pe-row-label" title={skill.name}>
+              {skill.name}
+            </span>
             {!skill.enabled && (
               <Badge variant="outline" className="py-0">
                 off
@@ -541,7 +544,7 @@ function CatalogNav(props: {
                 onClick={() => go(entry)}
               >
                 <ItemContent>
-                  <ItemTitle>{doc.name}</ItemTitle>
+                  <ItemTitle title={doc.name}>{doc.name}</ItemTitle>
                 </ItemContent>
                 {(!doc.enabled || dirty.has(draftKey(entry))) && (
                   <ItemActions className="gap-1">
@@ -639,23 +642,14 @@ function CatalogNav(props: {
 function CatalogTabBody({ subPath, compactHome }: { subPath: string; compactHome?: boolean }) {
   const listing = useRpcQuery("catalog", null);
   const [filterText, setFilterText] = useState("");
-  if (!listing.data) {
+  if (!listing.data && listing.isError) {
     return (
       <div className="pe-panel pe-sidebar">
-        {listing.isError ? (
-          <div className="pe-tab-state">
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{listing.error.message}</AlertDescription>
-            </Alert>
-          </div>
-        ) : (
-          <>
-            <div className="pe-status">
-              <Skeleton className="m-2 h-3" style={{ width: "70%" }} />
-            </div>
-            <Shimmer rows={8} />
-          </>
-        )}
+        <div className="pe-tab-state">
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{listing.error.message}</AlertDescription>
+          </Alert>
+        </div>
       </div>
     );
   }
@@ -663,11 +657,24 @@ function CatalogTabBody({ subPath, compactHome }: { subPath: string; compactHome
     <div className="pe-panel pe-sidebar">
       {/* Stays below the editor switcher while the long skill list scrolls. */}
       <div className="pe-catalog-head">
-        <StatusLine
-          listing={listing.data}
-          refreshError={listing.isError ? listing.error.message : null}
-          compactHome={compactHome}
-        />
+        {listing.data ? (
+          <StatusLine
+            listing={listing.data}
+            refreshError={listing.isError ? listing.error.message : null}
+            compactHome={compactHome}
+          />
+        ) : (
+          <div className="pe-status" aria-hidden="true">
+            <div className="pe-catalog-status">
+              <Skeleton className="h-3 w-2/3" />
+            </div>
+            {compactHome && (
+              <div className="pe-catalog-status">
+                <Skeleton className="h-3 w-24" />
+              </div>
+            )}
+          </div>
+        )}
         <div className="pe-filter">
           <Input
             className="h-8"
@@ -682,12 +689,16 @@ function CatalogTabBody({ subPath, compactHome }: { subPath: string; compactHome
           />
         </div>
       </div>
-      <CatalogNav
-        listing={listing.data}
-        receivedAt={() => listing.dataUpdatedAt}
-        subPath={subPath}
-        filterText={filterText}
-      />
+      {listing.data ? (
+        <CatalogNav
+          listing={listing.data}
+          receivedAt={() => listing.dataUpdatedAt}
+          subPath={subPath}
+          filterText={filterText}
+        />
+      ) : (
+        <Shimmer rows={8} />
+      )}
     </div>
   );
 }

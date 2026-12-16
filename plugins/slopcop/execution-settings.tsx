@@ -346,6 +346,7 @@ function AgentPickers({
       <div className="flex min-w-0 flex-col gap-1">
         <p className="text-xs font-medium">Model &amp; reasoning</p>
         <ProviderModelPicker
+          className="max-w-full max-md:min-h-11 pointer-coarse:min-h-11"
           disabled={disabled}
           routing={routing}
           value={{

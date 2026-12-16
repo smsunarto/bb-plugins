@@ -229,12 +229,10 @@ const RulesList = memo(function RulesList({
   rules,
   onEdit,
   onToggle,
-  onNew,
 }: {
   rules: RuleView[];
   onEdit: (rule: RuleView) => void;
   onToggle: (rule: RuleView, enabled: boolean) => void;
-  onNew: () => void;
 }) {
   if (rules.length === 0) {
     return (
@@ -244,9 +242,6 @@ const RulesList = memo(function RulesList({
           A rule watches one repo for pull requests or issues. New rules start in shadow mode — they
           run but post nothing until you switch their review mode to Live.
         </p>
-        <Button size="sm" className="mt-4" onClick={onNew}>
-          Create a rule
-        </Button>
       </div>
     );
   }
@@ -268,7 +263,7 @@ const RulesList = memo(function RulesList({
                 variant="link"
                 size="sm"
                 onClick={() => onEdit(rule)}
-                className="static h-auto min-h-6 max-w-full min-w-0 justify-start p-0 text-sm font-semibold text-foreground after:absolute after:inset-0 after:content-['']"
+                className="static h-auto min-h-6 max-w-full min-w-0 justify-start p-0 text-sm font-semibold text-foreground after:absolute after:inset-0 after:content-[''] max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               >
                 <span className="truncate" title={rule.name}>
                   {rule.name}
@@ -290,7 +285,7 @@ const RulesList = memo(function RulesList({
               )}
             </div>
             {/* As tall as the title line, so the toggle centers on it. */}
-            <div className="relative z-10 flex h-6 shrink-0 items-center">
+            <div className="relative z-10 flex h-6 shrink-0 items-center justify-center max-md:size-11 pointer-coarse:size-11">
               <Switch
                 aria-label={`Enable ${rule.name}`}
                 checked={rule.enabled}
@@ -475,9 +470,8 @@ function RequiredMark() {
 }
 
 function FieldError({ id, message }: { id: string; message: string | undefined }) {
-  if (message === undefined) return null;
   return (
-    <p id={id} className="text-xs text-destructive-text">
+    <p id={id} className="min-h-[1lh] text-xs text-destructive-text">
       {message}
     </p>
   );
@@ -759,7 +753,7 @@ function RuleEditorFooter({
       <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={saving}>
         Cancel
       </Button>
-      <Button type="submit" size="sm" disabled={saving}>
+      <Button type="submit" size="sm" className="min-w-24" disabled={saving}>
         {saving ? "Saving…" : "Save rule"}
       </Button>
     </div>
@@ -1375,7 +1369,7 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
 // --------------------------------------------------------------------------
 
 const ACCOUNT_LABEL =
-  "min-w-0 flex-1 truncate text-right text-xs @max-[28rem]/panel:order-last @max-[28rem]/panel:basis-full @max-[28rem]/panel:text-left";
+  "min-w-0 flex-1 truncate text-xs @max-[28rem]/panel:order-last @max-[28rem]/panel:basis-full @max-[28rem]/panel:text-left";
 
 function GhStatusLabel({
   statusState,
@@ -1399,7 +1393,7 @@ function GhStatusLabel({
           type="button"
           variant="link"
           size="sm"
-          className="h-auto p-0 text-xs text-destructive-text underline"
+          className="h-auto p-0 text-xs text-destructive-text underline max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           onClick={onRetry}
         >
           Retry
@@ -1562,7 +1556,6 @@ function RulesTabBody({
   loading,
   error,
   onRetry,
-  onNew,
   onEdit,
   onToggle,
 }: {
@@ -1571,7 +1564,6 @@ function RulesTabBody({
   loading: boolean;
   error: string | null;
   onRetry: () => void;
-  onNew: () => void;
   onEdit: (rule: RuleView) => void;
   onToggle: (rule: RuleView, enabled: boolean) => void;
 }) {
@@ -1586,9 +1578,7 @@ function RulesTabBody({
         />
       ) : null}
       {!loaded && loading ? <ListSkeleton label="Loading rules…" rowClassName="h-24" /> : null}
-      {loaded ? (
-        <RulesList rules={rules} onNew={onNew} onEdit={onEdit} onToggle={onToggle} />
-      ) : null}
+      {loaded ? <RulesList rules={rules} onEdit={onEdit} onToggle={onToggle} /> : null}
     </>
   );
 }
@@ -1718,7 +1708,7 @@ function SlopCopPanel() {
       // Under bb Monokai on a phone the page runs under the home indicator and pads its end by it.
       // The end padding sits inside the scroller's content, not on the scroller: sticky
       // positioning stops short of scroller padding, which would float the editor's save bar.
-      <div className="h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto px-4 pt-4">
+      <div className="h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto overscroll-contain px-4 pt-4">
         <div className="mx-auto w-full max-w-3xl pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
           <RuleEditor rule={editingRule} onDone={closeEditor} />
         </div>
@@ -1730,20 +1720,35 @@ function SlopCopPanel() {
     // Under bb Monokai on a phone the page runs under the home indicator; its list pads its end by it.
     <div className="flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] flex-col @container/panel">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-        <Tabs value={tab} onValueChange={(value) => setTab(value as "rules" | "activity")}>
-          <TabsList aria-label="SlopCop views" className="max-md:pointer-coarse:h-11">
+        <Tabs
+          className="min-w-0 max-w-full"
+          value={tab}
+          onValueChange={(value) => setTab(value as "rules" | "activity")}
+        >
+          <TabsList
+            aria-label="SlopCop views"
+            className="max-w-full max-md:h-auto pointer-coarse:h-auto"
+          >
             {(["rules", "activity"] as const).map((value) => {
               const data = value === "rules" ? rulesData : runsData;
               const count = value === "rules" ? rulesData.rules.length : runsData.runs.length;
               return (
-                <TabsTrigger key={value} value={value} className="capitalize">
-                  {value}
-                  {/* No count until the list has loaded once: 0 would read as empty. */}
-                  {data.loaded ? (
-                    <Badge variant="count" className="ml-1">
-                      {count}
-                    </Badge>
-                  ) : null}
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  className="min-w-0 flex-auto capitalize max-md:h-11 pointer-coarse:h-11"
+                >
+                  <span className="truncate" title={value}>
+                    {value}
+                  </span>
+                  {/* Reserve the badge before the RPC resolves. A pending count isn't zero. */}
+                  <Badge
+                    variant="count"
+                    aria-hidden={!data.loaded}
+                    className={`min-w-8 ${data.loaded ? "" : "invisible"}`}
+                  >
+                    {data.loaded ? count.toLocaleString() : null}
+                  </Badge>
                 </TabsTrigger>
               );
             })}
@@ -1757,15 +1762,17 @@ function SlopCopPanel() {
           ghLogin={statusData.ghLogin}
           onRetry={statusData.retry}
         />
-        {/* An empty Rules tab offers its own "Create a rule"; one call to action is enough. */}
-        {tab === "rules" && rulesData.loaded && rulesData.rules.length === 0 ? null : (
-          <Button size="sm" className="ml-auto" onClick={openNewRule}>
-            New rule
-          </Button>
-        )}
+        {/* One stable action, even when the first read returns an empty list. */}
+        <Button
+          size="sm"
+          className="ml-auto max-md:min-h-11 pointer-coarse:min-h-11"
+          onClick={openNewRule}
+        >
+          New rule
+        </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))]">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
           {tab === "rules" ? (
             <RulesTabBody
@@ -1774,7 +1781,6 @@ function SlopCopPanel() {
               loading={rulesData.loading}
               error={rulesData.error}
               onRetry={rulesData.retry}
-              onNew={openNewRule}
               onEdit={openEditor}
               onToggle={handleToggleRule}
             />

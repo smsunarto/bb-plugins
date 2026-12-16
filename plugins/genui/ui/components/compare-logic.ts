@@ -2,7 +2,28 @@
 // pixels differ beyond a tolerance, the boxes around changed regions, and the
 // view that frames one (the zoom and pan itself is zoomMath.ts).
 import type { Size } from "../../core/compare";
-import { clampView, fitScale, type View } from "./zoomMath";
+import { clampView, fitScale, type Placement, type Point, type View } from "./zoomMath";
+
+/** Pick the nearest region in pane coordinates. Tiny regions can be closer
+ * than a fingertip, so painted order must not decide which one receives a tap. */
+export function regionAtPoint(regions: readonly Region[], placed: Placement, point: Point, touch: boolean): number | null {
+  let best: number | null = null;
+  let distance = Infinity;
+  for (const [index, region] of regions.entries()) {
+    const w = region.width * placed.scale;
+    const h = region.height * placed.scale;
+    const dx = Math.abs(point.x - placed.x - region.x * placed.scale - w / 2);
+    const dy = Math.abs(point.y - placed.y - region.y * placed.scale - h / 2);
+    const radius = touch ? 22 : 6;
+    if (dx > Math.max(radius, w / 2 + 3) || dy > Math.max(radius, h / 2 + 3)) continue;
+    const d = Math.hypot(Math.max(0, dx - w / 2), Math.max(0, dy - h / 2));
+    if (d < distance) {
+      best = index;
+      distance = d;
+    }
+  }
+  return best;
+}
 
 /** Per-channel tolerance (0-255) a fresh Compare starts with: anti-aliasing and JPEG noise stay quiet, a recoloured or moved element does not. */
 export const DEFAULT_TOLERANCE = 8;

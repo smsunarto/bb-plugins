@@ -44,7 +44,7 @@ composers, with completion counts and the current task first. The agent needs
 The list replays successful, completed tool calls from server-stored events. It
 refreshes while running and on reconnect, keeps saved tasks visible when offline,
 and reads long histories in bounded batches. It never contacts the checkout host.
-Turn off **Expand RPIV task list when opening a thread** in Kitchen Sink settings
+Turn off **Expand RPIV tasks** in Kitchen Sink settings
 to start collapsed. Transcript tool cards retain BB's standard rendering.
 
 ## Turn completion sound

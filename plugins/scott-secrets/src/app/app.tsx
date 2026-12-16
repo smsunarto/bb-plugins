@@ -66,8 +66,7 @@ function describedBy(...ids: Array<string | false | null | undefined>): string |
   return present.length > 0 ? present.join(" ") : undefined;
 }
 
-/** Tall enough for a finger: 44px on any coarse pointer, landscape phones above md included. */
-const TOUCH = "pointer-coarse:min-h-11";
+const TOUCH = "max-md:min-h-11 pointer-coarse:min-h-11";
 
 function InvalidRequest({ cancel, what }: { cancel: () => Promise<void>; what: string }) {
   return (
@@ -136,8 +135,6 @@ function FieldAction(props: {
         <InputGroupButton
           type="button"
           size="icon-xs"
-          // 44px on any coarse pointer, landscape phones and tablets above md included.
-          className="pointer-coarse:size-11"
           aria-label={props.label}
           // The press leaves focus in the field, so a phone keeps its keyboard up.
           onPointerDown={(event) => event.preventDefault()}
@@ -185,7 +182,7 @@ function SecretField(props: {
   };
 
   return (
-    <InputGroup className="pointer-coarse:h-11">
+    <InputGroup>
       <InputGroupInput
         id={props.id}
         name={props.name}
@@ -210,9 +207,7 @@ function SecretField(props: {
         }}
         onChange={(event) => props.onChange(event.target.value)}
         disabled={props.disabled}
-        // The kit grows a field and its 16px text for touch only below md; a landscape
-        // phone is wider, so match it on every coarse pointer.
-        className="font-mono pointer-coarse:h-11 pointer-coarse:text-base"
+        className="font-mono"
       />
       <InputGroupAddon align="inline-end">
         <TooltipProvider delayDuration={300}>
@@ -264,8 +259,10 @@ const DotenvField = memo(function DotenvField({
       data-invalid={error ? true : undefined}
       className="min-w-0 scroll-mb-24 gap-1 max-md:pointer-coarse:scroll-mb-36"
     >
-      <FieldLabel htmlFor={id} className="font-mono" translate="no">
-        {field.name}
+      <FieldLabel htmlFor={id} className="max-w-full min-w-0 font-mono" translate="no">
+        <span className="truncate" title={field.name}>
+          {field.name}
+        </span>
       </FieldLabel>
       {field.description ? (
         <FieldDescription id={`${id}-description`}>{field.description}</FieldDescription>

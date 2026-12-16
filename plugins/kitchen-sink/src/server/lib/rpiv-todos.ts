@@ -167,7 +167,8 @@ export function registerRpivTodos(bb: BbPluginApi): void {
   bb.settings.define({
     [RPIV_TODO_EXPAND_SETTING]: {
       type: "boolean",
-      label: "Expand RPIV task list when opening a thread",
+      label: "Expand RPIV tasks",
+      description: "Show the expanded task list when you open a thread.",
       default: true,
     },
   });

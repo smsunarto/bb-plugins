@@ -7,8 +7,27 @@ import {
   diffGrid,
   formatPixelShare,
   pixelDiff,
+  regionAtPoint,
   viewOfRegion,
 } from "./compare-logic";
+
+describe("selecting a changed region", () => {
+  const placed = { x: -10, y: 10, scale: 2 };
+  const small = { x: 20, y: 30, width: 2, height: 2, pixels: 4 };
+  const regions = [small, { ...small, x: 36 }];
+
+  it("keeps the full touch area without enlarging the mouse target", () => {
+    const corner = { x: 11, y: 51 };
+    expect(regionAtPoint(regions, placed, corner, true)).toBe(0);
+    expect(regionAtPoint(regions, placed, corner, false)).toBeNull();
+    expect(regionAtPoint(regions, placed, { x: 9, y: 72 }, true)).toBeNull();
+  });
+
+  it("selects the nearer of two marks even where their touch areas meet", () => {
+    expect(regionAtPoint(regions, placed, { x: 45, y: 72 }, true)).toBe(0);
+    expect(regionAtPoint(regions, placed, { x: 51, y: 72 }, true)).toBe(1);
+  });
+});
 
 /** A width×height RGBA buffer filled with one colour. */
 function canvas(width: number, height: number, rgba: readonly [number, number, number, number] = [255, 255, 255, 255]): Uint8ClampedArray {

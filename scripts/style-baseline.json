@@ -41,36 +41,6 @@
   },
   {
     "file": "plugins/genui/ui/components/Acceptance.tsx",
-    "rule": "hairline-literal",
-    "source": "<pre className=\"m-0 max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background px-3 py-2 font-mono text-[11.5px] leading-5 text-foreground [overflow-wrap:anywhere]\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Acceptance.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"truncate text-[11.5px] leading-5 text-primary group-hover/link:underline\">{host}</span>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Acceptance.tsx",
-    "rule": "hairline-literal",
-    "source": "const HATCH = `repeating-linear-gradient(135deg, color-mix(in oklch, ${ACCENT} 30%, transparent) 0 1.5px, transparent 1.5px 5px)`;"
-  },
-  {
-    "file": "plugins/genui/ui/components/Acceptance.tsx",
-    "rule": "hairline-literal",
-    "source": "const HATCH = `repeating-linear-gradient(135deg, color-mix(in oklch, ${ACCENT} 30%, transparent) 0 1.5px, transparent 1.5px 5px)`;"
-  },
-  {
-    "file": "plugins/genui/ui/components/Acceptance.tsx",
-    "rule": "hairline-literal",
-    "source": "return <span className={cn(\"shrink-0 whitespace-nowrap text-[11.5px] font-medium leading-5\", check.notApplicable ? \"text-muted-foreground\" : STATUS_INK[check.status], className)}>{word}</span>;"
-  },
-  {
-    "file": "plugins/genui/ui/components/Acceptance.tsx",
-    "rule": "hairline-literal",
-    "source": "{criterion.required ? null : <span className=\"ml-1 rounded-sm bg-surface-recessed px-1 text-[10.5px] text-muted-foreground\">optional</span>}"
-  },
-  {
-    "file": "plugins/genui/ui/components/Acceptance.tsx",
     "rule": "raw-color",
     "source": "claimed: \"border border-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_45%,transparent)]\","
   },
@@ -106,41 +76,6 @@
   },
   {
     "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "<code className=\"truncate font-mono text-[12.5px] leading-5 text-foreground\" title={run.name}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "<div role=\"row\" className={cn(\"hidden gap-x-3 border-b border-border pb-1 text-[10.5px] leading-4 text-muted-foreground @xl:grid\", WIDE_ROW)}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className={cn(\"w-0 min-w-full truncate text-[10.5px] leading-4 text-muted-foreground\", table && \"@xl:hidden\")} title={metric.label}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className={cn(\"whitespace-nowrap text-[10.5px] leading-4 tabular-nums\", row.comparable ? TONE_TEXT[tone] || \"text-muted-foreground\" : \"text-muted-foreground\")}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"absolute top-0 whitespace-nowrap text-[10.5px] leading-4 tabular-nums text-muted-foreground\""
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "{repeatNote === null ? null : <span className=\"block text-[10.5px] leading-4\">{repeatNote}</span>}"
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
-    "rule": "hairline-literal",
-    "source": "{row.better === \"higher\" ? <span className=\"ml-1 text-[10.5px]\">(higher is better)</span> : null}"
-  },
-  {
-    "file": "plugins/genui/ui/components/Benchmark.tsx",
     "rule": "raw-color",
     "source": "background: \"repeating-linear-gradient(135deg, var(--warning) 0 3px, color-mix(in oklch, var(--warning) 25%, transparent) 3px 6px)\","
   },
@@ -148,11 +83,6 @@
     "file": "plugins/genui/ui/components/CalendarHeatmap.tsx",
     "rule": "arbitrary-edge",
     "source": "<span key={level} className=\"size-2.5 rounded-[2px]\" style={{ background: shade(level) }} />"
-  },
-  {
-    "file": "plugins/genui/ui/components/CalendarHeatmap.tsx",
-    "rule": "hairline-literal",
-    "source": "<div aria-hidden className=\"flex items-center justify-end gap-1 text-[10.5px] text-muted-foreground\">"
   },
   {
     "file": "plugins/genui/ui/components/CalendarHeatmap.tsx",
@@ -173,16 +103,6 @@
     "file": "plugins/genui/ui/components/Chart.tsx",
     "rule": "arbitrary-edge",
     "source": "<span aria-hidden className=\"size-2 shrink-0 rounded-[2px]\" style={{ background: colors[index] }} />"
-  },
-  {
-    "file": "plugins/genui/ui/components/Chart.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"fill-muted-foreground text-[10.5px] tabular-nums\""
-  },
-  {
-    "file": "plugins/genui/ui/components/Chart.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"fill-muted-foreground text-[10.5px] tabular-nums\""
   },
   {
     "file": "plugins/genui/ui/components/Chart.tsx",
@@ -241,16 +161,6 @@
   },
   {
     "file": "plugins/genui/ui/components/Compare.tsx",
-    "rule": "hairline-literal",
-    "source": "\"absolute cursor-zoom-in rounded-[3px] border-[1.5px] p-0 transition-[border-color,box-shadow] duration-150 hover:shadow-[0_0_0_3px_rgb(255_0_80/0.25)]\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Compare.tsx",
-    "rule": "hairline-literal",
-    "source": "\"pointer-events-none absolute z-10 max-w-[calc(50%-0.75rem)] truncate rounded-[5px] bg-background/85 px-1 text-[10.5px] font-medium leading-[18px] text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.12)]\";"
-  },
-  {
-    "file": "plugins/genui/ui/components/Compare.tsx",
     "rule": "raw-color",
     "source": "className=\"pointer-events-none absolute rounded-sm bg-[rgb(255_0_80)] px-1 text-[10px] font-semibold leading-4 text-white\""
   },
@@ -285,16 +195,6 @@
     "source": "<ul className={cn(\"m-0 flex min-w-0 list-none flex-col p-0\", depth > 0 && \"border-t border-border/50\")}>"
   },
   {
-    "file": "plugins/genui/ui/components/Dependencies.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"shrink-0 font-mono text-[12.5px] leading-5 text-foreground\">{item.name}</span>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Dependencies.tsx",
-    "rule": "hairline-literal",
-    "source": "const label = <span className=\"min-w-0 truncate font-mono text-[12.5px] leading-5 text-foreground\">{name}</span>;"
-  },
-  {
     "file": "plugins/genui/ui/components/EditableTable.tsx",
     "rule": "edge-opacity",
     "source": "className=\"relative grid min-w-0 grid-cols-1 gap-2 rounded-lg bg-surface-recessed py-3 pl-3 pr-10 @lg:items-center @lg:rounded-none @lg:border-b @lg:border-border/60 @lg:bg-transparent @lg:px-0 @lg:py-1 @lg:[grid-template-columns:var(--cols)] @lg:last:border-b-0\""
@@ -320,31 +220,6 @@
     "source": "className=\"flex min-w-0 flex-col border-t border-border/60 pt-2\""
   },
   {
-    "file": "plugins/genui/ui/components/Findings.tsx",
-    "rule": "hairline-literal",
-    "source": "<FileLink path={path} shown={path} className=\"text-[11.5px]\" />"
-  },
-  {
-    "file": "plugins/genui/ui/components/Findings.tsx",
-    "rule": "hairline-literal",
-    "source": "<pre className=\"m-0 whitespace-pre-wrap font-mono text-[11.5px] leading-5 text-muted-foreground [overflow-wrap:anywhere]\">{finding.detail}</pre>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Findings.tsx",
-    "rule": "hairline-literal",
-    "source": "\"flex min-w-0 items-center gap-2 rounded-sm font-mono text-[11.5px] text-primary underline-offset-2 hover:underline\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Findings.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"mt-0.5 hidden max-w-[11rem] shrink-0 truncate rounded-sm bg-surface-recessed px-1 font-mono text-[10.5px] leading-4 text-muted-foreground sm:inline\""
-  },
-  {
-    "file": "plugins/genui/ui/components/Json.tsx",
-    "rule": "hairline-literal",
-    "source": "\"inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-sans text-[10.5px] text-muted-foreground transition-colors duration-150 hover:bg-background hover:text-foreground\","
-  },
-  {
     "file": "plugins/genui/ui/components/Logs.tsx",
     "rule": "arbitrary-edge",
     "source": "run.inverse && \"rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]\","
@@ -356,21 +231,6 @@
   },
   {
     "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "hairline-literal",
-    "source": "<code className=\"min-w-0 whitespace-pre-wrap py-0.5 font-mono text-[12.5px] leading-5 text-foreground [overflow-wrap:anywhere]\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"relative max-h-[28rem] min-w-0 overflow-auto rounded-md bg-surface-recessed py-2 font-mono text-[11.5px] leading-[18px] text-foreground\""
-  },
-  {
-    "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "hairline-literal",
-    "source": "className={cn(\"ml-2 inline-flex cursor-pointer rounded-full bg-muted px-1 align-baseline font-sans text-[10.5px] font-medium leading-4 text-muted-foreground hover:text-foreground\", FOCUS_RING)}"
-  },
-  {
-    "file": "plugins/genui/ui/components/Logs.tsx",
     "rule": "raw-color",
     "source": "className={cn(\"sticky left-0 z-[1] shrink-0 select-none bg-surface-recessed pl-2 pr-2 text-right tabular-nums text-muted-foreground/60\", bad && \"bg-[color-mix(in_oklch,var(--destructive)_6%,var(--surface-recessed))]\")}"
   },
@@ -378,26 +238,6 @@
     "file": "plugins/genui/ui/components/Logs.tsx",
     "rule": "raw-color",
     "source": "run.inverse && \"rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Map.tsx",
-    "rule": "arbitrary-edge",
-    "source": "<div className=\"absolute bottom-2 left-2 flex overflow-hidden rounded-md border border-border shadow-[0_1px_2px_rgb(0_0_0/0.08)]\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Map.tsx",
-    "rule": "arbitrary-edge",
-    "source": "<div className=\"absolute right-2 top-2 flex flex-col overflow-hidden rounded-md border border-border shadow-[0_1px_2px_rgb(0_0_0/0.08)]\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Map.tsx",
-    "rule": "arbitrary-edge",
-    "source": "\"absolute left-0 top-0 size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer text-[11px] shadow-[0_1px_3px_rgb(0_0_0/0.35)] ring-2 ring-background transition-transform duration-150 focus-visible:outline-none motion-reduce:transition-none\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Map.tsx",
-    "rule": "arbitrary-edge",
-    "source": "on ? \"scale-125 ring-[3px]\" : \"hover:scale-110\","
   },
   {
     "file": "plugins/genui/ui/components/Map.tsx",
@@ -415,36 +255,6 @@
     "source": "{cut > 0 ? <p className=\"m-0 border-b border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground\">{formatNumber(cut)} earlier lines</p> : null}"
   },
   {
-    "file": "plugins/genui/ui/components/Provenance.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className={cn(\"text-xs leading-5 [overflow-wrap:anywhere]\", MONO_KEYS[fact.key] === true && \"font-mono text-[11.5px]\", fact.check !== null && \"font-medium text-destructive\")}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Provenance.tsx",
-    "rule": "hairline-literal",
-    "source": "\"absolute bottom-0 left-[8.5px] top-[22px] border-l\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Provenance.tsx",
-    "rule": "hairline-literal",
-    "source": "row && \"@2xl:bottom-auto @2xl:left-[26px] @2xl:right-2 @2xl:top-[8.5px] @2xl:border-l-0 @2xl:border-t\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Provenance.tsx",
-    "rule": "hairline-literal",
-    "source": "{other === null ? null : <span className=\"min-w-0 max-w-full truncate text-[10.5px] leading-4 text-destructive/80\">{other}</span>}"
-  },
-  {
-    "file": "plugins/genui/ui/components/StackTrace.tsx",
-    "rule": "hairline-literal",
-    "source": "<li className=\"border-l-2 border-transparent pl-2 font-mono text-[11.5px] leading-5 text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/StackTrace.tsx",
-    "rule": "hairline-literal",
-    "source": "top ? \"text-[13px] leading-5\" : \"text-[12.5px] leading-5\","
-  },
-  {
     "file": "plugins/genui/ui/components/Tests.tsx",
     "rule": "arbitrary-edge",
     "source": "segment.inverse && \"rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]\","
@@ -453,11 +263,6 @@
     "file": "plugins/genui/ui/components/Tests.tsx",
     "rule": "edge-opacity",
     "source": "<li ref={rise} className=\"min-w-0 border-b border-border/60 last:border-b-0\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Tests.tsx",
-    "rule": "hairline-literal",
-    "source": "<div className=\"max-h-96 min-w-0 overflow-auto rounded-md bg-surface-recessed py-2 font-mono text-[11.5px] leading-[18px] text-foreground\">"
   },
   {
     "file": "plugins/genui/ui/components/Tests.tsx",
@@ -478,16 +283,6 @@
     "file": "plugins/genui/ui/components/Treemap.tsx",
     "rule": "edge-opacity",
     "source": "<li key={child.path} className=\"flex min-w-0 flex-col gap-1 border-b border-border/50 py-2 last:border-b-0\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "hairline-literal",
-    "source": "{child.package ? <span className=\"ml-1 text-[10.5px] text-muted-foreground\">package</span> : null}"
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "hairline-literal",
-    "source": "{showSize ? <span className=\"truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground\">{size}</span> : null}"
   },
   {
     "file": "plugins/genui/ui/components/Treemap.tsx",
@@ -528,36 +323,6 @@
     "file": "plugins/genui/ui/components/Waterfall.tsx",
     "rule": "edge-opacity",
     "source": "<li ref={outer} className={cn(\"min-w-0 border-b border-border/40 last:border-b-0\", SMOOTH_HEIGHT_CLASS)}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Waterfall.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className={cn(\"shrink-0 text-[10.5px] tabular-nums\", span.failed ? \"font-medium text-destructive\" : \"text-muted-foreground\")}>{status}</span>"
-  },
-  {
-    "file": "plugins/genui/ui/components/Waterfall.tsx",
-    "rule": "hairline-literal",
-    "source": "\"absolute top-1/2 -translate-y-1/2 whitespace-nowrap text-[10.5px] leading-4 tabular-nums\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Waterfall.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"absolute top-0 whitespace-nowrap text-[10.5px] leading-4 tabular-nums text-muted-foreground\""
-  },
-  {
-    "file": "plugins/genui/ui/components/Waterfall.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-md border border-border bg-background px-1 text-[10.5px] leading-[18px] tabular-nums text-foreground shadow-[0_4px_12px_rgb(0_0_0/0.08)]\""
-  },
-  {
-    "file": "plugins/genui/ui/components/Waterfall.tsx",
-    "rule": "hairline-literal",
-    "source": "data.source === \"har\" && \"font-mono text-[11.5px]\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Waterfall.tsx",
-    "rule": "hairline-literal",
-    "source": "{size === null ? null : <span className=\"hidden shrink-0 text-[10.5px] tabular-nums text-muted-foreground @lg:inline\">{formatBytes(size)}</span>}"
   },
   {
     "file": "plugins/genui/ui/components/Waterfall.tsx",
@@ -615,16 +380,6 @@
     "source": "return <div className=\"max-h-96 min-w-0 overflow-auto border-t border-border/60 bg-background text-xs\">{children}</div>;"
   },
   {
-    "file": "plugins/genui/ui/components/changes.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground\" title={name}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/changes.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"shrink-0 font-mono text-[11.5px] font-medium text-foreground\">{scope.sha.slice(0, 7)}</span>"
-  },
-  {
     "file": "plugins/genui/ui/components/chartKit.tsx",
     "rule": "arbitrary-edge",
     "source": "<span aria-hidden className=\"size-2 shrink-0 rounded-[2px]\" style={{ background: color }} />"
@@ -641,11 +396,6 @@
   },
   {
     "file": "plugins/genui/ui/components/chartKit.tsx",
-    "rule": "hairline-literal",
-    "source": "export const AXIS_TEXT = \"fill-muted-foreground text-[10.5px] tabular-nums\";"
-  },
-  {
-    "file": "plugins/genui/ui/components/chartKit.tsx",
     "rule": "raw-color",
     "source": "\"color-mix(in oklch, var(--muted-foreground) 55%, var(--background))\","
   },
@@ -658,21 +408,6 @@
     "file": "plugins/genui/ui/components/chartTypes.tsx",
     "rule": "arbitrary-edge",
     "source": "className=\"h-full min-w-[3px] rounded-[5px] transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none\""
-  },
-  {
-    "file": "plugins/genui/ui/components/chartTypes.tsx",
-    "rule": "hairline-literal",
-    "source": "<div aria-hidden className=\"flex items-center justify-end gap-2 text-[10.5px] tabular-nums text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/chartTypes.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"text-[10.5px] tabular-nums\""
-  },
-  {
-    "file": "plugins/genui/ui/components/chartTypes.tsx",
-    "rule": "hairline-literal",
-    "source": "className={cn(AXIS_TEXT, \"text-[9.5px]\")}"
   },
   {
     "file": "plugins/genui/ui/components/chartTypes.tsx",
@@ -745,16 +480,6 @@
     "source": "className={open ? \"block border-t border-border/60 bg-surface-recessed/40 pl-5\" : \"hidden\"}"
   },
   {
-    "file": "plugins/genui/ui/components/commits.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground\" title={view.branch ?? undefined}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/commits.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"min-w-0 truncate font-mono text-[11.5px]\">{view.base}</span>"
-  },
-  {
     "file": "plugins/genui/ui/components/content.tsx",
     "rule": "edge-opacity",
     "source": "className=\"col-span-full grid grid-cols-subgrid gap-y-1 border-b border-border/60 py-2 first:pt-0 last:border-b-0 last:pb-0\""
@@ -781,21 +506,6 @@
   },
   {
     "file": "plugins/genui/ui/components/decisions.tsx",
-    "rule": "hairline-literal",
-    "source": "\"absolute -top-4 whitespace-nowrap text-[10.5px] leading-3 text-muted-foreground transition-[left] duration-300 motion-reduce:transition-none\","
-  },
-  {
-    "file": "plugins/genui/ui/components/decisions.tsx",
-    "rule": "hairline-literal",
-    "source": "\"absolute top-0 whitespace-nowrap text-[10.5px] leading-3 tabular-nums text-muted-foreground\","
-  },
-  {
-    "file": "plugins/genui/ui/components/decisions.tsx",
-    "rule": "hairline-literal",
-    "source": "const shape = \"inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-md bg-surface-recessed px-1 font-mono text-[11.5px] leading-4\";"
-  },
-  {
-    "file": "plugins/genui/ui/components/decisions.tsx",
     "rule": "raw-color",
     "source": "<div aria-hidden className=\"relative mx-1 mt-4 h-2 rounded-full bg-[color-mix(in_oklch,var(--color-timeline-accent,var(--primary))_18%,transparent)]\">"
   },
@@ -816,16 +526,6 @@
   },
   {
     "file": "plugins/genui/ui/components/diagram.tsx",
-    "rule": "hairline-literal",
-    "source": "${node}:focus-visible ${outline}{stroke-width:3.5px!important}`;"
-  },
-  {
-    "file": "plugins/genui/ui/components/diagram.tsx",
-    "rule": "hairline-literal",
-    "source": "[${NODE_ATTR}]:not(.rough-node):focus-visible ${SHAPES}{stroke:var(--ring)!important;stroke-width:2.5px!important}"
-  },
-  {
-    "file": "plugins/genui/ui/components/diagram.tsx",
     "rule": "raw-color",
     "source": "[${NODE_ATTR}]:not(.rough-node):hover ${SHAPES}{fill:color-mix(in oklab,${ACCENT} 12%,var(--background))!important}"
   },
@@ -843,26 +543,6 @@
     "file": "plugins/genui/ui/components/environments.tsx",
     "rule": "edge-opacity",
     "source": "<li ref={setRef} className=\"min-w-0 border-b border-border/60 last:border-b-0\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/environments.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] leading-5 text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/environments.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"text-[11.5px] leading-5 text-muted-foreground\">No threads</span>"
-  },
-  {
-    "file": "plugins/genui/ui/components/environments.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className={cn(\"min-w-0 max-w-full truncate text-[13px] font-medium leading-5 text-foreground\", environment.branch !== null && \"font-mono text-[12.5px]\")}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/environments.tsx",
-    "rule": "hairline-literal",
-    "source": "<span title={title} className={cn(\"flex min-h-5 min-w-0 items-start gap-1 text-[11.5px] leading-5\", tone === \"neutral\" ? \"text-muted-foreground\" : TONE_TEXT[tone])}>"
   },
   {
     "file": "plugins/genui/ui/components/explain.tsx",
@@ -895,11 +575,6 @@
     "source": "? { color: ACCENT, background: `color-mix(in oklch, ${ACCENT} 14%, transparent)` }"
   },
   {
-    "file": "plugins/genui/ui/components/fields.tsx",
-    "rule": "arbitrary-edge",
-    "source": "className=\"inline-flex h-8 shrink-0 select-none items-stretch overflow-hidden rounded-md border border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04)] [-webkit-touch-callout:none] has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring\""
-  },
-  {
     "file": "plugins/genui/ui/components/inputs.tsx",
     "rule": "arbitrary-edge",
     "source": "\"h-8 w-full min-w-0 rounded-md border border-border bg-background text-[13px] text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-shadow duration-150\","
@@ -918,16 +593,6 @@
     "file": "plugins/genui/ui/components/kit.tsx",
     "rule": "edge-opacity",
     "source": "<p className=\"m-0 border-t border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/kit.tsx",
-    "rule": "hairline-literal",
-    "source": "<div className=\"max-h-[26rem] overflow-auto py-2 font-mono text-[11.5px] leading-5 [tab-size:2]\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/kit.tsx",
-    "rule": "hairline-literal",
-    "source": "\"underline decoration-wavy decoration-[1.5px] underline-offset-[3px]\","
   },
   {
     "file": "plugins/genui/ui/components/kit.tsx",
@@ -953,11 +618,6 @@
     "file": "plugins/genui/ui/components/meters.tsx",
     "rule": "arbitrary-edge",
     "source": "<span aria-hidden className=\"size-2 shrink-0 rounded-[2px]\" style={{ background: part.color }} />"
-  },
-  {
-    "file": "plugins/genui/ui/components/meters.tsx",
-    "rule": "hairline-literal",
-    "source": "className=\"flex justify-between text-[10.5px] leading-4 tabular-nums text-muted-foreground\""
   },
   {
     "file": "plugins/genui/ui/components/meters.tsx",
@@ -1028,36 +688,6 @@
     "file": "plugins/genui/ui/components/tracking.tsx",
     "rule": "arbitrary-edge",
     "source": "return <span aria-hidden className={cn(\"block size-2.5 rotate-45 rounded-[2px]\", className)} style={{ background: color }} />;"
-  },
-  {
-    "file": "plugins/genui/ui/components/tracking.tsx",
-    "rule": "hairline-literal",
-    "source": "<div className=\"relative h-6 min-w-0 border-b border-border text-[10.5px] tabular-nums text-muted-foreground\" aria-hidden>"
-  },
-  {
-    "file": "plugins/genui/ui/components/tracking.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"inline-flex h-5 items-center pl-1 text-[10.5px] tabular-nums text-muted-foreground\">+{names.length - shown.length}</span>"
-  },
-  {
-    "file": "plugins/genui/ui/components/tracking.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"shrink-0 text-[10.5px] font-medium text-destructive\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/tracking.tsx",
-    "rule": "hairline-literal",
-    "source": "<span className=\"text-[10.5px] text-muted-foreground\" title={card.labels.slice(CARD_LABELS).map((label) => label.name).join(\", \")}>"
-  },
-  {
-    "file": "plugins/genui/ui/components/tracking.tsx",
-    "rule": "hairline-literal",
-    "source": "<span key=\"parent\" title={`Sub-task of ${card.parent}`} className=\"whitespace-nowrap font-mono text-[10.5px] text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/tracking.tsx",
-    "rule": "hairline-literal",
-    "source": "\"inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9.5px] font-semibold leading-none tracking-[0.02em] text-muted-foreground ring-2 ring-background\","
   },
   {
     "file": "plugins/genui/ui/components/tracking.tsx",

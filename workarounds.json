@@ -2,6 +2,78 @@
   "$comment": "Plugin code that compensates for a bb defect. `bun scripts/workarounds.ts check` probes the installed bb; `remove <id>` deletes an entry's files and marked blocks. See AGENTS.md, bb workarounds.",
   "workarounds": [
     {
+      "id": "genui/lazy-markdown-height",
+      "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI controls below a Text paragraph jump when that chunk arrives.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/genui && bun run typecheck && bun run test"],
+      "verify": "Load the Entity and Sources gallery examples at 390px and 1440px with a cold cache and slow 4G. Compare the top of the grid or links before and after BB renders the text."
+    },
+    {
+      "id": "monokai/plugin-settings-controls",
+      "defect": "BB renders the plugin back link, toggle switches, selects and inputs below 44px on touch screens. Plugin settings descriptors cannot size these controls or constrain their labels.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run typecheck && bun run test"],
+      "verify": "At 320px and on a wide touchscreen check the back link, both switches, select and input on Agentation settings. Tap 20px from each switch centre. Check the labels at twice the usual font size and the descriptions below them."
+    },
+    {
+      "id": "monokai/settings-description-toggle",
+      "defect": "The plugin settings page gives the Show more disclosure a single text line's hit area and wraps its label in narrow headers with large type.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run typecheck && bun run test"],
+      "verify": "At 320px and double text size, expand and collapse Captain's plugin description. Both states should have a single-line disclosure at least 44px tall. Check other page header buttons are unchanged."
+    },
+    {
+      "id": "monokai/plugin-page-header",
+      "defect": "BB inserts the 48px chrome row after a plugin panel registers, moving the whole pane on cold loads.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run typecheck && bun run test"],
+      "verify": "Cold-load Gen-UI Gallery and Annotations at 390px and 1440px with the cache disabled. Confirm that the pane stays at its final top inset as the page header appears. Check a split pane and a thread for extra space."
+    },
+    {
+      "id": "monokai/agentation-settings-height",
+      "defect": "BB reserves two short placeholder rows for Agentation settings. The third setting and wrapped descriptions move How this works when the read completes.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run typecheck && bun run test"],
+      "verify": "Delay Agentation settings at 320px, 390px and 1440px. Compare the position of How this works before and after the settings response. Verify that longer descriptions expand freely."
+    },
+    {
+      "id": "monokai/provider-picker-touch",
+      "defect": "The SDK model picker squeezes provider buttons below 44px on compact and touch screens. Its className sizes only the trigger.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run typecheck && bun run test"],
+      "verify": "Open Captain's model picker at 390px and on a wide touchscreen with ten providers. Verify 44px targets and scroll to the last provider. Check the model error disclosure too."
+    },
+    {
       "id": "gtd-sidebar/compact-chrome",
       "defect": "Compact drawers reserve desktop chrome above the rail and an empty navigation header. Monokai also gives the header slot a minimum height.",
       "verifiedOn": "0.52.0",

@@ -260,7 +260,7 @@ function Row({
           onPointerEnter={(event) => event.pointerType === "mouse" && setHovered(true)}
           onPointerLeave={() => setHovered(false)}
         >
-          <div className="flex h-5 min-w-0 items-center gap-1 @md:h-7" style={{ paddingLeft: indent }}>
+          <div className="flex h-5 min-w-0 items-center gap-1 @md:h-7 max-md:min-h-11 pointer-coarse:min-h-11" style={{ paddingLeft: indent }}>
             {span.children.length > 0 ? (
               <CompactButton
                 variant="plain"
@@ -269,7 +269,7 @@ function Row({
                 aria-label={`${collapsed ? "Expand" : "Collapse"} ${span.name}`}
                 onClick={onToggle}
                 // The kit sizes a button's glyph at 16px; the chevron stays 12px.
-                className="shrink-0 [&_svg]:size-3"
+                className="shrink-0 [&_svg]:size-3 max-md:size-11 pointer-coarse:size-11"
               >
                 <Icon name="ChevronRight" className={cn("size-3 transition-transform duration-200 motion-reduce:transition-none", !collapsed && "rotate-90")} />
               </CompactButton>
@@ -282,7 +282,7 @@ function Row({
               aria-controls={`${id}-detail`}
               aria-label={label}
               onClick={onSelect}
-              className={cn("flex min-w-0 flex-1 cursor-pointer items-baseline gap-1 rounded-sm text-left", FOCUS_RING)}
+              className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
             >
               <span
                 className={cn(

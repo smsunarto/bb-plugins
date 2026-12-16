@@ -7,7 +7,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { cn } from "@/lib/utils";
 import { CardDepthContext } from "../runtime";
 import { finiteNumber, optionalText, type Props } from "../values";
-import { CheckMark, ErrorLine } from "./display";
+import { CheckMark, ErrorLine, Prose } from "./display";
 import { EASE_OUT_EXPO, FADE, useEntrance } from "./motion";
 import {
   countdownSeconds,
@@ -199,7 +199,7 @@ function QuizOption({
         onPick(index);
       }}
       className={cn(
-        "flex w-full min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm leading-5 transition-colors duration-150",
+        "flex w-full min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm leading-5 max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         !locked && "cursor-pointer border-border bg-background text-foreground hover:bg-state-hover",
         correct && "border-success/40 bg-success/10 text-foreground",
@@ -304,7 +304,7 @@ export function Quiz({ props }: { props: Props }) {
       <span className="text-xs leading-5 tabular-nums text-muted-foreground">
         {at + 1} of {count}
       </span>
-      <Markdown content={question.q} className={cn(INLINE_MD, "text-sm font-medium text-foreground")} />
+      <Prose content={question.q} className={cn(INLINE_MD, "text-sm font-medium text-foreground")} />
       <div role="radiogroup" aria-label="Options" className="flex min-w-0 flex-col gap-2">
         {question.options.map((option, index) => (
           <QuizOption

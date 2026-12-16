@@ -97,8 +97,16 @@ beforeAll(() => {
   // An earlier build's block: a Details left open, saved at its expanded height.
   localStorage.setItem("bb.genui.gallery:Metric-v02.ui", JSON.stringify({ open: true }));
   localStorage.setItem(
+    "bb.genui.gallery-heights.v2",
+    JSON.stringify([["Metric-v04.ui", [COLUMN, 999]]]),
+  );
+  localStorage.setItem(`${GALLERY_BLOCK_PREFIX}Metric-v04.ui`, JSON.stringify({ query: "draft" }));
+  localStorage.setItem(
     "bb.genui.heights",
-    JSON.stringify([["bb.genui.gallery:Metric-v02.ui", [COLUMN, 261]]]),
+    JSON.stringify([
+      ["bb.genui.gallery:Metric-v02.ui", [COLUMN, 261]],
+      [`${GALLERY_BLOCK_PREFIX}Metric-v04.ui`, [COLUMN, 999]],
+    ]),
   );
   localStorage.setItem(
     GALLERY_HEIGHTS_KEY,
@@ -385,12 +393,26 @@ describe("reserved sizes", () => {
   it("drops heights saved under the retired keys", async () => {
     expect(reservedEntryHeight("Metric-v01.ui", COLUMN)).not.toBe(999);
     expect(localStorage.getItem("bb.genui.gallery-heights")).toBeNull();
+    expect(localStorage.getItem("bb.genui.gallery-heights.v2")).toBeNull();
+    const block = `${GALLERY_BLOCK_PREFIX}Metric-v04.ui`;
+    expect(storedHeight(block, COLUMN)).not.toBe(999);
+    expect(localStorage.getItem(block)).toBe(JSON.stringify({ query: "draft" }));
     // The earlier build's block: its state and its expanded height are gone; the shipped size holds instead.
     expect(localStorage.getItem("bb.genui.gallery:Metric-v02.ui")).toBeNull();
     expect(storedHeight("bb.genui.gallery:Metric-v02.ui")).toBeNull();
     act(() => root.render(<GalleryPanel subPath="Metric" />));
     await land();
     expect(storedHeight(`${GALLERY_BLOCK_PREFIX}Metric-v02.ui`, COLUMN)).toBe(150);
+  });
+
+  it("holds the diagram separately from the rest of its card", () => {
+    const measured = {
+      widths: [300, 500],
+      entries: { diagram: { hash: "diagram", sizes: [360, 280, 440, 360], drawing: [130, 210] } },
+    };
+    expect(shippedSize("diagram", 400, measured)).toEqual({ entry: 400, block: 320, drawing: 170 });
+    expect(shippedSize("diagram", 200, measured)?.drawing).toBe(130);
+    expect(shippedSize("diagram", 600, measured)?.drawing).toBe(210);
   });
 
   it("interpolates the shipped size between measured widths and clamps outside them", () => {

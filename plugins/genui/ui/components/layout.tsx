@@ -201,7 +201,7 @@ export function Details({ props }: { props: Props }) {
       <div ref={inner} className="flex min-w-0 flex-col">
         <CollapsibleTrigger
           id={`${id}-summary`}
-          className="group flex w-full min-w-0 cursor-pointer items-start gap-1 rounded-sm text-left text-sm font-medium leading-5 text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="group flex w-full min-w-0 cursor-pointer items-start gap-1 rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation max-md:items-center pointer-coarse:items-center text-sm font-medium leading-5 text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <Icon
             name="ChevronRight"
@@ -256,7 +256,7 @@ export function Tabs({ props }: { props: Props }) {
       onValueChange={(value) => setSelected(Number(value))}
       className="flex min-w-0 flex-col gap-3"
     >
-      <TabsList className="max-w-full justify-start self-start overflow-x-auto [scrollbar-width:none]">
+      <TabsList className="max-w-full justify-start self-start overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {Array.from({ length: count }, (_, index) => (
           // Each tab is capped and ends in "…", so a long name never hides the next tab;
           // several tabs still scroll sideways.

@@ -20,11 +20,12 @@ import type { rpcContract } from "../server";
 import type { GalleryExample } from "./FrameFooter";
 import { GalleryHeader, groupAnchor, type GallerySelection } from "./GalleryHeader";
 import { componentsIn, GALLERY_GROUPS } from "./gallery-search";
-import { GALLERY_BLOCK_PREFIX, GALLERY_FILES, queueMount, rememberEntryHeight, reservedEntryHeight, shippedSize } from "./galleryLayout";
+import { GALLERY_BLOCK_PREFIX, GALLERY_FILES, GALLERY_IMAGES, queueMount, rememberEntryHeight, reservedEntryHeight, shippedSize } from "./galleryLayout";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
 import { useMotionScope } from "./components/motion";
 import { seedHeight } from "./reservedHeight";
+import { GalleryDrawingHeight } from "./runtime";
 
 const PANEL = "gallery";
 const GALLERY_ANSWERS: AnswerTarget = { kind: "gallery" };
@@ -310,6 +311,35 @@ function GalleryBody({
   ));
 }
 
+/** Each observer owns the place in the queue it can cancel. */
+function watchExample(
+  element: HTMLDivElement,
+  root: HTMLDivElement | null,
+  mount: () => void,
+  visible: boolean,
+  onChange?: (queued: boolean) => void,
+) {
+  let leave: (() => void) | null = null;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const intersecting = entries.at(-1)?.isIntersecting ?? false;
+      if (intersecting === (leave !== null)) return;
+      if (intersecting) leave = queueMount(mount, visible);
+      else {
+        leave?.();
+        leave = null;
+      }
+      onChange?.(intersecting);
+    },
+    { root, rootMargin: visible ? "0px" : "1200px 0px" },
+  );
+  observer.observe(element);
+  return () => {
+    observer.disconnect();
+    leave?.();
+  };
+}
+
 /**
  * One example, holding its measured size until it renders. Ones on screen
  * when sources arrive mount before that paint (`eager`); later, ones on screen
@@ -352,29 +382,8 @@ function Example({
     const element = entry.current;
     if (near || element === null) return;
     const mount = () => setNear(true);
-    const watch = (visible: boolean, onChange?: (queued: boolean) => void, rootMargin?: string) => {
-      let leave: (() => void) | null = null;
-      const observer = new IntersectionObserver(
-        (entries) => {
-          const intersecting = entries.at(-1)?.isIntersecting ?? false;
-          if (intersecting === (leave !== null)) return;
-          if (intersecting) leave = queueMount(mount, visible);
-          else {
-            leave?.();
-            leave = null;
-          }
-          onChange?.(intersecting);
-        },
-        { root: root.current, rootMargin },
-      );
-      observer.observe(element);
-      return () => {
-        observer.disconnect();
-        leave?.();
-      };
-    };
-    const stopVisible = watch(true, setWaiting);
-    const stopComing = watch(false, undefined, "1200px 0px");
+    const stopVisible = watchExample(element, root.current, mount, true, setWaiting);
+    const stopComing = watchExample(element, root.current, mount, false);
     return () => {
       stopVisible();
       stopComing();
@@ -437,13 +446,13 @@ function ExampleBody({ example, source, width }: { example: GalleryExample; sour
   const text = source ?? "";
   const compiled = useMemo(() => compile(text), [text]);
   const data = useLoadedData("gallery", compiled.program);
-  const loadImage = useImageLoader("gallery");
+  const loadImage = useImageLoader("gallery", null, GALLERY_IMAGES);
   const readText = useTextLoader("gallery");
   const loadVideo = useVideoLoader("gallery");
 
   if (source === undefined) return <Notice>Couldn&apos;t read {file}.</Notice>;
   if (compiled.program === null) return <RenderFailure source={text} diagnostics={compiled.diagnostics} gallery={example} />;
-  return (
+  const body = (
     <LiveUi
       program={compiled.program}
       compileDiagnostics={compiled.diagnostics}
@@ -460,6 +469,9 @@ function ExampleBody({ example, source, width }: { example: GalleryExample; sour
       gallery={example}
     />
   );
+  if (example.component !== "Diagram") return body;
+  const drawing = width === null ? undefined : shippedSize(file, width)?.drawing;
+  return <GalleryDrawingHeight.Provider value={drawing}>{body}</GalleryDrawingHeight.Provider>;
 }
 
 /**

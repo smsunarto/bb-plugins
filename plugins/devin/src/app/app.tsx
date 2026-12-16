@@ -205,13 +205,14 @@ function CloudToggle() {
     composer.focus();
   };
   if (!visible) return null;
+  const armedLabel = `Next new Devin thread runs in Cloud${deadline === null ? "" : ` · ${minutesLeft(deadline, now)} min left`}`;
   return (
     <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <TooltipProvider delayDuration={200}>
         <Tooltip>
           <TooltipTrigger asChild>
             <Toggle
-              className="h-6 gap-1 rounded-full px-2 text-xs max-md:pointer-coarse:h-11 max-md:pointer-coarse:px-3"
+              className="h-6 gap-1 rounded-full px-2 text-xs max-md:h-11 pointer-coarse:h-11 max-md:px-3 pointer-coarse:px-3"
               disabled={submitting}
               onPressedChange={toggle}
               pressed={pressed}
@@ -234,9 +235,12 @@ function CloudToggle() {
             : "Couldn't turn off Devin Cloud. The next new Devin thread may still run in Cloud."}
         </span>
       ) : pressed ? (
-        <span className="min-w-0 text-xs text-muted-foreground" data-devin-cloud-armed="">
-          Next new Devin thread runs in Cloud
-          {deadline === null ? null : ` · ${minutesLeft(deadline, now)} min left`}
+        <span
+          className="min-w-0 truncate text-xs text-muted-foreground tabular-nums"
+          data-devin-cloud-armed=""
+          title={armedLabel}
+        >
+          {armedLabel}
         </span>
       ) : null}
       {/* Focus returns to the editor after a press, so announce the change. */}
@@ -270,7 +274,7 @@ function CloudBanner({ threadId }: { threadId: string }) {
 
   return (
     <div className="flex min-h-8 flex-col justify-center gap-2 px-3 py-1.5 text-xs text-foreground">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex min-h-6 items-center justify-between gap-3 max-md:min-h-11 pointer-coarse:min-h-11">
         <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
           <DevinIcon className="devin-cloud-logo text-foreground" />
           <span className="shrink-0 font-medium text-foreground">Devin Cloud</span>
@@ -279,7 +283,7 @@ function CloudBanner({ threadId }: { threadId: string }) {
           ) : (
             <Button
               asChild
-              className="min-w-0 shrink max-md:pointer-coarse:min-h-11"
+              className="min-w-0 shrink max-md:min-h-11 pointer-coarse:min-h-11"
               size="xs"
               variant="link"
             >
@@ -291,7 +295,7 @@ function CloudBanner({ threadId }: { threadId: string }) {
         </div>
         <Badge
           aria-live="polite"
-          className="min-w-18 justify-center gap-1 uppercase"
+          className="min-w-24 justify-center gap-1 uppercase"
           data-state={data.state}
           variant={active === null ? "secondary" : "info"}
         >
@@ -300,7 +304,7 @@ function CloudBanner({ threadId }: { threadId: string }) {
         </Badge>
       </div>
 
-      <InputGroup className="max-md:pointer-coarse:h-auto max-md:pointer-coarse:min-h-11">
+      <InputGroup className="max-md:h-auto pointer-coarse:h-auto max-md:min-h-11 pointer-coarse:min-h-11">
         <InputGroupInput
           aria-label="Devin attach command"
           className="min-w-0 font-mono text-xs"
@@ -309,11 +313,11 @@ function CloudBanner({ threadId }: { threadId: string }) {
           title={active?.attachCommand}
           value={active?.attachCommand ?? ""}
         />
-        <InputGroupAddon align="inline-end" className="max-md:pointer-coarse:py-0">
+        <InputGroupAddon align="inline-end" className="max-md:py-0 pointer-coarse:py-0">
           <InputGroupButton
             type="button"
             aria-label="Copy Devin attach command"
-            className="w-20 max-md:pointer-coarse:min-h-11"
+            className="w-20"
             disabled={active === null}
             onClick={() => void copy()}
           >

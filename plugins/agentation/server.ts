@@ -45,7 +45,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     localServer: {
       type: "boolean",
-      label: "Run the shared Agentation server on each machine",
+      label: "Shared server per machine",
       description:
         "Keeps agentation-mcp serving localhost:4747 on every connected machine, for Agentation toolbars outside bb and the stdio agentation MCP entry. Needs agentation-mcp on the machine's PATH; leaves the port alone when another process already serves it.",
       default: false,

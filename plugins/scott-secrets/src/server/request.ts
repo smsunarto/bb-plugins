@@ -283,12 +283,20 @@ export async function runRequest(
   let snapshot = await readSnapshot(ctx, file);
   assertReconcilable(snapshot.content, request.names);
 
-  const label = `${request.names.join(", ")}`;
+  const label = request.names.join(", ");
+  // The host's compact title wraps long variable names above the form. Each
+  // field below still names its variable, including when the title is a count.
+  const title =
+    label.length <= 12
+      ? `Secrets for ${label}`
+      : request.names.length === 1
+        ? "Secret requested"
+        : `${request.names.length} secrets requested`;
   const answer = await ctx.bb.ui.requestInput(
     {
       threadId: target.threadId,
       rendererId: SECRET_REQUEST_RENDERER,
-      title: clamp(`Secrets for ${label}`, PENDING_LABEL_MAX),
+      title,
       payload: {
         purpose: request.purpose,
         destination: {

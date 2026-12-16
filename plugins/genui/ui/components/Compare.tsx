@@ -5,7 +5,7 @@
 // It says when the two can't be compared fairly: other sizes (scaled, and by
 // how much), other capture conditions (theme, viewport, device…), an image
 // that failed to load.
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -30,6 +30,7 @@ import {
   formatPixelShare,
   MAX_TOLERANCE,
   pixelDiff,
+  regionAtPoint,
   viewOfRegion,
   type Region,
 } from "./compare-logic";
@@ -455,7 +456,7 @@ function Identity({ role, image, size, differing }: { role: string; image: Compa
           {size === null ? "…" : size === "failed" ? "not loaded" : `${size.width}×${size.height}`}
         </span>
         {open === null ? null : (
-          <IconButton label={`Open ${image.label}`} tooltip={`Open ${image.src}`} onClick={() => void open()} className="size-5">
+          <IconButton label={`Open ${image.label}`} tooltip={`Open ${image.src}`} onClick={() => void open()} className="size-5 max-md:size-11 pointer-coarse:size-11">
             <Icon name={source.kind === "url" ? "ExternalLink" : "FileText"} aria-hidden className="size-3" />
           </IconButton>
         )}
@@ -543,9 +544,11 @@ function Stage(props: StageProps) {
     ].flatMap(({ id, decoded, caption }) => (decoded.status === "ready" ? [{ id, url: decoded.url, alt: caption, caption }] : [])),
   );
 
-  // Live values for the native wheel listener and the gestures.
-  const live = useRef({ pane, image, shown, mode });
-  live.current = { pane, image, shown, mode };
+  // Wheel and pointer events must use the geometry of the committed frame.
+  const live = useRef({ pane, image, shown });
+  useLayoutEffect(() => {
+    live.current = { pane, image, shown };
+  });
   const pointers = useRef(new Map<number, Point>());
   const gesture = useRef<Gesture | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);
@@ -592,6 +595,8 @@ function Stage(props: StageProps) {
     const point = local(event);
     pointers.current.set(event.pointerId, point);
     if (pointers.current.size === 2) {
+      // A pinch can finish with one pointer still over a changed region.
+      travel.current = Infinity;
       gesture.current = { kind: "pinch", from: [...pointers.current.values()] as [Point, Point], view: live.current.shown };
       return;
     }
@@ -612,7 +617,7 @@ function Stage(props: StageProps) {
     const point = local(event);
     pointers.current.set(event.pointerId, point);
     travel.current += Math.hypot(point.x - previous.x, point.y - previous.y);
-    // Capture once it is a drag, so a plain click still reaches the button under it.
+    // Use capture only for a drag.
     if (travel.current > 4 && !event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.setPointerCapture(event.pointerId);
     const current = gesture.current;
     const { pane: size, image: picture } = live.current;
@@ -630,6 +635,16 @@ function Stage(props: StageProps) {
   };
 
   const onPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
+    if (
+      event.type === "pointerup" && travel.current <= 4 && pointers.current.has(event.pointerId) &&
+      mode === "difference" && diff.status === "ready"
+    ) {
+      const index = regionAtPoint(diff.regions, placed, local(event), event.pointerType !== "mouse");
+      if (index !== null) {
+        props.setSelected(index);
+        setView(viewOfRegion(diff.regions[index]!, pane, image));
+      }
+    }
     pointers.current.delete(event.pointerId);
     const [rest] = [...pointers.current.values()];
     if (rest !== undefined && gesture.current?.kind === "pinch") gesture.current = { kind: "pan", last: rest };
@@ -657,7 +672,7 @@ function Stage(props: StageProps) {
   const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as Element;
     const paneElement = target.closest<HTMLElement>("[data-compare-pane]");
-    if (paneElement === null || target.closest("[data-compare-divider], button") !== null) return;
+    if (paneElement === null || target.closest("[data-compare-divider], [data-compare-marker], button") !== null) return;
     if (shown.zoom > 1.01) {
       setView(FIT_VIEW);
       return;
@@ -798,22 +813,16 @@ function Stage(props: StageProps) {
         ) : null}
         {ready?.regions.map((region, position) => {
           const pad = 3;
-          const left = placed.x + region.x * placed.scale - pad;
-          const top = placed.y + region.y * placed.scale - pad;
           const boxWidth = Math.max(12, region.width * placed.scale + pad * 2);
           const boxHeight = Math.max(12, region.height * placed.scale + pad * 2);
+          const left = placed.x + (region.x + region.width / 2) * placed.scale - boxWidth / 2;
+          const top = placed.y + (region.y + region.height / 2) * placed.scale - boxHeight / 2;
           return (
             <span key={`${region.x},${region.y}`} className="contents">
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={`Zoom to changed region ${position + 1}`}
+              <span
+                aria-hidden
+                data-compare-marker
                 title={`Region ${position + 1}: ${Math.round(region.width)}×${Math.round(region.height)} px`}
-                onClick={() => {
-                  if (travel.current > 4) return;
-                  props.setSelected(position);
-                  setView(viewOfRegion(region, pane, image));
-                }}
                 className={cn(
                   "absolute cursor-zoom-in rounded-[3px] border-[1.5px] p-0 transition-[border-color,box-shadow] duration-150 hover:shadow-[0_0_0_3px_rgb(255_0_80/0.25)]",
                   props.selected === position ? "border-foreground" : "border-[rgb(255_0_80)]",
@@ -844,7 +853,7 @@ function Stage(props: StageProps) {
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <Segmented label="View" value={mode} options={MODES} onChange={props.onMode} />
-        <div role="group" aria-label="Zoom" className="flex items-center gap-1">
+        <div role="group" aria-label="Zoom" className="flex items-center gap-1 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
           <IconButton label="Zoom out" tooltip="Zoom out (−)" disabled={!zoomed} onClick={() => zoomBy(1 / ZOOM_STEP)}>
             <Icon name="ZoomOut" aria-hidden className="size-3.5" />
           </IconButton>
@@ -939,7 +948,7 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
     return (
       <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <div className="flex min-w-[12rem] flex-1 items-center gap-2 text-xs font-normal leading-5 text-muted-foreground">
-          <span className="shrink-0">Opacity of {candidate.label}</span>
+          <span className="max-w-[50%] truncate" title={`Opacity of ${candidate.label}`}>Opacity of {candidate.label}</span>
           <Slider
             min={0}
             max={100}
@@ -951,7 +960,7 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
             onValueChange={([next]) => {
               if (next !== undefined) props.setOpacity(next);
             }}
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-1 max-md:min-h-11 pointer-coarse:min-h-11"
           />
           <span className="w-9 shrink-0 text-right tabular-nums text-foreground">{props.opacity}%</span>
         </div>
@@ -960,7 +969,7 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
           size="sm"
           pressed={props.blinking}
           onPressedChange={props.setBlinking}
-          className="h-7 shrink-0 px-2 text-xs font-normal"
+          className="h-7 shrink-0 px-2 text-xs font-normal max-md:min-h-11 pointer-coarse:min-h-11"
         >
           Blink
         </Toggle>
@@ -983,12 +992,12 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
             onValueChange={([next]) => {
               if (next !== undefined) props.setTolerance(next);
             }}
-            className="min-w-0 max-w-64 flex-1"
+            className="min-w-0 max-w-64 flex-1 max-md:min-h-11 pointer-coarse:min-h-11"
           />
           <span className="shrink-0 tabular-nums text-foreground">±{props.tolerance}</span>
           <span className="hidden shrink-0 @md:inline">of 255 per channel</span>
         </div>
-        <div className="flex h-6 min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none]">
+        <div className="flex min-h-6 min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain max-md:min-h-11 pointer-coarse:min-h-11 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {ready === null ? (
             <span className="text-xs leading-5 text-muted-foreground">{diff.status === "failed" ? `No difference: ${diff.error}` : "Finding changed regions…"}</span>
           ) : ready.regions.length === 0 ? (
@@ -1013,7 +1022,7 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
                       props.setSelected(position);
                       props.setView(viewOfRegion(region, props.pane, props.image));
                     }}
-                    className="h-6 min-w-0 shrink-0 whitespace-nowrap px-1 text-[11px] font-normal tabular-nums"
+                    className="h-6 min-w-0 shrink-0 whitespace-nowrap px-1 text-[11px] font-normal tabular-nums max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   >
                     <span className="font-semibold">{position + 1}</span> · {Math.round(region.width)}×{Math.round(region.height)}
                   </ToggleGroupItem>

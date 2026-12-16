@@ -9,7 +9,7 @@ import {
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
-import { MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
+import { LADDER_ROLES, MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
@@ -20,6 +20,8 @@ import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 /** A phone or touch screen gets 44px targets, Apple's minimum. */
 const TOUCH = "max-md:size-11 pointer-coarse:size-11";
+const RUNG_ROW = "flex-wrap gap-x-2 gap-y-1";
+const PICKER_COLUMN = "order-3 min-w-0 basis-full @xl:order-2 @xl:flex-1 @xl:basis-auto";
 
 type RoleLadder = {
   role: LadderRole;
@@ -53,13 +55,20 @@ export function CrewModelsSettings() {
     });
   return (
     <div
-      className={ladders.data === undefined ? "flex flex-col gap-3" : "flex flex-col gap-5"}
+      className="flex flex-col gap-5"
       data-bb-plugin="captain"
       data-bb-plugin-scope-captain=""
+      aria-busy={ladders.data === undefined && ladders.error === null}
     >
+      <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
+        Crew start on the first rung that can start now: Claude Code and Codex rungs need a ready
+        Account Pooler account, and every rung's provider must be available and take the role
+        preset's permission mode. A crew thread that hits a rate limit or quota before it reports
+        restarts on the next rung.
+      </p>
       {ladders.data === undefined ? (
         ladders.error === null ? (
-          [0, 1, 2].map((index) => <StillSkeleton key={index} className="h-24" />)
+          LADDER_ROLES.map((role) => <RoleSkeleton key={role} />)
         ) : (
           <ErrorAlert descriptionClassName="">
             Ladders not loaded: {ladders.error.message}
@@ -67,12 +76,6 @@ export function CrewModelsSettings() {
         )
       ) : (
         <>
-          <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
-            Crew start on the first rung that can start now: Claude Code and Codex rungs need a
-            ready Account Pooler account, and every rung's provider must be available and take the
-            role preset's permission mode. A crew thread that hits a rate limit or quota before it
-            reports restarts on the next rung.
-          </p>
           {ladders.data.roles.map((entry) => {
             const role = entry.role,
               rungs = draft[role];
@@ -102,7 +105,7 @@ export function CrewModelsSettings() {
                     <div className="flex gap-2">
                       <Button
                         disabled={pending || !ladders.data?.affectedCaptains}
-                        className="max-md:min-h-11"
+                        className={TOUCH_ROW}
                         onClick={() =>
                           void save
                             .mutate({ role, rungs })
@@ -114,7 +117,7 @@ export function CrewModelsSettings() {
                       </Button>
                       <Button
                         variant="ghost"
-                        className="max-md:min-h-11"
+                        className={TOUCH_ROW}
                         disabled={pending}
                         onClick={() => clear(role, rungs)}
                       >
@@ -131,6 +134,28 @@ export function CrewModelsSettings() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/** The default ladder has two rungs. Let the real row layout decide whether
+ * the picker sits beside the actions or below them while settings load. */
+function RoleSkeleton() {
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-2">
+      <StillSkeleton className="h-5 w-32" />
+      <ItemGroup variant="divided" className="@container">
+        {["primary", "fallback"].map((slot) => (
+          <Item key={slot} size="row" className={RUNG_ROW}>
+            <StillSkeleton className="w-14 h-4" />
+            <div className={PICKER_COLUMN}>
+              <StillSkeleton className={`h-8 w-40 max-w-full ${TOUCH_ROW}`} />
+            </div>
+            <StillSkeleton className={`order-2 ml-auto h-8 w-24 @xl:order-3 ${TOUCH_ROW}`} />
+          </Item>
+        ))}
+      </ItemGroup>
+      <StillSkeleton className={`h-8 w-24 ${TOUCH_ROW}`} />
     </div>
   );
 }
@@ -168,12 +193,13 @@ function RoleSection(props: {
       <ItemGroup variant="divided" className="@container">
         {rungs.map((rung, index) => (
           // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role, react/no-array-index-key -- ItemGroup is a div with role="list", which cannot hold an <li>; a rung is its position in the ladder, so the index is its identity.
-          <Item key={index} role="listitem" size="row" className="flex-wrap gap-x-2 gap-y-1">
+          <Item key={index} role="listitem" size="row" className={RUNG_ROW}>
             <span className="order-1 w-14 shrink-0 text-xs text-muted-foreground tabular-nums">
               Rung {index + 1}
             </span>
-            <div className="order-3 min-w-0 basis-full @xl:order-2 @xl:flex-1 @xl:basis-auto">
+            <div className={PICKER_COLUMN}>
               <ProviderModelPicker
+                className={`max-w-full ${TOUCH_ROW}`}
                 value={toPicker(rung)}
                 onChange={(value) => {
                   const next = fromPicker(value);

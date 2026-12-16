@@ -25,6 +25,7 @@ import {
   MAX_ZOOM,
   pan,
   project,
+  separatedPinZoom,
   tileZoom,
   toScreen,
   tourStep,
@@ -160,9 +161,9 @@ function Backdrop({ view, size, z }: { view: View; size: Size; z: number }) {
 
 // A shadow keeps the white number legible on the lighter day colours.
 const MARKER = "flex shrink-0 items-center justify-center rounded-full font-semibold tabular-nums text-white [text-shadow:0_0_2px_rgb(0_0_0/0.45)]";
-/** The map's joined control stacks: square, flush buttons on the map's own background. */
-const CONTROL = "size-8 rounded-none bg-background text-foreground focus-visible:ring-inset [&_[data-icon-root]]:size-4 [&_svg]:size-4";
-const TOUR_BUTTON = "h-7 gap-1 rounded-none bg-background px-2 text-foreground focus-visible:ring-inset [&_[data-icon-root]]:size-3.5";
+/** Keep the joined buttons' real boxes separate even where the map clips its children. */
+const CONTROL = "size-8 rounded-none bg-background text-foreground focus-visible:ring-inset max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-4 [&_svg]:size-4";
+const TOUR_BUTTON = "h-7 gap-1 rounded-none bg-background px-2 text-foreground focus-visible:ring-inset max-md:h-11 pointer-coarse:h-11 [&_[data-icon-root]]:size-3.5";
 
 type Gesture =
   | { readonly kind: "press"; readonly id: number; readonly x: number; readonly y: number; readonly view: View }
@@ -313,16 +314,17 @@ function PlacePhoto({ title, name, onOff }: { title: string; name: string; onOff
 }
 
 export function MapView({ props }: { props: Props }) {
-  const items = list(props.places);
-  const places = useMemo(() => readPlaces(items), [items]);
+  const places = useMemo(() => readPlaces(list(props.places)), [props.places]);
   const route = props.route === true;
   const lookups = useLookups(places);
   const dark = useDarkTheme();
   const rise = useEntrance<HTMLDivElement>(RISE);
 
   const viewport = useRef<HTMLDivElement>(null);
+  const zoomRail = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size | null>(null);
+  const [rightInset, setRightInset] = useState(0);
   const [view, setView] = useState<View | null>(null);
   /** A tile or photo answered that web lookups are off. */
   const [webOff, setWebOff] = useState(false);
@@ -335,17 +337,13 @@ export function MapView({ props }: { props: Props }) {
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<Gesture | null>(null);
 
-  const located = places.map((place) => {
+  // Panning, hovering and zooming do not change the underlying places.
+  const points = useMemo(() => places.map((place): Point | null => {
     if (place === null) return null;
-    if (place.given !== null) return place.given;
+    if (place.given !== null) return project(place.given.lat, place.given.lng);
     const result = lookups.get(lookupKey(place.name));
-    return result?.ok ? { lat: result.lat, lng: result.lng } : null;
-  });
-  const points: (Point | null)[] = located.map((at) => (at === null ? null : project(at.lat, at.lng)));
-  // Points are rebuilt every render; the key changes only when a place moves or arrives.
-  const pointsKey = JSON.stringify(points);
-  const latestPoints = useRef(points);
-  latestPoints.current = points;
+    return result?.ok ? project(result.lat, result.lng) : null;
+  }), [places, lookups]);
   const lookupsOff = [...lookups.values()].some((result) => !result.ok && result.off === true);
   const off = webOff || lookupsOff;
 
@@ -362,25 +360,31 @@ export function MapView({ props }: { props: Props }) {
   useLayoutEffect(() => {
     const element = viewport.current;
     if (element === null) return;
-    const measure = () => {
-      const rect = element.getBoundingClientRect();
-      setSize((previous) =>
-        previous !== null && previous.width === rect.width && previous.height === rect.height ? previous : { width: rect.width, height: rect.height },
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
+    const rail = zoomRail.current;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (entry.target === element) {
+          setSize((previous) => previous?.width === width && previous.height === height ? previous : { width, height });
+        } else {
+          // The rail's border box includes its touch padding. Keep a pin's
+          // radius and a 4px gap clear of the rail, inset 8px from the edge.
+          const railWidth = entry.borderBoxSize?.[0]?.inlineSize ?? width;
+          setRightInset(Math.max(0, 8 + railWidth + width / 2 + 4 - PADDING));
+        }
+      }
+    });
     observer.observe(element);
+    if (rail) observer.observe(rail, { box: "border-box" });
     return () => observer.disconnect();
   }, [off]);
 
   const fit = useCallback(
     (at: Size): View => {
-      const shown = latestPoints.current.filter((point) => point !== null);
-      return fitView(shown, at, PADDING, shown.length === 1 ? SINGLE_PLACE_ZOOM : FIT_MAX_ZOOM);
+      const shown = points.filter((point) => point !== null);
+      return fitView(shown, at, PADDING, shown.length === 1 ? SINGLE_PLACE_ZOOM : FIT_MAX_ZOOM, rightInset);
     },
-    // Refit when the places change; they are read through the ref.
-    [pointsKey],
+    [points, rightInset],
   );
 
   // Until the user moves the map, it keeps fitting the places as they arrive.
@@ -521,12 +525,12 @@ export function MapView({ props }: { props: Props }) {
     if (tour.active && at !== undefined) tour.seek(at);
   };
 
-  const focusPlace = (index: number) => {
+  const focusPlace = (index: number, minZoom = 12) => {
     const point = points[index];
     select(index);
     if (point === null || size === null || view === null) return;
     moved.current = true;
-    animateTo(clampView({ x: point.x, y: point.y, zoom: Math.max(view.zoom, 12) }, size));
+    animateTo(clampView({ x: point.x, y: point.y, zoom: Math.max(view.zoom, minZoom) }, size));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -558,13 +562,16 @@ export function MapView({ props }: { props: Props }) {
   });
   const onWebOff = useCallback(() => setWebOff(true), []);
 
-  if (items.length === 0) return <ErrorLine message="Map needs places: {name, lat?, lng?, note?, day?, wiki?}" />;
+  if (places.length === 0) return <ErrorLine message="Map needs places: {name, lat?, lng?, note?, day?, wiki?}" />;
   const unnamed = places.findIndex((place, index) => place === null && index < places.length - 1);
   const active = hovered ?? selected;
   const count = order.length;
   const number = (index: number) => (position.get(index) ?? 0) + 1;
   const color = (index: number) => dayColor(groupOf.get(index) ?? 0);
   const screen = view === null || size === null ? [] : points.map((point) => (point === null ? null : toScreen(point, view, size)));
+  // The legend describes the planned route. It belongs above the place list
+  // even before geocoding or the tour has supplied the second visible pin.
+  const routeDays = route ? groups.filter((group) => group.places.length > 1).length : 0;
   // One line per day, through the stops whose pins are down, in order.
   const routes = route
     ? groups.flatMap((group, at) => {
@@ -643,26 +650,33 @@ export function MapView({ props }: { props: Props }) {
                       aria-label={`${number(index)}. ${place.name}${place.day === null ? "" : `, ${place.day}`}`}
                       aria-pressed={selected === index}
                       onClick={() => {
-                        select(index);
+                        const target = window.matchMedia?.("(width < 48rem), (pointer: coarse)")?.matches ? 44 : 24;
+                        const zoom = view && !tour.active ? separatedPinZoom(screen, index, view.zoom, target) : null;
+                        if (view && zoom !== null && zoom > view.zoom) focusPlace(index, zoom);
+                        else select(index);
                         listRef.current?.querySelector(`[data-place="${index}"]`)?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
                       }}
-                      onPointerEnter={() => setHovered(index)}
+                      onPointerEnter={(event) => { if (event.pointerType !== "touch") setHovered(index); }}
                       onPointerLeave={() => setHovered(null)}
-                      onFocus={() => setHovered(index)}
+                      onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setHovered(index); }}
                       onBlur={() => setHovered(null)}
-                      className={cn(
-                        MARKER,
-                        "absolute left-0 top-0 size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer text-[11px] shadow-[0_1px_3px_rgb(0_0_0/0.35)] ring-2 ring-background transition-transform duration-150 focus-visible:outline-none motion-reduce:transition-none",
-                        on ? "scale-125 ring-[3px]" : "hover:scale-110",
-                      )}
-                      style={{ background: color(index) }}
+                      className="group/pin absolute left-0 top-0 grid size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full focus-visible:outline-none max-md:size-11 pointer-coarse:size-11"
                     >
-                      {number(index)}
+                      <span
+                        className={cn(
+                          MARKER,
+                          "size-6 text-[11px] shadow-sm ring-2 ring-background transition-transform duration-150 motion-reduce:transition-none",
+                          on ? "scale-125 ring-3" : "group-hover/pin:scale-110",
+                        )}
+                        style={{ background: color(index) }}
+                      >
+                        {number(index)}
+                      </span>
                     </button>
                   </div>
                 );
               })}
-              <div className="absolute right-2 top-2 flex flex-col overflow-hidden rounded-md border border-border shadow-[0_1px_2px_rgb(0_0_0/0.08)]">
+              <div ref={zoomRail} className="absolute right-2 top-2 flex flex-col overflow-hidden rounded-md border border-border bg-background shadow-xs max-md:p-1 pointer-coarse:p-1">
                 <IconButton label="Zoom in" onClick={() => zoomBy(1)} disabled={view !== null && view.zoom >= MAX_ZOOM} className={CONTROL}>
                   <Icon name="Plus" />
                 </IconButton>
@@ -674,7 +688,7 @@ export function MapView({ props }: { props: Props }) {
                 </IconButton>
               </div>
               {tour.active && tour.started ? (
-                <div className="absolute bottom-2 left-2 flex overflow-hidden rounded-md border border-border shadow-[0_1px_2px_rgb(0_0_0/0.08)]">
+                <div className="absolute bottom-2 left-2 flex overflow-hidden rounded-md border border-border bg-background shadow-xs max-md:bottom-12 max-md:p-1 pointer-coarse:bottom-12 pointer-coarse:p-1">
                   {tour.done ? null : (
                     <Button type="button" variant="ghost" size="sm" aria-label={tour.paused ? "Resume the tour" : "Pause the tour"} onClick={tour.toggle} className={cn(TOUR_BUTTON, "border-r border-border")}>
                       <Icon name={tour.paused ? "Play" : "Pause"} aria-hidden />
@@ -689,13 +703,13 @@ export function MapView({ props }: { props: Props }) {
               ) : null}
               <p className="absolute bottom-0 right-0 m-0 rounded-tl-md bg-background/85 px-1 py-0.5 text-[10px] leading-4 text-muted-foreground">
                 ©{" "}
-                <UrlLink href="https://www.openstreetmap.org/copyright" className="underline-offset-2 hover:text-foreground hover:underline">
+                <UrlLink href="https://www.openstreetmap.org/copyright" className="inline-flex touch-manipulation items-center underline-offset-2 hover:text-foreground hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
                   OpenStreetMap
                 </UrlLink>{" "}
                 contributors
               </p>
             </div>
-            {days || routes.length > 0 ? (
+            {days || routeDays > 0 ? (
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-muted-foreground">
                 {days ? (
                   <ul aria-label="Days" className="m-0 flex list-none flex-wrap items-center gap-x-3 gap-y-1 p-0">
@@ -709,8 +723,8 @@ export function MapView({ props }: { props: Props }) {
                     )}
                   </ul>
                 ) : null}
-                {routes.length === 0 ? null : (
-                  <span>{routes.length === 1 ? "The line joins the stops in order; it isn't directions." : "Each line joins a day's stops in order; they aren't directions."}</span>
+                {routeDays === 0 ? null : (
+                  <span>{routeDays === 1 ? "The line joins the stops in order; it isn't directions." : "Each line joins a day's stops in order; they aren't directions."}</span>
                 )}
               </div>
             ) : null}
@@ -754,7 +768,7 @@ export function MapView({ props }: { props: Props }) {
                         onFocus={() => setHovered(index)}
                         onBlur={() => setHovered(null)}
                         className={cn(
-                          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                          "flex w-full min-w-0 cursor-pointer touch-manipulation items-start gap-2 rounded-md px-2 py-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:min-h-11 pointer-coarse:min-h-11",
                           on ? "bg-surface-recessed" : "hover:bg-surface-recessed",
                         )}
                       >
@@ -765,16 +779,18 @@ export function MapView({ props }: { props: Props }) {
                           {number(index)}
                         </span>
                         <span className="flex min-w-0 flex-col gap-1">
-                          <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={place.name}>
-                            {place.name}
+                          <span className="flex min-w-0 items-baseline gap-2">
+                            <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={place.name}>
+                              {place.name}
+                            </span>
+                            {status === null ? null : (
+                              <span className={cn("max-w-1/2 shrink-0 truncate text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")} title={status}>{status}</span>
+                            )}
                           </span>
                           {place.note === null ? null : (
                             <span data-slot="place-description" className="text-xs leading-4 text-muted-foreground">
                               {place.note}
                             </span>
-                          )}
-                          {status === null ? null : (
-                            <span className={cn("truncate text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")} title={status}>{status}</span>
                           )}
                         </span>
                       </button>

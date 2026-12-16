@@ -429,7 +429,7 @@ function ButtonView({ props }: { props: Props }) {
           }
         }}
         className={cn(
-          "w-fit max-w-full gap-1 text-[13px]",
+          "w-fit max-w-full gap-1 text-[13px] max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
           !filled && "bg-background text-foreground",
           pressed && "ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background",
           pressed && !filled && "border-transparent bg-surface-recessed",

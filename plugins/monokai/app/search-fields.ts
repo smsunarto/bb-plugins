@@ -41,7 +41,7 @@ const list = (selectors: string[]) => selectors.join(",\n");
 export const SEARCH_FIELDS_CSS = `
 ${list(FIELDS)} {
   height: 2.25rem;
-  border: var(--hairline-width, 1px) solid var(--input);
+  border: var(--hairline-width, 1px) solid var(--input, transparent);
   border-radius: var(--radius-md, 0.375rem);
   background: var(--control-background, transparent);
   font-size: var(--text-sm, 0.8125rem);
@@ -90,10 +90,10 @@ ${list([
   box-shadow: none;
   font-size: inherit;
 }
-@media (width < 48rem) and (pointer: coarse) {
+@media (width < 48rem), (pointer: coarse) {
   ${list(FIELDS)} {
     height: 2.75rem;
-    font-size: var(--text-base, 1rem);
+    font-size: max(16px, var(--text-base, 1rem));
   }
 }
 `;

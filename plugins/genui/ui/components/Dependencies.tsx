@@ -121,7 +121,7 @@ function PackageName({ name, url }: { name: string; url: string | null }) {
   const label = <span className="min-w-0 truncate font-mono text-[12.5px] leading-5 text-foreground" title={name}>{name}</span>;
   if (url === null) return <span className="flex min-w-0" title={name}>{label}</span>;
   return (
-    <UrlLink href={url} title={`Open ${name}'s page`} className={cn("flex min-w-0 rounded-sm no-underline hover:underline hover:underline-offset-2", FOCUS_RING)}>
+    <UrlLink href={url} title={`Open ${name}'s page`} className={cn("flex min-w-0 items-center rounded-sm no-underline hover:underline hover:underline-offset-2 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 touch-manipulation", FOCUS_RING)}>
       {label}
     </UrlLink>
   );
@@ -177,7 +177,7 @@ function MoreButton({ rest, noun, onClick }: { rest: number; noun: string; onCli
       variant="link"
       size="sm"
       onClick={onClick}
-      className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground pl-[22px]"
+      className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 pl-[22px]"
     >
       Show {formatNumber(rest)} more {noun}
     </BaseButton>
@@ -246,7 +246,7 @@ function VulnerableRow({ item }: { item: VulnerablePackage }) {
               aria-expanded={open}
               aria-controls={`${id}-advisories`}
               onClick={() => setOpen((value) => !value)}
-              className={cn("group flex w-full min-w-0 cursor-pointer flex-col rounded-md py-1 text-left", FOCUS_RING)}
+              className={cn("group flex w-full min-w-0 cursor-pointer flex-col rounded-md py-1 text-left justify-center max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
             >
               {header}
             </button>
@@ -289,6 +289,20 @@ function VulnerableRow({ item }: { item: VulnerablePackage }) {
   );
 }
 
+/** Use the column width to choose one or two rows independently of font metrics. */
+function ReportHeading({ title, source }: { title: string; source: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-x-2 @min-[24rem]:flex-row @min-[24rem]:items-baseline">
+      <h4 className="m-0 max-w-full shrink-0 truncate text-[13px] font-semibold leading-5 text-foreground" title={title}>
+        {title}
+      </h4>
+      {source === "" ? null : (
+        <span className="min-w-0 truncate text-xs leading-5 text-muted-foreground" title={source}>{source}</span>
+      )}
+    </div>
+  );
+}
+
 function Vulnerabilities({ report }: { report: DependencyReport }) {
   const [shown, setShown] = useState(ROW_PAGE);
   const total = SEVERITIES.reduce((sum, severity) => sum + report.severities[severity], 0);
@@ -296,13 +310,10 @@ function Vulnerabilities({ report }: { report: DependencyReport }) {
   const label = `${formatNumber(total)} ${total === 1 ? "vulnerability" : "vulnerabilities"}`;
   return (
     <section aria-label="Vulnerabilities" className="flex min-w-0 flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <h4 className="m-0 shrink-0 text-[13px] font-semibold leading-5 text-foreground">{label}</h4>
-        <span className="min-w-0 truncate text-xs leading-5 text-muted-foreground">
-          {report.auditSource}
-          {report.scanned === null ? "" : ` · ${formatNumber(report.scanned)} dependencies scanned`}
-        </span>
-      </div>
+      <ReportHeading
+        title={label}
+        source={[report.auditSource, report.scanned === null ? null : `${formatNumber(report.scanned)} dependencies scanned`].filter(Boolean).join(" · ")}
+      />
       <Strip
         label={SEVERITIES.filter((severity) => report.severities[severity] > 0).map((severity) => `${report.severities[severity]} ${severity}`).join(", ")}
         parts={SEVERITIES.map((severity) => ({
@@ -411,7 +422,7 @@ function Group({ group, defaultOpen }: { group: OutdatedGroup; defaultOpen: bool
         <CollapsibleTrigger
           id={`${id}-group`}
           aria-controls={`${id}-packages`}
-          className={cn("group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-xs leading-5", FOCUS_RING)}
+          className={cn("group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-xs leading-5 max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
         >
           <Chevron open={open} />
           <span aria-hidden className={cn("size-2 shrink-0 rounded-full", GROUP_FILL[group.key])} />
@@ -446,14 +457,10 @@ function Outdated({ report }: { report: DependencyReport }) {
   const openAll = count <= 30;
   return (
     <section aria-label="Outdated packages" className="flex min-w-0 flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <h4 className="m-0 shrink-0 text-[13px] font-semibold leading-5 text-foreground">
-          {formatNumber(count)} outdated {count === 1 ? "package" : "packages"}
-        </h4>
-        <span className="min-w-0 truncate text-xs leading-5 text-muted-foreground">
-          {[source, typed ? `${formatNumber(count - dev)} prod · ${formatNumber(dev)} dev` : null].filter((part) => part !== null).join(" · ")}
-        </span>
-      </div>
+      <ReportHeading
+        title={`${formatNumber(count)} outdated ${count === 1 ? "package" : "packages"}`}
+        source={[source, typed ? `${formatNumber(count - dev)} prod · ${formatNumber(dev)} dev` : null].filter(Boolean).join(" · ")}
+      />
       <Strip
         label={groups.map((group) => `${group.packages.length} ${GROUP_LABEL[group.key].toLowerCase()}`).join(", ")}
         parts={groups.map((group) => ({
@@ -501,7 +508,7 @@ export function Dependencies({ props }: { props: Props }) {
   ];
   const empty = report.outdated.length === 0 && !vulnerable;
   const body = (
-    <div ref={fade} className="flex min-w-0 flex-col gap-4">
+    <div ref={fade} className="@container flex min-w-0 flex-col gap-4">
       {vulnerable || audited ? (
         vulnerable ? (
           <Vulnerabilities report={report} />
