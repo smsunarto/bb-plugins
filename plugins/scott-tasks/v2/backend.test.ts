@@ -2849,3 +2849,31 @@ test("watches reuse version until explicit probe, transport loss or new feed", a
   expect(await poll()).toMatchObject({ ok: true });
   expect(count()).toBe(4);
 });
+
+test("native version mismatch invalidates the next RPC watch", async () => {
+  const { warm, call, run, setIncompatible } = native();
+  const poll = () => call(wireName("watchChanges"), watch);
+  await warm();
+  expect(await poll()).toMatchObject({ ok: true });
+  setIncompatible(true);
+  expect(await run("project", "list")).toMatchObject({
+    exitCode: 1,
+    stderr: expect.stringContaining("incompatible"),
+  });
+  expect(await poll()).toMatchObject({ error: { code: "incompatible" } });
+  setIncompatible(false);
+  expect(await poll()).toMatchObject({ ok: true });
+});
+
+test("native transport failure after negotiation forces one RPC recheck", async () => {
+  const { warm, call, run, calls, replies } = native();
+  const poll = () => call(wireName("watchChanges"), watch);
+  await warm();
+  expect(await poll()).toMatchObject({ ok: true });
+  replies.dataWorkspaces = Error("offline");
+  expect((await run("project", "list")).exitCode).toBe(1);
+  calls.length = 0;
+  expect(await poll()).toMatchObject({ ok: true });
+  expect(await poll()).toMatchObject({ ok: true });
+  expect(calls.filter((c) => c.method === "dataVersion")).toHaveLength(1);
+});

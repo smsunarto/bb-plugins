@@ -27,9 +27,12 @@ export function runner(bb: BbPluginApi, domain: TasksDomain, current: () => Cach
         AbortSignal.timeout(60000),
         ...(ctx.signal ? [ctx.signal] : []),
       ]);
-      const d = new Data(bb, signal);
+      const d = new Data(bb, signal, undefined, cache.invalidateVersion);
       try {
-        if ((await d.call("dataVersion", {})) !== "1.1") fail("incompatible");
+        if ((await d.call("dataVersion", {})) !== "1.1") {
+          cache.invalidateVersion();
+          fail("incompatible");
+        }
         const result = await action(
           new Session(cache, d, ctx, (machine) => resolveClientMachine(bb, domain, machine, ctx)),
         );
