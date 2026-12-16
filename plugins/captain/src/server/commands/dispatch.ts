@@ -60,6 +60,7 @@ type Plan = {
   listProjects: () => Promise<TasksProject[]>;
 };
 type Flags = {
+  neutralAttachmentIds: readonly string[];
   issue?: string | undefined;
   again: boolean;
   dryRun: boolean;
@@ -102,6 +103,12 @@ export function dispatchCommand(deps: CommandDeps) {
         placeholder: "role",
         description: "Implement or Review; comma-separate roles that do not depend on each other",
       },
+      "neutral-attachment": {
+        type: "string",
+        repeatable: true,
+        placeholder: "id",
+        description: "Include this neutral task fixture in a fresh Review prompt (repeat for more)",
+      },
       "base-branch": {
         type: "string",
         placeholder: "ref",
@@ -134,6 +141,7 @@ export function dispatchCommand(deps: CommandDeps) {
       return guard("captain dispatch", options.json, async () => {
         const targets = batchTargets(positionals.task, options.issue);
         const flags: Flags = {
+          neutralAttachmentIds: options["neutral-attachment"],
           issue: options.issue,
           again: options.again,
           dryRun: options["dry-run"],
@@ -467,6 +475,7 @@ async function dispatchUnit(
       spec: choice.spec,
       defaults,
       baseBranch: unit.baseBranch,
+      neutralAttachmentIds: flags.neutralAttachmentIds,
       known: new Set(crew.map((member) => member.thread.id)),
       cache: plan.reader,
       listProjects: plan.listProjects,

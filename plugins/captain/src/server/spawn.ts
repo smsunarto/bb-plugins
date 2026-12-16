@@ -66,7 +66,13 @@ const RECONCILE_CONCURRENCY = 2;
 export const crewThreadTitle = (task: Pick<TasksTask, "key" | "title">): string =>
   truncateToWidth(`${task.key} · ${task.title}`, MAX_CREW_THREAD_TITLE_WIDTH);
 
-export type SeedPromptInput = {
+type SeedOptions = {
+  role: LadderRole;
+  neutralAttachmentIds?: readonly string[];
+  baseBranch?: string;
+};
+
+export type SeedPromptInput = SeedOptions & {
   task: Pick<TasksTask, "key" | "title" | "description">;
   project: Pick<TasksProject, "name" | "linkedBbProjectId">;
   subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[];
@@ -83,6 +89,12 @@ const joinOrNone = <T>(items: readonly T[], fmt: (item: T) => string, sep = "\n"
 
 /** Build the first prompt of a crew thread. */
 export function buildSeedPrompt(input: SeedPromptInput): string {
+  const review = input.role === "review";
+  const attachments = review
+    ? input.attachments.filter(
+        (a) => a.commentId == null && input.neutralAttachmentIds?.includes(a.id),
+      )
+    : input.attachments;
   const sections: [string, string][] = [
     ["Description", (input.task.description ?? "").trim() || "No description provided."],
     [
@@ -93,12 +105,19 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     [
       "Attachments",
       joinOrNone(
-        input.attachments,
+        attachments,
         (a) =>
           `- ${a.fileName} · ${a.id}${a.commentId ? " (comment " + a.commentId + ")" : ""}\n  Fetch with: bb tasks attachment get ${a.id} --out <path>`,
       ),
     ],
-    [
+  ];
+  if (review) {
+    sections.push([
+      "Review checkout",
+      `- Environment: $BB_ENVIRONMENT_ID\n- Worktree base: ${input.baseBranch ?? "project default"}`,
+    ]);
+  } else {
+    sections.push([
       "Recent comments",
       joinOrNone(
         input.recentComments,
@@ -106,13 +125,15 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
           `### ${c.authorName} · ${c.kind}${c.parentId === undefined ? "" : ` · ${c.threadId ?? "external"} · ${c.id}${c.parentId ? " reply to " + c.parentId : ""}`} · ${c.createdAt ?? ""}\n\n${c.body}${c.parentId === undefined ? "" : (c.attachments ?? []).map((a) => "\n- " + a.fileName + " · " + a.id).join("")}`,
         "\n\n",
       ),
-    ],
+    ]);
+  }
+  sections.push(
     ["Report-back contract", input.reportContract.trim()],
     ["Preset instructions", input.presetInstructions.trim()],
     ["Additional instructions", input.extraInstructions?.trim() ?? ""],
-  ];
+  );
   const body = sections
-    .filter(([, text], idx) => idx < 5 || text !== "")
+    .filter(([, text]) => text !== "")
     .map(([title, text]) => `## ${title}\n\n${text}`);
   return `# ${input.task.key} · ${input.task.title}\n\n${body.join("\n\n")}\n`;
 }
@@ -383,15 +404,22 @@ function requireCaptainRepo(captain: Captain, taskKey: string, projectId?: strin
 async function readSpawnContext(
   deps: Pick<SpawnDeps, "tasks">,
   expectedRepo: Repo,
-  input: { taskId: string; task?: TasksTask; listProjects?: () => Promise<TasksProject[]> },
+  input: SeedOptions & {
+    taskId: string;
+    task?: TasksTask;
+    listProjects?: () => Promise<TasksProject[]>;
+  },
 ) {
-  const files = await deps.tasks.allAttachments?.(input.taskId);
+  const review = input.role === "review";
+  const files = review ? undefined : await deps.tasks.allAttachments?.(input.taskId);
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
     input.task ?? deps.tasks.getTask(input.taskId),
     input.listProjects?.() ?? deps.tasks.listProjects(),
     deps.tasks.listSubtasks(input.taskId),
-    files?.filter((a) => !a.commentId) ?? deps.tasks.listAttachments(input.taskId),
-    deps.tasks.listComments(input.taskId, undefined, files),
+    review && !input.neutralAttachmentIds?.length
+      ? []
+      : (files?.filter((a) => !a.commentId) ?? deps.tasks.listAttachments(input.taskId)),
+    review ? [] : deps.tasks.listComments(input.taskId, undefined, files),
   ]);
   if (task === null) throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
   const { project, linkedBbProjectId } = verifyOwnedProject(expectedRepo, task, projects);
@@ -400,7 +428,7 @@ async function readSpawnContext(
     project,
     linkedBbProjectId,
     subtasks,
-    attachments: collectAttachments(taskAttachments, comments),
+    attachments: review ? taskAttachments : collectAttachments(taskAttachments, comments),
     recentComments: comments.slice(-5),
   };
 }
@@ -782,6 +810,7 @@ export async function spawnCrew(
     /** Validated task from `dispatch`, avoiding a redundant `getTask` RPC. */
     task?: TasksTask;
     role: LadderRole;
+    neutralAttachmentIds?: readonly string[];
     rung: number;
     spec: Rung;
     defaults: RoleExecutionDefaults;
@@ -809,6 +838,8 @@ export async function spawnCrew(
   try {
     const [contextResult, envResult] = await Promise.allSettled([
       readSpawnContext(deps, repo, {
+        role: start.role,
+        neutralAttachmentIds: start.neutralAttachmentIds,
         taskId: start.taskId,
         task: start.task,
         listProjects: start.listProjects,
@@ -843,6 +874,9 @@ export async function spawnCrew(
           title: crewThreadTitle(context.task),
           prompt: buildSeedPrompt({
             ...context,
+            role: start.role,
+            neutralAttachmentIds: start.neutralAttachmentIds,
+            baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
             presetInstructions: start.defaults.instructions,
             extraInstructions: roleContract(deps, start.role),
             reportContract: deps.files.read("report"),

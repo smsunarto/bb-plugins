@@ -168,7 +168,7 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
 describe("issue table invariants: concurrency, adoption, unchanged reads, and changed-since", () => {
   test("a read captured before a re-bind does not revert it, and the re-bind resets live status and rung", async () => {
     const { host, dispatchOne, expectBinding, attachChild } = await issuesHost();
-    attachChild("thr_side", "Captain Implement · 2");
+    attachChild("thr_side", "Captain Review · 2");
     host.tasks.taskThreads[0]!.liveStatus = "completed";
     await host.server.issues.read(["thr_side"]);
     expectBinding("thr_side", { rung: 2 });
@@ -180,12 +180,12 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
     const pending = host.server.issues.read(["thr_side"]);
     await vi.waitFor(() => expect(snaps()).toBe(before + 1));
     host.crewSnapshotHold.afterCapture = null;
-    expect(await dispatchOne("Review", ["--thread", "thr_side"])).toBe("thr_side");
+    expect(await dispatchOne("Implement", ["--thread", "thr_side"])).toBe("thr_side");
     held.resolve();
     await pending;
     expectBinding("thr_side", {
-      presetName: "Review",
-      role: "review",
+      presetName: "Implement",
+      role: "implement",
       rung: null,
       liveStatus: null,
     });

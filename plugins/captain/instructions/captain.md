@@ -64,6 +64,7 @@ A wake line reads `[tasks] <key> <first line> · <thread> <role>`, sent by `bb c
 
 - The report's full body and attachments: `bb captain task show <key> --json`, its last `comments` entry. The text table cuts bodies to one line. Fetch only the files the report lists on its `Attachments:` line, with `bb tasks attachment get <id> --out <path>`; older task attachments may belong to an earlier report.
 - The crew's checkout: `bb thread show <thread> --json` gives `.environment.path` and `.environment.branchName`. Read commits there with `git -C <path> log --oneline <target>..HEAD`, and run the brief's checks there.
+- Compare Implement's repo inventory with `bb environment repos <environment id> --json` using `.environment.id` from that thread. Check each repo for changes and send omissions back to Implement before Review. Keep the report out of Review.
 - The task's state: `bb captain status` for its row, verdict and recorded head.
 - Check inline when that is one or two calls; otherwise hand the check to a background subagent with the brief's done-means, the path and the branch.
 - Before calling crew behavior a rule break, read what the task's brief (especially `Remote:` and `Rules`) actually told them.

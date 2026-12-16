@@ -1,3 +1,4 @@
+import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test } from "vitest";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import { captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
@@ -640,3 +641,92 @@ describe("moving crew between Captains and the adoption goal", () => {
     });
   });
 });
+
+test.each(["same thread", "other thread", "comments"])(
+  "Review adoption refuses %s history before CLI or menu writes",
+  async (history) => {
+    const s = await adoptHost();
+    const key = EXISTING.key;
+    if (history === "comments") {
+      s.host.tasks.comments.push({
+        id: "01JCMT00000000000000000001",
+        taskId: s.host.tasks.tasks[0]!.id,
+        body: "Final: claims",
+        authorName: "Worker",
+        source: "agent",
+        threadId: "thr_old",
+        notifyParent: false,
+        delivery: { state: "delivered" },
+        createdAt: "2026-07-15T17:01:00.000Z",
+      });
+    } else if (history === "same thread") await s.dispatchSideOk();
+    else expect((await s.cli(["dispatch", key, "--role", "Implement"])).exitCode).toBe(0);
+    const writes = () => [
+      s.host.sdkCalls("threads.update").length,
+      s.host.sdkCalls("threads.updatePluginMetadata").length,
+      taskCalls(s.host, "taskThreadsAttach").length,
+      taskCalls(s.host, "taskThreadsDetach").length,
+      s.sideRole(),
+      s.host.server.store.pendingAdoption("thr_side", s.captainId),
+    ];
+    const before = writes();
+    const cli = await s.dispatchSide(key, "Review", s.captainId, ["--again"]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stdout + cli.stderr).toContain("bb captain dispatch BBPLUGINS-1 --role Review");
+    expect((await s.adopt({ role: "review", task: EXISTING })).ok).toBe(false);
+    expect(writes()).toEqual(before);
+  },
+);
+
+test.each(["implement", "review"])("native new task %s", async (role) => {
+  const { host, adopt, v2 } = await v2Session({ clearCalls: true });
+  host.addThread({ id: "thr_side", status: "idle", title: "Side" });
+  const result = await adopt(
+    "thr_side",
+    { kind: "new", projectKey: "BBP", title: "Side" },
+    { role },
+  );
+  expect(result).toMatchObject({ ok: true });
+  if (role === "review") {
+    expect(v2.calls).toContain("v2ListComments");
+    expect(v2.calls).not.toContain("v2ListAttachments");
+  }
+});
+test.each(["implement", "review"])("retry after failed attach %s", async (role) => {
+  const s = await adoptHost();
+  await s.failAttach({ task: EXISTING, role });
+  await s.adoptOk({ task: EXISTING, role });
+});
+test.each(["implement", "review"])("move back as %s", async (role) => {
+  const { dispatch, v2, host, captainId, adopt, store } = await v2Session();
+  v2.comments = [];
+  v2.attachments.clear();
+  const id = await dispatch("BBP-3");
+  const next = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
+  expect(
+    await adopt(id, { kind: "existing", key: "BBP-4" }, { captainId: next, moveFrom: captainId }),
+  ).toMatchObject({ ok: true });
+  expect(store.threadsOnIssue(uuid(3))).toEqual([]);
+  expect(store.threadsOnIssue(uuid(3), { includeDetached: true })).toMatchObject([
+    { threadId: id, role: "implement", liveStatus: "detached" },
+  ]);
+  const res = await adopt(id, { kind: "existing", key: "BBP-3" }, { role, moveFrom: next });
+  expect(res).toMatchObject({ ok: role === "implement" });
+  if (role === "implement") {
+    expect(store.threadsOnIssue(uuid(3))).toMatchObject([{ threadId: id, role, liveStatus: null }]);
+    expect(store.threadsOnIssue(uuid(4))).toEqual([]);
+  } else {
+    expect(res).toMatchObject({ blockers: [{ fix: "bb captain dispatch BBP-3 --role Review" }] });
+    expect(store.threadsOnIssue(uuid(4))).toMatchObject([{ threadId: id, captainId: next }]);
+  }
+});
+test.each(["Implementation audit", "Captain Implement · 2"])(
+  "Review adoption checks the exact role of preset %s",
+  async (preset) => {
+    const s = await adoptHost();
+    s.host.addThread({ id: "thr_extra", status: "idle" });
+    s.host.attach(s.host.tasks.tasks[0]!.id, "thr_extra", preset);
+    const r = await s.adopt({ task: EXISTING, role: "review" });
+    expect(r).toMatchObject({ ok: preset === "Implementation audit" });
+  },
+);
