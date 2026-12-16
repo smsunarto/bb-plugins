@@ -140,6 +140,7 @@ export class Data {
     readonly bb: BbPluginApi,
     readonly signal: AbortSignal,
     readonly background?: boolean,
+    readonly invalidateVersion?: () => void,
   ) {}
   async call<K extends keyof typeof values>(
     method: K,
@@ -159,7 +160,10 @@ export class Data {
         outputSchema: response,
         signal: this.signal,
       })
-      .catch(() => fail(write ? "unknown_outcome" : "unavailable", null, write));
+      .catch(() => {
+        this.invalidateVersion?.();
+        fail(write ? "unknown_outcome" : "unavailable", null, write);
+      });
     this.signal.throwIfAborted();
     if (!result.ok) {
       if (result.code === "missing_grant") {
@@ -172,7 +176,10 @@ export class Data {
       fail(code ?? "invalid_response", result.retryAfterMs, unknown);
     }
     const parsed = values[method].safeParse(result.value);
-    if (!parsed.success) fail(write ? "unknown_outcome" : "invalid_response", null, write);
+    if (!parsed.success) {
+      this.invalidateVersion?.();
+      fail(write ? "unknown_outcome" : "invalid_response", null, write);
+    }
     return parsed.data as z.output<(typeof values)[K]>;
   }
   async delegateWorkspaces() {

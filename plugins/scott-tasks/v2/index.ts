@@ -45,11 +45,16 @@ export function registerV2(bb: BbPluginApi) {
       current.stop.signal,
       ctx.experimental_signal,
     ]);
-    const d = new Data(bb, signal);
+    const d = new Data(bb, signal, undefined, current.invalidateVersion);
     const execute = async () => {
       const parsed = contract[m].input.safeParse(raw);
       if (!parsed.success) fail("invalid_input");
-      if ((await d.call("dataVersion", {})) !== "1.1") fail("incompatible");
+      if (m === "version" || !current.version.verified) {
+        current.invalidateVersion();
+        const version = current.version;
+        if ((await d.call("dataVersion", {})) !== "1.1") fail("incompatible");
+        version.verified = true;
+      }
       if (m === "version") {
         const delegation = await d.delegateWorkspaces().catch(() => undefined);
         return {

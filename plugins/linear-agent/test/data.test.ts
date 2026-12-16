@@ -126,14 +126,13 @@ const samples = {
 } satisfies {
   [K in Exclude<keyof typeof dataContract, "dataWorkspaces" | "dataVersion">]: DataInput<K>;
 };
-test.each(Object.keys(samples) as (keyof typeof samples)[])(
-  "%s refuses missing grant",
-  async (name) => {
-    const { call, calls } = await setup({ organization: { id: "other" } });
-    expect(await call(name, samples[name])).toMatchObject({ ok: false, code: "missing_grant" });
-    expect(calls).toHaveLength(1);
-  },
-);
+test.each(
+  (Object.keys(samples) as (keyof typeof samples)[]).filter((name) => name !== "dataSubscribe"),
+)("%s refuses missing grant", async (name) => {
+  const { call, calls } = await setup({ organization: { id: "other" } });
+  expect(await call(name, samples[name])).toMatchObject({ ok: false, code: "missing_grant" });
+  expect(calls).toHaveLength(1);
+});
 test("SDK clients and unknown installations never contact Linear", async () => {
   const { call, harness, calls } = await setup();
   expect(await harness.behavior.callRpc("dataIssue", get)).toMatchObject({ code: "missing_grant" });
@@ -1617,3 +1616,35 @@ test("delegate evidence starts after the probe boundary and includes session-onl
     ],
   });
 });
+test("subscription validates local installation and read scope without GraphQL", async () => {
+  const { store, calls, call } = await setup();
+  for (let i = 0; i < 2; i++) expect(await call("dataSubscribe", org)).toMatchObject({ ok: true });
+  expect(await call("dataSubscribe", { organizationId: "other" })).toMatchObject({
+    code: "uninstalled",
+  });
+  store.putInstallation({ ...store.installation(org.organizationId)!, scope: "write" }, T0);
+  expect(await call("dataSubscribe", org)).toMatchObject({ code: "missing_grant" });
+  expect(calls).toHaveLength(0);
+});
+
+test.each([true, false])(
+  "only failure before response reduces maximum complexity (abort %s)",
+  async (abort) => {
+    const { call, calls } = await setup(
+      abort ? new DOMException("timeout", "AbortError") : new Response("bad json"),
+    );
+    const gate = new RateGate({ load: () => null, save: () => {} });
+    const admit = gate.admitData.bind(gate);
+    // Leave room for one maximum request plus a 500 point fallback.
+    for (let n = 0; n < 199; n++) {
+      const record = admit(org.organizationId, T0 - (199 - n) * 1000, true);
+      if (typeof record === "number") throw Error();
+      record(new Headers({ "x-complexity": n === 0 ? "9500" : "10000" }));
+    }
+    using spy = vi.spyOn(RateGate.prototype, "admitData").mockImplementation(admit);
+    expect(await call("dataIssue", get)).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(1);
+    expect(spy).toHaveBeenCalledOnce();
+    expect(typeof admit(org.organizationId, T0 + 1000, true)).toBe(abort ? "function" : "number");
+  },
+);
