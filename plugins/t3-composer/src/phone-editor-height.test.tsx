@@ -1,3 +1,4 @@
+import { fireEvent } from "@testing-library/react";
 // @vitest-environment jsdom
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +52,7 @@ function mockDevice(device: Device) {
 }
 
 async function mountThreadComposer(text = "") {
+  const run = vi.fn();
   const input: ExperimentalComposerInput = {
     surface: "thread",
     executionControls: null,
@@ -63,7 +65,7 @@ async function mountThreadComposer(text = "") {
         kind: "send",
         requiresInput: true,
         shortcut: { label: "Enter", ariaKeyshortcuts: "Enter" },
-        run: vi.fn(),
+        run,
       },
       modifier: null,
       showModifierInMenu: false,
@@ -106,7 +108,7 @@ async function mountThreadComposer(text = "") {
   const editor = slot.container.querySelector<HTMLElement>(EDITOR);
   const proseMirror = slot.container.querySelector<HTMLElement>(PROSE_MIRROR);
   if (!editor || !proseMirror) throw new Error("The composer rendered no editor");
-  return { slot, editor, proseMirror };
+  return { slot, editor, proseMirror, run };
 }
 
 describe("the thread editor enterkeyhint by device", () => {
@@ -120,6 +122,29 @@ describe("the thread editor enterkeyhint by device", () => {
     document.documentElement.classList.remove("dark");
   });
 
+  it.each(["ctrlKey", "metaKey"])(
+    "falls back to primary submit for %s+Enter on touch",
+    async (modifier) => {
+      mockDevice(PHONE);
+      const { slot, proseMirror, run } = await mountThreadComposer("Follow up");
+      try {
+        act(() => proseMirror.focus());
+        fireEvent.keyDown(proseMirror, {
+          key: "Enter",
+          code: "Enter",
+          isComposing: true,
+          [modifier]: true,
+        });
+        expect(run).not.toHaveBeenCalled();
+        expect(
+          fireEvent.keyDown(proseMirror, { key: "Enter", code: "Enter", [modifier]: true }),
+        ).toBe(false);
+        expect(run).toHaveBeenCalledOnce();
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
   it.each([PHONE, TABLET].map((device) => [device.name, device] as const))(
     'uses enterkeyhint="enter" on a %s',
     async (_name, device) => {

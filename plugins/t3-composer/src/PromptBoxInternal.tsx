@@ -1,3 +1,4 @@
+import { UploadOrder, placeBeforeLaterPicks } from "./upload-order";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -39,7 +40,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  commandPillDismissedRangeEnd,
+  pillDismissedRangeEnd,
   findActiveTrigger,
   type TypeaheadTrigger,
 } from "./mentions/find-active-trigger";
@@ -524,7 +525,7 @@ export function PromptBoxInternal({
   const mentionGroups = mentionSearch.groups;
   const commandGroups = commandSearch.groups;
   const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<string | null>(null);
-  const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
+  const [expandedImagePath, setExpandedImagePath] = useState<string | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
   const {
@@ -537,6 +538,7 @@ export function PromptBoxInternal({
     playVoiceCompletionTransition,
   } = useVoiceActionTransition(voice);
   const composerKey = composer.key;
+  const uploadOrder = useMemo(() => new UploadOrder(composerKey), [composerKey]);
   const composerInputLocked = renderer.inputLocked;
   const suggestionThreadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const { suggestion: offeredPromptSuggestion, dismiss: dismissPromptSuggestion } =
@@ -642,7 +644,7 @@ export function PromptBoxInternal({
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: null,
-        draftKey: attachmentDraftKeyRef.current,
+        draftKey: uploadOrder.draftKey,
         positions: [],
         present: true,
       };
@@ -652,13 +654,28 @@ export function PromptBoxInternal({
         if (recordHistory) recordHistory(id, currentEditor);
         else recordAttachmentHistory(currentEditor.view, id, true);
       }
-      void attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then((added) => {
-        entry.attachments = added;
-        if (!entry.present) removeHistoryAttachments(entry, added);
-        return undefined;
-      });
+      const picks = withUniqueAttachmentNames(files, attachmentNamesRef.current);
+      const finish = uploadOrder.start(picks);
+      void attach(picks).then(
+        (added) => {
+          const following = finish(added);
+          if (
+            entry.present &&
+            added.length &&
+            following.length &&
+            entry.draftKey === attachmentDraftKeyRef.current
+          )
+            onUpdateAttachmentsRef.current?.((current) =>
+              placeBeforeLaterPicks(current, added, following),
+            );
+          entry.attachments = added;
+          if (!entry.present) removeHistoryAttachments(entry, added);
+          return undefined;
+        },
+        () => finish([]),
+      );
     },
-    [removeHistoryAttachments],
+    [removeHistoryAttachments, uploadOrder],
   );
 
   const removeAttachment = useCallback(
@@ -1367,6 +1384,7 @@ export function PromptBoxInternal({
       if (!currentEditor || activeTrigger?.kind !== "mention") return;
 
       const replacement = item.text.trim();
+      const trailingText = mentionPillTrailingText(currentEditor.state.doc, activeTrigger.to);
       insertPromptMentionPill({
         editor: currentEditor,
         range: { from: activeTrigger.from, to: activeTrigger.to },
@@ -1378,10 +1396,10 @@ export function PromptBoxInternal({
               : `${activeTrigger.char}${replacement}`,
           },
         ],
-        trailingText: mentionPillTrailingText(currentEditor.state.doc, activeTrigger.to),
+        trailingText,
         dismissedTrigger: {
           start: activeTrigger.from,
-          end: activeTrigger.from + 2,
+          end: pillDismissedRangeEnd({ triggerPosition: activeTrigger.from, trailingText }),
           hasLeftRange: false,
           reopenBeforeOffset: null,
         },
@@ -1416,7 +1434,7 @@ export function PromptBoxInternal({
         trailingText,
         dismissedTrigger: {
           start: activeTrigger.from,
-          end: commandPillDismissedRangeEnd({
+          end: pillDismissedRangeEnd({
             triggerPosition: activeTrigger.from,
             trailingText,
           }),
@@ -2110,10 +2128,10 @@ export function PromptBoxInternal({
           <div data-promptbox-expanded-only="" inert={showVoiceActionGroup ? true : undefined}>
             <AttachmentPreview
               attachments={attachments}
-              pendingUploads={pendingUploads}
+              pendingUploads={uploadOrder.previews(pendingUploads)}
               attachmentProjectId={attachmentProjectId}
-              expandedImageIndex={expandedImageIndex}
-              onExpandedImageIndexChange={setExpandedImageIndex}
+              expandedImagePath={expandedImagePath}
+              onExpandedImagePathChange={setExpandedImagePath}
               onRemoveAttachment={onUpdateAttachments ? removeAttachment : undefined}
             />
             {attachmentError ? (
