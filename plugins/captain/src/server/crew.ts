@@ -1,3 +1,4 @@
+import { problem } from "./native-snapshots.ts";
 import { projectId as nativeProjectId } from "./native-bindings.ts";
 import { repoKey } from "./store/captains.ts";
 import { z } from "zod";
@@ -294,10 +295,36 @@ export function crewOnTask(
 
 export const TASKS_FIX = "bb plugin list; enable it with bb plugin enable scott-tasks";
 
+function tasksFix(error: TasksError): string {
+  if (error.timedOut) return "check whether the operation completed before retrying shortly";
+  switch (problem(error)) {
+    case "warming":
+    case "rate_limited": {
+      const delay = (error.cause as { retryAfterMs?: unknown }).retryAfterMs;
+      return typeof delay === "number" ? `retry after ${delay} ms` : "retry shortly";
+    }
+    case "offline":
+      return "check the Linear connection and retry shortly";
+    case "timeout":
+      return "retry shortly";
+    case "unauthorized":
+    case "scope_mismatch":
+      return "check the Linear team grant and rebind with bb captain repo bind";
+    case "wrong_team":
+      return "bind the correct Linear team with bb captain repo bind";
+    case "invalid_state_map":
+      return "fix the Linear team workflow states and retry";
+    case "incompatible":
+      return "run bb plugin reload scott-tasks and bb plugin reload captain";
+    default:
+      return TASKS_FIX;
+  }
+}
+
 /** A Tasks failure as a blocker, for commands that refuse rather than half-act. */
 export const tasksBlocker = (error: TasksError): Blocker => ({
   reason: error.message,
-  fix: TASKS_FIX,
+  fix: tasksFix(error),
 });
 
 /** Run a Tasks read; a Tasks failure becomes a whole-command refusal. */

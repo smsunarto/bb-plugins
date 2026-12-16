@@ -162,8 +162,8 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
     )
       return result;
     const delay = retryAfterMs + 50 + Math.floor(Math.random() * 100);
-    // Leave room for a complete 8 s wrapper response inside the same deadline.
-    if (Date.now() - start + delay + 8000 > TASKS_DEADLINE_MS) return result;
+    // Reserve at least half the shared deadline for the second read.
+    if (Date.now() - start + delay > TASKS_DEADLINE_MS / 2) return result;
     await sleep(delay, signal);
     signal.throwIfAborted();
     return await attempt();
