@@ -108,6 +108,8 @@ describe("a Captain's sidebar icon", () => {
     const { setIcon, expectIcon, invalidations, captainId } = await iconHost();
     const canonical = { kind: "image", src: PNG_URL };
     for (const src of [PNG_URL, PNG_URL.replace(/=+$/u, "")]) {
+      await setIcon(null);
+      await expectIcon({ kind: "default" });
       const before = invalidations().length;
       expect(await setIcon({ kind: "image", src })).toEqual(canonical);
       expect(invalidations().slice(before)).toContain(iconTag(captainId));
