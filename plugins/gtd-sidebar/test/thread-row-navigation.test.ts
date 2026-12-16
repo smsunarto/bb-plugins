@@ -1567,9 +1567,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(
         [await lifted("root"), await lifted("child"), await lifted("sleeper")],
         [
-          [true, "40px", ["ChevronDown"], picture],
-          [true, "56px", [], picture],
-          [true, "40px", ["AlarmClock"], picture],
+          [true, "calc(40px + var(--gtd-family-inset, 0px))", ["ChevronDown"], picture],
+          [true, "calc(56px + var(--gtd-family-inset, 0px))", [], picture],
+          [true, "calc(40px + var(--gtd-family-inset, 0px))", ["AlarmClock"], picture],
         ],
       );
     });
@@ -1915,23 +1915,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(two.textContent, "Two2 / 2");
     });
 
-    it("keeps the project's icon and turns the chevron after its name as it folds", () => {
+    it("keeps only the project icon when open and folded", () => {
       const view = mount(hostState([thread("a"), thread("b", { projectId: "two" })]));
       const glyphs = (name: string) =>
-        Array.from(view.slot.getByRole("button", { name }).querySelectorAll("svg"), (svg) => [
+        Array.from(view.slot.getByRole("button", { name }).querySelectorAll("svg"), (svg) =>
           svg.getAttribute("data-icon"),
-          svg.classList.contains("-rotate-90"),
-        ]);
-      // Linear's team row: the icon leads, the fold triangle follows the name.
-      assert.deepEqual(glyphs("Two project"), [
-        ["Folder", false],
-        ["ChevronDown", false],
-      ]);
+        );
+      assert.deepEqual(glyphs("Two project"), ["Folder"]);
       fireEvent.click(view.slot.getByRole("button", { name: "Two project" }));
-      assert.deepEqual(glyphs("Two project, 1 thread"), [
-        ["Folder", false],
-        ["ChevronDown", true],
-      ]);
+      assert.deepEqual(glyphs("Two project, 1 thread"), ["Folder"]);
     });
 
     it("keeps group order put when the open thread changes", () => {
@@ -2324,7 +2316,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   });
 
   describe("shelf headers", () => {
-    it("names every shelf as a heading and points a folded chevron right", () => {
+    it("names every shelf as a heading and exposes fold state without chevrons", () => {
       const host = hostState([
         thread("pinned", { isPinned: true }),
         thread("a"),
@@ -2342,23 +2334,13 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ["Waiting", "Snoozed", "Settled"].map((label) => {
           const shelf = within(view.slot.getByRole("region", { name: label }));
           const button = within(shelf.getByRole("heading", { level: 2 })).getByRole("button");
-          // Linear's section chevron follows the label: down while open,
-          // turned right once folded.
-          const chevron = button.querySelector("svg");
-          return [button.getAttribute("aria-expanded"), chevron?.classList.contains("-rotate-90")];
+          assert.equal(button.querySelector("svg"), null);
+          return button.getAttribute("aria-expanded");
         });
-      assert.deepEqual(toggles(), [
-        ["true", false],
-        ["false", true],
-        ["false", true],
-      ]);
+      assert.deepEqual(toggles(), ["true", "false", "false"]);
       fireEvent.click(view.slot.getByRole("button", { name: "Waiting" }));
       fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
-      assert.deepEqual(toggles(), [
-        ["false", true],
-        ["true", false],
-        ["false", true],
-      ]);
+      assert.deepEqual(toggles(), ["false", "true", "false"]);
     });
   });
 
@@ -4303,10 +4285,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           assert.ok(group);
           return group;
         });
+        assert.equal(group.querySelector("button svg"), null);
         fireEvent.click(group.querySelector("button")!);
         const captain = row(view.slot, "hidden-root").parentElement!;
         const crew = row(view.slot, "ordinary").parentElement!;
         assert.ok(group.contains(captain) && group.contains(crew));
+        assert.ok(captain.querySelector("button.gtd-root-disclosure"));
         const local = row(view.slot, "local-crew").parentElement!;
         assert.ok(group.contains(local));
         assert.equal(local.querySelector(".gtd-host-lead"), null);
