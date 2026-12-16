@@ -282,13 +282,14 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
         if (fallback) await sleep(30000, signal);
         if (signal.aborted) return;
         const start = Date.now();
+        const before = epoch;
         try {
           await poll(fallback ? 0 : 7000);
           fallback = false;
           // Bound immediate unchanged replies from a restarting wrapper.
           if (Date.now() - start < 25) await sleep(25, signal);
         } catch (error) {
-          failed(error);
+          if (before === epoch) failed(error);
           fallback = true;
         }
       }

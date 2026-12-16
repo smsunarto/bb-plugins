@@ -725,3 +725,40 @@ test.each(["rate_limited", "timeout", "offline", "warming", "unauthorized", "wro
     }, true);
   },
 );
+
+test("stale last disconnect drops watched approvals for earlier projects on the team", async () => {
+  const { v2, scope, pending, stop, snapshots, watchSnap } = await openPair();
+  try {
+    pending.resolve(refusal("offline"));
+    await vi.waitFor(() =>
+      expect(snapshots.active(scope)?.peek()?.snapshot.freshness).toBe("stale"),
+    );
+  } finally {
+    stop();
+  }
+  v2.projectMaps.set(scope.repo.bbProjectId, { kind: "mapped", teamId: uuid(41) });
+  await watchSnap(async () => {
+    await expect(snapshots.read(scope)).rejects.toThrow(/projectMap conflict/u);
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(1);
+    expect(v2.callsOf("v2GetStateMap")).toHaveLength(1);
+  });
+});
+
+test("a failed cold retry notifies viewers exactly once per failure", async () => {
+  const { v2, scope, snapshots } = await setup();
+  const notify = vi.fn();
+  const stop = new AbortController();
+  vi.useFakeTimers();
+  try {
+    v2.fail("v2ListTasks", "offline");
+    snapshots.watch(scope, stop.signal, notify);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+    expect(notify).toHaveBeenCalledTimes(2);
+  } finally {
+    stop.abort();
+    vi.useRealTimers();
+  }
+});

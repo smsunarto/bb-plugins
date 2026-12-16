@@ -57,6 +57,7 @@ export function bindings(
     { value: Validation; captains: Set<string>; expiresAt: number }
   >();
   const watched = new Map<string, Promise<Validation>>();
+  const latestKeys = new Map<string, string>();
   const workflows = new Map<string, { map: Workflow; expiresAt: number }>();
   const pendingWorkflows = new Map<string, { read: Promise<Workflow>; fresh: boolean }>();
   const needsFreshWorkflow = new Set<string>();
@@ -78,6 +79,7 @@ export function bindings(
   registry.onReposChanged?.(invalidateCaptain);
   client.onReset?.(() => {
     invalidateTeam();
+    latestKeys.clear();
     needsFreshWorkflow.clear();
     freshNextWorkflow = false;
   });
@@ -162,16 +164,37 @@ export function bindings(
         (repo) => projectId({ captainId: scope.captainId, repo }) === projectId(scope),
       ) === true;
 
-  function refresh(scope: Scope, key: string) {
+  function applyKey(scope: Scope, key: string) {
     const repo = current(scope);
     if (repo.linearTeamKey === key) return;
     store.putRepo(scope.captainId, { ...repo, linearTeamKey: key });
     repo.linearTeamKey = key;
   }
 
+  function refresh(scope: Scope, key: string) {
+    applyKey(scope, key);
+    latestKeys.set(teamKeyOf(scope.repo.linearOrganizationId, scope.repo.linearTeamId), key);
+  }
+
+  // A watch can outlive a rename. Cached grants can apply a known key locally,
+  // but only a new Linear read can replace it for other Captains.
+  function sync(scope: Scope, value: Validation) {
+    const key = latestKeys.get(teamKeyOf(value.organizationId, value.teamId)) ?? value.teamKey;
+    applyKey(scope, key);
+    if (key === value.teamKey) return value;
+    const grants = value.grants.map((grant) =>
+      grant.organizationId === value.organizationId && grant.teamId === value.teamId
+        ? { ...grant, key }
+        : grant,
+    );
+    return { ...value, teamKey: key, grants };
+  }
+
   async function check(repo: Repo, fresh = false) {
     const { bbProjectId, linearOrganizationId: organizationId, linearTeamId: teamId } = repo;
     if (!teamId || !organizationId) pause(`${bbProjectId} is unbound`);
+    const id = teamKeyOf(organizationId, teamId);
+    const previous = latestKeys.get(id);
     const { items, mapping } = await teams(bbProjectId);
     const team = items.find((t) => t.teamId === teamId && t.organizationId === organizationId);
     if (!team) pause(`grant lost for ${bbProjectId}`, { code: "unauthorized" });
@@ -183,6 +206,7 @@ export function bindings(
       warn(
         `${bbProjectId}: ${mapping?.kind ?? "unmapped"} projectMap; continuing with stored team ${teamId}`,
       );
+    if (latestKeys.get(id) === previous) latestKeys.set(id, team.key);
     const map = await workflow(organizationId, teamId, fresh);
     return {
       organizationId: team.organizationId,
@@ -245,8 +269,7 @@ export function bindings(
       const cached = validated.get(key);
       if (!fresh && cached && cached.expiresAt > now()) {
         cached.captains.add(scope.captainId);
-        refresh(scope, cached.value.teamKey);
-        return cached.value;
+        return sync(scope, cached.value);
       }
       validated.delete(key);
       let entry = pending.get(key);
@@ -263,8 +286,7 @@ export function bindings(
             captains: entry.captains,
             expiresAt: now() + VALIDATE_TTL_MS,
           });
-        refresh(scope, value.teamKey);
-        return value;
+        return sync(scope, value);
       } finally {
         if (pending.get(key) === entry) pending.delete(key);
       }
@@ -278,10 +300,7 @@ export function bindings(
       const keys = new Map(items.map((t) => [`${t.organizationId}/${t.teamId}`, t.key]));
       for (const scope of scopes) {
         const key = keys.get(`${scope.repo.linearOrganizationId}/${scope.repo.linearTeamId}`);
-        if (key !== undefined) {
-          if (scope.repo.linearTeamKey !== key) validated.delete(bindingKey(scope));
-          refresh(scope, key);
-        }
+        if (key !== undefined) refresh(scope, key);
       }
     },
     current,
@@ -297,12 +316,11 @@ export function bindings(
         });
         watched.set(key, read);
       }
-      const value = await read;
-      refresh(scope, value.teamKey);
-      return value;
+      return sync(scope, await read);
     },
-    dropWatched(scope: Scope) {
-      watched.delete(bindingKey(scope));
+    dropWatched({ repo }: Scope) {
+      const prefix = `${teamKeyOf(repo.linearOrganizationId, repo.linearTeamId)}/`;
+      for (const key of watched.keys()) if (key.startsWith(prefix)) watched.delete(key);
     },
     invalidateSnapshot({ repo }: Scope) {
       invalidateTeam(repo.linearOrganizationId, repo.linearTeamId);

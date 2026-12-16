@@ -289,3 +289,29 @@ test.each(["conflict", "invalid_state_map"] as const)(
     expect(modes).toEqual(["snapshot", "fresh", "snapshot"]);
   },
 );
+
+test.each(["refreshKeys", "refresh", "check"] as const)(
+  "%s keeps watched and validated team keys current after a rename",
+  async (source) => {
+    const { binds, scope, sibling, store, v2 } = await sharedBindings();
+    await binds.validate(scope);
+    await binds.snapshot(scope);
+    if (source === "refresh") binds.refresh(scope, "NEW");
+    else {
+      v2.teams[0]!.key = "NEW";
+      if (source === "refreshKeys") await binds.refreshKeys([scope]);
+      else await binds.validate(scope, { fresh: true });
+    }
+    const count = v2.callsOf("v2ListTeams").length;
+    for (const target of [scope, sibling]) {
+      for (const read of [binds.snapshot, binds.validate]) {
+        const result = await read(target);
+        expect(binds.current(target).linearTeamKey).toBe("NEW");
+        expect(store.captain(target.captainId)?.repos[0]?.linearTeamKey).toBe("NEW");
+        expect(result.teamKey).toBe("NEW");
+        expect(result.grants[0]?.key).toBe("NEW");
+      }
+    }
+    expect(v2.callsOf("v2ListTeams")).toHaveLength(count);
+  },
+);
