@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { createContext, useContext, useEffect, useMemo, useState, type ComponentType } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -49,6 +50,7 @@ function TestComposer(props: NewThreadComposerProps) {
   const editorRef = useContext(PopupEditor);
   const key = props.draftKey;
   if (!key) throw new Error("No draft key");
+  const [busy, setBusy] = useState(false);
   const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
   useEffect(() => {
     function sync(event: StorageEvent) {
@@ -58,7 +60,7 @@ function TestComposer(props: NewThreadComposerProps) {
     return () => window.removeEventListener("storage", sync);
   }, [key]);
   const handle = useMemo(() => ({ selection, isEmpty: !text }), [selection, text]);
-  const send = async () => {
+  const handleSubmit = async () => {
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
       ...selection,
@@ -66,11 +68,17 @@ function TestComposer(props: NewThreadComposerProps) {
       input: [{ type: "text", text, mentions: [] }],
       executionInputSources: { providerId: "explicit" },
     };
+    // bb clears the submitted draft before dispatch and restores it on failure.
+    setBusy(true);
+    localStorage.removeItem(key);
+    setText("");
     try {
       await props.onSubmit(request);
-      localStorage.removeItem(key);
     } catch {
-      /* bb keeps failed drafts */
+      localStorage.setItem(key, text);
+      setText(text);
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -91,7 +99,9 @@ function TestComposer(props: NewThreadComposerProps) {
           localStorage.setItem(key, e.target.value);
         }}
       />
-      <button onClick={send}>Send</button>
+      <button disabled={busy} onClick={handleSubmit}>
+        Send
+      </button>
     </>
   );
 }
@@ -112,7 +122,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function mount() {
+async function mount(toCompose = vi.fn()) {
   const app = await loadPluginApp(() => import("../../app"));
   Renderer = app.composers[0]!.component;
   const command = app.commands.find((c) => c.id === "new-thread")!;
@@ -124,7 +134,7 @@ async function mount() {
   onTestFinished(() => slot.unmount());
   return async (projectId = "proj_a") => {
     await act(async () => {
-      await command.run({ projectId } as PluginCommandContext);
+      await command.run({ projectId, navigate: { toCompose } } as unknown as PluginCommandContext);
     });
   };
 }
@@ -327,4 +337,170 @@ it("leaves typing alone and cancels a pending open on Escape", async () => {
   const restored = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
   expect(restored).not.toBe(prompt);
   expect(restored.value).toBe("ab");
+});
+
+function phone() {
+  vi.stubGlobal("innerWidth", 390);
+  stubMatchMedia((query) => query === COMPACT_VIEWPORT_QUERY);
+}
+
+// gtd-sidebar runs each caller's page action only when dispatch returns true.
+it.each([
+  ["rail", "proj_a", document.createElement("button")],
+  ["inbox FAB", null, undefined],
+  ["thread header menu", "proj_b", null],
+] as const)("leaves the %s page action intact at 390px", async (_, projectId, opener) => {
+  phone();
+  await mount();
+  const request = new CustomEvent("t3-composer:new-thread", {
+    cancelable: true,
+    detail: { projectId, opener },
+  });
+  expect(window.dispatchEvent(request)).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("routes the New thread command bound to Mod+N to compose at 390px", async () => {
+  phone();
+  const page = vi.fn();
+  const open = await mount(page);
+  await open();
+  expect(page).toHaveBeenCalledWith({ projectId: "proj_a", focusPrompt: true });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+function rotatingViewport() {
+  const viewport = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query.includes(COMPACT_VIEWPORT_QUERY)
+      ? viewport
+      : Object.assign(new EventTarget(), { matches: false }),
+  );
+  return (compact: boolean) =>
+    act(() => {
+      viewport.matches = compact;
+      viewport.dispatchEvent(new Event("change"));
+    });
+}
+
+it.each(["rotate", "supersede", "escape"])(
+  "settles a pending desktop open after %s",
+  async (action) => {
+    const rotate = rotatingViewport();
+    await mount();
+    const request = (projectId: string) =>
+      window.dispatchEvent(
+        new CustomEvent("t3-composer:new-thread", { cancelable: true, detail: { projectId } }),
+      );
+    // Keep both invocations in one turn, before the dynamic import can settle.
+    await act(async () => {
+      expect(request("proj_a")).toBe(false);
+      rotate(true);
+      if (action === "supersede") {
+        expect(request("proj_b")).toBe(true);
+      }
+      if (action === "escape") fireEvent.keyDown(window, { key: "Escape" });
+      await import("./popup");
+    });
+    if (action === "rotate") expect(await screen.findByText("proj_a")).toBeTruthy();
+    else expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);
+
+it.each([
+  { outcome: "resolve", roundTrip: true },
+  { outcome: "reject", roundTrip: true },
+  { outcome: "resolve", roundTrip: false },
+  { outcome: "reject", roundTrip: false },
+])(
+  "retains the sending editor on rotation ($outcome, round trip $roundTrip)",
+  async ({ outcome, roundTrip }) => {
+    const rotate = rotatingViewport();
+    const open = await mount();
+    await open();
+    fireEvent.click(await screen.findByText("proj_a"));
+    const editor = screen.getByLabelText("Prompt");
+    const dialog = screen.getByRole("dialog");
+    function sameEditor() {
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(screen.getByLabelText("Prompt")).toBe(editor);
+      expect(screen.getByText("proj_b")).toBeTruthy();
+    }
+    fireEvent.change(editor, { target: { value: "First draft" } });
+    let settle!: () => void;
+    mutate.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        settle = () =>
+          outcome === "resolve"
+            ? resolve({ threadId: "thr_done" })
+            : reject(new Error("Machine offline"));
+      }),
+    );
+    fireEvent.click(screen.getByText("Send"));
+    expect(screen.getByDisplayValue("")).toBe(editor);
+    rotate(true);
+    sameEditor();
+    expect(screen.getByLabelText("Close").hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(editor, { key: "Escape" });
+    sameEditor();
+    if (roundTrip) {
+      rotate(false);
+      sameEditor();
+      await open();
+      sameEditor();
+      fireEvent.click(screen.getByText("Send"));
+    }
+    expect(mutate).toHaveBeenCalledOnce();
+    await act(async () => {
+      settle();
+    });
+    if (outcome === "reject") {
+      sameEditor();
+      expect(screen.getByRole("alert").textContent).toContain("Machine offline");
+      expect(screen.getByDisplayValue("First draft")).toBe(editor);
+      expect(toThread).not.toHaveBeenCalled();
+      rotate(false);
+      sameEditor();
+      fireEvent.change(editor, { target: { value: "Second draft" } });
+      mutate
+        .mockRejectedValueOnce(new Error("New draft rejected"))
+        .mockResolvedValueOnce({ threadId: "thr_done" });
+      fireEvent.click(screen.getByText("Send"));
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toContain("New draft rejected"),
+      );
+      sameEditor();
+      expect(screen.getByDisplayValue("Second draft")).toBe(editor);
+      fireEvent.click(screen.getByText("Send"));
+    }
+    await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_done"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rotate(false);
+    await open();
+    expect(((await screen.findByLabelText("Prompt")) as HTMLTextAreaElement).value).toBe("");
+  },
+);
+
+it("keeps the same popup across rotation through a failed send and a successful retry", async () => {
+  const rotate = rotatingViewport();
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  const prompt = screen.getByLabelText("Prompt");
+  fireEvent.change(prompt, { target: { value: "Keep through rotation" } });
+  rotate(true);
+  expect(screen.getByDisplayValue("Keep through rotation")).toBe(prompt);
+
+  mutate
+    .mockRejectedValueOnce(new Error("Machine offline"))
+    .mockResolvedValueOnce({ threadId: "thr_done" });
+  fireEvent.click(screen.getByText("Send"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Machine offline");
+  expect(screen.getByDisplayValue("Keep through rotation")).toBe(prompt);
+  expect(screen.getByText("proj_b")).toBeTruthy();
+  expect(toThread).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText("Send"));
+  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_done"));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

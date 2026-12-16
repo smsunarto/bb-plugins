@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/
 import { Icon } from "@bb-plugins/ui/icon";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
-import { useMediaQuery, usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
+import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { newThreadContract } from "./contract";
 
 // The context rows, attachments and toolbar all change height independently.
@@ -28,6 +28,7 @@ export function measureSheet(body: HTMLDivElement) {
 }
 
 export default function Popup({
+  sheet,
   draftKey,
   seed,
   editorRef,
@@ -35,6 +36,7 @@ export default function Popup({
   dismiss: beginExit,
   close,
 }: {
+  sheet: boolean;
   draftKey: string;
   seed: ComposerSelection;
   editorRef: RefObject<HTMLElement | null>;
@@ -47,7 +49,6 @@ export default function Popup({
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const sheet = useMediaQuery("(max-width: 767px), (pointer: coarse)");
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   async function submit(request: NewThreadRequest) {
@@ -160,11 +161,15 @@ export default function Popup({
           if (!(event.target instanceof Element && event.target.hasAttribute("data-t3-scrim")))
             event.preventDefault();
         }}
-        className="max-h-[92dvh] max-w-3xl gap-2 overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="max-h-[92dvh] max-w-3xl gap-2 max-md:[&_[data-promptbox-action-row]_button]:min-h-11! max-md:[&_[data-promptbox-action-row]_button]:min-w-11! overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <div className="flex min-w-0 items-center justify-between pl-1">
           <DialogTitle className="truncate text-sm font-medium">New thread</DialogTitle>
-          <DialogClose disabled={sending} aria-label="Close" className={control + " size-7"}>
+          <DialogClose
+            disabled={sending}
+            aria-label="Close"
+            className={control + " size-7 max-md:size-11 pointer-coarse:size-11"}
+          >
             {icon}
           </DialogClose>
         </div>
