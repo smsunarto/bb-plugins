@@ -461,6 +461,8 @@ export class Cache {
         continue;
       org.busy = true;
       this.active++;
+      // Renewal or discovery can fail before the selected team gets its scan.
+      if (due[0]) due[0].lastAttempt = now;
       const startsCold = due[0]?.full === 0 || org.hasColdLinks();
       const data = new Data(
         this.bb,
