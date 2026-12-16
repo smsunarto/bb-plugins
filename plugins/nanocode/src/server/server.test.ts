@@ -11,7 +11,7 @@ import { parseModels } from "../shared/models.ts";
 
 test("the provider depends only on public bb APIs", () => {
   const report = scan(join(import.meta.dirname, "../.."), {
-    allow: [/^@bb-plugins\/instructions$/],
+    allow: [/^@bb-plugins\/(?:instructions|testing)$/],
   });
   assert.ok(report.files.includes(join("src", "host", "host.ts")));
   assert.deepEqual(report.violations, []);

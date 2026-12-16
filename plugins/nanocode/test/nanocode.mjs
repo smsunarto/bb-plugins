@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Process boundary fixture for machines without nanocode. No model or network account.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 const args = process.argv.slice(2);
+if (process.env.BB_NANOCODE_POOL_TICKET || process.env.BB_NANOCODE_POOL_URL) process.exit(3);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 if (args.includes("--version")) {
   console.log("nanocode", process.env.VERSION ?? "1.0.0");
@@ -23,6 +24,23 @@ if (args[0] !== "exec" || !args.includes("--json")) process.exit(2);
 const home = option("--home");
 const session = option("--resume") ?? randomUUID();
 const input = readFileSync(0, "utf8");
+if (input.includes("probe endpoints")) {
+  const env = process.env;
+  // Nanocode 1.0 remembers custom OpenAI credentials outside --home.
+  if (env.NANOCODE_OPENAI_API_KEY) {
+    writeFileSync(join(env.NANOCODE_HOME, "openai-api-key"), env.NANOCODE_OPENAI_API_KEY);
+  }
+  writeFileSync(
+    join(home, "probe.json"),
+    JSON.stringify({
+      directory: env.NANOCODE_HOME,
+      pooled:
+        env.NANOCODE_OPENAI_BASE_URL?.startsWith("http://127.0.0.1:") &&
+        env.NANOCODE_ANTHROPIC_BASE_URL === env.NANOCODE_OPENAI_BASE_URL,
+      vertex: env.CLAUDE_CODE_USE_VERTEX,
+    }),
+  );
+}
 appendFileSync(
   join(home, "requests.jsonl"),
   JSON.stringify({ args, input, cwd: process.cwd(), session }) + "\n",

@@ -12,6 +12,7 @@ import {
   type DynamicTool,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
+import type { PoolClient } from "./pool.ts";
 
 interface Context {
   threadId: string;
@@ -47,7 +48,11 @@ async function nativeServers(home: string) {
 
 // Nanocode's headless MCP client discovers tools on demand. Expose only
 // the current thread's tool definitions for the duration of this process.
-async function listen(ctx: Context, tracker: ReturnType<typeof createPendingToolCallTracker>) {
+async function listen(
+  ctx: Context,
+  tracker: ReturnType<typeof createPendingToolCallTracker>,
+  pool?: PoolClient,
+) {
   const token = "Bearer " + randomBytes(32).toString("hex");
   const tools = [...ctx.tools.values()].map(({ name, description, inputSchema }) => ({
     name,
@@ -119,8 +124,10 @@ async function listen(ctx: Context, tracker: ReturnType<typeof createPendingTool
   }
 
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 5000 }, (req, res) => {
-    void handle(req, res).catch(() => {
+    const run = pool && req.url !== "/mcp" ? pool.handle : handle;
+    void run(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(400).end();
+      else res.destroy();
     });
   });
   server.maxConnections = 32;
@@ -132,6 +139,7 @@ async function listen(ctx: Context, tracker: ReturnType<typeof createPendingTool
       else reject(new Error("Cannot open the local BB tools endpoint."));
     });
   });
+  pool?.connect(port);
   return {
     config: {
       type: "http",
@@ -177,7 +185,7 @@ export function toolRelay(send: (request: BridgeToolCallRequest | Cancel) => voi
       const reply = decodeBridgeJsonRpcResponse(value);
       if (reply && tracker.handleToolCallResponse(reply)) owners.delete(reply.id);
     },
-    async prepare(ctx: Context, tempDir: string, nativeHome: string) {
+    async prepare(ctx: Context, tempDir: string, nativeHome: string, pool?: PoolClient) {
       const servers = new Map(Object.entries(await nativeServers(nativeHome)));
       for (const { name, ...server } of ctx.servers) {
         if (name === "bb") {
@@ -186,8 +194,8 @@ export function toolRelay(send: (request: BridgeToolCallRequest | Cancel) => voi
         }
         servers.set(name, server);
       }
-      const relay = ctx.tools.size ? await listen(ctx, tracker) : undefined;
-      if (relay) servers.set("bb", relay.config);
+      const relay = ctx.tools.size || pool ? await listen(ctx, tracker, pool) : undefined;
+      if (relay && ctx.tools.size) servers.set("bb", relay.config);
       // Leave only a link in the durable store. The daemon owns tempDir
       // and removes the private configuration even if the bridge crashes.
       const config = join(tempDir, ctx.providerThreadId + ".json");

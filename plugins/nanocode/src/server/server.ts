@@ -1,8 +1,10 @@
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { fallbackModels, installUrl, signIn, tiers } from "../shared/models.ts";
+import { registerPool } from "./pool.ts";
 
 export default function nanocode(bb: BbPluginApi) {
+  registerPool(bb);
   const prompts = instructionFiles(import.meta.url);
   bb.agents.configure(({ provider }) =>
     provider.id === "nanocode"
@@ -29,6 +31,7 @@ export default function nanocode(bb: BbPluginApi) {
     composerActions: [],
     serviceTiers: tiers,
     models: { scope: "host", fallback: fallbackModels },
+    deriveProviderOptions: ({ settings }) => ({ accountPool: settings.accountPool === true }),
     experimental_nativeSkillRoots: {
       user: [".nanocode/skills", ".agents/skills"],
       project: [{ path: ".agents/skills", ancestors: true }],

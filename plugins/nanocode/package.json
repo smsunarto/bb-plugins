@@ -20,6 +20,7 @@
         "dark": "./assets/logo-dark.svg"
       }
     },
+    "app": "./src/app/app.ts",
     "server": "./src/server/server.ts",
     "host": "./src/host/host.ts"
   },
@@ -39,7 +40,9 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
     "@types/node": "^22.0.0",
+    "jsdom": "25.0.1",
     "tsx": "4.23.12",
     "typescript": "^6.0.0"
   },

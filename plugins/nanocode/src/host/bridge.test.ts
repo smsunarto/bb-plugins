@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -19,6 +19,7 @@ import {
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
 import { createBridge } from "./host.ts";
+import { poolPath, poolTicketEnv, poolUrlEnv } from "../shared/pool.ts";
 
 const executable = join(import.meta.dirname, "../../test/nanocode.mjs");
 const text = (value: string) => [{ type: "text" as const, text: value, mentions: [] }];
@@ -103,6 +104,65 @@ function fixture(t: TestContext) {
     },
   };
 }
+
+for (const [model, ending] of [
+  ["gpt-6-luna", "ok"],
+  ["claude-sonnet-5-5", "auth"],
+  ["gpt-6-luna", "hold"],
+] as const) {
+  test(`pooled ${model} isolates endpoints and removes CLI defaults after ${ending}`, async (t) => {
+    const f = fixture(t);
+    const standalone = f.envVars.NANOCODE_HOME;
+    mkdirSync(standalone);
+    const previous = join(standalone, "openai-api-key");
+    writeFileSync(previous, "existing");
+    const options = {
+      ...f.options,
+      model,
+      providerOptions: { accountPool: true },
+      envVars: {
+        ...f.envVars,
+        CLAUDE_CODE_USE_VERTEX: "1",
+        [poolUrlEnv]: "http://127.0.0.1:1" + poolPath,
+        [poolTicketEnv]: "test-grant",
+      },
+    };
+    const ref = await f.open({ options });
+    await f.call("turn/start", {
+      ...ref,
+      options,
+      input: text("probe endpoints " + ending),
+      clientRequestId: first,
+    });
+    const file = join(f.cwd, ref.providerThreadId, "probe.json");
+    if (ending === "hold") {
+      await until(() => (existsSync(file) ? true : undefined));
+      await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
+    }
+    const done = await f.completed();
+    assert.equal(
+      done.status,
+      ending === "auth" ? "failed" : ending === "hold" ? "interrupted" : "completed",
+    );
+    const probe = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(probe.pooled, true);
+    assert.equal(probe.vertex, undefined);
+    assert.equal(existsSync(probe.directory), false);
+    assert.equal(readFileSync(previous, "utf8"), "existing");
+    assert.doesNotMatch(JSON.stringify(f.messages), /test-grant|login codex|login claude/);
+    if (ending === "auth") assert.match(JSON.stringify(f.messages), /bb pool status/);
+  });
+}
+
+test("a missing pool route fails before launching the CLI instead of using local credentials", async (t) => {
+  const f = fixture(t);
+  const options = { ...f.options, providerOptions: { accountPool: true } };
+  const ref = await f.open({ options });
+  await f.call("turn/start", { ...ref, options, input: text("hello"), clientRequestId: first });
+  assert.equal((await f.completed()).status, "failed");
+  assert.equal(existsSync(join(f.cwd, ref.providerThreadId, "requests.jsonl")), false);
+  assert.match(JSON.stringify(f.messages), /Missing the BB Account Pooler route/);
+});
 
 test("the bridge passes the SDK protocol suite, including concurrent threads and interrupts", async (t) => {
   const f = fixture(t);

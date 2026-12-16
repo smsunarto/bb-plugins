@@ -23,11 +23,14 @@ import {
   signIn,
   type Preferences,
 } from "../shared/models.ts";
+import { poolTicketEnv, poolUrlEnv } from "../shared/pool.ts";
 
 export type EnvVars = Record<string, string> | undefined;
 
 export async function resolveCli(vars: EnvVars) {
   const env = environment(vars);
+  delete env[poolUrlEnv];
+  delete env[poolTicketEnv];
   const override = env.BB_NANOCODE_EXECUTABLE?.trim();
   const home = env.HOME || homedir();
   const command = override
@@ -173,12 +176,23 @@ export function execArgs(
   return args;
 }
 
-export function failure(message: string) {
+export function failure(message: string, pooled = false) {
+  if (pooled && /\b424\b/.test(message) && message.includes("Account Pooler")) {
+    return {
+      message:
+        "Account Pooler can’t serve this model. Run bb nanocode pool to check the routes and bb pool status to check accounts.",
+    };
+  }
   if (
     /\b401\b|\/login\b|not (?:authenticated|logged in|signed in)|login required|missing (?:credentials|api key)|failed to resolve .+ authorization/i.test(
       message,
     )
   ) {
+    if (pooled)
+      return {
+        message:
+          "BB’s Account Pooler could not authenticate this request. Check bb pool status and retry.",
+      };
     return { kind: "authRequired" as const, message: signIn };
   }
   if (/\b429\b|rate.?limit/i.test(message)) {

@@ -148,7 +148,11 @@ export const fallbackModels = parseModels(`Claude
   claude-sonnet-5-5 thinking low/medium/high/xhigh/max default medium
 Codex
   gpt-6.3-astra thinking low/medium/high/xhigh/max/ultra/persistent default low fast
+  gpt-6.2-astra thinking low/medium/high/xhigh/max/ultra default low fast · ultrafast
   gpt-6.2-sol thinking low/medium/high/xhigh/max/ultra default low fast · ultrafast
+  gpt-6-astra thinking low/medium/high/xhigh/max/ultra default low fast · ultrafast
+  gpt-6.1-sol thinking low/medium/high/xhigh/max/ultra default low fast · ultrafast
+  gpt-6.1-terra thinking none/low/medium/high/xhigh/max/ultra default low fast
   gpt-6-luna thinking none/low/medium/high/xhigh/max default medium fast
 Antigravity
   gemini-4-neon thinking low/medium/high/xhigh default high`);

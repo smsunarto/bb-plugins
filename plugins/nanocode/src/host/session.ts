@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   BRIDGE_JSON_RPC_ERRORS as errors,
@@ -21,9 +21,11 @@ import {
   sessionOptions,
   type Preferences,
 } from "../shared/models.ts";
+import { familyFor } from "../shared/pool.ts";
 import { execArgs, failure, resolveCli } from "./cli.ts";
 import { eventStream, nativeId, usageMeter } from "./events.ts";
 import type { toolRelay } from "./mcp.ts";
+import { poolClient } from "./pool.ts";
 import { execute } from "./process.ts";
 import { prompt, type Catalog } from "./prompt.ts";
 
@@ -210,15 +212,24 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
       },
     });
     let cleanup: (() => Promise<void>) | undefined;
+    let endpointHome: string | undefined;
     let completed = false;
     try {
       if (Buffer.byteLength(text) > 10 * 1024 * 1024)
         throw new Error("Nanocode accepts up to 10 MiB of text. Attach larger content as a file.");
+      const pool = poolClient({ options, model: selected, env, threadId, signal });
       cleanup = await services.relay.prepare(
         ctx,
         services.tempDir,
         env.NANOCODE_HOME || join(userHome, ".nanocode"),
+        pool,
       );
+      if (pool) {
+        // 1.0 remembers custom endpoints in NANOCODE_HOME even with
+        // --home. Keep only the latter (conversation state) durable.
+        endpointHome = mkdtempSync(join(services.tempDir, "nanocode-pool-"));
+        env.NANOCODE_HOME = endpointHome;
+      }
       signal.throwIfAborted();
       emit({
         kind: "extension.state",
@@ -252,21 +263,34 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
     } finally {
       stream.close(signal.aborted ? "interrupted" : completed ? "completed" : "failed");
       contents.cleanup();
-      await cleanup?.();
+      try {
+        await cleanup?.();
+      } finally {
+        if (endpointHome) rmSync(endpointHome, { recursive: true, force: true });
+      }
     }
   }
 
   async function drain(turn: ActiveTurn) {
     const signal = turn.controller.signal;
     let error: string | undefined;
+    let pooled = false;
     try {
       while (!signal.aborted && turn.pending.length) {
         const request = turn.pending.shift();
-        if (request) await run(request, signal);
+        if (request) {
+          pooled =
+            request.options.providerOptions?.accountPool === true &&
+            !!familyFor(modelFor(request.options));
+          await run(request, signal);
+        }
       }
     } catch (reason) {
       if (!signal.aborted) {
-        const issue = failure(reason instanceof Error ? reason.message : "Nanocode failed.");
+        const issue = failure(
+          reason instanceof Error ? reason.message : "Nanocode failed.",
+          pooled,
+        );
         error = issue.message;
         if (issue.kind)
           services.notify("provider/recovery", { threadId, ...issue, retryable: false });
