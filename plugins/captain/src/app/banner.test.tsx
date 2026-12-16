@@ -2386,3 +2386,59 @@ test.each(["Approve", "Reject"])(
     );
   },
 );
+
+test("maintenance polling pauses while hidden or disconnected and refreshes on return", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const maintenanceStatus = vi.fn(() => ({
+      enabled: true,
+      actor: "operator",
+      at: 1,
+      reason: "Maintenance",
+      blocked: "Task writes",
+      stage: "frozen",
+      rollback: "closed",
+      warning: "Closed",
+      operator: "Operator CLI",
+      pending: { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 },
+      decisions: [],
+    }));
+    const { slot } = A.renderCaptainBanner(banner, {
+      rpc: { captains: () => ({ ids: [CAPTAIN], maintenance: true }), maintenanceStatus },
+    });
+    await act(() => U.settle(50));
+    const step = async (ms: number) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+        await U.settle(20);
+      });
+    };
+    const show = (value: DocumentVisibilityState) =>
+      act(() => {
+        visibility.mockReturnValue(value);
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    expect(maintenanceStatus).toHaveBeenCalledTimes(1);
+    await step(30000);
+    expect(maintenanceStatus).toHaveBeenCalledTimes(2);
+    show("hidden");
+    await step(60000);
+    expect(maintenanceStatus).toHaveBeenCalledTimes(2);
+    show("visible");
+    await step(0);
+    expect(maintenanceStatus).toHaveBeenCalledTimes(3);
+    await slot.setRealtimeConnectionState("reconnecting");
+    await step(60000);
+    expect(maintenanceStatus).toHaveBeenCalledTimes(3);
+    await slot.setRealtimeConnectionState("connected");
+    await step(0);
+    expect(maintenanceStatus).toHaveBeenCalledTimes(4);
+    await step(30000);
+    expect(maintenanceStatus).toHaveBeenCalledTimes(5);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    visibility.mockRestore();
+  }
+});

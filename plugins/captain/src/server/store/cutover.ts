@@ -211,6 +211,19 @@ export function cutoverTables(db: Database) {
 
 function recoveries({ run, get }: ReturnType<typeof sqlOps>) {
   return {
+    // A sent or queued run consumes a missed tick even if the process died before ack.
+    ackConsumedSchedules: () =>
+      run(
+        `UPDATE cutover_recoveries SET ack_at=?
+      WHERE ack_at IS NULL AND kind GLOB 'routine:*' AND EXISTS (
+        SELECT 1 FROM routines r JOIN routine_runs missed ON missed.routine_id=r.id
+        WHERE r.captain_id=cutover_recoveries.thread_id
+          AND cutover_recoveries.kind='routine:'||r.id||':'||missed.id
+          AND EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
+            AND later.id>missed.id AND later.status IN ('sent','queued'))
+      )`,
+        [Date.now()],
+      ),
     recovery: (id: string, kind: string) =>
       get<{ message: string; ack_at: number | null; after_seq: number; prior_queued: string }>(
         "SELECT message,ack_at,after_seq,prior_queued FROM cutover_recoveries WHERE thread_id=? AND kind=?",

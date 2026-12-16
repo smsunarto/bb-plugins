@@ -548,6 +548,7 @@ async function deliver(
 async function resumeSchedules(d: CommandDeps) {
   const resumed: string[] = [];
   if (d.store.maintenance().enabled) return resumed;
+  d.store.cutover.ackConsumedSchedules();
   for (const r of d.store.cutover.missedSchedules()) {
     const kind = `routine:${r.id}:${r.missedRunId}`;
     await deliver(d, r.captainId, kind, wakeToken(r.id), async () => {

@@ -35,7 +35,10 @@ export function maintenanceTables(db: Database) {
  CREATE TABLE IF NOT EXISTS maintenance_decision_audit(
  id TEXT NOT NULL REFERENCES maintenance_decisions(id), event TEXT NOT NULL,
  actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(id,event));
- CREATE TRIGGER IF NOT EXISTS retire_maintenance_decisions AFTER UPDATE ON captain_maintenance
+ CREATE INDEX IF NOT EXISTS maintenance_open ON maintenance_decisions(expiresAt) WHERE state='open';
+ DROP TRIGGER IF EXISTS retire_maintenance_decisions;
+ CREATE TRIGGER retire_maintenance_decisions AFTER UPDATE ON captain_maintenance
+ WHEN OLD.enabled=1 AND NEW.enabled=0
  BEGIN
  INSERT INTO maintenance_decision_audit SELECT id,'cancelled',NEW.actor,NEW.at FROM maintenance_decisions WHERE state='open';
  UPDATE maintenance_decisions SET state='cancelled' WHERE state='open';
@@ -141,6 +144,7 @@ export function maintenanceTables(db: Database) {
     holdComment: (id: string) => run("INSERT OR IGNORE INTO held_answer_comments VALUES(?)", [id]),
     finishComment: (id: string) => run("DELETE FROM held_answer_comments WHERE id=?", [id]),
     setMaintenance(enabled: boolean, actor: string, at: number, reason: string | null) {
+      if (enabled && maintenance().enabled) return;
       if (enabled && active)
         refuseWith("Captain work is in flight", "retry maintenance on after it settles");
       run("UPDATE captain_maintenance SET enabled=?, actor=?, at=?, reason=?", [
@@ -168,12 +172,21 @@ export function maintenanceTables(db: Database) {
 function decisionStore(db: Database, maintenance: () => { enabled: boolean }) {
   const { run, get, all } = sqlOps(db);
   return {
-    decisions: (now: number) =>
+    decisions: (now: number, recentOnly = false) =>
       all<RecoveryDecision>(
         `SELECT id,incident,action,head,expiresAt,
  CASE WHEN state='open' AND expiresAt<=? THEN 'expired' ELSE state END AS state
- FROM maintenance_decisions ORDER BY rowid DESC`,
-        [now],
+ FROM maintenance_decisions
+ ${
+   recentOnly
+     ? `WHERE rowid IN (
+   SELECT rowid FROM maintenance_decisions WHERE state='open' AND expiresAt>?
+   UNION SELECT rowid FROM (SELECT rowid FROM maintenance_decisions ORDER BY rowid DESC LIMIT 10)
+ )`
+     : ""
+ }
+ ORDER BY rowid DESC`,
+        recentOnly ? [now, now] : [now],
       ),
     recordDecision(
       input: Omit<RecoveryAnswer, "answer"> & { answer: "open" | RecoveryAnswer["answer"] },
@@ -243,7 +256,7 @@ export function maintenanceStatus({ store, now, tasksMode }: CommandDeps): Maint
       : "None",
     operator:
       "Operators can act via CLI or banner without a wake. Captains can use bb captain post --kind blocker. Recovery decisions never authorize review or ship.",
-    decisions: store.decisions(now()).filter((d, i) => i < 10 || d.state === "open"),
+    decisions: store.decisions(now(), true),
   };
 }
 function incomplete(
