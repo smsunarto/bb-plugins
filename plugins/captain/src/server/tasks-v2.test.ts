@@ -1,3 +1,5 @@
+import { getEventListeners } from "node:events";
+import { captainHost, newCaptain } from "../../test/test-host.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   bound,
@@ -468,4 +470,98 @@ test("optional capabilities share negotiation and refresh on invalidate", async 
 test("delegate-only update ignores an explicitly undefined status", async () => {
   unwrap(await client.updateTask({ ...scope, status: undefined, delegate: "app" }));
   expect(fake.tasks[0]?.delegate).toBe("app");
+});
+
+const lookupByKey = parse("getTaskByKey", { ...bound, consistency: "fresh", taskKey: "BBP-3" });
+const byKey = () => client.getTaskByKey(lookupByKey);
+
+test.each(["unavailable", "invalid_response"] as const)(
+  "wire %s leaves concurrent reads and writes alone",
+  async (code) => {
+    await eq(client.version({}), version);
+    const read = fake.defer("v2GetTask");
+    const pending = client.getTask(get);
+    fake.fail("v2GetTaskByKey", code);
+    await err(byKey(), code);
+    read.resolve({ ok: true, task: fake.tasks[0], snapshot: stamp });
+    await match(pending, { ok: true });
+    await match(client.createComment(post), { ok: true });
+    await match(client.createTask(create), { ok: true });
+    expect(fake.calls.filter((m) => m === "version")).toHaveLength(1);
+  },
+);
+
+test.each(["HTTP 503: plugin_not_running", "fetch failed"])(
+  "%s requires negotiation but allows writes",
+  async (message) => {
+    over("v2GetTaskByKey", () => {
+      throw new Error(message);
+    });
+    await err(byKey(), "unavailable");
+    await match(client.createComment(post), { ok: true });
+    expect(fake.calls).toEqual(["version", "v2GetTaskByKey", "version", "v2CreateComment"]);
+  },
+);
+
+test("404 keeps writes closed until a read observes a new generation", async () => {
+  await match(client.getTask(get), { ok: true });
+  over("v2GetTaskByKey", () => {
+    throw new Error("HTTP 404: not found");
+  });
+  await err(byKey(), "unavailable");
+  await err(client.createComment(post), "incompatible");
+  over("v2GetTask", () => ({
+    ok: true,
+    task: fake.tasks[0],
+    snapshot: { ...stamp, generation: "two" },
+  }));
+  await match(client.getTask(get), { ok: true });
+  await match(client.createComment(post), { ok: true });
+});
+
+test("only the missing method's success reopens writes in the same generation", async () => {
+  await match(client.getTask(get), { ok: true });
+  throwMissing("v2GetTaskByKey");
+  await err(byKey(), "unavailable");
+  await match(client.getTask(get), { ok: true });
+  await err(client.createComment(post), "incompatible");
+  fake.overrides.delete("v2GetTaskByKey");
+  await match(byKey(), { ok: true });
+  await match(client.createComment(post), { ok: true });
+});
+
+test("settled calls release abort listeners and stale SDK access leaves no rejected race", async () => {
+  const rejected = vi.fn();
+  process.on("unhandledRejection", rejected);
+  try {
+    for (let i = 0; i < 3; i++) {
+      await match(byKey(), { ok: true });
+      expect(getEventListeners(fake.lastSignal!, "abort")).toHaveLength(0);
+    }
+    const stale = selectTasksClient(
+      {
+        get sdk(): typeof host.bb.sdk {
+          throw new Error("PluginContextStaleError");
+        },
+      },
+      "v2",
+    );
+    await err(stale.version({}), "unavailable");
+    stale.invalidate();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rejected).not.toHaveBeenCalled();
+  } finally {
+    process.off("unhandledRejection", rejected);
+  }
+});
+
+test("disposing Captain aborts an in-flight Tasks negotiation", async () => {
+  const plugin = await captainHost({ tasksMode: "v2", v2: fake });
+  fake.hang("version");
+  const pending = newCaptain(plugin).catch((error: unknown) => error);
+  await vi.waitFor(() => expect(fake.calls).toContain("version"));
+  const [request] = plugin.harness.inspection.sdk.callsTo("plugins.callRpc").at(-1)!;
+  await plugin.harness.lifecycle.dispose();
+  expect((request as { signal: AbortSignal }).signal.aborted).toBe(true);
+  expect(await pending).toBeInstanceOf(Error);
 });
