@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { sleep } from "./deadline.ts";
+import { httpStatus, sleep } from "./deadline.ts";
 import {
   createTasksClient,
   TASKS_DEADLINE_MS,
@@ -43,6 +43,19 @@ function failed(code: Code, message: string, unknown = false, cause?: unknown): 
     value: new TasksError(message, { cause, timedOut: code === "timeout" }),
   });
   return result;
+}
+
+function isMissingRpc(result: Failure): boolean {
+  const raw =
+    "cause" in result && result.cause instanceof TasksError ? result.cause.cause : undefined;
+  return (
+    httpStatus(raw) === 404 ||
+    (typeof raw === "object" &&
+      raw !== null &&
+      "code" in raw &&
+      (raw.code === "unknown_method" || raw.code === "plugin_not_found")) ||
+    (raw instanceof Error && /\bmissing\b/iu.test(raw.message))
+  );
 }
 
 export function recoveryFor(error: Failure["error"]) {
@@ -124,29 +137,37 @@ const contradictory = (error: Failure["error"], write: boolean) =>
     ? !write || error.outcome !== "unknown"
     : !write && error.outcome === "unknown";
 
+function transportCode(timedOut: boolean, aborted: boolean, write: boolean): Code {
+  if (timedOut) return "timeout";
+  if (aborted) return "aborted";
+  return write ? "unknown_outcome" : "unavailable";
+}
+
 async function send(bb: Host, method: Method, input: Input<Method>, outer: AbortSignal) {
   const { output, write } = contract[method];
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), TASKS_DEADLINE_MS);
   const signal = AbortSignal.any([outer, deadline.signal]);
+  let onAbort = () => {};
   let submitted = false;
   try {
     signal.throwIfAborted();
-    const aborted = new Promise<never>((_, reject) =>
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-    );
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason as Error);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    aborted.catch(() => undefined);
     submitted = true;
     const attempt = async () => {
-      const raw = await Promise.race([
-        aborted,
-        bb.sdk.plugins.callRpc({
-          pluginId: TASKS_PLUGIN_ID,
-          method: wireName(method),
-          input: input as never,
-          signal,
-          outputSchema: z.unknown(),
-        }),
-      ]);
+      const rpc = bb.sdk.plugins.callRpc({
+        pluginId: TASKS_PLUGIN_ID,
+        method: wireName(method),
+        input: input as never,
+        signal,
+        outputSchema: z.unknown(),
+      });
+      rpc.catch(() => undefined);
+      const raw = await Promise.race([aborted, rpc]);
       signal.throwIfAborted();
       const parsed = output.safeParse(raw);
       if (
@@ -173,16 +194,11 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
     signal.throwIfAborted();
     return await attempt();
   } catch (cause) {
-    const code = deadline.signal.aborted
-      ? "timeout"
-      : signal.aborted
-        ? "aborted"
-        : write
-          ? "unknown_outcome"
-          : "unavailable";
+    const code = transportCode(deadline.signal.aborted, signal.aborted, write);
     return failed(code, method + " failed: " + code, write && submitted, cause);
   } finally {
     clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -192,12 +208,14 @@ function nativeClient(bb: Host): TasksClientV2 {
   let generation: string | undefined;
   let ready = false;
   let advertised = new Set<string>();
+  let blockedGeneration: string | undefined;
   let blocked: Method | undefined;
   let pending: Promise<Result<"version">> | undefined;
   const failureListeners = new Set<(error: Failure["error"], input: unknown) => void>();
   const resetListeners = new Set<() => void>();
   function reset(fault?: Method) {
     blocked = fault;
+    if (fault === undefined) blockedGeneration = undefined;
     pending = undefined;
     const old = lifetime;
     lifetime = new AbortController();
@@ -233,9 +251,10 @@ function nativeClient(bb: Host): TasksClientV2 {
     if (!pending) {
       const current = negotiate(lifetime.signal);
       pending = current;
-      void current.finally(() => {
+      const clear = () => {
         if (pending === current) pending = undefined;
-      });
+      };
+      void current.then(clear, clear);
     }
     if (!outer) return pending;
     // Each waiter may leave without aborting negotiation for other callers.
@@ -268,6 +287,19 @@ function nativeClient(bb: Host): TasksClientV2 {
     }
     return dispatch(method, parsed.data, signal);
   }
+  function handleFailure(method: Method, result: Failure) {
+    const local = Object.hasOwn(result, "cause");
+    const { code } = result.error;
+    if (local && code === "unavailable" && isMissingRpc(result)) {
+      blockedGeneration ??= generation;
+      reset(blocked ?? method);
+    } else if (
+      code === "incompatible" ||
+      (local && (code === "invalid_response" || code === "unavailable"))
+    ) {
+      reset(blocked);
+    }
+  }
   async function dispatch(method: Method, input: Input<Method>, signal: AbortSignal) {
     const result = await send(bb, method, input, signal);
     if (signal.aborted)
@@ -276,17 +308,24 @@ function nativeClient(bb: Host): TasksClientV2 {
         : failed("aborted", "Superseded", contract[method].write);
     if (!result.ok) {
       for (const listen of failureListeners) listen(result.error, input);
-      if (["invalid_response", "incompatible", "unavailable"].includes(result.error.code))
-        reset(blocked ?? method);
+      handleFailure(method, result);
       return result;
     }
     if ("snapshot" in result) {
       const next = result.snapshot.generation;
       if (generation !== undefined && next !== generation) {
-        reset(blocked);
+        reset();
         return failed("incompatible", "Tasks generation changed; renegotiate");
       }
+      if (blocked !== undefined && blockedGeneration !== undefined && next !== blockedGeneration) {
+        blocked = undefined;
+        blockedGeneration = undefined;
+      }
       generation = next;
+    }
+    if (blocked === method) {
+      blocked = undefined;
+      blockedGeneration = undefined;
     }
     return result;
   }

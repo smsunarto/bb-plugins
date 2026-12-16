@@ -21,6 +21,7 @@ export async function withDeadline<T>(
       onAbort = () => reject(signal.reason as Error);
       signal.addEventListener("abort", onAbort, { once: true });
     });
+    aborted.catch(() => undefined);
     const pending = work(signal);
     // Avoid an unhandled rejection if `pending` rejects after `aborted` wins the race.
     pending.catch(() => undefined);
