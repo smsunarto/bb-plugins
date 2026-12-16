@@ -508,12 +508,13 @@ export class Cache {
       try {
         await this.refreshTeam(b, d, now, policy);
       } catch (error) {
-        const code = failure.safeParse(error).data?.error.code;
-        if (code !== "invalid_state_map" && code !== "unauthorized") throw error;
+        const denied = error instanceof MissingGrant;
+        if (!denied && failure.safeParse(error).data?.error.code !== "invalid_state_map")
+          throw error;
         b.invalidate();
-        b.problem = code;
+        b.problem = denied ? "unauthorized" : "invalid_state_map";
         b.retry = now + 5 * minute;
-        if (code === "unauthorized") {
+        if (denied) {
           org.teams = 0;
           await org.loadTeams(d);
         }
@@ -619,19 +620,16 @@ export class Cache {
   ) {
     const full = org.needsLinkFull(now, policy);
     if (!retry && !full && now - org.links < policy.delta) return;
-    const generation = org.linkGeneration;
     const all = [...org.bindings.values()];
     try {
       await this.scanLinks(org, d, now, full, all);
     } catch (error) {
-      if (generation !== org.linkGeneration) return;
       org.linkStale = true;
-      if (failure.safeParse(error).data?.error.code !== "unauthorized") throw error;
+      if (!(error instanceof MissingGrant)) throw error;
       // Discovery can distinguish a revoked team from installation loss.
       if (retry) fail("unavailable");
       org.teams = 0;
       await org.loadTeams(d);
-      if (generation !== org.linkGeneration) return;
       if (org.sameBindings(all)) fail("unavailable");
       await this.refreshLinks(org, d, now, policy, true);
     }

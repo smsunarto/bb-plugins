@@ -2382,3 +2382,50 @@ test("invalidating a warm team cools only its links during the rescan", async ()
   expect(b.linkFull).toBeGreaterThan(0);
   await expectLinks(client, "current");
 });
+
+test.each([
+  ["dataAttachments", "offline", false],
+  ["dataAttachments", "uninstalled", false],
+  ["dataAttachments", "offline", true],
+  ["dataIssues", "offline", false],
+] as const)(
+  "%s installation loss bypasses %s discovery (gap %s)",
+  async (method, discoveryError, gap) => {
+    const { org, replies, calls, attachment } = await warmPair();
+    calls.length = 0;
+    replies.dataTeams = denied(discoveryError);
+    replies[method] = async () => {
+      if (gap) await attachment(2);
+      return denied("uninstalled");
+    };
+    if (method === "dataAttachments") org.links = 0;
+    else for (const b of org.bindings.values()) b.delta = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(org.resets).toBe(1);
+    expect(calls.some((c) => c.method === "dataTeams")).toBe(false);
+    for (const b of org.bindings.values()) expect([b.full, b.linkFull]).toEqual([0, 0]);
+  },
+);
+
+test.each([false, true])("link scans honor provider backoff (mid-scan gap %s)", async (gap) => {
+  const { org, replies, client, attachment, links } = await warmPair();
+  org.links = 0;
+  let scans = 0;
+  replies.dataAttachments = async () => {
+    if (++scans > 1) return ok(page(links));
+    if (gap) await attachment(2);
+    return { ...denied("rate_limited"), retryAfterMs: 60000 };
+  };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(org.linkUncertain).toBe(gap);
+  expect(org.retry).toBe(Date.now() + 60000);
+  expect(org.linkStale).toBe(true);
+  await expectLinks(client, "stale");
+  await vi.advanceTimersByTimeAsync(31000);
+  expect(scans).toBe(1);
+  await expectLinks(client, "stale");
+  await vi.advanceTimersByTimeAsync(29000);
+  expect(scans).toBe(2);
+  expect(org.linkStale).toBe(false);
+  await expectLinks(client, "current");
+});
