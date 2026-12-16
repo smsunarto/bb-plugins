@@ -36,6 +36,32 @@ const INVALIDATE_CODES = new Set([
   "invalid_state_map",
 ]);
 
+const teamKeyOf = (org: Repo["linearOrganizationId"], team: Repo["linearTeamId"]) =>
+  JSON.stringify([org, team]);
+const bindingKey = ({ repo }: Scope) =>
+  `${teamKeyOf(repo.linearOrganizationId, repo.linearTeamId)}/${repo.bbProjectId}`;
+
+function conflicts(mapping: Teams["projectMap"] | undefined, teamId: Repo["linearTeamId"]) {
+  return mapping?.kind === "ambiguous" || (mapping?.kind === "mapped" && mapping.teamId !== teamId);
+}
+
+// Order observations by request start so a late reply cannot undo a rename.
+function teamKeys() {
+  const latest = new Map<string, { key: string; seq: number }>();
+  let sequence = 0;
+  return {
+    begin: () => ++sequence,
+    clear: () => latest.clear(),
+    get: (id: string) => latest.get(id)?.key,
+    record(id: string, key: string, seq: number) {
+      const prior = latest.get(id);
+      if (prior && prior.seq >= seq) return prior.key;
+      latest.set(id, { key, seq });
+      return key;
+    },
+  };
+}
+
 export function bindings(
   client: TasksClientV2,
   store: Store,
@@ -43,10 +69,6 @@ export function bindings(
   warn: (message: string) => void,
   now: () => number = Date.now,
 ) {
-  const teamKeyOf = (org: Repo["linearOrganizationId"], team: Repo["linearTeamId"]) =>
-    JSON.stringify([org, team]);
-  const bindingKey = ({ repo }: Scope) =>
-    `${teamKeyOf(repo.linearOrganizationId, repo.linearTeamId)}/${repo.bbProjectId}`;
   type Validation = Awaited<ReturnType<typeof check>>;
   const pending = new Map<
     string,
@@ -57,7 +79,7 @@ export function bindings(
     { value: Validation; captains: Set<string>; expiresAt: number }
   >();
   const watched = new Map<string, Promise<Validation>>();
-  const latestKeys = new Map<string, string>();
+  const latestKeys = teamKeys();
   const workflows = new Map<string, { map: Workflow; expiresAt: number }>();
   const pendingWorkflows = new Map<string, { read: Promise<Workflow>; fresh: boolean }>();
   const needsFreshWorkflow = new Set<string>();
@@ -172,8 +194,13 @@ export function bindings(
   }
 
   function refresh(scope: Scope, key: string) {
+    const seq = latestKeys.begin();
     applyKey(scope, key);
-    latestKeys.set(teamKeyOf(scope.repo.linearOrganizationId, scope.repo.linearTeamId), key);
+    latestKeys.record(
+      teamKeyOf(scope.repo.linearOrganizationId, scope.repo.linearTeamId),
+      key,
+      seq,
+    );
   }
 
   // A watch can outlive a rename. Cached grants can apply a known key locally,
@@ -194,11 +221,11 @@ export function bindings(
     const { bbProjectId, linearOrganizationId: organizationId, linearTeamId: teamId } = repo;
     if (!teamId || !organizationId) pause(`${bbProjectId} is unbound`);
     const id = teamKeyOf(organizationId, teamId);
-    const previous = latestKeys.get(id);
+    const seq = latestKeys.begin();
     const { items, mapping } = await teams(bbProjectId);
     const team = items.find((t) => t.teamId === teamId && t.organizationId === organizationId);
     if (!team) pause(`grant lost for ${bbProjectId}`, { code: "unauthorized" });
-    if (mapping?.kind === "ambiguous" || (mapping?.kind === "mapped" && mapping.teamId !== teamId))
+    if (conflicts(mapping, teamId))
       pause(
         `projectMap conflict for ${bbProjectId}; fix projectMap or run bb captain repo bind ${bbProjectId} --team <uuid>`,
       );
@@ -206,7 +233,7 @@ export function bindings(
       warn(
         `${bbProjectId}: ${mapping?.kind ?? "unmapped"} projectMap; continuing with stored team ${teamId}`,
       );
-    if (latestKeys.get(id) === previous) latestKeys.set(id, team.key);
+    latestKeys.record(id, team.key, seq);
     const map = await workflow(organizationId, teamId, fresh);
     return {
       organizationId: team.organizationId,
@@ -296,11 +323,21 @@ export function bindings(
       const first = scopes[0];
       if (!first) return;
       // Only projectMap is project-specific. Resolve all keys from one complete grant listing.
-      const { items } = await teams(first.repo.bbProjectId);
-      const keys = new Map(items.map((t) => [`${t.organizationId}/${t.teamId}`, t.key]));
+      const seq = latestKeys.begin();
+      const { items, mapping } = await teams(first.repo.bbProjectId);
+      const keys = new Map(items.map((t) => [teamKeyOf(t.organizationId, t.teamId), t.key]));
       for (const scope of scopes) {
-        const key = keys.get(`${scope.repo.linearOrganizationId}/${scope.repo.linearTeamId}`);
-        if (key !== undefined) refresh(scope, key);
+        const { repo } = scope;
+        const id = teamKeyOf(repo.linearOrganizationId, repo.linearTeamId);
+        const key = keys.get(id);
+        const conflict = scope === first && conflicts(mapping, repo.linearTeamId);
+        if (conflict || key === undefined || key !== repo.linearTeamKey) {
+          const binding = bindingKey(scope);
+          validated.delete(binding);
+          pending.delete(binding);
+          if (conflict || key === undefined) watched.delete(binding);
+        }
+        if (key !== undefined) applyKey(scope, latestKeys.record(id, key, seq));
       }
     },
     current,

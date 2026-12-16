@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { captainHost, newCaptain, writeDrive } from "../../test/test-host.ts";
 import { bound, uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 import { bindings, VALIDATE_TTL_MS } from "./native-bindings.ts";
@@ -312,6 +312,70 @@ test.each(["refreshKeys", "refresh", "check"] as const)(
         expect(result.grants[0]?.key).toBe("NEW");
       }
     }
-    expect(v2.callsOf("v2ListTeams")).toHaveLength(count);
+    expect(v2.callsOf("v2ListTeams")).toHaveLength(count + (source === "refreshKeys" ? 1 : 0));
   },
 );
+
+test.each(["renamed", "conflict", "ambiguous", "missing"] as const)(
+  "refreshKeys rechecks warm approvals when the team is %s",
+  async (change) => {
+    const { binds, v2, scope } = await sharedBindings();
+    await binds.validate(scope);
+    await binds.snapshot(scope);
+    if (change === "missing") v2.teams = [];
+    else if (change === "ambiguous")
+      v2.projectMap = { kind: "ambiguous", teamIds: [bound.teamId, uuid(41)] };
+    else {
+      v2.teams[0]!.key = "NEW";
+      if (change === "conflict") v2.projectMap = { kind: "mapped", teamId: uuid(41) };
+    }
+    await binds.refreshKeys([scope]);
+    if (change === "renamed") {
+      await expect(binds.validate(scope)).resolves.toMatchObject({ teamKey: "NEW" });
+      expect(v2.callsOf("v2ListTeams")).toHaveLength(4);
+    } else {
+      const error = change === "missing" ? /grant lost/u : /projectMap conflict/u;
+      await expect(binds.validate(scope)).rejects.toThrow(error);
+      await expect(binds.snapshot(scope)).rejects.toThrow(error);
+    }
+  },
+);
+
+test.each(["older first", "newer first"] as const)(
+  "fresh validation wins over a cold watch listing resolving %s",
+  async (order) => {
+    const { binds, v2, scope, store } = await sharedBindings();
+    const listing = (key: string) =>
+      v2.pageOf([{ ...v2.teams[0]!, key }], { projectMap: v2.projectMap });
+    const older = v2.defer("v2ListTeams");
+    const watch = binds.snapshot(scope);
+    await vi.waitFor(() => expect(v2.callsOf("v2ListTeams")).toHaveLength(1));
+    const newer = v2.defer("v2ListTeams");
+    const validation = binds.validate(scope, { fresh: true });
+    await vi.waitFor(() => expect(v2.callsOf("v2ListTeams")).toHaveLength(2));
+    if (order === "older first") {
+      older.resolve(listing("BBP"));
+      await watch;
+      newer.resolve(listing("NEW"));
+      await validation;
+    } else {
+      newer.resolve(listing("NEW"));
+      await validation;
+      older.resolve(listing("BBP"));
+      await watch;
+    }
+    expect(store.captain(scope.captainId)?.repos[0]?.linearTeamKey).toBe("NEW");
+    expect((await binds.snapshot(scope)).teamKey).toBe("NEW");
+    expect((await binds.validate(scope)).teamKey).toBe("NEW");
+  },
+);
+
+test("a delayed refreshKeys cannot undo a newer issue key", async () => {
+  const { binds, v2, scope } = await sharedBindings();
+  const listing = v2.defer("v2ListTeams");
+  const read = binds.refreshKeys([scope]);
+  binds.refresh(scope, "NEW");
+  listing.resolve(v2.pageOf(v2.teams, { projectMap: v2.projectMap }));
+  await read;
+  expect(binds.current(scope).linearTeamKey).toBe("NEW");
+});
