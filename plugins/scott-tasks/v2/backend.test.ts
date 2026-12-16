@@ -2665,3 +2665,56 @@ test("delegating without assignment rights refuses before writing", async () => 
   });
   expect(calls.some((c) => c.method === "dataIssueUpdate")).toBe(false);
 });
+
+test("a Linear rollback withdraws delegate-app and rejects delegation without disturbing baseline writes", async () => {
+  const { call, calls, replies } = setup();
+  expect(await call("version", {})).toMatchObject({
+    capabilities: expect.arrayContaining(["delegate-app"]),
+  });
+  replies.dataWorkspaces = ok({
+    organizations: discovery.organizations,
+    projectMap: discovery.projectMap,
+  });
+  const create = sample("createTask");
+  const update = sample("updateTask", { expectedStateId: issue.state.id });
+  for (const delegate of ["app", null]) {
+    const refusal = { error: { code: "unavailable", outcome: "no_write" } };
+    expect(await call("v2CreateTask", { ...create, delegate })).toMatchObject(refusal);
+    expect(await call("v2UpdateTask", { ...update, delegate })).toMatchObject(refusal);
+    expect(await call("v2UpdateTask", { ...scope, taskId, delegate })).toMatchObject(refusal);
+  }
+  expect(
+    calls.filter((c) => c.method === "dataIssueCreate" || c.method === "dataIssueUpdate"),
+  ).toHaveLength(0);
+  expect(await call("version", {})).toMatchObject({
+    major: 2,
+    minor: 0,
+    capabilities: expect.not.arrayContaining(["delegate-app"]),
+  });
+  expect(await call("v2CreateTask", create)).toMatchObject({ ok: true });
+  expect(await call("v2UpdateTask", update)).toMatchObject({ ok: true });
+});
+test.each(["omitted", "mismatched"])(
+  "an %s delegate after dispatch has unknown outcome",
+  async (mode) => {
+    const { call, replies } = setup();
+    replies.dataWorkspaces = ok({
+      ...discovery,
+      organizations: [{ ...discovery.organizations[0], appUserId: crypto.randomUUID() }],
+    });
+    replies.dataIssueCreate = replies.dataIssueUpdate = ok(
+      mode === "omitted" ? issue : { ...issue, delegate: { id: crypto.randomUUID() } },
+    );
+    const unknown = { error: { code: "unknown_outcome", outcome: "unknown" } };
+    for (const delegate of ["app", null]) {
+      expect(await call("v2CreateTask", sample("createTask", { delegate }))).toMatchObject(unknown);
+      expect(
+        await call(
+          "v2UpdateTask",
+          sample("updateTask", { expectedStateId: issue.state.id, delegate }),
+        ),
+      ).toMatchObject(unknown);
+      expect(await call("v2UpdateTask", { ...scope, taskId, delegate })).toMatchObject(unknown);
+    }
+  },
+);

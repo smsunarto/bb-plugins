@@ -494,6 +494,7 @@ test("plugin-only discovery exposes version and parsed routing without credentia
   expect(await call("dataVersion", {})).toEqual(ok("1.1"));
   expect(await call("dataWorkspaces", {})).toEqual(
     ok({
+      capabilities: ["delegate-id"],
       organizations: [
         {
           id: "org-1",
@@ -970,6 +971,8 @@ async function probe(
   upstream: { requests?: number; points?: number } = {},
 ) {
   const clock = { now: T0 };
+  const assignments: unknown[] = [];
+  const readbacks: (typeof row.delegate)[] = [];
   const delegate = mode === "delegate" || mode === "over budget";
   let row = {
     ...issue,
@@ -1011,12 +1014,17 @@ async function probe(
       return { ...base, issue: row, result: commentPage(v.before) };
     if (query.includes("result:issues("))
       return { ...base, result: row.id === issue.id || row.archivedAt ? page() : page(row) };
-    if (query.includes("result:issue(")) return { ...base, result: v.id === row.id ? row : null };
+    if (query.includes("result:issue(")) return { ...base, result: readIssue(v.id) };
     if (query.includes("result:attachments("))
       return v.issueId
         ? { ...base, issue: { ...row, result: page() } }
         : { ...base, result: page() };
     return v.issueId ? { ...base, issue: row } : base;
+  }
+  function readIssue(issueId: string) {
+    if (issueId !== row.id) return null;
+    if (delegate) readbacks.push(row.delegate);
+    return row;
   }
   function commentPage(before?: string) {
     const more = comments.length > 100 && (!before || mode === "stall");
@@ -1027,6 +1035,7 @@ async function probe(
   }
   function assign(input: object) {
     const delegateId = "delegateId" in input ? input.delegateId : undefined;
+    assignments.push(delegateId);
     if (delegateId === null) {
       row.delegate = null;
       return;
@@ -1131,7 +1140,17 @@ async function probe(
   );
   if (delegate) {
     try {
-      await vi.advanceTimersByTimeAsync(30000);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(assignments).toEqual([id]);
+      expect(archived).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(assignments).toEqual([id, null, id]);
+      expect(readbacks).toEqual([{ id }, null, { id }]);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(archived).toEqual([]);
+      expect(assignments).toEqual([id, null, id]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(assignments).toEqual([id, null, id]);
     } finally {
       vi.useRealTimers();
     }
@@ -1509,7 +1528,7 @@ test.each(["create", "update"] as const)(
     expect(result).toMatchObject({ ok: true });
     clock.now += 59999;
     await send("anonymous", null);
-    expect(store.delegationEvidence(org.organizationId, issue.id)).toMatchObject({
+    expect(store.delegationEvidence(org.organizationId, issue.id, 0)).toMatchObject({
       count: 3,
       sessions: 0,
       events: Array.from({ length: 3 }, () => ({ outcome: "ignored-self" })),
@@ -1564,4 +1583,37 @@ test("self creation without a caller UUID is guarded before the response and on 
   expect(result).toMatchObject(ok({ id: allocated, delegate: { id } }));
   expect(store.selfDelegated(org.organizationId, allocated)).toBe(true);
   expect(store.selfDelegated("other", allocated)).toBe(false);
+});
+
+test("delegate evidence starts after the probe boundary and includes session-only events", async () => {
+  const { store } = await setup();
+  const append = (session: string, issueId?: string) => {
+    const deliveryId = crypto.randomUUID();
+    store.appendEvent({
+      ...org,
+      deliveryId,
+      bodySha256: deliveryId,
+      agentSessionId: session,
+      type: "AgentSessionEvent",
+      action: issueId ? "created" : "prompted",
+      webhookTimestamp: T0,
+      receivedAt: T0,
+      hookdeckEventId: null,
+      hookdeckAttempt: null,
+      payload: JSON.stringify({ agentSession: { id: session, issueId } }),
+    });
+  };
+  append("old", issue.id);
+  append("new");
+  const since = store.maxWebhookSeq();
+  append("old");
+  append("new", issue.id);
+  append("new");
+  expect(store.delegationEvidence(org.organizationId, issue.id, since)).toMatchObject({
+    count: 2,
+    events: [
+      { sessionId: "new", action: "created" },
+      { sessionId: "new", action: "prompted" },
+    ],
+  });
 });

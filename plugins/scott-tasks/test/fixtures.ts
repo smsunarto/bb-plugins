@@ -71,12 +71,21 @@ export const epoch = crypto.randomUUID();
 export const team = { id: teamId, name: "Ops", key: "OPS", color: null };
 export const mapping = { workspace: null, team: "OPS", projectId: "p", label: null };
 export const discovery = {
+  capabilities: ["delegate-id"],
   organizations: [
     { id: organizationId, name: "org", urlKey: "org", appUserId: "bot", scopes: ["read", "write"] },
   ],
   projectMap: [mapping],
 };
 export type Key = keyof typeof dataContract;
+function issueWrite({ fields }: { fields: { delegateId?: string | null } }) {
+  const { delegateId } = fields;
+  return ok(
+    delegateId === undefined
+      ? issue
+      : { ...issue, delegate: delegateId === null ? null : { id: delegateId } },
+  );
+}
 export function fixtures() {
   const replies: Partial<Record<Key, unknown>> = {
     dataVersion: ok("1.1"),
@@ -86,8 +95,8 @@ export function fixtures() {
     dataStateMap: ok(map),
     dataIssue: ok(issue),
     dataIssues: ok(page([issue])),
-    dataIssueCreate: ok(issue),
-    dataIssueUpdate: ok(issue),
+    dataIssueCreate: issueWrite,
+    dataIssueUpdate: issueWrite,
     dataAttachmentUpsert: ok(link("thr_a", sample("taskThreadsDetach").attachmentId)),
     dataAttachmentDelete: ok(true),
     dataComment: ok({ ...comment, issue }),

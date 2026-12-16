@@ -221,8 +221,12 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
     projectMap: resolution,
   };
 }
-async function appActor(d: Data, scope: Scope, assigning = false) {
-  const { organizations } = await d.call("dataWorkspaces", {});
+async function appActor(
+  d: Data,
+  scope: Scope,
+  assigning?: Awaited<ReturnType<Data["delegateWorkspaces"]>>,
+) {
+  const { organizations } = assigning ?? (await d.call("dataWorkspaces", {}));
   const org = organizations.find((o) => o.id === scope.organizationId);
   if (
     !org?.appUserId ||
@@ -233,9 +237,16 @@ async function appActor(d: Data, scope: Scope, assigning = false) {
     fail("unauthorized");
   return org.appUserId;
 }
-async function delegation(d: Data, scope: Scope, value: "app" | null | undefined) {
+async function delegation(
+  d: Data,
+  scope: Scope,
+  value: "app" | null | undefined,
+): Promise<{ delegateId?: string | null }> {
   if (value === undefined) return {};
-  return { delegateId: value === null ? null : await appActor(d, scope, true) };
+  const workspaces = await d.delegateWorkspaces();
+  if (!workspaces) fail("unavailable");
+  if (value === null) return { delegateId: null };
+  return { delegateId: await appActor(d, scope, workspaces) };
 }
 async function issue(d: Data, scope: Scope, id: string) {
   const rows = await d.pages("dataIssues", { ...scope, ids: [id] });
@@ -444,13 +455,14 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
     async createTask(i) {
       const map = await workflow(b.workflow?.mapRevision !== i.mapRevision, true);
       if (map.mapRevision !== i.mapRevision) fail("conflict");
+      const delegate = await delegation(d, scope, i.delegate);
       return recordWrite(
         b,
         await d.call("dataIssueCreate", {
           ...scope,
           id: i.id,
           fields: {
-            ...(await delegation(d, scope, i.delegate)),
+            ...delegate,
             title: i.title,
             description: i.description,
             priority: priorities.indexOf(i.priority),
@@ -458,6 +470,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
           },
         }),
         map,
+        delegate.delegateId,
       );
     },
     async updateTask(i) {
@@ -475,16 +488,18 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
           map.mapRevision !== i.mapRevision)
       )
         fail("conflict");
+      const delegate = await delegation(d, scope, i.delegate);
       return recordWrite(
         b,
         await d.call("dataIssueUpdate", {
           ...target(i.taskId),
           fields: {
-            ...(await delegation(d, scope, i.delegate)),
+            ...delegate,
             ...(i.status === undefined ? {} : { stateId: map.destinations[i.status] }),
           },
         }),
         map,
+        delegate.delegateId,
       );
     },
     async taskThreadsAttach(i) {
@@ -621,7 +636,17 @@ function details(cache: Cache, d: Data, scope: Scope) {
   }
   return { comments, links, live };
 }
-export function recordWrite(b: import("./cache").Binding, row: Issue, map: Workflow) {
+export function recordWrite(
+  b: import("./cache").Binding,
+  row: Issue,
+  map: Workflow,
+  delegateId?: string | null,
+) {
+  if (
+    delegateId !== undefined &&
+    (delegateId === null ? row.delegate !== null : row.delegate?.id !== delegateId)
+  )
+    fail("unknown_outcome", null, true);
   const scope = b.scope;
 
   const previous = b.issues.get(row.id);
