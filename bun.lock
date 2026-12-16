@@ -629,6 +629,22 @@
         "zod": "^4.3.6",
       },
     },
+    "plugins/nanocode": {
+      "name": "@smsunarto/bb-plugin-nanocode",
+      "version": "0.1.0",
+      "dependencies": {
+        "@bb-plugins/instructions": "workspace:*",
+        "@get-bb/plugin-sdk": "0.6.255",
+        "zod": "^4.4.3",
+      },
+      "devDependencies": {
+        "@bb-plugins/testing": "workspace:*",
+        "@types/node": "^22.0.0",
+        "jsdom": "25.0.1",
+        "tsx": "4.23.12",
+        "typescript": "^6.0.0",
+      },
+    },
     "plugins/sauce": {
       "name": "@smsunarto/bb-plugin-sauce",
       "version": "0.1.0",
@@ -1568,6 +1584,8 @@
     "@smsunarto/bb-plugin-linear-agent": ["@smsunarto/bb-plugin-linear-agent@workspace:plugins/linear-agent"],
 
     "@smsunarto/bb-plugin-monokai": ["@smsunarto/bb-plugin-monokai@workspace:plugins/monokai"],
+
+    "@smsunarto/bb-plugin-nanocode": ["@smsunarto/bb-plugin-nanocode@workspace:plugins/nanocode"],
 
     "@smsunarto/bb-plugin-sauce": ["@smsunarto/bb-plugin-sauce@workspace:plugins/sauce"],
 

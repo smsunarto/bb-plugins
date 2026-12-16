@@ -1,0 +1,57 @@
+{
+  "name": "@smsunarto/bb-plugin-nanocode",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run Nanocode 1.0 in bb with resumable sessions, streaming tool activity and per-model controls.",
+  "license": "MIT",
+  "author": "Scott Sunarto",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.52.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Nanocode",
+    "description": "Run Nanocode 1.0 in bb with resumable sessions, streaming tool activity and per-model controls.",
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      }
+    },
+    "app": "./src/app/app.ts",
+    "server": "./src/server/server.ts",
+    "host": "./src/host/host.ts"
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.json",
+    "assets/",
+    "instructions/",
+    "src/",
+    "!src/**/*.test.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@bb-plugins/instructions": "workspace:*",
+    "@get-bb/plugin-sdk": "0.6.255",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
+    "@types/node": "^22.0.0",
+    "jsdom": "25.0.1",
+    "tsx": "4.23.12",
+    "typescript": "^6.0.0"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "lint": "oxlint",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-nanocode.tsbuildinfo",
+    "test": "node --test --import ../../scripts/test-tmp-root-preload.mjs --import tsx 'src/**/*.test.ts'",
+    "clean": "rm -rf dist"
+  }
+}
