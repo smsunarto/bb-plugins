@@ -13,9 +13,8 @@ import {
   AGENT_INSTRUCTIONS,
   AGENT_INSTRUCTIONS_WEB_OFF,
   assertInstructionLimit,
-  CODE_WORK_INSTRUCTIONS,
-  UI_REFERENCE,
-  UI_REFERENCE_MORE,
+  UI_INDEX,
+  referenceFor,
   WEB_LOOKUPS_OFF,
 } from "./instructions";
 
@@ -31,28 +30,33 @@ describe("agent instructions", () => {
   it("fit BB's per-section caps", () => {
     expect(AGENT_INSTRUCTIONS.length).toBeLessThanOrEqual(32768);
     expect(AGENT_INSTRUCTIONS_WEB_OFF.length).toBeLessThanOrEqual(32768);
-    expect(CODE_WORK_INSTRUCTIONS.length).toBeLessThanOrEqual(32768);
-    expect(UI_REFERENCE.length).toBeLessThanOrEqual(4096);
-    expect(UI_REFERENCE_MORE.length).toBeLessThanOrEqual(4096);
+    expect(UI_INDEX.length).toBeLessThanOrEqual(4096);
+    expect(UI_INDEX.length + AGENT_INSTRUCTIONS_WEB_OFF.length).toBeLessThan(4000);
+    expect(UI_INDEX).not.toContain("Slider(");
   });
 
   // A replace that silently matches nothing would keep teaching Map while lookups are off.
   it("swap the Map example for the off note while web lookups are off", () => {
     expect(AGENT_INSTRUCTIONS_WEB_OFF).toContain(WEB_LOOKUPS_OFF);
-    expect(AGENT_INSTRUCTIONS_WEB_OFF).not.toContain("Map(");
+    expect(referenceFor("recipes", false)).toContain(WEB_LOOKUPS_OFF);
+    expect(referenceFor("recipes", false)).not.toContain("Map(");
+    expect(referenceFor("recipes", true)).toContain("Map(");
   });
 
-  // The Evidence group's signatures ride on the code-work section, which every session that gets the references also gets.
+  // The small index points at the same catalog that renders the full reference.
   it("list every component and action the parser accepts", () => {
-    const reference = `${UI_REFERENCE}\n${UI_REFERENCE_MORE}\n${CODE_WORK_INSTRUCTIONS}`;
+    const reference = referenceFor("syntax", true);
     for (const name of [...TAUGHT_COMPONENTS, ...Object.keys(ACTIONS)]) {
+      expect(UI_INDEX, name).toContain(name);
       expect(reference, name).toContain(`${name}(`);
     }
   });
 
   it("carry examples that compile and render without errors", () => {
     const examples = [
-      ...`${AGENT_INSTRUCTIONS}\n${CODE_WORK_INSTRUCTIONS}`.matchAll(/```ui\n([\s\S]*?)\n```/g),
+      ...`${AGENT_INSTRUCTIONS}\n${referenceFor("recipes", true)}\n${referenceFor("code-work", true)}`.matchAll(
+        /```ui\n([\s\S]*?)\n```/g,
+      ),
     ].map((match) => match[1]);
     expect(examples.length).toBeGreaterThan(3);
     for (const example of examples) {

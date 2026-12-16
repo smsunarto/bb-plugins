@@ -1,1 +1,1 @@
-Returns working ```ui examples of the components you name (from the plugin's gallery), with each component's signature. Optional; use it for a component you haven't written before.
+Look up one to six component signatures and working gallery examples before authoring a ui block. Also accepts "syntax" for the reference, "recipes" for patterns, "code-work" for reports and handoffs, and "app" for the sandbox, offline libraries and examples. Run check_ui on the finished block.

@@ -11,6 +11,10 @@ import { experimental_saveFile, experimental_WideBlock as WideBlock, useBbNaviga
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
+import { appLibraries } from "../core/appLibraries";
+import type { ModelState } from "../core/modelState";
+import { SelectionStatus } from "./SelectionStatus";
+import { AppLibraries } from "./AppLibraries";
 import { processPartialHtml } from "../core/partialHtml";
 import {
   blockedNote,
@@ -52,6 +56,7 @@ const MAX_HEIGHT = 1400;
 const PREVIEW_POST_MS = 300;
 /** An app answers one question: its own. */
 const QUESTION = "app";
+const EMPTY_SELECTION: ModelState = {};
 /** The app's one question is the block's first; module-level so the answer hook's `stage` keeps its identity. */
 const placeApp = () => 0;
 
@@ -138,25 +143,23 @@ export function AppBlock({
   const onAppLoaded = useCallback(() => setLoadedHtml(html), [html]);
   // The preview stays over the finished app until its document loads, so the
   // reader never sees an empty frame between the two.
-  const previewing = !ready || (previewed && !loaded);
+  const libraries = ready ? appLibraries(html) : null;
+  const previewing = !ready || (previewed && !loaded && libraries?.ok === true);
+  const renderApp = (scripts: readonly string[]) => (
+    <AppFrame key={html} html={html} scripts={scripts} stateKey={stateKey} target={answers}
+      superseded={superseded} covered={previewing} onLoaded={onAppLoaded} />
+  );
   // An app has no natural width: in an assistant message it takes the room
   // bb gives wide tables, as inline-vis frames do; elsewhere it fills its column.
   return (
     <WideBlock fit="fill">
       <Frame source={html} language="html" diagnostics={[]}>
         <div className="relative">
-          {ready ? (
-            // Keyed so a changed document starts with a fresh height and no stale error.
-            <AppFrame
-              key={html}
-              html={html}
-              stateKey={stateKey}
-              target={answers}
-              superseded={superseded}
-              covered={previewing}
-              onLoaded={onAppLoaded}
-            />
-          ) : null}
+          {libraries === null ? null : !libraries.ok ? (
+            <p role="alert" className="text-sm text-destructive">{libraries.error}</p>
+          ) : libraries.names.length === 0 ? renderApp([]) : (
+            <AppLibraries names={libraries.names} onError={onAppLoaded}>{renderApp}</AppLibraries>
+          )}
           {previewing ? (
             <PreviewFrame key="preview" html={html} stateKey={stateKey} cover={ready} onContent={onPreviewContent} />
           ) : null}
@@ -276,6 +279,7 @@ function PreviewFrame({
 
 function AppFrame({
   html,
+  scripts,
   stateKey,
   target,
   superseded,
@@ -283,6 +287,7 @@ function AppFrame({
   onLoaded,
 }: {
   html: string;
+  scripts: readonly string[];
   stateKey: string;
   target: AnswerTarget;
   superseded: boolean;
@@ -301,9 +306,10 @@ function AppFrame({
   const [restored] = useState<AppStorageItems>(() => (persist ? readAppStorage(stateKey) : {}));
   /** The app's localStorage as it last posted it, for the download. */
   const storage = useRef(restored);
-  const [srcdoc] = useState(() => buildSrcdoc(html, { theme: readHostTheme(), motionOff, storage: restored }));
+  const [srcdoc] = useState(() => buildSrcdoc(html, { scripts, theme: readHostTheme(), motionOff, storage: restored }));
   const [height, setHeight] = useState(() => clampHeight(storedHeight(stateKey) ?? MIN_HEIGHT));
   const [error, setError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<ModelState | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const fullRef = useRef(full);
@@ -348,6 +354,11 @@ function AppFrame({
       case "blocked":
         setNote(blockedNote(message.call));
         return;
+      case "selection":
+        if (persist && document.activeElement === frame && navigator.userActivation?.isActive !== false) {
+          setSelection(message.values);
+        }
+        return;
       case "answer":
         void answers.stage(QUESTION, message.text === null ? null : { text: message.text, selection: true });
         return;
@@ -374,7 +385,7 @@ function AppFrame({
   }, []);
 
   const download = async () => {
-    const file = buildSrcdoc(html, { theme: readHostTheme(), motionOff: false, storage: storage.current, standalone: true });
+    const file = buildSrcdoc(html, { scripts, theme: readHostTheme(), motionOff: false, storage: storage.current, standalone: true });
     await experimental_saveFile({ fileName: appFileName(html), blob: new Blob([file], { type: "text/html" }) });
   };
 
@@ -418,6 +429,9 @@ function AppFrame({
             {note}
           </p>
         )}
+        {target.kind === "thread" && (selection !== null || html.includes("setModelState")) ? (
+          <SelectionStatus threadId={target.threadId} block={stateKey} values={selection ?? EMPTY_SELECTION} edited={selection !== null} />
+        ) : null}
         {staged ? (
           <div className="mt-2">
             <InMessageLine />

@@ -4,49 +4,18 @@ The internals behind [the README](../README.md): how agents learn the language, 
 
 ## From instructions to a rendered block
 
-1. Sessions whose replies a person reads get four instruction sections from
-   `instructions.ts`. Threads spawned by another agent get none, and neither
-   do threads run by plugins other than side chat (for example workflows),
-   except the subthreads `bb genui ask` opens to try a prompt.
-   - `UI_REFERENCE` (the syntax; the Layout, Content, Data and Project
-     signatures, generated from the catalog; when to write ```app) rides on
-     the optional `check_ui` tool's instructions, and `UI_REFERENCE_MORE`
-     (Inputs, Widgets, Media, Dev, Manage, the icon names) on the optional
-     `ui_examples` tool's. BB places tool sections first.
-   - `CODE_WORK_INSTRUCTIONS` (`bb.agents.contributeInstructions`) comes
-     next: for each kind of engineering or management output, the command
-     that saves it and the component that shows it, with examples, and the
-     Evidence group's signatures (the reference sections are full). Replies
-     after a task are where models fall back to pasted output and markdown
-     tables. A contribution only gets the thread id, so it goes to the
-     threads `configure` last chose; BB resolves `configure` first within a
-     session's resolution.
-   - `AGENT_INSTRUCTIONS` (`bb.agents.configure`) comes last, closest to the
-     conversation. It says what the user wants shown (anything better seen
-     or used than read) and that a markdown table, numbered steps, pasted
-     code or an ASCII diagram is the wrong form for it; that the rest is
-     prose in the agent's own words, never a lone sentence over a card; and
-     that a block is skipped only when the whole reply is a few sentences
-     with nothing to see, "in doubt, add the block". A shape list names a
-     component for every kind of content. Only the message that ends the
-     turn may hold a block: progress notes, thinking and tool input stay
-     plain text, and nothing asks the user to decide mid-turn. Questions go
-     in one Form or one run of Buttons (see 6 below). "Read in BB, not a
-     terminal" is there for Claude Code, whose own system prompt says replies
-     show as markdown in a terminal. Examples here are what moves models:
-     the same calculator example stopped being followed when it sat in an
-     earlier section. While web lookups are off, `AGENT_INSTRUCTIONS_WEB_OFF`
-     swaps the Map example for a line saying so.
-   BB refuses a tool whose instructions pass 4,096 characters (the plugin
-   then fails to reload) and truncates the other sections there;
-   `instructions.test.ts` fails the build past that and compiles every
-   example. The four sections and the two tools cost 6,432 input tokens
-   per session (measured against a session without them); about 42% is the
-   component signatures, 42% the guidance. Formats a component can Load are
-   listed once, in the code-work section, not again in its summary. BB's
-   acp provider sends the instructions again, with every other plugin's,
-   each time it starts a new agent process for the thread, and earlier
-   copies stay in the context until it is compacted.
+1. `bb.agents.configure` selects the tools and short `inline-ui` guidance
+   for threads a person reads, including side chats and `bb genui ask`
+   trials. Workers and other plugin jobs get neither. The `check_ui` tool
+   carries the component name index and action signatures. Both the index
+   and detailed signatures come from `core/catalog.ts`.
+   - `ui_examples` looks up component signatures, examples and sample data.
+     The topics `syntax`, `recipes`, `code-work` and `app` supply the longer
+     references only on request. The web-off notice replaces the map recipe
+     when web lookups are disabled.
+   - `instructions.test.ts` checks the host limits, a combined 4,000-character
+     prompt budget, catalog coverage and working examples. Tool descriptions
+     and schemas are separate from that budget.
 2. The agent writes the UI inline in its reply, so a UI costs no extra model
    call:
    - ```ui blocks use the spec language, whose components are listed in
@@ -56,7 +25,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
      rely on; `ui_examples(["app"])` returns the whole contract (`APP_GUIDE`
      in `examples.ts`) and the example pages in `gallery/app/`, which
      `core/appLint.test.ts` keeps lint-clean.
-   - `check_ui` is optional: it compiles a block with its files loaded and
+   - `check_ui` compiles a block with its files loaded and
      returns the errors (wrong Snippet ranges, unreadable files) and the
      text version of what the user will see. It also tries the block's
      inputs the way a reader would (`core/probe.ts`, at most 24 per
@@ -73,9 +42,17 @@ The internals behind [the README](../README.md): how agents learn the language, 
      an error; dialogs, links that can't open, indexedDB, `genui` calls
      outside a function and 100vh heights are warnings. Only errors set
      `isError`. Apps may be 100,000 characters; ```ui specs keep 20,000.
-   - `ui_examples` is optional: it returns the gallery examples of the
-     components named (`examples.ts`), with their data files; "app"
-     returns the app guide.
+   - `preview_ui` launches sandboxed Chromium on the BB server on demand.
+     Each width gets a fresh offline context with service workers and
+     downloads blocked. The browser never visits the user's BB session.
+     `preview/page.tsx` mounts the actual LiveUi renderer via the SDK's
+     isolated slot harness, using the built stylesheet and preloaded files
+     from the requesting thread. Project views, network resources, video
+     playback and BB-hosted primitives can differ from the live client.
+     HTML apps use the same `buildSrcdoc` and opaque sandbox as the thread.
+     The preview returns measured sizes, bounded console and layout hints
+     and a PNG per width. Calls time out after 25 seconds, with up to two
+     calls at once. Each browser closes on completion, cancellation or error.
 3. Rendering:
    - With BB's merged `experimental_codeFenceRenderer` slot (#5387), BB
      hands each fence to `ui/SlotFence.tsx` with `code`, `language`,
@@ -157,9 +134,9 @@ The internals behind [the README](../README.md): how agents learn the language, 
    iframe documents where `Element.moveBefore` exists; elsewhere an iframe
    can reload once during settlement even though React state survives.
 5. Interactions re-evaluate the spec locally, with no model call. State
-   persists per block in `localStorage`. Inputs outside a Form are local
-   what-if state and never reach the agent. Nothing the user picks is sent
-   on its own: the thread's composer is the answer sheet
+   persists per block in `localStorage`. Inputs outside a Form stay local
+   unless the block explicitly shares a filter (see Selection context).
+   Picks never start a turn. The thread's composer is the answer sheet
    (`ui/answerSheet.ts`, pure rules in `core/answers.ts`). A question is a
    run of choice Buttons (no action: the label is the answer; `Send(text)`:
    that text), a Form, a Plan's Approve, a Decision's option, a FollowUps
@@ -344,6 +321,35 @@ The internals behind [the README](../README.md): how agents learn the language, 
     backdrop dims the rest; with one pane it fills the window. *Download as
     HTML* saves the same document built standalone: theme and current
     storage baked in, `genui.answer` a no-op, links opening a new tab.
+
+## Selection context
+
+The compiler marks programs that opt into `model: true`. Only those programs
+collect visible selection bindings after evaluation. Forms, free text and
+invalid fields stay out. The app bridge accepts small scalar selections from
+`genui.setModelState` during a user gesture. The host identifies the block and
+thread independently of the frame. Gallery interactions have no thread.
+
+`SelectionStatus` coalesces rapid changes, reads the thread's shared data
+on remount and after writes, and offers Clear and Retry. The server rejects
+older revisions from the same client. `ui_state` uses the calling thread's ID,
+takes no arguments and never dispatches a message. The in-memory store keeps
+up to four blocks for each of 256 recently updated threads. A selection is
+available for up to 24 hours. Archiving or deleting a thread, disabling
+sharing or reloading the plugin clears the corresponding context.
+The app's local storage stays separate. Values already read into agent
+history remain there.
+
+## Offline app libraries
+
+`core/appLibraries.ts` parses a single leading `<!-- genui: chart, konva, three -->`
+declaration. Only the requested packages are bundled. `browser-bundle.ts`
+builds pinned, fixed entry points locally, appends their licenses and shares
+the resulting promises across requests. No app code enters esbuild. BB
+delivers each library through `app_library` and the client caches the result.
+The finished frame and standalone downloads get the same inline scripts.
+The streaming preview stays inert. No scripts or remote origins were added
+to the sandbox policy.
 
 ## Components
 

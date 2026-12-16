@@ -307,6 +307,7 @@ class Validator {
   private readonly questions = new Set<Expr>();
   /** Top-level `Watch($state, Set(...))` rules in source order. */
   private readonly watches: WatchRule[] = [];
+  private sharesSelection = false;
 
   constructor(private readonly diagnostics: DiagnosticList) {}
 
@@ -407,6 +408,7 @@ class Validator {
       named: this.named,
       roots,
       ...(this.watches.length > 0 ? { watches: this.watches } : {}),
+      ...(this.sharesSelection ? { sharesSelection: true } : {}),
       questions: this.questions,
     };
   }
@@ -1327,6 +1329,11 @@ class Validator {
     const label = `\`${owner}\` ${param.name}`;
     if (owner === "Snippet" && param.name === "path") this.literalPath(slot, "Snippet");
     if (param.name === "checks") this.checkValidationRules(label, slot);
+    if (param.name === "model") {
+      if (slot.type !== "literal" || typeof slot.value !== "boolean") {
+        this.diagnostics.report(slot.pos, "Use a literal model: true to share a selection, or omit model to keep it local");
+      } else if (slot.value) this.sharesSelection = true;
+    }
     // A bare state name (`plan` for `$plan`) is already reported with a `$` suggestion.
     const isBareState = slot.type === "ident" && this.states.has(slot.name);
     if (param.kind === "binding" && slot.type !== "state" && !isBareState) {

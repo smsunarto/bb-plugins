@@ -1,0 +1,128 @@
+import { useEffect, useRef } from "react";
+import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { useRealtimeConnectionState, useRpc, useSettings } from "@get-bb/plugin-sdk/app";
+import { Button } from "@bb-plugins/ui/button";
+import type { ModelState } from "../core/modelState";
+import type { rpcContract } from "../server";
+
+const cache = new QueryClient();
+let revision = 0;
+let client: string | undefined;
+
+interface SelectionProps {
+  values: ModelState;
+  threadId: string;
+  block: string;
+  edited: boolean;
+}
+
+/** Only opted-in blocks mount this. All visible blocks in one thread share the read. */
+export function SelectionStatus(props: SelectionProps) {
+  const { values, isLoading } = useSettings();
+  if (isLoading || values?.shareSelections === false) return null;
+  return <SharedSelection {...props} />;
+}
+
+function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
+  const rpc = useRpc<typeof rpcContract>();
+  const connected = useRealtimeConnectionState() === "connected";
+  const queryKey = ["genui-selections", threadId];
+  const selections = useQuery(
+    {
+      queryKey,
+      queryFn: () => rpc.call("read_selections", { threadId }),
+      enabled: connected,
+      retry: false,
+      gcTime: 0,
+    },
+    cache,
+  );
+
+  const { mutate, isPending, isError, variables } = useMutation(
+    {
+      retry: false,
+      mutationFn: async (next: ModelState) => {
+        client ??= crypto.getRandomValues(new Uint32Array(4)).join("-");
+        const accepted = await rpc.call("share_selection", {
+          threadId,
+          block,
+          client,
+          revision: ++revision,
+          values: next,
+        });
+        if (!accepted) throw new Error("Selection superseded or sharing disabled");
+      },
+      // Show what ui_state can actually read, including clears and evictions.
+      onSuccess: () => cache.invalidateQueries({ queryKey }),
+    },
+    cache,
+  );
+
+  // Mounting, restoring local state and edits to unrelated controls must not
+  // publish anything. Coalesce drags, and send only the latest offline edit.
+  const key = JSON.stringify(values);
+  const previous = useRef(key);
+  const scheduled = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!edited) previous.current = key;
+    if (previous.current === key || !connected) return;
+    scheduled.current = window.setTimeout(() => {
+      previous.current = key;
+      mutate(values);
+    }, 120);
+    return () => window.clearTimeout(scheduled.current);
+  }, [values, edited, connected, key, mutate]);
+
+  const shared = selections.data?.find((entry) => entry.block === block);
+  const retry = isError || selections.isError;
+  const act = () => {
+    if (isError && variables) mutate(variables);
+    else if (selections.isError) void selections.refetch();
+    else {
+      // Clear wins even during the debounce window of a newer edit.
+      window.clearTimeout(scheduled.current);
+      previous.current = key;
+      mutate({});
+    }
+  };
+  return { shared, retry, act, connected, isPending };
+}
+
+function SharedSelection(props: SelectionProps) {
+  const { shared, retry, act, connected, isPending } = useSelectionSync(props);
+  const detail =
+    shared &&
+    Object.entries(shared.values)
+      .map(([name, value]) => `${name} = ${String(value)}`)
+      .join(", ");
+  const action = retry ? "Retry" : shared ? "Clear" : null;
+  const label = !connected
+    ? "Selection offline"
+    : retry
+      ? "Couldn't sync selection"
+      : isPending
+        ? "Syncing selection…"
+        : detail
+          ? `Shared with agent · ${detail}`
+          : "Agent can read filter changes";
+
+  return (
+    <div className="mt-1 flex min-h-6 min-w-0 items-center gap-2 max-md:min-h-11 pointer-coarse:min-h-11">
+      <output className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={label}>
+        {label}
+      </output>
+      {action && connected ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          disabled={isPending}
+          aria-label={retry ? "Retry selection sync" : "Clear shared selection"}
+          onClick={act}
+        >
+          {action}
+        </Button>
+      ) : null}
+    </div>
+  );
+}

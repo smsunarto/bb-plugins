@@ -1,3 +1,4 @@
+import { MAX_STATE_CHARS } from "../core/modelState";
 // The documents a ```app block runs in (ui/AppBlock.tsx): the app itself,
 // the preview drawn while its fence streams, and the standalone file the
 // user downloads. Each starts with our CSP, base styles, theme and a
@@ -76,6 +77,7 @@ button:disabled{opacity:.5;cursor:default}
 input,select,textarea{padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--background)}
 input[type=range],input[type=checkbox],input[type=radio],progress{accent-color:var(--accent);padding:0}
 input[type=range]{border:0;background:transparent}
+@media(max-width:767px),(pointer:coarse){button,select,input:not([type=hidden]),textarea{min-width:44px;min-height:44px}input,select,textarea{font-size:16px}}
 ::placeholder{color:var(--subtle-foreground)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 ${SVG_KIT}`;
@@ -237,6 +239,17 @@ function activate(event){if(!event.isTrusted)return;gesture=true;setTimeout(func
 ["pointerup","click","keydown","change"].forEach(function(type){addEventListener(type,activate,true);});
 function inGesture(){var activation=navigator.userActivation;return gesture||!!(activation&&activation.isActive);}
 var genui={
+setModelState:function(values){
+if(standalone)return false;
+if(!inGesture()){refuse("setModelState");return false;}
+if(values===null)values={};
+try{
+var text=JSON.stringify(values);
+if(!text||text.length>${MAX_STATE_CHARS})return false;
+post({type:"selection",values:JSON.parse(text)});
+return true;
+}catch(error){return false;}
+},
 answer:function(text){
 if(standalone)return false;
 if(!inGesture()){refuse("answer");return false;}
@@ -308,6 +321,8 @@ export interface AppConfig {
   readonly storage: Readonly<Record<string, string>>;
   /** A downloaded file: no host to post to; links open in a new tab. */
   readonly standalone?: boolean;
+  /** Only the requested, locally bundled library sources, including for download. */
+  readonly scripts?: readonly string[];
 }
 
 /** Values that could close the theme `<style>` element or add rules are dropped. */
@@ -351,7 +366,8 @@ export function buildSrcdoc(html: string, config: AppConfig): string {
   // Our doctype keeps standards mode; the parser then ignores the model's
   // doctype/<head> tags and merges its <html> attributes.
   const runtime = { motionOff: config.motionOff, storage: config.storage, standalone: config.standalone === true };
-  return [...head(config, `${COMMON}\n${APP_RUNTIME}`, runtime), html].join("\n");
+  const scripts = (config.scripts ?? []).map((source) => `<script>${source.replace(/<\/script/gi, "<\\/script")}</script>`);
+  return [...head(config, `${COMMON}\n${APP_RUNTIME}`, runtime), ...scripts, html].join("\n");
 }
 
 /** The streaming preview's frame: the same head, an empty body the host fills (see PREVIEW_RUNTIME). */

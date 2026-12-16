@@ -167,7 +167,7 @@ export function Choice({ props }: { props: PropsOf<"Choice"> }) {
         )}
       >
         {scalars.map((option, index) => (
-          <ToggleGroupItem key={index} value={String(index)} {...keepTyping} className="h-6 min-w-0 px-3 [@media(pointer:coarse)]:h-7 text-[13px] font-normal data-[state=on]:font-medium">
+          <ToggleGroupItem key={index} value={String(index)} {...keepTyping} className="h-6 min-w-0 px-3 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 text-[13px] font-normal data-[state=on]:font-medium">
             {option === null ? "None" : String(option)}
           </ToggleGroupItem>
         ))}

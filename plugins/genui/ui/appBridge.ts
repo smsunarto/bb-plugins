@@ -1,3 +1,4 @@
+import { isModelState, type ModelState } from "../core/modelState";
 // What a ```app frame may tell the host (the bootstrap in ui/appDocument.ts
 // posts these), checked strictly: the frame runs the model's code, so any
 // message could be forged and only exact shapes count. Also where an app's
@@ -5,9 +6,9 @@
 import { APP_STORAGE_CAP, MAX_ANSWER_LENGTH, MAX_URL_LENGTH } from "./appDocument";
 
 /** A browser API the sandbox can't offer, a link that can't open, or a bridge call made outside a click or key press. */
-export type BlockedCall = "alert" | "confirm" | "prompt" | "open" | "link" | "answer" | "openLink";
+export type BlockedCall = "alert" | "confirm" | "prompt" | "open" | "link" | "answer" | "setModelState" | "openLink";
 
-const BLOCKED_CALLS: readonly BlockedCall[] = ["alert", "confirm", "prompt", "open", "link", "answer", "openLink"];
+const BLOCKED_CALLS: readonly BlockedCall[] = ["alert", "confirm", "prompt", "open", "link", "answer", "setModelState", "openLink"];
 
 export type AppStorageItems = Readonly<Record<string, string>>;
 
@@ -18,6 +19,7 @@ export type AppMessage =
   | { readonly type: "blocked"; readonly call: BlockedCall }
   | { readonly type: "answer"; readonly text: string | null }
   | { readonly type: "openLink"; readonly url: string }
+  | { readonly type: "selection"; readonly values: ModelState }
   | { readonly type: "escape" };
 
 /** An app's localStorage size as the frame counts it: every key and value, in UTF-16 units. */
@@ -64,6 +66,8 @@ export function parseAppMessage(data: unknown): AppMessage | null {
       const call = BLOCKED_CALLS.find((name) => name === record.what);
       return call === undefined ? null : { type: "blocked", call };
     }
+    case "selection":
+      return isModelState(record.values) ? { type: "selection", values: record.values } : null;
     case "answer": {
       const { text } = record;
       if (text === null) return { type: "answer", text: null };
@@ -99,6 +103,7 @@ export function blockedNote(call: BlockedCall): string {
     case "link":
       return "Only https links open from an app (in BB); this one goes nowhere.";
     case "answer":
+    case "setModelState":
     case "openLink":
       return `genui.${call}() works only from a click or key press in the app.`;
   }

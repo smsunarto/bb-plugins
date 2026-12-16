@@ -22,7 +22,8 @@ function CardTitle({ title, nested }: { title: string | null; nested: boolean })
     <h3
       title={title}
       className={cn(
-        "m-0 min-w-0 truncate text-foreground",
+        // BB themes may balance Markdown headings, overriding truncate.
+        "m-0 min-w-0 truncate text-nowrap! text-foreground",
         nested ? "text-sm font-medium leading-5" : "text-[17px] font-semibold leading-6 tracking-[-0.01em]",
       )}
     >
