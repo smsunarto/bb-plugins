@@ -28,6 +28,13 @@ const NONE: PluginAgentConfiguration = { tools: [], skills: [] };
 /** Read no more of a Drive file than the whole budget could hold. */
 const DRIVE_READ_MAX_BYTES = 4 * PLUGIN_INSTRUCTIONS_MAX_CHARS;
 
+export function isUndispatched(meta: Record<string, unknown>): boolean {
+  return (
+    typeof meta["role"] === "string" &&
+    Object.hasOwn(UNDISPATCHED_ROLES, meta["role"].trim().toLowerCase())
+  );
+}
+
 /**
  * Runs on every session build of every thread in bb, so the "neither" path is
  * a metadata check and one Map lookup, with no disk or database read.
@@ -40,10 +47,7 @@ export function identify(
   const name = captainName(meta["captain"]);
   if (name !== null) return { kind: "captain", captainId: context.thread.id, name };
   const parent = deps.registry.get(context.thread.parentThreadId);
-  if (
-    typeof meta["role"] === "string" &&
-    Object.hasOwn(UNDISPATCHED_ROLES, meta["role"].trim().toLowerCase())
-  ) {
+  if (isUndispatched(meta)) {
     return { kind: "crew", captain: parent, role: null };
   }
   if (parent === null) return { kind: "none" };

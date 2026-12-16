@@ -877,3 +877,22 @@ test("repo list queries the server policy for one repo and the skill delegates t
     ]);
   }
 });
+
+test("direct shipping routes already-landed heads through CI and skips Go live on failure", () => {
+  const doc = readFileSync(
+    new URL("../../skills/captain-ship/direct-ship.md", import.meta.url),
+    "utf8",
+  );
+  const rows = doc
+    .split("\n")
+    .filter((line) => line.includes("status: already-landed") && line.startsWith("|"));
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toContain("Ship direct step 4");
+  expect(rows[1]).toContain("Ship direct step 3");
+  expect(doc.match(/\[Go live\]/gu)).toHaveLength(1);
+  expect(doc).toMatch(/If a run fails.*skip Go live.*\[Finish\]\(SKILL.md#finish\)/u);
+  expect(doc).toMatch(
+    /if the repo reloads or deploys.*\[Go live\]\(SKILL.md#go-live\).*\[Finish\]/u,
+  );
+  expect(doc.trim()).toMatch(/Otherwise.*\[Finish\]\(SKILL.md#finish\)\.$/u);
+});

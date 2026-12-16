@@ -1427,6 +1427,7 @@ test("a skipped configure recovers current crew rules without claiming delivery"
   const read = () => s.host.runCli(["role", "show", "--contract"], { threadId: id });
   expect(s.store.servedOf([id])).toEqual([]);
   const result = await read();
+  expect(result.stdout).toContain("Repo: get-bb/bb-plugins");
   expect(result.stdout).toContain("# Role: Implement");
   expect(result.stdout).toContain("bb captain report <key>");
   expect(s.store.servedOf([id])).toEqual([]);
@@ -1436,4 +1437,73 @@ test("a skipped configure recovers current crew rules without claiming delivery"
     await s.host.runCli(["role", "show", "--contract"]),
     "inside the dispatched crew thread",
   );
+});
+
+test.each(["never", "before reconciliation", "before tell"])(
+  "late spawn recovers once with configure %s",
+  async (timing) => {
+    const s = await crewHost();
+    s.host.spawn.onSpawn = async () => {
+      throw new Error("lost spawn response");
+    };
+    expect((await s.dispatchCmd(T1, IMPL)).exitCode).toBe(1);
+    const id = lastCrew(s.host);
+    const read = () => s.run(["role", "show", "--contract"], id);
+    const configure = async () =>
+      s.resolveConfig({
+        thread: { id, parentThreadId: s.captainId },
+        pluginMetadata: await s.host.bb.sdk.threads.getPluginMetadata({ threadId: id }),
+      });
+    const text = expectCliOk(await read()).stdout;
+    expect(text).toContain("Repo: get-bb/bb-plugins");
+    expect(text).toContain("# Role: Implement");
+    expect(text).toContain("bb captain report <key>");
+    expect(s.store.hasCrewRow(id)).toBe(false);
+    expect(s.store.servedOf([id])).toEqual([]);
+    if (timing === "before reconciliation") await configure();
+    await s.dispatchOk(T1, IMPL);
+    expect(s.spawns()).toHaveLength(1);
+    expect(s.store.crewRole(id)?.contractSent).toBe(timing === "before reconciliation");
+    if (timing === "before tell") await configure();
+    s.host.sendFails.add(id);
+    expect((await s.tell([T1], "Retry")).exitCode).toBe(1);
+    expect(s.store.crewRole(id)?.contractSent).toBe(timing === "before reconciliation");
+    s.host.sendFails.delete(id);
+    expectCliOk(await s.tell([T1], "Retry"));
+    expectCliOk(await s.tell([T1], "Next"));
+    const messages = sentTexts(s.host, id);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]?.includes("# Role: Implement")).toBe(timing === "never");
+    expect(messages[0]?.includes("bb captain report <key>")).toBe(timing === "never");
+    expect(messages[1]).toBe("Next");
+    expect(s.store.crewRole(id)?.contractSent).toBe(true);
+  },
+);
+
+test("contract recovery cannot bypass missing projects, retired rows, other Captains or non-dispatched roles", async () => {
+  const s = await crewHost();
+  const id = await s.dispatch(T1, IMPL);
+  const read = () => s.run(["role", "show", "--contract"], id);
+  s.host.updateThread(id, { projectId: "" });
+  expectCliRefused(await read(), "Missing crew project");
+  s.host.updateThread(id, { projectId: "proj_plugins" });
+  const db = s.host.bb.storage.database();
+  const other = await newCaptain(s.host, ["--name", "Shadow", "--repo", "bb-plugins"]);
+  db.prepare("UPDATE crew_roles SET captain_id = ? WHERE thread_id = ?").run(other, id);
+  expectCliRefused(await read(), "Missing crew role");
+  db.prepare("UPDATE crew_roles SET captain_id = ?, role = 'plan' WHERE thread_id = ?").run(
+    s.captainId,
+    id,
+  );
+  expectCliRefused(await read(), "Missing crew role");
+  db.prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(id);
+  const metadata = await s.host.bb.sdk.threads.getPluginMetadata({ threadId: id });
+  s.host.metadata.set(id + " captain", { ...metadata, role: "Ship" });
+  expectCliRefused(await read(), "Missing crew role");
+  s.host.metadata.set(id + " captain", {
+    crew: { captainId: other, taskId: s.task().id, taskKey: T1, role: "implement" },
+  });
+  expectCliRefused(await read(), "Missing crew role");
+  expect(s.store.hasCrewRow(id)).toBe(false);
+  expectCliRefused(await s.run(["role", "show", "--contract"], "thr_missing"), "could not read");
 });

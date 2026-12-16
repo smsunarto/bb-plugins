@@ -229,3 +229,16 @@ function removalsFirst(ops: readonly DiffOp[]): DiffOp[] {
   flush();
   return out;
 }
+
+/** An old role or a role-less session cannot satisfy this dispatch's contract. */
+export function servedCrewContract(
+  store: Pick<Store, "servedOf">,
+  threadId: string,
+  captainId: string,
+  role: Role,
+): boolean {
+  const [row] = store.servedOf([threadId]);
+  if (row?.captainId !== captainId) return false;
+  const spec = parseSpec(row.spec);
+  return spec?.kind === "crew" && spec.role === role;
+}

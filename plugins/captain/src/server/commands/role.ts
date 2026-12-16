@@ -1,5 +1,6 @@
 import { actingFor } from "../caller.ts";
-import { crewConfiguration } from "../configure.ts";
+import { parseCrewMetadata } from "../crew.ts";
+import { crewConfiguration, isUndispatched } from "../configure.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { roleLadder } from "../ladder.ts";
 import { refuseWith, render, type Item } from "../output.ts";
@@ -9,6 +10,23 @@ import { JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 function row(id: string, state: string, data: NonNullable<Item["data"]>): Item {
   return { id, state, ok: true, data, detail: JSON.stringify(data) };
+}
+
+async function recoveryRole(deps: CommandDeps, id: string, captainId: string) {
+  // A late spawn can have its stamp before dispatch has written the role row.
+  const meta = deps.store.hasCrewRow(id)
+    ? null
+    : await deps.bb.sdk.threads
+        .getPluginMetadata({ threadId: id })
+        .catch(() => refuseWith("Cannot read crew metadata", "retry after dispatch"));
+  // Recheck after the remote read. A moved or retired row also overrides metadata.
+  if (deps.store.hasCrewRow(id)) {
+    const row = deps.store.crewRole(id);
+    return row?.captainId === captainId ? row.role : null;
+  }
+  if (!meta || isUndispatched(meta)) return null;
+  const stamp = parseCrewMetadata(meta);
+  return stamp?.captainId === captainId ? stamp.role : null;
 }
 
 export function roleShowCommand(deps: CommandDeps) {
@@ -30,18 +48,16 @@ export function roleShowCommand(deps: CommandDeps) {
             "Missing crew thread",
             "run bb captain role show --contract inside the dispatched crew thread",
           );
-        const { captain, crew } = await actingFor(deps, ctx, { crew: true });
-        const binding = store.crewRole(id);
-        if (!crew || binding?.captainId !== captain.threadId)
+        const { captain, crew, crewProjectId } = await actingFor(deps, ctx, { crew: true });
+        const role = crew ? await recoveryRole(deps, id, captain.threadId) : null;
+        if (!role)
           refuseWith(
             "Missing crew role",
             "retry after dispatch or ask your Captain to confirm your role",
           );
-        const config = crewConfiguration(
-          { kind: "crew", captain, role: binding.role },
-          ctx.projectId ?? "",
-          deps,
-        );
+        if (!crewProjectId)
+          refuseWith("Missing crew project", "check the dispatched thread's project and retry");
+        const config = crewConfiguration({ kind: "crew", captain, role }, crewProjectId, deps);
         return {
           exitCode: 0,
           stdout: (options.json ? JSON.stringify(config) : config.instructions) + "\n",

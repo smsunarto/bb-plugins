@@ -1,3 +1,4 @@
+import { servedCrewContract } from "./served.ts";
 import { dispatchRound, roundSeed, attachReviewer } from "./rounds.ts";
 import { repoKey } from "./store/captains.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -651,7 +652,7 @@ function recordReconciledRole(
     captainId: captain.threadId,
     role: meta.role,
     reportDueSince: thread.createdAt,
-    contractSent: true,
+    contractSent: servedCrewContract(deps.store, thread.id, captain.threadId, meta.role),
     rung: meta.rung,
     baseBranch: meta.baseBranch,
     attachedAt,
