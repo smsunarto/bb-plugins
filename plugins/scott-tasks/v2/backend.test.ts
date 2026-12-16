@@ -2558,3 +2558,40 @@ test("a renewal reset makes the failure log and retry cap cold", async () => {
     message: `Linear refresh failed organizationId=${organizationId} code=rate_limited retryAfterMs=3000000 retryInMs=120000 level=1 cold=true`,
   });
 });
+
+test.each([true, false])(
+  "cold retries rotate past warm discovery (blocked %s)",
+  async (blocked) => {
+    const { org, calls, other, replies } = await warmPair();
+    const warm = org.bindings.get(teamId),
+      cold = org.bindings.get(other.id);
+    if (!warm || !cold) throw Error();
+    cold.full = warm.delta = 0;
+    calls.length = 0;
+    const limited = { ...denied("rate_limited"), retryAfterMs: 3000000 };
+    const issues = replies.dataIssues;
+    replies.dataIssues = limited;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls.find((c) => c.method === "dataIssues")?.input).toMatchObject({
+      teamId: other.id,
+      background: false,
+    });
+    expect(org.retry).toBe(Date.now() + 120000);
+    replies.dataIssues = issues;
+    replies.dataTeams = ({ background }: { background?: boolean }) =>
+      blocked && background ? limited : ok(page([team, other]));
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(calls.find((c) => c.method === "dataTeams")?.input.background).toBe(true);
+    expect(cold.full).toBe(0);
+    expect(warm.delta > 0).toBe(!blocked);
+    await vi.advanceTimersByTimeAsync(blocked ? 120000 : 1000);
+    expect(cold.full).toBeGreaterThan(0);
+    expect(calls.filter((c) => c.method === "dataTeams").map((c) => c.input.background)).toEqual(
+      blocked ? [true, false] : [true],
+    );
+    expect(
+      calls.find((c) => c.method === "dataIssues" && c.input.teamId === other.id)?.input.background,
+    ).toBe(false);
+  },
+);
