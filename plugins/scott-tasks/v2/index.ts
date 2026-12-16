@@ -7,7 +7,7 @@ import { z } from "zod";
 import { requirePluginCaller } from "../api/crew";
 import { capabilities, contract, failure, wireName, type Method } from "../shared/v2-contract";
 import { Cache, feed } from "./cache";
-import { Data, fail } from "./data";
+import { Data, fail, MissingGrant } from "./data";
 import { handlers, teams } from "./projection";
 
 export function registerV2(bb: BbPluginApi) {
@@ -56,8 +56,9 @@ export function registerV2(bb: BbPluginApi) {
       try {
         return await handlers(current, d, scope)[m](input as never);
       } catch (e) {
-        if (failure.safeParse(e).data?.error.code === "unauthorized")
-          current.orgs.get(scope.organizationId)?.reset();
+        const org = current.orgs.get(scope.organizationId);
+        if (e instanceof MissingGrant) org?.checkMissingGrant(d);
+        else if (failure.safeParse(e).data?.error.code === "unauthorized") org?.reset();
         throw e;
       }
     };

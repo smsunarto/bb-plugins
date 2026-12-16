@@ -251,6 +251,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       cached &&
       (!b.full ||
         b.uncertain ||
+        org.linkUncertain ||
         org.linkDirty ||
         b.stale ||
         budget(org.level).stale ||
@@ -406,7 +407,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       if (b.problem) fail(b.problem);
       if (!b.full) fail(i.cursor ? "stale_cursor" : "warming", 2000);
       const wanted = new Set<string>(i.threadIds);
-      const rows = (await links())
+      const rows = (await links(undefined, i.cursor))
         .flatMap((l) => {
           const row = b.issues.get(l.taskId);
           if (!row || !wanted.has(l.threadId)) return [];
@@ -541,7 +542,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
 }
 
 function details(cache: Cache, d: Data, scope: Scope) {
-  const { b, org } = cache.bind(scope);
+  const { b } = cache.bind(scope);
   async function comments(taskId: string) {
     const rows: Comment[] = [];
     const seen = new Set<string>();
@@ -562,7 +563,7 @@ function details(cache: Cache, d: Data, scope: Scope) {
       (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
     );
   }
-  async function links(issueId?: string) {
+  async function links(issueId?: string, cursor?: string) {
     if (!cache.prefix) fail("unavailable");
     if (issueId) {
       const revision = b.revision;
@@ -573,7 +574,7 @@ function details(cache: Cache, d: Data, scope: Scope) {
         rows.filter((row) => row.url.startsWith(cache.prefix)),
         { issueId },
       );
-    } else if (!org.linkFull) fail("warming", 2000);
+    } else if (!b.linkFull) fail(cursor ? "stale_cursor" : "warming", 2000);
     return threadLinks([...b.links.values()], cache.prefix);
   }
   async function live<T extends { threadId: string }>(items: T[]) {

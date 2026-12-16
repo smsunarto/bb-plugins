@@ -274,7 +274,9 @@ test("feed caller, long poll, epoch and sequence gaps, lifecycle generation", as
     snapshot: { complete: true, freshness: "stale" },
   });
   const org = toggle.current()?.orgs.get(organizationId);
-  expect(org?.linkFull).toBe(0);
+  expect(org?.linkFull).toBeGreaterThan(0);
+  expect(org?.linkUncertain).toBe(true);
+  await expectLinks(client, "stale");
   await send(2);
   expect(org?.seq).toBe(3);
   await send(1, crypto.randomUUID());
@@ -1881,7 +1883,14 @@ test("first sequence after Tasks reload adopts the running feed without cooling 
     expect(b.full).toBeGreaterThan(0);
     expect(b.uncertain).toBeDefined();
   }
-  expect(org.linkFull).toBe(0);
+  expect(org.linkFull).toBeGreaterThan(0);
+  expect(org.linkUncertain).toBe(true);
+  await expectLinks(client, "stale");
+  expect(
+    await client.listTaskThreads(sample("listTaskThreads", { consistency: "fresh" })),
+  ).toMatchObject({
+    snapshot: { complete: true, freshness: "current" },
+  });
   await send(45);
   for (const b of org.bindings.values()) {
     expect(b.full).toBeGreaterThan(0);
@@ -1890,6 +1899,8 @@ test("first sequence after Tasks reload adopts the running feed without cooling 
   await vi.advanceTimersByTimeAsync(13000);
   for (const b of org.bindings.values()) expect(b.uncertain).toBeUndefined();
   expect(org.linkFull).toBeGreaterThan(0);
+  expect(org.linkUncertain).toBe(false);
+  await expectLinks(client, "current");
 });
 
 test("a link scan started before a sequence gap cannot certify the index", async () => {
@@ -1914,6 +1925,13 @@ test("a link scan started before a sequence gap cannot certify the index", async
   const org = toggle.current()?.orgs.get(organizationId);
   expect(scans).toBe(1);
   expect(org?.linkFull).toBe(0);
+  expect(org?.bindings.get(teamId)?.linkFull).toBe(0);
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({
+    error: { code: "warming" },
+  });
+  expect(await client.crewSnapshot(sample("crewSnapshot", { cursor: "old" }))).toMatchObject({
+    error: { code: "stale_cursor" },
+  });
   await vi.advanceTimersByTimeAsync(1000);
   expect(scans).toBe(2);
   expect(org?.linkFull).toBeGreaterThan(0);
@@ -2049,4 +2067,210 @@ test.each(["cold", "repeat"])("a %s gap during an issue read cannot hide a child
     items: [{ id: child.id }],
   });
   expect(reads).toBe(mode === "cold" ? 1 : 2);
+});
+
+async function expectLinks(client: ReturnType<typeof setup>["client"], freshness: string) {
+  const snapshot = { complete: true, freshness };
+  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({
+    snapshot,
+    items: [{ threadId: "thr_a" }],
+  });
+  expect(
+    await client.listTaskThreads(sample("listTaskThreads", { consistency: "snapshot" })),
+  ).toMatchObject({
+    snapshot,
+    items: expect.arrayContaining([expect.objectContaining({ threadId: "thr_a" })]),
+  });
+}
+
+async function warmPair() {
+  vi.useFakeTimers();
+  const fixture = setup();
+  const { client, replies, toggle } = fixture;
+  const other = { ...team, id: crypto.randomUUID(), key: "NEW" };
+  replies.dataTeams = ok(page([team, other]));
+  replies.dataIssues = ({ teamId: id }: { teamId: string }) =>
+    ok(page(id === teamId ? [issue] : []));
+  await client.watchChanges(watch);
+  await client.watchChanges(sample("watchChanges", { ...watch, teamId: other.id }));
+  await vi.advanceTimersByTimeAsync(2000);
+  const org = toggle.current()?.orgs.get(organizationId);
+  if (!org) throw Error();
+  expect(org.bindings.size).toBe(2);
+  for (const b of org.bindings.values()) {
+    expect(b.full).toBeGreaterThan(0);
+    expect(b.linkFull).toBeGreaterThan(0);
+  }
+  return { ...fixture, org, other };
+}
+
+test.each(["offline", "rate_limited"])(
+  "dirty links stay readable through %s and a racing attachment",
+  async (code) => {
+    const { client, call, replies, links, org } = await warmPair();
+    const notify = (seq: number) =>
+      call(
+        "linearDataChanged",
+        {
+          feedEpoch: epoch,
+          seq,
+          changes: [
+            {
+              ...scope,
+              teamId: crypto.randomUUID(),
+              entity: "Attachment",
+              id: links[0].id,
+              issueId: crypto.randomUUID(),
+            },
+          ],
+        },
+        "linear-agent",
+      );
+    const gate = deferred();
+    let scans = 0;
+    replies.dataAttachments = async () => {
+      if (++scans === 1) {
+        await gate.promise;
+        return denied(code);
+      }
+      if (scans === 2) await notify(2);
+      return ok(page(links));
+    };
+    await notify(1);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(scans).toBe(1);
+    await expectLinks(client, "stale");
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(org.retry).toBeGreaterThan(Date.now());
+    await expectLinks(client, "stale");
+    const window = budget(org.level).window;
+    await vi.advanceTimersByTimeAsync(Math.max(org.retry, org.linkDirty + window) - Date.now());
+    expect(scans).toBe(2);
+    await expectLinks(client, "stale");
+    await vi.advanceTimersByTimeAsync(window - 1);
+    expect(scans).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scans).toBe(3);
+    await expectLinks(client, "current");
+  },
+);
+
+test("a gap during a warm full scan needs a second scan", async () => {
+  const { client, replies, org, links } = await warmPair();
+  const previous = org.linkFull;
+  org.reconcileGap();
+  replies.dataAttachments = () => {
+    org.reconcileGap();
+    return ok(page(links));
+  };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(org.linkFull).toBe(previous);
+  expect(org.linkUncertain).toBe(true);
+  await expectLinks(client, "stale");
+  replies.dataAttachments = ok(page(links));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(org.linkFull).toBeGreaterThan(previous);
+  expect(org.linkUncertain).toBe(false);
+});
+
+test("a new binding and its invalid map leave sibling links readable", async () => {
+  vi.useFakeTimers();
+  const { client, replies, toggle, links } = setup();
+  const other = { ...team, id: crypto.randomUUID(), key: "NEW" };
+  replies.dataTeams = ok(page([team, other]));
+  await client.watchChanges(watch);
+  await vi.advanceTimersByTimeAsync(1000);
+  const gate = deferred();
+  replies.dataStateMap = denied("invalid_state_map");
+  replies.dataAttachments = async () => {
+    await gate.promise;
+    return ok(page(links));
+  };
+  const b = toggle.current()?.bind({ ...scope, teamId: other.id }).b;
+  await expectLinks(client, "current");
+  await vi.advanceTimersByTimeAsync(10);
+  expect(b?.problem).toBe("invalid_state_map");
+  expect(b?.linkFull).toBe(0);
+  await expectLinks(client, "current");
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(b?.linkFull).toBeGreaterThan(0);
+});
+
+test("entity grant misses share a 30 second team check without resetting watches", async () => {
+  const { call, client, org, calls, replies, links } = await warmPair();
+  replies.dataAttachments = ok(page(links));
+  const before = [...org.bindings.values()].map((b) => ({ ...b.scope, since: b.revision }));
+  const count = () => calls.filter((c) => c.method === "dataTeams").length;
+  const initial = count();
+  const miss = async (method: Method, key: Key, extra: object = {}) => {
+    const saved = replies[key];
+    replies[key] = denied("missing_grant");
+    expect(await call(wireName(method), sample(method, extra)), method).toMatchObject({
+      error: { code: "unauthorized" },
+    });
+    replies[key] = saved;
+  };
+  await miss("getTaskByKey", "dataIssue");
+  await miss("updateTask", "dataIssueUpdate", { expectedStateId: states[1].id });
+  await miss("listComments", "dataComments");
+  await miss("listAttachments", "dataAttachments");
+  await miss("listTaskThreads", "dataAttachments", { consistency: "fresh" });
+  await miss("createComment", "dataCommentCreate");
+  await miss("taskThreadsAttach", "dataAttachmentUpsert");
+  await miss("taskThreadsDetach", "dataAttachmentDelete");
+  await vi.advanceTimersByTimeAsync(29999);
+  await miss("getTaskByKey", "dataIssue");
+  expect(count()).toBe(initial + 1);
+  for (const args of before) {
+    expect(await client.watchChanges(sample("watchChanges", { ...watch, ...args }))).toMatchObject({
+      kind: "unchanged",
+    });
+    const b = org.bindings.get(args.teamId);
+    expect(b?.full).toBeGreaterThan(0);
+    expect(b?.linkFull).toBeGreaterThan(0);
+  }
+  expect(org.resets).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  replies.dataTeams = denied("missing_grant");
+  await miss("getTaskByKey", "dataIssue");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(count()).toBe(initial + 2);
+  expect(org.resets).toBe(1);
+  for (const b of org.bindings.values()) expect([b.full, b.linkFull]).toEqual([0, 0]);
+});
+
+test("team revocation bypasses cached grants before the next link scan", async () => {
+  const { client, org, other, replies, calls } = await warmPair();
+  const revoked = org.bindings.get(other.id);
+  if (!revoked) throw Error();
+  const revision = org.bindings.get(teamId)?.revision;
+  replies.dataTeams = ok(page([team]));
+  replies.dataIssues = denied("missing_grant");
+  revoked.delta = 0;
+  org.links = 0;
+  calls.length = 0;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(org.bindings.has(other.id)).toBe(false);
+  expect(calls.find((c) => c.method === "dataAttachments")?.input.teamIds).toEqual([teamId]);
+  expect(org.resets).toBe(0);
+  expect(org.bindings.get(teamId)?.revision).toBe(revision);
+  await expectLinks(client, "current");
+});
+
+test("a denied team still listed by discovery stays out of attachment scans", async () => {
+  const { org, other, replies, calls } = await warmPair();
+  const revoked = org.bindings.get(other.id);
+  if (!revoked) throw Error();
+  replies.dataIssues = denied("missing_grant");
+  revoked.delta = 0;
+  org.links = 0;
+  calls.length = 0;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(revoked.problem).toBe("unauthorized");
+  expect(revoked.linkFull).toBe(0);
+  expect(calls.filter((c) => c.method === "dataAttachments").map((c) => c.input.teamIds)).toEqual([
+    [teamId],
+  ]);
 });

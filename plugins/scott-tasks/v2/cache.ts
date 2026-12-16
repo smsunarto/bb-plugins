@@ -75,6 +75,7 @@ export class Binding {
     return join(this.loadingMap, d.signal);
   }
   reconciled?: string;
+  linkFull = 0;
   full = 0;
   delta = 0;
   refetch = 0;
@@ -139,7 +140,7 @@ export class Binding {
     this.uncertain = undefined;
     this.lastUncertainScan = 0;
 
-    this.full = this.delta = 0;
+    this.linkFull = this.full = this.delta = 0;
     this.issues.clear();
     this.links.clear();
     this.linkJournal = undefined;
@@ -191,6 +192,32 @@ class Organization {
   links = 0;
   linkFull = 0;
   linkGeneration = 0;
+  linkUncertain = false;
+  linkDirtySeq = 0;
+  private nextGrantCheck = 0;
+  checkMissingGrant(d: Data) {
+    const now = Date.now();
+    if (now < this.nextGrantCheck) return;
+    this.nextGrantCheck = now + 30000;
+    this.teams = 0;
+    // loadTeams owns the shared request and resets on confirmed grant loss.
+    void this.loadTeams(d).catch(() => {});
+  }
+  needsLinkFull(now: number, policy: ReturnType<typeof budget>) {
+    return (
+      this.linkUncertain ||
+      now - this.linkFull >= policy.full ||
+      (this.linkDirty !== 0 && now - this.linkDirty >= policy.window) ||
+      // A denied team waits for its issue retry, even if discovery still lists it.
+      [...this.bindings.values()].some((b) => !b.linkFull && b.problem !== "unauthorized")
+    );
+  }
+  confirmLinkFull(bindings: Binding[], now: number, dirtySeq: number) {
+    this.linkFull = now;
+    this.linkUncertain = false;
+    for (const b of bindings) b.linkFull = now;
+    this.linkDirty = this.linkDirtySeq === dirtySeq ? 0 : now;
+  }
   teams = 0;
   private rows?: Team[];
   private loadingTeams?: Promise<Team[]>;
@@ -234,7 +261,7 @@ class Organization {
   reconcileGap() {
     // Even a cold binding may have started its first scan before the gap.
     for (const b of this.bindings.values()) b.markUncertain(true);
-    this.linkFull = 0;
+    this.linkUncertain = true;
     this.linkGeneration++;
   }
   checkGrant(actor: string, scopes: string[]) {
@@ -255,6 +282,9 @@ class Organization {
     this.linkGeneration++;
     this.rows = this.loadingTeams = undefined;
     this.nextCold = 0;
+    this.nextGrantCheck = 0;
+    this.linkUncertain = false;
+    this.linkDirtySeq = 0;
     this.linkDirty = 0;
     this.links = this.linkFull = this.teams = 0;
     for (const b of this.bindings.values()) b.invalidate();
@@ -347,7 +377,6 @@ export class Cache {
     if (!b) {
       b = new Binding(scope, this.stop.signal);
       org.bindings.set(scope.teamId, b);
-      org.linkFull = 0;
       this.tick();
     }
     return { b, org };
@@ -372,7 +401,10 @@ export class Cache {
   }
   private invalidate(org: Organization, c: z.infer<typeof feed>["changes"][number]) {
     const key = c.entity === "Issue" ? c.id : c.issueId;
-    if (c.entity === "Attachment") org.linkDirty ||= Date.now();
+    if (c.entity === "Attachment") {
+      org.linkDirty ||= Date.now();
+      org.linkDirtySeq++;
+    }
     for (const b of org.bindings.values()) {
       if (c.teamId !== b.scope.teamId && !(key && b.issues.has(key))) continue;
       if (!key || !z.uuid().safeParse(key).success) {
@@ -394,10 +426,6 @@ export class Cache {
       if (this.active >= 2 || this.stop.signal.aborted) return;
       if (!org.bindings.size || org.busy || now < org.retry) continue;
       const policy = budget(org.level);
-      if (org.linkDirty && now - org.linkDirty >= policy.window) {
-        org.linkFull = 0;
-        org.linkDirty = 0;
-      }
       const due = [...org.bindings.values()]
         .filter((b) => (b.full !== 0 || now >= org.nextCold) && b.due(now, policy))
         .sort((a, b) => a.lastAttempt - b.lastAttempt);
@@ -405,7 +433,7 @@ export class Cache {
         !due.length &&
         now - org.renewal < 5 * minute &&
         now - org.links < policy.delta &&
-        now - org.linkFull < policy.full
+        !org.needsLinkFull(now, policy)
       )
         continue;
       org.busy = true;
@@ -415,6 +443,7 @@ export class Cache {
         AbortSignal.any([this.stop.signal, AbortSignal.timeout(120000)]),
         true,
       );
+      const resets = org.resets;
       void this.refresh(org, data, now, due)
         .catch((error) => {
           const e = failure.safeParse(error).data?.error;
@@ -426,8 +455,7 @@ export class Cache {
           if (e?.code === "rate_limited") {
             org.lastLimit = Date.now();
             org.level = Math.min(4, org.level + 1);
-          } else if (e?.code === "unauthorized") org.reset();
-          else for (const b of org.bindings.values()) b.stale = true;
+          } else if (e?.code === "unauthorized" && resets === org.resets) org.reset();
         })
         .finally(() => {
           org.busy = false;
@@ -438,6 +466,26 @@ export class Cache {
   async refresh(org: Organization, d: Data, now: number, due: Binding[]) {
     const { organizationId } = org;
     const policy = budget(org.level);
+    try {
+      await this.refreshIssues(org, d, now, due, policy);
+    } catch (error) {
+      const code = failure.safeParse(error).data?.error.code;
+      if (code !== "rate_limited" && code !== "unauthorized")
+        for (const b of org.bindings.values()) b.stale = true;
+      throw error;
+    }
+    if (!this.orgs.has(organizationId)) return;
+    await this.refreshLinks(org, d, now, policy);
+    if (org.level && now - org.lastLimit >= 5 * minute) org.level = 0;
+  }
+  private async refreshIssues(
+    org: Organization,
+    d: Data,
+    now: number,
+    due: Binding[],
+    policy: ReturnType<typeof budget>,
+  ) {
+    const { organizationId } = org;
     if (now - org.renewal >= 5 * minute) await this.renew(org, d, now);
     if (!this.orgs.has(organizationId)) return;
     await org.loadTeams(d);
@@ -452,14 +500,14 @@ export class Cache {
         const code = failure.safeParse(error).data?.error.code;
         if (code !== "invalid_state_map" && code !== "unauthorized") throw error;
         b.invalidate();
-        org.linkFull = 0;
-        if (code === "unauthorized") org.teams = 0;
         b.problem = code;
         b.retry = now + 5 * minute;
+        if (code === "unauthorized") {
+          org.teams = 0;
+          await org.loadTeams(d);
+        }
       }
     }
-    await this.refreshLinks(org, d, now, policy);
-    if (org.level && now - org.lastLimit >= 5 * minute) org.level = 0;
   }
   private async renew(org: Organization, d: Data, now: number) {
     const { organizationId } = org;
@@ -558,31 +606,34 @@ export class Cache {
     policy: ReturnType<typeof budget>,
   ) {
     const { organizationId } = org;
-    const full = now - org.linkFull >= policy.full;
+    const full = org.needsLinkFull(now, policy);
     if (!full && now - org.links < policy.delta) return;
-    const bindings = [...org.bindings.values()];
+    const all = [...org.bindings.values()];
+    const bindings = all.filter((b) => b.problem !== "unauthorized");
+    const dirtySeq = org.linkDirtySeq;
     const generation = org.linkGeneration;
+    const source = full ? "full" : "delta";
     if (this.prefix && bindings.length) {
       for (const b of bindings) b.linkJournal = new Map();
       try {
         const rows = await d.pages("dataAttachments", {
           organizationId,
-          teamIds: [...org.bindings.keys()],
+          teamIds: bindings.map((b) => b.scope.teamId),
           urlPrefix: this.prefix,
           ...(full ? {} : { since: new Date(org.links - minute).toISOString() }),
         });
         if (
-          bindings.length !== org.bindings.size ||
+          all.length !== org.bindings.size ||
           generation !== org.linkGeneration ||
-          bindings.some((b) => org.bindings.get(b.scope.teamId) !== b)
+          all.some((b) => org.bindings.get(b.scope.teamId) !== b)
         )
           return;
-        for (const b of bindings) applyLinks(b, rows, full ? "full" : "delta");
+        for (const b of bindings) applyLinks(b, rows, source);
       } finally {
         for (const b of bindings) b.linkJournal = undefined;
       }
     }
     org.links = now;
-    if (full) org.linkFull = now;
+    if (full) org.confirmLinkFull(bindings, now, dirtySeq);
   }
 }
