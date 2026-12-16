@@ -232,12 +232,12 @@ function cornerPoints(left: number, right: number, top = TITLE_BAR) {
   return points;
 }
 
-function expectRoundedPage(
+function expectRoundedOuterCorners(
   { colours, frame, ground }: Awaited<ReturnType<typeof samplePixels>>,
   points: Record<string, [number, number]>,
 ) {
   for (const name of Object.keys(points)) {
-    const expected = name.endsWith("Corner") ? frame : ground;
+    const expected = !name.startsWith("seam") && name.endsWith("Corner") ? frame : ground;
     expect({ name, matches: near(colours[name]!, expected) }).toEqual({ name, matches: true });
   }
 }
@@ -258,17 +258,17 @@ async function expectSeamCorners(html: string, { seam = SEAM, top = TITLE_BAR } 
   }
   const result = await samplePixels(html, { ...corners, seamBorder: [seam, HEIGHT / 2] });
   const { seamBorder, ...colours } = result.colours;
-  expectRoundedPage({ ...result, colours }, corners);
+  expectRoundedOuterCorners({ ...result, colours }, corners);
   expect(near(seamBorder!, result.frame)).toBe(true);
 }
 
 for (const [name, host] of Object.entries(HOSTS)) {
-  test(`rounds the page at the right-panel seam: ${name}`, async () => {
+  test(`keeps the page square at the right-panel seam: ${name}`, async () => {
     await expectSeamCorners(panelPage(host));
   });
 }
 
-test("keeps the seam corners while bb fades the handle out mid Full Screen", async () => {
+test("keeps the seam square while bb fades the handle out mid Full Screen", async () => {
   const panelWidth = INSET_WIDTH - 60;
   await expectSeamCorners(
     panelPage(HOSTS["split with a thread"], { handleStyle: "opacity: 0", panelWidth }),
@@ -296,14 +296,14 @@ test("leaves the inset's left edge whole when a Full Screen panel takes the page
   expect(near(colours.bottomEdge!, ground)).toBe(true);
 });
 
-test("starts the seam corners below a page header above the panel group", async () => {
+test("keeps the seam square below a page header above the panel group", async () => {
   const header = 60;
   await expectSeamCorners(panelPage(HOSTS["plugin page"], { header }), { top: header });
 });
 
 test("keeps all four page corners rounded on a page without a right panel", async () => {
   const points = cornerPoints(INSET_LEFT, INSET_LEFT + INSET_WIDTH);
-  expectRoundedPage(await samplePixels(framedWindow("<div></div>"), points), points);
+  expectRoundedOuterCorners(await samplePixels(framedWindow("<div></div>"), points), points);
 });
 
 test("draws nothing over the page with the right panel closed", async () => {
@@ -337,21 +337,14 @@ test("leaves the light framed window's seam alone", async () => {
   expect(colours.seamTopRight).toEqual(page.colours.page!);
 });
 
-test("draws the seam corners over the New thread dither's hidden ::after", async () => {
-  // The home marker hides the inset's ::after above 768px; the seam rule must win.
-  const html = panelPage(HOSTS["New thread"], { root: 'data-monokai-home=""' });
+test("keeps the New thread seam square with the home dither", async () => {
   const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
   try {
-    await page.setContent(html);
-    const after = await page.evaluate(() => {
-      const style = getComputedStyle(document.querySelector('[data-sidebar="inset"]')!, "::after");
-      return { display: style.display, left: style.left, top: style.top };
-    });
-    expect(after).toEqual({
-      display: "block",
-      left: `${SEAM - INSET_LEFT - RADIUS}px`,
-      top: `${TITLE_BAR}px`,
-    });
+    await page.setContent(panelPage(HOSTS["New thread"], { root: 'data-monokai-home=""' }));
+    const display = await page
+      .locator('[data-sidebar="inset"]')
+      .evaluate((inset) => getComputedStyle(inset, "::after").display);
+    expect(display).toBe("none");
   } finally {
     await page.close();
   }
