@@ -1,3 +1,4 @@
+import { dispatchRound, roundSeed, attachReviewer } from "./rounds.ts";
 import { repoKey } from "./store/captains.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
@@ -36,7 +37,7 @@ export type TaskGuard = ReturnType<typeof createTaskGuard>;
 
 type SpawnDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now"
+  "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now" | "ship" | "drive"
 >;
 
 export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"];
@@ -808,6 +809,7 @@ export async function spawnCrew(
   captain: Captain,
   start: {
     taskId: string;
+    baseline?: string;
     taskKey: string;
     /** Validated task from `dispatch`, avoiding a redundant `getTask` RPC. */
     task?: TasksTask;
@@ -859,6 +861,21 @@ export async function spawnCrew(
     if (envResult.status === "rejected") throw envResult.reason;
     const context = contextResult.value;
     const environment = envResult.value;
+    const round =
+      start.role === "review"
+        ? await dispatchRound(
+            deps,
+            captain,
+            context.task,
+            start.baseBranch ?? "",
+            start.baseline ?? null,
+            context.attachments
+              .filter((a) => a.commentId == null && start.neutralAttachmentIds?.includes(a.id))
+              .map((a) => a.id),
+            start.restarts,
+          )
+        : null;
+    signal?.throwIfAborted();
     const thread = await withDeadline(
       () =>
         deps.bb.sdk.threads.spawn({
@@ -879,7 +896,8 @@ export async function spawnCrew(
             neutralAttachmentIds: start.neutralAttachmentIds,
             baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
             presetInstructions: start.defaults.instructions,
-            extraInstructions: roleContract(deps, start.role),
+            extraInstructions:
+              roleContract(deps, start.role) + (round ? "\n\n" + roundSeed(deps, round) : ""),
             reportContract: deps.files.read("report"),
           }),
           pluginMetadata: crewMetadataPayload({
@@ -898,6 +916,7 @@ export async function spawnCrew(
     ).catch((error: unknown) => mapSpawnTargetError(deps.bb, error, environment, signal));
 
     signal?.throwIfAborted();
+    if (round) attachReviewer(deps, round, thread.id);
     deps.store.putCrewRole({
       threadId: thread.id,
       captainId: captain.threadId,

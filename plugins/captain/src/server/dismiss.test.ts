@@ -1,3 +1,8 @@
+// These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
+vi.mock(import("./rounds.ts"), async (original) => ({
+  ...(await original()),
+  verifyRound: async () => async () => {},
+}));
 import { describe, expect, test, vi } from "vitest";
 import { DISMISSED_ANSWER, isShipApproval } from "../contract/ship.ts";
 import { ANSWER_BACKOFF_MS } from "./asks.ts";

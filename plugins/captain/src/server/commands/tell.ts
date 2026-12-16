@@ -1,3 +1,4 @@
+import { advanceRound, roundSeed } from "../rounds.ts";
 import {
   ISSUE_OPTION,
   batchTargets,
@@ -87,6 +88,7 @@ export function tellCommand(deps: CommandDeps) {
     ],
     options: {
       issue: ISSUE_OPTION,
+      final: { type: "boolean", description: "Mark this Review recheck final" },
       role: {
         type: "string",
         placeholder: "role",
@@ -165,7 +167,9 @@ export function tellCommand(deps: CommandDeps) {
         const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
         items.push(
           ...(await Promise.all(
-            chosen.map((member) => tellMember(deps, captain, member, text, rule, catalog)),
+            chosen.map((member) =>
+              tellMember(deps, captain, member, text, rule, catalog, options.final),
+            ),
           )),
         );
         return render(items, options.json, notes);
@@ -222,6 +226,28 @@ function skipTellItem(
   };
 }
 
+async function reviewMessage(
+  deps: CommandDeps,
+  captain: Captain,
+  member: CrewThread,
+  final: boolean,
+) {
+  const row = member.rows[0];
+  const round = row && deps.store.reviewRound(captain.threadId, row.task.id);
+  if (!row || !round)
+    throw new Refusal([
+      { reason: "missing Review round", fix: "dispatch Review with the task branch first" },
+    ]);
+  if (round.reviewerThreadId !== member.thread.id)
+    throw new Refusal([{ reason: "superseded reviewer", fix: "use " + round.reviewerThreadId }]);
+  const task = await requireTask(
+    deps,
+    captain,
+    row.task.key,
+    deps.native ? round.taskId : undefined,
+  );
+  return roundSeed(deps, await advanceRound(deps, captain, task, round, undefined, final));
+}
 async function tellMember(
   deps: CommandDeps,
   captain: Captain,
@@ -229,11 +255,14 @@ async function tellMember(
   text: string,
   rule: CrewRule | null,
   catalog: CatalogViews | null,
+  final: boolean,
 ): Promise<Item> {
   const taskKey = member.rows[0]?.task.key ?? "-";
   const label = member.role === null ? "-" : ROLE_SPECS[member.role].label;
   const skipped = skipTellItem(deps, member, taskKey, label, rule, catalog);
   if (skipped !== null) return skipped;
+  if (rule === null && member.role === "review")
+    text = await reviewMessage(deps, captain, member, final);
   const owed = member.crewRole !== null && !member.crewRole.contractSent && member.role !== null;
   const body =
     owed && member.role !== null

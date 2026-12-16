@@ -1,3 +1,8 @@
+// These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
+vi.mock(import("./rounds.ts"), async (original) => ({
+  ...(await original()),
+  verifyRound: async () => async () => {},
+}));
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createIssues, DETACHED } from "./issues.ts";

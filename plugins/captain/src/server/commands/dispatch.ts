@@ -1,3 +1,4 @@
+import { attachReviewer, dispatchRound } from "../rounds.ts";
 import {
   ISSUE_OPTION,
   batchTargets,
@@ -66,6 +67,7 @@ type Plan = {
   listProjects: () => Promise<TasksProject[]>;
 };
 type Flags = {
+  baseline?: string;
   neutralAttachmentIds: readonly string[];
   issue?: string | undefined;
   again: boolean;
@@ -115,6 +117,7 @@ export function dispatchCommand(deps: CommandDeps) {
         placeholder: "id",
         description: "Include this neutral task fixture in a fresh Review prompt (repeat for more)",
       },
+      baseline: { type: "string", description: "Explicit standalone Review target ref" },
       "base-branch": {
         type: "string",
         placeholder: "ref",
@@ -146,6 +149,7 @@ export function dispatchCommand(deps: CommandDeps) {
     async run({ positionals, options }, ctx) {
       const targets = batchTargets(positionals.task, options.issue);
       const flags: Flags = {
+        baseline: options.baseline?.trim() || undefined,
         neutralAttachmentIds: options["neutral-attachment"],
         issue: options.issue,
         again: options.again,
@@ -409,8 +413,20 @@ async function reconcileExistingUnit(
   plan: Plan,
   unit: Unit,
   existing: CrewThread,
+  flags: Flags,
 ): Promise<string[]> {
   const { captain } = plan;
+  if (unit.role === "review" && !deps.store.reviewRound(captain.threadId, unit.task.id)) {
+    const round = await dispatchRound(
+      deps,
+      captain,
+      unit.task,
+      unit.baseBranch ?? "",
+      flags.baseline ?? null,
+      [],
+    );
+    attachReviewer(deps, round, existing.thread.id);
+  }
   // Finishing an interrupted attachment already delegates via advanceTaskToInProgress.
   const finished =
     existing.meta !== null
@@ -447,7 +463,7 @@ async function dispatchUnit(
   if (existing !== undefined) {
     if (!flags.dryRun) {
       try {
-        notes.push(...(await reconcileExistingUnit(deps, plan, unit, existing)));
+        notes.push(...(await reconcileExistingUnit(deps, plan, unit, existing, flags)));
       } catch (error) {
         return failedUnit(unit, error, retry, notes);
       }
@@ -484,6 +500,7 @@ async function dispatchUnit(
       spec: choice.spec,
       defaults,
       baseBranch: unit.baseBranch,
+      baseline: flags.baseline,
       neutralAttachmentIds: flags.neutralAttachmentIds,
       known: new Set(crew.map((member) => member.thread.id)),
       cache: plan.reader,

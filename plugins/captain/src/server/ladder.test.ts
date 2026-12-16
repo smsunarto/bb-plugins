@@ -11,6 +11,7 @@ import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
 import { MIGRATIONS, NOTICE } from "./store.ts";
 import {
   captainSession,
+  writeDrive,
   crewSpawns as spawns,
   deferred,
   expectCliOk,
@@ -1538,5 +1539,54 @@ describe("Captain role settings", () => {
     const { results } = (await asJson(["role", "import"])).json;
     expect(results[0]).toMatchObject({ after: { instructions: "template", machineId: null } });
     expect(results[2]).toMatchObject({ after: DEFAULT_ROLE_SETTINGS });
+  });
+});
+
+test("replacement Review resumes the pinned second round without Implement claims", async () => {
+  const s = await ladderHost();
+  const { host, captainId, dispatch, as } = s;
+  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  const impl = await dispatch(T1);
+  host.report(T1, impl, "Final: SECRET IMPLEMENT CLAIM");
+  const failed = await dispatch(T1, "Review");
+  const taskId = host.tasks.tasks[0]!.id;
+  const r = s.store.reviewRound(captainId, taskId)!;
+  s.store.saveRound(
+    {
+      ...r,
+      round: 2,
+      priorSha: r.currentSha,
+      priorBase: r.baseSha,
+      currentSha: "c".repeat(40),
+      findings: [
+        { id: "F1", severity: "high", blocker: true, detail: "missing write", introduced: 1 },
+      ],
+      fixtureRefs: ["fixture-A"],
+      acceptedDecisions: ["accept-A"],
+      finalRound: true,
+    },
+    host.now(),
+  );
+  expectCliOk(await as(["round", "show", T1, "--json"]));
+  host.setNow(host.now() + 1000);
+  failRateLimit(host, failed, { retryAt: FAR });
+  host.pool.status = CLAUDE_CAPPED;
+  await runPasses(host);
+  const replacement = lastCrew(host);
+  expect(replacement).not.toBe(failed);
+  const prompt = String(spawns(host).at(-1)?.["prompt"]);
+  for (const part of [
+    "F1",
+    "fixture-A",
+    "accept-A",
+    "git diff " + r.currentSha + ".." + "c".repeat(40),
+    '"finalRound":true',
+  ])
+    expect(prompt).toContain(part);
+  expect(prompt).not.toContain("SECRET IMPLEMENT CLAIM");
+  await host.reload();
+  expect(host.server.store.reviewRound(captainId, taskId)).toMatchObject({
+    reviewerThreadId: replacement,
+    round: 2,
   });
 });

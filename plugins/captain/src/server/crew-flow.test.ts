@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { captainSession } from "../../test/test-host.ts";
+import { captainSession, writeDrive, makeShipProvider } from "../../test/test-host.ts";
 
 type StatusJson = { counts: Record<string, number>; rows: Record<string, unknown>[] };
 type OverviewJson = { tasks: Record<string, unknown>[] };
@@ -12,7 +12,20 @@ describe("crew flow end to end", () => {
   test.each(["tasks-comment", "captain-report"] as const)(
     "create -> dispatch Implement -> Final report -> dispatch Review -> passed verdict -> ready (%s)",
     async (reportVia) => {
-      const { host, captainId, asJson, rpc } = await captainSession();
+      const { host, captainId, asJson, rpc } = await captainSession({
+        shipData: makeShipProvider({
+          readBranchHead: async (_, b) => (b === "main" ? "b".repeat(40) : HEAD_SHA),
+          findPullRequestForHead: async () => ({
+            number: 1,
+            title: "review",
+            url: "https://github.com/org/a/pull/1",
+            state: "draft",
+            headSha: HEAD_SHA,
+            baseBranch: "main",
+          }),
+        }),
+      });
+      writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
       const status = async (...extra: string[]) =>
         (await asJson<StatusJson>(["status", ...extra])).json;
       const expectOverview = async (match: Record<string, unknown>) =>
@@ -22,7 +35,8 @@ describe("crew flow end to end", () => {
 
       const finish = async (taskKey: string, threadId: string, at: number, body: string) => {
         host.setNow(at);
-        if (reportVia === "tasks-comment") host.report(taskKey, threadId, body);
+        if (reportVia === "tasks-comment" && body.includes("implemented"))
+          host.report(taskKey, threadId, body);
         else {
           host.sent.length = 0;
           const { result, json } = await asJson(["report", taskKey, "--body", body], threadId);
@@ -142,8 +156,26 @@ describe("crew flow end to end", () => {
       expect(typeof reviewRow?.["baseBranch"]).toBe("string");
 
       // 5. Record Review's Final: report and pass the review verdict; task becomes ready.
-      await finish(taskKey, reviewThreadId, 40_000, `Final: review passed at ${HEAD_SHA}`);
+      await finish(taskKey, reviewThreadId, 40_000, `Final: 0 findings at ${HEAD_SHA}`);
       host.setNow(45_000);
+      const token = host.server.store.latestReviewReport(
+        captainId,
+        host.tasks.tasks[0]!.id,
+        reviewThreadId,
+      )!.token!;
+      expect(
+        (
+          await asJson([
+            "round",
+            "update",
+            taskKey,
+            "--head",
+            HEAD_SHA,
+            "--data",
+            JSON.stringify({ checkEvidence: ["tests passed"] }),
+          ])
+        ).result.exitCode,
+      ).toBe(0);
       const verdict = await asJson([
         "verdict",
         taskKey,
@@ -151,6 +183,8 @@ describe("crew flow end to end", () => {
         "passed",
         "--head",
         HEAD_SHA,
+        "--report",
+        token,
         "--reason",
         "All checks passed",
       ]);
@@ -183,7 +217,7 @@ describe("crew flow end to end", () => {
         expect(shown.json.reports.map((r) => [r["threadId"], r["firstLine"], r["notify"]])).toEqual(
           [
             [implThreadId, "Final: implemented tracker seam", true],
-            [reviewThreadId, `Final: review passed at ${HEAD_SHA}`, true],
+            [reviewThreadId, `Final: 0 findings at ${HEAD_SHA}`, true],
           ],
         );
       }

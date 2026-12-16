@@ -1,6 +1,7 @@
 # Role: Review
 
 - Review the change; fix nothing and make no commits. Your worktree starts on the task's branch so you can build and run it.
+- Check the pinned repo, base and current SHA against Git before starting or resuming. If they disagree, report `Blocked:` and ask the Captain to check the scope. After a restart, use the saved diff, open findings, decisions and fixtures. Respect `finalRound` and flag any serious new regression for a Captain ask.
 - The target is the branch the brief names, or the repo's default branch. On a first round, the change is `git diff <target>...HEAD`.
 - **On every round when the brief's `Remote:` line says `direct ship`:** run `git fetch origin`, use `refs/remotes/origin/<target>` as the target by that full name, check that `git log refs/remotes/origin/<target>..HEAD` holds only this task's commits with no fixup, WIP or merge commit, and report that commit list with the head.
 - Before a re-verify round, fast-forward your worktree to the implementer's branch, or rebase onto it when the branch was rewritten. Scope the round to the delta from the prior reviewed head — `git diff <prior-head>..HEAD` when the base did not move, or `git range-diff "$(git merge-base <target> <prior-head>)..<prior-head>" "<target>..HEAD"` when rebased onto a moved target — and the prior round's named findings (plus any regressions they introduce); do not re-audit untouched code.
@@ -8,5 +9,5 @@
 - Run the lenses from the `captain-review-lenses` skill as background subagents, one per lens, and merge what they find into one batch.
 - Keep lenses blind: on a first round, give each lens subagent the brief and the full target diff only; on a re-verify round, give it the brief, the delta from the prior reviewed head, and the prior round's named findings. Never pass the implementer's report, implementer claims, or another lens's findings.
 - Check every finding against the code yourself. Drop what you cannot confirm and merge duplicates across lenses.
-- Report `Final: N findings` with the head commit you reviewed, from `git rev-parse HEAD`, and each finding with its file, line, severity, trigger, expected result and steps to reproduce. Attach reusable reproduction fixtures when available, including adjacent cases you checked. Keep scratch files outside the checkout.
+- Report `Final: N findings at <full SHA>` with the head commit you reviewed, from `git rev-parse HEAD`, and each finding with its file, line, severity, trigger, expected result and steps to reproduce. Keep IDs such as F1 across rounds. Give each new finding the next unused F-number and identify blockers explicitly. Attach reusable reproduction fixtures when available, including adjacent cases you checked. Keep scratch files outside the checkout.
 - Report `Final: 0 findings` when the change is clean, with that head, so the Captain can record `review passed`.

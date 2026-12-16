@@ -286,7 +286,9 @@ export function countReviewRounds(
   reviewThreadIds: ReadonlySet<string>,
   comments: readonly { body: string; kind: string; threadId: string | null }[],
   pendingPassedHead?: string | null,
+  persisted?: number,
 ): number | null {
+  if (persisted !== undefined) return persisted;
   if (verdict === "skipped") return 0;
   let finalComments = 0;
   let verdictComments = 0;
@@ -1072,17 +1074,22 @@ export function createShipService(provider: ShipDataProvider) {
         ? `push the reviewed head ${head} to ${repo} and retry`
         : `check that ${head} and ${targetBranch} exist on ${repo}`,
     );
+    const persisted = deps.store.native
+      ? undefined
+      : deps.store.reviewRound(input.captainId, task.id)?.round;
     const [checksResult, comments] = await Promise.all([
       provider.readChecks(repo, head, signal).then(
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
-      deps.store.native ? [] : deps.tasks.listComments(task.id).catch(() => []),
+      deps.store.native || persisted !== undefined
+        ? []
+        : deps.tasks.listComments(task.id).catch(() => []),
     ]);
     const sourceControlKey = path === "pr" ? derivePrChangeKey({ repo, pr }) : null;
     const reviewRounds = deps.store.native
       ? nativeRounds(deps.store, input.captainId, task, verdict, head)
-      : countReviewRounds(verdict, reviewThreadIds, comments, head);
+      : countReviewRounds(verdict, reviewThreadIds, comments, head, persisted);
     return {
       path,
       head,
@@ -1138,6 +1145,22 @@ export function createShipService(provider: ShipDataProvider) {
   return {
     /** Evict any cached live review result for an ask (call on answer/supersede). */
     evict: evictAsk,
+    provider,
+    async verifyTarget(
+      deps: ShipDeps,
+      captain: Pick<Captain, "threadId">,
+      task: TasksTask,
+      head: string,
+    ) {
+      const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
+      return classifyShipPath(
+        { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) },
+        captain,
+        task,
+        head,
+        signal,
+      );
+    },
 
     /** Classify the ship path AND capture the immutable snapshot before opening a ship ask. */
     async prepare(
@@ -1333,6 +1356,8 @@ export function nativeRounds(
   verdict: ShipVerdict,
   head: string,
 ) {
+  const persisted = store.reviewRound(captainId, task.id);
+  if (persisted) return persisted.round;
   if (verdict === "skipped") return 0;
   if (!task.organizationId || !task.teamId)
     refuseClassify("missing issue scope", "refresh the issue");

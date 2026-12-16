@@ -5,6 +5,7 @@ import { fingerprint } from "./served.ts";
 import { COMMAND_ALLOWANCE_MS } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import {
+  writeDrive,
   captainSession,
   deferred,
   expectCliRefused,
@@ -33,6 +34,7 @@ async function checkHost() {
     ],
   });
   const { host, captainId, run, as, asJson, dispatch, resolveConfig } = s;
+  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
   host.pushes.length = 0;
   const passAt = async (at: number) => {
     host.setNow(1_000 + at);
@@ -298,11 +300,11 @@ describe("answer retry, once-only pushes, cadence, and status rows", () => {
     const [impl, rev] = [await idleCrew("BBPLUGINS-1"), await idleCrew("BBPLUGINS-1", "Review")];
     host.report("BBPLUGINS-1", impl, "Final: done");
     host.report("BBPLUGINS-1", rev, "Final: 0 findings");
-    await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", "abc"]);
+    await as(["verdict", "BBPLUGINS-1", "review", "skipped", "--reason", "docs", "--head", "abc"]);
     for (const t of [impl, rev]) host.updateThread(t, { archivedAt: 9_000 });
     const ready = async () =>
       (await as(["status"])).stdout.split("\n").filter((l) => l.startsWith("BBPLUGINS-1  ready"));
-    expect(await ready()).toEqual(["BBPLUGINS-1  ready  review passed @abc · in_review  0s"]);
+    expect(await ready()).toEqual(["BBPLUGINS-1  ready  review skipped @abc · in_review  0s"]);
     host.tasks.tasks.find((e) => e.key === "BBPLUGINS-1")!.status = "done";
     expect(await ready()).toEqual([]);
   });

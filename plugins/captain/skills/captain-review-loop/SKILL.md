@@ -20,14 +20,23 @@ Review checks a change against its brief through blind lens subagents and report
 ## Start a round
 
 1. Check the Implement report as `captain.md`'s Check a report says: the branch holds commits, its head matches the report, and the checks it names pass. A PR is open, unless the brief's `Remote:` line says `none` or `direct ship`; for `direct ship`, the branch is pushed at that head.
-2. Dispatch Review on the same task: `bb captain dispatch <task> --role Review`. Its worktree starts from the implementer's branch.
+2. Dispatch Review on the same task: `bb captain dispatch <task> --role Review`. Its worktree starts from the implementer's branch. For standalone Review add `--base-branch <branch> --baseline <target-ref>`. Dispatch pins the branch head and target SHA from the Drive repo or the server-host checkout for `Remote: none`. Inspect the versioned record with `bb captain round show <task> --json`.
 3. Send Review nothing from the implementer's report. The brief and the diff are enough.
 4. End the turn. Review's report wakes you.
 
 ## Read the batch
 
-- **If Review reports `Final: 0 findings`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically; `--reason` is optional.
-- **If Review reports findings:** check each against the code, inline or through a background subagent, then record `bb captain verdict <task> review findings --head <sha>`.
+Use the latest Review token with `bb captain report show <token> --json`. Match the thread and first SHA to the round. Record each new finding once, including any you reject. Add a disposition for every resolved blocker. Record your own verification with the commands and results at this exact head. For example, send just the fields you checked in each update.
+
+```sh
+bb captain round update <task> --head <sha> --data '{"findings":[{"id":"F1","severity":"high","blocker":true,"detail":"Retry loses the saved answer"}],"fixtureRefs":["fixture-id"],"acceptedDecisions":["Keep the existing timeout"]}'
+bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed, retry retains the answer"},"checkEvidence":["Captain ran bun test, 42 passed"]}'
+```
+
+A new head needs fresh evidence and a fresh Review report. The verdict checks the current branch and PR again, including on an exact-head ship retry.
+
+- **If Review reports `Final: 0 findings`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha> --report <token>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically; `--reason` is optional.
+- **If Review reports findings:** check each against the code, inline or through a background subagent, then record `bb captain verdict <task> review findings --head <sha> --report <token>`.
 - Drop findings you checked and found wrong. Keep "checked by me" apart from "reported by Review".
 - **When `--ship` opens the ship ask:** that ask is your message to the user. End the turn with one line in the thread that points at the banner, or none.
 
@@ -36,8 +45,8 @@ Review checks a change against its brief through blind lens subagents and report
 1. Write the kept findings to one file in your Drive, such as `findings/<task>-r<round>.md`.
    Include the failing inputs, expected outcomes and any reusable fixture attachments. Group related boundary cases so the implementer can check the whole behavior together.
 2. Send them to the original implementer in one message: `bb captain tell <task> --role Implement --message-file <file>`. Never send findings one at a time, and never start a new implementer for them.
-3. When the implementer reports its fix, re-verify with the original Review thread: `bb captain tell <task> --role Review --message-file <file>`, naming the prior reviewed head, the new head, and the findings it should re-check, with no implementer claims. It fast-forwards to that head first.
-   - **If the Review thread is replaced** (for example after a rate-limit restart, which starts from the brief alone): send it the prior reviewed head, the current round's head, open findings, accepted decisions, and re-check scope, with no implementer claims.
+3. After checking the fix, run `bb captain tell <task> --role Review --message recheck`. Add `--final` for the last round. Captain generates the message from the saved prior and current SHAs, open findings, decisions and fixtures. The message argument is ignored for Review. A rate-limit replacement gets the same scope automatically. Never paste Implement claims into round data.
+4. If the base changes, check the target and run `bb captain round rescope <task> --reason "<why>"` before retrying the tell. The seed switches to `git range-diff` across bases. A serious new regression in a final round blocks passing even with a disposition. Use `bb captain ask` and stop.
 
 ## Stop
 

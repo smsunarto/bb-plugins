@@ -138,7 +138,7 @@ test("delegate-only unknown outcome retries once and warns on persistent failure
 });
 test("verdict and terminal statuses leave delegation alone", async () => {
   const { ok, inputs } = await setup();
-  await ok("verdict BBP-3 review passed --head " + "a".repeat(40));
+  await ok("verdict BBP-3 review skipped --reason docs --head " + "a".repeat(40));
   await ok("task status BBP-3 done");
   await ok("task status BBP-4 canceled");
   expect(inputs()).toMatchObject([

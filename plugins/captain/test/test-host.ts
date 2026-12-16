@@ -158,6 +158,7 @@ export const makeShipProvider = (ov: Partial<ShipDataProvider> = {}): ShipDataPr
 
 const noopShipDataProvider = (prs: Map<string, FakePr[]>) =>
   makeShipProvider({
+    readBranchHead: async (_, branch) => (branch === "main" ? "b" : "a").repeat(40),
     readPullRequest: async (_r, num) => {
       const hit = [...prs.values()].flat().find((pr) => pr.number === num);
       if (!hit) return null;

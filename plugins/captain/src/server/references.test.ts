@@ -208,7 +208,7 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
     override = ["--issue", uuid(3)],
     ask = ["ask", "Pick", "--detail", "Choose A", "--option", "A", "--option", "B"],
     post = ["post", "Note", "--kind", "blocker"],
-    verdict = ["verdict", key, "review", "passed", "--head", "a".repeat(40)];
+    verdict = ["verdict", key, "review", "skipped", "--reason", "docs", "--head", "a".repeat(40)];
   v2.calls = [];
   for (const args of [
     `task show ${key}`.split(" "),
