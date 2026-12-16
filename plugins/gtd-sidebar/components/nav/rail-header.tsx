@@ -117,9 +117,10 @@ export function useRailOptions() {
     }
   }
   const raw = String(values?.railVisibility ?? "");
-  return (
+  const failure = error ? "Could not save settings. Try again." : null;
+  const options = (
     <>
-      {error && <DropdownMenuItem disabled>Could not save settings. Try again.</DropdownMenuItem>}
+      {failure && <DropdownMenuItem disabled>{failure}</DropdownMenuItem>}
       <RailSubMenu label="Customize rail">
         {items
           .filter((i) => i.action.kind !== "new-thread")
@@ -160,4 +161,5 @@ export function useRailOptions() {
       </RailSubMenu>
     </>
   );
+  return { failure, options };
 }

@@ -72,7 +72,7 @@ export function RailSubMenu({
     <DropdownMenuSub>
       <DropdownMenuSubTrigger disabled={disabled}>{title}</DropdownMenuSubTrigger>
       <DropdownMenuPortal>
-        <DropdownMenuSubContent collisionPadding={4}>
+        <DropdownMenuSubContent className="gtd-rail-menu" collisionPadding={4}>
           <MenuRows>{children}</MenuRows>
         </DropdownMenuSubContent>
       </DropdownMenuPortal>

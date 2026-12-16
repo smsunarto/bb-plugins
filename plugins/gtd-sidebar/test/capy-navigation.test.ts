@@ -704,6 +704,9 @@ describe("Linear rail", () => {
       await waitFor(() =>
         assert.equal(slot.queryByRole("menuitem", { name: "Customize rail" }), null),
       );
+      const trigger = slot.getByRole("button", { name: /^More/ });
+      assert.equal(trigger.textContent, attempt ? "" : "!");
+      assert.equal(trigger.ariaLabel?.includes("Could not save"), !attempt);
     }
     const patch = {
       pluginId: "gtd-sidebar",

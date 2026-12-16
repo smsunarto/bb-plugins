@@ -535,8 +535,8 @@
     margin-right: 24px;
   }
 }
-.gtd-project-group-toggle[aria-expanded="false"] .gtd-project-group-name,
-.gtd-shelf-toggle[aria-expanded="false"] .gtd-shelf-label {
+.gtd-project-group-toggle:where([aria-expanded="false"]) .gtd-project-group-name,
+.gtd-shelf-toggle:where([aria-expanded="false"]) .gtd-shelf-label {
   font-weight: 400;
   color: var(--muted-foreground);
 }
@@ -1045,7 +1045,8 @@ button.gtd-nested-disclosure svg {
 }
 @media (pointer: coarse), (max-width: 767px) {
   .gtd-rail-menu button,
-  .gtd-rail-menu [role="menuitem"] {
+  .gtd-rail-menu [role="menuitem"],
+  .gtd-rail-menu [role="menuitemradio"] {
     min-height: 44px;
   }
 }

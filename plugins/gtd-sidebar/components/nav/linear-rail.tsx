@@ -115,8 +115,8 @@ const More = memo(function More({
   const { available: captain } = useCaptainAvailability();
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
-  const { title } = moreSummary(items);
-  const options = useRailOptions();
+  const { failure, options } = useRailOptions();
+  const title = failure ? "More · " + failure : moreSummary(items).title;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -127,7 +127,7 @@ const More = memo(function More({
           title={title}
           aria-label={title}
         >
-          <Icon name="MoreHorizontal" className="size-3.5" />
+          {failure ? "!" : <Icon name="MoreHorizontal" className="size-3.5" />}
         </button>
       </DropdownMenuTrigger>
       <RailMenuContent

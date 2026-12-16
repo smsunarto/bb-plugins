@@ -57,10 +57,12 @@
   const header = checkHeader();
   function checkFolded(button) {
     if (button.ariaExpanded !== "false") return;
-    const copy = (button.closest("[data-sidebar-rename-row]") ?? button).cloneNode(true);
+    const row = button.closest("[data-sidebar-rename-row]");
+    const copy = (row ?? button).cloneNode(true);
+    if (row) copy.querySelectorAll("[data-gtd-needs-you]").forEach((node) => node.remove());
     copy
       .querySelectorAll(
-        '.gtd-shelf-label,.gtd-project-group-name,.gtd-thread-title,.gtd-status-slot,[data-gtd-needs-you],[aria-label$=" workflows"],[aria-label$=" background agents"]',
+        '.gtd-shelf-label,.gtd-project-group-name,.gtd-thread-title,.gtd-status-slot,[aria-label$=" workflows"],[aria-label$=" background agents"]',
       )
       .forEach((node) => node.remove());
     if (/\d/.test(copy.textContent)) throw new Error("Collapsed counter on " + button.ariaLabel);
