@@ -256,8 +256,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     },
     forwardedRef,
   ) {
-    const [newFocusVisible, setNewFocusVisible] = useState(false);
-    const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
     const toggleAriaLabel = `${name} ${noun}${expanded ? "" : `, ${spokenCount(families, attention, countNoun)}`}`;
     const setCombinedRef = useCallback(
       (element: HTMLDivElement | null) => {
@@ -279,7 +277,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         )}
         data-drop-target={isDropOver ? "true" : undefined}
         data-has-new={onNewThread === undefined ? undefined : ""}
-        data-new-focus-visible={newFocusVisible}
         onContextMenu={onContextMenu}
         onPointerEnter={onPointerEnter}
         onPointerLeave={onPointerLeave}
@@ -310,13 +307,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
             </span>
           )}
           <FadingText text={name} className="gtd-project-group-name" />
-          {expanded ? null : (
-            <span
-              className={cn("gtd-project-group-count", attention > 0 && "gtd-project-group-attn")}
-            >
-              {count}
-            </span>
-          )}
         </button>
         <HeaderButton
           label={`New thread in ${name}`}
@@ -324,7 +314,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           className="gtd-project-group-new"
           omitTooltip={useTouchSheet}
           onClick={onNewThread}
-          onFocusVisibleChange={setNewFocusVisible}
         />
       </div>
     );
@@ -415,7 +404,7 @@ function ProjectGroupTouchSheet({
 
 const THREADS = ["thread", "threads"] as const;
 
-/** The folded count in words: a screen reader reads the visible `2 / 5` as "2 slash 5". */
+/** Announce hidden totals without a trailing counter. */
 function spokenCount(families: number, attention: number, [one, many]: readonly [string, string]) {
   const threads = `${families} ${families === 1 ? one : many}`;
   if (attention <= 0) return threads;
@@ -423,8 +412,7 @@ function spokenCount(families: number, attention: number, [one, many]: readonly 
 }
 
 /**
- * The header's start button (New thread), reporting keyboard focus so the
- * header can hide its count. Omits the hover-only tooltip on coarse touch
+ * Omits the hover-only tooltip on coarse touch
  * pointers; fine pointers (wide or narrow) keep the tooltip. Draws nothing
  * without `onClick`, as on a parked shelf's header.
  */
@@ -434,25 +422,16 @@ function HeaderButton({
   className,
   omitTooltip,
   onClick,
-  onFocusVisibleChange,
 }: {
   label: string;
   icon: IconName;
   className: string;
   omitTooltip: boolean;
   onClick: (() => void) | undefined;
-  onFocusVisibleChange: (focusVisible: boolean) => void;
 }) {
   if (onClick === undefined) return null;
   const button = (
-    <button
-      type="button"
-      aria-label={label}
-      onClick={onClick}
-      onFocus={(event) => onFocusVisibleChange(event.currentTarget.matches(":focus-visible"))}
-      onBlur={() => onFocusVisibleChange(false)}
-      className={className}
-    >
+    <button type="button" aria-label={label} onClick={onClick} className={className}>
       <Icon name={icon} className="size-3" />
     </button>
   );

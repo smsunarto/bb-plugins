@@ -1,7 +1,7 @@
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { grid } from "../../lib/inbox-window";
 import { requestNewThread } from "../../lib/new-thread";
-import { RailMenuContent, RailSubContent } from "./rail-menu";
+import { RailSubMenu } from "./rail-menu";
 import { navigationLabel } from "./navigation-label";
 import { useState } from "react";
 import {
@@ -14,10 +14,7 @@ import {
   type ExperimentalSidebarNavigationItem as Item,
 } from "@get-bb/plugin-sdk/app";
 import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuSub,
-  DropdownMenuSubTrigger,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
 } from "@bb-plugins/ui/dropdown-menu";
@@ -41,14 +38,6 @@ export function onRail(item: Item, value: unknown) {
   return mode === "Always show" || (mode === "When badged" && item.badge !== null);
 }
 
-function headerWidths(controlSize: number, coarse: boolean) {
-  // Only the controls grow to the coarse .gtd-tile minimum. The logo keeps
-  // the host size and needs one gap plus two grid units of leading space.
-  const tile = coarse ? Math.max(44, controlSize) : controlSize;
-  const optionsWidth = tile * 2 + grid;
-  return { tile, optionsWidth, logoWidth: optionsWidth + controlSize + 3 * grid };
-}
-
 export function RailHeader({
   width,
   controlSize,
@@ -58,33 +47,18 @@ export function RailHeader({
   const { items, actions } = useNavigation();
   const item = items.find((i) => i.action.kind === "new-thread");
   const { splitProps } = useSplit("__bb__/new-thread");
-  const { values } = useSettings();
-  const sdk = useSdk();
-  const [error, setError] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const { tile, optionsWidth, logoWidth } = headerWidths(controlSize, usePointerCoarse());
+  const tile = usePointerCoarse() ? 44 : 28;
+  const logoWidth = tile + controlSize + 3 * grid;
   // bb replaces this header together with the inbox for pages with a sidebar.
   if (isCompactViewport || width < tile) return null;
-  async function save(patch: Record<string, string | boolean>) {
-    setSaving(true);
-    try {
-      await sdk.plugins.updateSettings({ pluginId: "gtd-sidebar", values: patch });
-      setError(false);
-    } catch {
-      setError(true);
-    } finally {
-      setSaving(false);
-    }
-  }
-  const raw = String(values?.railVisibility ?? "");
   const title = item && navigationLabel(item);
   return (
     <div className="flex w-full min-w-0 items-center justify-end gap-1">
       {/* get-bb/bb apps/web/public/brand/bb-logo-flat-black.svg, tinted by the theme. */}
       {width >= logoWidth && (
         <svg
-          className="pointer-events-none mr-auto shrink-0 text-foreground"
-          style={{ marginLeft: 2 * grid }}
+          className="pointer-events-none mr-auto shrink-0 text-muted-foreground"
+          style={{ marginLeft: "calc(var(--gtd-content-start, 16px) - 8px)" }}
           width={controlSize}
           height={controlSize}
           viewBox="-8 -8 507 405"
@@ -97,82 +71,11 @@ export function RailHeader({
           />
         </svg>
       )}
-      {width >= optionsWidth && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="gtd-tile"
-              aria-label={
-                error ? "Threads options · Could not save settings. Try again." : "Threads options"
-              }
-              title={error ? "Could not save settings. Try again." : "Threads options"}
-            >
-              {error ? "!" : <Icon name="MoreHorizontal" className="size-3.5" />}
-            </button>
-          </DropdownMenuTrigger>
-          <RailMenuContent align="start">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Customize rail</DropdownMenuSubTrigger>
-              <RailSubContent>
-                {items
-                  .filter((i) => i.action.kind !== "new-thread")
-                  .map((i) => (
-                    <DropdownMenuSub key={i.id}>
-                      <DropdownMenuSubTrigger disabled={!values || saving}>
-                        <span className="max-w-48 truncate" title={i.label}>
-                          {i.label}
-                        </span>
-                      </DropdownMenuSubTrigger>
-                      <RailSubContent>
-                        <DropdownMenuRadioGroup
-                          value={visibility(raw, i.id)}
-                          onValueChange={(mode) =>
-                            void save({
-                              railVisibility: [
-                                ...raw
-                                  .split(",")
-                                  .filter((part) => part && !part.startsWith(i.id + "=")),
-                                i.id + "=" + mode,
-                              ].join(","),
-                            })
-                          }
-                        >
-                          {modes.map((mode) => (
-                            <DropdownMenuRadioItem key={mode} value={mode}>
-                              {mode}
-                            </DropdownMenuRadioItem>
-                          ))}
-                        </DropdownMenuRadioGroup>
-                      </RailSubContent>
-                    </DropdownMenuSub>
-                  ))}
-              </RailSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Display</DropdownMenuSubTrigger>
-              <RailSubContent>
-                <DropdownMenuRadioGroup
-                  value={values?.groupThreadsByProject === false ? "flat" : "group"}
-                  onValueChange={(v) => void save({ groupThreadsByProject: v === "group" })}
-                >
-                  <DropdownMenuRadioItem disabled={!values || saving} value="group">
-                    Group by project
-                  </DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem disabled={!values || saving} value="flat">
-                    Flat list
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </RailSubContent>
-            </DropdownMenuSub>
-          </RailMenuContent>
-        </DropdownMenu>
-      )}
       {item && (
         <button
           type="button"
           {...splitProps}
-          className="gtd-tile gtd-round"
+          className="gtd-tile gtd-compose"
           data-sidebar-navigation-item={item.id}
           title={title}
           aria-label={title}
@@ -189,9 +92,72 @@ export function RailHeader({
                 )
           }
         >
-          <Icon name="Plus" className="size-3.5" />
+          <Icon name="Edit" className="size-4" />
         </button>
       )}
     </div>
+  );
+}
+
+export function useRailOptions() {
+  const { items } = useNavigation();
+  const { values } = useSettings();
+  const sdk = useSdk();
+  const [error, setError] = useState(false);
+  const [saving, setSaving] = useState(false);
+  async function save(patch: Record<string, string | boolean>) {
+    setSaving(true);
+    try {
+      await sdk.plugins.updateSettings({ pluginId: "gtd-sidebar", values: patch });
+      setError(false);
+    } catch {
+      setError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  const raw = String(values?.railVisibility ?? "");
+  return (
+    <>
+      {error && <DropdownMenuItem disabled>Could not save settings. Try again.</DropdownMenuItem>}
+      <RailSubMenu label="Customize rail">
+        {items
+          .filter((i) => i.action.kind !== "new-thread")
+          .map((i) => (
+            <RailSubMenu key={i.id} label={i.label} disabled={!values || saving}>
+              <DropdownMenuRadioGroup
+                value={visibility(raw, i.id)}
+                onValueChange={(mode) =>
+                  void save({
+                    railVisibility: [
+                      ...raw.split(",").filter((part) => part && !part.startsWith(i.id + "=")),
+                      i.id + "=" + mode,
+                    ].join(","),
+                  })
+                }
+              >
+                {modes.map((mode) => (
+                  <DropdownMenuRadioItem key={mode} value={mode}>
+                    {mode}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </RailSubMenu>
+          ))}
+      </RailSubMenu>
+      <RailSubMenu label="Display">
+        <DropdownMenuRadioGroup
+          value={values?.groupThreadsByProject === false ? "flat" : "group"}
+          onValueChange={(v) => void save({ groupThreadsByProject: v === "group" })}
+        >
+          <DropdownMenuRadioItem disabled={!values || saving} value="group">
+            Group by project
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem disabled={!values || saving} value="flat">
+            Flat list
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </RailSubMenu>
+    </>
   );
 }

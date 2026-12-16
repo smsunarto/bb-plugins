@@ -1,4 +1,4 @@
-import { RailMenuContent } from "./rail-menu";
+import { RailMenuContent, RailSubMenu } from "./rail-menu";
 import { Component, memo, useMemo, useId, useRef, type ReactNode } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
@@ -26,7 +26,7 @@ import {
   useHasSidebarActions,
 } from "../../lib/sidebar-actions-bridge";
 import { useCaptainAvailability } from "../../hooks/use-captain";
-import { defaults, onRail } from "./rail-header";
+import { defaults, onRail, useRailOptions } from "./rail-header";
 import { moreSummary, navigationLabel } from "./navigation-label";
 
 const Destination = memo(function Destination({
@@ -74,48 +74,33 @@ function ServerMenu() {
   const navigate = useBbNavigate();
   const host = servers?.servers.find((s) => s.active)?.name || window.location.hostname || "bb";
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className="gtd-tile" aria-label={"Server · " + host} title={host}>
-          <span className="flex size-5 items-center justify-center rounded-md bg-sidebar-accent text-xs font-medium uppercase">
-            {Array.from(host)[0]}
-          </span>
-        </button>
-      </DropdownMenuTrigger>
-      <RailMenuContent side="right" align="start" mobileTitle="Server" className="gtd-rail-menu">
-        {servers?.servers.length ? (
-          servers.servers.map((s) => (
-            <DropdownMenuItem
-              key={s.id}
-              disabled={s.active}
-              onSelect={() => servers.switchTo(s.id)}
-            >
-              <span className="max-w-52 truncate" title={s.name}>
-                {s.name}
-              </span>
-            </DropdownMenuItem>
-          ))
-        ) : (
-          <DropdownMenuItem disabled>
-            <span className="max-w-52 truncate" title={host}>
-              {host}
+    <RailSubMenu label="Server">
+      {servers?.servers.length ? (
+        servers.servers.map((s) => (
+          <DropdownMenuItem key={s.id} disabled={s.active} onSelect={() => servers.switchTo(s.id)}>
+            <span className="max-w-52 truncate" title={s.name}>
+              {s.name}
             </span>
           </DropdownMenuItem>
-        )}
-        {servers?.addServer && (
-          <DropdownMenuItem onSelect={() => servers.addServer?.()}>Add server…</DropdownMenuItem>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => navigate.experimental_toSettings({ section: "machines" })}
-        >
-          Machines
+        ))
+      ) : (
+        <DropdownMenuItem disabled>
+          <span className="max-w-52 truncate" title={host}>
+            {host}
+          </span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => navigate.experimental_toSettings({ section: "general" })}>
-          Settings
-        </DropdownMenuItem>
-      </RailMenuContent>
-    </DropdownMenu>
+      )}
+      {servers?.addServer && (
+        <DropdownMenuItem onSelect={() => servers.addServer?.()}>Add server…</DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => navigate.experimental_toSettings({ section: "machines" })}>
+        Machines
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => navigate.experimental_toSettings({ section: "general" })}>
+        Settings
+      </DropdownMenuItem>
+    </RailSubMenu>
   );
 }
 const More = memo(function More({
@@ -131,6 +116,7 @@ const More = memo(function More({
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
   const { title } = moreSummary(items);
+  const options = useRailOptions();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -192,6 +178,9 @@ const More = memo(function More({
             Appearance
           </DropdownMenuItem>
         )}
+        <DropdownMenuSeparator />
+        {options}
+        <ServerMenu />
       </RailMenuContent>
     </DropdownMenu>
   );
@@ -248,7 +237,6 @@ function Rail() {
         <div className="relative min-h-0 w-full flex-1">
           <div ref={ref} className="gtd-rail-scroll">
             <div className="flex flex-col items-center gap-1 py-1 max-md:py-0">
-              <ServerMenu />
               <Home actions={actions} isHomeActive={isHomeActive} />
               {shown.map((i) => (
                 <Destination key={i.id} item={i} actions={actions} active={activeItemId === i.id} />

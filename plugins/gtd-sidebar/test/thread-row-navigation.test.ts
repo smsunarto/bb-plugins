@@ -1887,9 +1887,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(rowIds(view.slot), ["a", "b", "c", "d"]);
       fireEvent.click(view.slot.getByRole("button", { name: "One project" }));
       assert.deepEqual(rowIds(view.slot), ["c", "d"]);
-      // The folded count is spoken in words, not as the visible "1 / 2".
+      // The folded count is spoken in words, without a visible counter.
       const one = view.slot.getByRole("button", { name: "One project, 2 threads, 1 needs you" });
-      assert.equal(one.textContent, "One1 / 2");
+      assert.equal(one.textContent, "One");
       // Folding One under Next Action leaves Two open, and the Waiting shelf untouched.
       const waiting = row(view.slot, "d").closest("section");
       assert.equal(waiting?.getAttribute("aria-label"), "Waiting");
@@ -1912,7 +1912,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
       fireEvent.click(view.slot.getByRole("button", { name: "Two project" }));
       const two = view.slot.getByRole("button", { name: "Two project, 2 threads, 2 need you" });
-      assert.equal(two.textContent, "Two2 / 2");
+      assert.equal(two.textContent, "Two");
     });
 
     it("keeps only the project icon when open and folded", () => {

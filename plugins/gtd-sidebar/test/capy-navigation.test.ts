@@ -666,7 +666,53 @@ describe("CapyNavigation", () => {
 });
 
 describe("Linear rail", () => {
-  it("keeps both header controls without a title even when New thread is hidden in lists", async () => {
+  it("keeps rail choices in More through a failed save and retry", async () => {
+    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
+    const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");
+    setMedia((query) => query === COMPACT_VIEWPORT_QUERY);
+    const writes: unknown[] = [];
+    const slot = renderSlot(
+      { component: LinearRail },
+      { isCompactViewport: true, placement: "rail", experimental_Original: () => null },
+      {
+        settings: { railVisibility: "other=More" },
+        sidebarNavigation: { items: items(), activeItemId: null },
+        sdk: {
+          subscribe: () => () => {},
+          plugins: {
+            list: (async () => ({ plugins: [] })) as never,
+            updateSettings: (async (patch: unknown) => {
+              writes.push(patch);
+              if (writes.length === 1) throw new Error("offline");
+            }) as never,
+          },
+        },
+      },
+    );
+    assert.equal(slot.queryByRole("button", { name: /^Server/ }), null);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(slot.getByRole("button", { name: /^More/ }));
+      const customize = await slot.findByRole("menuitem", { name: "Customize rail" });
+      if (attempt) assert.ok(slot.getByText(/Could not save/));
+      assert.ok(slot.getByRole("menuitem", { name: "Server" }));
+      assert.ok(slot.getByRole("menuitem", { name: "Display" }));
+      if (customize.ariaExpanded === "false") fireEvent.click(customize);
+      const search = slot.getByRole("menuitem", { name: "Search threads" });
+      if (search.ariaExpanded === "false") fireEvent.click(search);
+      fireEvent.click(slot.getByRole("menuitemradio", { name: "When badged" }));
+      await waitFor(() => assert.equal(writes.length, attempt + 1));
+      await waitFor(() =>
+        assert.equal(slot.queryByRole("menuitem", { name: "Customize rail" }), null),
+      );
+    }
+    const patch = {
+      pluginId: "gtd-sidebar",
+      values: { railVisibility: "other=More," + SEARCH + "=When badged" },
+    };
+    assert.deepEqual(writes, [patch, patch]);
+  });
+
+  it("keeps compose without the options button even when New thread is hidden in lists", async () => {
     const { RailHeader } = await import("../components/nav/rail-header.tsx");
     const slot = renderSlot(
       { component: RailHeader },
@@ -684,7 +730,7 @@ describe("Linear rail", () => {
       },
     );
     assert.equal(slot.queryByText("Threads"), null);
-    assert.ok(slot.getByRole("button", { name: "Threads options" }));
+    assert.equal(slot.queryByRole("button", { name: "Threads options" }), null);
     const button = slot.getByRole("button", { name: "New thread · Ctrl N" });
     // Vimium finds the icon-only control by its stable ID even with shortcut text.
     assert.ok(button.matches('button[data-sidebar-navigation-item="__bb__/new-thread"]'));
