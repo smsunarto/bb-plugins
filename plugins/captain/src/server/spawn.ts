@@ -88,13 +88,16 @@ export type SeedPromptInput = SeedOptions & {
 const joinOrNone = <T>(items: readonly T[], fmt: (item: T) => string, sep = "\n"): string =>
   items.length === 0 ? "None." : items.map(fmt).join(sep);
 
+function reviewFixtures(attachments: readonly TasksAttachment[], ids?: readonly string[]) {
+  const selected = new Set(ids);
+  return attachments.filter((a) => a.commentId == null && selected.has(a.id));
+}
+
 /** Build the first prompt of a crew thread. */
 export function buildSeedPrompt(input: SeedPromptInput): string {
   const review = input.role === "review";
   const attachments = review
-    ? input.attachments.filter(
-        (a) => a.commentId == null && input.neutralAttachmentIds?.includes(a.id),
-      )
+    ? reviewFixtures(input.attachments, input.neutralAttachmentIds)
     : input.attachments;
   const sections: [string, string][] = [
     ["Description", (input.task.description ?? "").trim() || "No description provided."],
@@ -869,9 +872,7 @@ export async function spawnCrew(
             context.task,
             start.baseBranch ?? "",
             start.baseline ?? null,
-            context.attachments
-              .filter((a) => a.commentId == null && start.neutralAttachmentIds?.includes(a.id))
-              .map((a) => a.id),
+            reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
             start.restarts,
           )
         : null;
