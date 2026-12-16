@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { newCaptain, seedTaskOwner } from "../../test/test-host.ts";
+import { deferred, newCaptain, seedTaskOwner } from "../../test/test-host.ts";
 import { uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 
 const create = "create --project BBP --title Native";
@@ -174,4 +174,52 @@ test("delegation errors warn without undoing adoption or release", async () => {
   expect(store.ownedTaskIds(captainId)).toContain(uuid(4));
   expect((await ok("release BBP-4")).stderr).toContain("could not clear delegation");
   expect(store.ownedTaskIds(captainId)).not.toContain(uuid(4));
+});
+
+// Hold just the first update. Later commands must finish while its reply is outstanding.
+function holdUpdate(v2: V2Fake, lost = false) {
+  const started = deferred();
+  const resume = deferred();
+  const handle = v2.handle.bind(v2);
+  let held = false;
+  v2.handle = async (name, input) => {
+    if (held || name !== "v2UpdateTask") return handle(name, input);
+    held = true;
+    if (lost) handle(name, input);
+    started.resolve();
+    await resume.promise;
+    if (lost) throw new Error("lost committed clear");
+    return handle(name, input);
+  };
+  return { started: started.promise, resume: resume.resolve };
+}
+
+test.each([false, true])("a second Captain claims during release (lost reply %s)", async (lost) => {
+  const { host, v2, ok, store, captainId, inputs } = await setup();
+  const other = await newCaptain(host, ["--name", "Other", "--repo", "bb-plugins"]);
+  await ok("claim BBP-3");
+  const gate = holdUpdate(v2, lost);
+  const release = ok("release BBP-3");
+  await gate.started;
+  await ok("claim BBP-3", other);
+  gate.resume();
+  await release;
+  expect(store.ownsTask(captainId, uuid(3))).toBe(false);
+  expect(store.ownsTask(other, uuid(3))).toBe(true);
+  expect(v2.tasks[0]?.delegate).toBe("app");
+  expect(inputs().filter((i) => (i as { delegate: unknown }).delegate === null)).toHaveLength(1);
+});
+
+test.each(["claim", "dispatch"])("last release wins during a delayed %s", async (command) => {
+  const { v2, ok, store, captainId, inputs } = await setup();
+  const gate = holdUpdate(v2);
+  const pending = ok(command === "claim" ? "claim BBP-3" : "dispatch BBP-3 --role Implement");
+  await gate.started;
+  await ok("release BBP-3");
+  expect(v2.tasks[0]?.delegate).toBeNull();
+  gate.resume();
+  await pending;
+  expect(store.ownsTask(captainId, uuid(3))).toBe(false);
+  expect(v2.tasks[0]?.delegate).toBeNull();
+  expect(inputs().at(-1)).not.toHaveProperty("status");
 });

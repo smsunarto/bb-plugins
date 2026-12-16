@@ -660,14 +660,16 @@ export type ReconcileOptions = {
 };
 
 export async function finishAttachedCrew(
-  deps: Pick<SpawnDeps, "bb" | "tasks">,
-  captain: Pick<Captain, "name">,
+  deps: Pick<SpawnDeps, "bb" | "tasks" | "store" | "now">,
+  captain: Pick<Captain, "name" | "threadId">,
   task: Pick<TasksTask, "id" | "key" | "status">,
   threadId: string,
   notes: string[],
   setPush: boolean,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  // Publish ownership before the first remote delegation. A concurrent release must stay released.
+  recordDispatched(deps, captain, task);
   const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
   if (statusNote !== null) notes.push(statusNote);
   if (setPush) {
@@ -736,7 +738,6 @@ export async function reconcileCrewMember(
   recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
   await finishAttachedCrew(deps, captain, task, thread.id, notes, true, signal);
   signal?.throwIfAborted();
-  recordDispatched(deps, captain, task);
   return notes;
 }
 

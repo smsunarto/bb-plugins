@@ -213,10 +213,19 @@ export function taskOwnersTables(db: Database, native = false) {
         [o.captainId, o.taskId, o.taskKey, o.source, o.at],
       );
     },
+    ownsTask: (captainId: string, taskId: string) =>
+      Boolean(
+        get(
+          `SELECT 1 FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ? AND ${idColumn} = ? LIMIT 1`,
+          [captainId, taskId],
+        ),
+      ),
     hasLiveTaskOwner: (taskId: string) =>
       Boolean(
         get(
-          `SELECT 1 FROM task_owners o JOIN captains c ON c.thread_id=o.captain_id WHERE o.${idColumn}=? AND c.archived_at IS NULL LIMIT 1`,
+          `SELECT 1 FROM captains c WHERE c.archived_at IS NULL AND EXISTS (
+             SELECT 1 FROM task_owners o WHERE o.captain_id=c.thread_id AND o.${idColumn}=?
+           ) LIMIT 1`,
           [taskId],
         ),
       ),

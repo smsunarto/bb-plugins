@@ -411,7 +411,6 @@ async function reconcileExistingUnit(
   existing: CrewThread,
 ): Promise<string[]> {
   const { captain } = plan;
-  const owned = deps.store.ownedTaskIds(captain.threadId).has(unit.task.id);
   // Finishing an interrupted attachment already delegates via advanceTaskToInProgress.
   const finished =
     existing.meta !== null
@@ -422,10 +421,9 @@ async function reconcileExistingUnit(
           })
         : null
       : await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt);
-  // The task already has this Captain's thread on it, so it is this Captain's.
-  recordDispatched(deps, captain, unit.task);
   if (finished !== null) return finished;
-  if (!owned) {
+  if (!deps.store.ownsTask(captain.threadId, unit.task.id)) {
+    recordDispatched(deps, captain, unit.task);
     const note = await delegateTask(tasksFor(deps.tasks, captain.threadId), unit.task, "app");
     if (note) return [note];
   }
@@ -492,8 +490,6 @@ async function dispatchUnit(
       listProjects: plan.listProjects,
     });
     notes.push(...started.notes);
-    // Owned only once a thread started: a refused spawn leaves the task unowned.
-    recordDispatched(deps, captain, unit.task);
     return {
       item: unitItem(unit, "started", { thread: started.threadId, detail: rungDetail(choice) }),
       notes,

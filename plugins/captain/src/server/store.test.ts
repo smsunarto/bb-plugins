@@ -565,3 +565,25 @@ test("56 preserves report high water, pending adoptions, fallback holds and lega
   });
   expect(s57.db.prepare("SELECT * FROM captain_comments").all()).toEqual([]);
 });
+
+test.each([false, true])(
+  "ownership checks use the composite covering index (native %s)",
+  (native) => {
+    const { bb, db } = rawHost();
+    const store = openStore(bb, native);
+    seedTaskOwner(store, "A", "issue", "BBP-1");
+    const prepare = vi.spyOn(db, "prepare");
+    expect(store.ownsTask("A", "issue")).toBe(true);
+    expect(store.ownsTask("B", "issue")).toBe(false);
+    expect(store.ownsTask("A", "other")).toBe(false);
+    const sql = prepare.mock.calls[0]![0];
+    prepare.mockRestore();
+    const column = native ? "linear_issue_id" : "task_id";
+    const plan = db
+      .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+      .all("A", "issue");
+    expect(plan[0]?.detail).toContain(
+      `USING COVERING INDEX task_owners_${column} (captain_id=? AND ${column}=?)`,
+    );
+  },
+);
