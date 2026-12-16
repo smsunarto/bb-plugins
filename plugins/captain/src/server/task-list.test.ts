@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import {
+  captainSession,
+  expectCliOk,
+  expectCliRefused,
+  newCaptain,
+  seedTaskOwner,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 
 type Listed = {
   ok: boolean;
@@ -14,20 +21,13 @@ async function twoCaptains() {
   /** A task owned by `owners`, as `bb captain create` records it. */
   const own = (key: string, owners: string[], overrides: Parameters<CaptainHost["addTask"]>[1]) => {
     const { id: taskId } = host.addTask(key, overrides);
-    for (const captainId of owners) {
-      host.server.store.recordTaskOwner({
-        captainId,
-        taskId,
-        taskKey: key,
-        source: "created",
-        at: 0,
-      });
-    }
+    for (const captainId of owners)
+      seedTaskOwner(host.server.store, captainId, taskId, key, { at: 0 });
   };
   const list = (captainId: string, ...args: string[]) => run(["task", "list", ...args], captainId);
   const listJson = async (captainId: string, ...args: string[]) => {
     const { result, json } = await asJson<Listed>(["task", "list", ...args], captainId);
-    expect(result.exitCode).toBe(0);
+    expectCliOk(result);
     return json;
   };
   const keys = async (captainId: string, ...args: string[]) =>
@@ -70,8 +70,7 @@ describe("bb captain task list", () => {
       "BBPLUGINS-6",
     ]);
 
-    const text = await list(plugins, "--status", "todo");
-    expect(text.exitCode).toBe(0);
+    const text = expectCliOk(await list(plugins, "--status", "todo"));
     expect(text.stdout).toBe("BBPLUGINS-2  todo  high  Mine, next\n");
     expect((await list(both, "--status", "in_review")).stdout).toBe("no in_review tasks\n");
   });
@@ -96,8 +95,7 @@ describe("bb captain task list", () => {
     const { host, plugins, own, list } = await twoCaptains();
     own("BBPLUGINS-1", [plugins], { status: "todo" });
     host.tasks.failing.add("listTasks");
-    const result = await list(plugins, "--json");
-    expect(result.exitCode).toBe(1);
+    const result = expectCliRefused(await list(plugins, "--json"));
     expect(JSON.parse(result.stdout ?? "")).toMatchObject({
       ok: false,
       error: { code: "refused" },
@@ -107,14 +105,16 @@ describe("bb captain task list", () => {
   test("refuses a status that is not open, and another Captain from a Captain thread", async () => {
     const { plugins, both, own, list } = await twoCaptains();
     own("BBPLUGINS-1", [both], { status: "todo" });
-    const closed = await list(plugins, "--status", "todo,done");
-    expect(closed.exitCode).toBe(1);
-    expect(closed.stderr).toContain('"done" is not an open status');
-    expect(closed.stderr).toContain("backlog,todo,in_progress,in_review");
+    expectCliRefused(
+      await list(plugins, "--status", "todo,done"),
+      '"done" is not an open status',
+      "backlog,todo,in_progress,in_review",
+    );
 
-    const other = await list(plugins, "--captain", both);
-    expect(other.exitCode).toBe(1);
-    expect(other.stderr).toContain(`${plugins} acts only for the Plugins Captain`);
+    const other = expectCliRefused(
+      await list(plugins, "--captain", both),
+      `${plugins} acts only for the Plugins Captain`,
+    );
     expect(other.stdout ?? "").not.toContain("BBPLUGINS-1");
   });
 });

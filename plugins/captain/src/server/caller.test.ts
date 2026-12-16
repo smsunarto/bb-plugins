@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BbPluginApi, PluginCliContext } from "@get-bb/plugin-sdk";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { readCallerFile } from "./caller.ts";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { Refusal } from "./output.ts";
@@ -11,17 +11,11 @@ const LIMIT_ERROR = "HTTP 413: File size 27900506 bytes exceeds the 25 MB limit"
 const PRIMARY_HOST = "host_server";
 const REMOTE_HOST = "host_mac";
 
-const dirs: string[] = [];
-
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "captain-caller-"));
-  dirs.push(dir);
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
 
 function fakeBb(options: {
   readError?: Error;
@@ -33,15 +27,9 @@ function fakeBb(options: {
   const primaryHostId = options.primaryHostId === undefined ? PRIMARY_HOST : options.primaryHostId;
   return {
     sdk: {
-      threads: {
-        get: async () => ({ environmentId: "env_1" }),
-      },
-      environments: {
-        get: async () => ({ hostId }),
-      },
-      system: {
-        config: async () => ({ primaryHostId }),
-      },
+      threads: { get: async () => ({ environmentId: "env_1" }) },
+      environments: { get: async () => ({ hostId }) },
+      system: { config: async () => ({ primaryHostId }) },
       files: {
         read: async () => {
           if (options.readError) throw options.readError;
@@ -52,42 +40,38 @@ function fakeBb(options: {
   };
 }
 
-function ctx(cwd: string, threadId?: string): PluginCliContext {
-  return {
-    cwd,
-    ...(threadId === undefined ? {} : { threadId }),
-  } as PluginCliContext;
+const ctx = (cwd: string, threadId?: string) =>
+  ({ cwd, ...(threadId === undefined ? {} : { threadId }) }) as PluginCliContext;
+
+function writeFixture(name: string, content: string | Buffer): { dir: string; path: string } {
+  const dir = tempDir();
+  const path = join(dir, name);
+  writeFileSync(path, content);
+  return { dir, path };
 }
 
 describe("readCallerFile", () => {
-  test("falls back to local read on HTTP 413 when caller is on primaryHostId and maxBytes exceeds default", async () => {
-    const dir = tempDir();
-    const path = join(dir, "export.ndjson");
-    const payload = '{"kind":"meta"}\n{"kind":"task","key":"BBP-1"}\n';
-    writeFileSync(path, payload, "utf8");
+  const limitBb = (opts: Parameters<typeof fakeBb>[0] = {}) =>
+    fakeBb({ readError: new Error(LIMIT_ERROR), hostId: PRIMARY_HOST, ...opts });
 
-    const bb = fakeBb({ readError: new Error(LIMIT_ERROR), hostId: PRIMARY_HOST });
+  test("falls back to local read on HTTP 413 when caller is on primaryHostId and maxBytes exceeds default", async () => {
+    const payload = '{"kind":"meta"}\n{"kind":"task","key":"BBP-1"}\n';
+    const { dir, path } = writeFixture("export.ndjson", payload);
+    const bb = limitBb();
     await expect(readCallerFile(bb, ctx(dir), path, Infinity)).resolves.toBe(payload);
     await expect(readCallerFile(bb, ctx(dir, "thr_cap"), path, Infinity)).resolves.toBe(payload);
   });
 
   test("rejects non-UTF-8 files on the local 413 fallback", async () => {
-    const dir = tempDir();
-    const path = join(dir, "binary.bin");
-    writeFileSync(path, Buffer.from([0xff, 0xfe, 0x00, 0x01]));
-
-    const bb = fakeBb({ readError: new Error(LIMIT_ERROR), hostId: PRIMARY_HOST });
-    await expect(readCallerFile(bb, ctx(dir), path, Infinity)).rejects.toThrow(
+    const { dir, path } = writeFixture("binary.bin", Buffer.from([0xff, 0xfe, 0x00, 0x01]));
+    await expect(readCallerFile(limitBb(), ctx(dir), path, Infinity)).rejects.toThrow(
       `${path} is not UTF-8 text`,
     );
   });
 
   test("enforces finite maxBytes and surfaces local read errors on the local 413 fallback", async () => {
-    const dir = tempDir();
-    const path = join(dir, "large.txt");
-    writeFileSync(path, "x".repeat(DRIVE_FILE_MAX_BYTES + 10), "utf8");
-
-    const bb = fakeBb({ readError: new Error(LIMIT_ERROR), hostId: PRIMARY_HOST });
+    const { dir, path } = writeFixture("large.txt", "x".repeat(DRIVE_FILE_MAX_BYTES + 10));
+    const bb = limitBb();
     const limit = DRIVE_FILE_MAX_BYTES + 5;
     await expect(readCallerFile(bb, ctx(dir), path, limit)).rejects.toThrow(
       `${path} is over ${limit} bytes`,
@@ -99,31 +83,34 @@ describe("readCallerFile", () => {
     );
   });
 
-  test("refuses HTTP 413 on a remote host without reading server disk", async () => {
-    const dir = tempDir();
-    const path = join(dir, "export.ndjson");
-    writeFileSync(path, "server-local secret", "utf8");
-
-    const bb = fakeBb({
-      readError: new Error(LIMIT_ERROR),
-      hostId: REMOTE_HOST,
-      primaryHostId: PRIMARY_HOST,
-    });
-    const err = await readCallerFile(bb, ctx(dir, "thr_remote"), path, Infinity).catch((e) => e);
-    expect(err).toBeInstanceOf(Refusal);
-    expect((err as Refusal).message).toContain(`could not read ${path}: ${LIMIT_ERROR}`);
-  });
-
-  test("refuses HTTP 413 when using the default maxBytes limit", async () => {
-    const dir = tempDir();
-    const path = join(dir, "brief.md");
-    writeFileSync(path, "local content", "utf8");
-
-    const bb = fakeBb({ readError: new Error(LIMIT_ERROR), hostId: PRIMARY_HOST });
-    const err = await readCallerFile(bb, ctx(dir), path).catch((e) => e);
-    expect(err).toBeInstanceOf(Refusal);
-    expect((err as Refusal).message).toContain(`could not read ${path}: ${LIMIT_ERROR}`);
-  });
+  test.each([
+    [
+      "a remote host without reading server disk",
+      "export.ndjson",
+      "server-local secret",
+      { hostId: REMOTE_HOST, primaryHostId: PRIMARY_HOST },
+      "thr_remote",
+      Infinity,
+    ],
+    [
+      "the default maxBytes limit",
+      "brief.md",
+      "local content",
+      { hostId: PRIMARY_HOST },
+      undefined,
+      undefined,
+    ],
+  ] as const)(
+    "refuses HTTP 413 on %s",
+    async (_label, fileName, content, bbOpts, threadId, maxBytes) => {
+      const { dir, path } = writeFixture(fileName, content);
+      const err = await readCallerFile(limitBb(bbOpts), ctx(dir, threadId), path, maxBytes).catch(
+        (e) => e,
+      );
+      expect(err).toBeInstanceOf(Refusal);
+      expect((err as Refusal).message).toContain(`could not read ${path}: ${LIMIT_ERROR}`);
+    },
+  );
 
   test("reports the caller maxBytes limit when sdk files.read returns an oversized file", async () => {
     const dir = tempDir();

@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rung } from "../contract/ladder.ts";
-import { captainContract } from "../contract/rpc.ts";
-import { loadCaptainSlots } from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
-const { crewModels: section } = await loadCaptainSlots();
+const U = A.ui;
+const { crewModels: section } = await A.loadCaptainSlots();
 
 afterEach(cleanup);
 
@@ -25,36 +24,37 @@ function render(implement: Rung[]) {
       { role: "review", label: "Review", rungs: implement, custom: false, defaults: implement },
     ],
   });
-  const slot = renderSlot(section, {} as never, {
-    experimental_rpcContract: captainContract,
-    rpc: {
-      ladders: ladder,
-      setLadder: (input: { role: string; rungs: Rung[] | null }) => {
-        saved.push(input);
-        rungs = input.rungs ?? implement;
-        return ladder().roles[0];
+  const slot = A.renderCaptainSlot(
+    section,
+    {},
+    {
+      rpc: {
+        ladders: ladder,
+        setLadder: (input: { role: string; rungs: Rung[] | null }) => {
+          saved.push(input);
+          rungs = input.rungs ?? implement;
+          return ladder().roles[0];
+        },
       },
-    } as never,
-  });
+    },
+  );
   return { slot, saved };
 }
 
 test("a picker that re-emits an ACP rung with its `default` tier saves nothing", async () => {
   const { slot, saved } = render([ANTIGRAVITY]);
-  const region = await slot.findByRole("region", { name: "Implement ladder" });
-  const picker = within(region).getByTestId("bb-provider-model-picker");
+  const picker = U.byId(
+    await slot.findByRole("region", { name: "Implement ladder" }),
+    "bb-provider-model-picker",
+  );
 
   // bb's picker normalizes a provider that declares tiers to `default`; Captain stores no tier.
-  fireEvent.change(within(picker).getByLabelText("Service tier"), {
-    target: { value: "default" },
-  });
-  fireEvent.click(within(picker).getByRole("button", { name: "Apply execution selection" }));
+  U.setField(picker, "Service tier", "default");
+  U.clickBtn(picker, "Apply execution selection");
   expect(saved).toEqual([]);
 
-  fireEvent.change(within(picker).getByLabelText("Model"), {
-    target: { value: "gemini-4-carbon" },
-  });
-  fireEvent.click(within(picker).getByRole("button", { name: "Apply execution selection" }));
+  U.setField(picker, "Model", "gemini-4-carbon");
+  U.clickBtn(picker, "Apply execution selection");
   await waitFor(() =>
     expect(saved).toEqual([
       { role: "implement", rungs: [{ ...ANTIGRAVITY, model: "gemini-4-carbon" }] },

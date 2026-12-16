@@ -1,18 +1,18 @@
 import { expect, test } from "vitest";
 import { newCaptain } from "../../test/test-host.ts";
-import { refusal, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
+import { refusal, v2Session } from "../../test/tasks-v2-fake.ts";
 
 const secondArgs = ["--name", "Other", "--repo", "rampage"];
 const children = Array.from({ length: 500 }, (_, i) => "thr_" + i);
 
 test("a shared-team Overview read cannot break another Captain's milestone, report or adoption", async () => {
-  const { v2, host, rpc, adopt, dispatch, run, ok } = await v2Session();
+  const { v2, host, rpc, adopt, dispatch, ok } = await v2Session();
   const crew = await dispatch("BBP-3");
-  const post = (body: string) => run(["milestone", "BBP-3", "--body", body], crew);
-  expect((await post("before")).exitCode).toBe(0);
+  const post = (body: string) => ok(["milestone", "BBP-3", "--body", body], crew);
+  await post("before");
   await rpc("tasks", { captainId: await newCaptain(host, secondArgs) });
-  expect((await post("after")).exitCode).toBe(0);
-  expect((await run(["report", "BBP-3", "--body", "Final: done"], crew)).exitCode).toBe(0);
+  await post("after");
+  await ok(["report", "BBP-3", "--body", "Final: done"], crew);
   v2.calls = [];
   await ok("task show BBP-3");
   expect(v2.callsOf("v2CrewSnapshot")).toHaveLength(0);
@@ -45,10 +45,7 @@ test("a failed second crew batch never returns the first batch as complete", asy
 });
 
 test("dispatch finds a renamed team before any refresh, despite an unrelated lost grant", async () => {
-  const v2 = new V2Fake();
-  v2.addTeam("ALT", "proj_rampage");
-  const { ok, store, captainId } = await v2Session({ v2 });
-  await ok("repo add rampage");
+  const { v2, ok, store, captainId } = await v2Session({ extraTeam: "ALT" });
   v2.teams.pop();
   v2.teams[0]!.key = "NEW";
   v2.projectMap = null;

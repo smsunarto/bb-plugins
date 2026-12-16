@@ -1,12 +1,21 @@
 import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test } from "vitest";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import { captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import {
+  addComment,
+  captainSession,
+  expectCliOk,
+  expectCliRefused,
+  newCaptain,
+  sentTexts,
+  sentTo,
+  taskCalls,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 
 const NEW = { kind: "new", projectKey: "BBPLUGINS", title: "Fix the sidebar flicker" };
 const EXISTING = { kind: "existing", key: "BBPLUGINS-1" };
 const CREW_PLUGINS = "thr_side is already crew of the Plugins Captain";
-const taskCalls = (h: CaptainHost, m: string) => h.tasks.calls.filter((c) => c.method === m);
 const reasons = (r: AdoptResult) => (r.ok ? [] : r.blockers.map((b) => b.reason));
 const addOther = (h: CaptainHost, name = "Other") =>
   newCaptain(h, ["--name", name, "--repo", "bb-plugins"]);
@@ -50,7 +59,7 @@ async function adoptHost() {
   const options = (threadId = "thr_side") =>
     rpc<AdoptOptions>("adoptOptions", { threadId, open: 1 });
   const tell = async (key: string, msg: string) =>
-    expect((await cli(["tell", key, "--message", msg])).exitCode).toBe(0);
+    expectCliOk(await cli(["tell", key, "--message", msg]));
   const dispatchSide = (
     key = "BBPLUGINS-1",
     role = "Implement",
@@ -64,10 +73,10 @@ async function adoptHost() {
     tell,
     dispatchSide,
     dispatchSideOk: async (k = "BBPLUGINS-1", r = "Implement", t = captainId) =>
-      expect((await dispatchSide(k, r, t)).exitCode).toBe(0),
+      expectCliOk(await dispatchSide(k, r, t)),
     crewOf: (...keys: string[]) => rpc("crewOf", { keys }),
     creates: () => taskCalls(host, "createTask"),
-    sentTo: (id = captainId) => host.sent.filter((m) => m.threadId === id).map((m) => m.text),
+    sentTo: (id = captainId) => sentTexts(host, id),
     side: () => host.threads.get("thr_side"),
     setSide: (p: Parameters<typeof host.updateThread>[1]) => host.updateThread("thr_side", p),
     sideRole: () => host.server.store.crewRole("thr_side"),
@@ -170,10 +179,8 @@ describe("adoptOptions & crewOf", () => {
     let read: Promise<unknown> = Promise.resolve();
     calls.push = (...entries) => {
       if (entries.some((e) => e.method === "taskThreadsAttach")) {
-        read = s.host.harness.behavior
-          .emitThreadEvent("experimental_thread.parentChanged", {
-            thread: { ...(s.side() as object) },
-          } as never)
+        read = s.host
+          .emitThread("experimental_thread.parentChanged", s.side()!)
           .then(() => s.crewOf("thr_side"));
       }
       return push(...entries);
@@ -468,34 +475,15 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     await expectContractTell(s2, task.key);
   });
 
-  test.each(["dialog", "CLI"])(
-    "a landed attach can be retried through the %s after a check pass",
-    async (entry) => {
-      const s = await adoptHost();
-      await s.failAttach();
-      s.attachSide();
-      expect((await s.host.server.check.pass()).skipped).toEqual([]);
-      if (entry === "dialog") {
-        expect(await s.crewOf("thr_side")).toEqual({ thr_side: null });
-        expect(await s.blockers()).toEqual([]);
-        await s.adoptOk({ task: EXISTING });
-      } else await s.dispatchSideOk();
-      expect(s.host.tasks.taskThreads).toHaveLength(1);
-      await s.tell("BBPLUGINS-1", "Continue.");
-      await s.tell("BBPLUGINS-1", "Send an update.");
-      expect(s.host.sent.filter((m) => m.threadId === "thr_side")).toMatchObject([
-        { text: expect.stringMatching(/Final:[\s\S]*Continue\./u), senderThreadId: s.captainId },
-        { text: "Send an update.", senderThreadId: s.captainId },
-      ]);
-    },
-  );
-
   test.each([
-    ["attach fails after the parent is set; Adopt again converges", false],
-    ["an attach that landed but reported failure: Adopt again records the role", true],
-  ] as const)("%s", async (_label, landed) => {
+    ["attach fails (implement); retry converges", "implement", false, false, "dialog"],
+    ["attach fails (review); retry converges", "review", false, false, "dialog"],
+    ["attach landed; retry records role", "implement", true, false, "dialog"],
+    ["attach landed; dialog retry after check pass", "implement", true, true, "dialog"],
+    ["attach landed; CLI retry after check pass", "implement", true, true, "CLI"],
+  ] as const)("%s", async (_label, role, landed, checkPass, entry) => {
     const s = await adoptHost();
-    const failed = await s.failAttach();
+    const failed = await s.failAttach({ task: EXISTING, role });
     if (landed) {
       // Tasks did attach it: a timeout after the work was done.
       s.attachSide();
@@ -509,18 +497,31 @@ describe("a half-finished adopt can be finished from the dialog", () => {
       // The menu still offers it, and the dialog shows no blocker.
       expect(await s.blockers()).toEqual([]);
     }
-    const retry = await s.adoptOk(
-      { task: EXISTING },
-      { task: "BBPLUGINS-1", ...(landed ? { created: false } : {}) },
-    );
-    if (landed) expect(retry.ok && retry.detail).toContain("contract on first tell");
+    if (checkPass) expect((await s.host.server.check.pass()).skipped).toEqual([]);
+    if (entry === "CLI") {
+      await s.dispatchSideOk();
+    } else {
+      if (checkPass) {
+        expect(await s.crewOf("thr_side")).toEqual({ thr_side: null });
+        expect(await s.blockers()).toEqual([]);
+      }
+      const retry = await s.adoptOk(
+        { task: EXISTING, role },
+        { task: "BBPLUGINS-1", ...(landed ? { created: false } : {}) },
+      );
+      if (landed) expect(retry.ok && retry.detail).toContain("contract on first tell");
+    }
     expect(s.host.tasks.taskThreads.map((r) => r.threadId)).toEqual(["thr_side"]);
-    expect(s.sideRole()).toMatchObject({
-      captainId: s.captainId,
-      role: "implement",
-      contractSent: false,
-    });
-    await expectSideInStatus(s);
+    expect(s.sideRole()).toMatchObject({ captainId: s.captainId, role, contractSent: false });
+    if (role === "implement") await expectSideInStatus(s);
+    if (checkPass) {
+      await s.tell("BBPLUGINS-1", "Continue.");
+      await s.tell("BBPLUGINS-1", "Send an update.");
+      expect(sentTo(s.host, "thr_side")).toMatchObject([
+        { text: expect.stringMatching(/Final:[\s\S]*Continue\./u), senderThreadId: s.captainId },
+        { text: "Send an update.", senderThreadId: s.captainId },
+      ]);
+    }
   });
 });
 
@@ -648,19 +649,14 @@ test.each(["same thread", "other thread", "comments"])(
     const s = await adoptHost();
     const key = EXISTING.key;
     if (history === "comments") {
-      s.host.tasks.comments.push({
+      addComment(s.host, s.host.tasks.tasks[0]!.id, "Final: claims", {
         id: "01JCMT00000000000000000001",
-        taskId: s.host.tasks.tasks[0]!.id,
-        body: "Final: claims",
         authorName: "Worker",
-        source: "agent",
         threadId: "thr_old",
-        notifyParent: false,
-        delivery: { state: "delivered" },
         createdAt: "2026-07-15T17:01:00.000Z",
       });
     } else if (history === "same thread") await s.dispatchSideOk();
-    else expect((await s.cli(["dispatch", key, "--role", "Implement"])).exitCode).toBe(0);
+    else expectCliOk(await s.cli(["dispatch", key, "--role", "Implement"]));
     const writes = () => [
       s.host.sdkCalls("threads.update").length,
       s.host.sdkCalls("threads.updatePluginMetadata").length,
@@ -670,8 +666,7 @@ test.each(["same thread", "other thread", "comments"])(
       s.host.server.store.pendingAdoption("thr_side", s.captainId),
     ];
     const before = writes();
-    const cli = await s.dispatchSide(key, "Review", s.captainId, ["--again"]);
-    expect(cli.exitCode).toBe(1);
+    const cli = expectCliRefused(await s.dispatchSide(key, "Review", s.captainId, ["--again"]));
     expect(cli.stdout + cli.stderr).toContain("bb captain dispatch BBPLUGINS-1 --role Review");
     expect((await s.adopt({ role: "review", task: EXISTING })).ok).toBe(false);
     expect(writes()).toEqual(before);
@@ -691,11 +686,6 @@ test.each(["implement", "review"])("native new task %s", async (role) => {
     expect(v2.calls).toContain("v2ListComments");
     expect(v2.calls).not.toContain("v2ListAttachments");
   }
-});
-test.each(["implement", "review"])("retry after failed attach %s", async (role) => {
-  const s = await adoptHost();
-  await s.failAttach({ task: EXISTING, role });
-  await s.adoptOk({ task: EXISTING, role });
 });
 test.each(["implement", "review"])("move back as %s", async (role) => {
   const { dispatch, v2, host, captainId, adopt, store } = await v2Session();

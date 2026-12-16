@@ -1,20 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
-import {
-  asksTag,
-  captainContract,
-  crewTag,
-  type CaptainTaskItem,
-  type DriveFileItem,
-} from "../contract/rpc.ts";
+import { asksTag, crewTag, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { resetDraftCache } from "./other-drafts.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
-const { CAPTAIN, ui: U } = A;
+const { CAPTAIN, makeCrew: crew, ui: U } = A;
 const { banner, overview: tab } = await A.loadCaptainSlots();
 const useVisible = tab.useVisible as (props: { threadId: string; environment: null }) => boolean;
 
@@ -45,12 +38,6 @@ const tRow = (
   c: CaptainTaskItem["crew"],
   extra?: Partial<CaptainTaskItem>,
 ) => task({ key, title, crew: c, ...extra });
-const crew = (
-  state: NonNullable<CaptainTaskItem["crew"]>["state"],
-  role: "Implement" | "Review" = "Implement",
-  threadId = "thr_c",
-  extra?: Partial<NonNullable<CaptainTaskItem["crew"]>>,
-) => ({ threadId, role, state, ...extra });
 const reportedCrew = (role: "Implement" | "Review", threadId: string) =>
   crew("idle", role, threadId, { since: NOW - 600_000, reportedAt: NOW - 600_000 });
 const file = (path: string): DriveFileItem => A.makeDriveFile(path, undefined, { modifiedAt: NOW });
@@ -129,18 +116,13 @@ function render(
     return { el, q: within(el) };
   };
   const invalidate = (...tags: string[]) => slot.behavior.experimental_invalidateRpc(tags);
-  const expectRpc = (method: string, expected: unknown[]) =>
-    waitFor(() =>
-      expect(
-        slot.inspection.rpcCalls.filter((c) => c.method === method).map((c) => c.input),
-      ).toEqual(expected),
-    );
+  const expectRpc = (method: string, expected: unknown[]) => U.expectRpc(slot, method, expected);
   const openAsk = async (name: RegExp) => (
     await U.clickFound(slot, name),
-    slot.findByTestId("captain-overview-answer")
+    U.findId(slot, "captain-overview-answer")
   );
   const expectClosed = () =>
-    waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
+    waitFor(() => expect(U.queryId(slot, "captain-overview-answer")).toBeNull());
   return { slot, state, section, sec, invalidate, expectRpc, openAsk, expectClosed };
 }
 
@@ -192,24 +174,21 @@ test("the tab shows only on a live Captain's thread", async () => {
   const Probe = ({ threadId }: { threadId: string }) => (
     <span data-testid="visible">{String(useVisible({ threadId, environment: null }))}</span>
   );
-  const rpc = { captains: () => ({ ids: [CAPTAIN] }) } as never;
+  const rpc = { captains: () => ({ ids: [CAPTAIN] }) };
   for (const [threadId, expected] of [
     [CAPTAIN, "true"],
     ["thr_other", "false"],
   ] as const) {
-    const slot = renderSlot({ component: Probe } as never, { threadId } as never, {
-      experimental_rpcContract: captainContract,
-      rpc,
-    });
-    await waitFor(() => expect(slot.getByTestId("visible").textContent).toBe(expected));
+    const slot = A.renderCaptainSlot({ component: Probe }, { threadId }, { rpc });
+    await waitFor(() => expect(U.byId(slot, "visible").textContent).toBe(expected));
     cleanup();
   }
 });
 
 test("Needs you, Tasks and Drive list their items with counts, sublines, and plugin scope", async () => {
   const { slot, section } = render(seeded);
-  const root = await slot.findByTestId("captain-overview");
-  expect(root.getAttribute("data-bb-plugin")).toBe("captain");
+  const root = await U.findId(slot, "captain-overview");
+  expect(U.attr(root, "data-bb-plugin")).toBe("captain");
   expect(root.hasAttribute("data-bb-plugin-scope-captain")).toBe(true);
 
   const needs = await section("Needs you");
@@ -220,19 +199,14 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
   await within(tasks).findByText("Fix the sidebar");
   U.hasText(tasks, "Tasks3", "BBP-43 Cache the builds");
   // One line a task: the status and crew state are in the row's tooltip, not under it.
-  const rowTitle = (k: string) =>
-    within(tasks)
-      .getByRole("link", { name: new RegExp(`^${k} `, "u") })
-      .getAttribute("title");
+  const rowTitle = (k: string) => U.attr(U.link(tasks, new RegExp(`^${k} `, "u")), "title");
   expect(rowTitle("BBP-44")).toBe("BBP-44 Fix the sidebar\nReady to ship · Review working");
   expect(rowTitle("GAME-5")).toBe("GAME-5 Verify Unity builds\nIn progress · Implement idle");
   expect(rowTitle("BBP-43")).toBe("BBP-43 Cache the builds\nTodo");
   U.noText(tasks, "Ready to ship", "In progress");
-  expect(
-    within(tasks)
-      .getByRole("link", { name: /BBP-44 Fix the sidebar/u })
-      .getAttribute("href"),
-  ).toBe("/plugins/scott-tasks/tasks/task/BBP-44");
+  expect(U.attr(U.link(tasks, /BBP-44 Fix the sidebar/u), "href")).toBe(
+    "/plugins/scott-tasks/tasks/task/BBP-44",
+  );
   // A task without crew has no thread link.
   expect(U.queryBtn(slot, /BBP-43's/u)).toBeNull();
 
@@ -359,7 +333,7 @@ test("ask and crew changes refresh Needs you and Tasks (order and crew state)", 
   state.tasks = [{ ...work, ready: true, crew: crew("working", "Implement", "thr_crew1") }, review];
   await invalidate(crewTag(CAPTAIN));
   await waitFor(() => expect(rowNames()).toEqual(["GAME-5", "BBP-43"]));
-  expect(U.attr(tasks.getByRole("link", { name: /^GAME-5 /u }), "title")).toBe(
+  expect(U.attr(U.link(tasks, /^GAME-5 /u), "title")).toBe(
     "GAME-5 Verify Unity builds\nReady to ship · Implement working",
   );
 });
@@ -377,10 +351,10 @@ test("a crew that errored or needs input names its state and puts status in the 
   const button = await U.findBtn(slot, "Open BBP-50's Review thread, errored");
   expect(U.btn(slot, "Open BBP-51's Implement thread, needs input")).toBeTruthy();
   expect(U.btn(slot, "Open BBP-52's Implement thread, idle")).toBeTruthy();
-  const link = slot.getByRole("link", { name: "BBP-50 Verify Unity builds" });
-  expect(link.getAttribute("title")).toBe(tooltip);
+  const link = U.link(slot, "BBP-50 Verify Unity builds");
+  expect(U.attr(link, "title")).toBe(tooltip);
   // Button takes no title; hovering it shows the nearest ancestor's.
-  expect(button.closest("[title]")?.getAttribute("title")).toBe(tooltip);
+  expect(U.attr(button.closest("[title]"), "title")).toBe(tooltip);
   const row = link.closest("li")!;
   expect(row.hasAttribute("title")).toBe(false);
   expect(row.contains(button.closest("[title]"))).toBe(true);
@@ -491,7 +465,7 @@ test("Needs you excludes Later asks and folds past five calm rows while keeping 
     ask({ id: `a${i + 10}`, text: `Decide thing ${i}`, since: NOW - (10 - i) * 60_000 }),
   );
   const { q: folded } = await render({ asks: [...many, ship] }).sec("Needs you");
-  const more = await folded.findByTestId("captain-needs-more");
+  const more = await U.findId(folded, "captain-needs-more");
   expect(more.textContent).toBe("Show 3 more");
   expect(folded.getByText("Ship the sidebar fix")).toBeTruthy();
   expect(folded.queryByText("Decide thing 6")).toBeNull();
@@ -516,7 +490,7 @@ test("answering: no number shortcuts, Other… sends once, and focus stays in th
   await expectRpc("resolveAsk", [{ askId: "a1", answer: "Valkey" }]);
   // The form is gone and focus is on the panel, not the page.
   expect(within(answer).queryByRole("textbox")).toBeNull();
-  expect(document.activeElement).toBe(answer);
+  U.focused(answer);
 
   // The server takes it and delivers it: the ask leaves the list, and focus
   // moves to the section's toggle rather than falling to the page.
@@ -524,7 +498,7 @@ test("answering: no number shortcuts, Other… sends once, and focus stays in th
   pending.resolve({ state: "answered", warnings: [] });
   await invalidate(asksTag(CAPTAIN));
   await expectClosed();
-  expect(document.activeElement).toBe(sectionToggle(await section("Needs you"), "Needs you"));
+  U.focused(sectionToggle(await section("Needs you"), "Needs you"));
   await closeOpenAsk();
 });
 
@@ -604,7 +578,7 @@ test("an open ask stays open when bb remounts the tab", async () => {
 
   const { slot, expectClosed } = render(seeded);
   U.hasText(
-    (await slot.findByTestId("captain-overview-answer")).closest("li")!,
+    (await U.findId(slot, "captain-overview-answer")).closest("li")!,
     "Ship the sidebar fix",
   );
   // Close it, so no other test starts with it open.
@@ -678,7 +652,7 @@ test.each([
 
 test("the banner's Other… draft shows in the Overview's Other…, live", async () => {
   const { slot: bar } = A.renderCaptainBanner(banner, { asks: [decision] });
-  await bar.findByTestId("captain-needs-you");
+  await U.findId(bar, "captain-needs-you");
   const barBox = openOther(bar.container);
   U.change(barBox, "Redis, but");
   const answer = await answering({ asks: () => [decision] }).openAsk(/Pick the cache backend/u);

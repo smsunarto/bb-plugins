@@ -1,4 +1,4 @@
-import { bound, uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
+import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import Database from "better-sqlite3";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,9 +7,17 @@ import { checkLinkLabel, checkLinkUrl } from "../contract/link.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import {
   captainSession,
+  expectCliOk,
+  expectCliRefused,
   expectNoLeakedSecret,
+  firstResult,
   newCaptain,
   parseCliJson,
+  PLUGIN_CALLER,
+  secretInteraction,
+  seedCrewRole,
+  seedIssueThread,
+  sentTo,
   writeDrive,
   type CaptainHost,
 } from "../../test/test-host.ts";
@@ -206,14 +214,15 @@ describe("a banner link's URL", () => {
 describe("bb captain ask --url and post --kind blocker --url", () => {
   test("an access ask carries its link, updates on rerun with a new URL, and keeps it on rerun with none", async () => {
     const { as, asks } = await setup();
-    const res = await as(access("--url", LIN, "--url-label", "Sign in to Linear", "--bb-browser"));
-    expect(res.exitCode).toBe(0);
+    const res = expectCliOk(
+      await as(access("--url", LIN, "--url-label", "Sign in to Linear", "--bb-browser")),
+    );
     const link = { url: LIN, label: "Sign in to Linear", bbBrowser: true };
-    expect(json(res).results[0]).toMatchObject({ link });
+    expect(firstResult(res)).toMatchObject({ link });
     expect(await asks()).toMatchObject([{ askKind: "access", link }]);
 
     const rerun = await as(access("--url", `${LIN}?token=new`));
-    expect(json(rerun).results[0]?.state).toBe("exists");
+    expect(firstResult(rerun)?.state).toBe("exists");
     expect(await asks()).toMatchObject([{ link: { url: `${LIN}?token=new` } }]);
     await as(access());
     expect(await asks()).toMatchObject([{ link: { url: `${LIN}?token=new` } }]);
@@ -221,9 +230,8 @@ describe("bb captain ask --url and post --kind blocker --url", () => {
 
   test("an access ask and a blocker note without a URL store no link or browser key", async () => {
     const { as, asks, notes } = await setup();
-    const res = await as(access());
-    expect(res.exitCode).toBe(0);
-    expect(json(res).results[0]).not.toHaveProperty("link");
+    const res = expectCliOk(await as(access()));
+    expect(firstResult(res)).not.toHaveProperty("link");
     const [item] = await asks();
     expect(item).not.toHaveProperty("link");
     expect(item).not.toHaveProperty("browser");
@@ -233,18 +241,18 @@ describe("bb captain ask --url and post --kind blocker --url", () => {
 
   test("a blocker carries its link, updates on rerun, and keeps its link when detail changes without --url", async () => {
     const { as, notes } = await setup();
-    expect((await as(blocker("--url", EXPO))).exitCode).toBe(0);
+    expectCliOk(await as(blocker("--url", EXPO)));
     expect(await notes()).toMatchObject([
       { noteKind: "blocker", link: { url: EXPO, label: "Open page", bbBrowser: false } },
     ]);
     const again = await as(blocker("--url", `${EXPO}?again=1`, "--url-label", "Sign in"));
-    expect(json(again).results[0]?.state).toBe("updated");
+    expect(firstResult(again)?.state).toBe("updated");
     expect(await notes()).toMatchObject([
       { link: { url: `${EXPO}?again=1`, label: "Sign in", bbBrowser: false } },
     ]);
     const detail = "1. Open it.\n2. Sign in with the team account.";
     const rerun = await as([...BLOCKER_HEAD, "--detail", detail, "--json"]);
-    expect(json(rerun).results[0]?.state).toBe("updated");
+    expect(firstResult(rerun)?.state).toBe("updated");
     expect(await notes()).toMatchObject([{ detail, link: { url: `${EXPO}?again=1` } }]);
   });
 
@@ -311,8 +319,7 @@ describe("bb captain ask --url and post --kind blocker --url", () => {
   ])("refuses %s and leaves nothing open", async (_name, target, invocations, expectedBlockers) => {
     const ctx = await setup();
     for (const argv of invocations) {
-      const result = await ctx.as(argv);
-      expect(result.exitCode).toBe(1);
+      const result = expectCliRefused(await ctx.as(argv));
       expect(json(result).blockers).toMatchObject(expectedBlockers);
     }
     expect(await ctx[target]()).toEqual([]);
@@ -379,31 +386,11 @@ describe("secret and sudo forms on the banner", () => {
     // Every field counts, the one with a bad name too: a secret step binds only one.
     count: 2,
   };
-  const secretsInteraction = (
-    threadId: string,
-    id: string,
-    rendererId: string,
-    title: string,
-    data: Record<string, unknown>,
-    payload: Record<string, unknown>,
-    status = "pending",
-  ) => ({
-    id,
-    threadId,
-    status,
-    createdAt: 2_000,
-    origin: { kind: "plugin", pluginId: "scott-secrets", rendererId },
-    payload: { kind: "plugin", title, data },
-    resolution: { kind: "plugin_submitted", description: { payload } },
-  });
   /** A pending `bb secret request` form, with a value planted where Captain must not look. */
   const secretForm = (tid: string, id: string, status = "pending") =>
-    secretsInteraction(
-      tid,
-      id,
-      "secret-request",
-      "Add secrets",
-      {
+    secretInteraction(tid, id, {
+      status,
+      data: {
         purpose: "Linear API access for the issue sync",
         destination: { kind: "dotenv", path: "/repo/.env" },
         fields: [
@@ -412,16 +399,13 @@ describe("secret and sudo forms on the banner", () => {
         ],
         values: { LINEAR_API_KEY: VALUE },
       },
-      { values: { X: VALUE } },
-      status,
-    );
+      resolution: { kind: "plugin_submitted", description: { payload: { values: { X: VALUE } } } },
+    });
   const sudoForm = (tid: string, id: string) =>
-    secretsInteraction(
-      tid,
-      id,
-      "sudo-request",
-      "Run with sudo",
-      {
+    secretInteraction(tid, id, {
+      rendererId: "sudo-request",
+      title: "Run with sudo",
+      data: {
         argv: ["systemctl", "restart", "caddy"],
         cwd: "/repo",
         host: "Dev PC",
@@ -429,8 +413,8 @@ describe("secret and sudo forms on the banner", () => {
         cacheMinutes: 5,
         password: PASSWORD,
       },
-      { password: PASSWORD },
-    );
+      resolution: { kind: "plugin_submitted", description: { payload: { password: PASSWORD } } },
+    });
 
   test.each([
     ["active", "pint_crew"],
@@ -661,17 +645,20 @@ describe("Ask crew to reopen", () => {
   async function withEnded() {
     const ctx = await setup();
     const crewId = ctx.crewWithSession("closed", "thr_crewreopen");
-    const reopen = (input: Record<string, string> = {}, caller?: unknown) =>
-      ctx.host.harness.behavior.callRpc(
+    const reopen = (
+      input: Record<string, string> = {},
+      caller?: Parameters<CaptainHost["callRpc"]>[2],
+    ) =>
+      ctx.host.callRpc(
         "reopenBrowser",
         { captainId: ctx.captainId, threadId: crewId, sessionId: SESSION, ...input },
-        ...((caller === undefined ? [] : [caller]) as []),
+        caller,
       );
     return {
       ...ctx,
       crewId,
       reopen,
-      steers: (id = crewId) => ctx.host.sent.filter((e) => e.threadId === id),
+      steers: (id = crewId) => sentTo(ctx.host, id),
     };
   }
 
@@ -693,8 +680,11 @@ describe("Ask crew to reopen", () => {
     expect(captainId).not.toBe(other);
     host.addThread({ id: "thr_otherchild", parentThreadId: other, status: "idle" });
     host.addThread({ id: "thr_stranger", status: "idle" });
-    for (const kind of ["agent", "plugin"])
-      await expect(reopen({}, { experimental_caller: { kind, pluginId: "x" } })).rejects.toThrow(
+    for (const caller of [
+      PLUGIN_CALLER,
+      { experimental_caller: { kind: "agent", pluginId: "x" } },
+    ] as const)
+      await expect(reopen({}, caller as never)).rejects.toThrow(
         "only the user can ask crew to reopen",
       );
     for (const threadId of ["thr_otherchild", "thr_stranger"]) {
@@ -739,48 +729,31 @@ describe("the crew watch's view of the Captain", () => {
 });
 
 test("native banner RPC carries issue UUIDs for access asks, blocker notes and crew sessions across renames and shared prefixes", async () => {
-  const v2 = new V2Fake();
-  const other = { organizationId: uuid(40), teamId: uuid(41), key: "BBP", name: "Other" };
-  v2.teams.push(other);
-  v2.maps.set(other.teamId, structuredClone(v2.maps.get(bound.teamId)!));
-  v2.projectMaps.set("proj_rampage", { kind: "mapped", teamId: other.teamId });
+  const { host, captainId, as, rpc, v2, store } = await v2Session({ extraTeam: "BBP" });
+  const other = v2.teams[1]!;
   v2.tasks.push({
     ...v2.tasks[0]!,
     id: uuid(42),
     teamId: other.teamId,
     organizationId: other.organizationId,
   });
-  const { host, captainId, as, rpc } = await captainSession({ tasksMode: "v2", v2 });
-  expect((await as(["repo", "add", "rampage", "--team", other.teamId])).exitCode).toBe(0);
   const expected = [];
   for (const n of [3, 42]) {
     const [id, threadId] = [uuid(n), "thr_browser" + n];
     host.addThread({ id: threadId, parentThreadId: captainId, status: "idle" });
-    host.server.store.putCrewRole({
+    seedCrewRole(store, captainId, { threadId, rung: null, attachedAt: 1 });
+    seedIssueThread(store, captainId, {
       threadId,
-      captainId,
-      role: "implement",
-      contractSent: true,
-      reportDueSince: null,
-      attachedAt: 1,
-    });
-    host.server.store.bindIssueThread({
-      threadId,
-      captainId,
       taskId: id,
       taskKey: "BBP-3",
-      role: "implement",
-      rung: 1,
       presetName: null,
-      source: "dispatch",
       liveStatus: "idle",
       attachedAt: 1,
       updatedAt: 1,
     });
     v2.links.push({ ...v2.links[0]!, id: uuid(n + 100), taskId: id, threadId, liveStatus: "idle" });
     host.browserSessions.set(threadId, [browserSession(threadId, "ready", uuid(n + 200))]);
-    const r = await as(n === 3 ? access("--issue", id) : blocker("--issue", id));
-    expect(r.exitCode, r.stderr).toBe(0);
+    expectCliOk(await as(n === 3 ? access("--issue", id) : blocker("--issue", id)));
     expected.push({ task: "BBP-3", issueId: id, browser: browserRef(threadId, uuid(n + 200)) });
   }
   expect(await rpc("asks", { captainId })).toMatchObject({

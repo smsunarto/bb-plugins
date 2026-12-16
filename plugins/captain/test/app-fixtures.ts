@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { loadPluginApp, renderSlot, type RenderSlotOptions } from "@get-bb/plugin-sdk/testing/app";
 import {
   noteExpiresAt,
   type AskItem,
@@ -15,10 +15,22 @@ import {
   type DriveFileItem,
   type RoutineRow,
 } from "../src/contract/rpc.ts";
-import { toShipPreview, type ShipChecks, type ShipSummary } from "../src/contract/ship.ts";
+import {
+  toShipPreview,
+  type ShipChecks,
+  type ShipReviewResult,
+  type ShipSummary,
+} from "../src/contract/ship.ts";
 import type { Step } from "../src/contract/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
+
+// jsdom lacks scrollIntoView and pointer capture (used by Radix Select); guard for Node-env contract tests.
+if (typeof Element !== "undefined") {
+  Element.prototype.scrollIntoView ??= () => {};
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.releasePointerCapture ??= () => {};
+}
 
 export const CAPTAIN = "thr_captain";
 export const SHIP_HEAD = "a".repeat(40);
@@ -133,12 +145,20 @@ export const SAMPLE_STEPS: Step[] = [
   { title: "Click Create key", action: { kind: "confirm", label: "Created" } },
 ];
 
+type TaskCrew = NonNullable<CaptainTaskItem["crew"]>;
+export const makeCrew = (
+  state: TaskCrew["state"],
+  role: string | null = "Implement",
+  threadId = "thr_crew",
+  extra?: Partial<TaskCrew>,
+): TaskCrew => ({ threadId, role, state, ...extra });
+
 export const makeTaskItem = (o: Partial<CaptainTaskItem> = {}): CaptainTaskItem => ({
   key: "GAME-5",
   title: "Verify Unity builds",
   status: "in_progress",
   ready: false,
-  crew: { threadId: "thr_crew1", role: "Implement", state: "idle" },
+  crew: makeCrew("idle", "Implement", "thr_crew1"),
   updatedAt: Date.now() - 3 * 86_400_000,
   ...o,
 });
@@ -305,6 +325,24 @@ export const buildBannerRpc = (o: RenderBannerOptions) => ({
   ...o.rpc,
 });
 
+type CaptainSlotOptions = Omit<RenderSlotOptions, "experimental_rpcContract" | "rpc"> & {
+  rpc?: Record<string, (...args: never[]) => unknown>;
+};
+
+export const renderCaptainSlot = (
+  slot: unknown,
+  props: Record<string, unknown> = {},
+  options: CaptainSlotOptions = {},
+) =>
+  renderSlot(
+    slot as never,
+    props as never,
+    {
+      ...options,
+      experimental_rpcContract: captainContract,
+    } as never,
+  );
+
 export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBannerOptions = {}) {
   const scope = {
     kind: "thread" as const,
@@ -312,24 +350,66 @@ export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBan
     projectId: o.context?.projectId ?? "proj_home",
     environmentId: null,
   };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope },
-    experimental_panel: { openTab: () => true },
-    openUrl: o.openUrl ?? (() => true),
-    rpc: buildBannerRpc(o) as never,
-    ...(o.pluginId !== undefined && { pluginId: o.pluginId }),
-    ...(o.context !== undefined && { context: o.context }),
-    ...(o.sdk !== undefined && { sdk: o.sdk as never }),
-    ...(o.panelTabs !== undefined && { experimental_panelTabs: o.panelTabs as never }),
-    ...(o.sidebarSplitLayout !== undefined && {
-      sidebarSplitLayout: o.sidebarSplitLayout as never,
-    }),
-  });
+  const slot = renderCaptainSlot(
+    banner,
+    {},
+    {
+      composer: { scope },
+      experimental_panel: { openTab: () => true },
+      openUrl: o.openUrl ?? (() => true),
+      rpc: buildBannerRpc(o) as never,
+      ...(o.pluginId !== undefined && { pluginId: o.pluginId }),
+      ...(o.context !== undefined && { context: o.context }),
+      ...(o.sdk !== undefined && { sdk: o.sdk as never }),
+      ...(o.panelTabs !== undefined && { experimental_panelTabs: o.panelTabs as never }),
+      ...(o.sidebarSplitLayout !== undefined && {
+        sidebarSplitLayout: o.sidebarSplitLayout as never,
+      }),
+    },
+  );
   const calls = slot.inspection.rpcCalls;
   const of = (method: string) => calls.filter((c) => c.method === method);
   const inputsOf = (method: string) => of(method).map((c) => c.input);
   return { slot, calls, of, inputsOf };
+}
+
+type RenderShipBannerOptions = Omit<RenderBannerOptions, "asks"> & {
+  summary?: ShipSummary | null;
+  /** Cached preview on the ask item; defaults to `summary` (`null` for legacy asks without preview). */
+  preview?: ShipSummary | null;
+  ask?: Partial<AskItem>;
+  pendingReview?: boolean;
+  shipReview?: (i: {
+    captainId: string;
+    askId: string;
+  }) => ShipReviewResult | Promise<ShipReviewResult>;
+};
+
+export function renderShipBanner(banner: CaptainSlots["banner"], o: RenderShipBannerOptions = {}) {
+  const {
+    summary = makeShipSummary(),
+    preview = summary,
+    ask,
+    pendingReview,
+    shipReview,
+    rpc,
+    context,
+    ...rest
+  } = o;
+  const item = makeShipAsk(preview, {
+    ...(summary !== null && { shipPath: summary.path }),
+    ...ask,
+  });
+  const defaultReview = () =>
+    pendingReview
+      ? new Promise<never>(() => {})
+      : { summary, unavailableReason: summary === null ? "ship snapshot unavailable" : null };
+  return renderCaptainBanner(banner, {
+    asks: [item],
+    context: context ?? { projectId: "proj_home", threadId: rest.threadId ?? CAPTAIN },
+    ...rest,
+    rpc: { shipReview: shipReview ?? defaultReview, ...rpc },
+  });
 }
 
 type RenderOverviewOptions = {
@@ -346,39 +426,48 @@ export const renderCaptainOverview = (
   overview: CaptainSlots["overview"],
   o: RenderOverviewOptions,
 ) =>
-  renderSlot(overview as never, { threadId: o.threadId ?? CAPTAIN, environment: null } as never, {
-    experimental_rpcContract: captainContract,
-    ...(o.pluginId === null ? {} : { pluginId: o.pluginId ?? "captain" }),
-    ...(o.tabVisible !== undefined && { tabVisible: o.tabVisible }),
-    ...(o.connection !== undefined && { realtimeConnectionState: o.connection }),
-    openFilePreview: () => true,
-    openFileExternally: () => true,
-    canOpenFileExternally: () => o.external ?? true,
-    experimental_panel: { selectTab: () => true },
-    experimental_panelTabs: (o.panelTabs ?? {
-      open: true,
-      selectedKey: "overview",
-      tabs: [
-        { key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } },
-      ],
-    }) as never,
-    rpc: o.rpc as never,
-  });
+  renderCaptainSlot(
+    overview,
+    { threadId: o.threadId ?? CAPTAIN, environment: null },
+    {
+      ...(o.pluginId === null ? {} : { pluginId: o.pluginId ?? "captain" }),
+      ...(o.tabVisible !== undefined && { tabVisible: o.tabVisible }),
+      ...(o.connection !== undefined && { realtimeConnectionState: o.connection }),
+      openFilePreview: () => true,
+      openFileExternally: () => true,
+      canOpenFileExternally: () => o.external ?? true,
+      experimental_panel: { selectTab: () => true },
+      experimental_panelTabs: (o.panelTabs ?? {
+        open: true,
+        selectedKey: "overview",
+        tabs: [
+          { key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } },
+        ],
+      }) as never,
+      rpc: o.rpc,
+    },
+  );
 
 export function mockMatchMedia(matches: boolean | ((query: string) => boolean)) {
   const orig = window.matchMedia;
-  const noop = () => {};
+  const listeners = new Set<() => void>();
+  const add = (l: () => void) => void listeners.add(l);
+  const del = (l: () => void) => void listeners.delete(l);
   window.matchMedia = ((media: string) => ({
-    matches: typeof matches === "function" ? matches(media) : matches,
+    get matches() {
+      return typeof matches === "function" ? matches(media) : matches;
+    },
     media,
     onchange: null,
-    addEventListener: noop,
-    removeEventListener: noop,
-    addListener: noop,
-    removeListener: noop,
+    addEventListener: (_: string, l: () => void) => add(l),
+    removeEventListener: (_: string, l: () => void) => del(l),
+    addListener: add,
+    removeListener: del,
     dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
-  return () => void (window.matchMedia = orig);
+  })) as unknown as typeof window.matchMedia;
+  const restore = () => void (window.matchMedia = orig);
+  const fire = () => act(() => listeners.forEach((l) => l()));
+  return Object.assign(restore, { fire, restore });
 }
 
 export function mockResizeObserver(o?: {
@@ -423,9 +512,20 @@ export function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-type Queries = Pick<ReturnType<typeof within>, "getByRole" | "findByRole" | "queryByRole">;
+type Queries = Pick<
+  ReturnType<typeof within>,
+  | "getByRole"
+  | "findByRole"
+  | "queryByRole"
+  | "getByTestId"
+  | "findByTestId"
+  | "queryByTestId"
+  | "getByLabelText"
+>;
 type Root = HTMLElement | Queries;
 type Name = string | RegExp;
+type RpcSlot = { inspection: { rpcCalls: { method: string; input: unknown }[] } };
+type NavSlot = { inspection: { navigateCalls: unknown[] } };
 const qOf = (r: Root): Queries => (r instanceof HTMLElement ? within(r) : r);
 const checkText = (node: Node, parts: Name[], want: boolean) => {
   const text = node.textContent ?? "";
@@ -445,12 +545,26 @@ export const ui = {
   clickBtn: (r: Root, name: Name) => fireEvent.click(ui.btn(r, name)),
   clickFound: async (r: Root, name: Name) => void fireEvent.click(await ui.findBtn(r, name)),
   noBtns: (r: Root, ...names: Name[]) => names.forEach((n) => expect(ui.queryBtn(r, n)).toBeNull()),
+  byId: (r: Root, id: string) => qOf(r).getByTestId(id) as HTMLElement,
+  findId: (r: Root, id: string) => qOf(r).findByTestId(id) as Promise<HTMLElement>,
+  queryId: (r: Root, id: string) => qOf(r).queryByTestId(id) as HTMLElement | null,
+  link: (r: Root, name: Name) => qOf(r).getByRole("link", { name }) as HTMLElement,
+  field: (r: Root, label: Name) =>
+    qOf(r).getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement,
+  setField: (r: Root, label: Name, value: string) => ui.change(ui.field(r, label), value),
+  buttonNames: (root: HTMLElement) =>
+    [
+      ...(root.matches("[data-captain-answer-row]")
+        ? root.querySelectorAll("button")
+        : root.querySelectorAll("[data-captain-answer-row] button")),
+    ].map((b) => b.getAttribute("aria-label") ?? b.textContent),
   attr: (el: Element | null | undefined, name: string) => el?.getAttribute(name),
   expanded: (el: Element) => el.getAttribute("aria-expanded"),
   checked: (el: Element) => el.getAttribute("aria-checked"),
   focused: (el: Element | null) => expect(document.activeElement).toBe(el),
   waitFocused: (el: Element) => waitFor(() => expect(document.activeElement).toBe(el)),
   settle: (ms = 30) => new Promise<void>((res) => setTimeout(res, ms)),
+  tick: (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms)),
   pr: (n: number) => ({ number: n, url: `https://github.com/smsunarto/bb-plugins/pull/${n}` }),
   openTrigger: (el: HTMLElement) => (
     fireEvent.pointerDown(el, { button: 0, pointerType: "mouse" }),
@@ -460,12 +574,22 @@ export const ui = {
     expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(),
   tokens: (el: Element, tokens: string) =>
     tokens.split(/\s+/u).forEach((t) => t && expect(el.classList.contains(t)).toBe(true)),
+  inputsOf: (slot: RpcSlot, method: string) =>
+    slot.inspection.rpcCalls.filter((c) => c.method === method).map((c) => c.input),
+  expectRpc: (slot: RpcSlot, method: string, expected: unknown[]) =>
+    waitFor(() => expect(ui.inputsOf(slot, method)).toEqual(expected)),
   rpcInputs: (inputsOf: (m: string) => unknown[], m: string, expected: unknown[]) =>
     waitFor(() => expect(inputsOf(m)).toEqual(expected)),
   hasText: (node: Node, ...parts: Name[]) => checkText(node, parts, true),
   noText: (node: Node, ...parts: Name[]) => checkText(node, parts, false),
-  openUrls: (slot: { inspection: { navigateCalls: unknown[] } }, ...urls: string[]) =>
+  openUrls: (slot: NavSlot, ...urls: string[]) =>
     expect(slot.inspection.navigateCalls).toEqual(urls.map((url) => ({ method: "openUrl", url }))),
+  toThread: (slot: NavSlot, threadId: string, options?: Record<string, unknown>) =>
+    expect(slot.inspection.navigateCalls).toEqual([
+      options === undefined
+        ? expect.objectContaining({ method: "toThread", threadId })
+        : { method: "toThread", threadId, options },
+    ]),
   key: (el: Element, key: string, init?: KeyboardEventInit) =>
     fireEvent.keyDown(el, { key, ...init }),
   change: (el: Element, value: string) => fireEvent.change(el, { target: { value } }),

@@ -35,6 +35,10 @@ const unwrap = <T extends { ok: boolean; error?: { message: string } }>(
   if (!res.ok) throw new Error(res.error?.message ?? "expected ok");
   return res as Extract<T, { ok: true }>;
 };
+const unwrapErr = <T extends { ok: boolean }>(res: T): Extract<T, { ok: false }> => {
+  if (res.ok) throw new Error("expected error");
+  return res as Extract<T, { ok: false }>;
+};
 const errOf = (code: string, outcome?: string) => ({
   error: outcome ? { code, outcome } : { code },
 });
@@ -50,7 +54,10 @@ const pages = <A extends { cursor?: string }>(fn: (a: A) => Promise<any>, args: 
   collectEvidence((cursor) => fn({ ...args, cursor }));
 
 const get = parse("getTask", fresh);
+const onePage = { ...get, limit: 1 };
 const { consistency: _, ...scope } = get;
+const stateMapInput = parse("getStateMap", { ...bound, consistency: "fresh" });
+const readMap = () => client.getStateMap(stateMapInput);
 const teams = parse("listTeams", { bbProjectId: "proj_a", limit: 1 });
 const create = parse("createTask", {
   ...bound,
@@ -138,8 +145,7 @@ test("8 s warming with retry budget beyond deadline", async () => {
   await eq(pending, refusal("warming", 3000));
 });
 test("wrong_team pauses, absence and denial remain distinct", async () => {
-  const moved = await client.getTask(parse("getTask", { ...get, teamId: uuid(90) }));
-  if (moved.ok) throw new Error("accepted moved task");
+  const moved = unwrapErr(await client.getTask(parse("getTask", { ...get, teamId: uuid(90) })));
   expect(recoveryFor(moved.error)).toBe("pause");
   await eq(client.getTask(parse("getTask", { ...get, taskId: uuid(99) })), refusal("not_found"));
   fake.fail("v2GetTask", "unauthorized");
@@ -177,8 +183,7 @@ test("listTeams preserves all B9 projectMap variants", async () => {
   }
 });
 test("getStateMap uses lowest position and rejects missing or multiple review states", async () => {
-  const input = parse("getStateMap", { ...bound, consistency: "fresh" });
-  await match(client.getStateMap(input), {
+  await match(readMap(), {
     ok: true,
     states: expect.arrayContaining([
       expect.objectContaining({ name: "Triage", status: "backlog" }),
@@ -188,9 +193,9 @@ test("getStateMap uses lowest position and rejects missing or multiple review st
   });
   const rows = fake.maps.get(bound.teamId);
   rows?.push(["started", "Review again", 9]);
-  await eq(client.getStateMap(input), refusal("invalid_state_map"));
+  await eq(readMap(), refusal("invalid_state_map"));
   fake.maps.set(bound.teamId, rows?.filter(([type]) => type !== "started") ?? []);
-  await eq(client.getStateMap(input), refusal("invalid_state_map"));
+  await eq(readMap(), refusal("invalid_state_map"));
 });
 test("watchChanges resets on initial read or feed gap", async () => {
   for (const since of [null, "gap", "rev1"])
@@ -224,11 +229,10 @@ test("listTasks intersects team/ids with status and pages children", async () =>
   await match(pages(client.listTasks, children), { items: [{ id: uuid(4) }, { id: uuid(5) }] });
 });
 test("listAttachments and listComments page direct files, reply files and replies", async () => {
-  const args = { ...get, limit: 1 };
-  await match(pages(client.listAttachments, args), {
+  await match(pages(client.listAttachments, onePage), {
     items: [{ commentId: null }, { commentId: uuid(7) }],
   });
-  await match(pages(client.listComments, args), {
+  await match(pages(client.listComments, onePage), {
     items: [
       { id: uuid(6) },
       { parentId: uuid(6), id: uuid(7), source: { kind: "external", threadId: null } },
@@ -236,12 +240,11 @@ test("listAttachments and listComments page direct files, reply files and replie
   });
 });
 test("structured stale_cursor discards accumulated pages and restarts only once", async () => {
-  const args = { ...get, limit: 1 };
   let gaps = 0;
   const read = () =>
     collectEvidence((cursor) => {
       if (cursor && gaps++ < 1) fake.cursors.clear();
-      return client.listComments({ ...args, cursor });
+      return client.listComments({ ...onePage, cursor });
     });
   await match(read(), { items: [{ id: uuid(6) }, { id: uuid(7) }] });
   expect(fake.callsOf("v2ListComments")).toHaveLength(4);
@@ -286,9 +289,7 @@ test("lost replies reconcile by UUID without replay", async () => {
   fake.loseReply = true;
   for (const write of [() => client.createTask(create), () => client.createComment(post)]) {
     client.invalidate();
-    const result = await write();
-    if (result.ok) throw new Error("Expected lost reply");
-    expect(recoveryFor(result.error)).toBe("reconcile");
+    expect(recoveryFor(unwrapErr(await write()).error)).toBe("reconcile");
   }
   await match(client.getTask({ ...get, taskId: create.id }), { task: { id: create.id } });
   await match(client.getComment({ ...get, commentId: post.id }), { comment: { id: post.id } });
@@ -346,14 +347,11 @@ test("a missing required RPC keeps writes closed until explicit recovery", async
 });
 test("unknown_outcome contradicting no_write requires reconciliation", async () => {
   fake.fail("v2CreateComment", "unknown_outcome");
-  const result = await client.createComment(post);
-  if (result.ok) throw new Error("accepted malformed write failure");
+  const result = unwrapErr(await client.createComment(post));
   expect(result.error.outcome).toBe("unknown");
   expect(recoveryFor(result.error)).toBe("reconcile");
 });
 test("both writes require a valid current workflow and use its destinations", async () => {
-  const readMap = () =>
-    client.getStateMap(parse("getStateMap", { ...bound, consistency: "fresh" }));
   const initial = unwrap(await readMap());
   const update = updateOf("todo", initial.mapRevision);
   fake.maps.get(bound.teamId)?.push(["unstarted", "Next", 0]);
@@ -369,10 +367,9 @@ test("both writes require a valid current workflow and use its destinations", as
   await eq(client.updateTask(update), refusal("invalid_state_map"));
 });
 test("comment continuations expire on membership and revision changes", async () => {
-  const args = { ...get, limit: 1 };
-  const first = unwrap(await client.listComments(args));
+  const first = unwrap(await client.listComments(onePage));
   if (!first.nextCursor) throw new Error("missing first page");
-  const more = () => client.listComments({ ...args, cursor: first.nextCursor ?? undefined });
+  const more = () => client.listComments({ ...onePage, cursor: first.nextCursor ?? undefined });
   fake.comments.reverse();
   await eq(more(), refusal("stale_cursor"));
   fake.comments.reverse();
@@ -380,7 +377,7 @@ test("comment continuations expire on membership and revision changes", async ()
   await eq(more(), refusal("stale_cursor"));
   fake.comments.pop();
   await eq(more(), refusal("stale_cursor"));
-  expect(unwrap(await client.listComments(args)).snapshot.revision).not.toBe(
+  expect(unwrap(await client.listComments(onePage)).snapshot.revision).not.toBe(
     first.snapshot.revision,
   );
 });
@@ -403,15 +400,14 @@ test("crew filters before paging and link upsert and detach are per issue", asyn
   await match(client.listTaskThreads({ ...get, limit: 10 }), { items: [{ id: uuid(12) }] });
 });
 test("concurrent cold calls share negotiation with independent cancellation", async () => {
-  let resolve!: () => void;
-  over("version", () => new Promise((done) => void (resolve = () => done(version))));
+  const gate = fake.defer("version");
   const controller = new AbortController();
   const canceled = client.getTask(get, controller.signal);
   const pending = Promise.all(Array.from({ length: 20 }, () => client.getTask(get)));
   controller.abort();
   await err(canceled, "aborted", "no_write");
   expect(fake.calls).toEqual(["version"]);
-  resolve();
+  gate.resolve(version);
   expect((await pending).every((r) => r.ok)).toBe(true);
   expect(fake.callsOf("v2GetTask")).toHaveLength(20);
 });
@@ -427,9 +423,8 @@ test("backlog team and ID filters select different nonempty sets", async () => {
 test("upserting a seed link leaves a second fake unchanged", async () => {
   const other = new V2Fake();
   await match(attach(target.taskId, "thr_a"), { attachmentId: uuid(12) });
-  const query = { ...get, limit: 1 };
-  await match(client.listTaskThreads(query), { items: [{ presetName: "review" }] });
-  expect(other.handle("v2ListTaskThreads", query)).toMatchObject({
+  await match(client.listTaskThreads(onePage), { items: [{ presetName: "review" }] });
+  expect(other.handle("v2ListTaskThreads", onePage)).toMatchObject({
     items: [{ id: uuid(12), presetName: null }],
   });
 });

@@ -94,26 +94,25 @@ const openMenu = (slot: { container: HTMLElement }) =>
 const shown = (slot: { container: HTMLElement }) =>
   slot.container.querySelector("output")?.getAttribute("data-shown");
 
-test("a failed read is not kept: a realtime reconnect reads again", async () => {
+test.each([
+  ["a realtime reconnect", "reconnect"],
+  ["the next menu open", "menu"],
+] as const)("a failed read is not kept: %s reads again", async (_label, trigger) => {
   const flaky = flakySdk();
   const slot = renderSlot({ component: Probe }, {}, { sdk: flaky.sdk as never });
   await waitFor(() => expect(flaky.reads()).toBe(1));
   expect(shown(slot)).toBe("false");
-  act(() => flaky.emit("realtime:connection", { state: "disconnected" }));
-  act(() => flaky.emit("realtime:connection", { state: "connected", reconnected: true }));
+  if (trigger === "reconnect") {
+    act(() => flaky.emit("realtime:connection", { state: "disconnected" }));
+    act(() => flaky.emit("realtime:connection", { state: "connected", reconnected: true }));
+  } else {
+    openMenu(slot);
+  }
   await waitFor(() => expect(shown(slot)).toBe("true"));
   expect(flaky.reads()).toBe(2);
-});
-
-test("a failed read is not kept: the next menu open reads again", async () => {
-  const flaky = flakySdk();
-  const slot = renderSlot({ component: Probe }, {}, { sdk: flaky.sdk as never });
-  await waitFor(() => expect(flaky.reads()).toBe(1));
-  expect(shown(slot)).toBe("false");
-  openMenu(slot);
-  await waitFor(() => expect(shown(slot)).toBe("true"));
-  expect(flaky.reads()).toBe(2);
-  // Once it has an answer, opening another menu reads nothing more.
-  openMenu(slot);
-  expect(flaky.reads()).toBe(2);
+  if (trigger === "menu") {
+    // Once it has an answer, opening another menu reads nothing more.
+    openMenu(slot);
+    expect(flaky.reads()).toBe(2);
+  }
 });

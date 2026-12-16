@@ -5,7 +5,16 @@ import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { NOTE_KEEP_MS, resolveNoteMessageFromTimeline } from "./notes.ts";
 import type { TimelineTurn } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE } from "./store.ts";
-import { captainSession, newCaptain, parseCliJson as json } from "../../test/test-host.ts";
+import {
+  captainSession,
+  expectCliFail,
+  expectCliOk,
+  firstResult as res0,
+  newCaptain,
+  parseCliJson as json,
+  PLUGIN_CALLER,
+  timelineTurnRows,
+} from "../../test/test-host.ts";
 
 const postArgs = (kind: string, text: string, ...extra: string[]) => [
   "post",
@@ -15,7 +24,6 @@ const postArgs = (kind: string, text: string, ...extra: string[]) => [
   ...extra,
   "--json",
 ];
-const res0 = (r: { stdout: string }) => json(r.stdout).results[0];
 const err0 = (r: { stdout: string }) => json(r.stdout).blockers[0]?.reason;
 
 async function setup() {
@@ -30,10 +38,7 @@ async function setup() {
   const dismiss = (id = "n1") => rpc("dismiss", { captainId, key: `note:${id}` });
   const see = (noteId = "n1") => rpc<{ seenAt: number | null }>("seeNote", { captainId, noteId });
   const idle = (lastAssistantText: string) =>
-    host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: { id: captainId, parentThreadId: null },
-      lastAssistantText,
-    } as never);
+    host.emitThread("thread.idle", { id: captainId, parentThreadId: null }, { lastAssistantText });
   const after = async (fn: () => Promise<unknown>) => {
     const before = invalidations().length;
     await fn();
@@ -42,42 +47,6 @@ async function setup() {
   const db = () => host.bb.storage.database();
   return { ...session, banner, ids, post, clear, dismiss, see, idle, after, db };
 }
-
-/** A top-level turn row and its final assistant message, as `threads.timeline` serves them. */
-const turnRows = (
-  turnId: string,
-  status: "completed" | "interrupted" | "error",
-  startedAt: number,
-  endedAt: number,
-  seq: number,
-  text = "Answered in the banner.",
-) => [
-  {
-    id: `root:${turnId}:turn`,
-    kind: "turn",
-    turnId,
-    sourceSeqStart: seq - 3,
-    sourceSeqEnd: seq - 1,
-    startedAt,
-    createdAt: endedAt,
-    status,
-    summaryCount: 1,
-    completedAt: status === "completed" ? endedAt : null,
-    children: null,
-  },
-  {
-    id: `root:msg_${seq}`,
-    kind: "conversation",
-    role: "assistant",
-    turnId,
-    messageSeq: seq,
-    sourceSeqStart: seq,
-    sourceSeqEnd: seq,
-    startedAt: endedAt - 15,
-    createdAt: endedAt - 10,
-    text,
-  },
-];
 
 const t = (
   status: TimelineTurn["status"],
@@ -100,7 +69,7 @@ describe("bb captain post", () => {
     const result = await post("result", "The share button shipped", "--task", "bbp-12");
     const blocker = await post("blocker", "Dev Mac is offline");
 
-    for (const run of [answer, result, blocker]) expect(run.exitCode, run.stdout).toBe(0);
+    for (const run of [answer, result, blocker]) expectCliOk(run);
     expect(res0(answer)).toMatchObject({ id: "n1", state: "posted" });
     expect(res0(result)).toMatchObject({ id: "n2", kind: "result", task: "BBP-12" });
     expect(res0(blocker)).toMatchObject({ id: "n3", kind: "blocker", expiresAt: null });
@@ -125,7 +94,7 @@ describe("bb captain post", () => {
       [await post("result", "x".repeat(81)), "1 to 80 characters"],
       [await post("result", "Shipped", "--task", "not a key"), "is not a task key"],
     ] as const) {
-      expect(res.exitCode).not.toBe(0);
+      expectCliFail(res);
       expect(err0(res)).toContain(expected);
     }
   });
@@ -164,8 +133,7 @@ describe("bb captain post", () => {
     const { as, post } = await setup();
     const big = "x".repeat(DRIVE_FILE_MAX_BYTES + 1);
     const over = `over ${DRIVE_FILE_MAX_BYTES} bytes`;
-    const posted = await post("answer", "Too long", "--detail", big);
-    expect(posted.exitCode).not.toBe(0);
+    const posted = expectCliFail(await post("answer", "Too long", "--detail", big));
     expect(err0(posted)).toContain(over);
     const askCmd = [
       "ask",
@@ -180,8 +148,7 @@ describe("bb captain post", () => {
       big,
       "--json",
     ];
-    const asked = await as(askCmd);
-    expect(asked.exitCode).not.toBe(0);
+    const asked = expectCliFail(await as(askCmd));
     expect(json(asked.stdout).blockers.map((b) => b.reason)).toContainEqual(
       expect.stringContaining(over),
     );
@@ -199,8 +166,7 @@ describe("bb captain post", () => {
     const { host, clear, ids } = await setup();
     const other = await newCaptain(host, ["--name", "Other", "--repo", "bb-plugins"]);
     await host.runCli(postArgs("blocker", "Other's blocker"), { threadId: other });
-    const refused = await clear();
-    expect(refused.exitCode).not.toBe(0);
+    const refused = expectCliFail(await clear());
     expect(err0(refused)).toBe("no note n1 on this Captain");
     expect(await ids(other)).toEqual(["n1"]);
   });
@@ -220,12 +186,11 @@ describe("the banner's notes", () => {
   test("only the user's client dismisses or sees a note; another plugin is refused", async () => {
     const { host, captainId, post, ids } = await setup();
     await post("answer", "One");
-    const caller = { experimental_caller: { kind: "plugin", pluginId: "other" } } as never;
     for (const [method, input, err] of [
       ["dismiss", { captainId, key: "note:n1" }, "only the user can dismiss a banner item"],
       ["seeNote", { captainId, noteId: "n1" }, "only the user can see a note"],
     ] as const)
-      await expect(host.harness.behavior.callRpc(method, input, caller)).rejects.toThrow(err);
+      await expect(host.callRpc(method, input, PLUGIN_CALLER)).rejects.toThrow(err);
     expect(await ids()).toEqual(["n1"]);
   });
 
@@ -304,7 +269,7 @@ describe("the banner's notes", () => {
     await post("answer", "Tasks reads use one index");
     await post("result", "Shipped");
     host.timelines.set(captainId, {
-      rows: turnRows("turn_1", "completed", now - 100, now + 60, 5),
+      rows: timelineTurnRows("turn_1", 5, now - 100, now + 60, "Answered in the banner."),
     });
     const before = host.sdkCalls("threads.timeline").length;
     await idle("Answered in the banner.");
@@ -321,15 +286,10 @@ describe("the banner's notes", () => {
     await post("answer", "Tasks reads use one index");
     host.timelines.set(captainId, {
       rows: [
-        ...turnRows("turn_1", "interrupted", now - 100, now + 30, 5, "Posting the answer"),
-        ...turnRows(
-          "turn_2",
-          "completed",
-          now + 1_000,
-          now + 2_000,
-          12,
-          "Something else entirely.",
-        ),
+        ...timelineTurnRows("turn_1", 5, now - 100, now + 30, "Posting the answer", {
+          status: "interrupted",
+        }),
+        ...timelineTurnRows("turn_2", 12, now + 1_000, now + 2_000, "Something else entirely."),
       ],
     });
     await idle("Something else entirely.");

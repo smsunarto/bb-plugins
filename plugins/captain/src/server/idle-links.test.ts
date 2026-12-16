@@ -1,33 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { asksTag, notesTag } from "../contract/rpc.ts";
 import { createIdleLinker } from "./ship-links.ts";
-import { deferred } from "../../test/test-host.ts";
+import { deferred, timelineTurnRows } from "../../test/test-host.ts";
 
-const TIMELINE_ROWS = [
-  {
-    id: "root:t1:turn",
-    kind: "turn",
-    turnId: "t1",
-    sourceSeqStart: 1,
-    sourceSeqEnd: 8,
-    startedAt: 100,
-    createdAt: 200,
-    status: "completed",
-    completedAt: 200,
-  },
-  {
-    id: "root:msg_9",
-    kind: "conversation",
-    role: "assistant",
-    turnId: "t1",
-    messageSeq: 9,
-    sourceSeqStart: 9,
-    sourceSeqEnd: 9,
-    startedAt: 185,
-    createdAt: 190,
-    text: "Ready to ship BBP-1.",
-  },
-];
+const TIMELINE_ROWS = timelineTurnRows("t1", 9, 100, 200, "Ready to ship BBP-1.");
 const SHIP_ASK = {
   id: "a1",
   kind: "ship",

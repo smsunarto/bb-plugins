@@ -74,11 +74,7 @@ test("lost replacement acknowledgement recovers on retry", async () => {
 });
 
 test("pre-bind replacement recovers a lost acknowledgement without a second enqueue", async () => {
-  const { host, id, store, move, moveOk, moveErr, lostAck } = await switchSession();
-  host.sdkFailing.add("projects.get");
-  await move();
-  const next = store.modelMove(id)!.successor;
-  host.sdkFailing.clear();
+  const { host, next, moveOk, moveErr, lostAck } = await beforeBinding();
   host.queued.delete(next);
   lostAck(next, ["qm_replaced"]);
   await moveErr("lost ack");

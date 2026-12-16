@@ -1,5 +1,4 @@
 import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
-import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test, vi } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";
@@ -9,7 +8,13 @@ import {
   captainHost,
   captainSession,
   deferred,
+  expectCliOk,
+  fireRoutine,
+  gateAutomations,
   queuedRow,
+  sentTo,
+  sleep,
+  wireRoutineRun,
   type CaptainHost,
   type FakeOptions,
 } from "../../test/test-host.ts";
@@ -29,9 +34,7 @@ async function emitThread(
   archivedAt: number | null = 5_000,
 ) {
   if (event !== "thread.deleted") host.updateThread(threadId, { archivedAt });
-  await host.harness.behavior.emitThreadEvent(event, {
-    thread: makeThreadResponse({ id: threadId, archivedAt }),
-  });
+  await host.emitThread(event, { id: threadId, archivedAt });
 }
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
@@ -44,7 +47,7 @@ const setMaint = (h: CaptainHost, on: boolean) =>
 const allPaused = (rows: CaptainHost["automations"]["rows"]) =>
   [...rows.values()].every((r) => !r.enabled);
 const routineSends = (h: CaptainHost, id: string) =>
-  h.sent.filter((s) => s.threadId === id && s.text.startsWith("[captain] routine"));
+  sentTo(h, id).filter((s) => s.text.startsWith("[captain] routine"));
 const IN_FLIGHT = { state: "skipped", run: { reason: "previous delivery in flight" } };
 
 type SweepPatch = Omit<Partial<typeof SWEEP>, "schedule"> & {
@@ -60,12 +63,8 @@ async function routineHost(options: FakeOptions = {}) {
   const create = (patch: SweepPatch = {}, opts?: { paused?: boolean }) =>
     routines.create(owner, { ...SWEEP, ...patch }, opts);
   const fire = (r: RoutineRef, runId: string | null = null) =>
-    host.server.routines.fire(r.id, { automationId: r.automationId!, runId });
-  const gate = (methods: string[]) => {
-    const held = deferred();
-    host.automations.gate = { until: held.promise, methods: new Set(methods) };
-    return () => ((host.automations.gate = null), held.resolve());
-  };
+    fireRoutine(host, r.id, r.automationId!, runId);
+  const gate = (methods: string[]) => gateAutomations(host, methods).release;
   const archive = (at = 5_000) => emitThread(host, "thread.archived", captainId, at);
   return { host, captainId, owner, routines, store, rows, create, fire, gate, archive };
 }
@@ -238,11 +237,9 @@ describe("update and actions", () => {
 
 describe("fire", () => {
   test("refuses mismatched automations, sends valid routines with queue-if-active, records the run, and invalidates once", async () => {
-    const { host, captainId, routines, store, fire, r } = await withRoutine();
-    await expect(routines.fire(r.id, { automationId: "auto_old", runId: null })).rejects.toThrow(
-      /no longer schedules r1/,
-    );
-    await expect(routines.fire(r.id, { automationId: "", runId: null })).rejects.toThrow(Refusal);
+    const { host, captainId, store, fire, r } = await withRoutine();
+    await expect(fireRoutine(host, r.id, "auto_old")).rejects.toThrow(/no longer schedules r1/);
+    await expect(fireRoutine(host, r.id, "")).rejects.toThrow(Refusal);
     expect([routineSends(host, captainId), store.routineRuns(r.id)]).toEqual([[], []]);
 
     const inv = host.rpcInvalidations();
@@ -312,12 +309,7 @@ describe("fire", () => {
 
   test("a Test run records trigger test and stays a test run across a reload (finding 13)", async () => {
     const { host, captainId, routines, store, create, fire, r } = await withRoutine();
-    host.automations.onRun = async (row, runId) => {
-      await routines.fire(row.execution.env?.[ROUTINE_ENV] as string, {
-        automationId: row.id,
-        runId,
-      });
-    };
+    wireRoutineRun(host);
     expect((await routines.act(r, "run")).runId).toMatch(/^arun_/);
     await vi.waitFor(() => expect(routineSends(host, captainId)).toHaveLength(1));
     expect(routineSends(host, captainId)[0]?.text.split("\n")[0]).toContain("· test");
@@ -683,7 +675,7 @@ describe("deletes, names and maintenance limits", () => {
     const pass = routines.maintain(mode === "stopped" ? stopping.signal : undefined);
     await vi.waitFor(() => expect(host.automations.inFlight).toBe(4));
     if (mode === "slow") {
-      await new Promise((r) => setTimeout(r, 50));
+      await sleep(50);
       expect(host.automations.inFlight).toBe(4);
     } else stopping.abort();
     open();
@@ -888,8 +880,7 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
 
   test("a reload moves unedited earlier defaults to the current body, keeping id, name, schedule, pause and runs", async () => {
     const { host, captainId, grooming, sweep, rebase, cleanup, cur } = await olderCaptain();
-    const fireGrooming = () =>
-      host.server.routines.fire(grooming.id, { automationId: grooming.automationId!, runId: null });
+    const fireGrooming = () => fireRoutine(host, grooming.id, grooming.automationId!);
     await host.server.routines.act(grooming, "pause");
     await fireGrooming();
     const trigger = host.automations.rows.get(grooming.automationId!)?.trigger;
@@ -942,7 +933,7 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     const hold = deferred();
     host.threadHolds.get = hold.promise;
     const pass = backfill();
-    await new Promise((r) => setTimeout(r, 0));
+    await sleep(0);
     await routines.update(grooming, { instruction: "Groom only the todo column." });
     host.threadHolds.get = null;
     hold.resolve();
@@ -1027,7 +1018,7 @@ test.each(["archived", "deleted"] as const)(
     }
     await vi.waitFor(() => expect(store.routineEvents()).toHaveLength(0));
     expect([rows.size, allPaused(rows)]).toEqual([kind === "archived" ? 2 : 0, true]);
-    expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0);
+    expectCliOk(await host.runCli(["maintenance", "on"]));
   },
 );
 
@@ -1080,9 +1071,7 @@ test.each([true, false])(
     }
 
     // The maintenance guard drains only after both detached cleanups settle.
-    await vi.waitFor(async () =>
-      expect((await host.runCli(["maintenance", "on"])).exitCode).toBe(0),
-    );
+    await vi.waitFor(async () => expectCliOk(await host.runCli(["maintenance", "on"])));
     expect(getReads(host).sort()).toEqual([one.automationId, two.automationId].sort());
     expect(autoCalls(host, "automations_pause")).toHaveLength(2);
     expect(store.routineEvents()).toHaveLength(fail ? 1 : 0);

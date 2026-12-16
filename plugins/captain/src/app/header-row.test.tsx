@@ -7,10 +7,9 @@ import {
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CaptainIcon } from "../contract/icon.ts";
-import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
+import type { CrewRoster, CrewRosterMember } from "../contract/rpc.ts";
 import type { AdoptData } from "./adopt.tsx";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
@@ -18,6 +17,7 @@ import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
+const U = A.ui;
 const { headerRow, adoptAction } = await A.loadCaptainSlots();
 afterEach(() => (cleanup(), localStorage.clear(), resetHeaderBarRegistry()));
 
@@ -81,11 +81,10 @@ function renderHeader(
       </CompactViewportOverrideProvider>
     );
   };
-  const slot = renderSlot(
-    { ...headerRow, component } as never,
-    { threadId, projectId: "proj_plugins", environment: null } as never,
+  const slot = A.renderCaptainSlot(
+    { ...headerRow, component },
+    { threadId, projectId: "proj_plugins", environment: null },
     {
-      experimental_rpcContract: captainContract,
       pluginId: "captain",
       experimental_panel: { openTab: () => true },
       experimental_panelTabs: {
@@ -109,14 +108,13 @@ function renderHeader(
           if (r instanceof Error) throw r;
           return r ?? rosterOf(captainId, "Plugins", []);
         },
-      } as never,
+      },
     },
   );
-  const calls = slot.inspection.rpcCalls;
   return {
     slot,
-    hasCall: (m: string) => calls.some((c) => c.method === m),
-    callCount: (m: string) => calls.filter((c) => c.method === m).length,
+    hasCall: (m: string) => U.inputsOf(slot, m).length > 0,
+    callCount: (m: string) => U.inputsOf(slot, m).length,
   };
 }
 
@@ -231,11 +229,11 @@ test.each([
       return found!;
     });
     const strip = stripOf(slot);
-    A.ui.noText(strip, /captain/i);
+    U.noText(strip, /captain/i);
     expect(strip.querySelector('[data-header-bar-slot="lineage"]')).toBeNull();
-    expect(A.ui.attr(strip.firstElementChild, "data-header-bar-slot")).toBe("threads");
+    expect(U.attr(strip.firstElementChild, "data-header-bar-slot")).toBe("threads");
 
-    act(() => A.ui.openTrigger(crewTrigger));
+    act(() => U.openTrigger(crewTrigger));
     fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`Worker ${count}`) }));
     expect(navOf(slot)).toMatchObject({ method: "toThread", threadId: `thr_crew_${count}` });
   },
@@ -266,7 +264,7 @@ test.each([
   expect(resolved.slots.threads?.owner).toBe("scott-tasks");
   expect(resolved.slots.threads?.menu?.triggerLabel).toBe("2 threads");
   const strip = stripOf(slot);
-  A.ui.noText(strip, /captain/i);
+  U.noText(strip, /captain/i);
   expect(strip.querySelector('[data-testid="tasks-hb-threads-trigger"]')?.textContent).toBe(
     "2 threads",
   );
@@ -361,14 +359,17 @@ test.each(["crew removed", "Captain archived"])(
         <span>Membership checked</span>
       ) : null;
     }
-    const sidebar = renderSlot({ ...headerRow, component: Sidebar } as never, {} as never, {
-      experimental_rpcContract: captainContract,
-      pluginId: "captain",
-      rpc: {
-        captains: () => ({ ids: [reason === "crew removed" ? CAPTAIN_A : CAPTAIN_B] }),
-        crewOf: () => (reason === "crew removed" ? { [CREW_1]: null } : pendingCrewOf()),
+    const sidebar = A.renderCaptainSlot(
+      { ...headerRow, component: Sidebar },
+      {},
+      {
+        pluginId: "captain",
+        rpc: {
+          captains: () => ({ ids: [reason === "crew removed" ? CAPTAIN_A : CAPTAIN_B] }),
+          crewOf: () => (reason === "crew removed" ? { [CREW_1]: null } : pendingCrewOf()),
+        },
       },
-    });
+    );
     await screen.findByText("Membership checked");
     sidebar.unmount();
     renderHeader(CREW_1, { crewOf: pendingCrewOf() });

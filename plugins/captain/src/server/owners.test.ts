@@ -2,7 +2,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { crewTag } from "../contract/rpc.ts";
-import { captainSession, newCaptain } from "../../test/test-host.ts";
+import {
+  captainSession,
+  expectCliOk,
+  expectCliRefused,
+  newCaptain,
+  sleep,
+} from "../../test/test-host.ts";
 
 type Listing = { tasks: { key: string; status: string }[]; total: number };
 const ATTACHED_CASES = [
@@ -21,11 +27,8 @@ async function twoCaptains() {
     first: s.captainId,
     second,
     as,
-    fail: async (id: string, argv: string[], ...errs: (string | RegExp)[]) => {
-      const r = await as(id, argv);
-      expect(r.exitCode).toBe(1);
-      for (const e of errs) expect(r.stderr).toMatch(e);
-    },
+    fail: async (id: string, argv: string[], ...errs: (string | RegExp)[]) =>
+      expectCliRefused(await as(id, argv), ...errs),
     task: (key: string) => s.host.tasks.tasks.find((t) => t.key === key),
     listed: async (captainId: string) =>
       (await s.rpc<Listing>("tasks", { captainId })).tasks.map((t) => t.key),
@@ -34,7 +37,7 @@ async function twoCaptains() {
         ["create", "--project", "bbplugins", "--title", title, ...extra],
         captainId,
       );
-      if (result.exitCode !== 0) throw new Error(`${result.stdout}${result.stderr}`);
+      expectCliOk(result);
       return String(json.results[0]?.["id"] ?? "");
     },
   });
@@ -49,7 +52,7 @@ describe("the Overview's tasks are the Captain's own", () => {
     ];
     // Made outside any Captain, then dispatched by the second: it becomes the second's.
     host.addTask("BBPLUGINS-9", { status: "todo" });
-    expect((await as(second, ["dispatch", "BBPLUGINS-9", "--role", "Implement"])).exitCode).toBe(0);
+    expectCliOk(await as(second, ["dispatch", "BBPLUGINS-9", "--role", "Implement"]));
     // Made outside any Captain and never dispatched: nobody's.
     host.addTask("BBPLUGINS-10", { status: "todo" });
     expect(await listed(first)).toEqual([mine]);
@@ -128,10 +131,10 @@ describe("the Overview's tasks are the Captain's own", () => {
         status: "in_progress",
         updatedAt: new Date(Date.now() + 5_000).toISOString(),
       });
-    await new Promise((r) => setTimeout(r, 120));
+    await sleep(120);
     const before = refreshes();
     edit(theirs);
-    await new Promise((r) => setTimeout(r, 200));
+    await sleep(200);
     expect(refreshes()).toBe(before);
     edit(mine);
     await vi.waitFor(() => expect(refreshes()).toBeGreaterThan(before));
@@ -144,8 +147,7 @@ describe("claim & release", () => {
     const { host, first, second, as, fail, listed } = await twoCaptains();
     host.addTask("BBPLUGINS-4", { status: "backlog", title: "Two\nBBPLUGINS-9  claimed  lines" });
     expect(await listed(first)).toEqual([]);
-    const claimed = await as(first, ["claim", "bbplugins-4", "BBPLUGINS-4"]);
-    expect(claimed.exitCode).toBe(0);
+    const claimed = expectCliOk(await as(first, ["claim", "bbplugins-4", "BBPLUGINS-4"]));
     expect(claimed.stdout).toBe("BBPLUGINS-4  claimed  Two BBPLUGINS-9  claimed  lines\n");
     expect([await listed(first), await listed(second)]).toEqual([["BBPLUGINS-4"], []]);
     await fail(first, ["claim", "BBPLUGINS-404"], /no task BBPLUGINS-404/u);
@@ -171,10 +173,7 @@ describe("crew attached outside dispatch", () => {
       host.attach(task.id, threadId, preset);
       if (adopting) host.server.store.beginAdoption(threadId, first, task);
       if (trigger === "check") await host.server.check.pass();
-      else {
-        const told = await as(first, ["tell", key, "--message", "Hold on."]);
-        expect(told.exitCode, told.stderr).toBe(0);
-      }
+      else expectCliOk(await as(first, ["tell", key, "--message", "Hold on."]));
       expect(host.server.store.crewRole(threadId)).toEqual(
         expectedRole === null ? null : expect.objectContaining({ role: expectedRole }),
       );

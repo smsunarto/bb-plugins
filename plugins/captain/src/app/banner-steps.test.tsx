@@ -144,7 +144,7 @@ function readsSent(server: Rendered["server"]) {
 
 const CHECKING = "Checking the secret request…";
 const SENT_LINE = `Handed ${SECRET} to its secret request. The agent that ran the request confirms the write to .env.local.`;
-const secretInput = (slot: Slot) => slot.getByLabelText(SECRET) as HTMLInputElement;
+const secretInput = (slot: Slot) => U.field(slot, SECRET) as HTMLInputElement;
 const waitEnabled = (slot: Slot, timeout?: number) =>
   waitFor(() => expect(secretInput(slot).disabled).toBe(false), timeout ? { timeout } : undefined);
 const move = (at: number, index: number, outcome: Record<string, unknown>) => [
@@ -222,11 +222,11 @@ test.each([
   await slot.findByText(notice);
   if (bbBrowser) expect(opened).not.toHaveBeenCalled();
   else {
-    const link = slot.getByRole("link", {
-      name: "Open dashboard.example.dev",
-    }) as HTMLAnchorElement;
-    expect(link.href).toBe("https://dashboard.example.dev/login");
-    expect(link.rel).toBe("noopener noreferrer");
+    const link = U.link(slot, "Open dashboard.example.dev") as HTMLAnchorElement;
+    expect([link.href, link.rel]).toEqual([
+      "https://dashboard.example.dev/login",
+      "noopener noreferrer",
+    ]);
   }
   expect(inputsOf("moveSteps")).toEqual([]);
   expect(U.btn(slot, /Next/u).disabled).toBe(true);
@@ -265,7 +265,7 @@ test("a reload resumes at the step the server saved; Already done reads Done, no
   ).slot;
   await resumed.findByText("Step 3 of 4");
   expect(resumed.getByText("Pick the deployment region")).toBeDefined();
-  expect(U.btn(resumed, "EU").getAttribute("aria-pressed")).toBe("false");
+  expect(U.attr(U.btn(resumed, "EU"), "aria-pressed")).toBe("false");
   A.cleanupBannerTest();
 
   const { slot } = render(stepsAsk());
@@ -288,7 +288,7 @@ test("the secret box shows destination, hands value only to bound request, and F
   expect(slot.queryByRole("tab")).toBeNull();
   // Typing shortcut letters in the box neither defers nor answers.
   act(() => box.focus());
-  expect(document.activeElement).toBe(box);
+  U.focused(box);
   for (const k of ["l", "s", "o", "1"]) U.key(box, k);
   await fillAndSend(slot);
   await waitFor(() =>

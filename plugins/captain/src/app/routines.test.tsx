@@ -55,11 +55,7 @@ const saved = (o: Partial<RoutineRow>) => {
   const { scheduleLoading: _, ...view } = routine(o);
   return view;
 };
-const field = (root: HTMLElement, label: string) =>
-  within(root).getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement;
-const fieldValue = (root: HTMLElement, label: string) => field(root, label).value;
-const setField = (root: HTMLElement, label: string, value: string) =>
-  U.change(field(root, label), value);
+const fieldValue = (root: HTMLElement, label: string) => U.field(root, label).value;
 
 const paused = routine({
   id: "r2",
@@ -126,8 +122,7 @@ async function renderRoutines(input: Partial<RenderState> = {}, captainId = next
   });
   const section = await slot.findByRole("region", { name: "Routines" });
   const q = within(section);
-  const rpcOf = (m: string) =>
-    slot.inspection.rpcCalls.filter((c) => c.method === m).map((c) => c.input);
+  const rpcOf = (m: string) => U.inputsOf(slot, m);
   const expectCall = (m: string, expected: unknown) =>
     waitFor(() => expect(rpcOf(m)).toContainEqual(expected));
   const expectSave = (match: Record<string, unknown>) =>
@@ -137,7 +132,7 @@ async function renderRoutines(input: Partial<RenderState> = {}, captainId = next
   const toggleSection = () => U.clickBtn(section, /^Routines/u);
   const openRow = async (name = "Stalled crew sweep") => (
     await U.clickFound(q, new RegExp(name, "u")),
-    q.findByTestId("captain-routine-panel")
+    U.findId(q, "captain-routine-panel")
   );
   const openNew = async () => (
     await U.clickFound(q, "New routine"),
@@ -145,8 +140,8 @@ async function renderRoutines(input: Partial<RenderState> = {}, captainId = next
   );
   const submitNew = async (name: string, instruction: string) => {
     const form = await openNew();
-    setField(form, "Name", name);
-    setField(form, "Instruction", instruction);
+    U.setField(form, "Name", name);
+    U.setField(form, "Instruction", instruction);
     U.clickBtn(form, "Create routine");
     return form;
   };
@@ -241,7 +236,7 @@ test("Test shows requested until its run is recorded, then that run's result", a
   const { state, refresh, openRow } = await renderOne({}, { runs: [makeRun({ at: NOW })] });
   const panel = await openRow();
   U.clickBtn(panel, "Test run · starts agent");
-  const outcome = await within(panel).findByTestId("captain-routine-test");
+  const outcome = await U.findId(panel, "captain-routine-test");
   expect(outcome.textContent).toBe("Test requested · waiting for it to reach the Captain");
 
   state.runs = [makeRun({ id: 9, automationRunId: "arun_other" }), ...(state.runs ?? [])];
@@ -255,7 +250,7 @@ test("Test shows requested until its run is recorded, then that run's result", a
   ];
   await refresh();
   await waitFor(() =>
-    expect(within(panel).getByTestId("captain-routine-test").textContent).toBe(
+    expect(U.byId(panel, "captain-routine-test").textContent).toBe(
       "Test skipped: previous run still queued",
     ),
   );
@@ -269,7 +264,7 @@ test("Test keeps its observed outcome past history turnover, and reopening finds
   obs.state.runs = skippedRuns(5, true);
   await obs.refresh();
   await within(panel).findByText(/Skipped: newer run 5/u);
-  expect(within(panel).getByTestId("captain-routine-test").textContent).toMatch(/^Test sent/u);
+  expect(U.byId(panel, "captain-routine-test").textContent).toMatch(/^Test sent/u);
   obs.toggleSection();
   obs.toggleSection();
   await obs.q.findByText(/^Test sent/u);
@@ -280,7 +275,7 @@ test("Test keeps its observed outcome past history turnover, and reopening finds
   await U.clickFound(q, "Test run · starts agent");
   await q.findByText(/^Test requested/u);
   toggleSection();
-  expect(q.queryByTestId("captain-routine-test")).toBeNull();
+  expect(U.queryId(q, "captain-routine-test")).toBeNull();
   state.runs = skippedRuns(5);
   state.testRuns = [makeRun({ automationRunId: "arun_1" }), ...state.runs];
   toggleSection();
@@ -301,14 +296,14 @@ test("Delete asks first, then removes the routine", async () => {
 test("the empty state's New routine opens the form; it creates with the browser's zone", async () => {
   const { captainId, expectCall, expectFormClosed, openNew } = await renderRoutines();
   const form = await openNew();
-  expect(document.activeElement).toBe(within(form).getByLabelText("Name"));
-  expect(within(form).getByTestId("captain-routine-words").textContent).toMatch(
+  U.focused(U.field(form, "Name"));
+  expect(U.byId(form, "captain-routine-words").textContent).toMatch(
     /^When to run · Every weekday at 9:00 AM \(/u,
   );
   const create = U.btn(form, "Create routine");
   expect(create.disabled).toBe(true);
-  setField(form, "Name", "Sweep");
-  setField(form, "Instruction", "Nudge stalled crew.");
+  U.setField(form, "Name", "Sweep");
+  U.setField(form, "Instruction", "Nudge stalled crew.");
   fireEvent.click(create);
   await expectCall("saveRoutine", {
     captainId,
@@ -331,11 +326,11 @@ test("Edit prefills custom cron or one-shot time to the ms, and saves by id", as
     "Asia/Tokyo",
     "30 8 1 * *",
   ]);
-  const words = within(form).getByTestId("captain-routine-words");
+  const words = U.byId(form, "captain-routine-words");
   expect(words.textContent).toBe("When to run · Monthly on the 1st at 8:30 AM (Asia/Tokyo)");
-  setField(form, "Cron", "*/5 * * * *");
+  U.setField(form, "Cron", "*/5 * * * *");
   expect(words.textContent).toMatch(/runs 5 minutes apart/u);
-  setField(form, "Cron", "0 9 * * 1");
+  U.setField(form, "Cron", "0 9 * * 1");
   expect(words.textContent).toBe("When to run · Every Monday at 9:00 AM (Asia/Tokyo)");
   U.clickBtn(form, "Save");
   await expectSave({
@@ -349,7 +344,7 @@ test("Edit prefills custom cron or one-shot time to the ms, and saves by id", as
   const at = NOW + 2 * 3_600_000 + 12_345;
   const once = await renderOne({ schedule: { at }, when: "Once" });
   const onceForm = await once.openEdit();
-  setField(onceForm, "Name", "Renamed");
+  U.setField(onceForm, "Name", "Renamed");
   U.clickBtn(onceForm, "Save");
   await once.expectSave({
     routineId: "r1",
@@ -365,7 +360,7 @@ test("in-flight saves lock fields across collapse, unlock on refusal, and ignore
   collapsed.toggleSection();
   const restored = await collapsed.q.findByRole("form", { name: "New routine" });
   try {
-    expect(field(restored, "Instruction").matches(":disabled")).toBe(true);
+    expect(U.field(restored, "Instruction").matches(":disabled")).toBe(true);
     expect(U.btn(restored, "Saving…").matches(":disabled")).toBe(true);
     expect(collapsed.rpcOf("saveRoutine")).toHaveLength(1);
   } finally {
@@ -376,7 +371,7 @@ test("in-flight saves lock fields across collapse, unlock on refusal, and ignore
 
   const lockPending = A.deferred<SaveRoutineResult>();
   const locked = await renderRoutines({ save: () => lockPending.promise });
-  const instruction = field(await locked.submitNew("Sweep", "x"), "Instruction");
+  const instruction = U.field(await locked.submitNew("Sweep", "x"), "Instruction");
   await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(true));
   lockPending.resolve(refusedSave("refused"));
   await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(false));
@@ -386,7 +381,7 @@ test("in-flight saves lock fields across collapse, unlock on refusal, and ignore
   const replaced = await renderRoutines({ save: () => stalePending.promise });
   U.clickBtn(await replaced.submitNew("Draft A", "A"), "Cancel");
   fireEvent.click(replaced.q.getAllByRole("button", { name: "New routine" })[0]!);
-  setField(await replaced.q.findByRole("form", { name: "New routine" }), "Name", "Draft B");
+  U.setField(await replaced.q.findByRole("form", { name: "New routine" }), "Name", "Draft B");
   stalePending.resolve({ ok: true, routine: saved({ id: "r9", name: "Draft A" }) });
   await U.settle(50);
   expect(fieldValue(replaced.q.getByRole("form", { name: "New routine" }), "Name")).toBe("Draft B");
@@ -394,7 +389,7 @@ test("in-flight saves lock fields across collapse, unlock on refusal, and ignore
 
 test("the form keeps its text, focus and caret on remount, and typing re-renders no row", async () => {
   const { captainId, openNew } = await renderRoutines();
-  const instruction = field(await openNew(), "Instruction") as HTMLTextAreaElement;
+  const instruction = U.field(await openNew(), "Instruction") as HTMLTextAreaElement;
   instruction.focus();
   U.change(instruction, "Half typed");
   instruction.setSelectionRange(4, 4);
@@ -425,7 +420,7 @@ test("the form keeps its text, focus and caret on remount, and typing re-renders
       return original.get!.call(this);
     },
   });
-  setField(form, "Name", "S");
+  U.setField(form, "Name", "S");
   await waitFor(() => expect(fieldValue(form, "Name")).toBe("S"));
   // Each row formats its next run; none ran for a keystroke.
   Object.defineProperty(proto, "format", original);
@@ -440,7 +435,7 @@ test("a closed row shows its last run, and a refused switch says why under the c
   await q.findByText(/^Last run .* · Skipped: previous run still queued$/u);
   fireEvent.click(q.getByRole("switch", { name: /Stalled crew sweep/u }));
   expect((await q.findByRole("alert")).textContent).toMatch(/did not take it/u);
-  expect(q.queryByTestId("captain-routine-panel")).toBeNull();
+  expect(U.queryId(q, "captain-routine-panel")).toBeNull();
   await waitFor(() => expect(U.checked(q.getByRole("switch"))).toBe("true"));
 });
 
@@ -450,7 +445,7 @@ test("a stale edit is refused with Reload, which starts again from the routine a
     { save: () => refusedSave("this routine changed elsewhere", "reload", true) },
   );
   const form = await openEdit();
-  setField(form, "Name", "Renamed");
+  U.setField(form, "Name", "Renamed");
   U.clickBtn(form, "Save");
   await expectSave({ routineId: "r1", updatedAt: NOW });
   const alert = await within(form).findByRole("alert");
@@ -500,7 +495,7 @@ test.each([
       `Not saved · ${reason}`,
     );
   } else {
-    setField(form, "Name", "Sweep 2");
+    U.setField(form, "Name", "Sweep 2");
     await waitFor(() => expect(within(form).queryByRole("alert")).toBeNull());
   }
 });
@@ -526,8 +521,8 @@ test.each([
   fireEvent.click(trigger);
   const form = await q.findByRole("form", { name: formName });
   if (isEdit) {
-    const name = within(form).getByLabelText("Name");
-    expect(document.activeElement).toBe(name);
+    const name = U.field(form, "Name");
+    U.focused(name);
     U.key(name, "Escape");
   } else {
     const cancel = U.btn(form, "Cancel");
@@ -537,16 +532,16 @@ test.each([
   await expectFormClosed();
   await waitFor(() =>
     isEdit
-      ? expect(document.activeElement).toBe(U.btn(q, "Edit"))
+      ? U.focused(U.btn(q, "Edit"))
       : expect(
-          document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent,
+          U.attr(document.activeElement, "aria-label") ?? document.activeElement?.textContent,
         ).toMatch(/New routine/u),
   );
 });
 
 test("presets fill the New routine form without saving and hide any already-named routine", async () => {
   const first = await renderRoutines();
-  U.clickBtn(await first.q.findByTestId("captain-routine-presets"), /Unreviewed work digest/u);
+  U.clickBtn(await U.findId(first.q, "captain-routine-presets"), /Unreviewed work digest/u);
   const form = await first.q.findByRole("form", { name: "New routine" });
   expect(fieldValue(form, "Name")).toBe("Unreviewed work digest");
   expect(fieldValue(form, "Instruction")).toBe("List finished work waiting on review.");
@@ -554,13 +549,13 @@ test("presets fill the New routine form without saving and hide any already-name
   expect(fieldValue(form, "Cron")).toBe("0 16 * * 1-5");
   expect(first.rpcOf("saveRoutine")).toEqual([]);
   // A filled form takes the presets away.
-  expect(first.q.queryByTestId("captain-routine-presets")).toBeNull();
+  expect(U.queryId(first.q, "captain-routine-presets")).toBeNull();
   cleanup();
 
   const { q } = await renderOne({ name: "Monday week plan" });
   await q.findByText("Monday week plan");
   fireEvent.click(q.getAllByRole("button", { name: "New routine" })[0]!);
-  const presets = await q.findByTestId("captain-routine-presets");
+  const presets = await U.findId(q, "captain-routine-presets");
   expect(
     within(presets)
       .getAllByRole("button")
@@ -572,7 +567,5 @@ test("Drive preview leaves the saved instruction visible", async () => {
   const instruction = "Read /storage/thr_old/file.md";
   const drivePreview = "Read drive:file.md";
   const { openRow } = await renderRoutines({ routines: [routine({ instruction, drivePreview })] });
-  const panel = await openRow();
-  expect(panel.textContent).toContain(instruction);
-  expect(panel.textContent).toContain(drivePreview);
+  U.hasText(await openRow(), instruction, drivePreview);
 });

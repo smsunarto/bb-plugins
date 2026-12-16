@@ -8,11 +8,17 @@ import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import {
   captainHost,
   captainSession,
+  expectCliFail,
+  expectCliOk,
+  expectCliRefused,
+  firstResult,
   MAC_HOST,
   newCaptain,
   parseCliJson as json,
   queuedRow,
+  seedCrewRole,
   SERVER_HOST,
+  taskCalls,
   writeDrive,
   type CaptainHost,
   type FakeOptions,
@@ -23,18 +29,13 @@ const run = (h: CaptainHost, argv: string[], threadId?: string, cwd?: string) =>
   h.runCli(argv, { ...(threadId ? { threadId } : {}), ...(cwd ? { cwd } : {}) });
 type CliRes = { exitCode: number; stdout: string; stderr: string };
 const ok = async (pending: Promise<CliRes>, out?: string | RegExp) => {
-  const res = await pending;
-  expect(res.exitCode, res.stderr).toBe(0);
+  const res = expectCliOk(await pending);
   if (typeof out === "string") expect(res.stdout).toBe(out);
   else if (out) expect(res.stdout).toMatch(out);
   return res;
 };
-const fail = async (pending: Promise<CliRes>, ...errs: string[]) => {
-  const res = await pending;
-  expect(res.exitCode).toBe(1);
-  for (const err of errs) expect(res.stderr).toContain(err);
-  return res;
-};
+const fail = async (pending: Promise<CliRes>, ...errs: string[]) =>
+  expectCliRefused(await pending, ...errs);
 
 describe("bb captain new", () => {
   test("spawns a pinned Claude Code Captain on the server's machine and sets up its Drive", async () => {
@@ -76,7 +77,7 @@ describe("bb captain new", () => {
       { method: "threadNotifications.set", input: { threadId, level: "input-only" } },
     ]);
     // An existing preset is matched case-insensitively and left alone.
-    const created = host.tasks.calls.filter((c) => c.method === "createPreset");
+    const created = taskCalls(host, "createPreset");
     expect(created.map((c) => (c.input as { name: string }).name)).toEqual(["Review"]);
     // Crew run unattended like their Captain, so their presets skip auto mode's classifier.
     for (const c of created) expect(c.input).toMatchObject({ permissionMode: "full" });
@@ -91,7 +92,7 @@ describe("bb captain new", () => {
     host.metadata.delete(`${captainId} genui`);
     host.queued.set(captainId, [queuedRow("qm_later", "later", { kind: "time" })]);
     const res = await ok(runAs(["new", "--name", "plugins", "--repo", "rampage", "--json"]));
-    expect(json(res.stdout).results[0]).toMatchObject({
+    expect(firstResult(res)).toMatchObject({
       id: captainId,
       ok: true,
       state: "exists",
@@ -175,7 +176,7 @@ describe("bb captain new", () => {
     const s = await captainSession({ defaultTimezone: "America/Los_Angeles" });
     const { host, captainId, as, asJson, run: runAs } = s;
     const { result, json: listJson } = await asJson(["routine", "list"]);
-    expect(result.exitCode).toBe(0);
+    expectCliOk(result);
     const expected = [
       ["Backlog grooming", "Every day at 9:00 AM", "0 9 * * *"],
       ["Drive sweep", "Every day at 9:30 AM", "30 9 * * *"],
@@ -376,9 +377,7 @@ describe("bb captain drive", () => {
     );
     expect(file("crew/plan.md")).toBe("step one");
     await ok(read("crew/plan.md"), "step one");
-    expect(
-      json((await read("crew/reports/r1.md", "thr_crew", ["--json"])).stdout).results[0],
-    ).toMatchObject({
+    expect(firstResult(await read("crew/reports/r1.md", "thr_crew", ["--json"]))).toMatchObject({
       id: "crew/reports/r1.md",
       content: "# Report\nAll green.\n",
     });
@@ -428,13 +427,7 @@ describe("bb captain drive", () => {
   test("a re-parented crew thread follows its bb parent, not a stale crew row, and unauthorized callers are refused", async () => {
     const { host, captainId, read, write } = await withCrew();
     const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
-    host.server.store.putCrewRole({
-      threadId: "thr_moved",
-      captainId,
-      role: "implement",
-      reportDueSince: null,
-      contractSent: true,
-    });
+    seedCrewRole(host.server.store, captainId, { threadId: "thr_moved" });
     host.addThread({ id: "thr_moved", parentThreadId: other });
     host.addThread({ id: "thr_stranger" });
     writeDrive(host, other, "CREW.md", "other rules");
@@ -586,7 +579,7 @@ describe("bb captain routine", () => {
       [["--in", "1h", "--cron", "0 9 * * *"], "pass one of them"],
       [[], "a routine needs a schedule"],
     ] as const)
-      expect((await addRoutine("Sweep2", ...args)).stderr).toContain(message);
+      expectCliFail(await addRoutine("Sweep2", ...args), message);
 
     const names = (captainCli({} as CommandDeps).commands ?? []).map((c) => c.name);
     expect(names).toContain("routine-run");

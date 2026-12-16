@@ -5,12 +5,20 @@ import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } f
 import { NOTICE } from "./store.ts";
 import { createTasksClient } from "./tasks-client.ts";
 import {
+  addComment,
   captainHost,
   captainSession,
   crewSpawns,
+  expectCliOk,
+  failRateLimit as failRateLimitBase,
   lastCrew,
   MAC_HOST,
+  seedCrewRole,
+  sentTo,
   SERVER_HOST,
+  setPreset,
+  sleep,
+  taskCalls,
   type CaptainHost,
 } from "../../test/test-host.ts";
 import { displayWidth, truncateToWidth } from "./width.ts";
@@ -236,10 +244,10 @@ const CODEX = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high
 const TWO_RUNGS = { role: "implement" as const, rungs: [CLAUDE, CODEX] };
 const THREE_RUNGS = { role: "implement" as const, rungs: [CLAUDE, AGY, CODEX] };
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const taskCalls = (h: CaptainHost, m: string) => h.tasks.calls.filter((c) => c.method === m);
-const setPreset = (h: CaptainHost, name: string, patch: Record<string, unknown>) =>
-  Object.assign(h.tasks.presets.find((e) => e.name === name) ?? {}, patch);
+const relinkBbProject = (h: CaptainHost, linkedBbProjectId: string | null) => {
+  const proj = h.tasks.projects.find((e) => e.prefix === "BBPLUGINS");
+  if (proj) proj.linkedBbProjectId = linkedBbProjectId;
+};
 const addOtherProject = (h: CaptainHost, name = "Other") =>
   h.tasks.projects.push({
     id: "tproj_other",
@@ -272,19 +280,10 @@ async function withAttachFailing<T>(host: CaptainHost, fn: () => Promise<T>): Pr
 function failRateLimit(host: CaptainHost, threadId: string, requestId?: string): number {
   host.setNow(host.now() + 1_000);
   const updatedAt = host.now();
-  host.updateThread(threadId, { status: "error", updatedAt });
-  host.events.set(threadId, [
-    {
-      type: "provider/error",
-      createdAt: updatedAt,
-      data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
-    },
-  ]);
-  host.retryDecisions.set(threadId, {
+  failRateLimitBase(host, threadId, {
     requestId: requestId ?? `creq_${updatedAt}`,
-    observedAt: updatedAt + 50,
-    availability: { kind: "blocked", retryAt: updatedAt + 60_000 },
-    decision: { kind: "decline", reason: "beyond-maximum-wait" },
+    retryAt: updatedAt + 60_000,
+    error: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
   });
   return updatedAt;
 }
@@ -296,7 +295,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
     asJson(["dispatch", ...(Array.isArray(keys) ? keys : [keys]), "--role", role, ...extra]);
   const dispatchOk = async (...args: Parameters<typeof dispatchRole>) => {
     const res = await dispatchRole(...args);
-    expect(res.result.exitCode).toBe(0);
+    expectCliOk(res.result);
     return res;
   };
   const dispatchWithoutAttach = (key = T1) =>
@@ -329,7 +328,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
     task: host.tasks.tasks[0]!,
     store: host.server.store,
     spawns: () => crewSpawns(host),
-    wakes: () => host.sent.filter((m) => m.threadId === captainId),
+    wakes: () => sentTo(host, captainId),
     meta: (id: string) => host.metadata.get(`${id} captain`),
     attached: (tid: string, id: string) =>
       host.tasks.taskThreads.some((r) => r.taskId === tid && r.threadId === id),
@@ -390,15 +389,11 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     host.tasks.attachments.set(task.id, [att1]);
     for (let i = 1; i <= 6; i++) {
       const agent = i % 2 === 0;
-      host.tasks.comments.push({
+      addComment(host, task.id, `Comment ${i}`, {
         id: `01JCMT0000000000000000000${i}`,
-        taskId: task.id,
-        body: `Comment ${i}`,
         authorName: agent ? "Worker" : "Sawyer",
         source: agent ? "agent" : "user",
         threadId: agent ? "thr_prev" : undefined,
-        notifyParent: false,
-        delivery: { state: "delivered" },
         createdAt: `2026-07-15T17:0${i}:00.000Z`,
         attachments: i === 2 ? [att1, att2] : [],
       });
@@ -483,8 +478,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
 
   test("fails cleanly before spawning when the Tasks project is not linked to a bb project", async () => {
     const s = await spawnSession();
-    const project = s.host.tasks.projects.find((e) => e.prefix === "BBPLUGINS");
-    if (project) project.linkedBbProjectId = null;
+    relinkBbProject(s.host, null);
     await s.expectDispatchFail(T1, 'Task project "bb-plugins" is not linked to a bb project');
     expect(s.spawns()).toHaveLength(0);
   });
@@ -664,8 +658,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       instructions: "",
     });
     impl["baseBranch"] = "unused-branch";
-    const dryRun = await s.as(["dispatch", T1, "--role", "Implement", "--dry-run"]);
-    expect(dryRun.exitCode).toBe(0);
+    const dryRun = expectCliOk(await s.as(["dispatch", T1, "--role", "Implement", "--dry-run"]));
     expect(dryRun.stdout).toContain("branch the shared checkout");
     for (const absent of ["old-branch", "unused-branch", MAC_HOST])
       expect(dryRun.stdout).not.toContain(absent);
@@ -685,14 +678,9 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       updatedAt: host.now(),
     });
     host.attach(otherTask.id, "thr_crew_old", "Captain Implement · 1");
-    store.putCrewRole({
+    seedCrewRole(store, captainId, {
       threadId: "thr_crew_old",
-      captainId,
-      role: "implement",
       reportDueSince: host.now() - 10_000,
-      contractSent: true,
-      rung: 1,
-      baseBranch: null,
     });
     host.events.set("thr_crew_old", [
       {
@@ -705,8 +693,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     await s.pass();
     expect([s.spawns().length, store.fallback("thr_crew_old")]).toEqual([0, null]);
 
-    const proj = host.tasks.projects.find((e) => e.prefix === "BBPLUGINS");
-    if (proj) proj.linkedBbProjectId = "proj_other";
+    relinkBbProject(host, "proj_other");
     host.addTask(T1, { title: "Relinked to foreign bb project" });
     await s.expectDispatchFail(T1);
     expect(s.spawns()).toHaveLength(0);
@@ -815,8 +802,7 @@ describe("BBP-168 review round 2 repros", () => {
       expect(s.store.noticeSeenAt(NOTICE.noFallback(failedId, at)) !== null).toBe(noticed);
     };
     const t1 = failRateLimit(s.host, failedId);
-    const proj = s.host.tasks.projects.find((e) => e.prefix === "BBPLUGINS");
-    if (proj) proj.linkedBbProjectId = "proj_other";
+    relinkBbProject(s.host, "proj_other");
     s.host.tasks.failing.add("listProjects");
     await expectNoFallback(t1, false);
     s.host.tasks.failing.delete("listProjects");
@@ -1026,7 +1012,7 @@ test("native fallback skips a removed binding after a rate-limit error", async (
   const v2 = new V2Fake();
   const s = await fallbackSession(TWO_RUNGS, { tasksMode: "v2", v2, tasks: [] });
   const failed = await s.startFailed("BBP-3");
-  expect((await s.as(["repo", "remove", P1])).exitCode).toBe(0);
+  expectCliOk(await s.as(["repo", "remove", P1]));
   v2.calls = [];
   await s.pass();
   expect([s.spawns().length, s.store.fallback(failed)]).toEqual([1, null]);

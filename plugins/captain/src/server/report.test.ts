@@ -3,10 +3,19 @@ import { describe, expect, test } from "vitest";
 import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {
+  attachPr,
   captainSession,
   deferred,
+  expectCliOk,
+  expectCliRefused,
+  expectOne as only,
+  firstResult,
   lastCrew,
-  parseCliJson as json,
+  openStoredAsk,
+  runPasses,
+  sentTexts,
+  sentTo,
+  sleep,
   writeDrive,
   type CaptainHost,
   type FakeOptions,
@@ -15,33 +24,20 @@ import {
 type StatusRow = { id: string; state: string; thread: string | null; note: string };
 type CliRes = { exitCode: number; stdout: string; stderr: string };
 
-const wakesTo = (h: CaptainHost, id: string) => h.sent.filter((m) => m.threadId === id);
 const askWakes = (h: CaptainHost, id: string, askId: string) =>
-  wakesTo(h, id).filter((m) => m.text.includes(askId));
+  sentTo(h, id).filter((m) => m.text.includes(askId));
 const taskOf = (h: CaptainHost, key: string) => h.tasks.tasks.find((e) => e.key === key);
 const commentsOn = (h: CaptainHost, key: string) =>
   h.tasks.comments.filter((c) => c.taskId === taskOf(h, key)?.id);
 const expectOne = (list: unknown[], match: Record<string, unknown>) =>
-  expect(list).toEqual([expect.objectContaining(match)]);
-const ok = async (pending: Promise<CliRes>) => {
-  const res = await pending;
-  expect(res.exitCode, res.stderr).toBe(0);
-  return res;
-};
-const fail = async (pending: Promise<CliRes>, ...errs: string[]) => {
-  const res = await pending;
-  expect(res.exitCode).toBe(1);
-  for (const err of errs) expect(res.stderr).toContain(err);
-  return res;
-};
+  expect(only(list)).toMatchObject(match);
+const ok = async (pending: Promise<CliRes>) => expectCliOk(await pending);
+const fail = async (pending: Promise<CliRes>, ...errs: string[]) =>
+  expectCliRefused(await pending, ...errs);
 const openShipAsk = (h: CaptainHost, captainId: string, text = "Ship changes?", detail = "Ready") =>
-  h.server.store.openAsk({
-    captainId,
-    taskKey: "BBPLUGINS-1",
-    kind: "ship",
+  openStoredAsk(h.server.store, captainId, {
     text,
     detail,
-    options: ["Ship", "Hold"],
     head: "b".repeat(40),
     verdict: "passed",
     askedAt: 15_000,
@@ -69,7 +65,7 @@ async function reportHost(options: FakeOptions = {}) {
     thread = captainId,
   ) => {
     const { result, json: body } = await asJson<T>(argv, thread);
-    expect(result.exitCode, result.stderr).toBe(0);
+    expectCliOk(result);
     return { result, body };
   };
   return Object.assign(s, {
@@ -88,8 +84,8 @@ async function reportHost(options: FakeOptions = {}) {
         (r) => r.thread === thread,
       ),
     reports: (key = "BBPLUGINS-1") => host.server.store.reportsOfTask(taskOf(host, key)?.id ?? ""),
-    wakes: () => wakesTo(host, captainId),
-    taskWakes: () => wakesTo(host, captainId).filter((m) => m.text.startsWith("[tasks]")),
+    wakes: () => sentTo(host, captainId),
+    taskWakes: () => sentTo(host, captainId).filter((m) => m.text.startsWith("[tasks]")),
     due: () => host.server.store.dueReports(Number.MAX_SAFE_INTEGER, 10)[0],
     failWake: (extra: string[] = [], at = 20_000) => (
       host.sendFails.add(captainId),
@@ -129,7 +125,7 @@ describe("bb captain report", () => {
     });
     const commentId = comments[0]?.id;
     const shared = { firstLine: body, delivery: { state: "delivered" } };
-    expect(json(res.stdout).results[0]).toMatchObject({
+    expect(firstResult(res)).toMatchObject({
       id: "BBPLUGINS-1",
       ok: true,
       state: "reported",
@@ -194,7 +190,7 @@ describe("bb captain report", () => {
     let at = 20_000;
     const first = await ok(s.failWake(["--json"], at));
     const busy = `thread ${captainId} is busy`;
-    expect(json(first.stdout).results[0]).toMatchObject({
+    expect(firstResult(first)).toMatchObject({
       ok: true,
       delivery: { state: "pending", reason: busy },
     });
@@ -296,7 +292,7 @@ describe("bb captain milestone & old Tasks report path", () => {
     await stall();
     host.sent.length = 0;
     const res = await ok(milestone("tests green", ["--json"]));
-    expect(json(res.stdout).results[0]).toMatchObject({ ok: true, state: "posted", thread: crew });
+    expect(firstResult(res)).toMatchObject({ ok: true, state: "posted", thread: crew });
     expectOne(commentsOn(host, "BBPLUGINS-1"), {
       body: "tests green",
       threadId: crew,
@@ -340,9 +336,12 @@ describe("bb captain task", () => {
     const taskId = taskOf(host, "BBPLUGINS-1")?.id ?? "";
     const prUrl = "https://github.com/get-bb/bb-plugins/pull/42";
     tasks.attachments.set(taskId, [{ id: "att_1", fileName: "brief.png" }]);
-    tasks.pullRequests.set(taskId, [
-      { url: prUrl, number: 42, title: "Render PR images", state: "open", threadIds: [crew] },
-    ]);
+    attachPr(host, taskId, {
+      url: prUrl,
+      number: 42,
+      title: "Render PR images",
+      threadIds: [crew],
+    });
     host.setNow(20_000);
     await milestone("halfway");
     host.setNow(30_000);
@@ -480,7 +479,7 @@ describe("bb captain report: delivery & files", () => {
     expect(s1.host.server.store.crewRole(crew)?.attachedAt).toBeNull();
     expect(s1.host.tasks.taskThreads.some((r) => r.threadId === crew)).toBe(false);
     await ok(s1.run(["report", "BBPLUGINS-1", "--body", "Blocked: need a key"], crew));
-    expect(wakesTo(s1.host, s1.captainId).map((m) => m.text)).toEqual([
+    expect(sentTexts(s1.host, s1.captainId)).toEqual([
       `[tasks] BBPLUGINS-1 Blocked: need a key · ${crew}`,
     ]);
 
@@ -505,7 +504,7 @@ describe("bb captain report: delivery & files", () => {
     const ctrl = new AbortController();
     const pushesBefore = host.pushes.length;
     const pending = retryReports({ bb: host.bb, store, now: () => nextAt }, ctrl.signal);
-    await new Promise((r) => setTimeout(r, 10));
+    await sleep(10);
     ctrl.abort();
     await expect(pending).rejects.toThrow();
     host.threadHolds.get = null;
@@ -646,9 +645,7 @@ async function heldShipAnswer() {
     drop: (): Promise<CliRes> => as(["maintenance", "drop-comment", ask.id]),
     archive: () => as(["archive"]),
     savedAsk: () => host.server.store.ask(ask.id),
-    exhaust: async () => {
-      for (let i = 0; i < 6; i += 1) await pass();
-    },
+    exhaust: () => runPasses(host, 6),
     expectArchiveBlocked: async () => expect((await as(["archive"])).stderr).toContain(ask.id),
   });
 }

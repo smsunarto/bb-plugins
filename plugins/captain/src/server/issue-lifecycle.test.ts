@@ -1,6 +1,11 @@
-import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { expect, test, vi } from "vitest";
-import { captainSession, deferred } from "../../test/test-host.ts";
+import {
+  captainSession,
+  deferred,
+  expectCliOk,
+  seedIssueThread,
+  taskCalls,
+} from "../../test/test-host.ts";
 import { uuid, V2Fake } from "../../test/tasks-v2-fake.ts";
 import { liveStatusFromThread } from "./issues.ts";
 
@@ -10,16 +15,14 @@ for (const tasksMode of ["v1", "v2"] as const) {
     const { store, check } = host.server;
     const task = host.addTask("TEST-1", { id: uuid(3) });
     function bind(threadId: string, liveStatus: string | null) {
-      store.bindIssueThread({
+      seedIssueThread(store, captainId, {
         threadId,
         taskId: task.id,
         taskKey: task.key,
-        captainId,
         liveStatus,
         role: null,
         rung: null,
         presetName: null,
-        source: "dispatch",
         attachedAt: 1,
         updatedAt: 1,
       });
@@ -36,9 +39,7 @@ for (const tasksMode of ["v1", "v2"] as const) {
     const read = () => store.issueThreadsOf([id])[0]!;
     const unarchive = async () => {
       host.updateThread(id, { archivedAt: null, status: "active" });
-      await host.harness.behavior.emitThreadEvent("thread.unarchived", {
-        thread: makeThreadResponse({ id, archivedAt: null, status: "active" }),
-      });
+      await host.emitThread("thread.unarchived", { id, archivedAt: null, status: "active" });
       expect(read().liveStatus).toBe("working");
     };
     return { ...session, id, read, unarchive };
@@ -70,7 +71,7 @@ for (const tasksMode of ["v1", "v2"] as const) {
       host.tasks.taskThreads.find((row) => row.threadId === id)!.liveStatus = "archived";
       const held = deferred();
       host.crewSnapshotHold.afterCapture = held.promise;
-      const snapshots = () => host.tasks.calls.filter((c) => c.method === "crewSnapshot").length;
+      const snapshots = () => taskCalls(host, "crewSnapshot").length;
       const before = snapshots();
       const pending = host.server.issues.carryCrew([id]);
       await vi.waitFor(() => expect(snapshots()).toBe(before + 1));
@@ -85,9 +86,9 @@ for (const tasksMode of ["v1", "v2"] as const) {
     async () => {
       const { host, as, store, bind } = await setup();
       bind("thr_link", null);
-      const thread = makeThreadResponse({ id: "thr_link", status: "active" });
+      const thread = { id: "thr_link", status: "active" as const };
       const read = () => store.issueThreadsOf([thread.id])[0]!.liveStatus;
-      expect((await as(["maintenance", "on"])).exitCode).toBe(0);
+      expectCliOk(await as(["maintenance", "on"]));
       for (const [name, status] of [
         ["thread.archived", "archived"],
         ["thread.unarchived", "working"],
@@ -96,17 +97,13 @@ for (const tasksMode of ["v1", "v2"] as const) {
         ["thread.failed", "failed"],
         ["thread.deleted", "completed"],
       ] as const) {
-        await host.harness.behavior.emitThreadEvent(name, {
-          thread,
-          lastAssistantText: null,
-          error: null,
-        });
+        await host.emitThread(name, thread, { lastAssistantText: null, error: null });
         expect(read()).toBe(status);
         expect(store.setIssueThreadLiveStatus(thread.id, status, 99)).toBe(0);
       }
       expect(store.activeIssueThreadIds()).toEqual([]);
       store.setIssueThreadLiveStatus(thread.id, "detached", 100);
-      await host.harness.behavior.emitThreadEvent("thread.active", { thread });
+      await host.emitThread("thread.active", thread);
       expect(read()).toBe("detached");
     },
   );

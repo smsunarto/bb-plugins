@@ -4,13 +4,21 @@ import { describe, expect, test } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
 import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
+  attachPr,
   captainSession,
   crewSpawns,
+  expectCliOk,
+  expectCliRefused,
+  firstResult,
   lastCrew,
   newCaptain,
+  openStoredAsk,
   parseCliJson as json,
   pendingInteraction,
+  PLUGIN_CALLER,
+  sentTexts,
   SERVER_HOST,
+  taskCalls,
   writeDrive,
   type FakeOptions,
 } from "../../test/test-host.ts";
@@ -23,16 +31,6 @@ const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
 const HEAD_C = "c".repeat(40);
 const HEAD_D = "d".repeat(40);
-
-const expectOk = <T extends { exitCode: number }>(r: T): T => (expect(r.exitCode).toBe(0), r);
-function expectRefused<T extends { exitCode: number; stderr: string }>(
-  r: T,
-  ...snips: string[]
-): T {
-  expect(r.exitCode).toBe(1);
-  for (const s of snips) expect(r.stderr).toContain(s);
-  return r;
-}
 
 const askArgs = (
   text: string,
@@ -65,7 +63,6 @@ const seatAskArgs = (text = "Pick an account", ...options: string[]) =>
   askArgs(text, { task: T1, options: options.length ? options : ["A", "B"], detail: "Seats." });
 const supersededComment = (id: string, verdict: string, head: string, owner = "") =>
   `Superseded: ${id}${owner} does not match the recorded review ${verdict} at ${head}; a Ship on it grants nothing.`;
-const firstResult = (res: { stdout: string }) => json(res.stdout).results[0];
 
 type Session = Awaited<ReturnType<typeof captainSession>>;
 const crewStore = ({ host, captainId, dispatch }: Session) => {
@@ -81,16 +78,7 @@ const crewStore = ({ host, captainId, dispatch }: Session) => {
     expectAskState: (id: string, want: Record<string, unknown>) =>
       expect(store.ask(id)).toMatchObject(want),
     openStoredAsk: (o: Partial<Parameters<typeof store.openAsk>[0]> = {}) =>
-      store.openAsk({
-        captainId,
-        taskKey: T1,
-        kind: "ship",
-        text: `Ship ${T1}: Render PR images`,
-        detail: "",
-        options: ["Ship", "Hold"],
-        askedAt: 1_000,
-        ...o,
-      }),
+      openStoredAsk(store, captainId, o),
     async idleCrew(key = T1, role = IMPL) {
       const id = await dispatch(key, role);
       host.updateThread(id, { status: "idle" });
@@ -99,9 +87,9 @@ const crewStore = ({ host, captainId, dispatch }: Session) => {
     taskVerdicts: (i = 0) =>
       store.verdictsOf([host.tasks.tasks[i]!.id]).get(host.tasks.tasks[i]!.id),
     notifyPushes: () => host.pushes.filter((p) => p.method === "notifications.send"),
-    taskCalls: (m: string) => host.tasks.calls.filter((c) => c.method === m),
+    taskCalls: (m: string) => taskCalls(host, m),
     captainAsks: (open?: boolean) => store.asksOf(captainId, open ? { open: true } : undefined),
-    sentTexts: (id: string) => host.sent.filter((m) => m.threadId === id).map((m) => m.text),
+    sentTexts: (id: string) => sentTexts(host, id),
   };
 };
 
@@ -118,18 +106,14 @@ async function crewHost(options: FakeOptions = {}) {
   writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
   for (const [i, number] of [42, 43].entries()) {
     const t = host.tasks.tasks[i]!;
-    host.tasks.pullRequests.set(t.id, [
-      {
-        url: `https://github.com/get-bb/bb-plugins/pull/${number}`,
-        number,
-        title: t.title,
-        state: "open",
-        threadIds: [],
-      },
-    ]);
+    attachPr(host, t.id, {
+      url: `https://github.com/get-bb/bb-plugins/pull/${number}`,
+      number,
+      title: t.title,
+    });
   }
   host.pushes.length = 0;
-  const asOk = async (argv: string[]) => expectOk(await as(argv));
+  const asOk = async (argv: string[]) => expectCliOk(await as(argv));
   const review = (key: string, val: string, ...extra: string[]) =>
     as(["verdict", key, "review", val, ...extra]);
   const jsonExit = async (argv: string[], code: number) => {
@@ -144,11 +128,13 @@ async function crewHost(options: FakeOptions = {}) {
     ...crewStore(session),
     asOk,
     review,
-    reviewOk: async (k: string, v: string, ...ex: string[]) => expectOk(await review(k, v, ...ex)),
+    reviewOk: async (k: string, v: string, ...ex: string[]) =>
+      expectCliOk(await review(k, v, ...ex)),
     dispatchCmd,
     dispatchOk: async (k: string | string[], r: string, ...ex: string[]) =>
-      expectOk(await dispatchCmd(k, r, ...ex)),
-    asFail: async (argv: string[], ...snips: string[]) => expectRefused(await as(argv), ...snips),
+      expectCliOk(await dispatchCmd(k, r, ...ex)),
+    asFail: async (argv: string[], ...snips: string[]) =>
+      expectCliRefused(await as(argv), ...snips),
     jsonOk: (argv: string[]) => jsonExit(argv, 0),
     jsonFail: (argv: string[]) => jsonExit(argv, 1),
     reviewShip: (k: string, h: string, ...ex: string[]) =>
@@ -223,11 +209,11 @@ describe("bb captain dispatch", () => {
     expect(dry.stdout).toBe(
       `${T1}  -  Implement  planned  rung 1 claude-code claude-opus-5-5 high · preset Captain Implement · 1 · machine the repo's source machine · branch the default branch\n`,
     );
-    expectRefused(
+    expectCliRefused(
       await s.dispatchCmd(T1, "Implement,Review"),
       "dispatch --role Implement first, then --role Review",
     );
-    expectRefused(await s.dispatchCmd(T1, "Ship"), "Ship is not started through dispatch");
+    expectCliRefused(await s.dispatchCmd(T1, "Ship"), "Ship is not started through dispatch");
     expect(s.spawns()).toHaveLength(0);
     s.host.spawn.mode = "refuse";
     const body = await s.jsonFail(dispatchArgs(T1, IMPL));
@@ -327,9 +313,8 @@ describe("bb captain dispatch", () => {
   test("on a deadline it finds the thread Tasks attached, and records it", async () => {
     const s = await crewHost({ tasksDeadlineMs: 50 });
     s.host.tasks.attachMode = "hang";
-    const res = await s.dispatchCmd(T1, IMPL, "--json");
+    const res = expectCliOk(await s.dispatchCmd(T1, IMPL, "--json"));
     const spawned = lastCrew(s.host);
-    expect(res.exitCode).toBe(0);
     expect(firstResult(res)).toMatchObject({ state: "started", thread: spawned });
     expect(res.stderr).toContain(`found its new thread ${spawned}`);
     expect(s.store.crewRole(spawned)).toMatchObject({ captainId: s.captainId, role: "implement" });
@@ -393,7 +378,7 @@ describe("bb captain dispatch", () => {
       firstSessions.push({ skills, instructions });
     };
     await s.dispatchOk(T1, REV);
-    expect((await pending.second)?.exitCode).toBe(0);
+    expectCliOk((await pending.second)!);
     expect(firstSessions).toEqual([
       {
         skills: ["captain-review-lenses"],
@@ -413,7 +398,7 @@ describe("with Tasks unavailable", () => {
       s.review(T1, "passed"),
       s.as(["status"]),
     ]);
-    for (const r of results) expectRefused(r, "bb plugin enable scott-tasks");
+    for (const r of results) expectCliRefused(r, "bb plugin enable scott-tasks");
     expect(s.spawns()).toHaveLength(1);
   });
 
@@ -431,7 +416,7 @@ describe("bb captain dispatch --thread", () => {
   test("refuses forks, adopts an idle thread with deferred contract, and warns outside full mode", async () => {
     const s = await crewHost();
     s.host.addThread({ id: "thr_fork", originKind: "fork" });
-    expectRefused(await s.dispatchCmd(T1, IMPL, "--thread", "thr_fork"), "thr_fork is a fork");
+    expectCliRefused(await s.dispatchCmd(T1, IMPL, "--thread", "thr_fork"), "thr_fork is a fork");
     expect(s.host.sdkCalls("threads.update")).toHaveLength(0);
     expect(s.taskCalls("taskThreadsAttach")).toHaveLength(0);
 
@@ -507,7 +492,7 @@ describe("bb captain verdict", () => {
     expect(s.taskVerdicts()).toMatchObject([
       { taskId: s.task().id, field: "review", value: "passed", head: "abc123" },
     ]);
-    expectRefused(await s.review(T2, "skipped"), '--reason "<why>"');
+    expectCliRefused(await s.review(T2, "skipped"), '--reason "<why>"');
     await s.review(T2, "skipped", "--reason", "Docs only");
     await s.review(T2, "skipped", "--reason", "Docs only");
     expect(s.comments().map((c) => [c.body, c.authorName, c.source, c.threadId])).toEqual([
@@ -517,7 +502,7 @@ describe("bb captain verdict", () => {
 
   test("--ship opens the ship ask only after review passed or skipped and refreshes active tasks", async () => {
     const s = await crewHost();
-    expectRefused(await s.review(T1, "findings", "--ship"), `${T1}'s review is findings`);
+    expectCliRefused(await s.review(T1, "findings", "--ship"), `${T1}'s review is findings`);
     expect(await s.reviewShipAsk(T1, HEAD_A)).toMatchObject({
       id: "a1",
       state: "open",
@@ -561,7 +546,7 @@ describe("bb captain verdict", () => {
     expect([kept?.answer, s.ask("a2")?.answer]).toEqual([null, null]);
     expect(s.ask("a1")?.answerDeliveredAt).not.toBeNull();
     s.expectAskState("a1", { answer: "Superseded" });
-    expectRefused(shipAnswer, 'a1 was already answered "Superseded"');
+    expectCliRefused(shipAnswer, 'a1 was already answered "Superseded"');
     expect(s.commentBodies()).toContain(supersededComment("a1", "findings", HEAD_A));
     // The Captain hears of no superseded answer.
     expect(s.sentTexts(s.captainId).filter((t) => t.includes("Superseded"))).toEqual([]);
@@ -569,11 +554,11 @@ describe("bb captain verdict", () => {
 
   test("--ship needs the full head, and a new head supersedes the open ship ask", async () => {
     const s = await crewHost();
-    expectRefused(
+    expectCliRefused(
       await s.review(T1, "passed", "--ship"),
       "--ship needs the head the review judged",
     );
-    expectRefused(await s.reviewShip(T1, "abc1234"), "--ship needs the full 40-character head");
+    expectCliRefused(await s.reviewShip(T1, "abc1234"), "--ship needs the full 40-character head");
     expect([
       await s.reviewShipAsk(T1, HEAD_A),
       await s.reviewShipAsk(T1, HEAD_B),
@@ -595,7 +580,7 @@ describe("bb captain verdict", () => {
     const upper = "AB".repeat(20);
     const lower = upper.toLowerCase();
     const plain = await s.reviewOk(T1, "passed", "--head", upper);
-    expectOk(await s.reviewShip(T2, upper));
+    expectCliOk(await s.reviewShip(T2, upper));
     expect(plain.stdout).toBe(`${T1}  recorded  review passed @${lower}\n`);
     expect([s.taskVerdicts()?.[0]?.head, s.ask("a1")?.head]).toEqual([lower, lower]);
     for (const extra of [[], ["--head", "abc123"]]) {
@@ -680,10 +665,10 @@ describe("bb captain verdict", () => {
     const s = await crewHost();
     const id = String((await s.reviewShipAsk(T1, HEAD_C))?.["id"] ?? "");
     expect(id).toBe("a1");
-    expectOk(await s.resolveAsk(id, "Ship "));
+    expectCliOk(await s.resolveAsk(id, "Ship "));
     expect([s.ask(id)?.answer, isShipApproval(s.ask(id)?.answer)]).toEqual(["Ship ", true]);
     // Retyped without the space it is the same answer: a retry, not a second one.
-    expectOk(await s.resolveAsk(id, "Ship"));
+    expectCliOk(await s.resolveAsk(id, "Ship"));
     // The approved head keeps its one ship ask: the lookup trims as the rule does.
     expect([(await s.reviewShipAsk(T1, HEAD_C))?.["id"], s.ask(id)?.answer]).toEqual([id, "Ship "]);
   });
@@ -817,7 +802,7 @@ describe("bb captain ask", () => {
       answer: "Studio",
       delivered: false,
     });
-    expectRefused(conflicting, 'a1 was already answered "Studio"');
+    expectCliRefused(conflicting, 'a1 was already answered "Studio"');
     expect(retried.stdout).toBe(`a1  answered  decision  ${T1}  Studio\n`);
     s.expectAskState("a1", { answer: "Studio", answeredAt: 5_000, answerDeliveredAt: 6_000 });
     expect(s.host.sent).toEqual([
@@ -845,8 +830,8 @@ describe("bb captain ask", () => {
       ["access", "Grant the key", 'option "Grant the key" is 13 columns'],
       ["improve", "缓存后端缓存后端", 'option "缓存后端缓存后端" is 16 columns'],
     ] as const)
-      expectRefused(await ask(kind, first), expected);
-    expect((await ask("decision", "  Redis cache!  ")).exitCode).toBe(0);
+      expectCliRefused(await ask(kind, first), expected);
+    expectCliOk(await ask("decision", "  Redis cache!  "));
     expect(s.captainAsks().map((a) => a.options)).toEqual([["Redis cache!", "SQLite"]]);
     expect(s.comments().at(-1)?.body).toContain("1. Redis cache! (recommended)");
   });
@@ -904,7 +889,7 @@ describe("bb captain ask", () => {
     Object.assign(task, { key: "BBPLUGINS-9", formerKeys: [T1] });
     const truncMsg = `option "${"x".repeat(23)}…" is 70 columns`;
     const bad = () => ask("x".repeat(70), "Move to Redis!!");
-    expectRefused(await bad(), truncMsg, 'option "Move to Redis!!" is 15 columns');
+    expectCliRefused(await bad(), truncMsg, 'option "Move to Redis!!" is 15 columns');
     expect(s.captainAsks().map((a) => [a.id, a.taskKey])).toEqual([["a1", T1]]);
 
     Object.assign(task, { key: T1, formerKeys: [] });
@@ -913,7 +898,7 @@ describe("bb captain ask", () => {
       s.rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
     ]);
     expect(racing.exitCode).toBe(1);
-    expectRefused(await bad(), truncMsg);
+    expectCliRefused(await bad(), truncMsg);
     expect(s.captainAsks().map((a) => a.id)).toEqual(["a1"]);
   });
 });
@@ -934,20 +919,20 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
 
     for (const extra of [[], ["--captain", s.captainId], ["--captain", "Plugins"]])
       for (const argv of [verdictArgs, askArgsShip])
-        expectRefused(
+        expectCliRefused(
           await s.run([...argv, ...extra], crew),
           `${crew} is crew of the Plugins Captain`,
         );
-    expectRefused(
+    expectCliRefused(
       await s.run([...verdictArgs, "--captain", s.captainId], "thr_stranger"),
       "thr_stranger is not a Captain",
     );
     for (const thread of [crew, "thr_stranger"])
-      expectRefused(
+      expectCliRefused(
         await s.run(["ask", "resolve", "a2", "--answer", "A"], thread),
         `a2 is the user's to answer; ${thread} is not its Captain`,
       );
-    expectRefused(
+    expectCliRefused(
       await s.run(["tell", "--all", "--rule", "--message", "Push to main."], crew),
       `${crew} is crew of the Plugins Captain`,
     );
@@ -988,7 +973,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
 
     for (const argv of refusedArgvs) {
       const res = await s.run(argv, crew);
-      expectRefused(
+      expectCliRefused(
         res,
         `${crew} is crew of the Plugins Captain; crew cannot start a Captain`,
         ...(release ? [s.captainId] : []),
@@ -997,9 +982,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     }
     expect(s.host.server.registry.get(s.captainId)?.repos.length).toBe(before);
     expect(s.host.server.registry.byName("Shadow")).toBeNull();
-    expect(
-      (await s.run(["new", "--name", allowedName, "--repo", "rampage"], allowedThread)).exitCode,
-    ).toBe(0);
+    expectCliOk(await s.run(["new", "--name", allowedName, "--repo", "rampage"], allowedThread));
     expect(s.host.server.registry.byName(allowedName)).not.toBeNull();
   });
 
@@ -1013,7 +996,9 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   test("a verdict supersedes the task's open ship asks across Captains", async () => {
     const s = await crewHost();
     const shadow = await shadowCaptain(s);
-    expectOk(await s.run(["verdict", T1, "review", "passed", "--head", HEAD_B, "--ship"], shadow));
+    expectCliOk(
+      await s.run(["verdict", T1, "review", "passed", "--head", HEAD_B, "--ship"], shadow),
+    );
     s.expectAskState("a1", { captainId: s.captainId, answer: "Superseded", answeredBy: "captain" });
     s.expectAskState("a2", { captainId: shadow, answer: null });
     expect(
@@ -1043,7 +1028,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     const s = await crewHost();
     const shadow = await shadowCaptain(s);
     s.host.sendFails.add(s.captainId);
-    const res = expectOk(
+    const res = expectCliOk(
       await s.run(["verdict", T1, "review", "findings", "--head", HEAD_A], shadow),
     );
     expect(res.stderr).toContain("a1: answer not delivered to the Captain");
@@ -1058,11 +1043,11 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
       "could not read the calling thread thr_ghost",
     );
     const other = await newCaptain(s.host, ["--name", "Other", "--repo", "rampage"]);
-    expectRefused(
+    expectCliRefused(
       await s.run([...verdictArgs, "--captain", s.captainId], other),
       "acts only for the Other Captain",
     );
-    expectOk(await s.run([...verdictArgs.slice(0, -1), "--captain", s.captainId]));
+    expectCliOk(await s.run([...verdictArgs.slice(0, -1), "--captain", s.captainId]));
   });
 
   test("only the user answers a ship ask (CLI or banner), non-users are refused, and verdict --ship dedupes it", async () => {
@@ -1071,16 +1056,12 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     const resolveShip = ["ask", "resolve", "a1", "--answer", "Ship"];
     await s.asFail(resolveShip, "only the user answers Ship or Hold");
     await expect(
-      s.host.harness.behavior.callRpc(
-        "resolveAsk",
-        { askId: "a1", answer: "Ship" },
-        { experimental_caller: { kind: "plugin", pluginId: "other" } },
-      ),
+      s.host.callRpc("resolveAsk", { askId: "a1", answer: "Ship" }, PLUGIN_CALLER),
     ).rejects.toThrow("only the user answers an ask");
     expect(s.ask("a1")?.answer).toBeNull();
 
     s.host.sendFails.add(s.captainId);
-    expectOk(await s.resolveAsk("a1", "Ship"));
+    expectCliOk(await s.resolveAsk("a1", "Ship"));
     s.host.sendFails.delete(s.captainId);
     // The Captain may rerun the same answer to retry its send; that keeps the user as its source.
     await s.asOk(resolveShip);

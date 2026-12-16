@@ -18,8 +18,13 @@ import {
 import {
   captainSession,
   deferred,
+  expectCliOk,
+  expectCliRefused,
   expectNoLeakedSecret,
   expectUsesIndex,
+  PLUGIN_CALLER,
+  secretInteraction,
+  sentTexts,
   writeDrive,
 } from "../../test/test-host.ts";
 import { Refusal } from "./output.ts";
@@ -61,10 +66,11 @@ const parseRefusal = (text: string) => {
 
 const s = (action: unknown) => JSON.stringify({ steps: [{ title: "One", action }] });
 const j = (steps: unknown) => JSON.stringify({ steps });
-type CliResult = { stdout: string; stderr: string; exitCode: number };
-const out = (r: CliResult) => r.stdout + r.stderr;
-const expectOk = (r: CliResult) => expect(r.exitCode, out(r)).toBe(0);
-const expectRefused = (r: CliResult) => (expect(r.exitCode).not.toBe(0), out(r));
+const out = (r: { stdout: string; stderr: string }) => r.stdout + r.stderr;
+const expectRefused = (r: { stdout: string; stderr: string; exitCode: number }) => (
+  expectCliRefused(r),
+  out(r)
+);
 
 /** A pending `bb secret request` form, as bb lists it; `fields` are its variables. */
 const secretRequest = (
@@ -73,22 +79,15 @@ const secretRequest = (
   fields = [KEY],
   /** The request's file; null for a request that names none. */
   path: string | null = ENV,
-) => ({
-  id,
-  threadId,
-  status: "pending",
-  createdAt: 2_000,
-  origin: { kind: "plugin", pluginId: "scott-secrets", rendererId: "secret-request" },
-  payload: {
-    kind: "plugin",
+) =>
+  secretInteraction(threadId, id, {
     title: `Secrets for ${fields.join(", ")}`,
     data: {
       purpose: "Deploy",
       ...(path !== null && { destination: { kind: "dotenv", path } }),
       fields: fields.map((name) => ({ name, description: null })),
     },
-  },
-});
+  });
 
 /** The same request once the user submitted it: bb's record holds no value. */
 const submitted = (r: ReturnType<typeof secretRequest>) => ({
@@ -324,8 +323,7 @@ async function stepsHost(opts: { open?: boolean; idle?: boolean } = {}) {
 describe("bb captain ask --steps-file", () => {
   test("opens an access ask whose steps the banner reads, and says what each secret step needs", async () => {
     const t = await stepsHost({ open: false });
-    const result = await t.open();
-    expectOk(result);
+    const result = expectCliOk(await t.open());
     for (const part of [
       `run \`bb secret request ${KEY} --write-env .env.local --purpose`,
       "(one variable per request)",
@@ -371,13 +369,9 @@ describe("bb captain ask --steps-file", () => {
 describe("walking a steps ask", () => {
   test("moves are saved, Finish answers with one line, only users walk it, and the value never reaches Captain", async () => {
     const t = await stepsHost();
-    await expect(
-      t.host.harness.behavior.callRpc(
-        "finishSteps",
-        { askId: "a1" },
-        { experimental_caller: { kind: "plugin", pluginId: "other" } },
-      ),
-    ).rejects.toThrow("only the user walks a steps ask");
+    await expect(t.host.callRpc("finishSteps", { askId: "a1" }, PLUGIN_CALLER)).rejects.toThrow(
+      "only the user walks a steps ask",
+    );
 
     await expect(t.move({ at: 1 })).rejects.toThrow("step 1 is not done yet");
     await t.mark(0, 0, { kind: "opened" });
@@ -398,8 +392,7 @@ describe("walking a steps ask", () => {
     );
     const request = t.setPending("pint_key");
     const seen = t.host.rpcInvalidations().length;
-    const bound = await t.bind("a1", 4);
-    expectOk(bound);
+    const bound = expectCliOk(await t.bind("a1", 4));
     // The banner reads the new binding and its request's status at once.
     expect(t.host.rpcInvalidations().slice(seen).flat()).toEqual(
       expect.arrayContaining([asksTag(t.captainId), crewTag(t.captainId)]),
@@ -411,7 +404,7 @@ describe("walking a steps ask", () => {
     expect(statuses(await t.crew())).toEqual(["sent"]);
     expect(await t.finish()).toEqual({ state: "answered", warnings: [] });
 
-    expect(t.host.sent.filter((e) => e.threadId === t.captainId).map((e) => e.text)).toEqual([
+    expect(sentTexts(t.host, t.captainId)).toEqual([
       `[captain] a1 answered "${FINISHED_LINE}" · ${TASK} Set up the Convex team, project and deploy key`,
     ]);
     expect(t.host.tasks.comments.at(-1)?.body).toBe(`Answered: ${FINISHED_LINE} (a1)`);
@@ -490,8 +483,8 @@ describe("binding a secret step to its request", () => {
     expect(expectRefused(await asB(["ask", "bind", "a1", "--step", "4"]))).toContain(
       `${crewB} is neither a1's Captain nor crew on ${TASK}`,
     );
-    expectOk(await t.bind("a1", 4, "--thread", crewA));
-    expectOk(await asB(["ask", "bind", "a2", "--step", "4"]));
+    expectCliOk(await t.bind("a1", 4, "--thread", crewA));
+    expectCliOk(await asB(["ask", "bind", "a2", "--step", "4"]));
     const data = await t.crew();
     expect(claims(data)).toEqual([
       { key: "blocked:pint_a", claim: { askId: "a1", step: 3 } },
@@ -544,7 +537,7 @@ describe("binding a secret step to its request", () => {
     const t = await stepsHost();
     await t.openAsk("Set up Convex again", TASK);
     t.setPending("pint_both");
-    expectOk(await t.bind("a1", 4));
+    expectCliOk(await t.bind("a1", 4));
     expect(await t.bindRefused("a2", 4, "--interaction", "pint_both")).toContain(
       "pint_both does not fit: it already fills step 4 of a1",
     );
@@ -585,8 +578,7 @@ describe("binding a secret step to its request", () => {
     const plain = await t.bindRefused("a1", 4);
     expect(plain).toContain("the user already submitted pint_done");
     expect(plain).toContain("bind it with --interaction pint_done");
-    const bound = await t.bind("a1", 4, "--interaction", "pint_done");
-    expectOk(bound);
+    const bound = expectCliOk(await t.bind("a1", 4, "--interaction", "pint_done"));
     for (const part of ["step 4 → pint_done", `goes to Local Mac · ${ENV}`, "already submitted"])
       expect(bound.stdout).toContain(part);
     expect((await t.firstProgress())?.outcomes[3]).toEqual({ kind: "sent" });
@@ -663,12 +655,8 @@ describe("binding a secret step to its request", () => {
 describe("the secret-step queries", () => {
   test("search the open-steps partial index, never scan answered asks", async () => {
     const { host } = await stepsHost({ open: false });
-    const db = host.bb.storage.database();
-    for (const sql of [OPEN_SECRET_STEP_ASKS_SQL, HAS_OPEN_SECRET_STEP_SQL]) {
-      expectUsesIndex(host, sql, ["thr_x"], "asks_open_steps");
-      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("thr_x") as { detail: string }[];
-      expect(plan.some((r) => /^SCAN asks\b|TEMP B-TREE/u.test(r.detail))).toBe(false);
-    }
+    for (const sql of [OPEN_SECRET_STEP_ASKS_SQL, HAS_OPEN_SECRET_STEP_SQL])
+      expectUsesIndex(host, sql, ["thr_x"], "asks_open_steps", /^SCAN asks\b|TEMP B-TREE/mu);
   });
 });
 
@@ -709,7 +697,7 @@ describe("where a steps file comes from", () => {
     const t = await stepsHost({ open: false });
     writeDrive(t.host, t.captainId, `crew/${TASK}-steps.json`, JSON.stringify(CONVEX));
     const load = (file: string, title = "Set up Convex") => t.openAsk(title, TASK, "d", file);
-    expectOk(await load(`drive:crew/${TASK}-steps.json`));
+    expectCliOk(await load(`drive:crew/${TASK}-steps.json`));
     expect(expectRefused(await load("drive:../../etc/passwd"))).toContain("cannot leave the Drive");
     expect(out(await load("drive:crew/none.json"))).toContain("crew/none.json is not in the Drive");
 
