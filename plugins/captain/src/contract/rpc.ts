@@ -655,11 +655,11 @@ export const captainContract = defineRpcContract({
     output: shipReviewResultSchema,
     tags: ({ captainId }) => [asksTag(captainId)],
   },
-  /** Fallback whole task title for older ship asks opened before `taskTitle` was stored on `ship_data`. */
   reportPreview: {
-    input: z.object({ captainId: threadId, token: z.string(), id: z.string() }).strict(),
+    input: z.strictObject({ captainId: threadId, token: z.string(), id: z.string() }),
     output: z.object({ mime: z.string(), size: z.number(), base64: z.string().nullable() }),
   },
+  /** Fallback whole task title for older ship asks opened before `taskTitle` was stored on `ship_data`. */
   shipTaskTitle: {
     input: z.object({ captainId: threadId, askId }).strict(),
     output: z.object({ title: z.string().nullable() }).strict(),

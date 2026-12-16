@@ -100,9 +100,9 @@ async function recoverLegacy(
     .map((c) => c.id);
   const prior = deps.store.reserveReport(key, matches);
   if (prior) {
-    const added = matches.filter(
-      (id) => !prior.includes(id) && !deps.store.reportsByComment([id]).has(id),
-    );
+    const previous = new Set(prior);
+    const recorded = deps.store.reportsByComment(matches);
+    const added = matches.filter((id) => !previous.has(id) && !recorded.has(id));
     if (added.length > 1) refuseWith("ambiguous report retry", "check the task comments");
     return added[0];
   }
