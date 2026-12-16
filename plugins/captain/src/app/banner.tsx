@@ -601,7 +601,7 @@ function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone:
  * until core's PluginComposerBanners wrapper adds overflow-hidden.
  */
 // A size container, so the counts row stacks by the banner's width (`@max-lg`).
-const FRAME_CLASS_NAME = `@container flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground ${FOCUS_OUTLINE}`;
+const FRAME_CLASS_NAME = `@container [anchor-name:--captain-banner] [anchor-scope:--captain-banner] flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground ${FOCUS_OUTLINE}`;
 
 function queueEmptyStatus(reads: QueueReads) {
   const { notices, tasksError, tasksReady, asksError, crewError } = reads;
@@ -886,7 +886,7 @@ function Queue(props: {
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
   const undoBar = (
-    <UndoBar dismissed={dismissal.dismissed} refused={dismissal.refused} onUndo={undo} />
+    <UndoBar key="undo" dismissed={dismissal.dismissed} refused={dismissal.refused} onUndo={undo} />
   );
   const activeModel =
     item !== undefined && model.kind !== undefined ? { ...model, item, kind: model.kind } : null;
