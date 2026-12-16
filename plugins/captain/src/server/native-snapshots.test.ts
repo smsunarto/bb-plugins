@@ -1,3 +1,5 @@
+import { problem } from "./native-snapshots.ts";
+import { TasksError } from "./tasks-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -71,6 +73,44 @@ test("a capped team keeps owned rows beyond 2000 available by ID, excluding arch
     { key: "BBP-2003", url: v2.tasks[2000]!.url },
   ]);
 });
+
+test.each(["warming", "rate_limited", "offline", "timeout", "unavailable"] as const)(
+  "cold %s preserves the fill error until the 30s probe recovers",
+  async (code) => {
+    const { v2, snapshots, scope, watchSnap } = await setup();
+    v2.fail("v2ListTasks", code);
+    await watchSnap(async () => {
+      const error = await snapshots.read(scope).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TasksError);
+      expect(problem(error)).toBe(code);
+      expect(error).toMatchObject({ message: `${code} ${code}` });
+      v2.overrides.delete("v2ListTasks");
+      await vi.advanceTimersByTimeAsync(29999);
+      expect(snapshots.active(scope)?.unavailable()).toBe(false);
+      await expect(snapshots.read(scope)).rejects.toBe(error);
+      expect(v2.callsOf("v2ListTasks")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
+      expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+    }, true);
+  },
+);
+
+test.each(["unauthorized", "scope_mismatch"] as const)(
+  "cold %s pauses the binding",
+  async (code) => {
+    const { v2, snapshots, scope, watchSnap } = await setup();
+    v2.fail("v2ListTasks", code);
+    await watchSnap(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(snapshots.active(scope)?.unavailable()).toBe(true);
+      await expect(snapshots.read(scope)).rejects.toMatchObject({
+        message: "Paused: binding unavailable",
+        cause: { code },
+      });
+    }, true);
+  },
+);
 
 test.each(["offline", "rate_limited", "timeout", "warming", "unavailable"] as const)(
   "one 30s revision probe after %s, then reset and refill",
@@ -419,6 +459,24 @@ test("binding while watched starts a poll", async () => {
     "tasks",
     false,
   );
+});
+
+test("a delayed detail preserves the transient watch failure that invalidated it", async () => {
+  const { snapshots, scope, v2, watchSnap } = await setup();
+  const watch = v2.defer("v2WatchChanges");
+  const detail = v2.defer("v2GetTask");
+  await watchSnap(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+    const entry = snapshots.active(scope)!;
+    const pending = entry.detail(uuid(900));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(v2.callsOf("v2GetTask")).toHaveLength(1);
+    watch.resolve(refusal("offline"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(entry.peek()?.snapshot.freshness).toBe("stale");
+    detail.resolve(refusal("not_found"));
+    await expect(pending).rejects.toMatchObject({ cause: { code: "offline" } });
+  }, true);
 });
 
 test.each(["reset", "changed"] as const)("delayed %s cannot undo crew grant loss", async (kind) => {

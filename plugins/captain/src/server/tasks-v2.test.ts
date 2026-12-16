@@ -137,6 +137,29 @@ test("10 s deadline even if the transport ignores abort", async () => {
   expect(fake.lastSignal?.aborted).toBe(true);
   await match(pending, { ...errOf("timeout", "unknown"), cause: { timedOut: true } });
 });
+test.each(["warming", "rate_limited"] as const)(
+  "fast %s reads retry once for standard delays",
+  async (code) => {
+    vi.useFakeTimers();
+    for (const delay of [2000, 3000]) {
+      fake.calls.length = 0;
+      over("v2GetTask", () => {
+        fake.overrides.delete("v2GetTask");
+        return refusal(code, delay);
+      });
+      const pending = client.getTask(get);
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(fake.callsOf("v2GetTask")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(150);
+      await match(pending, { ok: true, task: { id: get.taskId } });
+      expect(fake.callsOf("v2GetTask")).toHaveLength(2);
+      fake.fail("v2CreateTask", code, delay);
+      await eq(client.createTask(create), refusal(code, delay));
+      expect(fake.callsOf("v2CreateTask")).toHaveLength(1);
+    }
+  },
+);
+
 test("8 s warming with retry budget beyond deadline", async () => {
   vi.useFakeTimers();
   over("v2GetTask", () => new Promise((r) => setTimeout(() => r(refusal("warming", 3000)), 8000)));

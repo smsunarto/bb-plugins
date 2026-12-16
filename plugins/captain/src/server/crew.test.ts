@@ -1,3 +1,5 @@
+import { tasksBlocker, TASKS_FIX } from "./crew.ts";
+import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -22,6 +24,31 @@ import {
   writeDrive,
   type FakeOptions,
 } from "../../test/test-host.ts";
+
+test.each([
+  ["warming", 2000, "retry after 2000 ms"],
+  ["warming", null, "retry shortly"],
+  ["rate_limited", 3000, "retry after 3000 ms"],
+  ["offline", null, "retry shortly"],
+  ["timeout", null, "retry shortly"],
+  ["unauthorized", null, "Linear team grant and rebind with bb captain repo bind"],
+  ["scope_mismatch", null, "Linear team grant and rebind with bb captain repo bind"],
+  ["wrong_team", null, "bb captain repo bind"],
+  ["invalid_state_map", null, "Linear team workflow states"],
+  ["incompatible", null, "bb plugin reload scott-tasks and bb plugin reload captain"],
+  ["unavailable", null, TASKS_FIX],
+] as const)("Tasks blocker for %s with delay %s", (code, retryAfterMs, hint) => {
+  const error = new TasksError("refused", { cause: { code, retryAfterMs }, timedOut: false });
+  expect(tasksBlocker(error)).toEqual({
+    reason: error.message,
+    fix: expect.stringContaining(hint),
+  });
+});
+test("transport timeout requires checking the outcome before retry", () => {
+  expect(
+    tasksBlocker(new TasksError("timeout", { cause: undefined, timedOut: true })).fix,
+  ).toContain("check whether the operation completed");
+});
 
 const T1 = "BBPLUGINS-1";
 const T2 = "BBPLUGINS-2";

@@ -83,6 +83,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     let view: View | undefined;
     let pending: Promise<View> | undefined;
     let denial: { code: string } | undefined;
+    let lastError: unknown;
     let reload = false;
     // Link evidence is valid only for this exact projection revision. Local
     // thread state and reports are joined anew on every ten-second tick.
@@ -92,9 +93,13 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       links.clear();
       details.clear();
     };
+    const throwFailure = () => {
+      if (!denial && lastError !== undefined) throw lastError;
+      pause("binding unavailable", denial);
+    };
     const checkEpoch = (before: number) => {
       signal.throwIfAborted();
-      if (before !== epoch) pause("binding unavailable", denial);
+      if (before !== epoch) throwFailure();
     };
     const changed = () => {
       if (!signal.aborted) for (const viewer of viewers) viewer.notify();
@@ -113,6 +118,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     const failed = (error: unknown) => {
       if (signal.aborted) return;
       const denied = grantDenied(error);
+      lastError = denied ? undefined : error;
       if (denied) {
         view = undefined;
         denial = { code: problem(error)! };
@@ -196,6 +202,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
           view = next;
           reload = false;
           denial = undefined;
+          lastError = undefined;
           return next;
         })
         .catch((error) => {
@@ -208,7 +215,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     }
     const read = async () => {
       if (view) return view;
-      if (denial || (reload && !pending)) pause("binding unavailable", denial);
+      if (denial || (reload && !pending)) throwFailure();
       return refresh();
     };
     async function poll(waitMs: number) {

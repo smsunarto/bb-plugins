@@ -778,7 +778,7 @@ test("canary batches team task lookups and paginated issue comment lookups, catc
   });
   try {
     expect(await ok("canary")).toMatchObject({ teams: 2, migrated: 6, reports: 4 });
-    expect(warmingHits).toBe(1);
+    expect(warmingHits).toBe(2);
     expect(v2.callsOf("v2ListTasks")).toHaveLength(1);
     expect(v2.callsOf("v2GetTask")).toHaveLength(2);
     expect(db().state().rollback_closed_at).toBeNull();
