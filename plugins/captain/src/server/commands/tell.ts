@@ -17,6 +17,7 @@ import {
   ownerRoute,
   isActive,
   readCrew,
+  listChildren,
   recordCrewTasks,
   ruleLine,
   steerCrew,
@@ -29,7 +30,7 @@ import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { eligibleStall } from "../status.ts";
 import type { CrewRule } from "../store.ts";
-import { mapLimit, errorMessage } from "../deadline.ts";
+import { withDeadline, mapLimit, errorMessage } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
@@ -304,7 +305,32 @@ function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
       pending = undefined;
     });
     const member = (await pending).find((m) => m.thread.id === id);
-    return member && eligibleStall(deps.store, member, deps.now());
+    if (!member) return false;
+    try {
+      const fresh = await withDeadline(
+        (signal) => deps.bb.sdk.threads.get({ threadId: id, signal }),
+        5000,
+      );
+      if (
+        fresh.archivedAt != null ||
+        fresh.deletedAt != null ||
+        fresh.parentThreadId !== captain.threadId ||
+        fresh.status !== "idle"
+      )
+        return false;
+      // Some SDK versions expose pending interactions only on listed threads.
+      const thread =
+        "hasPendingInteraction" in fresh && typeof fresh.hasPendingInteraction === "boolean"
+          ? {
+              ...member.thread,
+              status: fresh.status,
+              hasPendingInteraction: fresh.hasPendingInteraction,
+            }
+          : (await listChildren(deps.bb, captain.threadId, false)).find((t) => t.id === id);
+      return !!thread && eligibleStall(deps.store, { ...member, thread }, deps.now());
+    } catch {
+      return false;
+    }
   };
 }
 const shouldReview = (rule: CrewRule | null, member: CrewThread) =>

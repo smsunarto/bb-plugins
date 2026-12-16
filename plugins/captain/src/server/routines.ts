@@ -347,7 +347,6 @@ async function view(c: Ctx, routine: Routine): Promise<RoutineView> {
   return {
     ...routine,
     ...routinePreview(c, routine),
-    ...c.store.routineSource(routine.id),
     when: describeSchedule(routine.schedule, tz),
     lastRun: c.store.routineRuns(routine.id, 1)[0] ?? null,
     automation,
@@ -603,6 +602,7 @@ async function sendRoutineWake(
   release: () => void,
 ): Promise<FireResult> {
   const recordSettled = (status: RoutineRun["status"], reason: string | null) => {
+    delivery.run.at = c.now();
     const persist = [...c.recorders].at(-1);
     if (persist !== undefined) return persist(delivery, status, reason);
     // The watcher can stop Captain before loading the replacement. Keep both

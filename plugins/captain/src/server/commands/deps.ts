@@ -189,8 +189,14 @@ export async function recordOutcome(
   const tasks = typeof task === "string" ? [task] : task;
   if (deps.store.handleReports(owner, action, at, tasks, thread, key))
     deps.bb.rpc.experimental_invalidate([crewTag(owner)]);
-  const candidates = deps.store.pendingQueuedWakeIds(owner, at);
-  const dequeued = candidates.length ? await dequeuedWakes(deps, owner, candidates) : [];
-  if (deps.store.handleRoutineRuns(owner, action, at, dequeued))
+  const snapshot = deps.store.pendingRoutineDeliveries(owner, at);
+  const queued = snapshot.flatMap((row) =>
+    row.status === "queued" && row.wakeId ? [row.wakeId] : [],
+  );
+  const dequeued = new Set(queued.length ? await dequeuedWakes(deps, owner, queued) : []);
+  const ids = snapshot
+    .filter((row) => row.status === "sent" || (row.wakeId !== null && dequeued.has(row.wakeId)))
+    .map((row) => row.id);
+  if (deps.store.handleRoutineRuns(owner, action, at, ids))
     deps.bb.rpc.experimental_invalidate([crewTag(owner), routinesTag(owner)]);
 }

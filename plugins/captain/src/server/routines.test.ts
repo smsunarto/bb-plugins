@@ -500,8 +500,8 @@ describe("deletes, names and maintenance limits", () => {
     expect(routineSends(host, captainId)).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
     expect(store.routineRuns(r.id).map((x) => [x.status, x.reason])).toEqual([
-      ["skipped", "previous delivery in flight"],
       ["queued", null],
+      ["skipped", "previous delivery in flight"],
     ]);
     expect(store.routineRuns(r.id, 1)[0]?.at).toBe(host.now());
   });
@@ -590,7 +590,7 @@ describe("deletes, names and maintenance limits", () => {
         const cur = store.routine(r.id)!;
         expect((await routines.view(cur)).done).toBe(false);
         expect(cur).toMatchObject({ firedAt: null, deliveredAt: null });
-        expect(store.routineRuns(r.id)[0]).toMatchObject({ at: originalTime });
+        expect(store.routineRuns(r.id)[0]).toMatchObject({ at: host.now() });
       }
     },
   );
@@ -812,6 +812,29 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
     }
   });
 
+  test("routine lists project default provenance without separate source reads", async () => {
+    const { host, captainId, rpc } = await captainSession();
+    const { store, routines } = host.server;
+    const seeded = store.routinesOf(captainId)[0]!;
+    const edited = store.updateRoutine(seeded.id, { instruction: "My local edit" }, host.now());
+    const custom = store.createRoutine({
+      ...SWEEP,
+      captainId,
+      name: "Custom check",
+      at: host.now(),
+    });
+    const listing = await rpc<{ routines: { id: string }[] }>("routines", { captainId });
+    expect(listing.routines.find((r) => r.id === edited.id)).toMatchObject({
+      source: "default",
+      edited: true,
+    });
+    expect(listing.routines.find((r) => r.id === custom.id)).toMatchObject({
+      source: "custom",
+      edited: false,
+    });
+    expect(await routines.view(edited)).toMatchObject({ source: "default", edited: true });
+    expect(store.routinesOf(captainId).some((r) => r.source === "default" && !r.edited)).toBe(true);
+  });
   test("a default whose file was edited in place is not a target", async () => {
     const { host, captainId } = await captainSession({ defaultTimezone: "UTC" });
     const { store } = host.server;
@@ -861,8 +884,8 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
       seededHash: bodyHash(current(host, "drive-sweep")),
       routine: { instruction: current(host, "drive-sweep") },
     });
-    expect(store.routineSource(rebase.id)).toEqual({ source: "default", edited: true });
-    expect(store.routineSource(grooming.id)).toEqual({ source: "default", edited: false });
+    expect(store.routine(rebase.id)).toMatchObject({ source: "default", edited: true });
+    expect(store.routine(grooming.id)).toMatchObject({ source: "default", edited: false });
     expect(rowOf(rebase.id)).toMatchObject({
       defaultKey: null,
       seededHash: null,

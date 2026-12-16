@@ -269,7 +269,71 @@ test.each(["pending", "failed"])(
     }
   },
 );
+const sessionBlocker: Queue = { asks: [decision], notes: [F.note("n31", "blocker")] };
+const crewSession = {
+  crew: () => ({
+    items: [],
+    sessions: [
+      {
+        task: F.KEY,
+        browser: {
+          threadId: "thr_crew",
+          sessionId: "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f",
+          hostId: "host_dev",
+          backend: "local",
+        },
+      },
+    ],
+  }),
+};
+test.each([
+  {
+    name: "claimed secret",
+    queue: { asks: [F.steps], crew: [{ ...F.secret, claim: { askId: F.steps.id, step: 3 } }] },
+    count: 1,
+  },
+  { name: "related blocker", queue: sessionBlocker, count: 1 },
+  { name: "actionable session", queue: sessionBlocker, count: 2 },
+])("Banner and Overview agree on $name", async ({ queue, count }) => {
+  const override = count === 2 ? crewSession : undefined;
+  await capture(renderBanner(queue, override), async (s) => {
+    await s.findByRole("toolbar", {
+      name: `Needs you, ${count} ${count === 1 ? "item" : "items"}`,
+    });
+    if (count === 2) {
+      fireEvent.click(
+        s.getAllByRole("tab").find((t) => t.textContent?.includes(NOTE.slice(0, 15)))!,
+      );
+      await shows("Open browser");
+    }
+  });
+  await capture(renderOverview(queue, override), async (s) => {
+    const region = await s.findByRole("region", { name: "Needs you" });
+    await waitFor(() =>
+      expect(region.querySelector("[data-overview-toggle]")?.textContent).toContain(String(count)),
+    );
+    if (count === 2) {
+      fireEvent.click(s.getAllByText(NOTE)[0]!);
+      await shows("Open browser");
+    }
+  });
+});
 const SURFACES: Surface[] = [
+  ovSurf("crew unavailable", {}, [], () => shows(/crew unavailable/u), {
+    crew: () => Promise.reject(new Error("crew unavailable · " + TASK_TITLE)),
+  }),
+  ovSurf(
+    "session blocker",
+    sessionBlocker,
+    [],
+    async (s) => {
+      await s.findByText(NOTE);
+      fireEvent.click(s.getAllByText(NOTE)[0]!);
+      await shows("Open browser");
+    },
+    crewSession,
+  ),
+
   ...(["unknown", "matched"] as const).map((liveHead) =>
     bSurf("head " + liveHead, { asks: [ship] }, new RegExp("Head " + liveHead), [], undefined, {
       shipReview: () => ({ summary: F.failedChecksSummary, liveHead, unavailableReason: null }),

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
 import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../contract/queue.ts";
-import { withTaskSessions } from "./banner.tsx";
+import { withTaskSessions } from "../contract/queue.ts";
 import { directActions, formSelector, openLink } from "./banner-actions.tsx";
 import * as A from "../../test/app-fixtures.ts";
 

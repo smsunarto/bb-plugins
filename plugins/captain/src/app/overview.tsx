@@ -32,8 +32,7 @@ import {
   foldNeedsYou,
   isSending,
   needsUser,
-  orderQueue,
-  groupQueue,
+  prepareQueue,
   deliveryLabel,
   snoozedItems,
   type QueueItem,
@@ -106,22 +105,16 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const [collapsed, toggle] = useCollapsed(threadId);
   const scheduled = routines.data;
   const now = useNow([asks.data?.items, notes.data?.items, crew.data?.items], visible);
-  // The banner's queue: its order, Later's hidden items left out, and of the
-  // notes only blockers, which need the user, so both count alike.
-  const asked = useMemo(
-    () =>
-      asks.data &&
-      orderQueue(
-        [...asks.data.items, ...(crew.data?.items ?? []), ...(notes.data?.items ?? [])],
-        now,
-      ),
+  const prepared = useMemo(
+    () => prepareQueue(asks.data, crew.data, notes.data, now),
     [asks.data, crew.data, notes.data, now],
   );
-  const dismissal = useDismiss(threadId, asked ?? [], {
+  const dismissal = useDismiss(threadId, prepared.items, {
     labelOf: (item) => (item.kind === "note" || item.kind === "ask" ? item.text : item.title),
     refetch: (read) => void { asks, notes, crew }[read].refetch(),
   });
-  const grouped = groupQueue(dismissal.shown).filter(needsUser);
+  const grouped = prepared.group(dismissal.shown).filter(needsUser);
+  const needs = needsRead([asks, crew, notes], grouped.length);
   const snoozed = useMemo(
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
@@ -163,9 +156,10 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           {section(
             "needs",
             "Needs you",
-            asked ? grouped.length : undefined,
-            <ReadState read={asks} rows={2}>
-              {asked === undefined ? null : grouped.length === 0 ? (
+            needs.data === undefined ? undefined : grouped.length,
+            <ReadState read={needs} rows={2}>
+              {needs.partial ? <Placeholder rows={1} line={false} cards={false} /> : null}
+              {grouped.length === 0 ? (
                 <EmptyState message="Nothing needs you." className="m-2" />
               ) : (
                 <StepRequestsProvider value={stepRequests}>
@@ -342,6 +336,21 @@ type Read = {
   refetch: () => Promise<void>;
 };
 
+function needsRead(reads: Read[], count: number) {
+  const failed = reads.filter((r) => r.error !== null);
+  const waiting = reads.some((r) => r.data === undefined && r.error === null);
+  const retry = failed.length ? failed : reads;
+  return {
+    data: count || (!waiting && !failed.length) ? count : undefined,
+    partial: waiting && count > 0,
+    error: failed.length ? { message: failed.map((r) => r.error?.message).join(" · ") } : null,
+    isFetching: retry.some((r) => r.isFetching),
+    refetch: async () => {
+      await Promise.all(retry.map((r) => r.refetch()));
+    },
+  };
+}
+
 /**
  * A section's read state around its content: a placeholder the loaded
  * content's size while it first loads, and a labelled line with Retry when
@@ -474,7 +483,7 @@ function Section(p: {
                 p.count === undefined && "invisible",
               )}
             >
-              {p.count ?? 0}
+              {p.count ?? "\u00a0"}
             </span>
             <Icon
               name={p.collapsed ? "ChevronRight" : "ChevronDown"}

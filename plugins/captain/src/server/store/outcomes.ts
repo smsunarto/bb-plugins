@@ -98,11 +98,11 @@ export function outcomes(db: Database, native: boolean) {
         [owner, owner, before],
       );
     },
-    pendingQueuedWakeIds(owner: string, at: number) {
-      return all<{ id: string }>(
-        `SELECT wake_id id FROM routine_runs WHERE ${runs} AND status='queued' AND ${pending} AND wake_id IS NOT NULL AND at<=?`,
+    pendingRoutineDeliveries(owner: string, at: number) {
+      return all<{ id: number; wakeId: string | null; status: "sent" | "queued" }>(
+        `SELECT id,wake_id wakeId,status FROM routine_runs WHERE ${runs} AND ${pending} AND at<=?`,
         [owner, at],
-      ).map((row) => row.id);
+      );
     },
     handleReports(
       owner: string,
@@ -129,11 +129,26 @@ export function outcomes(db: Database, native: boolean) {
         ],
       ).changes;
     },
-    handleRoutineRuns(owner: string, action: string, at: number, dequeued: readonly string[]) {
+    handleRoutineRuns(owner: string, action: string, at: number, ids: number[]) {
+      if (!ids.length) return 0;
       return run(
-        `UPDATE routine_runs SET outcome_state='handled',outcome_action=?,outcome_at=? WHERE ${runs} AND ${pending} AND at<=? AND (status='sent' OR (status='queued' AND wake_id ${IN_IDS}))`,
-        [action, at, owner, at, idList(dequeued)],
+        `UPDATE routine_runs SET outcome_state='handled',outcome_action=?,outcome_at=?
+        WHERE ${runs} AND ${pending} AND id ${IN_IDS}`,
+        [action, at, owner, JSON.stringify(ids)],
       ).changes;
+    },
+    outcomeOwner(kind: Kind, id: string) {
+      const row =
+        kind === "report"
+          ? get<{ owner: string | null }>(
+              `SELECT captain_id owner FROM crew_reports WHERE lookup_token=? AND notify=1 AND delivery_state='delivered' AND ${idColumn} IS NOT NULL`,
+              [id],
+            )
+          : get<{ owner: string }>(
+              `SELECT r.captain_id owner FROM routine_runs u JOIN routines r ON r.id=u.routine_id WHERE u.status IN ('sent','queued') AND (u.wake_id=? OR CAST(u.id AS TEXT)=?)`,
+              [id, id],
+            );
+      return row?.owner ?? null;
     },
     ackOutcome(owner: string, kind: Kind, id: string, note: string | null, at: number) {
       const filter = where(kind),

@@ -1,4 +1,4 @@
-import { describe, expect, onTestFinished, test } from "vitest";
+import { vi, describe, expect, onTestFinished, test } from "vitest";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import { fingerprint } from "./served.ts";
@@ -450,3 +450,25 @@ test("named stall commands recheck eligibility while intentional tells remain av
   expect((await as(["tell", ask, "--message", "Intentional"])).exitCode).toBe(0);
   expect(host.sent.at(-1)?.threadId).toBe(ask);
 });
+
+test.each([{ hasPendingInteraction: true }, { status: "active" as const }, { archivedAt: 10000 }])(
+  "stall guard refreshes the thread after the last issues read: %o",
+  async (patch) => {
+    const { host, as, idleCrew } = await checkHost();
+    const id = await idleCrew("BBPLUGINS-1");
+    host.setNow(9000);
+    const issues = host.server.issues;
+    const read = issues.read.bind(issues);
+    let count = 0;
+    vi.spyOn(issues, "read").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      if (++count === 2) host.updateThread(id, patch);
+      return result;
+    });
+    host.sent.length = 0;
+    const res = await as(["tell", id, "--if-stalled", "--message", "Report"]);
+    expect(count).toBe(2);
+    expect(res.stdout).toContain("skipped");
+    expect(host.sent).toEqual([]);
+  },
+);

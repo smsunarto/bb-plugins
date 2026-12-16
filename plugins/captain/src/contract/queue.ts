@@ -14,7 +14,7 @@ import {
   type ItemLink,
 } from "./link.ts";
 import { shipPathSchema, shipPreviewSchema } from "./ship.ts";
-import { askIdSchema, stepProgressSchema, stepsSchema } from "./steps.ts";
+import { foldClaimedSecrets, askIdSchema, stepProgressSchema, stepsSchema } from "./steps.ts";
 
 export type { BrowserSessionRef, ItemLink };
 
@@ -209,6 +209,52 @@ export function noteExpiresAt(
 }
 
 export type QueueItem = (AskItem | BlockedItem | HealthItem | NoteItem) & { related?: NoteItem[] };
+/**
+ * Give an access ask or a blocker note with no browser session, or one whose
+ * session has ended, the one its task's crew thread holds open, as the crew
+ * read found it. Other items, and
+ * every item when nothing was found, are returned as they are.
+ */
+export function withTaskSessions<T extends QueueItem>(
+  items: readonly T[],
+  sessions: readonly TaskSession[] | undefined,
+): readonly T[] {
+  if (!sessions?.length) return items;
+  const byTask = new Map(sessions.map((each) => [each.issueId ?? each.task, each]));
+  return items.map((item) => {
+    if (
+      !(item.kind === "ask" && item.askKind === "access" && !item.steps?.length) &&
+      !(item.kind === "note" && item.noteKind === "blocker")
+    ) {
+      return item;
+    }
+    const held = item.task !== null ? byTask.get(item.issueId ?? item.task) : undefined;
+    if (held === undefined) return item;
+    // An attached session that has ended counts as none: the crew's new one shows.
+    const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;
+    return item.browser == null || stale ? { ...item, browser: held.browser } : item;
+  });
+}
+
+/** Keep the ungrouped rows available for per-note dismissal, Undo and Later. */
+export function prepareQueue(
+  asks: { items: readonly QueueItem[] } | undefined,
+  crew: { items: readonly QueueItem[]; sessions?: readonly TaskSession[] } | undefined,
+  notes: { items: readonly QueueItem[] } | undefined,
+  now: number,
+) {
+  const allItems = foldClaimedSecrets(
+    [
+      ...withTaskSessions(asks?.items ?? [], crew?.sessions),
+      ...(crew?.items ?? []),
+      ...withTaskSessions(notes?.items ?? [], crew?.sessions),
+    ],
+    now,
+  );
+  const items = orderQueue(allItems, now);
+  return { allItems, items, group: (visible: readonly QueueItem[] = items) => groupQueue(visible) };
+}
+
 /** One Captain per read. Keep each ask addressable, attach context only once. */
 export function groupQueue(items: readonly QueueItem[]): QueueItem[] {
   const primary = new Map<string, QueueItem>();

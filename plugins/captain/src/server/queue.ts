@@ -1,8 +1,10 @@
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
-import { foldClaimedSecrets, type SecretStepState } from "../contract/steps.ts";
+import { noteItems } from "./notes.ts";
+import { type SecretStepState } from "../contract/steps.ts";
 import { secretStepStates } from "./secret-steps.ts";
 import {
-  orderQueue,
+  prepareQueue,
+  needsUser,
   type AskItem,
   type BlockedItem,
   type BrowserSessionRef,
@@ -541,17 +543,18 @@ export async function needsYouCount(
   captainId: string,
   readCrew: CrewReads["read"],
 ): Promise<number> {
-  if (deps.registry.get(captainId) === null) return 0;
-  const crew = await crewItems(deps, captainId, readCrew).catch((error: unknown) => {
+  const captain = deps.registry.get(captainId);
+  if (!captain) return 0;
+  const notes = noteItems(deps, captainId, captain.homeProjectId).filter(needsUser);
+  // Only task blockers can become separate actionable rows because of a crew session.
+  const sessions = notes.some((n) => n.task && !n.browser && !n.link);
+  const crew = await crewRead(deps, captainId, readCrew, { sessions }).catch((error: unknown) => {
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
-    return [];
+    return undefined;
   });
-  // A secret request a steps ask fills shows once, inside the ask.
-  const now = deps.now();
-  return (
-    orderQueue(foldClaimedSecrets([...askItems(deps, captainId), ...crew], now), now).length +
-    deps.notes.openBlockerCount(captainId)
-  );
+  return prepareQueue({ items: askItems(deps, captainId) }, crew, { items: notes }, deps.now())
+    .group()
+    .filter(needsUser).length;
 }
 
 /**

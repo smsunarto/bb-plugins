@@ -745,7 +745,6 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
     const last = schedules.get(routine.captainId)?.get(routine.id);
     return {
       ...routine,
-      ...deps.store.routineSource(routine.id),
       when: describeSchedule(
         routine.schedule,
         "at" in routine.schedule ? serverTimezone : undefined,

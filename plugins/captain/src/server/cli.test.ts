@@ -552,6 +552,37 @@ describe("bb captain routine", () => {
     return session;
   }
 
+  test("a wake settling during a queue read is not handled by the earlier action", async () => {
+    const { host, captainId, as, addRoutine, fire } = await withQueuedWake();
+    host.busy.delete(captainId);
+    await addRoutine("Late", "--cron", "0 10 * * *");
+    const send = deferred(),
+      entered = deferred(),
+      release = deferred();
+    const calls = host.sdkCalls("threads.send").length;
+    host.threadHolds.send = send.promise;
+    const late = fire("r2", host.server.store.routine("r2")!.automationId!);
+    await expect.poll(() => host.sdkCalls("threads.send").length).toBeGreaterThan(calls);
+    host.setNow(2000);
+    host.harness.sdk.stub("threads.queuedMessages.list", async () => {
+      entered.resolve();
+      await release.promise;
+      return [];
+    });
+    const post = as(["post", "Earlier action", "--kind", "result"]);
+    await entered.promise;
+    // Settlement in the same millisecond as the post must still miss its snapshot.
+    send.resolve();
+    try {
+      expectCliOk(await late);
+    } finally {
+      release.resolve();
+    }
+    expectCliOk(await post);
+    const runs = (id: string) => host.server.store.routineRuns(id)[0];
+    expect(runs("r1")).toMatchObject({ outcomeState: "handled", outcomeAction: "post" });
+    expect(runs("r2")).toMatchObject({ at: 2000, status: "sent", outcomeState: "pending" });
+  });
   test("an exhausted queued wake stays pending and surfaces overdue", async () => {
     const { host, captainId, as } = await withQueuedWake();
     const row = host.queued.get(captainId)![0]!;

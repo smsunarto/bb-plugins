@@ -26,10 +26,14 @@ export type RoutineDefaultSeed = { defaultKey: string; seededHash: string };
 
 const ROUTINE_COLS = `id, captain_id AS captainId, name, instruction, schedule,
   automation_id AS automationId, created_at AS createdAt, updated_at AS updatedAt,
-  fired_at AS firedAt, delivered_at AS deliveredAt`;
-const ROUTINE_SEED_COLS = `${ROUTINE_COLS}, default_key AS defaultKey, seeded_hash AS seededHash`;
-type RawRoutine = Omit<Routine, "schedule"> & { schedule: string };
-type RawRoutineWithSeed = RawRoutine & { defaultKey: string | null; seededHash: string | null };
+  fired_at AS firedAt, delivered_at AS deliveredAt,origin_default_key AS originDefaultKey,default_key AS defaultKey`;
+const ROUTINE_SEED_COLS = `${ROUTINE_COLS}, seeded_hash AS seededHash`;
+type RawRoutine = Omit<Routine, "schedule"> & {
+  schedule: string;
+  originDefaultKey: string | null;
+  defaultKey: string | null;
+};
+type RawRoutineWithSeed = RawRoutine & { seededHash: string | null };
 
 const CLEANUP_COLS = `key, kind, project_id AS projectId, automation_id AS automationId,
   routine_id AS routineId, last_error AS lastError`;
@@ -48,8 +52,10 @@ type CleanupInput =
   | { kind: "delete"; projectId: string; automationId: string; routineId: string }
   | { kind: "repair"; routineId: string };
 
-const toRoutine = (row: RawRoutine): Routine => ({
+const toRoutine = ({ originDefaultKey, defaultKey, ...row }: RawRoutine): Routine => ({
   ...row,
+  source: originDefaultKey ? "default" : "custom",
+  edited: !!originDefaultKey && !defaultKey,
   schedule: JSON.parse(row.schedule) as Schedule,
 });
 const toCleanup = (r: RawCleanup): Cleanup =>
@@ -158,7 +164,7 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
         `SELECT ${ROUTINE_SEED_COLS} FROM routines WHERE captain_id = ? ORDER BY seq`,
         [captainId],
       ).map(({ defaultKey, seededHash, ...row }) => ({
-        routine: toRoutine(row),
+        routine: toRoutine({ ...row, defaultKey }),
         defaultKey,
         seededHash,
       })),
@@ -224,7 +230,7 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
         );
         if (row === undefined) refuseWith(`no routine ${id}`, "bb captain routine list");
         const { defaultKey: existingKey, seededHash: existingHash, ...baseRow } = row;
-        const current = toRoutine(baseRow);
+        const current = toRoutine({ ...baseRow, defaultKey: existingKey });
         if (patch.name !== undefined) {
           const blockers: Blocker[] = [];
           nameBlocker(get, current.captainId, patch.name, id, blockers);
@@ -251,7 +257,6 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
         return toRoutine(get<RawRoutine>(byIdSql, [id])!);
       })();
     },
-    routineSource: routineSource.bind(null, get),
     deleteRoutine: (id: string): void => deleteRows(db, run, id),
     recordRoutineRun(
       r: Omit<RoutineRun, "id">,
@@ -349,16 +354,5 @@ CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routine
     setCleanupError(key: string, error: string): void {
       run("UPDATE routine_cleanup SET last_error = ? WHERE key = ?", [error, key]);
     },
-  };
-}
-
-function routineSource(get: Ops["get"], id: string) {
-  const row = get<{ origin: string | null; current: string | null }>(
-    "SELECT origin_default_key origin,default_key current FROM routines WHERE id=?",
-    [id],
-  );
-  return {
-    source: row?.origin ? ("default" as const) : ("custom" as const),
-    edited: !!row?.origin && !row.current,
   };
 }

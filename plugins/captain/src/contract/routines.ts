@@ -125,6 +125,8 @@ export type RoutineFields = z.infer<typeof routineFieldsSchema>;
 /** A routine as Captain stores it. Enabled, next and last run come from Automations. */
 export const routineSchema = routineFieldsSchema
   .extend({
+    source: z.enum(["default", "custom"]).optional(),
+    edited: z.boolean().optional(),
     /** Short, like asks: `r3`. */
     id: z.string().regex(/^r\d+$/u),
     captainId: z.string().min(1),
@@ -275,8 +277,6 @@ function pad(value: number): string {
 /** A routine with its live schedule state; `automation` is null when Automations did not answer. */
 export const routineViewSchema = routineSchema
   .extend({
-    source: z.enum(["default", "custom"]).optional(),
-    edited: z.boolean().optional(),
     drivePreview: z.string().optional(),
     /** The schedule in words. */
     when: z.string(),
