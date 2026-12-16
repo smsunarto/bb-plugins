@@ -104,27 +104,36 @@ export function outcomes(db: Database, native: boolean) {
         [owner, at],
       ).map((row) => row.id);
     },
-    handleOutcome(
+    handleReports(
       owner: string,
       action: string,
       at: number,
-      task?: string,
+      tasks?: readonly string[],
       thread?: string,
       key?: string,
-      dequeued: readonly string[] = [],
     ) {
-      const reportsChanged =
-        task || key
-          ? run(
-              `UPDATE crew_reports SET outcome_state='handled',outcome_action=?,outcome_at=? WHERE ${reports} AND ${pending} AND ${task ? idColumn : keyColumn}=? AND (? IS NULL OR thread_id=?)`,
-              [action, at, owner, task ?? key?.toUpperCase(), thread ?? null, thread ?? null],
-            ).changes
-          : 0;
-      const runsChanged = run(
+      if (!tasks?.length && !key) return 0;
+      const target = tasks?.length ? `${idColumn} ${IN_IDS}` : `${keyColumn}=?`;
+      return run(
+        `UPDATE crew_reports SET outcome_state='handled',outcome_action=?,outcome_at=?
+         WHERE ${reports} AND ${pending} AND coalesce(delivery_updated_at,created_at)<=?
+         AND ${target} AND (? IS NULL OR thread_id=?)`,
+        [
+          action,
+          at,
+          owner,
+          at,
+          tasks?.length ? idList(tasks) : key?.toUpperCase(),
+          thread ?? null,
+          thread ?? null,
+        ],
+      ).changes;
+    },
+    handleRoutineRuns(owner: string, action: string, at: number, dequeued: readonly string[]) {
+      return run(
         `UPDATE routine_runs SET outcome_state='handled',outcome_action=?,outcome_at=? WHERE ${runs} AND ${pending} AND at<=? AND (status='sent' OR (status='queued' AND wake_id ${IN_IDS}))`,
         [action, at, owner, at, idList(dequeued)],
       ).changes;
-      return reportsChanged + runsChanged;
     },
     ackOutcome(owner: string, kind: Kind, id: string, note: string | null, at: number) {
       const filter = where(kind),

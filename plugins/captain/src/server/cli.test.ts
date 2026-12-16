@@ -1,3 +1,4 @@
+import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -7,6 +8,7 @@ import { parseDuration } from "./commands/routine.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import {
   captainHost,
+  deferred,
   captainSession,
   expectCliFail,
   expectCliOk,
@@ -541,6 +543,82 @@ describe("bb captain routine", () => {
       outcomeAction: "post",
     });
   });
+  async function withQueuedWake() {
+    const session = await routineCli();
+    const { host, captainId, addRoutine, fire } = session;
+    host.busy.add(captainId);
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    return session;
+  }
+
+  test("an exhausted queued wake stays pending and surfaces overdue", async () => {
+    const { host, captainId, as } = await withQueuedWake();
+    const row = host.queued.get(captainId)![0]!;
+    row.state = "failed_exhausted";
+    host.busy.delete(captainId);
+    expectCliOk(await as(["post", "Unrelated", "--kind", "result"]));
+    const run = host.server.store.routineRuns("r1")[0]!;
+    expect(run.outcomeState).toBe("pending");
+    host.setNow(run.at + OBLIGATION_OVERDUE_MS + 1);
+    await host.server.check.pass();
+    expect(host.server.store.surfacedObligations(captainId, host.now())).toMatchObject([
+      { kind: "routine", id: run.wakeId },
+    ]);
+  });
+
+  test("a report delivered during a queue read stays pending", async () => {
+    const { host, as, run, dispatch, captainId, addRoutine, fire } = await routineCli();
+    const key = "BBPLUGINS-1";
+    host.addTask(key);
+    const crew = await dispatch(key);
+    const report = (body: string) => run(["report", key, "--body", "Final: " + body], crew);
+    expectCliOk(await report("Before"));
+    host.busy.add(captainId);
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    const entered = deferred(),
+      release = deferred();
+    host.harness.sdk.stub("threads.queuedMessages.list", async () => {
+      entered.resolve();
+      await release.promise;
+      return [];
+    });
+    const reports = () =>
+      host.server.store
+        .pendingObligations(captainId, host.now())
+        .filter((row) => row.kind === "report");
+    expect(reports()).toHaveLength(1);
+    const post = as(["post", "Earlier action", "--kind", "result", "--task", key]);
+    await entered.promise;
+    const before = reports();
+    host.setNow(host.now() + 1);
+    try {
+      expectCliOk(await report("During"));
+    } finally {
+      release.resolve();
+    }
+    expectCliOk(await post);
+    expect(reports()).toMatchObject([{ since: host.now() }]);
+    expect(before).toEqual([]);
+  });
+
+  test("a multi-task tell reads the routine queue only once", async () => {
+    const { host, as, dispatch, addRoutine, fire, captainId } = await routineCli();
+    const first = host.addTask("BBPLUGINS-1");
+    const second = host.addTask("BBPLUGINS-2");
+    const crew = await dispatch(first.key);
+    host.attach(second.id, crew, "Implement");
+    host.busy.add(captainId);
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    const calls = () => host.sdkCalls("threads.queuedMessages.list").length;
+    const before = calls();
+    expectCliOk(await as(["tell", crew, "--message", "Continue"]));
+    expect(host.server.store.issueThreadsOf([crew])).toHaveLength(2);
+    expect(calls() - before).toBe(1);
+  });
+
   test("only dequeued wakes are handled by the next durable action", async () => {
     const { host, captainId, addRoutine, fire, as } = await routineCli();
     host.busy.add(captainId);

@@ -356,11 +356,13 @@ async function tellMember(
   // A rule broadcast owes no report; any other tell does, from now.
   if (rule === null) {
     markReportDue(deps, captain.threadId, member);
-    const at = deps.now();
-    await Promise.all(
-      member.rows.map(({ task }) =>
-        recordOutcome(deps, captain.threadId, "tell", at, task.id, member.thread.id),
-      ),
+    await recordOutcome(
+      deps,
+      captain.threadId,
+      "tell",
+      deps.now(),
+      member.rows.map(({ task }) => task.id),
+      member.thread.id,
     );
   }
   const extras = [

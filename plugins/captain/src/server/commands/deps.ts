@@ -10,7 +10,7 @@ import type { Notes } from "../notes.ts";
 import { Refusal, refuseWith } from "../output.ts";
 import type { Captain, Registry } from "../registry.ts";
 import { withDeadline, errorMessage } from "../deadline.ts";
-import { PENDING_QUEUE_STATES, type Routines } from "../routines.ts";
+import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
 import type { Store } from "../store.ts";
@@ -161,7 +161,7 @@ async function dequeuedWakes(deps: CommandDeps, owner: string, candidates: strin
     );
     const waiting = new Set<string>();
     for (const row of rows) {
-      if (!PENDING_QUEUE_STATES.has(row.state)) continue;
+      // Delivered messages disappear. Even failed_exhausted rows still represent undelivered wakes.
       for (const part of row.content) {
         if (part.type !== "text") continue;
         const id = /^\[captain\] routine [^\n]* · run (\S+)(?:\n|$)/u.exec(part.text)?.[1];
@@ -181,12 +181,16 @@ export async function recordOutcome(
   owner: string,
   action: string,
   at: number,
-  task?: string,
+  task?: string | readonly string[],
   thread?: string,
   key?: string,
 ) {
+  // Resolve only reports delivered by this action's timestamp, before yielding to the SDK.
+  const tasks = typeof task === "string" ? [task] : task;
+  if (deps.store.handleReports(owner, action, at, tasks, thread, key))
+    deps.bb.rpc.experimental_invalidate([crewTag(owner)]);
   const candidates = deps.store.pendingQueuedWakeIds(owner, at);
   const dequeued = candidates.length ? await dequeuedWakes(deps, owner, candidates) : [];
-  if (deps.store.handleOutcome(owner, action, at, task, thread, key, dequeued))
+  if (deps.store.handleRoutineRuns(owner, action, at, dequeued))
     deps.bb.rpc.experimental_invalidate([crewTag(owner), routinesTag(owner)]);
 }
