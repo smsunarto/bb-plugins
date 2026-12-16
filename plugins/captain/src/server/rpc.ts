@@ -1,3 +1,4 @@
+import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { z } from "zod";
 import { parseColumn } from "./store/references.ts";
 import { previewFile } from "./report-files.ts";
@@ -216,9 +217,7 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
           mode: "queue-if-active",
           input: [{ type: "text", text, mentions: [] }],
         });
-      } catch (error) {
-        deps.store.failRetry(captainId, kind, id);
-        throw error;
+        deps.store.confirmRetry(captainId, kind, id, deps.now());
       } finally {
         bb.rpc.experimental_invalidate([crewTag(captainId)]);
       }
@@ -578,6 +577,10 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
           if (pending !== null) own = pending;
           return [
             own,
+            deps.store.overdueRetryCount(
+              captainId,
+              deps.now() - (deps.obligationOverdueMs ?? OBLIGATION_OVERDUE_MS),
+            ),
             ...threads.map(
               (thread) =>
                 `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}`,

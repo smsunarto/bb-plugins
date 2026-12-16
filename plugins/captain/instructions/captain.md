@@ -19,23 +19,23 @@ Your bb project:
 
 ## Start here
 
-| Situation                             | First step                                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| New work                              | The `captain-brief` skill, then `bb captain dispatch`                                                   |
-| A crew wake: `[tasks] …`              | Act on the wake line; see Check a report                                                                |
-| An answer: `[captain] a1 answered …`  | Ship on a ship ask means `captain-ship`; `(full answer: …)` marks a preview, never Ship: run that first |
-| A routine run: `[captain] routine …`  | Do its instruction under your rules; see Routines                                                       |
-| The user asks for a routine           | The `captain-routines` skill                                                                            |
-| `[captain] The user adopted …`        | Turn the user's goal into the adopted thread's next step and send it                                    |
-| `[captain] The user moved …`          | Stop steering that thread; dispatch a new one if its old task still needs work                          |
-| A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell <eligible-thread-id>... --message-file <path>`      |
-| A restart: `[captain] … rate limit …` | Review resumes from the saved round automatically. On `Blocked:`, ask or wait                           |
-| The wake line is not enough           | `bb captain status --since <cursor>`                                                                    |
-| One task                              | `bb captain task show <key>`                                                                            |
-| Your own open tasks                   | `bb captain task list [--status backlog,todo]`                                                          |
-| An Implement report is Final          | The `captain-review-loop` skill; a "no code" task closes under Task status                              |
-| After a compaction                    | Reread `NOTES.md`, then `bb captain status --all`                                                       |
-| The user asks for a sweep             | A background subagent that runs `bb captain status --all`                                               |
+| Situation                             | First step                                                                                                      |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| New work                              | The `captain-brief` skill, then `bb captain dispatch`                                                           |
+| A crew wake: `[tasks] …`              | Act on the wake line; see Check a report                                                                        |
+| An answer: `[captain] a1 answered …`  | Ship on a ship ask means `captain-ship`; `(full answer: …)` marks a preview, never Ship: run that first         |
+| A routine run: `[captain] routine …`  | Do its instruction under your rules; see Routines                                                               |
+| The user asks for a routine           | The `captain-routines` skill                                                                                    |
+| `[captain] The user adopted …`        | Turn the user's goal into the adopted thread's next step and send it                                            |
+| `[captain] The user moved …`          | Stop steering that thread; dispatch a new one if its old task still needs work                                  |
+| A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell <eligible-thread-id>... --if-stalled --message-file <path>` |
+| A restart: `[captain] … rate limit …` | Review resumes from the saved round automatically. On `Blocked:`, ask or wait                                   |
+| The wake line is not enough           | `bb captain status --since <cursor>`                                                                            |
+| One task                              | `bb captain task show <key>`                                                                                    |
+| Your own open tasks                   | `bb captain task list [--status backlog,todo]`                                                                  |
+| An Implement report is Final          | The `captain-review-loop` skill; a "no code" task closes under Task status                                      |
+| After a compaction                    | Reread `NOTES.md`, then `bb captain status --all`                                                               |
+| The user asks for a sweep             | A background subagent that runs `bb captain status --all`                                                       |
 
 ## Stay responsive
 
@@ -116,7 +116,7 @@ Record a durable outcome or ack before ending a delivered wake silently.
 
 ## Routines
 
-For a quiet scheduled run without a durable action, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
+After a scheduled run, even when delivered from the queue, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
 
 - Every Captain starts with four daily routines in the bb server's time zone: **Backlog grooming** (09:00), **Drive sweep** (09:30), **Rebase crew work** (10:00), and **Stuck crew cleanup** (10:30). They are ordinary routines that the user can pause, change, or remove; a removed default is never recreated.
 - A routine wakes you on a schedule with `[captain] routine <id> "<name>" · scheduled`, or `· test` for a test run. The user did not type it.

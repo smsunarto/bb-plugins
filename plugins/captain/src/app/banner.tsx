@@ -952,39 +952,58 @@ const isQueueEmptyReady = (r: QueueReads) =>
   (r.crewReady && r.notesReady && !r.tasksLoading);
 
 export function RelatedNotes({
+  captainId,
   item,
   dismiss,
 }: {
+  captainId: string;
   item: QueueItem;
   dismiss: (note: QueueItem) => void;
 }) {
-  if (!item.related?.length) return null;
+  const see = useSeeNote(captainId);
+  const notes = item.related;
+  if (!notes?.length) return null;
   return (
-    <details className="col-span-full min-w-0 text-xs">
+    <details
+      key={item.key}
+      className="col-span-full min-w-0 text-xs"
+      onToggle={(event) => {
+        if (event.currentTarget.open) notes.forEach(see);
+      }}
+    >
       <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
-        {deliveryLabel(item)} · {item.related.length} related{" "}
-        {item.related.length === 1 ? "note" : "notes"}
+        {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
       </summary>
-      {item.related.map((note) => (
-        <div className="flex min-w-0 items-center gap-2" key={note.key}>
-          <span
-            className="min-w-0 flex-1 truncate"
-            title={note.noteKind + " · " + note.text + " " + note.detail}
-          >
-            {note.noteKind} · {note.text}
-          </span>
-          <button
-            className="min-h-11 min-w-11 shrink-0"
-            type="button"
-            onClick={() => dismiss(note)}
-          >
-            Dismiss
-          </button>
+      {notes.map((note) => (
+        <div className="flex min-w-0 flex-col gap-2 py-2" key={note.key}>
+          <details className="min-w-0">
+            <summary
+              className="min-h-11 cursor-pointer truncate font-medium leading-[44px]"
+              title={note.noteKind + " · " + note.text}
+            >
+              {note.noteKind} · {note.text}
+            </summary>
+            <p data-captain-prose="" className="m-0 [overflow-wrap:anywhere]">
+              {note.text}
+            </p>
+          </details>
+          {note.detail ? (
+            <div data-captain-prose="" className="min-w-0 [overflow-wrap:anywhere]">
+              <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
+            </div>
+          ) : null}
+          <NoteFooter
+            captainId={captainId}
+            item={note}
+            onDismiss={() => dismiss(note)}
+            onJump={() => see(note)}
+          />
         </div>
       ))}
     </details>
   );
 }
+
 function Queue(props: {
   captainId: string;
   items: readonly QueueItem[];
@@ -1112,7 +1131,7 @@ function Queue(props: {
           )}
         />
         <Heading model={activeModel} reads={reads} onToggleGone={onToggleGone} />
-        <RelatedNotes item={activeModel.item} dismiss={dismissal.dismiss} />
+        <RelatedNotes captainId={captainId} item={activeModel.item} dismiss={dismissal.dismiss} />
         <QueueBody model={activeModel} onToggleGone={onToggleGone} />
         <QueueAskFooter
           model={activeModel}

@@ -232,10 +232,19 @@ const ADOPT_OPTS: AdoptOptions = {
 
 const grouped = {
   asks: [
-    { ...decision, task: F.KEY },
-    { ...decision, id: "a789", key: "ask:a789", task: F.KEY, text: "Second decision" },
+    { ...decision, task: LONG_TASK_KEY },
+    { ...decision, id: "a789", key: "ask:a789", task: LONG_TASK_KEY, text: "Second decision" },
   ],
-  notes: [{ ...F.note("n22", "result"), task: F.KEY }],
+  notes: [
+    {
+      ...F.note("n22", "result"),
+      task: LONG_TASK_KEY,
+      messageSeq: 42,
+      captainProjectId: "proj_plugins",
+      evidence: [{ token: "proof", id: "file" }],
+      detail: "The review passed. See the attached evidence for the complete result.",
+    },
+  ],
 };
 const expandNotes = async () => {
   await shows(/related note/u);
@@ -427,7 +436,7 @@ const SURFACES: Surface[] = [
             routineId: ROUTINES[0]!.id,
             trigger: "test",
             automationRunId: "arun_2",
-            status: "sent",
+            status: "queued",
             reason: null,
             at: F.NOW,
             outcomeState: "acked",

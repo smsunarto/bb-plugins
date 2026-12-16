@@ -107,19 +107,21 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
         const execute = async () => {
           let r = deps.store.reviewRound(captain.threadId, t.id);
           if (!r) refuseWith("missing review round", "dispatch Review first");
+          const original = JSON.stringify(r);
           if (action === "rescope") {
             const reason = options.reason?.trim();
             if (!reason) refuseWith("missing rescope reason", "pass --reason");
             const next = await advanceRound(deps, captain, t, r, reason);
-            if (next !== r) r = deps.store.saveRound(next, deps.now());
+            r = next;
           } else if (action === "update") {
             if (options.head?.toLowerCase() !== r.currentSha)
               refuseWith("review head mismatch", "pass --head " + r.currentSha);
             applyPatch(r, options.data ?? "");
-            r = deps.store.saveRound(r, deps.now());
           }
-          if (action !== "show")
+          if (action !== "show" && original !== JSON.stringify(r)) {
+            r = deps.store.saveRound(r, deps.now());
             recordOutcome(deps, captain.threadId, "round " + action, deps.now(), t.id);
+          }
           return render(
             [{ id: t.key, ok: true, state: action, detail: JSON.stringify(r), data: r }],
             options.json,

@@ -447,7 +447,7 @@ export async function openAsk(
   deps: CommandDeps,
   captain: Captain,
   draft: AskDraft,
-): Promise<{ item: Item; notes: string[] }> {
+): Promise<{ item: Item; notes: string[]; changed: boolean }> {
   const { ask: initial, existing, task, options } = recordAskAndComment(deps, captain, draft);
   let ask = initial;
   // A rerun of an open ask takes each half of the action it names; see `mergeAction`.
@@ -484,7 +484,11 @@ export async function openAsk(
     else notes.push(`warning: ${warning}`);
   }
   notes.push(...openAskNotes(deps, ask, existing, options, draft));
-  return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
+  return {
+    item: askItem(ask, existing === null ? "open" : "exists"),
+    notes,
+    changed: existing === null || ask !== initial,
+  };
 }
 
 /**

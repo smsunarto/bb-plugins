@@ -1,3 +1,4 @@
+import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { foldClaimedSecrets, type SecretStepState } from "../contract/steps.ts";
 import { secretStepStates } from "./secret-steps.ts";
 import {
@@ -47,7 +48,10 @@ import { refuseWith } from "./output.ts";
  * attempts for answers. Order is the app's, in `contract/queue.ts`.
  */
 
-export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "registry" | "issues" | "now">;
+export type QueueDeps = Pick<
+  CommandDeps,
+  "obligationOverdueMs" | "bb" | "store" | "notes" | "registry" | "issues" | "now"
+>;
 
 /** bb's own reads for the banner; a hung read must not hold the card. */
 export const READ_DEADLINE_MS = 8_000;
@@ -149,23 +153,21 @@ const healthItem = (
 ): HealthItem => ({ kind: "health", key, ...fields, ...deps.store.noticeDefer(key) });
 
 function overdueItems(deps: QueueDeps, captainId: string, now: number) {
-  const items: HealthItem[] = [];
-  for (const row of deps.store.pendingObligations(captainId, now)) {
-    const key = NOTICE.obligationHealth(row.kind, row.id);
-    if (deps.store.noticeSentAt(key) !== null)
-      items.push(
-        healthItem(deps, key, {
-          title: `${row.retryFailed ? "Retry unconfirmed" : "Overdue"} ${row.kind} · ${row.label}`,
-          detail: "Delivered without a recorded outcome · " + row.id,
-          task: row.kind === "report" ? row.label : null,
-          since: row.since,
-          action: row.retryFailed
-            ? { kind: "open-thread", threadId: captainId }
-            : { kind: "retry-obligation", obligationKind: row.kind, obligationId: row.id },
-        }),
-      );
-  }
-  return items;
+  const before = now - (deps.obligationOverdueMs ?? OBLIGATION_OVERDUE_MS);
+  return deps.store.surfacedObligations(captainId, before).map((row): HealthItem => ({
+    kind: "health",
+    key: row.key,
+    snoozedUntil: row.snoozedUntil,
+    skipOrder: row.skipOrder,
+    title: `${row.retriedAt !== null && row.confirmedAt === null ? "Retry unconfirmed" : "Overdue"} ${row.kind} · ${row.label}`,
+    detail: "Delivered without a recorded outcome · " + row.id,
+    task: row.kind === "report" ? row.label : null,
+    since: row.since,
+    action:
+      row.retriedAt !== null
+        ? { kind: "open-thread", threadId: captainId }
+        : { kind: "retry-obligation", obligationKind: row.kind, obligationId: row.id },
+  }));
 }
 /** Open asks, and answered ones until the Captain has them: from `data.db` alone. */
 export function askItems(
@@ -279,7 +281,7 @@ export async function crewRead(
     ? await collectTaskSessions(deps, captainId, members, now, signal)
     : { needing: new Map<string, SessionNeed>(), sessions: new Map<string, ThreadSessions>() };
   const items: (BlockedItem | HealthItem)[] = [];
-  items.push(...overdueItems(deps, captainId, now));
+
   const taskSessions: TaskSession[] = [];
   if (own?.status === "error")
     items.push(
@@ -341,7 +343,10 @@ export async function crewRead(
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
   // Hidden after the secret steps read, so a step still finds its bound request.
   return {
-    items: items.filter((item) => !deps.store.noticeDismissed(item.key)),
+    items: [
+      ...overdueItems(deps, captainId, now),
+      ...items.filter((item) => !deps.store.noticeDismissed(item.key)),
+    ],
     sessions: taskSessions,
     secretSteps,
   };

@@ -13,15 +13,17 @@ export function ackCommand(deps: CommandDeps) {
     options: { ...CAPTAIN_JSON_OPTIONS, note: { type: "string", description: "Outcome details" } },
     run: ({ positionals: { kind, id }, options }, ctx) =>
       runCaptainCommand(deps, "captain ack", ctx, options, async ({ captain: { threadId } }) => {
-        if (
-          (kind !== "report" && kind !== "routine") ||
-          !deps.store.ackOutcome(threadId, kind, id, options.note ?? null, deps.now())
-        )
+        const changed =
+          kind === "report" || kind === "routine"
+            ? deps.store.ackOutcome(threadId, kind, id, options.note ?? null, deps.now())
+            : null;
+        if (changed === null)
           refuseWith(
             "No matching delivered wake",
             "Use the report token or routine run ID for this Captain",
           );
-        deps.bb.rpc.experimental_invalidate([crewTag(threadId), routinesTag(threadId)]);
+        if (changed)
+          deps.bb.rpc.experimental_invalidate([crewTag(threadId), routinesTag(threadId)]);
         return render([{ id, ok: true, state: "resolved" }], options.json);
       }),
   });

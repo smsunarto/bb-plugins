@@ -381,3 +381,19 @@ test.each([false, true])(
     expect(inputsOf("reportPreviewResult")).toHaveLength(1);
   },
 );
+
+test("opening grouped notes records seen once and preserves detail, jump and evidence", async () => {
+  const { slot, inputsOf, card } = await render(
+    [{ ...decision, task: "BBP-12" }],
+    [{ ...answer, task: "BBP-12", evidence: [{ token: "one", id: "file" }] }],
+  );
+  const summary = await slot.findByText(/related note/u);
+  fireEvent.click(summary);
+  await expectSeen(inputsOf, "n1");
+  U.hasText(card, "Tasks reads use one index");
+  expect(await slot.findByRole("button", { name: "Preview evidence" })).toBeTruthy();
+  expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
+  fireEvent.click(summary);
+  fireEvent.click(summary);
+  await expectSeen(inputsOf, "n1");
+});

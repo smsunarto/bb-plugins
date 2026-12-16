@@ -541,25 +541,37 @@ describe("bb captain routine", () => {
       outcomeAction: "post",
     });
   });
-  test("run wakes the Captain at once and records a test run", async () => {
-    const { host, r, addRoutine, fire, as } = await routineCli();
-    await addRoutine("Sweep", "--cron", "0 9 * * *");
-    // The stored script: the fired automation calls the hidden command, with no thread.
-    host.automations.onRun = async (row, runId) => {
-      await fire(row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? "", row.id, ["--run", runId]);
-    };
-    await ok(r(["run", "r1"]), /^r1 {2}running {2}"Sweep" {2}test run arun_\d+ started/u);
-    await expect
-      .poll(() => host.sent.filter((m) => m.text.startsWith("[captain] routine r1")).length)
-      .toBe(1);
-    expect(host.server.store.routineRuns("r1")).toMatchObject([
-      { trigger: "test", status: "sent" },
-    ]);
-    const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
-    expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
-    expect((await r(["show", "r1", "--runs"])).stdout).toContain("Reviewed queue");
-    expect((await r(["list", "--json"])).stdout).toContain("Reviewed queue");
-  });
+  test.each(["sent", "queued"])(
+    "%s test wake records an explicit result after an unrelated post",
+    async (mode) => {
+      const { host, r, addRoutine, fire, as, captainId } = await routineCli();
+      if (mode === "queued") host.busy.add(captainId);
+      await addRoutine("Sweep", "--cron", "0 9 * * *");
+      // The stored script: the fired automation calls the hidden command, with no thread.
+      host.automations.onRun = async (row, runId) => {
+        await fire(row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? "", row.id, ["--run", runId]);
+      };
+      await ok(r(["run", "r1"]), /^r1 {2}running {2}"Sweep" {2}test run arun_\d+ started/u);
+      await expect
+        .poll(() => host.sent.filter((m) => m.text.startsWith("[captain] routine r1")).length)
+        .toBe(1);
+      expect(host.server.store.routineRuns("r1")).toMatchObject([
+        { trigger: "test", status: mode },
+      ]);
+      expectCliOk(await as(["post", "Prior turn", "--kind", "result"]));
+      expect(host.server.store.routineRuns("r1")[0]?.outcomeState).toBe(
+        mode === "queued" ? "pending" : "handled",
+      );
+      const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
+      expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
+      const saved = host.server.store.routineRuns("r1")[0]!;
+      host.setNow(host.now() + 1000);
+      expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
+      expect(host.server.store.routineRuns("r1")[0]).toEqual(saved);
+      expect((await r(["show", "r1", "--runs"])).stdout).toContain("Reviewed queue");
+      expect((await r(["list", "--json"])).stdout).toContain("Reviewed queue");
+    },
+  );
 
   test.each([
     [

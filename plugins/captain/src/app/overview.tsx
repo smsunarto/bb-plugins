@@ -614,7 +614,7 @@ function AskRow({
           )}
         </button>
       </Item>
-      <RelatedNotes item={item} dismiss={dismiss} />
+      <RelatedNotes captainId={captainId} item={item} dismiss={dismiss} />
       {open ? (
         <Answer dismiss={() => dismiss(item)} id={panel} captainId={captainId} item={item} />
       ) : null}

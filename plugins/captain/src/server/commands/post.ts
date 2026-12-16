@@ -95,15 +95,16 @@ export function postCommand(deps: CommandDeps) {
           detail,
           ...action,
         });
-        recordOutcome(
-          deps,
-          captain.threadId,
-          "post",
-          deps.now(),
-          task?.id,
-          undefined,
-          input.options.task,
-        );
+        if (state !== "exists")
+          recordOutcome(
+            deps,
+            captain.threadId,
+            "post",
+            deps.now(),
+            task?.id,
+            undefined,
+            input.options.task,
+          );
         return render([noteCliItem(note, state)], input.options.json);
       });
     },

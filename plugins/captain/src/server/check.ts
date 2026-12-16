@@ -1,3 +1,4 @@
+import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { ANSWER_MAX_ATTEMPTS, deliverAnswer, postAnsweredComment } from "./asks.ts";
 import { isNotFound } from "./audience.ts";
@@ -21,7 +22,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { crewTag } from "../contract/rpc.ts";
-import { age, crewState } from "./status.ts";
+import { age, eligibleStall } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import { liveStatusFromThread, type CrewRow } from "./issues.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
@@ -423,11 +424,7 @@ function collectStalls(
     const due = member.crewRole?.reportDueSince ?? null;
     if (due === null) continue;
     const key = NOTICE.stall(member.thread.id, due);
-    if (
-      crewState(member, now) !== "stalled" ||
-      member.thread.hasPendingInteraction ||
-      member.rows.some((r) => deps.store.openAsksOnTask(deps.store.taskRef(r.task)).length)
-    ) {
+    if (!eligibleStall(deps.store, member, now)) {
       // Seen moving again before its wake: the next stall starts a fresh clock.
       cleared.push(key);
       continue;
@@ -495,9 +492,7 @@ async function surfaceOverdue(
   now: number,
   overdueMs: number,
 ) {
-  const overdue = deps.store
-    .pendingObligations(captain.threadId, now - overdueMs)
-    .filter((r) => deps.store.noticeSentAt(NOTICE.obligationHealth(r.kind, r.id)) === null);
+  const overdue = deps.store.unsurfacedObligations(captain.threadId, now - overdueMs);
   if (overdue.length) {
     const own = await deps.bb.sdk.threads.get({ threadId: captain.threadId, signal });
     signal.throwIfAborted();
@@ -506,7 +501,7 @@ async function surfaceOverdue(
       !(await readInteractions(deps, [captain.threadId], signal)).get(captain.threadId)?.length
     ) {
       signal.throwIfAborted();
-      for (const r of overdue) deps.store.claimNotice(NOTICE.obligationHealth(r.kind, r.id), now);
+      for (const r of overdue) deps.store.claimNotice(r.key, now);
       deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
     }
   }
@@ -521,7 +516,7 @@ async function checkCaptain(
   syncWatch: (captainId: string, needed: boolean) => void,
   fallbackOptions?: FallbackOptions,
   reconcileBudgetMs = RECONCILE_BUDGET_MS,
-  overdueMs = 900000,
+  overdueMs = OBLIGATION_OVERDUE_MS,
 ): Promise<{ crew: number }> {
   const now = deps.now();
   await surfaceOverdue(deps, captain, signal, now, overdueMs);

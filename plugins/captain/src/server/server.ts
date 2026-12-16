@@ -40,6 +40,7 @@ export type StartOptions = {
   /** How long the background check gathers pokes before one pass; tests shorten it. */
   pokeDebounceMs?: number;
   /** Override one Captain's background check deadline; tests shorten it. */
+  obligationOverdueMs?: number;
   captainDeadlineMs?: number;
   /** Override fallback check deadlines/budget; tests shorten them. */
   fallbackCheck?: CheckOptions["fallback"];
@@ -123,6 +124,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     files,
     now,
     captainsDir: options.captainsDir ?? join(homedir(), CAPTAINS_FOLDER),
+    obligationOverdueMs: options.obligationOverdueMs,
     wakeCheck: () => check.poke(),
     taskGuard: createTaskGuard(),
     routines,
@@ -130,6 +132,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   };
   const check = createCheck(deps, {
     pokeDebounceMs: options.pokeDebounceMs,
+    obligationOverdueMs: options.obligationOverdueMs,
     captainDeadlineMs: options.captainDeadlineMs,
     fallback: options.fallbackCheck,
   });

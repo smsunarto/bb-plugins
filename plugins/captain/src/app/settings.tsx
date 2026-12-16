@@ -44,8 +44,9 @@ export function CrewModelsSettings() {
   const [draft, setDraft] = useState<Partial<Record<LadderRole, Rung[] | null>>>({});
   const write = (role: LadderRole, rungs: Rung[] | null) =>
     setDraft((d) => ({ ...d, [role]: rungs }));
-  const clear = (role: LadderRole) =>
+  const clear = (role: LadderRole, submitted: Rung[] | null) =>
     setDraft((d) => {
+      if (d[role] !== submitted) return d;
       const next = { ...d };
       delete next[role];
       return next;
@@ -105,7 +106,7 @@ export function CrewModelsSettings() {
                         onClick={() =>
                           void save
                             .mutate({ role, rungs })
-                            .then(() => clear(role))
+                            .then(() => clear(role, rungs))
                             .catch(() => {})
                         }
                       >
@@ -115,7 +116,7 @@ export function CrewModelsSettings() {
                         variant="ghost"
                         className="max-md:min-h-11"
                         disabled={pending}
-                        onClick={() => clear(role)}
+                        onClick={() => clear(role, rungs)}
                       >
                         Cancel
                       </Button>

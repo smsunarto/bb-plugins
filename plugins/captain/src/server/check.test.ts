@@ -112,7 +112,7 @@ describe("the stall wake", () => {
     await noWakeAt(20 * MINUTE);
     await host.reload();
     await noWakeAt(30 * MINUTE);
-    const msg = `[captain] stalled, no report since it fell due: BBPLUGINS-1 ${thread} Implement 15m · steer them with \`bb captain tell ${thread} --message-file <path>\``;
+    const msg = `[captain] stalled, no report since it fell due: BBPLUGINS-1 ${thread} Implement 15m · steer them with \`bb captain tell ${thread} --if-stalled --message-file <path>\``;
     expect(due.woke).toEqual([
       { threadId: expect.any(String), text: msg, mode: "steer-if-active" },
     ]);
@@ -430,4 +430,23 @@ test("pending forms and open asks never enter stall wakes or compatibility tell"
   host.sent.length = 0;
   expect((await as(["tell", "--stalled", "--message", "Report"])).exitCode).toBe(0);
   expect(host.sent).toEqual([]);
+});
+
+test("named stall commands recheck eligibility while intentional tells remain available", async () => {
+  const { host, idleCrew, passAt, as } = await checkHost();
+  const ask = await idleCrew("BBPLUGINS-1"),
+    form = await idleCrew("BBPLUGINS-2");
+  await passAt(100000);
+  expect((await passAt(2000000)).woke[0]?.text).toContain("--if-stalled");
+  host.updateThread(form, { hasPendingInteraction: true });
+  expect((await as(PICK_ONE_ASK)).exitCode).toBe(0);
+  host.sent.length = 0;
+  const nudge = () => as(["tell", ask, form, "--if-stalled", "--message", "Report"]);
+  expect((await nudge()).exitCode).toBe(0);
+  expect(host.sent).toEqual([]);
+  host.updateThread(form, { hasPendingInteraction: false });
+  expect((await nudge()).exitCode).toBe(0);
+  expect(host.sent.map((x) => x.threadId)).toEqual([form]);
+  expect((await as(["tell", ask, "--message", "Intentional"])).exitCode).toBe(0);
+  expect(host.sent.at(-1)?.threadId).toBe(ask);
 });

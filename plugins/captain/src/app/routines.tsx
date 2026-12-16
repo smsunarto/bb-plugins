@@ -811,7 +811,8 @@ function TestOutcome(p: {
     const current = uiStore.get(captainId).tests[routineId];
     if (
       match === undefined ||
-      (match.outcomeState === "pending" &&
+      ((match.outcomeState === "pending" ||
+        (match.outcomeState === "handled" && !match.outcomeDetail)) &&
         (match.status === "queued" || match.status === "sent")) ||
       current?.runId !== runId ||
       current.outcome !== null
