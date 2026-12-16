@@ -31,6 +31,8 @@ export interface GalleryExample {
   readonly variant: string | null;
   /** Shows this example alone; null where it already is. */
   readonly open: (() => void) | null;
+  /** Read this example's missing data again without reloading its neighbours. */
+  readonly retryData?: () => void;
 }
 
 /** What the source is written in: the spec language, or an ```app block's HTML. */

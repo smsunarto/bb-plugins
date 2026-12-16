@@ -368,6 +368,34 @@ describe("reserved sizes", () => {
     expect(storedHeight(`${GALLERY_BLOCK_PREFIX}Metric.ui`, COLUMN)).toBe(150);
   });
 
+  it("holds a failed sample past the height timeout and retries just that example", async () => {
+    vi.useFakeTimers();
+    try {
+      act(() => root.render(<GalleryPanel subPath="Metric" />));
+      await land({ ...SOURCES, "Metric-v03.ui": 'Metric("Orders", Load("data/orders.json"))' });
+      const example = entry("Metric-v03");
+      const retry = [...example.querySelectorAll("button")].find(
+        (button) => button.textContent === "Retry",
+      );
+      const neighbour = entry("Metric").querySelector('[role="group"]');
+      const box = example.querySelector<HTMLElement>('[style*="min-height"]')!;
+      expect(retry).toBeDefined();
+      expect(box.style.minHeight).toBe("150px");
+      act(() => resizeDeliveries.get(box.firstElementChild!)?.(COLUMN, 90));
+      act(() => vi.advanceTimersByTime(5000));
+      expect(box.style.minHeight).toBe("150px");
+      rpc.call.mockResolvedValueOnce({ ok: true, value: "7.8k" });
+      await act(async () => retry!.click());
+      expect(example.textContent).toContain("7.8k");
+      expect(example.textContent).not.toContain("Retry");
+      expect(entry("Metric").querySelector('[role="group"]')).toBe(neighbour);
+      expect(listCalls()).toHaveLength(1);
+      expect(rpc.call.mock.calls.filter(([method]) => method === "gallery_data")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("remembers a settled height only until the example is touched", async () => {
     act(() => root.render(<GalleryPanel subPath="Metric" />));
     await land();

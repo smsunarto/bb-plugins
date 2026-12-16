@@ -221,7 +221,7 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
             <div
               // oxlint-disable-next-line react/no-array-index-key -- options are positional; the same value may repeat.
               key={index}
-              className="relative flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
+              className="relative flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 max-md:py-3 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <RadioGroupItem id={id} value={String(index)} {...keepTyping} className="mt-0.5 shrink-0" />
               <Label htmlFor={id} {...keepTyping} className={cn("flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-sm font-normal leading-5 text-foreground", ROW_TARGET)}>

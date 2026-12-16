@@ -56,10 +56,14 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
  */
 function CodeFrame({ caption, actions, lines, children }: { caption: ReactNode; actions: ReactNode; lines?: number | null; children: ReactNode }) {
   const body = useRef<HTMLDivElement>(null);
-  useCodeHeight(body, lines ?? null);
+  const { holdHeight } = useUiRuntime();
+  useCodeHeight(body, lines ?? null, holdHeight);
   return (
     <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-background">
-      <div className="flex h-8 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
+      <div className={cn(
+        "flex h-8 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground",
+        actions != null && "max-md:h-14 pointer-coarse:h-14",
+      )}>
         <span className="flex min-w-0 items-center gap-2 font-mono">{caption}</span>
         {actions}
       </div>
@@ -70,10 +74,13 @@ function CodeFrame({ caption, actions, lines, children }: { caption: ReactNode; 
   );
 }
 
+// The frame clips its contents. Give each action its own space inside the bar.
+const CODE_ACTION = "max-md:size-11 pointer-coarse:size-11";
+
 function CopyButton({ code }: { code: string }) {
   const { run } = useUiRuntime();
   return (
-    <IconButton label="Copy code" onClick={() => run([{ kind: "action", type: "copy", text: code }])}>
+    <IconButton label="Copy code" className={CODE_ACTION} onClick={() => run([{ kind: "action", type: "copy", text: code }])}>
       <Icon name="Copy" className="size-3.5" />
     </IconButton>
   );
@@ -89,7 +96,7 @@ export function Code({ props }: { props: Props }) {
       caption={<span className="truncate" title={language ?? "code"}>{language ?? "code"}</span>}
       actions={
         <span className="flex shrink-0 items-center gap-1">
-          <ShareActionButton label="Share code" tooltip="Share code" payload={sharePayload} />
+          <ShareActionButton label="Share code" tooltip="Share code" className={CODE_ACTION} payload={sharePayload} />
           <CopyButton code={code} />
         </span>
       }
@@ -166,6 +173,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
           {openFile === null ? null : (
             <IconButton
               label={`Open ${path}`}
+              className={CODE_ACTION}
               onClick={async () => {
                 if (!(await openFile(path, from))) toast.error(`Couldn't open ${path}`);
               }}
@@ -178,6 +186,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
               <ShareActionButton
                 label={`Share ${label}`}
                 tooltip="Share code"
+                className={CODE_ACTION}
                 payload={sharePayload}
               />
               <CopyButton code={shown.code} />

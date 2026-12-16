@@ -78,11 +78,10 @@ function CommitsPanel({ threadId, blockKey, limit }: { threadId: string; blockKe
 /** "3 ahead · 12 behind main": where the branch stands against the default branch. */
 function Divergence({ view }: { view: CommitsView }) {
   return (
-    <span className="flex min-w-0 items-center gap-1 tabular-nums" title={`Against ${view.base}`}>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 tabular-nums" title={`Against ${view.base}`}>
       <span className="shrink-0 whitespace-nowrap">
         <span className="font-medium text-foreground">{formatNumber(view.ahead ?? 0)}</span> ahead
       </span>
-      <span aria-hidden>·</span>
       <span className="shrink-0 whitespace-nowrap">
         <span className="font-medium text-foreground">{formatNumber(view.behind ?? 0)}</span> behind
       </span>
@@ -140,7 +139,7 @@ function CommitRow({ threadId, commit, now }: { threadId: string; commit: Commit
         aria-label={`${commit.subject}, ${commit.shortSha} by ${commit.author}, ${relativeTime(commit.authoredAt, now)}`}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex w-full min-w-0 cursor-pointer items-start gap-2 py-2 pl-2 pr-3 text-left transition-colors duration-150 hover:bg-state-hover",
+          "flex w-full min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 cursor-pointer items-start gap-2 py-2 pl-2 pr-3 text-left transition-colors duration-150 hover:bg-state-hover",
           FOCUS_RING,
         )}
       >
@@ -156,10 +155,10 @@ function CommitRow({ threadId, commit, now }: { threadId: string; commit: Commit
           <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground" title={commit.subject}>
             {commit.subject}
           </span>
-          <span className="flex shrink-0 items-baseline gap-2 text-[11px] leading-4 text-muted-foreground">
-            <span className="font-mono">{commit.shortSha}</span>
+          <span className="flex min-w-0 max-w-full shrink-0 items-baseline gap-2 text-[11px] leading-4 text-muted-foreground">
+            <span className="shrink-0 font-mono">{commit.shortSha}</span>
             <span className="max-w-[10rem] truncate" title={commit.author}>{commit.author}</span>
-            <time dateTime={new Date(commit.authoredAt).toISOString()} title={EXACT_TIME.format(commit.authoredAt)} className="tabular-nums">
+            <time dateTime={new Date(commit.authoredAt).toISOString()} title={EXACT_TIME.format(commit.authoredAt)} className="shrink-0 tabular-nums">
               {relativeTime(commit.authoredAt, now)}
             </time>
           </span>

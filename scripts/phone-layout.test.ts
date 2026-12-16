@@ -141,13 +141,38 @@ describe("phoneLayoutIssues", () => {
 
   test("reports a tap target under 44 px unless a pseudo-element hit area covers it", async () => {
     const issues = await issuesIn(`
-      <style>.hit { position: relative } .hit::after { content: ""; position: absolute; inset: -12px; }</style>
+      <style>.hit { position: relative } .hit::after { content: ""; position: absolute; inset: -13px; }</style>
       <div style="display: flex; gap: 24px; padding: 24px">
         <button class="ghost" style="width: 20px; height: 20px" aria-label="Small"></button>
         <button class="ghost hit" style="width: 20px; height: 20px" aria-label="Expanded"></button>
       </div>`);
     expect(issues).toEqual([
       { kind: "target", element: 'button "Small"', detail: "tap target 20×20 px, under 44×44" },
+    ]);
+  });
+
+  test("counts only the hit area available inside a clipped toolbar", async () => {
+    const issues = await issuesIn(`
+      <style>
+        .bar { display: flex; align-items: center; height: 36px; padding-inline: 16px; overflow-x: auto; }
+        .icon { position: relative; width: 24px; height: 24px; border: 1px solid transparent; }
+        .icon::after { content: ""; position: absolute; inset: -11px; }
+        .inert::after { pointer-events: none; }
+      </style>
+      <div class="bar"><span><button class="icon" aria-label="Clipped"></button></span></div>
+      <div class="bar" style="height: 48px"><button class="icon" aria-label="Fits"></button></div>
+      <div style="display: flex; justify-content: center; width: 32px; overflow: hidden; padding-block: 12px">
+        <button class="icon" aria-label="Narrow"></button>
+      </div>
+      <button class="icon inert" aria-label="Decoration"></button>`);
+    expect(issues.filter((issue) => issue.kind === "target")).toEqual([
+      { kind: "target", element: 'button "Clipped"', detail: "tap target 44×36 px, under 44×44" },
+      { kind: "target", element: 'button "Narrow"', detail: "tap target 32×44 px, under 44×44" },
+      {
+        kind: "target",
+        element: 'button "Decoration"',
+        detail: "tap target 24×24 px, under 44×44",
+      },
     ]);
   });
 

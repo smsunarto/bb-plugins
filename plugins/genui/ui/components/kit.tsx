@@ -416,6 +416,7 @@ export function Freshness({
         label={stored ? "Refresh: replace this snapshot with the current state" : "Refresh"}
         tooltip={stored ? "Replace this snapshot with the current state" : "Refresh"}
         disabled={refreshing}
+        className="max-md:size-11 pointer-coarse:size-11"
         onClick={onRefresh}
       >
         {refreshing ? <Spinner /> : <Icon name="RotateCcw" aria-hidden />}
@@ -466,7 +467,7 @@ export function ShowAll({
       variant="ghost"
       size="sm"
       onClick={onClick}
-      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground"
+      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
     >
       Show all {count} {noun}
       <Icon name="ChevronDown" aria-hidden />

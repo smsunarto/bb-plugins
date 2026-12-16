@@ -2,7 +2,6 @@
 // a month Calendar of events. Each keeps its own React state; the pure parts
 // (parsing, date math) live in explain-logic.ts.
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import { Progress as KitProgress } from "@bb-plugins/ui/progress";
 import { Icon as HostIcon } from "@bb-plugins/ui/icon";
@@ -13,7 +12,7 @@ import { NodeKeyContext, questionClosed, sentFor, useAnswers, useUiRuntime } fro
 import { ACCENT, INFO_WASH, isNode, list, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props } from "../values";
 import { ACTION_GLYPHS, actionIntent, sendEffect } from "./action-logic";
 import { Code } from "./code";
-import { CheckMark, ErrorLine } from "./display";
+import { CheckMark, ErrorLine, Prose } from "./display";
 import {
   addMonths,
   daysInMonth,
@@ -69,7 +68,7 @@ const MAX_SEGMENTS = 12;
 function StepContent({ step }: { step: WalkthroughStep }) {
   return (
     <>
-      {step.body === "" ? null : <Markdown content={step.body} className={cn(PROSE, "text-foreground")} />}
+      {step.body === "" ? null : <Prose content={step.body} className={cn(PROSE, "text-foreground")} />}
       {step.code === null ? null : <Code props={{ code: step.code, language: step.language }} />}
     </>
   );

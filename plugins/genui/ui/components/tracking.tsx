@@ -552,7 +552,7 @@ export function Board({ props }: { props: Props }) {
             tabIndex={index === active ? 0 : -1}
             onClick={() => select(index)}
             className={cn(
-              "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs pointer-coarse:h-11 leading-5 transition-colors duration-150",
+              "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs max-md:h-11 pointer-coarse:h-11 leading-5 transition-colors duration-150",
               FOCUS_RING,
               index === active ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "text-muted-foreground hover:text-foreground",
             )}

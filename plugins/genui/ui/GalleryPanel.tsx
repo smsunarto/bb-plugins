@@ -368,6 +368,7 @@ function Example({
   eager: boolean;
 }) {
   const [near, setNear] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const entry = useRef<HTMLDivElement>(null);
   // Only the size it renders at untouched is remembered: an opened Source panel or Details is not its size.
   const touched = useRef(false);
@@ -411,6 +412,7 @@ function Example({
     component: dash === -1 ? name : name.slice(0, dash),
     variant: dash === -1 ? null : name.slice(dash + 1),
     open,
+    retryData: () => setAttempt((previous) => previous + 1),
   };
   const touch = () => {
     touched.current = true;
@@ -426,7 +428,7 @@ function Example({
       onKeyDownCapture={touch}
     >
       {shown ? (
-        <ExampleBody example={example} source={source} width={width} />
+        <ExampleBody key={attempt} example={example} source={source} width={width} />
       ) : ready && !waiting ? null : (
         // Its source is on the way, or it waits its turn on screen: the example's own box, shimmering (the Frame's my-3 margins kept).
         <Skeleton data-gallery-placeholder="" aria-hidden className="my-3 flex-1 rounded-xl" />

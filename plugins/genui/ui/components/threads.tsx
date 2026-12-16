@@ -201,7 +201,7 @@ function ThreadRow({ thread, now }: { thread: ThreadInfo; now: number }) {
         onClick={open}
         title={`Open “${thread.title}”`}
         className={cn(
-          "group/row flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors duration-150 hover:bg-state-hover",
+          "group/row flex w-full min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors duration-150 hover:bg-state-hover",
           FOCUS_RING,
         )}
       >
@@ -275,7 +275,7 @@ function PendingCard({ pending, now, onOpen }: { pending: PendingAsk; now: numbe
           variant="ghost"
           size="sm"
           onClick={onOpen}
-          className="-my-0.5 shrink-0 gap-1 rounded px-1 h-6 py-0 text-xs leading-5 text-foreground [&_[data-icon-root]]:size-3"
+          className="shrink-0 gap-1 rounded px-1 h-6 py-0 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 text-xs leading-5 text-foreground [&_[data-icon-root]]:size-3"
         >
           {PENDING_VERB[pending.kind]}
           <Icon name="ChevronRight" aria-hidden />
@@ -303,12 +303,12 @@ function PendingCard({ pending, now, onOpen }: { pending: PendingAsk; now: numbe
   );
 }
 
-/** The thread's latest message: two lines of plain text; expanded, the message as BB renders it. */
+/** The latest message expands from a single-line preview into BB's Markdown view. */
 function LatestMessage({ threadId, message, onOpen }: { threadId: string; message: LastMessage; onOpen: () => void }) {
   const [expanded, setExpanded] = usePersistedState(`threads:message:${threadId}`, false, (stored) => (typeof stored === "boolean" ? stored : null));
   const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>();
   const preview = useMemo(() => previewText(message.text), [message.text]);
-  const link = "h-auto gap-1 p-0 text-[11px] font-normal leading-4 text-muted-foreground hover:text-foreground [&_[data-icon-root]]:size-3";
+  const link = "h-auto min-w-0 max-w-full gap-1 p-0 max-md:min-h-11 pointer-coarse:min-h-11 text-[11px] font-normal leading-4 text-muted-foreground hover:text-foreground [&_[data-icon-root]]:size-3";
   return (
     <div ref={outer} className={cn("min-w-0", SMOOTH_HEIGHT_CLASS)}>
       <div ref={inner} className="min-w-0 border-l-2 border-border pl-2">
@@ -316,7 +316,7 @@ function LatestMessage({ threadId, message, onOpen }: { threadId: string; messag
           <>
             <Markdown
               content={message.text}
-              className="max-h-80 min-w-0 overflow-y-auto text-[13px] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+              className="max-h-80 min-w-0 overflow-y-auto overscroll-contain text-[13px] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
             />
             <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 text-[11px] leading-4">
               <Button type="button" variant="link" size="sm" aria-expanded onClick={() => setExpanded(false)} className={link}>
@@ -325,26 +325,25 @@ function LatestMessage({ threadId, message, onOpen }: { threadId: string; messag
               </Button>
               {message.truncated ? (
                 <Button type="button" variant="link" size="sm" onClick={onOpen} className={link}>
-                  The message goes on in the thread
+                  <span className="truncate">Open full thread</span>
                   <Icon name="ChevronRight" aria-hidden />
                 </Button>
               ) : null}
             </span>
           </>
         ) : (
-          // The clamped preview is the control: a Button's one-line layout can't clamp two lines.
           <WithTooltip tip="Show the whole message">
-          <button
-            type="button"
-            aria-expanded={false}
-            onClick={() => setExpanded(true)}
-            className={cn("group/message block w-full min-w-0 cursor-pointer rounded-sm text-left", FOCUS_RING)}
-          >
-            <span className="sr-only">Latest message: </span>
-            <span className="line-clamp-2 text-xs leading-[18px] text-muted-foreground transition-colors duration-150 [overflow-wrap:anywhere] group-hover/message:text-foreground">
-              {preview}
-            </span>
-          </button>
+            <button
+              type="button"
+              aria-expanded={false}
+              onClick={() => setExpanded(true)}
+              className={cn("group/message block w-full min-w-0 cursor-pointer rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11", FOCUS_RING)}
+            >
+              <span className="sr-only">Latest message: </span>
+              <span className="block truncate text-xs leading-[18px] text-muted-foreground transition-colors duration-150 group-hover/message:text-foreground" title={preview}>
+                {preview}
+              </span>
+            </button>
           </WithTooltip>
         )}
       </div>

@@ -33,10 +33,10 @@ export type GallerySelection =
 /** Where each index section starts, for the group chips to jump to. */
 export const groupAnchor = (group: ComponentGroup) => `genui-gallery-group-${group}`;
 
-/** The header's icon buttons: 36px, 44px under a finger, with 16px icons. */
-const ICON_BUTTON = "size-9 [@media(pointer:coarse)]:size-11 [&_[data-icon-root]]:size-4";
+/** The header's icon buttons: 36px, 44px on compact or touch layouts, with 16px icons. */
+const ICON_BUTTON = "size-9 max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-4";
 /** The closed search trigger, drawn like the shadcn Input it opens into. */
-const FIELD = "h-9 rounded-md border border-input [@media(pointer:coarse)]:h-11";
+const FIELD = "h-9 rounded-md border border-input max-md:h-11 pointer-coarse:h-11";
 const KBD = "[@media(pointer:coarse)]:hidden";
 /** Space kept between the header and a group heading it scrolls to, or the search list and the screen's bottom. */
 const GAP = 12;
@@ -221,7 +221,7 @@ export function GalleryHeader({
           scrolled ? "border-border" : "border-transparent",
         )}
       >
-        <div ref={topRow} className="flex h-12 items-center gap-1 [@media(pointer:coarse)]:h-14">
+        <div ref={topRow} className="flex h-12 items-center gap-1 max-md:h-14 pointer-coarse:h-14">
           {open ? (
             <>
               <div className="relative min-w-0 flex-1">
@@ -248,7 +248,7 @@ export function GalleryHeader({
                   onKeyDown={onKeyDown}
                   autoComplete="off"
                   spellCheck={false}
-                  className="pl-8 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
+                  className="pl-8 max-md:h-11 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
                 />
               </div>
               <Button
@@ -256,7 +256,7 @@ export function GalleryHeader({
                 variant="ghost"
                 size="sm"
                 onClick={() => close(true)}
-                className="h-9 shrink-0 px-2 text-sm font-normal text-muted-foreground [@media(pointer:coarse)]:h-11"
+                className="h-9 shrink-0 px-2 text-sm font-normal text-muted-foreground max-md:h-11 pointer-coarse:h-11"
               >
                 Cancel
               </Button>
@@ -423,7 +423,7 @@ function ChipRow({ label, chips, activeKey }: { label: string | null; chips: rea
     <nav
       ref={row}
       aria-label={label === null ? "Groups" : `${label} components`}
-      className="relative -mx-5 flex h-10 items-center gap-1 overflow-x-auto px-5 [mask-image:linear-gradient(to_right,transparent,#000_1.25rem,#000_calc(100%-1.25rem),transparent)] [scrollbar-width:none] [@media(pointer:coarse)]:h-12 [&::-webkit-scrollbar]:hidden"
+      className="relative -mx-5 flex h-10 items-center gap-1 overflow-x-auto px-5 [mask-image:linear-gradient(to_right,transparent,#000_1.25rem,#000_calc(100%-1.25rem),transparent)] [scrollbar-width:none] max-md:h-12 pointer-coarse:h-12 [&::-webkit-scrollbar]:hidden"
     >
       {label === null ? null : <span className="shrink-0 pr-1 text-xs text-subtle-foreground @lg:hidden">{label}</span>}
       {chips.map((chip) => (
@@ -436,7 +436,7 @@ function ChipRow({ label, chips, activeKey }: { label: string | null; chips: rea
           aria-current={chip.active ? (label === null ? "location" : "page") : undefined}
           onClick={chip.onClick}
           className={cn(
-            "h-7 shrink-0 rounded-full px-3 font-normal [@media(pointer:coarse)]:h-9",
+            "h-7 shrink-0 rounded-full px-3 font-normal max-md:h-9 pointer-coarse:h-9",
             !chip.active && (chip.muted ? "text-subtle-foreground" : "text-muted-foreground"),
           )}
         >
@@ -512,7 +512,7 @@ function SearchList({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => onOpen(name)}
         className={cn(
-          "flex h-9 cursor-pointer items-center gap-3 rounded-md px-3 text-[13px] [@media(pointer:coarse)]:h-11",
+          "flex h-9 cursor-pointer items-center gap-3 rounded-md px-3 text-[13px] max-md:h-11 pointer-coarse:h-11",
           index === active ? "bg-state-hover" : undefined,
         )}
       >
@@ -531,7 +531,7 @@ function SearchList({
 
   return (
     <div
-      className="absolute inset-x-2 top-12 z-30 flex flex-col overflow-hidden rounded-xl border border-border bg-surface-raised-solid shadow-lg @xl:inset-x-5 [@media(pointer:coarse)]:top-14"
+      className="absolute inset-x-2 top-12 z-30 flex flex-col overflow-hidden rounded-xl border border-border bg-surface-raised-solid shadow-lg @xl:inset-x-5 max-md:top-14 pointer-coarse:top-14"
       style={{ maxHeight: height }}
     >
       <p aria-live="polite" className="sr-only">
@@ -557,7 +557,7 @@ function SearchList({
           options.map(row)
         )}
       </div>
-      <p aria-hidden className="m-0 flex gap-3 border-t border-border px-4 py-2 text-[11px] text-subtle-foreground [@media(pointer:coarse)]:hidden">
+      <p aria-hidden className="m-0 flex gap-3 border-t border-border px-4 py-2 text-[11px] text-subtle-foreground max-md:hidden pointer-coarse:hidden">
         <span>↑↓ move</span>
         <span>Enter open</span>
         <span>Esc close</span>

@@ -256,7 +256,7 @@ export function Tabs({ props }: { props: Props }) {
       onValueChange={(value) => setSelected(Number(value))}
       className="flex min-w-0 flex-col gap-3"
     >
-      <TabsList className="max-w-full justify-start self-start overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <TabsList className="max-w-full justify-start self-start max-md:h-auto pointer-coarse:h-auto overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {Array.from({ length: count }, (_, index) => (
           // Each tab is capped and ends in "…", so a long name never hides the next tab;
           // several tabs still scroll sideways.
@@ -264,7 +264,7 @@ export function Tabs({ props }: { props: Props }) {
             key={index}
             value={String(index)}
             title={labels[index] || undefined}
-            className="max-w-48 shrink-0 text-[13px]"
+            className="max-w-48 flex-none text-[13px] max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11"
           >
             <span className="min-w-0 truncate">{labels[index] || `Tab ${index + 1}`}</span>
           </TabsTrigger>

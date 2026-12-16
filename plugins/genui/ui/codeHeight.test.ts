@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { CodeHeights } from "./codeHeight";
 
 describe("CodeHeights", () => {
+  it("reserves a cold viewer by line count, then follows measured text and padding", () => {
+    const store = new CodeHeights();
+    expect([1, 4, 9, 40].map((lines) => store.placeholder(lines, 384))).toEqual([50, 104, 194, 384]);
+    store.record(1, 54);
+    expect(store.placeholder(1, 384)).toBe(54);
+    store.record(4, 114);
+    expect(store.placeholder(9, 384)).toBe(214);
+  });
+
   it("predicts nothing until it has seen two lengths of code", () => {
     const store = new CodeHeights();
     expect(store.predict(5, 384)).toBeNull();

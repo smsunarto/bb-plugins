@@ -478,7 +478,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                 onClick={() => setRange({ view, start: Math.max(0, range.start - PAGE), end: range.end })}
                 variant="ghost"
                 size="sm"
-                className="sticky left-0 mb-1 h-auto px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
+                className="sticky left-0 mb-1 h-auto max-md:min-h-11 pointer-coarse:min-h-11 px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
               >
                 Show {formatNumber(Math.min(PAGE, earlier))} earlier {Math.min(PAGE, earlier) === 1 ? "line" : "lines"}
                 {earlier > PAGE ? ` (${formatNumber(earlier)} in all)` : ""}
@@ -510,7 +510,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                 onClick={() => setRange({ view, start: range.start, end: end + PAGE >= rows.length ? null : end + PAGE })}
                 variant="ghost"
                 size="sm"
-                className="sticky left-0 mt-1 h-auto px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
+                className="sticky left-0 mt-1 h-auto max-md:min-h-11 pointer-coarse:min-h-11 px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
               >
                 Show {formatNumber(Math.min(PAGE, later))} later {Math.min(PAGE, later) === 1 ? "line" : "lines"}
                 {later > PAGE ? ` (${formatNumber(later)} in all)` : ""}

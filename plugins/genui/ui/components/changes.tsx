@@ -13,6 +13,7 @@ import {
   changeTotals,
   parseChangesTarget,
   parsePathFilter,
+  scopeLabel,
   splitPath,
   type ChangedFile,
   type ChangeKind,
@@ -149,62 +150,50 @@ export function CommitChanges({ threadId, sha }: { threadId: string; sha: string
   );
 }
 
-function Branch({ name }: { name: string }) {
+function Branch({ name, base = false }: { name: string; base?: boolean }) {
   return (
-    <span className="min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground" title={name}>
+    <span className={cn("min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground", base && "max-w-[40%] shrink-0")} title={name}>
       {name}
     </span>
   );
 }
 
 function TargetHeading({ target }: { target: ChangesTarget }) {
+  const label = target.kind === "uncommitted" ? "Uncommitted changes" : target.kind === "commit" ? `Commit ${target.sha.slice(0, 7)}` : "Changes";
   return (
     <span className="flex min-w-0 items-center gap-1">
       <Icon name="FileDiff" aria-hidden className="size-3.5 shrink-0" />
-      <span className="font-medium text-foreground">
-        {target.kind === "uncommitted" ? "Uncommitted changes" : target.kind === "commit" ? `Commit ${target.sha.slice(0, 7)}` : "Changes"}
-      </span>
+      <span className="min-w-0 truncate font-medium text-foreground" title={label}>{label}</span>
     </span>
   );
 }
 
-/** "feat/x vs main · incl. uncommitted", "uncommitted on main", "commit a1b2c3d Subject". */
-function ScopeHeading({ scope }: { scope: ChangesScope }) {
-  let body: ReactNode;
+function ScopeName({ scope }: { scope: ChangesScope }) {
   switch (scope.kind) {
     case "branch": {
       const name = scope.branch ?? (scope.head === null ? "HEAD" : `detached ${scope.head}`);
-      body = scope.onBase ? (
-        <>
-          <Branch name={name} />
-          <span className="shrink-0">uncommitted</span>
-        </>
-      ) : (
+      return scope.onBase ? <Branch name={name} /> : (
         <>
           <Branch name={name} />
           <span className="shrink-0">vs</span>
-          <Branch name={scope.base} />
-          <span className="shrink-0">· incl. uncommitted</span>
+          <Branch name={scope.base} base />
         </>
       );
-      break;
     }
     case "uncommitted":
-      body = (
+      return (
         <>
-          <span className="shrink-0 font-medium text-foreground">Uncommitted</span>
+          <span className="min-w-0 truncate font-medium text-foreground">Uncommitted</span>
           {scope.branch === null ? null : (
             <>
               <span className="shrink-0">on</span>
               <Branch name={scope.branch} />
             </>
           )}
-          {scope.unborn ? <span className="shrink-0">· no commits yet</span> : null}
         </>
       );
-      break;
     case "commit":
-      body = (
+      return (
         <>
           <span className="shrink-0 font-mono text-[11.5px] font-medium text-foreground">{scope.sha.slice(0, 7)}</span>
           {scope.subject === null ? null : (
@@ -214,13 +203,22 @@ function ScopeHeading({ scope }: { scope: ChangesScope }) {
           )}
         </>
       );
-      break;
   }
+}
+
+/** Keep the comparison together. The status can move beside the counts when space is tight. */
+function ScopeHeading({ scope }: { scope: ChangesScope }) {
+  const status = scope.kind === "branch"
+    ? scope.onBase ? "Uncommitted" : "Incl. uncommitted"
+    : scope.kind === "uncommitted" && scope.unborn ? "No commits yet" : null;
   return (
-    <span className="flex min-w-0 max-w-full items-center gap-1">
-      <Icon name={scope.kind === "commit" ? "FileDiff" : "GitBranch"} aria-hidden className="size-3.5 shrink-0" />
-      {body}
-    </span>
+    <>
+      <span className="flex min-w-0 max-w-full items-center gap-1" title={scopeLabel(scope)}>
+        <Icon name={scope.kind === "commit" ? "FileDiff" : "GitBranch"} aria-hidden className="size-3.5 shrink-0" />
+        <ScopeName scope={scope} />
+      </span>
+      {status === null ? null : <span className="min-w-0 truncate" title={status}>{status}</span>}
+    </>
   );
 }
 
@@ -229,13 +227,15 @@ function Totals({ view }: { view: ChangesView }) {
   // An empty list says so in its body; "0 files +0 −0" would only repeat it.
   if (totals.files === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1 tabular-nums">
-      <span>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1 tabular-nums">
+      <span className="whitespace-nowrap">
         {formatNumber(totals.files)} file{totals.files === 1 ? "" : "s"}
         {view.filter === null ? "" : ` of ${formatNumber(view.totalFiles)}`}
       </span>
-      <span className="text-success">+{formatNumber(totals.additions)}</span>
-      <span className="text-destructive">−{formatNumber(totals.deletions)}</span>
+      <span className="flex flex-wrap gap-x-1">
+        <span className="text-success">+{formatNumber(totals.additions)}</span>
+        <span className="text-destructive">−{formatNumber(totals.deletions)}</span>
+      </span>
     </span>
   );
 }
@@ -350,7 +350,7 @@ function FileRow({
           aria-controls={`${id}-diff`}
           aria-label={`${file.path}${file.previousPath === null ? "" : ` (from ${file.previousPath})`}, ${CHANGE_LABEL[file.kind].toLowerCase()}${file.untracked ? ", untracked" : ""}, ${counted ? `${file.additions} added, ${file.deletions} removed` : "binary"}`}
           onClick={() => setOpen((value) => !value)}
-          className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-2 min-h-8 py-1 pl-2 pr-1 text-left", FOCUS_RING)}
+          className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-2 min-h-8 py-1 pl-2 pr-1 text-left max-md:min-h-11 pointer-coarse:min-h-11", FOCUS_RING)}
         >
           <Icon
             name="ChevronRight"
@@ -390,7 +390,7 @@ function FileRow({
             onClick={async () => {
               if (!(await openFile(file.path))) toast.error(`Couldn't open ${file.path}`);
             }}
-            className="opacity-70 group-hover/file:opacity-100 focus-visible:opacity-100"
+            className="max-md:size-11 pointer-coarse:size-11 opacity-70 group-hover/file:opacity-100 focus-visible:opacity-100"
           >
             <Icon name="FileText" aria-hidden className="size-3.5" />
           </IconButton>

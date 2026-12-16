@@ -17,7 +17,7 @@ import {
   type TimelineEntry,
   type TreeRow,
 } from "../../core/content-model";
-import { ErrorLine } from "./display";
+import { ErrorLine, Prose } from "./display";
 import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 
 /** A faint wash of the tone behind the note, and the icon that names it. */
@@ -54,9 +54,9 @@ export function Callout({ props }: { props: Props }) {
         className={cn("mt-0.5 size-4 shrink-0", TONE_TEXT[toneName] || "text-muted-foreground")}
       />
       <div className="flex min-w-0 flex-col gap-1">
-        {title ? <p className="m-0 font-medium text-foreground">{title}</p> : null}
+        {title ? <p className="m-0 truncate font-medium text-foreground" title={title}>{title}</p> : null}
         {body === "" ? null : (
-          <Markdown content={body} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
+          <Prose content={body} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
         )}
       </div>
     </div>

@@ -96,21 +96,43 @@ function painted(style: CSSStyleDeclaration): boolean {
   return opaque(style.backgroundColor) || (edge(style, "Top") && opaque(style.borderTopColor));
 }
 
-/** The control's box, grown by a pseudo-element hit area such as the kit's coarse-pointer buttons draw. */
-function hitBox(element: Element): { width: number; height: number } {
+/** Upper bound on a control's hit area, including the kit's compact ::after. */
+function hitBox(element: Element, root: Element): { width: number; height: number } {
   const rect = element.getBoundingClientRect();
+  const { target } = limits();
+  if (rect.width >= target && rect.height >= target) return rect;
   const after = getComputedStyle(element, "::after");
-  if (after.content === "none" || after.position !== "absolute") return rect;
-  const grow = (side: string) => Math.max(0, -px(side));
-  return {
-    width: rect.width + grow(after.left) + grow(after.right),
-    height: rect.height + grow(after.top) + grow(after.bottom),
-  };
+  if (after.content === "none" || after.position !== "absolute" || after.pointerEvents === "none")
+    return rect;
+  // Insets start at the padding box. The border already counts in rect.
+  const style = getComputedStyle(element);
+  const grow = (inset: string, border: string) => Math.max(0, -px(inset) - px(border));
+  let width =
+    rect.width +
+    grow(after.left, style.borderLeftWidth) +
+    grow(after.right, style.borderRightWidth);
+  let height =
+    rect.height +
+    grow(after.top, style.borderTopWidth) +
+    grow(after.bottom, style.borderBottomWidth);
+  // A scrollable tab strip can reveal a tab off the right edge, but it can
+  // never expose more height than its scrollport. Check capacity, not position.
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const box = getComputedStyle(node);
+    if (box.display !== "contents" && box.display !== "inline") {
+      if (box.overflowX !== "visible")
+        width = Math.min(width, Math.max(rect.width, node.clientWidth));
+      if (box.overflowY !== "visible")
+        height = Math.min(height, Math.max(rect.height, node.clientHeight));
+    }
+    if (node === root || box.position === "fixed") break;
+  }
+  return { width, height };
 }
 
-function targetIssue(control: Element): PhoneLayoutIssue | null {
+function targetIssue(control: Element, root: Element): PhoneLayoutIssue | null {
   const { target, slack } = limits();
-  const hit = hitBox(control);
+  const hit = hitBox(control, root);
   const small = hit.width < target - slack || hit.height < target - slack;
   if (!small || getComputedStyle(control).pointerEvents === "none") return null;
   return {
@@ -466,7 +488,7 @@ function phoneLayoutIssues(rootSelector: string, allWraps = false): PhoneLayoutI
     for (const control of [...root.querySelectorAll(controls)].filter(visible)) {
       // An inert preview has visible text but neither pointer nor keyboard actions.
       if (control.closest("[inert]")) continue;
-      for (const issue of [targetIssue(control), placementIssue(control, root)]) {
+      for (const issue of [targetIssue(control, root), placementIssue(control, root)]) {
         if (issue) issues.push(issue);
       }
     }
