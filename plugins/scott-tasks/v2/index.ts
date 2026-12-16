@@ -50,13 +50,15 @@ export function registerV2(bb: BbPluginApi) {
       const parsed = contract[m].input.safeParse(raw);
       if (!parsed.success) fail("invalid_input");
       if ((await d.call("dataVersion", {})) !== "1.1") fail("incompatible");
-      if (m === "version")
+      if (m === "version") {
+        const delegation = await d.delegateWorkspaces().catch(() => undefined);
         return {
           ok: true,
           major: 2,
           minor: 0,
-          capabilities: [...capabilities, ...optionalCapabilities],
+          capabilities: delegation ? [...capabilities, ...optionalCapabilities] : [...capabilities],
         };
+      }
       if (m === "listTeams") return teams(current, d, contract.listTeams.input.parse(raw));
       const input = parsed.data;
       if (

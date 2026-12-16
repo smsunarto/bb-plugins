@@ -202,6 +202,7 @@ export async function dataProbe(
       )
         throw new ProbeFailure("shared request or complexity budget reserved for cleanup");
     }
+    const sinceSeq = delegate ? data.maxWebhookSeq() : 0;
     await runProbe();
     async function runProbe() {
       if (!delegate) await baseline();
@@ -261,7 +262,7 @@ export async function dataProbe(
     async function observe(phase: string) {
       current = "observe." + phase;
       await new Promise((resolve) => setTimeout(resolve, 15_000));
-      const evidence = data.delegationEvidence(organizationId, issueId);
+      const evidence = data.delegationEvidence(organizationId, issueId, sinceSeq);
       report.observations.push({ phase, ...evidence });
       if (evidence.sessions) throw new ProbeFailure("unexpected agent session");
     }

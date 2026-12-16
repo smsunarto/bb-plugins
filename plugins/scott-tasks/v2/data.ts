@@ -75,6 +75,7 @@ const status = z.enum(["backlog", "todo", "in_progress", "in_review", "done", "c
 const values = {
   dataVersion: text,
   dataWorkspaces: z.object({
+    capabilities: z.array(z.string()).optional(),
     organizations: z.array(
       ref.extend({
         urlKey: text,
@@ -173,6 +174,10 @@ export class Data {
     const parsed = values[method].safeParse(result.value);
     if (!parsed.success) fail(write ? "unknown_outcome" : "invalid_response", null, write);
     return parsed.data as z.output<(typeof values)[K]>;
+  }
+  async delegateWorkspaces() {
+    const workspaces = await this.call("dataWorkspaces", {});
+    return workspaces.capabilities?.includes("delegate-id") ? workspaces : undefined;
   }
   async pages<K extends "dataIssues" | "dataTeams" | "dataAttachments">(
     method: K,

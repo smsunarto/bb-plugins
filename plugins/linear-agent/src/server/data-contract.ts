@@ -123,6 +123,7 @@ export const dataContract = defineRpcContract({
   dataWorkspaces: operation(
     z.object({ background }),
     z.object({
+      capabilities: z.array(z.string()).optional(),
       organizations: z.array(
         ref.extend({ name: text, urlKey: text, scopes: z.array(key), appUserId: linearId }),
       ),

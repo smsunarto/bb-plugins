@@ -95,6 +95,7 @@ function discovery(store: Store, settings: DataSettings) {
       return {
         ok: true,
         value: {
+          capabilities: ["delegate-id"],
           organizations: store.installations().map((i) => ({
             id: i.organizationId,
             name: i.organizationName,
@@ -684,6 +685,7 @@ export function registerDataRpc(
   bb.rpc.register(dataContract, handlers, { experimental_discoverable: false });
   return {
     handlers,
+    maxWebhookSeq: store.maxWebhookSeq,
     delegationEvidence: store.delegationEvidence,
     headroom: (org: string) => runtime.run(Linear.use((l) => l.dataHeadroom(org))),
     // Deliberately private to the CLI. Check the current owner before cleanup.

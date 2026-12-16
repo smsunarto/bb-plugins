@@ -425,17 +425,23 @@ export function openStore(storage: BbPluginApi["storage"], clock = Date.now) {
         )
         .get(org, issue, clock());
     },
-    delegationEvidence(org: string, issue: string) {
+    maxWebhookSeq() {
+      const row = db().prepare("SELECT coalesce(max(seq),0) AS seq FROM webhook_events").get() as {
+        seq: number;
+      };
+      return row.seq;
+    },
+    delegationEvidence(org: string, issue: string, sinceSeq: number) {
       const events = db()
         .prepare(`SELECT action, agent_session_id AS sessionId, process_outcome AS outcome, processed_at AS processedAt,
         json_extract(payload,'$.agentSession.creatorId') AS creatorId,
         json_extract(payload,'$.actor.id') AS actorId, json_extract(payload,'$.actor.type') AS actorType
-        FROM webhook_events WHERE organization_id=? AND type='AgentSessionEvent'
+        FROM webhook_events WHERE seq>? AND organization_id=? AND type='AgentSessionEvent'
         AND (json_extract(payload,'$.agentSession.issueId')=? OR json_extract(payload,'$.agentSession.issue.id')=?
-        OR agent_session_id IN (SELECT agent_session_id FROM webhook_events WHERE organization_id=? AND type='AgentSessionEvent'
+        OR agent_session_id IN (SELECT agent_session_id FROM webhook_events WHERE seq>? AND organization_id=? AND type='AgentSessionEvent'
         AND coalesce(json_extract(payload,'$.agentSession.issue.id'),json_extract(payload,'$.agentSession.issueId'))=?))
         ORDER BY seq`)
-        .all(org, issue, issue, org, issue);
+        .all(sinceSeq, org, issue, issue, sinceSeq, org, issue);
       const { sessions } = db()
         .prepare(
           "SELECT count(*) AS sessions FROM agent_sessions WHERE organization_id=? AND issue_id=?",
