@@ -1,4 +1,5 @@
 import {
+  recordOutcome,
   ISSUE_OPTION,
   requireTask,
   CAPTAIN_JSON_OPTIONS,
@@ -94,6 +95,16 @@ export function postCommand(deps: CommandDeps) {
           detail,
           ...action,
         });
+        if (state !== "exists")
+          await recordOutcome(
+            deps,
+            captain.threadId,
+            "post",
+            deps.now(),
+            task?.id,
+            undefined,
+            input.options.task,
+          );
         return render([noteCliItem(note, state)], input.options.json);
       });
     },

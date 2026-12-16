@@ -270,6 +270,7 @@ test("an expired answer is not shown", async () => {
 });
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const notes = [answer, blocker];
   const slot = A.renderCaptainOverview(overview, {
     rpc: A.buildBannerRpc({
@@ -289,6 +290,7 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   U.noText(section, "Tasks reads use one index");
   act(() => U.btn(slot, /Dev Mac is offline/u).click());
   clickDismiss(slot);
+  await U.tick(DISMISS_UNDO_MS + 10);
   await U.expectRpc(slot, "dismiss", [{ captainId: CAPTAIN, key: "note:n3" }]);
 });
 
@@ -379,3 +381,23 @@ test.each([false, true])(
     expect(inputsOf("reportPreviewResult")).toHaveLength(1);
   },
 );
+
+test("opening grouped notes records seen once and preserves detail, jump and evidence", async () => {
+  const { slot, inputsOf, card } = await render(
+    [{ ...decision, task: "BBP-12" }],
+    [{ ...answer, task: "BBP-12", evidence: [{ token: "one", id: "file" }] }],
+  );
+  const summary = await slot.findByText(/related note/u);
+  U.noText(card, "Tasks reads use one index");
+  expect(U.queryId(card, "note-jump-to-message")).toBeNull();
+  expect(inputsOf("seeNote")).toEqual([]);
+  fireEvent.click(summary);
+  await expectSeen(inputsOf, "n1");
+  U.hasText(card, "Tasks reads use one index");
+  expect(await slot.findByRole("button", { name: "Preview evidence" })).toBeTruthy();
+  expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
+  fireEvent.click(summary);
+  expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
+  fireEvent.click(summary);
+  await expectSeen(inputsOf, "n1");
+});

@@ -159,16 +159,40 @@ const when = (v: RoutineView) => {
   return zone === undefined ? v.when : `${v.when} (${zone})`;
 };
 
-const runLine = (run: RoutineRun, timezone: string | undefined) =>
-  `${formatAt(run.at, timezone)}  ${run.trigger}  ${run.status}${run.reason === null ? "" : `: ${run.reason}`}`;
+const runLine = (run: RoutineRun, timezone: string | undefined) => {
+  const delivered = run.status === "sent" || run.status === "queued";
+  const outcome = delivered
+    ? [run.outcomeState, run.outcomeAction, run.outcomeDetail].filter(Boolean).join(" ")
+    : run.reason;
+  return [
+    formatAt(run.at, timezone),
+    run.trigger,
+    run.status,
+    `run ${run.wakeId ?? run.id}`,
+    outcome?.replace(/\s+/gu, " "),
+  ]
+    .filter(Boolean)
+    .join("  ");
+};
 
-const viewItem = (v: RoutineView, itemState: string, ok = true): Item => ({
+const viewItem = (v: RoutineView, itemState: string, ok = true, listing = false): Item => ({
   id: v.id,
   ok,
   state: itemState,
-  detail: [JSON.stringify(v.name), when(v), next(v)].join("  "),
+  detail: [
+    JSON.stringify(v.name),
+    when(v),
+    next(v),
+    ...(listing
+      ? [v.source, v.edited ? "edited" : "", v.lastRun ? runLine(v.lastRun, zoneOf(v)) : ""]
+      : []),
+  ]
+    .filter(Boolean)
+    .join("  "),
   data: {
     name: v.name,
+    source: v.source ?? "custom",
+    edited: v.edited ?? false,
     when: v.when,
     schedule: v.schedule,
     enabled: v.automation?.enabled ?? null,
@@ -282,7 +306,7 @@ export function routineListCommand(deps: CommandDeps) {
           if (views.length === 0 && !options.json)
             return { exitCode: 0, stdout: `${captain.name} Captain has no routines\n` };
           return render(
-            views.map((view) => viewItem(view, state(view))),
+            views.map((view) => viewItem(view, state(view), true, true)),
             options.json,
           );
         },
@@ -312,6 +336,7 @@ export function routineShowCommand(deps: CommandDeps) {
         const zone = zoneOf(view);
         const lines = [
           `${view.id}  ${state(view)}  ${JSON.stringify(view.name)}`,
+          `${view.source}${view.edited ? " · edited" : ""}`,
           `When to run: ${when(view)}; ${next(view)}`,
           `Last run: ${view.lastRun === null ? "none yet" : runLine(view.lastRun, zone)}`,
           "Instruction:",

@@ -769,3 +769,42 @@ test("native banner RPC carries issue UUIDs for access asks, blocker notes and c
   expected[0]!.task = "NEW-3";
   expect(await sessions()).toEqual(expect.arrayContaining(expected));
 });
+
+test("Needs you folds a plain blocker into the decision but keeps an actionable session separate", async () => {
+  const { host, captainId, as, dispatchedCrew } = await setup();
+  const id = await dispatchedCrew("idle", { sessions: () => [] });
+  const count = () => host.callRpc("needsYou", { keys: [captainId] });
+  expectCliOk(
+    await as([
+      "ask",
+      "Decide?",
+      "--task",
+      TASK,
+      "--option",
+      "A",
+      "--option",
+      "B",
+      "--detail",
+      "Why.",
+    ]),
+  );
+  expectCliOk(await as(blocker("--task", TASK)));
+  expect(await count()).toEqual({ [captainId]: 1 });
+  host.browserSessions.set(id, [browserSession(id)]);
+  expect(await count()).toEqual({ [captainId]: 2 });
+  expectCliOk(
+    await as([
+      "ask",
+      "Another?",
+      "--task",
+      TASK,
+      "--option",
+      "A",
+      "--option",
+      "B",
+      "--detail",
+      "Why.",
+    ]),
+  );
+  expect(await count()).toEqual({ [captainId]: 3 });
+});

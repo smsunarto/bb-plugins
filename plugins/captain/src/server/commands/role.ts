@@ -33,6 +33,7 @@ export function roleSetCommand(deps: CommandDeps) {
     summary: "Update global crew settings, starting from the saved or v1 role",
     positionals: [{ name: "role", required: true, description: "Implement or Review" }],
     options: {
+      "dry-run": { type: "boolean", description: "Preview shared changes and affected Captains" },
       "permission-mode": { type: "string", description: "accept-edits, auto or full" },
       "environment-kind": { type: "string", description: "project-default or new-worktree" },
       "machine-id": { type: "string", description: "Pinned machine, blank to clear" },
@@ -73,12 +74,19 @@ export function roleSetCommand(deps: CommandDeps) {
         },
       ]);
       checkUnchanged(deps, initial);
-      deps.store.saveRoleExecution(
-        JSON.stringify({ ...saved, [role]: settings }),
-        importedAt,
-        snapshot,
+      const affectedCaptains = deps.store
+        .liveCaptains()
+        .map(({ name, threadId }) => ({ name, threadId }));
+      if (!options["dry-run"])
+        deps.store.saveRoleExecution(
+          JSON.stringify({ ...saved, [role]: settings }),
+          importedAt,
+          snapshot,
+        );
+      return render(
+        [row(role, options["dry-run"] ? "preview" : "saved", { settings, affectedCaptains })],
+        options.json,
       );
-      return render([row(role, "saved", { settings })], options.json);
     },
   });
 }
@@ -142,12 +150,24 @@ export function roleImportCommand(deps: CommandDeps) {
 export function roleRollbackCommand({ store }: CommandDeps) {
   return cliCommand({
     summary: "Restore settings from before import, discarding later edits and resuming v1 reads",
-    options: { json: JSON_OPTION },
+    options: {
+      "dry-run": { type: "boolean", description: "Preview affected Captains" },
+      json: JSON_OPTION,
+    },
     run({ options }) {
       const { snapshot } = store.roleExecution();
       if (snapshot === null) refuseWith("no import to roll back", "inspect role show");
-      store.saveRoleExecution(snapshot, null, null);
-      return render([row("global", "rolled back", {})], options.json);
+      if (!options["dry-run"]) store.saveRoleExecution(snapshot, null, null);
+      return render(
+        [
+          row("global", options["dry-run"] ? "preview" : "rolled back", {
+            affectedCaptains: store
+              .liveCaptains()
+              .map(({ name, threadId }) => ({ name, threadId })),
+          }),
+        ],
+        options.json,
+      );
     },
   });
 }

@@ -1,7 +1,10 @@
-import { foldClaimedSecrets, type SecretStepState } from "../contract/steps.ts";
+import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
+import { noteItems } from "./notes.ts";
+import { type SecretStepState } from "../contract/steps.ts";
 import { secretStepStates } from "./secret-steps.ts";
 import {
-  orderQueue,
+  prepareQueue,
+  needsUser,
   type AskItem,
   type BlockedItem,
   type BrowserSessionRef,
@@ -47,7 +50,10 @@ import { refuseWith } from "./output.ts";
  * attempts for answers. Order is the app's, in `contract/queue.ts`.
  */
 
-export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "registry" | "issues" | "now">;
+export type QueueDeps = Pick<
+  CommandDeps,
+  "obligationOverdueMs" | "bb" | "store" | "notes" | "registry" | "issues" | "now"
+>;
 
 /** bb's own reads for the banner; a hung read must not hold the card. */
 export const READ_DEADLINE_MS = 8_000;
@@ -148,6 +154,23 @@ const healthItem = (
   fields: Pick<HealthItem, "title" | "detail" | "task" | "since" | "action">,
 ): HealthItem => ({ kind: "health", key, ...fields, ...deps.store.noticeDefer(key) });
 
+function overdueItems(deps: QueueDeps, captainId: string, now: number) {
+  const before = now - (deps.obligationOverdueMs ?? OBLIGATION_OVERDUE_MS);
+  return deps.store.surfacedObligations(captainId, before).map((row): HealthItem => ({
+    kind: "health",
+    key: row.key,
+    snoozedUntil: row.snoozedUntil,
+    skipOrder: row.skipOrder,
+    title: `${row.retriedAt !== null && row.confirmedAt === null ? "Retry unconfirmed" : "Overdue"} ${row.kind} · ${row.label}`,
+    detail: "Delivered without a recorded outcome · " + row.id,
+    task: row.kind === "report" ? row.label : null,
+    since: row.since,
+    action:
+      row.retriedAt !== null
+        ? { kind: "open-thread", threadId: captainId }
+        : { kind: "retry-obligation", obligationKind: row.kind, obligationId: row.id },
+  }));
+}
 /** Open asks, and answered ones until the Captain has them: from `data.db` alone. */
 export function askItems(
   deps: Pick<QueueDeps, "store">,
@@ -260,6 +283,7 @@ export async function crewRead(
     ? await collectTaskSessions(deps, captainId, members, now, signal)
     : { needing: new Map<string, SessionNeed>(), sessions: new Map<string, ThreadSessions>() };
   const items: (BlockedItem | HealthItem)[] = [];
+
   const taskSessions: TaskSession[] = [];
   if (own?.status === "error")
     items.push(
@@ -321,7 +345,10 @@ export async function crewRead(
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
   // Hidden after the secret steps read, so a step still finds its bound request.
   return {
-    items: items.filter((item) => !deps.store.noticeDismissed(item.key)),
+    items: [
+      ...overdueItems(deps, captainId, now),
+      ...items.filter((item) => !deps.store.noticeDismissed(item.key)),
+    ],
     sessions: taskSessions,
     secretSteps,
   };
@@ -516,17 +543,18 @@ export async function needsYouCount(
   captainId: string,
   readCrew: CrewReads["read"],
 ): Promise<number> {
-  if (deps.registry.get(captainId) === null) return 0;
-  const crew = await crewItems(deps, captainId, readCrew).catch((error: unknown) => {
+  const captain = deps.registry.get(captainId);
+  if (!captain) return 0;
+  const notes = noteItems(deps, captainId, captain.homeProjectId).filter(needsUser);
+  // Only task blockers can become separate actionable rows because of a crew session.
+  const sessions = notes.some((n) => n.task && !n.browser && !n.link);
+  const crew = await crewRead(deps, captainId, readCrew, { sessions }).catch((error: unknown) => {
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
-    return [];
+    return undefined;
   });
-  // A secret request a steps ask fills shows once, inside the ask.
-  const now = deps.now();
-  return (
-    orderQueue(foldClaimedSecrets([...askItems(deps, captainId), ...crew], now), now).length +
-    deps.notes.openBlockerCount(captainId)
-  );
+  return prepareQueue({ items: askItems(deps, captainId) }, crew, { items: notes }, deps.now())
+    .group()
+    .filter(needsUser).length;
 }
 
 /**
@@ -600,6 +628,8 @@ async function rowProblem(
   const notOurs = `${key} is not on this Captain's banner`;
   const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
   const owned = (ok: boolean) => (ok ? null : notOurs);
+  if (strip("health:obligation:") !== null)
+    return owned(overdueItems(deps, captainId, deps.now()).some((row) => row.key === key));
   const answerId = strip("health:answer:");
   if (answerId !== null) {
     const ask = deps.store.ask(answerId);

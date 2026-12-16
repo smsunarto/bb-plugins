@@ -20,6 +20,7 @@ export { ASK_KINDS, type AskKind };
  * repeats a once-only send nor restarts a clock.
  */
 export const NOTICE = {
+  obligationHealth: (kind: string, id: string) => `health:obligation:${kind}:${id}`,
   /** A stall under one report-due mark: first seen by a pass, sent when the Captain was woken. */
   stall: (threadId: string, dueSince: number) => `stall:${threadId}:${dueSince}`,
   /** The first pass that saw a crew thread idle with only background commands running. */

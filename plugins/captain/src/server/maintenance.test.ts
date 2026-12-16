@@ -9,13 +9,13 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
   const all = [
     [
       commandPolicies,
-      "maintenance drop-comment|role set|role import|role rollback|new|switch-model|archive|repo bind|repo add|repo remove|create|claim|release|dispatch|round update|round rescope|verdict|report|milestone|task status|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
+      "maintenance drop-comment|role set|role import|role rollback|new|switch-model|archive|repo bind|repo add|repo remove|create|claim|release|dispatch|round update|round rescope|verdict|report|milestone|task status|ack|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
       "ask resolve|routine fire",
       "maintenance decision open|maintenance decision approve|maintenance decision reject|maintenance decision list|migrate inventory|migrate switch|migrate canary|migrate recover|migrate rollback|migrate apply|migrate dry-run|maintenance on|maintenance off|role show|maintenance status|repo list|drive read|drive write|round show|report show|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
     ],
     [
       rpcPolicies,
-      "adopt|newCaptain|reopenBrowser|routineAction|saveRoutine",
+      "retryObligation|adopt|newCaptain|reopenBrowser|routineAction|saveRoutine",
       "resolveAsk|dismiss|finishSteps|reportPreviewResult",
       "maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|icons|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle|reportPreview",
     ],
@@ -44,6 +44,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
     "repo add": ["Sample"],
     "repo bind": ["Sample", "--team", "ABC"],
     "repo remove": ["Sample"],
+    ack: ["report", "x"],
     tell: ["--all", "--message", "test"],
     ask: ["Test?"],
     claim: ["TEST-1"],
@@ -64,6 +65,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
     "routine run": ["r1"],
   };
   const inputs = {
+    retryObligation: { captainId, obligationKind: "report", obligationId: "x" },
     newCaptain: { name: "Other", repos: [] },
     adopt: {
       captainId,

@@ -1,14 +1,14 @@
 /**
  * Crew models: each dispatched role's model ladder, in Captain's settings.
  * Each rung's provider, model and reasoning come from bb's own picker, so the
- * choices are what the provider lists. Every edit saves at once.
+ * choices are what the provider lists. Shared edits wait for Apply.
  */
 import {
   experimental_Icon as Icon,
   experimental_ProviderModelPicker as ProviderModelPicker,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback } from "react";
+import { useState } from "react";
 import { MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
@@ -33,6 +33,7 @@ export function CrewModelsSettings() {
   const ladders = useCaptainQuery("ladders", NO_INPUT);
   const save = useCaptainMutation("setLadder", ({ role, rungs }, cache) => {
     cache.update("ladders", NO_INPUT, (current) => ({
+      ...current,
       roles: current.roles.map((entry) =>
         entry.role === role
           ? { ...entry, rungs: rungs ?? entry.defaults, custom: rungs !== null }
@@ -40,12 +41,16 @@ export function CrewModelsSettings() {
       ),
     }));
   });
-  const { mutate } = save;
-  const write = useCallback(
-    (role: LadderRole, rungs: Rung[] | null) => void mutate({ role, rungs }).catch(() => {}),
-    [mutate],
-  );
-
+  const [draft, setDraft] = useState<Partial<Record<LadderRole, Rung[] | null>>>({});
+  const write = (role: LadderRole, rungs: Rung[] | null) =>
+    setDraft((d) => ({ ...d, [role]: rungs }));
+  const clear = (role: LadderRole, submitted: Rung[] | null) =>
+    setDraft((d) => {
+      if (d[role] !== submitted) return d;
+      const next = { ...d };
+      delete next[role];
+      return next;
+    });
   return (
     <div
       className={ladders.data === undefined ? "flex flex-col gap-3" : "flex flex-col gap-5"}
@@ -68,9 +73,59 @@ export function CrewModelsSettings() {
             role preset's permission mode. A crew thread that hits a rate limit or quota before it
             reports restarts on the next rung.
           </p>
-          {ladders.data.roles.map((entry) => (
-            <RoleSection key={entry.role} ladder={entry} onChange={write} />
-          ))}
+          {ladders.data.roles.map((entry) => {
+            const role = entry.role,
+              rungs = draft[role];
+            const pending = save.pendingInputs.some((input) => input.role === role);
+            return (
+              <div key={role} className="flex min-w-0 flex-col gap-2">
+                <RoleSection
+                  ladder={
+                    rungs === undefined
+                      ? entry
+                      : { ...entry, rungs: rungs ?? entry.defaults, custom: rungs !== null }
+                  }
+                  onChange={write}
+                />
+                {rungs !== undefined ? (
+                  <>
+                    <span className="truncate text-sm">Affected Captains</span>
+                    {ladders.data?.affectedCaptains?.map(({ name, threadId }) => (
+                      <span
+                        key={threadId}
+                        className="truncate text-sm"
+                        title={name + " · " + threadId}
+                      >
+                        {name} · {threadId}
+                      </span>
+                    ))}
+                    <div className="flex gap-2">
+                      <Button
+                        disabled={pending || !ladders.data?.affectedCaptains}
+                        className="max-md:min-h-11"
+                        onClick={() =>
+                          void save
+                            .mutate({ role, rungs })
+                            .then(() => clear(role, rungs))
+                            .catch(() => {})
+                        }
+                      >
+                        Apply
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        className="max-md:min-h-11"
+                        disabled={pending}
+                        onClick={() => clear(role, rungs)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            );
+          })}
           {save.error === null ? null : (
             <ErrorAlert descriptionClassName="">Not saved: {save.error.message}</ErrorAlert>
           )}

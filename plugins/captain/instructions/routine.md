@@ -10,3 +10,5 @@ Routine `{{id}}` sent this {{why}}; the user did not type it. Handle it as any w
 - **If this routine's purpose is a report the user asked for** (such as a weekly digest): send that report.
 - **On a `· test` run:** report the outcome in one line once it is known, including a background subagent's result; for a report routine, the report is the outcome.
 - **If the instruction no longer fits:** say why in one line and suggest a change; the user decides. `bb captain routine show {{id}}` shows it.
+
+For a quiet scheduled run with no durable action, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.

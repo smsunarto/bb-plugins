@@ -15,10 +15,11 @@ const ANTIGRAVITY: Rung = {
   reasoningLevel: "high",
 };
 
-function render(implement: Rung[]) {
+function render(implement: Rung[], delay?: Promise<void>) {
   const saved: { role: string; rungs: Rung[] | null }[] = [];
   let rungs = implement;
   const ladder = () => ({
+    affectedCaptains: [{ threadId: "thr_one", name: "First" }],
     roles: [
       { role: "implement", label: "Implement", rungs, custom: true, defaults: implement },
       { role: "review", label: "Review", rungs: implement, custom: false, defaults: implement },
@@ -30,8 +31,9 @@ function render(implement: Rung[]) {
     {
       rpc: {
         ladders: ladder,
-        setLadder: (input: { role: string; rungs: Rung[] | null }) => {
+        setLadder: async (input: { role: string; rungs: Rung[] | null }) => {
           saved.push(input);
+          await delay;
           rungs = input.rungs ?? implement;
           return ladder().roles[0];
         },
@@ -55,9 +57,40 @@ test("a picker that re-emits an ACP rung with its `default` tier saves nothing",
 
   U.setField(picker, "Model", "gemini-4-carbon");
   U.clickBtn(picker, "Apply execution selection");
+  expect(saved).toEqual([]);
+  await slot.findByText(/First/u);
+  U.clickBtn(slot, "Cancel");
+  expect(saved).toEqual([]);
+  U.setField(picker, "Model", "gemini-4-carbon");
+  U.clickBtn(picker, "Apply execution selection");
+  await slot.findByText(/First/u);
+  U.clickBtn(slot, "Apply");
   await waitFor(() =>
     expect(saved).toEqual([
       { role: "implement", rungs: [{ ...ANTIGRAVITY, model: "gemini-4-carbon" }] },
     ]),
+  );
+});
+
+test("a delayed Apply cannot discard the next edit", async () => {
+  const delay = A.deferred();
+  const { slot, saved } = render([ANTIGRAVITY], delay.promise);
+  const picker = U.byId(
+    await slot.findByRole("region", { name: "Implement ladder" }),
+    "bb-provider-model-picker",
+  );
+  const edit = (model: string) => {
+    U.setField(picker, "Model", model);
+    U.clickBtn(picker, "Apply execution selection");
+  };
+  edit("model-one");
+  U.clickBtn(slot, "Apply");
+  await waitFor(() => expect(saved).toHaveLength(1));
+  edit("model-two");
+  delay.resolve();
+  await waitFor(() => expect(U.btn(slot, "Apply").hasAttribute("disabled")).toBe(false));
+  U.clickBtn(slot, "Apply");
+  await waitFor(() =>
+    expect(saved.map((s) => s.rungs?.[0]?.model)).toEqual(["model-one", "model-two"]),
   );
 });

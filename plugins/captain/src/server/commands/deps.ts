@@ -1,3 +1,5 @@
+import { crewTag } from "../../contract/rpc.ts";
+import { routinesTag } from "../../contract/routines.ts";
 import type { BbPluginApi, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import { actingFor, readCallerFile } from "../caller.ts";
@@ -7,6 +9,7 @@ import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
 import { Refusal, refuseWith } from "../output.ts";
 import type { Captain, Registry } from "../registry.ts";
+import { withDeadline, errorMessage } from "../deadline.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
@@ -14,6 +17,7 @@ import type { Store } from "../store.ts";
 import type { TasksClient, TasksTask } from "../tasks-client.ts";
 
 export type CommandDeps = {
+  obligationOverdueMs?: number;
   tasksMode?: "v1" | "v2";
   native?: import("../native-bindings.ts").Bindings;
   client?: import("../tasks-v2.ts").TasksClientV2;
@@ -145,4 +149,54 @@ export async function ensureStorageRoot(deps: CommandDeps): Promise<string | nul
   const root = (await deps.bb.sdk.hosts.get({ hostId: primaryHostId })).threadStorageRootPath;
   deps.registry.setStorageRoot(root);
   return root;
+}
+
+// Only consider wakes already recorded before the queue read. A wake delivered
+// while the SDK is answering must not be credited to this earlier action.
+async function dequeuedWakes(deps: CommandDeps, owner: string, candidates: string[]) {
+  try {
+    const rows = await withDeadline(
+      (signal) => deps.bb.sdk.threads.queuedMessages.list({ threadId: owner, signal }),
+      5000,
+    );
+    const waiting = new Set<string>();
+    for (const row of rows) {
+      // Delivered messages disappear. Even failed_exhausted rows still represent undelivered wakes.
+      for (const part of row.content) {
+        if (part.type !== "text") continue;
+        const id = /^\[captain\] routine [^\n]* · run (\S+)(?:\n|$)/u.exec(part.text)?.[1];
+        if (id) waiting.add(id);
+      }
+    }
+    return candidates.filter((id) => !waiting.has(id));
+  } catch (error) {
+    deps.bb.log.warn(
+      `Queue for ${owner} unreadable, leaving queued wakes pending: ${errorMessage(error)}`,
+    );
+    return [];
+  }
+}
+export async function recordOutcome(
+  deps: CommandDeps,
+  owner: string,
+  action: string,
+  at: number,
+  task?: string | readonly string[],
+  thread?: string,
+  key?: string,
+) {
+  // Resolve only reports delivered by this action's timestamp, before yielding to the SDK.
+  const tasks = typeof task === "string" ? [task] : task;
+  if (deps.store.handleReports(owner, action, at, tasks, thread, key))
+    deps.bb.rpc.experimental_invalidate([crewTag(owner)]);
+  const snapshot = deps.store.pendingRoutineDeliveries(owner, at);
+  const queued = snapshot.flatMap((row) =>
+    row.status === "queued" && row.wakeId ? [row.wakeId] : [],
+  );
+  const dequeued = new Set(queued.length ? await dequeuedWakes(deps, owner, queued) : []);
+  const ids = snapshot
+    .filter((row) => row.status === "sent" || (row.wakeId !== null && dequeued.has(row.wakeId)))
+    .map((row) => row.id);
+  if (deps.store.handleRoutineRuns(owner, action, at, ids))
+    deps.bb.rpc.experimental_invalidate([crewTag(owner), routinesTag(owner)]);
 }

@@ -393,10 +393,25 @@ export type RecoveryDecision = MaintenanceStatus["decisions"][number];
 
 export const captainContract = defineRpcContract({
   /** Each dispatched role's model ladder, as Captain settings edit it. */
+  retryObligation: {
+    input: z
+      .object({
+        captainId: threadId,
+        obligationKind: z.enum(["report", "routine"]),
+        obligationId: z.string(),
+      })
+      .strict(),
+    output: z.boolean(),
+  },
   ladders: {
     input: noInput,
-    output: z.object({ roles: z.array(roleLadderSchema) }).strict(),
-    tags: () => [LADDERS_TAG],
+    output: z
+      .object({
+        affectedCaptains: z.array(z.object({ threadId: threadId, name: z.string() })),
+        roles: z.array(roleLadderSchema),
+      })
+      .strict(),
+    tags: () => [LADDERS_TAG, CAPTAINS_TAG],
   },
   /** Save a role's ladder; null goes back to the default. */
   setLadder: {

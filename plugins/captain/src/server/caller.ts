@@ -133,13 +133,13 @@ export async function actingFor(
   if (role.kind === "crew" && (options.crew !== true || !role.live)) {
     throw crewRefusal(threadId, captain, action);
   }
-  if (
-    options.captain !== undefined &&
-    findCaptain(deps.registry, options.captain)?.threadId !== captain.threadId
-  ) {
+  const target = options.captain === undefined ? null : findCaptain(deps.registry, options.captain);
+  if (options.captain !== undefined && target?.threadId !== captain.threadId) {
     refuseWith(
       `${threadId} acts only for the ${captain.name} Captain, not ${JSON.stringify(options.captain)}`,
-      "drop --captain, or run it from your terminal",
+      target
+        ? `Contact Captain ${target.name} with bb thread tell ${target.threadId} --mode steer --message "<handoff>"`
+        : "drop --captain, or run it from your terminal",
     );
   }
   return { captain, crew: role.kind === "crew" };

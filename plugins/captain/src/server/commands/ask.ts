@@ -1,4 +1,5 @@
 import {
+  recordOutcome,
   ISSUE_OPTION,
   CAPTAIN_JSON_OPTIONS,
   JSON_OPTION,
@@ -129,7 +130,7 @@ export function askCommand(deps: CommandDeps) {
                 throw e;
               });
         const { options: labels, optionDetails } = splitOptions(options.option);
-        const { item, notes } = await openAsk(deps, captain, {
+        const { item, notes, changed } = await openAsk(deps, captain, {
           kind,
           task: "task" in resolved ? resolved.task : resolved.blocker,
           text: positionals.text,
@@ -139,6 +140,14 @@ export function askCommand(deps: CommandDeps) {
           ...action,
           steps,
         });
+        if (changed)
+          await recordOutcome(
+            deps,
+            captain.threadId,
+            "ask",
+            deps.now(),
+            "task" in resolved ? resolved.task?.id : undefined,
+          );
         // Advice for a new ask only; a rerun keeps the ask as first written.
         const tip =
           item.state === "open" && typeof detail === "string" && kind !== "plan"

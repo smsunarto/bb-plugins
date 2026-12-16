@@ -92,7 +92,11 @@ export class StaleRoutine extends Refusal {
   }
 }
 
-type DeliveryRecord = { routine: Routine; run: Omit<RoutineRun, "id" | "status" | "reason"> };
+type DeliveryRecord = {
+  wake?: string;
+  routine: Routine;
+  run: Omit<RoutineRun, "id" | "status" | "reason">;
+};
 type RecordDelivery = (
   delivery: DeliveryRecord,
   status: RoutineRun["status"],
@@ -175,13 +179,13 @@ function createCtx(deps: RoutinesDeps) {
     backfillWarned: false,
     backfillInFlight: null as Promise<SeedResult> | null,
   };
-  const persistDelivery: RecordDelivery = ({ routine, run }, status, reason) => {
+  const persistDelivery: RecordDelivery = ({ routine, run, wake }, status, reason) => {
     const latest = store.routine(routine.id);
     if (latest === null) return null;
     const sameSchedule =
       latest.automationId === routine.automationId &&
       JSON.stringify(latest.schedule) === JSON.stringify(routine.schedule);
-    const recorded = store.recordRoutineRun({ ...run, status, reason }, sameSchedule);
+    const recorded = store.recordRoutineRun({ ...run, status, reason }, sameSchedule, wake);
     changed(ctx, routine.captainId);
     return recorded;
   };
@@ -598,6 +602,7 @@ async function sendRoutineWake(
   release: () => void,
 ): Promise<FireResult> {
   const recordSettled = (status: RoutineRun["status"], reason: string | null) => {
+    delivery.run.at = c.now();
     const persist = [...c.recorders].at(-1);
     if (persist !== undefined) return persist(delivery, status, reason);
     // The watcher can stop Captain before loading the replacement. Keep both
@@ -706,7 +711,8 @@ async function fire(
     } catch (error) {
       return skip(errorMessage(error));
     }
-    const text = `${wake}\n\n${c.files.read("routine", {
+    delivery.run.wakeId = crypto.randomUUID();
+    const text = `${wake} · run ${delivery.run.wakeId}\n\n${c.files.read("routine", {
       id: routine.id,
       instruction,
       why: isTest ? "as a test run" : "on its schedule",
@@ -728,6 +734,7 @@ async function fire(
       release();
       return skip(queued === "unreadable" ? "queue unreadable" : "previous run still queued");
     }
+    delivery.wake = text;
     return sendRoutineWake(c, routine, delivery, text, release);
   });
 }

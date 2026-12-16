@@ -125,6 +125,8 @@ export type RoutineFields = z.infer<typeof routineFieldsSchema>;
 /** A routine as Captain stores it. Enabled, next and last run come from Automations. */
 export const routineSchema = routineFieldsSchema
   .extend({
+    source: z.enum(["default", "custom"]).optional(),
+    edited: z.boolean().optional(),
     /** Short, like asks: `r3`. */
     id: z.string().regex(/^r\d+$/u),
     captainId: z.string().min(1),
@@ -166,6 +168,11 @@ export const routineRunSchema = z
     routineId: z.string(),
     trigger: z.enum(ROUTINE_RUN_TRIGGERS),
     automationRunId: z.string().optional(),
+    wakeId: z.string().nullish(),
+    outcomeState: z.enum(["pending", "handled", "acked"]).optional(),
+    outcomeAction: z.string().nullish(),
+    outcomeDetail: z.string().nullish(),
+    outcomeAt: z.number().nullish(),
     status: z.enum(ROUTINE_RUN_STATUSES),
     reason: z.string().nullable(),
     at: z.number(),

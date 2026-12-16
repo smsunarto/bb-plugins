@@ -3,7 +3,7 @@ import { age } from "../contract/queue.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CrewThread, ListedThread } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
-import type { Ask } from "./store.ts";
+import type { Ask, Store } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 
 /**
@@ -251,6 +251,13 @@ export function crewState(member: CrewThread, now: number): RowState {
 
 function commandAllowanceSpent(member: CrewThread, now: number): boolean {
   return member.commandSeenAt !== null && now - member.commandSeenAt >= COMMAND_ALLOWANCE_MS;
+}
+
+export function eligibleStall(store: Store, member: CrewThread, now: number) {
+  return (
+    crewState(member, now) === "stalled" &&
+    !member.rows.some(({ task }) => store.openAsksOnTask(store.taskRef(task)).length > 0)
+  );
 }
 
 /** Whether the thread posted a notifying comment at or after the report-due mark. */

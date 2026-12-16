@@ -1,3 +1,5 @@
+import { setup as reviewPair, key as reviewKey } from "../../test/review-round.ts";
+import { NOTICE } from "./store.ts";
 import { join } from "node:path";
 import { issuesTables } from "./store/issues.ts";
 import { describe, expect, test, vi } from "vitest";
@@ -960,4 +962,187 @@ test("preview health invalidates crew only on a durable error transition", async
   s.tasks.attachments.set(taskId, [file]);
   await preview();
   expect(changes()).toBe(4);
+});
+
+test("unresolved delivery survives reads and reload, with one targeted retry and idempotent ack", async () => {
+  const { host, report, as, passAt, rpc, captainId, wakes } = await reportHost();
+  await ok(report());
+  const [pending] = host.server.store.pendingObligations(captainId, 1e7);
+  expect(pending?.kind).toBe("report");
+  const id = pending!.id;
+  await ok(as(["report", "show", id]));
+  await ok(as(["status"]));
+  host.updateThread(captainId, { status: "active" });
+  await passAt(950000);
+  expect(host.server.store.noticeSentAt(NOTICE.obligationHealth("report", id))).toBeNull();
+  host.updateThread(captainId, { status: "idle" });
+  await passAt(1000000);
+  const key = NOTICE.obligationHealth("report", id);
+  const first = host.server.store.noticeSentAt(key);
+  expect(first).toBe(1000000);
+  await host.reload();
+  await passAt(2000000);
+  expect(host.server.store.noticeSentAt(key)).toBe(first);
+  const crew = await rpc<{ items: { key: string }[] }>("crew", { captainId });
+  expect(crew.items.filter((x) => x.key === key)).toHaveLength(1);
+  const retry = () =>
+    rpc("retryObligation", { captainId, obligationKind: "report", obligationId: id });
+  const before = wakes().length;
+  expect(await Promise.all([retry(), retry()])).toEqual([true, false]);
+  expect(wakes()).toHaveLength(before + 1);
+  expect(wakes().at(-1)?.text).toContain(id);
+  const visible = async () =>
+    (await rpc<{ items: { key: string }[] }>("crew", { captainId })).items.filter(
+      (x) => x.key === key,
+    );
+  await passAt(2899999);
+  expect(await visible()).toEqual([]);
+  await passAt(2900000);
+  expect(await visible()).toMatchObject([
+    { since: 2000000, action: { kind: "open-thread", threadId: captainId } },
+  ]);
+  expect(await retry()).toBe(false);
+  expect(host.server.store.noticeSentAt(key)).toBe(first);
+  await ok(as(["ack", "report", id]));
+  await ok(as(["ack", "report", id]));
+  expect(await retry()).toBe(false);
+  expect(host.server.store.pendingObligations(captainId, 1e7)).toEqual([]);
+});
+test("a durable tell handles only the addressed crew report", async () => {
+  const { host, as, report, captainId, impl: crew, rev: second } = await reviewPair();
+  const store = host.server.store;
+  await report(crew);
+  await report(second);
+  expectCliOk(await as(["round", "rescope", reviewKey, "--reason", "no changes"]));
+  const pending = store.pendingObligations(captainId, 1e7);
+  expect(pending).toHaveLength(2);
+  const other = pending.find((row) => store.reportByToken(captainId, row.id)?.threadId === second);
+  expect(other).toBeDefined();
+  await ok(as(["tell", crew, "--message", "Please revise"]));
+  expect(store.pendingObligations(captainId, 1e7)).toEqual([other]);
+});
+
+test("an uncertain retry stays visible across reload without sending twice", async () => {
+  const { host, report, passAt, captainId, rpc, wakes } = await reportHost();
+  await ok(report());
+  await passAt(1000000);
+  const id = host.server.store.pendingObligations(captainId, 1e7)[0]!.id;
+  const key = NOTICE.obligationHealth("report", id);
+  expect(host.server.store.claimRetry(captainId, "report", id, 1000001)).toContain(id);
+  const count = wakes().length;
+  await host.reload();
+  await passAt(1000010);
+  const read = async () =>
+    (await rpc<{ items: { key: string }[] }>("crew", { captainId })).items.filter(
+      (i) => i.key === key,
+    );
+  expect(await read()).toMatchObject([
+    {
+      title: expect.stringContaining("Retry unconfirmed"),
+      since: 1000001,
+      action: { kind: "open-thread", threadId: captainId },
+    },
+  ]);
+  expect(
+    await rpc("retryObligation", { captainId, obligationKind: "report", obligationId: id }),
+  ).toBe(false);
+  await rpc("dismiss", { captainId, key });
+  expect(await read()).toEqual([]);
+  expect(wakes()).toHaveLength(count);
+});
+
+test("baseline only historical deliveries on upgrade and preserve new pending reports", async () => {
+  const { host, report, passAt, captainId } = await reportHost();
+  await ok(report());
+  const db = host.bb.storage.database();
+  const routine = host.server.store.routinesOf(captainId)[0]!;
+  host.server.store.recordRoutineRun(
+    {
+      routineId: routine.id,
+      trigger: "schedule",
+      status: "sent",
+      reason: null,
+      at: 10,
+      wakeId: "historic",
+    },
+    true,
+    "historic",
+  );
+  db.exec(
+    "DROP INDEX report_outcomes; ALTER TABLE crew_reports DROP COLUMN outcome_state; ALTER TABLE routine_runs DROP COLUMN outcome_state;",
+  );
+  await host.reload();
+  await passAt(1e6);
+  expect(host.server.store.pendingObligations(captainId, 1e7)).toEqual([]);
+  expect(host.server.store.surfacedObligations(captainId, 1e7)).toEqual([]);
+  expect(host.server.store.routineRuns(routine.id)[0]).toMatchObject({
+    outcomeState: "handled",
+    outcomeAction: "pre-tracking",
+  });
+  await ok(report("Final: new work"));
+  await host.reload();
+  await passAt(2e6);
+  await passAt(3e6);
+  expect(host.server.store.surfacedObligations(captainId, 1e7)).toHaveLength(1);
+});
+
+test.each([
+  [
+    "ask",
+    "Pick one",
+    "--task",
+    "BBPLUGINS-1",
+    "--option",
+    "A",
+    "--option",
+    "B",
+    "--detail",
+    "Why.",
+  ],
+  ["post", "Result", "--task", "BBPLUGINS-1", "--kind", "result"],
+])("an identical %s cannot handle a newer report", async (...args) => {
+  const { report, as, store, captainId } = await reportHost();
+  await ok(as(args));
+  await ok(report());
+  expect((await ok(as(args))).stdout).toContain("exists");
+  expect(store.pendingObligations(captainId, 1e7)).toHaveLength(1);
+});
+
+test("overdue reads join notice state without individual lookups for dismissed runs", async () => {
+  const { host, captainId, passAt, rpc } = await reportHost();
+  const store = host.server.store;
+  const routine = store.routinesOf(captainId)[0]!;
+  for (let n = 0; n < 32; n++) {
+    const id = "batch-" + n;
+    store.recordRoutineRun(
+      {
+        routineId: routine.id,
+        trigger: "schedule",
+        status: "sent",
+        reason: null,
+        at: 10,
+        wakeId: id,
+      },
+      true,
+      "wake",
+    );
+    const key = NOTICE.obligationHealth("routine", id);
+    store.claimNotice(key, 100);
+    if (n) store.dismissNotice(key, 200);
+    else store.deferNotice(key, 200, { snoozedUntil: 3e6, skipOrder: 2 });
+  }
+  const reads = [
+    vi.spyOn(store, "noticeSentAt"),
+    vi.spyOn(store, "noticeDismissed"),
+    vi.spyOn(store, "noticeDefer"),
+  ];
+  await passAt(1e6);
+  const { items } = await rpc<{ items: { key: string }[] }>("crew", { captainId });
+  expect(items.filter((r) => r.key.startsWith("health:obligation:"))).toMatchObject([
+    { key: NOTICE.obligationHealth("routine", "batch-0"), snoozedUntil: 3e6, skipOrder: 2 },
+  ]);
+  for (const spy of reads) {
+    expect(spy.mock.calls.filter(([key]) => key.startsWith("health:obligation:"))).toEqual([]);
+    spy.mockRestore();
+  }
 });

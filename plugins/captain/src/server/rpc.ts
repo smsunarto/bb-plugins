@@ -1,3 +1,4 @@
+import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { z } from "zod";
 import { parseColumn } from "./store/references.ts";
 import { previewFile } from "./report-files.ts";
@@ -34,6 +35,7 @@ import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
+import { NOTICE } from "./store.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal, refuseWith } from "./output.ts";
@@ -203,7 +205,28 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
     defaults: [...DEFAULT_LADDERS[role]],
   });
   return {
-    ladders: () => ({ roles: LADDER_ROLES.map(ladderOf) }),
+    retryObligation: async ({ captainId, obligationKind: kind, obligationId: id }) => {
+      live(captainId);
+      const key = NOTICE.obligationHealth(kind, id);
+      if (deps.store.noticeSentAt(key) === null || deps.store.noticeDismissed(key)) return false;
+      const text = deps.store.claimRetry(captainId, kind, id, deps.now());
+      if (!text) return false;
+      try {
+        await bb.sdk.threads.send({
+          threadId: captainId,
+          mode: "queue-if-active",
+          input: [{ type: "text", text, mentions: [] }],
+        });
+        deps.store.confirmRetry(captainId, kind, id, deps.now());
+      } finally {
+        bb.rpc.experimental_invalidate([crewTag(captainId)]);
+      }
+      return true;
+    },
+    ladders: () => ({
+      affectedCaptains: deps.store.liveCaptains().map(({ threadId, name }) => ({ threadId, name })),
+      roles: LADDER_ROLES.map(ladderOf),
+    }),
     setLadder: ({ role, rungs }) => {
       deps.store.setLadderJson(role, rungs === null ? null : JSON.stringify(rungs), deps.now());
       bb.rpc.experimental_invalidate([LADDERS_TAG]);
@@ -554,6 +577,10 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
           if (pending !== null) own = pending;
           return [
             own,
+            deps.store.overdueRetryCount(
+              captainId,
+              deps.now() - (deps.obligationOverdueMs ?? OBLIGATION_OVERDUE_MS),
+            ),
             ...threads.map(
               (thread) =>
                 `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}`,
@@ -839,6 +866,7 @@ const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
   finishSteps: "record",
   dismiss: "record",
   reopenBrowser: "freeze",
+  retryObligation: "freeze",
   newCaptain: "freeze",
   adopt: "freeze",
   routineAction: "freeze",

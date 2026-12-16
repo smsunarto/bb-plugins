@@ -1,5 +1,5 @@
-import { advanceRound, roundSeed, scopeReads } from "../rounds.ts";
 import {
+  recordOutcome,
   ISSUE_OPTION,
   batchTargets,
   requireTask,
@@ -8,13 +8,16 @@ import {
   textOption,
   type CommandDeps,
 } from "./deps.ts";
+import { advanceRound, roundSeed, scopeReads } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   crewOnTask,
+  ownerRoute,
   isActive,
   readCrew,
+  listChildren,
   recordCrewTasks,
   ruleLine,
   steerCrew,
@@ -25,9 +28,9 @@ import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
-import { crewState } from "../status.ts";
+import { eligibleStall } from "../status.ts";
 import type { CrewRule } from "../store.ts";
-import { mapLimit, errorMessage } from "../deadline.ts";
+import { withDeadline, mapLimit, errorMessage } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
@@ -35,11 +38,25 @@ const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
 function tellTargets(
   args: string[] | undefined,
   issue: string | undefined,
-  options: { all: boolean; stalled: boolean },
+  options: { all: boolean; stalled: boolean; rule: boolean; "if-stalled": boolean },
 ) {
   const targets = issue === undefined ? (args ?? []) : batchTargets(args, issue);
   if (issue !== undefined && (options.all || options.stalled))
     throw new Refusal([{ reason: "--issue requires one target", fix: "drop --all and --stalled" }]);
+  if (
+    options["if-stalled"] &&
+    (options.rule ||
+      options.all ||
+      options.stalled ||
+      !targets.length ||
+      targets.some((t) => !THREAD_ID.test(t)))
+  )
+    throw new Refusal([
+      {
+        reason: "--if-stalled requires named crew threads",
+        fix: "pass only eligible thread ids with --if-stalled",
+      },
+    ]);
   return targets;
 }
 
@@ -52,7 +69,12 @@ async function resolveCrew(
   blockers: Blocker[],
 ) {
   const refs = new Map<string, { id: string; key: string }>();
-  if (deps.native) {
+  for (const target of targets) {
+    const role = deps.store.crewRole(target.trim());
+    const owner = role && deps.registry.get(role.captainId);
+    if (owner && owner.threadId !== captain.threadId) throw new Refusal([ownerRoute(owner)]);
+  }
+  if (deps.native || deps.store.liveCaptains().length > 1) {
     targets = [
       ...new Set(
         targets.map((raw) => (THREAD_ID.test(raw.trim()) ? raw.trim() : raw.trim().toUpperCase())),
@@ -69,7 +91,7 @@ async function resolveCrew(
   const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
   return options.stalled
     ? crew.filter(
-        (m) => crewState(m, deps.now()) === "stalled" && (role === null || m.role === role),
+        (m) => eligibleStall(deps.store, m, deps.now()) && (role === null || m.role === role),
       )
     : pick(crew, targets, role, options.all, blockers, refs);
 }
@@ -95,9 +117,15 @@ export function tellCommand(deps: CommandDeps) {
         description: "Only the thread with this role on each task, such as Implement",
       },
       all: { type: "boolean", description: "Every live crew thread" },
+      "if-stalled": {
+        type: "boolean",
+        description:
+          "Recheck named threads immediately before steering. Skip active work, forms and open asks.",
+      },
       stalled: {
         type: "boolean",
-        description: "Every stalled crew thread: idle, owing a report, with none since it fell due",
+        description:
+          "Compatibility only. Prefer named eligible thread IDs. Skips pending interactions and open asks",
       },
       rule: {
         type: "boolean",
@@ -166,13 +194,14 @@ export function tellCommand(deps: CommandDeps) {
         );
         const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
         const reads = scopeReads(deps, captain);
+        const guard = stallGuard(deps, captain, options.stalled || options["if-stalled"]);
         const outcomes = await mapLimit(chosen, 4, async (member): Promise<Item> => {
           try {
             const send = () =>
-              tellMember(deps, captain, member, text, rule, catalog, options.final, reads);
+              tellMember(deps, captain, member, text, rule, catalog, options.final, reads, guard);
             const task = member.rows[0]?.task;
             // Hold the same lock as round writers until the delivered seed is saved.
-            return await (task && member.role === "review" && !rule
+            return await (task && shouldReview(rule, member)
               ? deps.taskGuard(deps.store.taskRef(task), send)
               : send());
           } catch (error) {
@@ -267,6 +296,45 @@ async function reviewMessage(
   const next = await advanceRound(deps, captain, task, round, undefined, final, reads);
   return { text: roundSeed(deps, next), next: next === round ? null : next };
 }
+/** Share a fresh read only among sends that reach the guard together. */
+function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
+  if (!enabled) return undefined;
+  let pending: Promise<CrewThread[]> | undefined;
+  return async (id: string) => {
+    pending ??= readCrew(deps, captain.threadId).finally(() => {
+      pending = undefined;
+    });
+    const member = (await pending).find((m) => m.thread.id === id);
+    if (!member) return false;
+    try {
+      const fresh = await withDeadline(
+        (signal) => deps.bb.sdk.threads.get({ threadId: id, signal }),
+        5000,
+      );
+      if (
+        fresh.archivedAt != null ||
+        fresh.deletedAt != null ||
+        fresh.parentThreadId !== captain.threadId ||
+        fresh.status !== "idle"
+      )
+        return false;
+      // Some SDK versions expose pending interactions only on listed threads.
+      const thread =
+        "hasPendingInteraction" in fresh && typeof fresh.hasPendingInteraction === "boolean"
+          ? {
+              ...member.thread,
+              status: fresh.status,
+              hasPendingInteraction: fresh.hasPendingInteraction,
+            }
+          : (await listChildren(deps.bb, captain.threadId, false)).find((t) => t.id === id);
+      return !!thread && eligibleStall(deps.store, { ...member, thread }, deps.now());
+    } catch {
+      return false;
+    }
+  };
+}
+const shouldReview = (rule: CrewRule | null, member: CrewThread) =>
+  rule === null && member.role === "review";
 async function tellMember(
   deps: CommandDeps,
   captain: Captain,
@@ -276,15 +344,15 @@ async function tellMember(
   catalog: CatalogViews | null,
   final: boolean,
   reads: ReturnType<typeof scopeReads>,
+  guard?: ReturnType<typeof stallGuard>,
 ): Promise<Item> {
   const taskKey = member.rows[0]?.task.key ?? "-";
   const label = member.role === null ? "-" : ROLE_SPECS[member.role].label;
   const skipped = skipTellItem(deps, member, taskKey, label, rule, catalog);
   if (skipped !== null) return skipped;
-  const review =
-    rule === null && member.role === "review"
-      ? await reviewMessage(deps, captain, member, final, reads)
-      : null;
+  const review = shouldReview(rule, member)
+    ? await reviewMessage(deps, captain, member, final, reads)
+    : null;
   text = review?.text ?? text;
   const owed = member.crewRole?.contractSent === false;
   const body =
@@ -293,6 +361,13 @@ async function tellMember(
       : text;
   let rules: number;
   try {
+    if (guard && !(await guard(member.thread.id)))
+      return {
+        id: member.thread.id,
+        ok: true,
+        state: "skipped",
+        detail: "No longer eligible for a stall nudge",
+      };
     rules = await steerCrew(deps, captain, member.thread.id, body, rule ?? undefined);
   } catch (error) {
     return {
@@ -305,7 +380,17 @@ async function tellMember(
   if (review?.next) deps.store.saveRound(review.next, deps.now());
   if (owed) deps.store.setContractSent(member.thread.id);
   // A rule broadcast owes no report; any other tell does, from now.
-  if (rule === null) markReportDue(deps, captain.threadId, member);
+  if (rule === null) {
+    markReportDue(deps, captain.threadId, member);
+    await recordOutcome(
+      deps,
+      captain.threadId,
+      "tell",
+      deps.now(),
+      member.rows.map(({ task }) => task.id),
+      member.thread.id,
+    );
+  }
   const extras = [
     owed ? "with contract" : null,
     rules === 0 ? null : `with ${rules} unseen rule${rules === 1 ? "" : "s"}`,

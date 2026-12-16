@@ -35,11 +35,11 @@ import {
   needsUser,
   NOTE_TAB_LIMIT,
   nextWake,
-  orderQueue,
+  prepareQueue,
+  deliveryLabel,
   type AskItem,
   type BlockedItem,
   type QueueItem,
-  type TaskSession,
 } from "../contract/queue.ts";
 import {
   ASK_ANSWER_MAX,
@@ -54,7 +54,7 @@ import {
   PLAN_HOLD,
 } from "../contract/ask-answer.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
-import { foldClaimedSecrets } from "../contract/steps.ts";
+
 import { surface } from "@bb-plugins/ui/surface";
 import {
   BrowserPreview,
@@ -149,7 +149,7 @@ type LayoutCache = {
 };
 type QueueReads = ReturnType<typeof useBannerReads>["reads"];
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
-const NO_ITEMS: QueueItem[] = [];
+
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
 const MOBILE_ANSWER = "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4";
@@ -373,19 +373,10 @@ function useBannerReads(captainId: string) {
   const notes = useCaptainQuery("notes", input);
   const tasks = useCaptainQuery("activeTasks", input);
   const now = useNow([asks.data?.items, crew.data?.items, notes.data?.items]);
-  const allItems = useMemo(
-    () =>
-      foldClaimedSecrets(
-        [
-          ...withTaskSessions(asks.data?.items ?? NO_ITEMS, crew.data?.sessions),
-          ...(crew.data?.items ?? NO_ITEMS),
-          ...withTaskSessions(notes.data?.items ?? NO_ITEMS, crew.data?.sessions),
-        ],
-        now,
-      ),
+  const prepared = useMemo(
+    () => prepareQueue(asks.data, crew.data, notes.data, now),
     [asks.data, crew.data, notes.data, now],
   );
-  const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
   const stepRequests = useStepRequests(crew, asks);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const hasTasks = tasks.data !== undefined;
@@ -404,7 +395,7 @@ function useBannerReads(captainId: string) {
       : undefined;
   return {
     loading: asks.data === undefined && asks.error === null,
-    items,
+    prepared,
     now,
     stepRequests,
     reads: {
@@ -419,8 +410,9 @@ function useBannerReads(captainId: string) {
       asksError: asks.error?.message,
       crewError: crew.error?.message,
       notesError: realRpcError(notes.error),
-      laterCount: allItems.filter((item) => item.snoozedUntil !== null && item.snoozedUntil > now)
-        .length,
+      laterCount: prepared.allItems.filter(
+        (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
+      ).length,
       refetch: (read: ItemRead) => void { asks, crew, notes }[read].refetch(),
     },
   };
@@ -428,13 +420,13 @@ function useBannerReads(captainId: string) {
 
 function Banner({ captainId, layoutCache }: { captainId: string; layoutCache: LayoutCache }) {
   const loadingId = useId();
-  const { loading, items, now, stepRequests, reads } = useBannerReads(captainId);
+  const { loading, prepared, now, stepRequests, reads } = useBannerReads(captainId);
   if (loading) return renderLoading(loadingId, captainId, layoutCache, reads.inProgress);
   return (
     <StepRequestsProvider value={stepRequests}>
       <Queue
         captainId={captainId}
-        items={items}
+        prepared={prepared}
         reads={reads}
         layoutCache={layoutCache}
         now={now}
@@ -443,34 +435,7 @@ function Banner({ captainId, layoutCache }: { captainId: string; layoutCache: La
   );
 }
 
-/**
- * Give an access ask or a blocker note with no browser session, or one whose
- * session has ended, the one its task's crew thread holds open, as the crew
- * read found it. Other items, and
- * every item when nothing was found, are returned as they are.
- */
-export function withTaskSessions<T extends QueueItem>(
-  items: readonly T[],
-  sessions: readonly TaskSession[] | undefined,
-): readonly T[] {
-  if (!sessions?.length) return items;
-  const byTask = new Map(sessions.map((each) => [each.issueId ?? each.task, each]));
-  return items.map((item) => {
-    if (
-      !(item.kind === "ask" && item.askKind === "access" && !isStepsAsk(item)) &&
-      !(item.kind === "note" && item.noteKind === "blocker")
-    ) {
-      return item;
-    }
-    const held = item.task !== null ? byTask.get(item.issueId ?? item.task) : undefined;
-    if (held === undefined) return item;
-    // An attached session that has ended counts as none: the crew's new one shows.
-    const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;
-    return item.browser == null || stale ? { ...item, browser: held.browser } : item;
-  });
-}
-
-function useShipAskReview(captainId: string, item: QueueItem | undefined) {
+export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
   const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
   const review = useCaptainQuery("shipReview", input, shipAskId !== null);
@@ -949,19 +914,84 @@ const isQueueEmptyReady = (r: QueueReads) =>
   r.crewError !== undefined ||
   (r.crewReady && r.notesReady && !r.tasksLoading);
 
+export function RelatedNotes({
+  captainId,
+  item,
+  dismiss,
+}: {
+  captainId: string;
+  item: QueueItem;
+  dismiss: (note: QueueItem) => void;
+}) {
+  const see = useSeeNote(captainId);
+  const [mountedKey, setMountedKey] = useState<string | null>(null);
+  const notes = item.related;
+  if (!notes?.length) return null;
+  return (
+    <details
+      key={item.key}
+      className="col-span-full min-w-0 text-xs"
+      onToggle={(event) => {
+        if (event.currentTarget.open) {
+          setMountedKey(item.key);
+          notes.forEach(see);
+        }
+      }}
+    >
+      <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
+        {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
+      </summary>
+      {mountedKey === item.key
+        ? notes.map((note) => (
+            <div className="flex min-w-0 flex-col gap-2 py-2" key={note.key}>
+              <details className="min-w-0">
+                <summary
+                  className="min-h-11 cursor-pointer truncate font-medium leading-[44px]"
+                  title={note.noteKind + " · " + note.text}
+                >
+                  {note.noteKind} · {note.text}
+                </summary>
+                <p data-captain-prose="" className="m-0 [overflow-wrap:anywhere]">
+                  {note.text}
+                </p>
+              </details>
+              {note.detail ? (
+                <div data-captain-prose="" className="min-w-0 [overflow-wrap:anywhere]">
+                  <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
+                </div>
+              ) : null}
+              <NoteFooter
+                captainId={captainId}
+                item={note}
+                onDismiss={() => dismiss(note)}
+                onJump={() => see(note)}
+              />
+            </div>
+          ))
+        : null}
+    </details>
+  );
+}
+
 function Queue(props: {
   captainId: string;
-  items: readonly QueueItem[];
+  prepared: ReturnType<typeof prepareQueue>;
   reads: QueueReads;
   layoutCache: LayoutCache;
   now: number;
 }) {
-  const { captainId, items, reads, layoutCache, now } = props;
+  const { captainId, prepared, reads, layoutCache, now } = props;
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
-  const dismissal = useDismiss(captainId, items, { labelOf: title, refetch: reads.refetch });
-  const queue = useQueueTabs(dismissal.shown, selected);
+  const dismissal = useDismiss(captainId, prepared.items, {
+    labelOf: title,
+    refetch: reads.refetch,
+  });
+  const queue = useQueueTabs(
+    useMemo(() => prepared.group(dismissal.shown), [prepared, dismissal.shown]),
+    selected,
+  );
   const { recordAnswer, waiting, tabs, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
@@ -1073,6 +1103,7 @@ function Queue(props: {
           )}
         />
         <Heading model={activeModel} reads={reads} onToggleGone={onToggleGone} />
+        <RelatedNotes captainId={captainId} item={activeModel.item} dismiss={dismissal.dismiss} />
         <QueueBody model={activeModel} onToggleGone={onToggleGone} />
         <QueueAskFooter
           model={activeModel}
@@ -1660,6 +1691,7 @@ export function useItemCommands(
 ) {
   // Mark the cached ask answered before the server replies, except when typing
   // in place (so a rejected send keeps the input and draft) or retrying.
+  const retry = useCaptainMutation("retryObligation");
   const resolve = useCaptainMutation("resolveAsk", ({ askId, answer }, cache) => {
     if (editInPlace || answer === undefined) return;
     cache.update("asks", { captainId }, (cur) => ({
@@ -1695,6 +1727,8 @@ export function useItemCommands(
     void op(key).catch(fail);
   };
   return {
+    retryWake: (obligationKind: "report" | "routine", obligationId: string) =>
+      void retry.mutate({ captainId, obligationKind, obligationId }).catch(fail),
     answer,
     /** Snooze the item on show until `until`; an hour when omitted. */
     later: (until?: number) => runDefer((itemKey) => defer.later(itemKey, until)),
@@ -2028,6 +2062,9 @@ function Heading({
       ) : (
         headingText
       )}
+      {!item.related?.length ? (
+        <span className="truncate text-xs text-muted-foreground">{deliveryLabel(item)}</span>
+      ) : null}
       {reads.asksError !== undefined ? (
         <span className="text-muted-foreground" title={reads.asksError}>
           {ASKS_UNAVAILABLE}
@@ -2288,6 +2325,7 @@ function title(item: QueueItem): string {
 }
 
 type ActionContext = {
+  retryWake?: (kind: "report" | "routine", id: string) => void;
   /** Answer an ask; without `text`, send its recorded answer again. */
   answer: (askId: string, text?: string) => void;
   navigate: ReturnType<typeof useBbNavigate>;
@@ -2301,6 +2339,14 @@ type ActionContext = {
 function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: ActionContext): Action[] {
   const { action } = item;
   if (action === null) return [];
+  if (action.kind === "retry-obligation")
+    return [
+      {
+        label: "Retry wake",
+        primary: true,
+        run: () => ctx.retryWake?.(action.obligationKind, action.obligationId),
+      },
+    ];
   if (action.kind === "retry-thread") {
     return [
       {

@@ -1,8 +1,8 @@
+import { recordOutcome, requireTask, type CommandDeps } from "./commands/deps.ts";
 import { attachReviewer, dispatchRound, roundSeed } from "./rounds.ts";
 import { repoKey } from "./store/captains.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import { requireTask, type CommandDeps } from "./commands/deps.ts";
 import {
   findCaptainRepo,
   crewMetadataPayload,
@@ -53,6 +53,7 @@ export type AdoptFlags = {
   rung: number | null | undefined;
   /** The Captain the thread is crew of now, when the user chose to move it here. */
   moveFrom?: string;
+  menu?: boolean;
   /**
    * Runs once every refusal has passed and before anything is written, such
    * as a move detaching the thread from its old task. A throw stops the adopt.
@@ -184,7 +185,13 @@ async function validateAdoption(
     baseBranch: flags.baseBranch,
   });
   if (blockers.length > 0) return { blockers };
-  const loaded = await readCrewAndTasks(deps, captain, uniqueKeys, flags.issue);
+  const loaded = await readCrewAndTasks(
+    deps,
+    captain,
+    uniqueKeys,
+    flags.issue,
+    flags.menu === true,
+  );
   return "blockers" in loaded
     ? loaded
     : { crew: loaded.crew, task: loaded.tasks[0], role: roles[0] as Role };
@@ -208,7 +215,10 @@ export async function adoptThread(
   const plan = await validateAdoption(deps, captain, keys, roleNames, flags);
   if ("blockers" in plan) throw new Refusal(plan.blockers);
   if (plan.task === undefined) throw new Error("adoption without a unit");
-  return await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
+  const result = await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
+  if (result.item.state === "adopted" && !flags.menu)
+    await recordOutcome(deps, captain.threadId, "dispatch", deps.now(), plan.task.id, threadId);
+  return result;
 }
 
 /**
@@ -917,6 +927,7 @@ export async function adoptFromMenu(
     const { item, notes } = await deps.taskGuard(issue ?? key.toUpperCase(), () =>
       adoptThread(deps, captain, [key], [role], thread.id, {
         ...DEFAULT_ADOPT_FLAGS,
+        menu: true,
         created,
         issue,
         ...(from === null

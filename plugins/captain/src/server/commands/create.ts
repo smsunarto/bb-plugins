@@ -207,7 +207,7 @@ function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
             ),
           ];
           const resolved = await tasksOrRefuse(() =>
-            Promise.all(keys.map((key) => resolveTask(deps, captain, key, options.issue))),
+            Promise.all(keys.map((key) => resolveTask(deps, captain, key, options.issue, true))),
           );
           const blockers = resolved.flatMap((e) => ("blocker" in e ? [e.blocker] : []));
           if (blockers.length > 0) throw new Refusal(blockers);

@@ -1,11 +1,12 @@
-import { verifyRound, isLocalReview } from "../rounds.ts";
 import {
+  recordOutcome,
   ISSUE_OPTION,
   CAPTAIN_JSON_OPTIONS,
   runCaptainCommand,
   TASK_KEY_POSITIONAL,
   type CommandDeps,
 } from "./deps.ts";
+import { verifyRound, isLocalReview } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { FULL_SHA_RE } from "../../contract/ship.ts";
 import {
@@ -281,6 +282,7 @@ export function verdictCommand(deps: CommandDeps) {
             reason,
             shipPlan,
           });
+          await recordOutcome(deps, captain.threadId, "verdict", deps.now(), task.id);
           return render(items, options.json, notes);
         });
       }),

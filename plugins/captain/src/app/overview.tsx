@@ -32,13 +32,15 @@ import {
   foldNeedsYou,
   isSending,
   needsUser,
-  orderQueue,
+  prepareQueue,
+  deliveryLabel,
   snoozedItems,
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
-import { ErrorAlert, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
-import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
+import { ErrorAlert, StillSkeleton, TapButton, useDismiss, UndoBar } from "./banner-dismiss.tsx";
+import { ShipAskBody } from "./ship-ask.tsx";
+import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
   BANNER_KIND_LABEL,
@@ -48,6 +50,8 @@ import {
   bannerKind,
   isPlanAsk,
   itemActions,
+  RelatedNotes,
+  useShipAskReview,
   sendingText,
   useItemCommands,
   useNow,
@@ -93,7 +97,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
   const asks = useCaptainQuery("asks", input, visible);
   const notes = useCaptainQuery("notes", input, visible);
-  // Only for what is snoozed: paused crew and health rows can be snoozed in the banner too.
+  // Independent so a crew timeout cannot stall decisions or notes.
   const crew = useCaptainQuery("crew", input, visible);
   const tasks = useCaptainQuery("tasks", input, visible);
   const routines = useCaptainQuery("routines", input, visible);
@@ -101,14 +105,16 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const [collapsed, toggle] = useCollapsed(threadId);
   const scheduled = routines.data;
   const now = useNow([asks.data?.items, notes.data?.items, crew.data?.items], visible);
-  // The banner's queue: its order, Later's hidden items left out, and of the
-  // notes only blockers, which need the user, so both count alike.
-  const asked = useMemo(
-    () =>
-      asks.data &&
-      orderQueue([...asks.data.items, ...(notes.data?.items ?? [])], now).filter(needsUser),
-    [asks.data, notes.data, now],
+  const prepared = useMemo(
+    () => prepareQueue(asks.data, crew.data, notes.data, now),
+    [asks.data, crew.data, notes.data, now],
   );
+  const dismissal = useDismiss(threadId, prepared.items, {
+    labelOf: (item) => (item.kind === "note" || item.kind === "ask" ? item.text : item.title),
+    refetch: (read) => void { asks, notes, crew }[read].refetch(),
+  });
+  const grouped = prepared.group(dismissal.shown).filter(needsUser);
+  const needs = needsRead([asks, crew, notes], grouped.length);
   const snoozed = useMemo(
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
@@ -150,15 +156,26 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           {section(
             "needs",
             "Needs you",
-            asked?.length,
-            <ReadState read={asks} rows={2}>
-              {asked === undefined ? null : asked.length === 0 ? (
+            needs.data === undefined ? undefined : grouped.length,
+            <ReadState read={needs} rows={2}>
+              {needs.partial ? <Placeholder rows={1} line={false} cards={false} /> : null}
+              {grouped.length === 0 ? (
                 <EmptyState message="Nothing needs you." className="m-2" />
               ) : (
                 <StepRequestsProvider value={stepRequests}>
-                  <NeedsYouRows captainId={threadId} items={asked} now={now} />
+                  <NeedsYouRows
+                    captainId={threadId}
+                    items={grouped}
+                    now={now}
+                    dismiss={dismissal.dismiss}
+                  />
                 </StepRequestsProvider>
               )}
+              <UndoBar
+                dismissed={dismissal.dismissed}
+                refused={dismissal.refused}
+                onUndo={() => dismissal.undo()}
+              />
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
             </ReadState>,
           )}
@@ -319,6 +336,21 @@ type Read = {
   refetch: () => Promise<void>;
 };
 
+function needsRead(reads: Read[], count: number) {
+  const failed = reads.filter((r) => r.error !== null);
+  const waiting = reads.some((r) => r.data === undefined && r.error === null);
+  const retry = failed.length ? failed : reads;
+  return {
+    data: count || (!waiting && !failed.length) ? count : undefined,
+    partial: waiting && count > 0,
+    error: failed.length ? { message: failed.map((r) => r.error?.message).join(" · ") } : null,
+    isFetching: retry.some((r) => r.isFetching),
+    refetch: async () => {
+      await Promise.all(retry.map((r) => r.refetch()));
+    },
+  };
+}
+
 /**
  * A section's read state around its content: a placeholder the loaded
  * content's size while it first loads, and a labelled line with Retry when
@@ -451,7 +483,7 @@ function Section(p: {
                 p.count === undefined && "invisible",
               )}
             >
-              {p.count ?? 0}
+              {p.count ?? "\u00a0"}
             </span>
             <Icon
               name={p.collapsed ? "ChevronRight" : "ChevronDown"}
@@ -489,12 +521,14 @@ const OVERVIEW_OUTLINE_ACTION = "border-0 py-2 leading-4 inset-ring inset-ring-i
  * health and blocker rows and the open ask never fold.
  */
 function NeedsYouRows({
+  dismiss,
   captainId,
   items,
   now,
 }: {
   captainId: string;
   items: readonly QueueItem[];
+  dismiss: (item: QueueItem) => void;
   now: number;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -506,7 +540,7 @@ function NeedsYouRows({
     <>
       <ul className="m-0 flex list-none flex-col p-0">
         {shown.map((item) => (
-          <AskRow key={item.key} captainId={captainId} item={item} now={now} />
+          <AskRow dismiss={dismiss} key={item.key} captainId={captainId} item={item} now={now} />
         ))}
       </ul>
       {folds ? (
@@ -525,12 +559,26 @@ function NeedsYouRows({
 }
 
 /** One ask; opening it shows the banner's answer controls in place, one ask at a time. */
-function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; now: number }) {
+function AskRow({
+  captainId,
+  item,
+  now,
+  dismiss,
+}: {
+  dismiss: (item: QueueItem) => void;
+  captainId: string;
+  item: QueueItem;
+  now: number;
+}) {
   const open = openAskStore.use(captainId) === item.key;
   const panel = useId();
   const sending = isSending(item);
   const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
-  const sub = [item.task, sending ? "Sending…" : BANNER_KIND_LABEL[bannerKind(item)]]
+  const sub = [
+    deliveryLabel(item),
+    item.task,
+    sending ? "Sending…" : BANNER_KIND_LABEL[bannerKind(item)],
+  ]
     .filter(Boolean)
     .join(" · ");
   // The banner's glyph and tone for the item, so one ask reads the same in both places.
@@ -575,7 +623,10 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
           )}
         </button>
       </Item>
-      {open ? <Answer id={panel} captainId={captainId} item={item} /> : null}
+      <RelatedNotes captainId={captainId} item={item} dismiss={dismiss} />
+      {open ? (
+        <Answer dismiss={() => dismiss(item)} id={panel} captainId={captainId} item={item} />
+      ) : null}
     </li>
   );
 }
@@ -598,13 +649,15 @@ const OverviewOtherButton = ({ hasDraft, onClick }: { hasDraft: boolean; onClick
 );
 
 function StandardAnswer(p: {
+  dismiss: () => void;
+  caution: boolean;
   captainId: string;
   item: QueueItem;
   root: HTMLDivElement | null;
   sending: boolean;
   onLater: () => void;
   onError: (value: string | null) => void;
-  commands: Pick<ReturnType<typeof useItemCommands>, "answer" | "fail" | "pending">;
+  commands: Pick<ReturnType<typeof useItemCommands>, "answer" | "fail" | "pending" | "retryWake">;
 }) {
   const { captainId, item, root, sending, commands } = p;
   const navigate = useBbNavigate();
@@ -616,12 +669,14 @@ function StandardAnswer(p: {
     setDraft(value);
     setEditing(value !== null);
   };
-  const dismiss = useDismissNote(captainId, root, p.onError);
+  const dismiss = p.dismiss;
   const openOther = (text?: string) => setOther(text ?? draft ?? "");
   const actions = sending
     ? []
     : itemActions(item, {
+        shipCaution: p.caution,
         answer: commands.answer,
+        retryWake: commands.retryWake,
         navigate,
         sdk,
         fail: commands.fail,
@@ -689,10 +744,21 @@ function StandardAnswer(p: {
   );
 }
 
-function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
+function Answer({
+  id,
+  captainId,
+  item,
+  dismiss,
+}: {
+  dismiss: () => void;
+  id: string;
+  captainId: string;
+  item: QueueItem;
+}) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
+  const { review, caution } = useShipAskReview(captainId, item);
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -707,7 +773,9 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
     >
-      {detail ? (
+      {item.kind === "ask" && item.askKind === "ship" ? (
+        <ShipAskBody item={item} captainId={captainId} review={review} />
+      ) : detail ? (
         <div data-captain-prose="" className="contents">
           <Markdown
             content={detail}
@@ -719,6 +787,8 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
         <GuidedSteps item={item} later={closeLater} onError={setError} />
       ) : (
         <StandardAnswer
+          dismiss={dismiss}
+          caution={caution}
           captainId={captainId}
           item={item}
           root={root}
@@ -728,6 +798,11 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
           commands={commands}
         />
       )}
+      {item.kind !== "note" && !sending ? (
+        <TapButton className="self-start" onClick={dismiss}>
+          Dismiss
+        </TapButton>
+      ) : null}
       {error ? <ErrorAlert>{error}</ErrorAlert> : null}
     </div>
   );

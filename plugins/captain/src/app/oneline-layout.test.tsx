@@ -179,7 +179,14 @@ const setSurf = (
   name,
   width: BANNER,
   clips,
-  html: () => capture(renderIn(comp, {}, rpc), () => shows(text)),
+  html: () =>
+    capture(renderIn(comp, {}, rpc), async (s) => {
+      await shows(text);
+      if (comp === crewModels) {
+        await U.clickFound(s, "Reset to default");
+        await shows("Affected Captains");
+      }
+    }),
 });
 
 const clickRoutineAction = async (slot: Slot, buttonName: string) => {
@@ -223,7 +230,146 @@ const ADOPT_OPTS: AdoptOptions = {
   current: null,
 };
 
+const grouped = {
+  asks: [
+    { ...decision, task: LONG_TASK_KEY },
+    { ...decision, id: "a789", key: "ask:a789", task: LONG_TASK_KEY, text: "Second decision" },
+  ],
+  notes: [
+    {
+      ...F.note("n22", "result"),
+      task: LONG_TASK_KEY,
+      messageSeq: 42,
+      captainProjectId: "proj_plugins",
+      evidence: [{ token: "proof", id: "file" }],
+      detail: "The review passed. See the attached evidence for the complete result.",
+    },
+  ],
+};
+const expandNotes = async () => {
+  await shows(/related note/u);
+  const disclosure = document.querySelector("details")!;
+  disclosure.open = true;
+  await waitFor(() => expect(disclosure.querySelector("[data-captain-answer-row]")).not.toBeNull());
+};
+test.each(["pending", "failed"])(
+  "asks and notes render in both surfaces with crew %s",
+  async (state) => {
+    for (const render of [renderBanner, renderOverview]) {
+      await capture(
+        render(grouped, {
+          crew: () =>
+            state === "pending" ? new Promise(() => {}) : Promise.reject(new Error("offline")),
+        }),
+        async () => {
+          await shows(ASK);
+          await shows(/related note/u);
+        },
+      );
+    }
+  },
+);
+const sessionBlocker: Queue = { asks: [decision], notes: [F.note("n31", "blocker")] };
+const crewSession = {
+  crew: () => ({
+    items: [],
+    sessions: [
+      {
+        task: F.KEY,
+        browser: {
+          threadId: "thr_crew",
+          sessionId: "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f",
+          hostId: "host_dev",
+          backend: "local",
+        },
+      },
+    ],
+  }),
+};
+test.each([
+  {
+    name: "claimed secret",
+    queue: { asks: [F.steps], crew: [{ ...F.secret, claim: { askId: F.steps.id, step: 3 } }] },
+    count: 1,
+  },
+  { name: "related blocker", queue: sessionBlocker, count: 1 },
+  { name: "actionable session", queue: sessionBlocker, count: 2 },
+])("Banner and Overview agree on $name", async ({ queue, count }) => {
+  const override = count === 2 ? crewSession : undefined;
+  await capture(renderBanner(queue, override), async (s) => {
+    await s.findByRole("toolbar", {
+      name: `Needs you, ${count} ${count === 1 ? "item" : "items"}`,
+    });
+    if (count === 2) {
+      fireEvent.click(
+        s.getAllByRole("tab").find((t) => t.textContent?.includes(NOTE.slice(0, 15)))!,
+      );
+      await shows("Open browser");
+    }
+  });
+  await capture(renderOverview(queue, override), async (s) => {
+    const region = await s.findByRole("region", { name: "Needs you" });
+    await waitFor(() =>
+      expect(region.querySelector("[data-overview-toggle]")?.textContent).toContain(String(count)),
+    );
+    if (count === 2) {
+      fireEvent.click(s.getAllByText(NOTE)[0]!);
+      await shows("Open browser");
+    }
+  });
+});
 const SURFACES: Surface[] = [
+  ovSurf("crew unavailable", {}, [], () => shows(/crew unavailable/u), {
+    crew: () => Promise.reject(new Error("crew unavailable · " + TASK_TITLE)),
+  }),
+  ovSurf(
+    "session blocker",
+    sessionBlocker,
+    [],
+    async (s) => {
+      await s.findByText(NOTE);
+      fireEvent.click(s.getAllByText(NOTE)[0]!);
+      await shows("Open browser");
+    },
+    crewSession,
+  ),
+
+  ...(["unknown", "matched"] as const).map((liveHead) =>
+    bSurf("head " + liveHead, { asks: [ship] }, new RegExp("Head " + liveHead), [], undefined, {
+      shipReview: () => ({ summary: F.failedChecksSummary, liveHead, unavailableReason: null }),
+    }),
+  ),
+  bSurf("grouped", grouped, ASK, [], expandNotes),
+  ovSurf(
+    "grouped",
+    {
+      ...grouped,
+      routines: ROUTINES.map((r) => ({
+        ...r,
+        source: "default" as const,
+        edited: true,
+        lastRun: {
+          id: 33,
+          routineId: r.id,
+          trigger: "test" as const,
+          status: "sent" as const,
+          at: F.NOW,
+          reason: null,
+          outcomeState: "acked" as const,
+          outcomeDetail: TASK_TITLE,
+        },
+      })),
+    },
+    [],
+    expandNotes,
+  ),
+  bSurf("stale head", { asks: [ship] }, /Head moved/u, [], undefined, {
+    shipReview: () => ({
+      summary: { ...F.failedChecksSummary, checksStale: true },
+      liveHead: "moved",
+      unavailableReason: null,
+    }),
+  }),
   askSurf("decision ask", decision),
   // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
   askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
@@ -286,9 +432,11 @@ const SURFACES: Surface[] = [
       ],
     },
     ASK,
-    // The selected item is the decision, so the note's text shows only in its tab.
     [ASK, NOTE],
-    (s) => U.clickFound(s, "Other…"),
+    async (s) => {
+      await U.clickFound(s, "Other…");
+      await expandNotes();
+    },
   ),
   bSurf("all clear, in progress open", {}, "In progress", [], (s) =>
     U.findId(s, "captain-in-progress-list"),
@@ -340,6 +488,33 @@ const SURFACES: Surface[] = [
     },
   ),
   ovSurf(
+    "real test outcome",
+    {},
+    [],
+    async (s) => {
+      await clickRoutineAction(s, "Test run · starts agent");
+      await shows(/Reviewed queue/u);
+    },
+    {
+      routineAction: () => ({ runId: "arun_2", requestedAt: F.NOW }),
+      routineRuns: () => ({
+        runs: [
+          {
+            id: 5,
+            routineId: ROUTINES[0]!.id,
+            trigger: "test",
+            automationRunId: "arun_2",
+            status: "queued",
+            reason: null,
+            at: F.NOW,
+            outcomeState: "acked",
+            outcomeDetail: "Reviewed queue " + TASK_TITLE,
+          },
+        ],
+      }),
+    },
+  ),
+  ovSurf(
     "a routine's Test run failed",
     {},
     ["Test failed: the Captain thread was busy"],
@@ -386,6 +561,10 @@ const SURFACES: Surface[] = [
     crewModels,
     {
       ladders: () => ({
+        affectedCaptains: [
+          { name: TASK_TITLE, threadId: F.CAPTAIN },
+          { name: "Operations", threadId: "thr_ops" },
+        ],
         roles: [
           {
             role: "implement",

@@ -14,7 +14,7 @@ import {
   type ItemLink,
 } from "./link.ts";
 import { shipPathSchema, shipPreviewSchema } from "./ship.ts";
-import { askIdSchema, stepProgressSchema, stepsSchema } from "./steps.ts";
+import { foldClaimedSecrets, askIdSchema, stepProgressSchema, stepsSchema } from "./steps.ts";
 
 export type { BrowserSessionRef, ItemLink };
 
@@ -129,6 +129,13 @@ export const blockedItemSchema = z
 export type BlockedItem = z.infer<typeof blockedItemSchema>;
 
 export const healthActionSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("retry-obligation"),
+      obligationKind: z.enum(["report", "routine"]),
+      obligationId: z.string(),
+    })
+    .strict(),
   z.object({ kind: z.literal("retry-thread"), threadId: threadIdSchema }).strict(),
   z.object({ kind: z.literal("retry-answer"), askId: askIdSchema }).strict(),
   z.object({ kind: z.literal("open-thread"), threadId: threadIdSchema }).strict(),
@@ -201,7 +208,83 @@ export function noteExpiresAt(
   return seenAt === null ? posted : Math.min(posted, seenAt + NOTE_SEEN_TTL_MS);
 }
 
-export type QueueItem = AskItem | BlockedItem | HealthItem | NoteItem;
+export type QueueItem = (AskItem | BlockedItem | HealthItem | NoteItem) & { related?: NoteItem[] };
+/**
+ * Give an access ask or a blocker note with no browser session, or one whose
+ * session has ended, the one its task's crew thread holds open, as the crew
+ * read found it. Other items, and
+ * every item when nothing was found, are returned as they are.
+ */
+export function withTaskSessions<T extends QueueItem>(
+  items: readonly T[],
+  sessions: readonly TaskSession[] | undefined,
+): readonly T[] {
+  if (!sessions?.length) return items;
+  const byTask = new Map(sessions.map((each) => [each.issueId ?? each.task, each]));
+  return items.map((item) => {
+    if (
+      !(item.kind === "ask" && item.askKind === "access" && !item.steps?.length) &&
+      !(item.kind === "note" && item.noteKind === "blocker")
+    ) {
+      return item;
+    }
+    const held = item.task !== null ? byTask.get(item.issueId ?? item.task) : undefined;
+    if (held === undefined) return item;
+    // An attached session that has ended counts as none: the crew's new one shows.
+    const stale = item.browser != null && held.replaces?.includes(item.browser.sessionId) === true;
+    return item.browser == null || stale ? { ...item, browser: held.browser } : item;
+  });
+}
+
+/** Keep the ungrouped rows available for per-note dismissal, Undo and Later. */
+export function prepareQueue(
+  asks: { items: readonly QueueItem[] } | undefined,
+  crew: { items: readonly QueueItem[]; sessions?: readonly TaskSession[] } | undefined,
+  notes: { items: readonly QueueItem[] } | undefined,
+  now: number,
+) {
+  const allItems = foldClaimedSecrets(
+    [
+      ...withTaskSessions(asks?.items ?? [], crew?.sessions),
+      ...(crew?.items ?? []),
+      ...withTaskSessions(notes?.items ?? [], crew?.sessions),
+    ],
+    now,
+  );
+  const items = orderQueue(allItems, now);
+  return { allItems, items, group: (visible: readonly QueueItem[] = items) => groupQueue(visible) };
+}
+
+/** One Captain per read. Keep each ask addressable, attach context only once. */
+export function groupQueue(items: readonly QueueItem[]): QueueItem[] {
+  const primary = new Map<string, QueueItem>();
+  for (const item of items)
+    if (item.kind !== "note" && item.task && !primary.has(item.task)) primary.set(item.task, item);
+  const grouped = new Map<QueueItem, NoteItem[]>();
+  const rows = items.filter((item) => {
+    if (item.kind !== "note" || !item.task || item.browser || item.link) return true;
+    const parent = primary.get(item.task);
+    if (!parent) return true;
+    const notes = grouped.get(parent) ?? [];
+    notes.push(item);
+    grouped.set(parent, notes);
+    return false;
+  });
+  for (const [index, row] of rows.entries()) {
+    const related = grouped.get(row);
+    if (related) rows[index] = { ...row, related };
+  }
+  return rows;
+}
+export function deliveryLabel(item: QueueItem) {
+  if (item.kind === "health")
+    return item.action?.kind === "retry-obligation"
+      ? "Overdue"
+      : item.action?.kind === "retry-answer" || item.key.startsWith("health:report:")
+        ? "Undeliverable"
+        : "Needs attention";
+  return item.kind === "note" ? "Delivered" : "Pending";
+}
 
 /**
  * Health first, then paused crew, then asks by kind, then notes by kind;

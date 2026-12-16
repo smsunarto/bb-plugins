@@ -64,6 +64,8 @@ type State = {
   failing?: Set<string>;
   /** The crew read's rows: paused crew and health. */
   crew?: QueueItem[];
+  notes?: QueueItem[];
+  waiting?: Promise<{ items: QueueItem[] }>;
   resolveAsk?: (input: unknown) => unknown;
 };
 
@@ -106,7 +108,8 @@ function render(
       moveSteps: (arg: { at: number; mark?: { index: number; outcome: unknown } }) => ({
         progress: { at: arg.at, outcomes: [arg.mark?.index === 0 ? arg.mark.outcome : null, null] },
       }),
-      crew: () => ({ items: state.crew ?? [] }),
+      crew: read("crew", () => state.waiting ?? { items: state.crew ?? [] }),
+      notes: read("notes", () => ({ items: state.notes ?? [] })),
       defer: () => ({ snoozedUntil: null, skipOrder: null }),
     },
   });
@@ -734,3 +737,38 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
   ).not.toContain("text-timeline-accent");
   U.noText(readySection, "waiting on Captain", "ago");
 });
+
+test("a pending crew read cannot claim an empty queue", async () => {
+  const hold = A.deferred<{ items: QueueItem[] }>();
+  const { el, q } = await render({ waiting: hold.promise }).sec("Needs you");
+  expect(q.queryByText("Nothing needs you.")).toBeNull();
+  expect(q.queryByText("0")).toBeNull();
+  hold.resolve({ items: [] });
+  await q.findByText("Nothing needs you.");
+  U.hasText(el, "0");
+});
+test.each(["crew", "notes"])("a failed %s read withholds zero until retry", async (source) => {
+  const failing = new Set([source]);
+  const { el, q } = await render({ failing }).sec("Needs you");
+  await q.findByText(new RegExp(source + " unavailable"));
+  expect(q.queryByText("Nothing needs you.")).toBeNull();
+  expect(q.queryByText("0")).toBeNull();
+  failing.clear();
+  U.clickBtn(el, "Retry");
+  await q.findByText("Nothing needs you.");
+});
+test.each(["pending", "failed"])(
+  "available decisions and blocker notes stay usable with crew %s",
+  async (state) => {
+    const { q } = await render({
+      asks: [decision],
+      notes: [A.makeNote({ noteKind: "blocker", text: "Missing approval" })],
+      ...(state === "pending"
+        ? { waiting: A.deferred<{ items: QueueItem[] }>().promise }
+        : { failing: new Set(["crew"]) }),
+    }).sec("Needs you");
+    await q.findByText("Pick the cache backend");
+    await q.findByText("Missing approval");
+    if (state === "failed") await q.findByText(/crew unavailable/u);
+  },
+);
