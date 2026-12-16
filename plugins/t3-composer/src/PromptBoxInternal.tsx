@@ -34,6 +34,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useReducer,
   type ChangeEvent,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
@@ -538,7 +539,8 @@ export function PromptBoxInternal({
     playVoiceCompletionTransition,
   } = useVoiceActionTransition(voice);
   const composerKey = composer.key;
-  const uploadOrder = useMemo(() => new UploadOrder(composerKey), [composerKey]);
+  const [, refreshUploads] = useReducer((revision: number) => revision + 1, 0);
+  const uploadOrder = useMemo(() => new UploadOrder(composerKey, refreshUploads), [composerKey]);
   const composerInputLocked = renderer.inputLocked;
   const suggestionThreadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const { suggestion: offeredPromptSuggestion, dismiss: dismissPromptSuggestion } =

@@ -6,7 +6,10 @@ export type PendingAttachmentUpload = ExperimentalComposerPendingUpload & {
 
 // BB 0.52 doesn't publish followingPaths. Track only overlapping picks for this draft.
 export class UploadOrder {
-  constructor(readonly draftKey: string | null) {}
+  constructor(
+    readonly draftKey: string | null,
+    private readonly refresh: () => void,
+  ) {}
   private readonly pending = new Map<File, string[]>();
 
   start(files: File[]) {
@@ -16,6 +19,8 @@ export class UploadOrder {
     return (added: readonly ComposerAttachment[]) => {
       for (const file of files) this.pending.delete(file);
       for (const paths of earlier) paths.push(...added.map((item) => item.path));
+      // The host can render the completed tile before its attach promise resolves.
+      if (added.length && earlier.size && this.pending.size) this.refresh();
       return following;
     };
   }
