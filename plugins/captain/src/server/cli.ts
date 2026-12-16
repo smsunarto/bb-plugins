@@ -18,7 +18,7 @@ import { iconCommand } from "./commands/icon.ts";
 import { newCommand } from "./commands/new.ts";
 import { postClearCommand, postCommand } from "./commands/post.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
-import { milestoneCommand, reportCommand } from "./commands/report.ts";
+import { milestoneCommand, reportCommand, reportShowCommand } from "./commands/report.ts";
 import {
   repoListCommand,
   repoBindCommand,
@@ -77,6 +77,7 @@ export function captainCli(deps: CommandDeps) {
     dispatch: dispatchCommand(deps),
     verdict: verdictCommand(deps),
     report: reportCommand(deps),
+    "report show": reportShowCommand(deps),
     milestone: milestoneCommand(deps),
     "task list": taskListCommand(deps),
     "task show": taskShowCommand(deps),
@@ -149,6 +150,7 @@ export const commandPolicies = {
   dispatch: "freeze",
   verdict: "freeze",
   report: "freeze",
+  "report show": "allow",
   milestone: "freeze",
   "task list": "allow",
   "task show": "allow",

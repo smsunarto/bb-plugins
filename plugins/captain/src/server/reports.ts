@@ -9,8 +9,8 @@ import { NOTICE, type CrewReport, type OwnedReport, type ReportDelivery } from "
 
 /**
  * The wake of a report posted with `bb captain report`, sent by Captain
- * itself. It matches the wake Tasks sends for `bb tasks comment
- * --notify-parent`: the same line, sent into the Captain thread as the crew
+ * itself. It extends the wake Tasks sends for `bb tasks comment
+ * --notify-parent`: the same line plus an exact report token, sent into the Captain thread as the crew
  * thread with `steer-if-active`, and the same attempt cap and backoff before
  * the report turns `undeliverable`. The difference is that the Captain it wakes
  * is the one the report was posted for, found when the report is posted, not
@@ -43,8 +43,9 @@ export function reportFirstLine(body: string): string {
   return firstLine(body).slice(0, FIRST_LINE_MAX_LENGTH);
 }
 
-/** `[tasks] KEY first line · thr_x Preset`, byte for byte the line Tasks wakes with. */
+/** `[tasks] KEY first line · thr_x Preset`, followed by the stored lookup token. */
 export function wakeLine(input: {
+  token: string;
   taskKey: string;
   body: string;
   threadId: string;
@@ -53,6 +54,7 @@ export function wakeLine(input: {
   return [
     `[tasks] ${input.taskKey} ${reportFirstLine(input.body)}`,
     input.presetName === null ? input.threadId : `${input.threadId} ${input.presetName}`,
+    "report " + input.token,
   ].join(" · ");
 }
 

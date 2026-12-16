@@ -301,3 +301,19 @@ test("the header holds only the tabs: no counts and no Dismiss all; the toolbar'
   U.noText(card, /waiting|updates?\b/u);
   expect(U.attr(card, "aria-label")).toBe("Needs you, 2 items, 2 updates");
 });
+
+test("evidence previews are requested only on click and show missing files", async () => {
+  const evidence = [{ token: "one", id: "file" }];
+  const reportPreview = vi.fn(() => {
+    throw new Error("expired");
+  });
+  const { slot } = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence }],
+    rpc: { reportPreview },
+  });
+  const button = await slot.findByRole("button", { name: "Preview evidence" });
+  expect(reportPreview).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await slot.findByText(/Preview unavailable/u);
+  expect(reportPreview).toHaveBeenCalledTimes(1);
+});

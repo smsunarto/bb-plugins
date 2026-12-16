@@ -1,7 +1,7 @@
 import { activeIssueThreadSql } from "./issue-thread-status.ts";
 import { referenceColumns, sqlOps } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
-import { idList, IN_IDS, type Database } from "./migrations.ts";
+import { ensureColumns, idList, IN_IDS, type Database } from "./migrations.ts";
 
 /** The live status Captain records when Tasks no longer has a thread on a task it once had. */
 export const DETACHED = "detached";
@@ -39,6 +39,7 @@ export type ReportDelivery = { state: string; reason?: string };
 
 /** One crew report. */
 export type CrewReport = {
+  token?: string;
   id: number;
   threadId: string;
   taskId: string;
@@ -58,6 +59,10 @@ export type CrewReportInput = Pick<
 
 /** A report posted with `bb captain report` or `bb captain milestone`. */
 export type PostedReportInput = {
+  token?: string;
+  submission?: string;
+  bodyHash?: string;
+  declared?: string;
   threadId: string;
   taskId: string;
   taskKey: string;
@@ -81,6 +86,8 @@ export const FINAL_DELIVERY: ReadonlySet<string> = new Set(["delivered", "undeli
 type RawIssueThread = Omit<IssueThread, "role"> & { role: string | null };
 
 type RawReport = Omit<CrewReport, "notify" | "delivery"> & {
+  bodyHash?: string | null;
+  declared?: string | null;
   notify: number;
   deliveryState: string | null;
   deliveryReason: string | null;
@@ -93,6 +100,8 @@ type RawReport = Omit<CrewReport, "notify" | "delivery"> & {
 const toIssueThread = (row: RawIssueThread): IssueThread => ({ ...row, role: parseRole(row.role) });
 
 const toCrewReport = ({
+  declared: _declared,
+  bodyHash: _hash,
   deliveryState,
   deliveryReason,
   captainId: _c,
@@ -140,17 +149,30 @@ const issueThreadValues = (b: IssueThread) => [
 
 function reportTables(
   db: Database,
-  { run, get }: ReturnType<typeof sqlOps>,
+  { run, get, all }: ReturnType<typeof sqlOps>,
   idColumn: string,
   keyColumn: string,
   commentColumn: string,
 ) {
-  const cols = `id, thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
+  ensureColumns(db, "crew_reports", [
+    "lookup_token TEXT",
+    "submission TEXT",
+    "evidence_error TEXT",
+    "declared TEXT",
+    "report_hash TEXT",
+  ]);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS report_token ON crew_reports(lookup_token);
+ CREATE INDEX IF NOT EXISTS report_files ON crew_reports(captain_id,created_at) WHERE notify=1 AND declared IS NOT NULL;
+ CREATE UNIQUE INDEX IF NOT EXISTS report_submission ON crew_reports(submission);
+ CREATE TABLE IF NOT EXISTS pending_reports(submission TEXT PRIMARY KEY, prior TEXT NOT NULL);
+ UPDATE crew_reports SET lookup_token=lower(hex(randomblob(16))) WHERE lookup_token IS NULL;`);
+  const cols = `report_hash AS bodyHash,declared,lookup_token AS token,id, thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
     ${commentColumn} AS commentId, first_line AS firstLine, notify, created_at AS createdAt,
     delivery_state AS deliveryState, delivery_reason AS deliveryReason,
     captain_id AS captainId, wake_text AS wakeText, delivery_attempts AS attempts,
     next_attempt_at AS nextAttemptAt`;
   const from = `SELECT ${cols} FROM crew_reports WHERE ${idColumn} IS NOT NULL`;
+
   const pendingWake = `${idColumn} IS NOT NULL AND notify=1 AND ${commentColumn} IS NOT NULL AND wake_text IS NOT NULL AND delivery_state = 'pending'`;
   const byComment = db.prepare<[string], RawReport>(`${from} AND ${commentColumn} ${IN_IDS}`);
   const reportTimes = db.prepare<[string], { threadId: string; taskId: string; at: number }>(
@@ -171,15 +193,60 @@ function reportTables(
     `SELECT id FROM crew_reports WHERE ${pendingWake} AND next_attempt_at >= 0 ORDER BY next_attempt_at LIMIT 1`,
   );
   return {
+    evidenceFor(captainId: string, task: string | null, issueId: string | undefined, at: number) {
+      if (!task || (idColumn === "linear_issue_id" && !issueId)) return undefined;
+      const rows = all<{ token: string; id: string }>(
+        `SELECT lookup_token AS token,files.value AS id
+         FROM crew_reports r,json_each(r.declared) files
+         WHERE captain_id=? AND ${issueId ? idColumn : keyColumn}=? AND notify=1
+           AND declared IS NOT NULL AND created_at<=?
+         ORDER BY created_at DESC,r.id DESC,files.key LIMIT 12`,
+        [captainId, issueId ?? task, at],
+      );
+      return rows.length ? rows : undefined;
+    },
+    reportByToken(captainId: string, token: string) {
+      return get<RawReport>(`${from} AND captain_id=? AND lookup_token=? AND notify=1`, [
+        captainId,
+        token,
+      ]);
+    },
+    reportBySubmission(key: string) {
+      const row = get<RawReport>(`${from} AND submission=?`, [key]);
+      return row && asReport(row);
+    },
+    reserveReport(key: string, prior: string[]) {
+      const old = get<{ prior: string }>("SELECT prior FROM pending_reports WHERE submission=?", [
+        key,
+      ]);
+      if (old) return JSON.parse(old.prior) as string[];
+      run("INSERT INTO pending_reports VALUES(?,?)", [key, JSON.stringify(prior)]);
+      return null;
+    },
+    finishReport(key: string) {
+      run("DELETE FROM pending_reports WHERE submission=?", [key]);
+    },
+    evidenceError(id: number, error: string | null) {
+      run("UPDATE crew_reports SET evidence_error=? WHERE id=? AND evidence_error IS NOT ?", [
+        error,
+        id,
+        error,
+      ]);
+    },
+    missingEvidence: (captainId: string) =>
+      all<RawReport & { error: string }>(
+        `SELECT ${cols}, evidence_error AS error FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
+        [captainId],
+      ),
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>
       new Map(
         byComment.all(idList(commentIds)).map((row) => [row.commentId ?? "", toCrewReport(row)]),
       ),
     mirrorReport(r: CrewReportInput, at: number): void {
       run(
-        `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
+        `INSERT INTO crew_reports (lookup_token,thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
            created_at, delivery_state, delivery_reason, delivery_updated_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+         VALUES (lower(hex(randomblob(16))),?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
          ON CONFLICT (${commentColumn}) DO UPDATE SET delivery_state = excluded.delivery_state,
            delivery_reason = excluded.delivery_reason, delivery_updated_at = excluded.delivery_updated_at
          WHERE NOT (COALESCE(crew_reports.delivery_state, '') IN ('delivered', 'undeliverable')
@@ -220,8 +287,8 @@ function reportTables(
       const at = wake === null ? null : i.createdAt;
       const row = get<RawReport>(
         `INSERT INTO crew_reports (thread_id, ${idColumn}, ${keyColumn}, ${commentColumn}, first_line, notify,
-           created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${cols}`,
+           created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at,lookup_token,submission,declared,report_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,COALESCE(?,lower(hex(randomblob(16)))),?,?,?) RETURNING ${cols}`,
         [
           i.threadId,
           i.taskId,
@@ -235,6 +302,10 @@ function reportTables(
           wake?.captainId ?? null,
           wake?.text ?? null,
           at,
+          i.token ?? null,
+          i.submission ?? null,
+          i.declared ?? null,
+          i.bodyHash ?? null,
         ],
       );
       if (row === undefined) throw new Error("crew report not stored");

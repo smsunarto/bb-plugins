@@ -77,6 +77,7 @@ export type TaskSession = z.infer<typeof taskSessionSchema>;
 export const askItemSchema = z
   .object({
     issueId: z.uuid().optional(),
+    evidence: z.array(z.object({ token: z.string(), id: z.string() })).optional(),
     kind: z.literal("ask"),
     taskUrl: taskUrlField,
     key: z.string(),
@@ -168,6 +169,7 @@ export const noteIdSchema = z.string().regex(/^n\d+$/u);
 export const noteItemSchema = z
   .object({
     issueId: z.uuid().optional(),
+    evidence: z.array(z.object({ token: z.string(), id: z.string() })).optional(),
     kind: z.literal("note"),
     taskUrl: taskUrlField,
     key: z.string(),

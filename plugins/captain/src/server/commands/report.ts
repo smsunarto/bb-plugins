@@ -1,7 +1,10 @@
+import { createHash, randomUUID } from "node:crypto";
+import { declarations, readReport } from "../report-files.ts";
+
 import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
-import { listCrewMetadata, tasksOrRefuse } from "../crew.ts";
+import { firstLine as summaryLine, listCrewMetadata, tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
@@ -83,41 +86,82 @@ async function boundCrew(
   return { threadId, captain, task, presetName };
 }
 
+async function recoverLegacy(
+  deps: CommandDeps,
+  key: string,
+  crew: { threadId: string; captain: Captain; task: TasksTask },
+  body: string,
+) {
+  const { threadId, captain, task } = crew;
+  // Tasks v1 assigns comment IDs. Remember matching IDs before sending so
+  // a lost reply cannot mistake an earlier obligation for this one.
+  const matches = (await tasksFor(deps.tasks, captain.threadId).listComments(task.id))
+    .filter((c) => c.kind === "agent" && c.threadId === threadId && c.body === body)
+    .map((c) => c.id);
+  const prior = deps.store.reserveReport(key, matches);
+  if (prior) {
+    const added = matches.filter(
+      (id) => !prior.includes(id) && !deps.store.reportsByComment([id]).has(id),
+    );
+    if (added.length > 1) refuseWith("ambiguous report retry", "check the task comments");
+    return added[0];
+  }
+  return undefined;
+}
 /** Post the body to the task as the crew thread, as `bb tasks comment` does from it. */
 async function postAndRecord(
   deps: CommandDeps,
   crew: { threadId: string; captain: Captain; task: TasksTask },
   body: string,
   wakeText: string | null,
+  token = randomUUID(),
+  obligationSeq = deps.store.obligation(crew.threadId),
 ) {
   const { threadId, captain, task } = crew;
-  let commentId: string;
+  const key = createHash("sha256")
+    .update(JSON.stringify([captain.threadId, threadId, task.id, obligationSeq, body]))
+    .digest("hex");
+  const legacy = wakeText !== null && !deps.store.native;
+  const firstLine = reportFirstLine(body);
+  let commentId: string | undefined;
   try {
-    ({ id: commentId } = await tasksFor(deps.tasks, captain.threadId).createComment({
-      taskId: task.id,
-      body,
-      ...(deps.store.native
-        ? {
-            evidence: {
-              kind: wakeText === null ? ("milestone" as const) : ("report" as const),
-              role: deps.store.crewRole(threadId)!.role,
-              wake: wakeText,
-            },
-          }
-        : {}),
-      author: `agent (${threadId})`,
-      threadId,
-    }));
+    if (legacy) {
+      const report = deps.store.reportBySubmission(key);
+      if (report) return { report, commentId: report.commentId!, firstLine };
+      commentId = await recoverLegacy(deps, key, crew, body);
+    }
+    if (!commentId)
+      ({ id: commentId } = await tasksFor(deps.tasks, captain.threadId).createComment({
+        taskId: task.id,
+        body,
+        ...(deps.store.native
+          ? {
+              evidence: {
+                kind: wakeText === null ? ("milestone" as const) : ("report" as const),
+                role: deps.store.crewRole(threadId)!.role,
+                wake: wakeText,
+                token,
+                obligationSeq,
+              },
+            }
+          : {}),
+        author: `agent (${threadId})`,
+        threadId,
+      }));
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
     refuseWith(`not posted to ${task.key}: ${error.message}`, "rerun the same command");
   }
-  const firstLine = reportFirstLine(body);
+
   const report = deps.store.native
     ? wakeText === null
       ? null
       : deps.store.crewReport(deps.store.reportForComment(commentId)!)!
     : deps.store.postReport({
+        token,
+        declared: JSON.stringify(declarations(body)),
+        bodyHash: createHash("sha256").update(body).digest("hex"),
+        ...(wakeText && { submission: key }),
         threadId,
         taskId: task.id,
         taskKey: task.key,
@@ -126,6 +170,7 @@ async function postAndRecord(
         createdAt: deps.now(),
         wake: wakeText === null ? null : { captainId: captain.threadId, text: wakeText },
       });
+  if (legacy) deps.store.finishReport(key);
   return { commentId, firstLine, report };
 }
 
@@ -176,8 +221,31 @@ export function reportCommand(deps: CommandDeps) {
           "--body-stdin",
         );
         if (body.trim() === "") refuseWith("the report is blank", "pass the report's text");
-        const wakeText = wakeLine({ taskKey: task.key, body, threadId, presetName });
-        const { commentId, firstLine, report } = await postAndRecord(deps, crew, body, wakeText);
+        const line = summaryLine(body);
+        if (!/^(Final|Blocked):[ \t]+\S/u.test(line))
+          refuseWith(
+            "Expected Final: or Blocked: followed by a nonempty summary",
+            "start with Final: <result> or Blocked: <action>",
+          );
+        if (line.startsWith("Blocked:")) {
+          const action = line.slice(8).trim();
+          if (
+            [...action].length > 80 ||
+            /^(?:I|we|it|the|this|my|waiting|blocked|unable|there|cannot|can you|need|needs|missing|no|not)\b|\?$/iu.test(
+              action,
+            )
+          )
+            refuseWith(
+              "Blocked: needs an imperative of at most 80 characters",
+              "name the action, e.g. Blocked: Choose a target",
+            );
+        }
+        const token = randomUUID();
+        const seq = deps.store.obligation(threadId);
+        const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
+        const { commentId, firstLine, report } = await deps.taskGuard("report:" + threadId, () =>
+          postAndRecord(deps, crew, body, wakeText, token, seq),
+        );
         // Not tied to the caller: a send cut off by a disconnect may still land,
         // and a retry the check then sends would wake the Captain twice.
         const delivery =
@@ -193,6 +261,7 @@ export function reportCommand(deps: CommandDeps) {
           lead: commentId,
           detail: deliveryDetail(delivery, captain.threadId),
           data: {
+            token: report?.token ?? null,
             comment: commentId,
             thread: threadId,
             captain: captain.threadId,
@@ -251,6 +320,27 @@ export function milestoneCommand(deps: CommandDeps) {
         ],
         options.json,
       );
+    },
+  });
+}
+
+export function reportShowCommand(deps: CommandDeps) {
+  return cliCommand({
+    summary: "Read one report from its wake token",
+    positionals: [{ name: "token", required: false, description: "Report token from the wake" }],
+    options: { json: JSON_OPTION },
+    run: async ({ positionals, options }, ctx) => {
+      const { captain } = await actingFor(deps, ctx, { action: "read reports" });
+      const report = await readReport(deps, captain.threadId, positionals.token ?? "").finally(() =>
+        refreshReportReads(deps.bb, captain.threadId),
+      );
+      return {
+        exitCode: 0,
+        stdout:
+          (options.json
+            ? JSON.stringify(report)
+            : [report.body, ...report.attachments.map((a) => a.fetch)].join("\n")) + "\n",
+      };
     },
   });
 }

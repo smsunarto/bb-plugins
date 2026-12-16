@@ -25,7 +25,7 @@ type StatusRow = { id: string; state: string; thread: string | null; note: strin
 type CliRes = { exitCode: number; stdout: string; stderr: string };
 
 const askWakes = (h: CaptainHost, id: string, askId: string) =>
-  sentTo(h, id).filter((m) => m.text.includes(askId));
+  sentTo(h, id).filter((m) => !m.text.startsWith("[tasks]") && m.text.includes(askId));
 const taskOf = (h: CaptainHost, key: string) => h.tasks.tasks.find((e) => e.key === key);
 const commentsOn = (h: CaptainHost, key: string) =>
   h.tasks.comments.filter((c) => c.taskId === taskOf(h, key)?.id);
@@ -147,7 +147,7 @@ describe("bb captain report", () => {
     expect(wakes()).toEqual([
       {
         threadId: captainId,
-        text: `[tasks] BBPLUGINS-1 ${body} · ${crew} ${preset}`,
+        text: `[tasks] BBPLUGINS-1 ${body} · ${crew} ${preset} · report ${reports()[0]?.token}`,
         mode: "steer-if-active",
         senderThreadId: crew,
       },
@@ -478,9 +478,9 @@ describe("bb captain report: delivery & files", () => {
     const crew = lastCrew(s1.host);
     expect(s1.host.server.store.crewRole(crew)?.attachedAt).toBeNull();
     expect(s1.host.tasks.taskThreads.some((r) => r.threadId === crew)).toBe(false);
-    await ok(s1.run(["report", "BBPLUGINS-1", "--body", "Blocked: need a key"], crew));
+    await ok(s1.run(["report", "BBPLUGINS-1", "--body", "Blocked: Provide a key"], crew));
     expect(sentTexts(s1.host, s1.captainId)).toEqual([
-      `[tasks] BBPLUGINS-1 Blocked: need a key · ${crew}`,
+      `[tasks] BBPLUGINS-1 Blocked: Provide a key · ${crew} · report ${s1.host.server.store.reportsOfTask(s1.host.tasks.tasks[0]!.id)[0]?.token}`,
     ]);
 
     const s2 = await reportHost();
@@ -723,4 +723,74 @@ test("explicitly dropping an exhausted comment preserves the answer, unblocks ar
   await ok(s2.resolve());
   expect(askWakes(s2.host, s2.captainId, s2.ask.id)).toHaveLength(1);
   await ok(s2.archive());
+});
+
+test("invalid summaries leave no comments, reports or wakes", async () => {
+  const s = await reportHost();
+  for (const body of [
+    "  ",
+    "done",
+    "Final: ",
+    "Blocked:",
+    "Blocked: I cannot proceed",
+    "Blocked: " + "a".repeat(81),
+  ])
+    await fail(s.report(body));
+  expect(s.tasks.calls.filter((c) => c.method === "createComment")).toHaveLength(0);
+  expect(s.reports()).toEqual([]);
+  expect(s.wakes()).toEqual([]);
+});
+
+test("delayed wakes resolve one immutable ID and declared files only", async () => {
+  const s = await reportHost();
+  const taskId = s.tasks.tasks[0]!.id;
+  s.tasks.attachments.set(taskId, [
+    { id: "file", fileName: "old.png" },
+    { id: "other", fileName: "other.png" },
+  ]);
+  const body = "Final: original\nAttachments: file old.png";
+  await ok(s.report(body));
+  const token = s.wakes()[0]!.text.split(" ").at(-1)!;
+  const id = s.reports()[0]!.commentId;
+  await ok(s.milestone("next"));
+  await ok(s.report("Final: newer"));
+  const cmd = ["report", "show", token];
+  expect((await s.okJson(cmd)).body).toMatchObject({
+    body,
+    commentId: id,
+    attachments: [{ id: "file", mime: "image/png", sizeBytes: null }],
+  });
+  await fail(s.as(["report", "show"]), "ambiguous");
+  expect(s.store.reportByToken("thr_foreign", token)).toBeUndefined();
+  await fail(s.run(cmd, s.crew));
+  const original = s.tasks.comments[0]!;
+  original.body = "Final: replaced";
+  await fail(s.as(cmd), "changed");
+  original.body = body;
+  await ok(s.as(cmd));
+  expect(s.store.missingEvidence(s.captainId)).toEqual([]);
+  s.tasks.attachments.clear();
+  await fail(s.as(cmd), "expired");
+  expect(await s.rpc("crew", { captainId: s.captainId })).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ title: expect.stringContaining("Retry report evidence") }),
+    ]),
+  });
+});
+test("v1 reconciles lost reply after restart and separates a frozen-clock tell", async () => {
+  const s = await reportHost();
+  s.tasks.onComment = () => {
+    throw new Error("reply lost");
+  };
+  await fail(s.report());
+  s.tasks.onComment = undefined;
+  await s.host.reload();
+  await ok(s.report());
+  await ok(s.report());
+  expect(s.tasks.comments).toHaveLength(1);
+  expect(s.wakes()).toHaveLength(1);
+  await ok(s.as(["tell", s.crew, "--message", "Repeat"]));
+  await ok(s.report());
+  expect(s.tasks.comments).toHaveLength(2);
+  expect(new Set(s.wakes().map((w) => w.text))).toHaveProperty("size", 2);
 });

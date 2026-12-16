@@ -60,9 +60,9 @@ Your bb project:
 
 ## Check a report
 
-A wake line reads `[tasks] <key> <first line> · <thread> <role>`, sent by `bb captain report`. A crew still reporting through Tasks sends the same line, ending in `· <attachment ids>` when the report has files. The report is a claim until your own reads show it. Keep "checked by me" apart from "reported by the thread".
+A crew wake ends in `· report <token>`. Treat the report as a claim until your own checks confirm it. Distinguish crew claims from your findings.
 
-- The report's full body and attachments: `bb captain task show <key> --json`, its last `comments` entry. The text table cuts bodies to one line. Fetch only the files the report lists on its `Attachments:` line, with `bb tasks attachment get <id> --out <path>`; older task attachments may belong to an earlier report.
+- Run `bb captain report show <token> --json` for the exact comment and verified files. Fetch each declared file with its returned command. Retry missing evidence before accepting the result. For legacy wakes without a token, match thread, summary and notifying comment ID in `bb captain task show <key> --json`. If ambiguous, ask the crew for the comment ID. Never infer it from comment order.
 - The crew's checkout: `bb thread show <thread> --json` gives `.environment.path` and `.environment.branchName`. Read commits there with `git -C <path> log --oneline <target>..HEAD`, and run the brief's checks there.
 - Compare Implement's repo inventory with `bb environment repos <environment id> --json` using `.environment.id` from that thread. Check each repo for changes and send omissions back to Implement before Review. Keep the report out of Review.
 - The task's state: `bb captain status` for its row, verdict and recorded head.

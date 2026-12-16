@@ -1,3 +1,4 @@
+import { previewFile } from "./report-files.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
@@ -247,18 +248,34 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
+    reportPreview: (input, { experimental_caller }) =>
+      asUser(experimental_caller, "Only the user can preview evidence", () => {
+        live(input.captainId);
+        return previewFile(deps, input);
+      }),
     asks: ({ captainId }) => ({
       items: askItems(deps, captainId).map((item) => {
         if (item.kind !== "ask") return item;
         const taskUrl = link(captainId, item, item.ship?.taskUrl);
         item.taskUrl = taskUrl;
+        if (item.askKind === "ship") {
+          const evidence = deps.store.evidenceFor(captainId, item.task, item.issueId, item.since);
+          if (evidence) item.evidence = evidence;
+        }
         if (item.ship) item.ship.taskUrl = taskUrl;
         return item;
       }),
     }),
     notes: ({ captainId }) => ({
       items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
-        (item) => Object.assign(item, { taskUrl: link(captainId, item) }),
+        (item) => {
+          const evidence = deps.store.evidenceFor(captainId, item.task, item.issueId, item.since);
+          return Object.assign(
+            item,
+            { taskUrl: link(captainId, item) },
+            evidence ? { evidence } : {},
+          );
+        },
       ),
     }),
     reopenBrowser: (input, { experimental_caller: caller }) =>

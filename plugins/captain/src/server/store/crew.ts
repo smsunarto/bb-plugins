@@ -1,6 +1,6 @@
 import { referenceColumns, sqlOps } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
-import { idList, IN_IDS, type Database } from "./migrations.ts";
+import { ensureColumns, idList, IN_IDS, type Database } from "./migrations.ts";
 
 export type CrewRole = {
   threadId: string;
@@ -121,6 +121,7 @@ function markRulesSeenRow(run: Ops["run"], threadId: string, ruleId: number): vo
 }
 
 export function crewTables(db: Database, native = false) {
+  ensureColumns(db, "crew_roles", ["obligation_seq INTEGER NOT NULL DEFAULT 1"]);
   const ops = sqlOps(db);
   const { run, get, all } = ops;
   const { idColumn, keyColumn } = referenceColumns(native);
@@ -128,6 +129,13 @@ export function crewTables(db: Database, native = false) {
   const adoptionSql = `SELECT ${idColumn} AS taskId, ${keyColumn} AS taskKey FROM pending_adoptions WHERE ${keyColumn} IS NOT NULL AND thread_id = ? AND captain_id = ?`;
 
   return {
+    obligation(threadId: string) {
+      return (
+        get<{ seq: number }>("SELECT obligation_seq AS seq FROM crew_roles WHERE thread_id=?", [
+          threadId,
+        ])?.seq ?? 1
+      );
+    },
     crewRole(threadId: string): CrewRole | null {
       const row = get<RawCrewRole>(roleSql, [threadId]);
       return row === undefined ? null : toCrewRole(row);
@@ -183,7 +191,10 @@ export function crewTables(db: Database, native = false) {
       ]);
     },
     setReportDue: (threadId: string, at: number): void => {
-      run("UPDATE crew_roles SET report_due_since = ? WHERE thread_id = ?", [at, threadId]);
+      run(
+        "UPDATE crew_roles SET obligation_seq=obligation_seq+1, report_due_since = ? WHERE thread_id = ?",
+        [at, threadId],
+      );
     },
     setContractSent: (threadId: string): void => {
       run("UPDATE crew_roles SET contract_sent = 1 WHERE thread_id = ?", [threadId]);

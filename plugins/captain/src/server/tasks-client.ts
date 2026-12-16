@@ -74,6 +74,15 @@ const taskSchema = z.object({
 export type TasksTask = z.infer<typeof taskSchema> & { organizationId?: string; teamId?: string };
 
 const attachmentSchema = z.object({
+  owner: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("task"), taskId: z.string() }),
+      z.object({ kind: z.literal("comment"), commentId: z.string() }),
+    ])
+    .optional(),
+  mime: z.string().optional(),
+  sizeBytes: z.number().nonnegative().optional(),
+  isImage: z.boolean().optional(),
   id: z.string(),
   fileName: z.string(),
 });
@@ -130,7 +139,13 @@ export type Evidence =
   | { kind: "asked" | "answered" | "superseded"; askId: string }
   | { kind: "done" | "canceled"; reason: string }
   | { kind: "verdict"; field: string; value: string; head: string | null; reason: string }
-  | { kind: "report" | "milestone"; role: string; wake: string | null };
+  | {
+      kind: "report" | "milestone";
+      role: string;
+      obligationSeq?: number;
+      token?: string;
+      wake: string | null;
+    };
 
 export type TasksComment = {
   parentId?: string | null;
