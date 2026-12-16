@@ -368,7 +368,11 @@ export class V2Fake {
     },
     updateTask: (a) => {
       const found = this.tasks.find((t) => t.id === a.taskId);
-      const map = this.currentMap(a.teamId, a.mapRevision);
+      if (a.status === undefined) {
+        if (!found) return refusal("not_found");
+        return this.reply({ ok: true, task: found });
+      }
+      const map = this.currentMap(a.teamId, a.mapRevision!);
       if (!("destinations" in map)) return map;
       if (!found || found.stateId !== a.expectedStateId) return refusal("conflict");
       const statusChangedAt = ["done", "canceled", "in_progress"].includes(a.status) ? now : null;

@@ -109,6 +109,9 @@ export const capabilities = [
   "files",
 ] as const;
 
+export const optionalCapabilities = ["delegate-app"] as const;
+const delegate = z.enum(["app"]).nullable();
+
 function setOf<T extends z.ZodType>(element: T) {
   return z
     .array(element)
@@ -220,6 +223,7 @@ export const contract = {
     z.strictObject({
       ...bound,
       id: z.uuidv4().lowercase().brand<"issue">(),
+      delegate: delegate.optional(),
       title: text,
       description: z.string(),
       status: z.enum(["backlog", "todo"]),
@@ -229,7 +233,25 @@ export const contract = {
     z.object({ ok, task }),
     true,
   ),
-  updateTask: mutation({ status, expectedStateId: state, mapRevision: revision }, { task }),
+  updateTask: rpc(
+    z
+      .strictObject({
+        ...target,
+        status: status.optional(),
+        expectedStateId: state.optional(),
+        mapRevision: revision.optional(),
+        delegate: delegate.optional(),
+      })
+      .refine((i) =>
+        i.status === undefined
+          ? i.expectedStateId === undefined &&
+            i.mapRevision === undefined &&
+            i.delegate !== undefined
+          : i.expectedStateId !== undefined && i.mapRevision !== undefined,
+      ),
+    z.object({ ok, task }),
+    true,
+  ),
   taskThreadsAttach: mutation(
     { threadId, presetName: z.string().nullable() },
     { threadId, attachmentId: attachment },

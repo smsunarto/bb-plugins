@@ -87,7 +87,13 @@ function reason(error: unknown) {
       : "failed";
 }
 
-export async function dataProbe(data: ProbeData, key: string, confirm: string, count: number) {
+export async function dataProbe(
+  data: ProbeData,
+  key: string,
+  confirm: string,
+  count: number,
+  delegate = false,
+) {
   const teamKey = key.trim().toUpperCase();
   const calls: ReturnType<typeof measurement>[] = [];
   // Owner check, archive, then both archived reads.
@@ -108,6 +114,7 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
     calls,
     cleanup,
     pagination,
+    observations: [] as (ReturnType<ProbeData["delegationEvidence"]> & { phase: string })[],
     error: null as string | null,
     issues100Over5000: null as boolean | null,
     reads: {} as Record<string, unknown>,
@@ -195,30 +202,79 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
       )
         throw new ProbeFailure("shared request or complexity budget reserved for cleanup");
     }
-    record(await api.dataStateMap(team, ctx("dataStateMap")));
-    for (const first of [100, 50]) {
-      record(await api.dataIssues({ ...team, first }, ctx("dataIssues.first" + first)));
-    }
-    const cost = calls.findLast((c) => c.call === "dataIssues.first100")?.["x-complexity"];
-    if (cost && Number.isFinite(Number(cost))) report.issues100Over5000 = Number(cost) > 5000;
-    await reads("missing", crypto.randomUUID());
-    current = "dataIssueCreate";
-    // Create (2), fresh reads (2), update (2), both attachments (2).
-    await requireRoom(8);
-    const created = await api.dataIssueCreate(
-      {
-        ...team,
-        id: issueId,
-        fields: { title: "Disposable Linear probe " + issueId, description: markdown },
-      },
-      ctx("dataIssueCreate"),
-    );
-    if (!created.ok && created.code !== "unknown_outcome") throw new ProbeFailure(created.code);
-    try {
-      if (!created.ok) {
-        report.error = "dataIssueCreate: " + created.code;
-        return report;
+    await runProbe();
+    async function runProbe() {
+      if (!delegate) await baseline();
+      current = "dataIssueCreate";
+      await requireRoom(delegate ? 10 : 8);
+      const created = await api.dataIssueCreate(
+        {
+          ...team,
+          id: issueId,
+          fields: delegate
+            ? { title: "Disposable delegate probe " + issueId, delegateId: appUserId }
+            : { title: "Disposable Linear probe " + issueId, description: markdown },
+        },
+        ctx("dataIssueCreate"),
+      );
+      if (!created.ok && created.code !== "unknown_outcome") throw new ProbeFailure(created.code);
+      try {
+        if (!created.ok) report.error = "dataIssueCreate: " + created.code;
+        else if (delegate) await verifyDelegation();
+        else await verifyContent();
+      } finally {
+        await archive();
+        if (!delegate && cleanup[0]?.archived) await reads("archived", issueId);
       }
+    }
+    async function verifyDelegation() {
+      const single = required(await api.dataIssue({ ...team, id: issueId }, ctx("dataIssue")));
+      const list = required(
+        await api.dataIssues({ ...team, first: 100, ids: [issueId] }, ctx("dataIssues.first100")),
+      );
+      const cost = calls.findLast((c) => c.call === "dataIssues.first100")?.["x-complexity"];
+      if (!cost?.trim() || !Number.isFinite(Number(cost)))
+        throw new ProbeFailure("missing complexity");
+      report.issues100Over5000 = Number(cost) > 5000;
+      if (
+        single.id !== issueId ||
+        single.delegate?.id !== appUserId ||
+        !list.nodes.some((i) => i.id === issueId && i.delegate?.id === appUserId)
+      )
+        throw new ProbeFailure("delegate readback mismatch");
+      await observe("create");
+      for (const delegateId of [null, appUserId]) {
+        await requireRoom(3);
+        required(
+          await api.dataIssueUpdate({ ...target, fields: { delegateId } }, ctx("dataIssueUpdate")),
+        );
+        const row = required(await api.dataIssue({ ...team, id: issueId }, ctx("dataIssue")));
+        if (
+          row.id !== issueId ||
+          (delegateId === null ? row.delegate !== null : row.delegate?.id !== delegateId)
+        )
+          throw new ProbeFailure("delegate update mismatch");
+      }
+      await observe("reassign");
+      if (report.issues100Over5000) throw new ProbeFailure("complexity exceeds 5000");
+    }
+    async function observe(phase: string) {
+      current = "observe." + phase;
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      const evidence = data.delegationEvidence(organizationId, issueId);
+      report.observations.push({ phase, ...evidence });
+      if (evidence.sessions) throw new ProbeFailure("unexpected agent session");
+    }
+    async function baseline() {
+      record(await api.dataStateMap(team, ctx("dataStateMap")));
+      for (const first of [100, 50]) {
+        record(await api.dataIssues({ ...team, first }, ctx("dataIssues.first" + first)));
+      }
+      const cost = calls.findLast((c) => c.call === "dataIssues.first100")?.["x-complexity"];
+      if (cost && Number.isFinite(Number(cost))) report.issues100Over5000 = Number(cost) > 5000;
+      await reads("missing", crypto.randomUUID());
+    }
+    async function verifyContent() {
       const issue = await reads("fresh", issueId);
       record(issue);
       if (issue.ok) report.markdown.issue = compare(markdown, issue.value.description);
@@ -236,16 +292,18 @@ export async function dataProbe(data: ProbeData, key: string, confirm: string, c
         ),
       );
       await comments();
-    } finally {
+    }
+    async function archive() {
       // A lost create response may still leave the preallocated UUID behind.
       try {
+        const previous = current;
         await data.archive(target, ctx("issueArchive"));
+        current = previous;
         cleanup.push({ issueId, archived: true, error: null });
       } catch (error) {
         cleanup.push({ issueId, archived: false, error: reason(error) });
         report.error = "issueArchive: " + reason(error);
       }
-      if (cleanup[0]?.archived) await reads("archived", issueId);
     }
     async function comments() {
       const numbers = new Map<string, number>();

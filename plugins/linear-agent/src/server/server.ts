@@ -122,7 +122,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     const now = options.now ?? Date.now;
     const settings = bb.settings.define(settingsDescriptors);
     const readSettings = () => settings.get();
-    const store = openStore(bb.storage);
+    const store = openStore(bb.storage, now);
     const appUrl = () => bb.server.experimental_appUrl;
 
     const initial = await readSettings();

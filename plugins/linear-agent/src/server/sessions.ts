@@ -88,6 +88,14 @@ const Created = Schema.Struct({
   type: Schema.Literal("AgentSessionEvent"),
   action: Schema.Literal("created"),
   organizationId: Schema.String,
+  actor: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        id: Schema.optional(Schema.NullOr(Schema.String)),
+        type: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
   appUserId: Schema.optional(Schema.NullOr(Schema.String)),
   webhookTimestamp: Schema.Number,
   promptContext: Schema.optional(Schema.NullOr(Schema.String)),
@@ -362,11 +370,30 @@ export function sessionWorker(deps: SessionDeps) {
     const created = decodeCreated(event.payload);
     if (Option.isNone(created)) {
       store.finishEvent(event.seq, "invalid", now());
-    } else if (store.installation(created.value.organizationId) === null) {
-      store.finishEvent(event.seq, "not-installed", now());
-    } else if (heldForCreate(store, created.value)) {
-      return false;
     } else {
+      const { organizationId, agentSession, actor } = created.value;
+      const install = store.installation(organizationId);
+      if (!install) {
+        store.finishEvent(event.seq, "not-installed", now());
+        return true;
+      }
+      if (heldForCreate(store, created.value)) return false;
+      if (store.session(agentSession.id)) {
+        store.finishEvent(event.seq, "duplicate", now());
+        return true;
+      }
+      const issueId = agentSession.issue?.id ?? agentSession.issueId;
+      const byPerson =
+        agentSession.creatorId != null && agentSession.creatorId !== install.appUserId;
+      if (
+        !byPerson &&
+        (agentSession.creatorId === install.appUserId ||
+          actor?.id === install.appUserId ||
+          (issueId && store.selfDelegated(organizationId, issueId)))
+      ) {
+        store.finishEvent(event.seq, "ignored-self", now());
+        return true;
+      }
       const inserted = store.insertSession(newSession(event, created.value, deps.secrets()), now());
       store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
       // Prompts that came before their session's `created` event go now.

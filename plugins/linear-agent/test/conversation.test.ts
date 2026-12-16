@@ -1602,8 +1602,11 @@ describe("BBP-369 review: opening thoughts never follow a stop's answer", () => 
     const rows = new Map(tables.map((t) => [t, old.prepare(`SELECT * FROM ${t}`).all()]));
     await before.stop();
     // The upgrade: the same rows in a database at main's schema, then this build's migrations.
-    const mainStatements = MIGRATIONS.filter((s) => !s.includes("opening_ended_at"));
-    expect(mainStatements).toHaveLength(MIGRATIONS.length - 2);
+    const mainStatements = MIGRATIONS.slice(
+      0,
+      MIGRATIONS.findIndex((s) => s.includes("opening_ended_at")),
+    );
+    expect(mainStatements).toHaveLength(47);
     const started = await start({
       world,
       linear,

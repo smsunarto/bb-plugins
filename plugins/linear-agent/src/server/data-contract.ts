@@ -32,6 +32,7 @@ const fields = z
     description: text,
     stateId: uuid,
     priority,
+    delegateId: uuid.nullable(),
     parentId: uuid.nullable(),
     /** Replace all labels. Prefer addedLabelIds/removedLabelIds for edits. */
     labelIds: z.array(uuid),
@@ -57,6 +58,7 @@ const issue = owned.extend({
   description: text.nullable(),
   priority,
   state,
+  delegate: ref.nullable().optional(),
   parent: ref.nullable(),
   labelIds: z.array(linearId),
   dueDate: text.nullable(),

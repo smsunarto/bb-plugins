@@ -120,7 +120,10 @@ describe("migrations upgrade in place (round 2, B8)", () => {
   });
 
   test("review r3: the upgrade marks sessions already past their opening, and only those", async () => {
-    const before = MIGRATIONS.filter((s) => !s.includes("opening_ended_at"));
+    const before = MIGRATIONS.slice(
+      0,
+      MIGRATIONS.findIndex((s) => s.includes("opening_ended_at")),
+    );
     const { db, storage } = await databaseAt(before);
     const insert = db.prepare(
       `INSERT INTO agent_sessions (session_id, organization_id, event_seq, webhook_timestamp, state,

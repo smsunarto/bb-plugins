@@ -271,6 +271,10 @@ export const MIGRATIONS = [
     WHERE opening_ended_at IS NULL AND (state = 'stopped'
       OR last_activity_type IN ('response', 'error')
       OR session_id IN (SELECT session_id FROM session_replies WHERE state = 'posted'))`,
+  `CREATE TABLE self_delegations (
+    attempt TEXT PRIMARY KEY, organization_id TEXT NOT NULL, issue_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
 ];
 
 /** How long an authorize URL stays usable. */
@@ -392,7 +396,7 @@ function restrictToOwner(storage: BbPluginApi["storage"]): void {
   }
 }
 
-export function openStore(storage: BbPluginApi["storage"]) {
+export function openStore(storage: BbPluginApi["storage"], clock = Date.now) {
   restrictToOwner(storage);
   storage.migrate(storage.database(), MIGRATIONS);
   restrictToOwner(storage);
@@ -402,6 +406,43 @@ export function openStore(storage: BbPluginApi["storage"]) {
     ...sessionQueries(db),
     ...conversationQueries(db),
     ...replyQueries(db),
+
+    // Independent attempts keep a rejected retry from cancelling an earlier write.
+    markDelegation(org: string, issue: string, attempt: string) {
+      const now = clock();
+      db().prepare("DELETE FROM self_delegations WHERE expires_at <= ?").run(now);
+      db()
+        .prepare("INSERT OR REPLACE INTO self_delegations VALUES (?, ?, ?, ?)")
+        .run(attempt, org, issue, now + 60_000);
+    },
+    cancelDelegation(attempt: string) {
+      db().prepare("DELETE FROM self_delegations WHERE attempt = ?").run(attempt);
+    },
+    selfDelegated(org: string, issue: string) {
+      return !!db()
+        .prepare(
+          "SELECT 1 FROM self_delegations WHERE organization_id=? AND issue_id=? AND expires_at>? LIMIT 1",
+        )
+        .get(org, issue, clock());
+    },
+    delegationEvidence(org: string, issue: string) {
+      const events = db()
+        .prepare(`SELECT action, agent_session_id AS sessionId, process_outcome AS outcome, processed_at AS processedAt,
+        json_extract(payload,'$.agentSession.creatorId') AS creatorId,
+        json_extract(payload,'$.actor.id') AS actorId, json_extract(payload,'$.actor.type') AS actorType
+        FROM webhook_events WHERE organization_id=? AND type='AgentSessionEvent'
+        AND (json_extract(payload,'$.agentSession.issueId')=? OR json_extract(payload,'$.agentSession.issue.id')=?
+        OR agent_session_id IN (SELECT agent_session_id FROM webhook_events WHERE organization_id=? AND type='AgentSessionEvent'
+        AND coalesce(json_extract(payload,'$.agentSession.issue.id'),json_extract(payload,'$.agentSession.issueId'))=?))
+        ORDER BY seq`)
+        .all(org, issue, issue, org, issue);
+      const { sessions } = db()
+        .prepare(
+          "SELECT count(*) AS sessions FROM agent_sessions WHERE organization_id=? AND issue_id=?",
+        )
+        .get(org, issue) as { sessions: number };
+      return { count: events.length, events, sessions };
+    },
 
     /** Records a fresh install attempt and drops expired ones. */
     putOAuthState(state: string, redirectUri: string, now: number): void {

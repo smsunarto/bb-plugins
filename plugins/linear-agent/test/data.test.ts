@@ -956,12 +956,26 @@ test.each([
 });
 
 async function probe(
-  mode: "success" | "no costs" | "stall" | "missing" | "lost" | "archive failure" | "partial",
+  mode:
+    | "delegate"
+    | "over budget"
+    | "success"
+    | "no costs"
+    | "stall"
+    | "missing"
+    | "lost"
+    | "archive failure"
+    | "partial",
   prior = 0,
   upstream: { requests?: number; points?: number } = {},
 ) {
   const clock = { now: T0 };
-  let row = { ...issue, archivedAt: null as string | null };
+  const delegate = mode === "delegate" || mode === "over budget";
+  let row = {
+    ...issue,
+    delegate: null as { id: string } | null,
+    archivedAt: null as string | null,
+  };
   const comments: (typeof comment)[] = [];
   const archived: string[] = [];
   function answer(
@@ -1011,13 +1025,43 @@ async function probe(
       pageInfo: { hasPreviousPage: more, endCursor: "same" },
     };
   }
+  function assign(input: object) {
+    const delegateId = "delegateId" in input ? input.delegateId : undefined;
+    if (delegateId === null) {
+      row.delegate = null;
+      return;
+    }
+    if (delegateId !== id) throw Error();
+    row.delegate = { id };
+    const sessionId = crypto.randomUUID();
+    store.appendEvent({
+      ...org,
+      deliveryId: sessionId,
+      bodySha256: sessionId,
+      agentSessionId: sessionId,
+      type: "AgentSessionEvent",
+      action: "created",
+      webhookTimestamp: T0,
+      receivedAt: T0,
+      hookdeckEventId: null,
+      hookdeckAttempt: null,
+      payload: JSON.stringify({
+        actor: { id, type: "app", name: "private" },
+        agentSession: { id: sessionId, creatorId: null, issueId: row.id },
+      }),
+    });
+  }
   function mutate(query: string, v: { input: typeof issue & typeof comment; id: string }) {
     if (query.includes("issueCreate(")) {
-      row = { ...issue, ...v.input };
+      row = { ...row, ...v.input };
+      if (delegate) assign(v.input);
       if (mode === "lost") throw new Error("lost response");
       return write(row);
     }
-    if (query.includes("issueUpdate(")) return write(row);
+    if (query.includes("issueUpdate(")) {
+      if (delegate) assign(v.input);
+      return write(row);
+    }
     if (query.includes("issueArchive(")) {
       archived.push(v.id);
       row.archivedAt = stamps.createdAt;
@@ -1050,7 +1094,11 @@ async function probe(
             ? {}
             : {
                 "x-complexity":
-                  query.includes("result:issues(") && variables.first === 100 ? "5010" : "15",
+                  query.includes("result:issues(") && variables.first === 100
+                    ? mode === "delegate"
+                      ? "5000"
+                      : "5010"
+                    : "15",
                 "x-ratelimit-requests-remaining": String(
                   upstream.requests === undefined ? 4999 : upstream.requests - sent,
                 ),
@@ -1070,13 +1118,49 @@ async function probe(
   seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
   for (let i = 0; i < prior; i++)
     await harness.behavior.callRpc("dataTeams", samples.dataTeams, caller);
-  const result = await harness.behavior.runCli(
-    mode === "archive failure" ? [...probeArgs, "--comments", "1"] : probeArgs,
+  if (delegate) {
+    store.putInstallation({ ...store.installation(org.organizationId)!, appUserId: id }, T0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  }
+  const run = harness.behavior.runCli(
+    delegate
+      ? [...probeArgs, "--delegate"]
+      : mode === "archive failure"
+        ? [...probeArgs, "--comments", "1"]
+        : probeArgs,
   );
+  if (delegate) {
+    try {
+      await vi.advanceTimersByTimeAsync(30000);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+  const result = await run;
   expect(result.stdout).not.toContain("private");
   return { report: JSON.parse(result.stdout), archived, row, fetch, exit: result.exitCode };
 }
 
+test.each(["delegate", "over budget"] as const)(
+  "delegate probe observes both writes and archives even on complexity failure: %s",
+  async (mode) => {
+    const { report, archived, row, exit } = await probe(mode);
+    expect(report.observations).toMatchObject([
+      {
+        phase: "create",
+        count: 1,
+        sessions: 0,
+        events: [
+          { action: "created", actorId: id, actorType: "app", creatorId: null, outcome: null },
+        ],
+      },
+      { phase: "reassign", count: 2, sessions: 0 },
+    ]);
+    expect(archived).toEqual([row.id]);
+    expect(exit).toBe(mode === "delegate" ? 0 : 1);
+    expect(report.issues100Over5000).toBe(mode !== "delegate");
+  },
+);
 test("data-probe measures the actual v1.1 reads, writes and backward pages", async () => {
   const { report, archived, row, exit } = await probe("success");
   expect(report.error).toBeNull();
@@ -1341,4 +1425,143 @@ test("unwaited rate limits warn once per priority every 30 seconds", async () =>
   expect(warnings()).toHaveLength(3);
   expect(gate).toHaveBeenCalledTimes(4);
   expect(calls).toHaveLength(0);
+});
+
+test("issue mutations select delegate and distinguish set, clear and omission", async () => {
+  const assigned = { ...issue, delegate: { id } };
+  const { call, calls } = await setup(
+    access,
+    write(assigned),
+    access,
+    write(assigned),
+    access,
+    write({ ...issue, delegate: null }),
+    access,
+    write(issue),
+  );
+  expect(
+    await call("dataIssueCreate", {
+      ...team,
+      id: issue.id,
+      fields: { title: "test", delegateId: id },
+    }),
+  ).toMatchObject(ok({ delegate: { id } }));
+  for (const delta of [{ delegateId: id }, { delegateId: null }, { title: "keep" }]) {
+    const result = await call("dataIssueUpdate", { ...target, fields: delta });
+    expect(result).toMatchObject(
+      ok("delegateId" in delta ? { delegate: delta.delegateId ? { id } : null } : {}),
+    );
+    expect(calls.at(-1)?.variables.input).toStrictEqual(delta);
+  }
+  expect(calls[1]?.variables.input).toMatchObject({ delegateId: id });
+  for (const op of calls.filter((c) => c.query.startsWith("mutation")))
+    expect(op.query).toContain("delegate{id}");
+});
+
+test.each(["create", "update"] as const)(
+  "self %s suppresses anonymous sessions but preserves human and unrelated starts",
+  async (mode) => {
+    const linear = agentLinear({ issue: { id: issue.id } });
+    const original = linear.fetch;
+    linear.fetch = async (url, init) => {
+      const body = String(init?.body);
+      if (body.includes("DataRead")) return Response.json({ data: access });
+      if (body.includes("DataWrite"))
+        return Response.json({ data: write({ ...issue, delegate: { id } }) });
+      return original(url, init);
+    };
+    const clock = { now: Date.now() };
+    const started = await startPlugin({ linear, clock });
+    cleanups.push(started.stop);
+    const { store, harness } = started.loaded;
+    store.putInstallation({ ...store.installation(org.organizationId)!, appUserId: id }, clock.now);
+    const send = async (
+      sessionId: string,
+      creatorId: string | null,
+      actorId?: string,
+      issueId = issue.id,
+    ) => {
+      const body = JSON.parse(createdEvent(clock.now, { sessionId }));
+      body.appUserId = id;
+      body.actor = actorId ? { id: actorId, type: "app" } : null;
+      Object.assign(body.agentSession, { creatorId, issueId });
+      body.agentSession.issue.id = issueId;
+      expect((await started.deliver(JSON.stringify(body))).status).toBe(200);
+      await waitFor(
+        () => store.pendingEvents(10),
+        (rows) => rows.length === 0,
+      );
+    };
+    await send("creator", id);
+    await send("actor", null, id);
+    const result =
+      mode === "create"
+        ? await harness.behavior.callRpc(
+            "dataIssueCreate",
+            { ...team, id: issue.id, fields: { title: "test", delegateId: id } },
+            caller,
+          )
+        : await harness.behavior.callRpc(
+            "dataIssueUpdate",
+            { ...target, fields: { delegateId: id } },
+            caller,
+          );
+    expect(result).toMatchObject({ ok: true });
+    clock.now += 59999;
+    await send("anonymous", null);
+    expect(store.delegationEvidence(org.organizationId, issue.id)).toMatchObject({
+      count: 3,
+      sessions: 0,
+      events: Array.from({ length: 3 }, () => ({ outcome: "ignored-self" })),
+    });
+    expect(started.world.spawns).toHaveLength(0);
+    await send("human", "person", id);
+    await waitFor(
+      () => started.world.spawns.length,
+      (n) => n === 1,
+    );
+    await send("external", null, undefined, crypto.randomUUID());
+    expect(store.session("external")).not.toBeNull();
+    clock.now++;
+    await send("expired", null);
+    expect(store.session("expired")).not.toBeNull();
+  },
+);
+
+test("definite failure cancels suppression, ambiguous retry preserves it", async () => {
+  const { store, call } = await setup(
+    access,
+    { result: { success: false } },
+    access,
+    new Error("lost"),
+    access,
+    { result: { success: false } },
+  );
+  store.putInstallation({ ...store.installation(org.organizationId)!, appUserId: id }, T0);
+  const update = () => call("dataIssueUpdate", { ...target, fields: { delegateId: id } });
+  expect(await update()).toMatchObject({ code: "rejected" });
+  expect(store.selfDelegated(org.organizationId, issue.id)).toBe(false);
+  expect(await update()).toMatchObject({ code: "unknown_outcome" });
+  expect(await update()).toMatchObject({ code: "rejected" });
+  expect(store.selfDelegated(org.organizationId, issue.id)).toBe(true);
+});
+
+test("self creation without a caller UUID is guarded before the response and on readback", async () => {
+  const { store, call, fetch } = await setup(access);
+  store.putInstallation({ ...store.installation(org.organizationId)!, appUserId: id }, T0);
+  let allocated = "";
+  fetch
+    .mockImplementationOnce(async () => Response.json({ data: access }))
+    .mockImplementationOnce(async (_url, init) => {
+      allocated = JSON.parse(String(init.body)).variables.input.id;
+      expect(store.selfDelegated(org.organizationId, allocated)).toBe(true);
+      return Response.json({ data: write({ ...issue, id: allocated, delegate: { id } }) });
+    });
+  const result = await call("dataIssueCreate", {
+    ...team,
+    fields: { title: "test", delegateId: id },
+  });
+  expect(result).toMatchObject(ok({ id: allocated, delegate: { id } }));
+  expect(store.selfDelegated(org.organizationId, allocated)).toBe(true);
+  expect(store.selfDelegated("other", allocated)).toBe(false);
 });

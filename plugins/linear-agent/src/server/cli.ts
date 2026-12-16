@@ -423,6 +423,11 @@ export function linearCli(deps: CliDeps) {
             required: true,
             description: "Repeat the disposable team key.",
           },
+          delegate: {
+            type: "boolean",
+            description:
+              "Verify app delegation and session suppression instead of comment pagination.",
+          },
           comments: {
             type: "integer",
             min: 1,
@@ -438,6 +443,7 @@ export function linearCli(deps: CliDeps) {
             options.team,
             options["confirm-disposable"],
             options.comments,
+            options.delegate,
           );
           return {
             exitCode: report.error ? 1 : 0,

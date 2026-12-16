@@ -46,7 +46,7 @@ function checkOwner(
   if (row?.id !== id) fail("missing_grant");
   if (row.team.id !== teamId) fail("wrong_team");
 }
-const issueFields = `id team{id} identifier number title description priority state{${stateFields}} parent{id} labelIds dueDate sortOrder subIssueSortOrder startedAt completedAt canceledAt archivedAt trashed createdAt updatedAt url`;
+const issueFields = `id team{id} identifier number title description priority state{${stateFields}} parent{id} delegate{id} labelIds dueDate sortOrder subIssueSortOrder startedAt completedAt canceledAt archivedAt trashed createdAt updatedAt url`;
 const commentFields =
   "id issueId body createdAt updatedAt parentId user{id name} externalUser{id name} botActor{id name type}";
 const attachmentFields = "id issue{id team{id}} title url metadata createdAt updatedAt";
@@ -399,6 +399,49 @@ export function registerDataRpc(
       },
     };
   }
+  async function issueWrite(
+    p: DataInput<"dataIssueCreate"> | DataInput<"dataIssueUpdate">,
+    a: ReturnType<typeof client>,
+  ) {
+    const create = !("issueId" in p);
+    await a.check(create ? undefined : p.issueId, p.fields.parentId);
+    const self =
+      p.fields.delegateId &&
+      p.fields.delegateId === store.installation(p.organizationId)?.appUserId;
+    const attempt = self ? crypto.randomUUID() : undefined;
+    // Preallocate even for an anonymous create so a fast webhook cannot win the race.
+    const id = create ? (p.id ?? (self ? crypto.randomUUID() : undefined)) : p.issueId;
+    if (attempt && id) store.markDelegation(p.organizationId, id, attempt);
+    try {
+      const row = create
+        ? await a.mutate(
+            "issueCreate(input:$input)",
+            "$input:IssueCreateInput!",
+            {
+              input: {
+                ...p.fields,
+                id,
+                teamId: p.teamId,
+                preserveSortOrderOnCreate: p.fields.sortOrder === undefined ? undefined : true,
+              },
+            },
+            `issue{${issueFields}}`,
+          )
+        : await a.mutate(
+            "issueUpdate(id:$id,input:$input)",
+            "$id:String!,$input:IssueUpdateInput!",
+            { id, input: p.fields },
+            `issue{${issueFields}}`,
+          );
+      const i = owner.parse(row);
+      if (i.team.id !== p.teamId || (id && i.id !== id)) fail("unknown_outcome");
+      if (attempt) store.markDelegation(p.organizationId, i.id, attempt);
+      return row;
+    } catch (error) {
+      if (attempt && !a.mayHaveWritten) store.cancelDelegation(attempt);
+      throw error;
+    }
+  }
   function methods() {
     return {
       ...discovery(store, settings),
@@ -473,37 +516,8 @@ export function registerDataRpc(
           fail("wrong_team");
         return rows;
       }),
-      dataIssueCreate: method("dataIssueCreate", async (p, a) => {
-        await a.check(undefined, p.fields.parentId);
-        const row = await a.mutate(
-          "issueCreate(input:$input)",
-          "$input:IssueCreateInput!",
-          {
-            input: {
-              ...p.fields,
-              id: p.id,
-              teamId: p.teamId,
-              preserveSortOrderOnCreate: p.fields.sortOrder === undefined ? undefined : true,
-            },
-          },
-          `issue{${issueFields}}`,
-        );
-        const i = owner.parse(row);
-        if (i.team.id !== p.teamId || (p.id && i.id !== p.id)) fail("unknown_outcome");
-        return row;
-      }),
-      dataIssueUpdate: method("dataIssueUpdate", async (p, a) => {
-        await a.check(p.issueId, p.fields.parentId);
-        const row = await a.mutate(
-          "issueUpdate(id:$id,input:$input)",
-          "$id:String!,$input:IssueUpdateInput!",
-          { id: p.issueId, input: p.fields },
-          `issue{${issueFields}}`,
-        );
-        const i = owner.parse(row);
-        if (i.team.id !== p.teamId || i.id !== p.issueId) fail("unknown_outcome");
-        return row;
-      }),
+      dataIssueCreate: method("dataIssueCreate", issueWrite),
+      dataIssueUpdate: method("dataIssueUpdate", issueWrite),
       dataComments: method("dataComments", async (p, a, caller) => {
         const scope = JSON.stringify([
           caller,
@@ -670,6 +684,7 @@ export function registerDataRpc(
   bb.rpc.register(dataContract, handlers, { experimental_discoverable: false });
   return {
     handlers,
+    delegationEvidence: store.delegationEvidence,
     headroom: (org: string) => runtime.run(Linear.use((l) => l.dataHeadroom(org))),
     // Deliberately private to the CLI. Check the current owner before cleanup.
     async archive(
