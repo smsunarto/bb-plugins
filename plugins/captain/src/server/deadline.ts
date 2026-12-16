@@ -100,7 +100,8 @@ export function errorMessage(error: unknown): string {
 }
 
 /** Resolves after `ms`, or immediately when `signal` aborts. */
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
     const done = () => {

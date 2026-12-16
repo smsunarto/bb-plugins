@@ -252,15 +252,23 @@ export { taskDetailUrl } from "./task-url.ts";
  * - PR path: Source Control change page via deterministic `gh:` key, else GitHub PR URL.
  * - Direct path: pinned GitHub compare URL at `<targetBranch>...<head>`.
  */
-export function buildSourceControlLink(
-  source:
-    | Pick<
-        ShipSummary | ShipPreview,
-        "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
-      >
-    | null
-    | undefined,
-): ShipSourceControlLink | null {
+type SourceControlSource =
+  | Pick<
+      ShipSummary | ShipPreview,
+      "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
+    >
+  | null
+  | undefined;
+
+type ReviewLinkInput = {
+  captainId: string;
+  captainProjectId: string | null | undefined;
+  messageSeq: number | null | undefined;
+  taskKey: string | null | undefined;
+  taskUrl?: string | null | undefined;
+};
+
+export function buildSourceControlLink(source: SourceControlSource): ShipSourceControlLink | null {
   if (source == null) return null;
   if (source.path !== "direct" && source.pr !== null) {
     const label = `PR #${source.pr.number}`;
@@ -298,13 +306,7 @@ export function buildSourceControlLink(
  * - Otherwise when a task key exists -> task detail page in Tasks.
  * - Otherwise -> null.
  */
-export function buildReviewLink(input: {
-  captainId: string;
-  captainProjectId: string | null | undefined;
-  messageSeq: number | null | undefined;
-  taskKey: string | null | undefined;
-  taskUrl?: string | null | undefined;
-}): ShipReviewLink | null {
+export function buildReviewLink(input: ReviewLinkInput): ShipReviewLink | null {
   if (
     typeof input.messageSeq === "number" &&
     Number.isInteger(input.messageSeq) &&
@@ -325,20 +327,9 @@ export function buildReviewLink(input: {
 }
 
 /** Combined Source Control + Jump-to-review links for a ship ask. */
-export function buildShipLinks(input: {
-  captainId: string;
-  captainProjectId: string | null | undefined;
-  messageSeq: number | null | undefined;
-  taskKey: string | null | undefined;
-  taskUrl?: string | null | undefined;
-  summary:
-    | Pick<
-        ShipSummary | ShipPreview,
-        "path" | "head" | "targetBranch" | "pr" | "repo" | "sourceControlKey"
-      >
-    | null
-    | undefined;
-}): ShipLinks {
+export function buildShipLinks(
+  input: ReviewLinkInput & { summary: SourceControlSource },
+): ShipLinks {
   return {
     sourceControl: buildSourceControlLink(input.summary),
     review: buildReviewLink(input),

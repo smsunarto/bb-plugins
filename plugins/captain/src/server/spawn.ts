@@ -19,7 +19,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
-import { TasksError } from "./tasks-client.ts";
+import { TasksError, tasksFor } from "./tasks-client.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -697,8 +697,7 @@ export async function reconcileCrewMember(
   if (deps.store.native && !nativeTask)
     throw new SpawnError("task_not_found", "Missing native issue");
   const repo = requireCaptainRepo(captain, meta.taskKey, nativeTask?.projectId);
-  if (deps.tasks.forCaptain)
-    deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
+  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, repo.bbProjectId) };
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
@@ -830,8 +829,7 @@ export async function spawnCrew(
   const { signal } = start;
   signal?.throwIfAborted();
   const repo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
-  if (deps.tasks.forCaptain)
-    deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId, repo.bbProjectId) };
+  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, repo.bbProjectId) };
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);

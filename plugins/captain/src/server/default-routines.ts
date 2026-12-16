@@ -234,15 +234,20 @@ async function seedOne(
   spec: DefaultRoutineSpec,
 ): Promise<StepOutcome> {
   if (deps.store.defaultRoutineSeeded(captain.threadId, spec.key)) return { outcome: "done" };
-  const existing = deps.store.routinesOf(captain.threadId);
-  if (hasRoutineNamed(existing, spec.name)) {
+  const markDone = (warning?: string): StepOutcome => {
     deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
-    return { outcome: "done" };
-  }
-  if (existing.length >= ROUTINES_PER_CAPTAIN) {
-    deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
-    return { outcome: "done", warning: capWarning(captain.name, spec.name) };
-  }
+    return warning === undefined ? { outcome: "done" } : { outcome: "done", warning };
+  };
+  const settled = (checkLive: boolean): StepOutcome | null => {
+    const rows = deps.store.routinesOf(captain.threadId);
+    if (hasRoutineNamed(rows, spec.name)) return markDone();
+    if (checkLive && !deps.isLiveInStore(captain.threadId)) return { outcome: "stop" };
+    return rows.length >= ROUTINES_PER_CAPTAIN
+      ? markDone(capWarning(captain.name, spec.name))
+      : null;
+  };
+  const before = settled(false);
+  if (before) return before;
   try {
     const instruction = deps.files.read(spec.instructionFile);
     const hash = bodyHash(instruction);
@@ -255,26 +260,16 @@ async function seedOne(
       { name: spec.name, instruction, schedule: { cron: spec.cron, timezone: deps.timezone } },
       defaultSeed,
     );
-    if (!deps.isDisposed()) {
-      deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
-    }
+    if (!deps.isDisposed()) markDone();
     return { outcome: "done" };
   } catch (error) {
     if (deps.isDisposed()) return { outcome: "retry", warning: "" };
-    const after = deps.store.routinesOf(captain.threadId);
-    if (hasRoutineNamed(after, spec.name)) {
-      deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
-      return { outcome: "done" };
-    }
-    if (!deps.isLiveInStore(captain.threadId)) return { outcome: "stop" };
-    if (after.length >= ROUTINES_PER_CAPTAIN) {
-      deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
-      return { outcome: "done", warning: capWarning(captain.name, spec.name) };
-    }
-    return {
-      outcome: "retry",
-      warning: `default routine ${JSON.stringify(spec.name)} not added to ${captain.name}: ${errorMessage(error)}`,
-    };
+    return (
+      settled(true) ?? {
+        outcome: "retry",
+        warning: `default routine ${JSON.stringify(spec.name)} not added to ${captain.name}: ${errorMessage(error)}`,
+      }
+    );
   }
 }
 

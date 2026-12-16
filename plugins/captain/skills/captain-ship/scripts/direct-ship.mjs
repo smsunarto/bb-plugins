@@ -79,14 +79,8 @@ const rollbackPaths = new Set();
 let ephemeralDirToClean = null;
 
 /** @param {string} path */
-function pathExistsIncludingSymlink(path) {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const pathExistsIncludingSymlink = (path) =>
+  lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 
 /** @param {string} dir */
 const workdirPaths = (dir) => ({

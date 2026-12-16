@@ -18,6 +18,7 @@ import {
   TasksError,
   type TasksComment,
   type TasksTaskPullRequests,
+  tasksFor,
 } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
 import { oneLine, PRIORITIES } from "./create.ts";
@@ -158,7 +159,7 @@ export function taskShowCommand(deps: CommandDeps) {
         { ...options, crew: true, action: "read tasks" },
         async ({ captain }) => {
           const task = await requireTask(deps, captain, positionals.task ?? "", options.issue);
-          const tasks = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
+          const tasks = tasksFor(deps.tasks, captain.threadId);
           const notes: string[] = [];
           const files = await tasksOrRefuse(async () => tasks.allAttachments?.(task.id));
           const [comments, attachments, prs] = await tasksOrRefuse(() =>
@@ -277,7 +278,7 @@ export function taskStatusCommand(deps: CommandDeps) {
           if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
           const { task } = resolved;
           const updated = await tasksOrRefuse(() =>
-            (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).updateTaskStatus({
+            tasksFor(deps.tasks, captain.threadId).updateTaskStatus({
               taskId: task.id,
               status: status as Settable,
               authorName: `${captain.name} Captain`,

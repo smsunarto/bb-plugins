@@ -7,7 +7,7 @@
  */
 import { experimental_usePluginId as usePluginId } from "@get-bb/plugin-sdk/app";
 import { useCallback, useSyncExternalStore } from "react";
-import { readStoredJson, writeStoredJson } from "./collapsed-storage.ts";
+import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
 
 const listeners = new Set<() => void>();
 /** Drafts as last read or written, so a render reads storage once per key. */
@@ -48,15 +48,8 @@ function write(key: string, value: string | null): void {
   const next = value === "" ? null : value;
   if (read(key) === next) return;
   cache.set(key, next);
-  if (next === null) {
-    try {
-      window.localStorage.removeItem(key);
-    } catch {
-      // Storage refused: the draft still clears for this session.
-    }
-  } else {
-    writeStoredJson(key, next);
-  }
+  if (next === null) removeStoredKey(key);
+  else writeStoredJson(key, next);
   notify();
 }
 

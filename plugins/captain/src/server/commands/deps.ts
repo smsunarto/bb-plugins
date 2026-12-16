@@ -5,7 +5,7 @@ import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { DRIVE_FILE_MAX_BYTES, type Drive } from "../drive.ts";
 import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
-import { guard, Refusal, refuseWith } from "../output.ts";
+import { Refusal, refuseWith } from "../output.ts";
 import type { Captain, Registry } from "../registry.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
@@ -79,24 +79,22 @@ export const TASK_KEY_POSITIONAL = {
   description: "The task key, such as PLUG-14",
 } as const;
 
-/** Run a Captain CLI command inside `guard` + `actingFor`. */
-export function runCaptainCommand(
+/** Run a Captain CLI command inside `actingFor` and activity tracking. */
+export async function runCaptainCommand(
   deps: CommandDeps,
   command: string,
   ctx: PluginCliContext,
-  options: { captain?: string; json: boolean; crew?: boolean; action?: string },
+  options: { captain?: string; json?: boolean; crew?: boolean; action?: string },
   run: (acting: { captain: Captain; crew: boolean }) => Promise<PluginCliResult>,
 ): Promise<PluginCliResult> {
-  return guard(command, options.json, async () => {
-    const acting = await actingFor(deps, ctx, options);
-    if (
-      command === "captain repo list" ||
-      command === "captain status" ||
-      command === "captain drive read"
-    )
-      return run(acting);
-    return deps.store.withActivity(acting.captain.threadId, () => run(acting));
-  });
+  const acting = await actingFor(deps, ctx, options);
+  if (
+    command === "captain repo list" ||
+    command === "captain status" ||
+    command === "captain drive read"
+  )
+    return run(acting);
+  return deps.store.withActivity(acting.captain.threadId, () => run(acting));
 }
 
 /** Resolve one task key in the Captain's repos or throw `Refusal`. */

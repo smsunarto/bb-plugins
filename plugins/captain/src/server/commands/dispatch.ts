@@ -20,7 +20,7 @@ import {
   type CrewThread,
   recordDispatched,
 } from "../crew.ts";
-import { guard, refuse, render, type Blocker, type Item } from "../output.ts";
+import { refuse, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
@@ -41,7 +41,7 @@ import {
   reconcileCrewMember,
   spawnCrew,
 } from "../spawn.ts";
-import { TasksError, type TasksProject, type TasksTask } from "../tasks-client.ts";
+import { TasksError, tasksFor, type TasksProject, type TasksTask } from "../tasks-client.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
@@ -137,42 +137,40 @@ export function dispatchCommand(deps: CommandDeps) {
       captain: CAPTAIN_OPTION,
       json: JSON_OPTION,
     },
-    run({ positionals, options }, ctx) {
-      return guard("captain dispatch", options.json, async () => {
-        const targets = batchTargets(positionals.task, options.issue);
-        const flags: Flags = {
-          neutralAttachmentIds: options["neutral-attachment"],
-          issue: options.issue,
-          again: options.again,
-          dryRun: options["dry-run"],
-          baseBranch: options["base-branch"]?.trim() || undefined,
-          thread: options.thread?.trim() || undefined,
-          rung: parseRungFlag(options.rung),
-        };
-        const { captain } = await actingFor(deps, ctx, { captain: options.captain });
-        if (flags.thread !== undefined) {
-          const adopted = await deps.taskGuard(`adopt:${flags.thread}`, () =>
-            adoptThread(deps, captain, targets, options.role, flags.thread!, flags),
-          );
-          return render([adopted.item], options.json, adopted.notes);
-        }
-        const plan = await validateDispatch(deps, captain, targets, options.role, flags);
-        if ("blockers" in plan) return refuse("captain dispatch", plan.blockers, options.json);
-        const refused = plan.units.filter((u) => u.blockers.length > 0);
-        if (refused.length > 0) {
-          // Validate, then act: one refused unit starts nothing.
-          return render(
-            plan.units.map((u) =>
-              u.blockers.length > 0
-                ? unitItem(u, "refused", { blockers: u.blockers })
-                : unitItem(u, "held", { detail: `nothing started: ${refused.length} refused` }),
-            ),
-            options.json,
-            plan.poolUnread ? [POOL_UNREAD] : [],
-          );
-        }
-        return runDispatchPlan(deps, plan, flags, options.json);
-      });
+    async run({ positionals, options }, ctx) {
+      const targets = batchTargets(positionals.task, options.issue);
+      const flags: Flags = {
+        neutralAttachmentIds: options["neutral-attachment"],
+        issue: options.issue,
+        again: options.again,
+        dryRun: options["dry-run"],
+        baseBranch: options["base-branch"]?.trim() || undefined,
+        thread: options.thread?.trim() || undefined,
+        rung: parseRungFlag(options.rung),
+      };
+      const { captain } = await actingFor(deps, ctx, { captain: options.captain });
+      if (flags.thread !== undefined) {
+        const adopted = await deps.taskGuard(`adopt:${flags.thread}`, () =>
+          adoptThread(deps, captain, targets, options.role, flags.thread!, flags),
+        );
+        return render([adopted.item], options.json, adopted.notes);
+      }
+      const plan = await validateDispatch(deps, captain, targets, options.role, flags);
+      if ("blockers" in plan) return refuse("captain dispatch", plan.blockers, options.json);
+      const refused = plan.units.filter((u) => u.blockers.length > 0);
+      if (refused.length > 0) {
+        // Validate, then act: one refused unit starts nothing.
+        return render(
+          plan.units.map((u) =>
+            u.blockers.length > 0
+              ? unitItem(u, "refused", { blockers: u.blockers })
+              : unitItem(u, "held", { detail: `nothing started: ${refused.length} refused` }),
+          ),
+          options.json,
+          plan.poolUnread ? [POOL_UNREAD] : [],
+        );
+      }
+      return runDispatchPlan(deps, plan, flags, options.json);
     },
   });
 }
@@ -524,7 +522,7 @@ async function converge(
     return [];
   }
   return finishAttachedCrew(
-    { ...deps, tasks: deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks },
+    { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) },
     captain,
     unit.task,
     threadId,

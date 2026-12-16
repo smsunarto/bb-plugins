@@ -4,8 +4,9 @@ import { mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
 import { pause, projectId, unwrap, type Scope, type Bindings } from "./native-bindings.ts";
 import {
-  SNAPSHOT_MAX_THREADS,
+  ALL_STATUSES,
   OPEN_STATUSES,
+  SNAPSHOT_MAX_THREADS,
   type TasksClient,
   type TasksTask,
 } from "./tasks-client.ts";
@@ -18,7 +19,6 @@ type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnaps
 type Row<M extends Paged> = Extract<Result<M>, { ok: true }>["items"][number];
 type Snapshots = ReturnType<typeof nativeSnapshots>;
 
-const ALL_STATUSES = [...OPEN_STATUSES, "done", "canceled"] as const;
 const SNAPSHOT_TASK_BATCH_SIZE = 50;
 
 function one(options: Scope[]) {
@@ -247,13 +247,13 @@ function makeScopeCtx(shared: Shared, captainId?: string, bbProjectId?: string) 
             : [],
         ) ?? [],
     );
+  const seenOptions = (taskId: string) =>
+    [...(seen.get(taskId)?.values() ?? [])].filter((s) => !captainId || s.captainId === captainId);
   async function byId(taskId: string, snapshot = false) {
     if (bbProjectId) return one(scopes());
     const mapped = store.issueScope(taskId);
     if (mapped && captainId) return one(scopes().filter((s) => sameTeam(s, mapped)));
-    const options = [...(seen.get(taskId)?.values() ?? [])].filter(
-      (s) => !captainId || s.captainId === captainId,
-    );
+    const options = seenOptions(taskId);
     if (options.length || !captainId) return one(options);
     const candidates = scopes();
     return candidates.length <= 1 ? one(candidates) : discover(candidates, taskId, snapshot);
@@ -279,17 +279,11 @@ function makeScopeCtx(shared: Shared, captainId?: string, bbProjectId?: string) 
     };
   }
   function localScope(taskId: string, candidates: Scope[]): Scope | null {
-    if (bbProjectId) return candidates.length === 1 ? candidates[0]! : null;
+    const single = (list: Scope[]) => (list.length === 1 ? list[0]! : null);
+    if (bbProjectId) return single(candidates);
     const mapped = store.issueScope(taskId);
-    if (mapped) {
-      const matches = candidates.filter((s) => sameTeam(s, mapped));
-      return matches.length === 1 ? matches[0]! : null;
-    }
-    const options = [...(seen.get(taskId)?.values() ?? [])].filter(
-      (s) => !captainId || s.captainId === captainId,
-    );
-    if (options.length === 1) return options[0]!;
-    return candidates.length === 1 ? candidates[0]! : null;
+    if (mapped) return single(candidates.filter((s) => sameTeam(s, mapped)));
+    return single(seenOptions(taskId)) ?? single(candidates);
   }
   async function lookupScope(taskKey: string, allowMissing = false) {
     const prefix = taskKey.split("-")[0];

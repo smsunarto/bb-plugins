@@ -26,6 +26,7 @@ import {
   isStaleTasksCursor,
   type TaskFieldValue,
   type TasksTask,
+  tasksFor,
 } from "./tasks-client.ts";
 
 /**
@@ -214,7 +215,7 @@ export async function ownedTasks(
 ): Promise<OwnedTasks> {
   const prefixes = new Set((deps.registry.get(captainId)?.repos ?? []).map(repoKey));
   const ids = [...deps.store.ownedTaskIds(captainId)];
-  const client = deps.tasks.forCaptain?.(captainId) ?? deps.tasks;
+  const client = tasksFor(deps.tasks, captainId);
   const tasks: TasksTask[] = [];
   for (let start = 0; start < ids.length; start += TASK_IDS_MAX) {
     const taskIds = ids.slice(start, start + TASK_IDS_MAX);

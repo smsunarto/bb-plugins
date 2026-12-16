@@ -20,7 +20,7 @@ import {
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
 import { ACTION_OPTIONS } from "../links.ts";
-import { guard, Refusal, render, refuseWith } from "../output.ts";
+import { Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
 import { destination } from "../../contract/steps.ts";
@@ -188,31 +188,30 @@ export function askBindCommand(deps: CommandDeps) {
       },
       json: JSON_OPTION,
     },
-    run: ({ positionals, options }, ctx) =>
-      guard("captain ask bind", options.json, async () => {
-        const step = Number(options.step);
-        if (!Number.isInteger(step) || step < 1)
-          refuseWith("--step is not a step number", "pass --step 2");
-        const bound = await bindSecretStep(deps, {
-          address: positionals.id,
-          step,
-          caller: ctx.threadId ?? null,
-          thread: options.thread,
-          interaction: options.interaction,
-        });
-        return render(
-          [
-            {
-              id: bound.ask.id,
-              ok: true,
-              state: bound.submitted ? "sent" : "bound",
-              detail: `step ${bound.step} → ${bound.binding.interaction} in ${bound.binding.threadId}; goes to ${destination(bound.binding)}${bound.submitted ? "; already submitted through bb's form, so the step reads sent" : ""}`,
-              data: { step: bound.step, submitted: bound.submitted, ...bound.binding },
-            },
-          ],
-          options.json,
-        );
-      }),
+    run: async ({ positionals, options }, ctx) => {
+      const step = Number(options.step);
+      if (!Number.isInteger(step) || step < 1)
+        refuseWith("--step is not a step number", "pass --step 2");
+      const bound = await bindSecretStep(deps, {
+        address: positionals.id,
+        step,
+        caller: ctx.threadId ?? null,
+        thread: options.thread,
+        interaction: options.interaction,
+      });
+      return render(
+        [
+          {
+            id: bound.ask.id,
+            ok: true,
+            state: bound.submitted ? "sent" : "bound",
+            detail: `step ${bound.step} → ${bound.binding.interaction} in ${bound.binding.threadId}; goes to ${destination(bound.binding)}${bound.submitted ? "; already submitted through bb's form, so the step reads sent" : ""}`,
+            data: { step: bound.step, submitted: bound.submitted, ...bound.binding },
+          },
+        ],
+        options.json,
+      );
+    },
   });
 }
 
@@ -235,17 +234,16 @@ export function askResolveCommand(deps: CommandDeps) {
       },
       json: JSON_OPTION,
     },
-    run: ({ positionals, options }, ctx) =>
-      guard("captain ask resolve", options.json, async () => {
-        const { ask, state, notes } = await resolveAsk(
-          deps,
-          positionals.id,
-          options.answer ?? null,
-          ctx.threadId ?? null,
-          options.feedback ?? null,
-        );
-        return render([askItem(ask, state)], options.json, notes);
-      }),
+    run: async ({ positionals, options }, ctx) => {
+      const { ask, state, notes } = await resolveAsk(
+        deps,
+        positionals.id,
+        options.answer ?? null,
+        ctx.threadId ?? null,
+        options.feedback ?? null,
+      );
+      return render([askItem(ask, state)], options.json, notes);
+    },
   });
 }
 
@@ -255,26 +253,25 @@ export function askShowCommand(deps: CommandDeps) {
       "Print one ask's record: its kind, task, head, detail, answer, feedback and who answered it",
     positionals: [ASK_ID],
     options: { json: JSON_OPTION },
-    run: ({ positionals, options }) =>
-      guard("captain ask show", options.json, async () => {
-        const ask = askOrRefuse(deps.store, positionals.id);
-        const item = askItem(ask, askState(ask));
-        const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
-        const steps = ask.steps === null ? null : stepsReport(ask.steps, ask.stepProgress);
-        const detail = [item.detail, by, steps === null ? null : `\n${steps.join("\n")}`]
-          .filter((p) => p !== null)
-          .join("  ");
-        const data = {
-          ...item.data,
-          detail: ask.detail,
-          answeredAt: ask.answeredAt,
-          ...(steps === null ? {} : { stepOutcomes: steps }),
-        };
-        const result = render([{ ...item, detail, data }], options.json);
-        // The line previews a long answer; the whole answer follows it.
-        return options.json || ask.answer === null || answerLine(ask.answer).full
-          ? result
-          : { ...result, stdout: `${result.stdout}\n${ask.answer}\n` };
-      }),
+    run: async ({ positionals, options }) => {
+      const ask = askOrRefuse(deps.store, positionals.id);
+      const item = askItem(ask, askState(ask));
+      const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
+      const steps = ask.steps === null ? null : stepsReport(ask.steps, ask.stepProgress);
+      const detail = [item.detail, by, steps === null ? null : `\n${steps.join("\n")}`]
+        .filter((p) => p !== null)
+        .join("  ");
+      const data = {
+        ...item.data,
+        detail: ask.detail,
+        answeredAt: ask.answeredAt,
+        ...(steps === null ? {} : { stepOutcomes: steps }),
+      };
+      const result = render([{ ...item, detail, data }], options.json);
+      // The line previews a long answer; the whole answer follows it.
+      return options.json || ask.answer === null || answerLine(ask.answer).full
+        ? result
+        : { ...result, stdout: `${result.stdout}\n${ask.answer}\n` };
+    },
   });
 }

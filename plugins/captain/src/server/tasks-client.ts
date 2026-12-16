@@ -108,6 +108,7 @@ export type CrewRow = z.infer<typeof crewRowSchema>;
 
 /** The statuses of a task still open to work: not done or canceled. */
 export const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review"] as const;
+export const ALL_STATUSES = [...OPEN_STATUSES, "done", "canceled"] as const;
 /** The statuses of a task currently under way, as the Captain banner lists them. */
 export const ACTIVE_STATUSES = ["in_progress", "in_review"] as const;
 
@@ -228,8 +229,8 @@ export type TasksClient = Pick<TasksRpcClient, keyof TasksRpcClient> & {
   forCaptain?: (captainId: string, bbProjectId?: string) => TasksClient;
 };
 
-export function tasksFor(tasks: TasksClient, captainId: string) {
-  return tasks.forCaptain?.(captainId) ?? tasks;
+export function tasksFor(tasks: TasksClient, captainId: string, bbProjectId?: string) {
+  return tasks.forCaptain?.(captainId, bbProjectId) ?? tasks;
 }
 
 const threadIdSchema = z.object({ threadId: z.string() });

@@ -1,6 +1,7 @@
 import { isNotFound } from "./audience.ts";
 import type { LegacyEvidence } from "./store/cutover.ts";
-import type { CrewRow } from "./tasks-client.ts";
+import { ALL_STATUSES, type CrewRow } from "./tasks-client.ts";
+import { sleep } from "./deadline.ts";
 import { PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
 import { contract, type Failure, type Result } from "./tasks-v2-contract.ts";
 import { linearUrl } from "../contract/task-url.ts";
@@ -198,7 +199,6 @@ type MigratedIssue =
   ReturnType<Index["issues"]["values"]> extends IterableIterator<infer T> ? T : never;
 type TaskItem = Extract<Result<"listTasks">, { ok: true }>["items"][number];
 
-const ALL_STATUSES = ["backlog", "todo", "in_progress", "in_review", "done", "canceled"] as const;
 const CANARY_TASK_BATCH_SIZE = 50;
 const CANARY_PAGE_LIMIT = 500;
 const CANARY_RATE_LIMIT_ATTEMPTS = 12;
@@ -206,7 +206,6 @@ const CANARY_STALE_CURSOR_RESTARTS = 2;
 
 const rateLimitDelay = (retryAfterMs: number | null | undefined) =>
   Math.min(Math.max(retryAfterMs ?? 1000, 100), 15_000);
-const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function rateLimitRetryAfter(error: unknown): number | null | undefined {
   if (typeof error !== "object" || error === null) return undefined;
@@ -230,7 +229,7 @@ async function retryRateLimited<T extends { ok: true }>(
     const result = await run();
     if (result.ok || result.error.code !== "rate_limited" || attempt >= CANARY_RATE_LIMIT_ATTEMPTS)
       return result;
-    await waitMs(rateLimitDelay(result.error.retryAfterMs));
+    await sleep(rateLimitDelay(result.error.retryAfterMs));
   }
 }
 
@@ -241,7 +240,7 @@ async function retryRateLimitedThrow<T>(run: () => Promise<T>): Promise<T> {
     } catch (error) {
       const retryAfterMs = rateLimitRetryAfter(error);
       if (retryAfterMs === undefined || attempt >= CANARY_RATE_LIMIT_ATTEMPTS) throw error;
-      await waitMs(rateLimitDelay(retryAfterMs));
+      await sleep(rateLimitDelay(retryAfterMs));
     }
   }
 }

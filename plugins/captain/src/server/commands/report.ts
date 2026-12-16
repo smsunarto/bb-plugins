@@ -2,7 +2,7 @@ import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } 
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
 import { listCrewMetadata, tasksOrRefuse } from "../crew.ts";
-import { guard, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
+import { Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
   deliverReport,
@@ -164,51 +164,50 @@ export function reportCommand(deps: CommandDeps) {
       json: JSON_OPTION,
     },
     constraints: [{ kind: "exactly-one", options: ["body", "body-file"] }],
-    run: ({ positionals, options }, ctx) =>
-      guard("captain report", options.json, async () => {
-        const crew = await boundCrew(deps, ctx, positionals.task ?? "", "report", options.issue);
-        const { threadId, captain, task, presetName } = crew;
-        return deps.store.withActivity(captain.threadId, async () => {
-          const body = await textOption(
-            deps,
-            ctx,
-            options.body,
-            options["body-file"],
-            "--body-stdin",
-          );
-          if (body.trim() === "") refuseWith("the report is blank", "pass the report's text");
-          const wakeText = wakeLine({ taskKey: task.key, body, threadId, presetName });
-          const { commentId, firstLine, report } = await postAndRecord(deps, crew, body, wakeText);
-          // Not tied to the caller: a send cut off by a disconnect may still land,
-          // and a retry the check then sends would wake the Captain twice.
-          const delivery =
-            report && isOwnedReport(report)
-              ? await deliverReport(deps, report)
-              : (report?.delivery ?? null);
-          refreshReportReads(deps.bb, captain.threadId);
-          const undeliverable = delivery?.state === "undeliverable";
-          const item: Item = {
-            id: task.key,
-            ok: !undeliverable,
-            state: "reported",
-            lead: commentId,
-            detail: deliveryDetail(delivery, captain.threadId),
-            data: {
-              comment: commentId,
-              thread: threadId,
-              captain: captain.threadId,
-              firstLine,
-              delivery: delivery === null ? null : { ...delivery },
-            },
-          };
-          const notes = undeliverable
-            ? [
-                `reported on ${task.key} as ${commentId}, but the wake is undeliverable; do not re-post the report`,
-              ]
-            : [];
-          return render([item], options.json, notes);
-        });
-      }),
+    run: async ({ positionals, options }, ctx) => {
+      const crew = await boundCrew(deps, ctx, positionals.task ?? "", "report", options.issue);
+      const { threadId, captain, task, presetName } = crew;
+      return deps.store.withActivity(captain.threadId, async () => {
+        const body = await textOption(
+          deps,
+          ctx,
+          options.body,
+          options["body-file"],
+          "--body-stdin",
+        );
+        if (body.trim() === "") refuseWith("the report is blank", "pass the report's text");
+        const wakeText = wakeLine({ taskKey: task.key, body, threadId, presetName });
+        const { commentId, firstLine, report } = await postAndRecord(deps, crew, body, wakeText);
+        // Not tied to the caller: a send cut off by a disconnect may still land,
+        // and a retry the check then sends would wake the Captain twice.
+        const delivery =
+          report && isOwnedReport(report)
+            ? await deliverReport(deps, report)
+            : (report?.delivery ?? null);
+        refreshReportReads(deps.bb, captain.threadId);
+        const undeliverable = delivery?.state === "undeliverable";
+        const item: Item = {
+          id: task.key,
+          ok: !undeliverable,
+          state: "reported",
+          lead: commentId,
+          detail: deliveryDetail(delivery, captain.threadId),
+          data: {
+            comment: commentId,
+            thread: threadId,
+            captain: captain.threadId,
+            firstLine,
+            delivery: delivery === null ? null : { ...delivery },
+          },
+        };
+        const notes = undeliverable
+          ? [
+              `reported on ${task.key} as ${commentId}, but the wake is undeliverable; do not re-post the report`,
+            ]
+          : [];
+        return render([item], options.json, notes);
+      });
+    },
   });
 }
 
@@ -228,31 +227,30 @@ export function milestoneCommand(deps: CommandDeps) {
       },
       json: JSON_OPTION,
     },
-    run: ({ positionals, options }, ctx) =>
-      guard("captain milestone", options.json, async () => {
-        const crew = await boundCrew(
-          deps,
-          ctx,
-          positionals.task ?? "",
-          "post milestones",
-          options.issue,
-        );
-        if (options.body.trim() === "")
-          refuseWith("the milestone is blank", "pass --body with one line");
-        // A milestone changes no read: crew and task reads count notifying reports only.
-        const { commentId } = await postAndRecord(deps, crew, options.body, null);
-        return render(
-          [
-            {
-              id: crew.task.key,
-              ok: true,
-              state: "posted",
-              lead: commentId,
-              data: { comment: commentId, thread: crew.threadId },
-            },
-          ],
-          options.json,
-        );
-      }),
+    run: async ({ positionals, options }, ctx) => {
+      const crew = await boundCrew(
+        deps,
+        ctx,
+        positionals.task ?? "",
+        "post milestones",
+        options.issue,
+      );
+      if (options.body.trim() === "")
+        refuseWith("the milestone is blank", "pass --body with one line");
+      // A milestone changes no read: crew and task reads count notifying reports only.
+      const { commentId } = await postAndRecord(deps, crew, options.body, null);
+      return render(
+        [
+          {
+            id: crew.task.key,
+            ok: true,
+            state: "posted",
+            lead: commentId,
+            data: { comment: commentId, thread: crew.threadId },
+          },
+        ],
+        options.json,
+      );
+    },
   });
 }

@@ -4,6 +4,13 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 /** Every control a phone user taps gets a 44px target. */
 export const TAP = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
+/** A phone or touch screen row gets 44px height, Apple's minimum. */
+export const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
+
+/** High-contrast primary banner button fill and visible focus ring. */
+export const BANNER_PRIMARY =
+  "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
+
 /** Scrollable strip with hidden native scrollbars. */
 export const HORIZONTAL_SCROLL =
   "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";

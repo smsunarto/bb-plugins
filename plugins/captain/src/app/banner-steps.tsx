@@ -53,7 +53,7 @@ import {
   type StepOutcome,
   type StepProgress,
 } from "../contract/steps.ts";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { BANNER_PRIMARY, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { SnoozeMenu } from "./snooze.tsx";
 import { BANNER_CONTROL, BannerButton, DismissButton } from "./banner-dismiss.tsx";
 
@@ -143,8 +143,7 @@ function useProgress(item: StepsAsk) {
 
 const STEP_ROW = "col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1";
 const BUTTON = cn(BANNER_CONTROL, "max-sm:justify-center");
-const PRIMARY =
-  "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
+const PRIMARY = BANNER_PRIMARY;
 const nextNavMeta = (
   last: boolean,
   busy: "move" | "finish" | null,
@@ -642,27 +641,24 @@ function SecretBox(props: {
   const [handed, setHanded] = useState<string | null>(null);
   const checking = live !== null && (status === "checking" || handed === live.interaction);
   const retry = useRecheck(checking, `${live?.interaction}:${status}:${handed}`, refetch);
-  const note =
-    binding === null
-      ? {
-          icon: "Lock",
-          text: `Waiting for the request. Captain or the task's crew runs bb secret request for ${action.name} into ${pathTail(action.env)}, then binds it to this step.`,
-        }
-      : live === null || status === "cancelled"
-        ? {
-            icon: "CircleX",
-            text: `Request cancelled. Captain or the task's crew runs a new bb secret request for ${action.name} and binds it to this step.`,
-          }
-        : status === "sent"
-          ? { icon: "CircleCheck", done: true, text: SENT_TEXT(action) }
-          : null;
-  if (note)
+  if (binding === null)
     return (
-      <StepNote icon={note.icon} done={note.done}>
-        {note.text}
+      <StepNote icon="Lock">
+        {`Waiting for the request. Captain or the task's crew runs bb secret request for ${action.name} into ${pathTail(action.env)}, then binds it to this step.`}
       </StepNote>
     );
-  if (live === null) return null;
+  if (live === null || status === "cancelled")
+    return (
+      <StepNote icon="CircleX">
+        {`Request cancelled. Captain or the task's crew runs a new bb secret request for ${action.name} and binds it to this step.`}
+      </StepNote>
+    );
+  if (status === "sent")
+    return (
+      <StepNote icon="CircleCheck" done>
+        {SENT_TEXT(action)}
+      </StepNote>
+    );
   // Checking keeps the same form, disabled, so the card holds its height and Back and Finish stay put.
   return (
     <SecretForm

@@ -33,6 +33,7 @@ import type { RoutineDraft, RoutinePreset, RoutineRow } from "../contract/rpc.ts
 import { ErrorAlert, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
 import { TAP } from "./banner.tsx";
 import { createKeyedStore, NO_INPUT } from "./collapsed-storage.ts";
+import { TOUCH_ROW as OPTION } from "./banner-tokens.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Card, CardContent } from "@bb-plugins/ui/card";
@@ -309,8 +310,6 @@ const RUN_STATUS: Record<RoutineRun["status"], string> = {
 };
 
 /** The Overview's controls on its 4px grid: 32px tall, 44px under a coarse pointer. */
-/** A Schedule option: 44px tall on a touch or compact layout. */
-const OPTION = "max-md:min-h-11 pointer-coarse:min-h-11";
 
 const ActionButton = ({
   icon,

@@ -14,11 +14,8 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 import { TaskRow } from "./task-status.tsx";
 
-export const CAPTAIN_OVERVIEW_TAB = {
-  id: "overview",
-  context: { kind: "thread" },
-  availability: "fixed",
-} as const;
+import { OVERVIEW_TAB as CAPTAIN_OVERVIEW_TAB } from "./overview-default.ts";
+export { CAPTAIN_OVERVIEW_TAB };
 
 export type ActiveTasksNotices = {
   refreshError: string | null;

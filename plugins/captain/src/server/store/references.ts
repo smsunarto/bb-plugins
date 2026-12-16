@@ -23,6 +23,16 @@ export function sqlOps(db: Database) {
   };
 }
 
+export function parseColumn<T>(raw: string | null, schema: z.ZodType<T>): T | null {
+  if (raw === null) return null;
+  try {
+    const parsed = schema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export function referenceColumns(native: boolean) {
   return native
     ? {
