@@ -615,10 +615,10 @@ test("grant changes reset and prewrite detects workflow changes", async () => {
 test("budgeted retry once, warming beyond budget, no write retry", async () => {
   vi.useFakeTimers();
   const { client, replies, wire } = setup();
-  replies.dataIssue = { ...denied("rate_limited"), retryAfterMs: 20 };
+  replies.dataIssue = { ...denied("offline"), retryAfterMs: 20 };
   const p = client.getTaskByKey(sample("getTaskByKey"));
   await vi.advanceTimersByTimeAsync(300);
-  expect(await p).toMatchObject({ error: { code: "rate_limited" } });
+  expect(await p).toMatchObject({ error: { code: "offline" } });
   expect(wire.filter((m) => m === "v2GetTaskByKey")).toHaveLength(2);
   replies.dataCommentCreate = { ...denied("rate_limited"), retryAfterMs: 20 };
   expect(await client.createComment(sample("createComment"))).toMatchObject({
