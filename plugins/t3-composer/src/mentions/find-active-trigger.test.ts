@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandPillDismissedRangeEnd, findActiveTrigger } from "./find-active-trigger";
+import { pillDismissedRangeEnd, findActiveTrigger } from "./find-active-trigger";
 
 function editorWithText(
   text: string,
@@ -147,10 +147,10 @@ describe("findActiveTrigger", () => {
   });
 });
 
-describe("commandPillDismissedRangeEnd", () => {
+describe("pillDismissedRangeEnd", () => {
   it("counts the command pill as a one-position editor atom", () => {
     expect(
-      commandPillDismissedRangeEnd({
+      pillDismissedRangeEnd({
         triggerPosition: 5,
         trailingText: " ",
       }),
@@ -159,7 +159,7 @@ describe("commandPillDismissedRangeEnd", () => {
 
   it("does not include serialized command name length", () => {
     expect(
-      commandPillDismissedRangeEnd({
+      pillDismissedRangeEnd({
         triggerPosition: 5,
         trailingText: "",
       }),

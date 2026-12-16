@@ -203,9 +203,10 @@ export function handlePromptEditorKeyDown(
   if (handleEscapeKeyDown(ctx, event)) return true;
   if (handlePromptSuggestionTab(ctx, event)) return true;
   if (handleHistoryKeyDown(ctx, event, canNavigateHistory)) return true;
-  if (isModifierSubmitKeyEvent(event) && ctx.hasModifierSubmit) {
+  if (isModifierSubmitKeyEvent(event)) {
     event.preventDefault();
-    ctx.submitModifierPrompt();
+    if (ctx.hasModifierSubmit) ctx.submitModifierPrompt();
+    else ctx.submitPrompt();
     return true;
   }
   return handleEnterKeyDown(ctx, event, !ctx.isPointerCoarse || isOriginalIPadHardwareEnter);

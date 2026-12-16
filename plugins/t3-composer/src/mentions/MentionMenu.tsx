@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
+import { useState, type RefObject, useCallback, useEffect, useRef, type ReactNode } from "react";
 import {
   experimental_PluginIcon as PluginIcon,
   experimental_PromptMentionIcon as PromptMentionIcon,
@@ -49,6 +50,7 @@ interface MentionResultsProps {
 }
 
 interface CommandResultsProps {
+  scrollRef: RefObject<HTMLDivElement | null>;
   listboxId: string;
   groups: readonly ExperimentalComposerCommandSuggestionGroup[];
   refreshing: boolean;
@@ -426,7 +428,110 @@ function MentionResults({
   );
 }
 
+const COMMAND_ROW_HEIGHT_ESTIMATE = 28;
+const COMMAND_WINDOW_OVERSCAN = 4;
+const COMMAND_WINDOW_THRESHOLD = 24;
+
+interface CommandWindow {
+  start: number;
+  end: number;
+  stride: number;
+}
+
+function WindowedCommandRows({
+  groups,
+  groupIndex,
+  selected,
+  scrollRef,
+  renderRow,
+}: {
+  groups: CommandResultsProps["groups"];
+  groupIndex: number;
+  selected: number;
+  scrollRef: CommandResultsProps["scrollRef"];
+  renderRow: (index: number) => ReactNode;
+}) {
+  const count = groups[groupIndex]!.suggestions.length;
+  const listRef = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<CommandWindow>({
+    start: 0,
+    end: 12,
+    stride: COMMAND_ROW_HEIGHT_ESTIMATE,
+  });
+
+  // Recheck the height as soon as rows return, even if scrolling has stopped.
+  const hasRows = layout.start < layout.end || (selected >= 0 && selected < count);
+  const lastStride = useRef(COMMAND_ROW_HEIGHT_ESTIMATE);
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    const list = listRef.current;
+    if (!viewport || !list) return;
+
+    const readWindow = (): CommandWindow => {
+      const row = hasRows ? list.firstElementChild : null;
+      const measured = row instanceof HTMLElement ? row.offsetHeight : 0;
+      if (measured > 0) lastStride.current = measured;
+      const stride = lastStride.current;
+      const count = groups[groupIndex]!.suggestions.length;
+      const top = viewport.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      const bottom = top + viewport.clientHeight;
+      const start = Math.min(
+        count,
+        Math.max(0, Math.floor(top / stride) - COMMAND_WINDOW_OVERSCAN),
+      );
+      const end = Math.max(
+        start,
+        Math.min(count, Math.ceil(bottom / stride) + COMMAND_WINDOW_OVERSCAN),
+      );
+      return { start, end, stride };
+    };
+    const applyWindow = (next: CommandWindow) => {
+      setLayout((current) =>
+        current.start === next.start && current.end === next.end && current.stride === next.stride
+          ? current
+          : next,
+      );
+    };
+    const onScroll = () => applyWindow(readWindow());
+
+    onScroll();
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    const unobserve = observeSharedResize(viewport, {
+      read: readWindow,
+      write: applyWindow,
+    });
+    return () => {
+      viewport.removeEventListener("scroll", onScroll);
+      unobserve();
+    };
+  }, [groupIndex, groups, hasRows, scrollRef]);
+
+  const { stride } = layout;
+  const start = Math.min(count, layout.start);
+  const end = Math.min(count, layout.end);
+  const indexes = Array.from({ length: end - start }, (_, i) => start + i);
+  if (selected >= 0 && selected < count) {
+    if (selected < start) indexes.unshift(selected);
+    else if (selected >= end) indexes.push(selected);
+  }
+
+  return (
+    <div
+      ref={listRef}
+      className="relative [overflow-anchor:none]"
+      style={{ height: count * stride }}
+    >
+      {indexes.map((index) => (
+        <div key={index} className="absolute inset-x-1 flex" style={{ top: index * stride }}>
+          {renderRow(index)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CommandResults({
+  scrollRef,
   listboxId,
   groups,
   refreshing,
@@ -446,6 +551,34 @@ function CommandResults({
     <div id={listboxId} role="listbox" aria-label="Commands" className="pb-1">
       {groups.map((group, groupIndex) => {
         const startIndex = startIndexes[groupIndex]!;
+        const renderRow = (item: ExperimentalComposerCommandSuggestion, itemIndex: number) => (
+          <SuggestionRow
+            key={typeaheadSuggestionKey(item)}
+            listboxId={listboxId}
+            index={startIndex + itemIndex}
+            selectedIndex={selectedIndex}
+            icon={getCommandIcon(item, trigger)}
+            primary={item.name}
+            trailing={
+              item.description === null && item.argumentHint === null ? null : (
+                // Space gives way in order: description, argument hint, then the name.
+                <span className="flex min-w-0 flex-1 items-center gap-1">
+                  {item.description !== null ? (
+                    <span className="max-w-max flex-1 truncate text-subtle-foreground">
+                      {item.description}
+                    </span>
+                  ) : null}
+                  {item.argumentHint !== null ? (
+                    <span className="truncate text-subtle-foreground">{item.argumentHint}</span>
+                  ) : null}
+                </span>
+              )
+            }
+            title={item.description ?? item.name}
+            onApply={() => onApply(item)}
+            registerItem={registerItem}
+          />
+        );
         return (
           <div
             key={group.key}
@@ -459,38 +592,20 @@ function CommandResults({
               refreshing={groupIndex === 0 && refreshing}
               onDismiss={groupIndex === 0 ? onDismiss : undefined}
             />
-            <div className="flex flex-col px-1">
-              {group.suggestions.map((item, itemIndex) => (
-                <SuggestionRow
-                  key={typeaheadSuggestionKey(item)}
-                  listboxId={listboxId}
-                  index={startIndex + itemIndex}
-                  selectedIndex={selectedIndex}
-                  icon={getCommandIcon(item, trigger)}
-                  primary={item.name}
-                  trailing={
-                    item.description === null && item.argumentHint === null ? null : (
-                      // Space gives way in order: description, argument hint, then the name.
-                      <span className="flex min-w-0 flex-1 items-center gap-1">
-                        {item.description !== null ? (
-                          <span className="max-w-max flex-1 truncate text-subtle-foreground">
-                            {item.description}
-                          </span>
-                        ) : null}
-                        {item.argumentHint !== null ? (
-                          <span className="truncate text-subtle-foreground">
-                            {item.argumentHint}
-                          </span>
-                        ) : null}
-                      </span>
-                    )
-                  }
-                  title={item.description ?? item.name}
-                  onApply={() => onApply(item)}
-                  registerItem={registerItem}
-                />
-              ))}
-            </div>
+            {group.suggestions.length > COMMAND_WINDOW_THRESHOLD ? (
+              <WindowedCommandRows
+                groups={groups}
+                groupIndex={groupIndex}
+                selected={selectedIndex - startIndex}
+                scrollRef={scrollRef}
+                renderRow={(index) => {
+                  const item = group.suggestions[index];
+                  return item && renderRow(item, index);
+                }}
+              />
+            ) : (
+              <div className="flex flex-col px-1">{group.suggestions.map(renderRow)}</div>
+            )}
           </div>
         );
       })}
@@ -517,6 +632,7 @@ export function typeaheadAnnouncement(state: TypeaheadMenuState): string {
 }
 
 function MenuBody({
+  scrollRef,
   state,
   selectedIndex,
   listboxId,
@@ -524,6 +640,7 @@ function MenuBody({
   onDismiss,
   registerItem,
 }: MentionMenuProps & {
+  scrollRef: CommandResultsProps["scrollRef"];
   registerItem: (index: number, element: HTMLButtonElement | null) => void;
 }) {
   const command = state.trigger === "command";
@@ -551,6 +668,7 @@ function MenuBody({
   if (state.trigger === "command") {
     return (
       <CommandResults
+        scrollRef={scrollRef}
         listboxId={listboxId}
         groups={state.state.groups}
         refreshing={state.state.refreshing}
@@ -582,6 +700,7 @@ export function MentionMenu({
   onApply,
   onDismiss,
 }: MentionMenuProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const registerItem = useCallback((index: number, element: HTMLButtonElement | null) => {
     itemRefs.current[index] = element;
@@ -606,6 +725,7 @@ export function MentionMenu({
   return (
     <div className="@container/mention-menu flex max-h-(--promptbox-typeahead-max-height) flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground">
       <div
+        ref={scrollRef}
         data-t3-typeahead-list=""
         // One size from the first state shown to the last: the menu opens above the composer, so
         // any change in its height moved its top edge and every row. The list's own maximum,
@@ -617,6 +737,7 @@ export function MentionMenu({
         }}
       >
         <MenuBody
+          scrollRef={scrollRef}
           state={state}
           selectedIndex={selectedIndex}
           listboxId={listboxId}

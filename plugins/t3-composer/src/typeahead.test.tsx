@@ -197,6 +197,31 @@ describe("@ mention menu", () => {
       slot.lifecycle.unmount();
     }
   });
+  it("offers another file after a mention before existing whitespace", async () => {
+    search.mention = searchState([
+      {
+        key: "workspace",
+        label: "Workspace",
+        suggestions: [pathMention("App.tsx"), pathMention("Login.tsx")],
+      },
+    ]);
+    const { slot, type, moveCaret } = await mountComposer();
+    try {
+      type("Compare before merging");
+      moveCaret(7);
+      type(" @app");
+      fireEvent.mouseDown(await waitFor(() => slot.getByText("App.tsx")));
+      await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
+      type(" and @log");
+      fireEvent.mouseDown(await waitFor(() => slot.getByText("Login.tsx")));
+      await waitFor(() =>
+        expect(slot.composer.draft.text).toBe("Compare @App.tsx and @Login.tsx before merging"),
+      );
+      expect(slot.composer.draft.mentions).toHaveLength(2);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
   it("points the editor at the highlighted row while results show", async () => {
     search.mention = searchState([
       {
