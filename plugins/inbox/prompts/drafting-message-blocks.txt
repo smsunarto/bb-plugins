@@ -1,0 +1,5 @@
+// Dream 0.1.69 bundle: shared/new-message.mts:35-38
+    ...(apps.includes('gmail') ? ['```email\nTo: name@example.com\nSubject: The subject\n\nThe message, in Markdown.\n```'] : []),
+    ...(apps.includes('slack') ? ['```slack\nTo: #channel, or the name of someone they already message\n\nThe message, in Markdown.\n```'] : []),
+    ...(apps.includes('imessage') ? ['```imessage\nTo: phone number, email, or the name of someone they already message\n\nThe message.\n```'] : []),
+    ...(apps.includes('whatsapp') ? ['```whatsapp\nTo: phone number, or the name of someone they already message\n\nThe message.\n```'] : []),

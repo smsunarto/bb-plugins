@@ -1,0 +1,7 @@
+// Dream 0.1.69 bundle: main/picked-levels.mts:58-63
+    '',
+    `The person ranked these ${what} themselves. Their levels count for more than`,
+    'the guide above: when this one is like one of theirs, give it the level they gave.',
+    'But if this one says something is broken for people now and theirs did not, it is',
+    'not like theirs.',
+    ...picks.map((p) => `- ${p.level}: ${p.name}`),

@@ -1,0 +1,140 @@
+{
+  "shared/sorting-instructions.mts": {
+    "sha256": "b82a9ebf0f216134201512eeacfd6340a5b27cc37dd51265eeef67a7d72b295d",
+    "excerpts": {
+      "sorting-defaults": [4, 7]
+    }
+  },
+  "shared/attention.mts": {
+    "sha256": "d8cd4935078b327d8bb82cabc9f696d504198262f4375424750cddf3ad8a1e8f",
+    "excerpts": {
+      "triage-kinds": [194, 205],
+      "triage-priority": [843, 853],
+      "learning-rule": [869, 871],
+      "learning-exceptions": [875, 877],
+      "learning-exclusions": [881, 882],
+      "learning-hidden": [886, 887],
+      "learning-reason-question": [892],
+      "learning-hide-question": [896],
+      "learning-examples": [899, 900],
+      "learning-keep-question": [903],
+      "learning-exclude-question": [907],
+      "learning-change": [911, 912],
+      "learning-correction": [916, 930],
+      "triage-elsewhere": [967],
+      "triage-same-matter": [969, 973],
+      "triage-settled": [974, 978],
+      "triage-earlier": [980],
+      "triage-same-question": [990],
+      "triage-settles-question": [991],
+      "triage-earlier-question": [993],
+      "triage-needs": [1002, 1011],
+      "triage-kind": [1018, 1027],
+      "triage-calendar": [1052],
+      "triage-message": [1057, 1077],
+      "triage-elsewhere-item": [1083, 1086],
+      "triage-waiting": [1094, 1097],
+      "triage-sorting": [1107, 1114],
+      "triage-rule-question": [1119],
+      "triage-reason-question": [1121],
+      "triage-sent-message": [1144, 1149],
+      "triage-settles-elsewhere": [1152, 1154]
+    }
+  },
+  "shared/attention-on-plan.mts": {
+    "sha256": "045ccc646a1abe4653d67503c57f47ce2175f92e83a7e94f74b97cb5fee7435c",
+    "excerpts": {
+      "triage-plan": [29, 64]
+    }
+  },
+  "shared/outside-projects.mts": {
+    "sha256": "c03325d3c3654ef6c1576e3d5c4c3fa365142151733a92014d4d82c5ce90b3df",
+    "excerpts": {
+      "triage-project-context": [319, 324],
+      "triage-project-example": [328, 332],
+      "triage-project-input": [336, 350],
+      "triage-project-rules": [363, 372],
+      "triage-project-question": [374]
+    }
+  },
+  "shared/autonomous-actions.mts": {
+    "sha256": "b6f11034f39b683e6e12b46684e80145f2e68ea01bccb9f78142ab1e856f6694",
+    "excerpts": {
+      "triage-match": [398, 402],
+      "triage-excluded": [406, 408],
+      "triage-action-input": [419],
+      "triage-action-plan": [454, 463]
+    }
+  },
+  "shared/reply-draft.mts": {
+    "sha256": "f3c2c95132c8a347d313a2ab56da5bc8ebd0290cdb3832d526a55630ed7aac92",
+    "excerpts": {
+      "drafting-habits": [13, 19],
+      "drafting-words": [31, 40],
+      "drafting": [52, 200],
+      "redrafting": [124, 127]
+    }
+  },
+  "shared/new-message.mts": {
+    "sha256": "b2340887d0f0711441cb8e3debb44956d804a2fad9f308f97dfdedd92ec94ae1",
+    "excerpts": {
+      "drafting-message-blocks": [35, 38],
+      "drafting-new-message": [42, 44]
+    }
+  },
+  "shared/attention-cases.mts": {
+    "sha256": "79add1ff24ee0ee224ca562b330aba8c8b0d6b4113e34576308b3c169b7d416c",
+    "excerpts": {
+      "learning-case-action": [306, 308],
+      "drafting-history": [394, 420]
+    }
+  },
+  "main/attention/decisions.mts": {
+    "sha256": "7c27a60e971570ca6efc3bb90ceeaafc5556d9909d65a4bce67a838edb3b56c9",
+    "excerpts": {
+      "learning-feedback": [183, 185],
+      "learning-feedback-input": [187]
+    }
+  },
+  "main/attention/external-draft.mts": {
+    "sha256": "9b0e4f5f8e9c349055227d62127652d7fbbb64705cecc492d1b8450a4f4bcc3b",
+    "excerpts": {
+      "drafting-external": [60, 66]
+    }
+  },
+  "main/attention/inbox-reads.mts": {
+    "sha256": "7d8ea8c7ff8b66c68e7773d815d8ed83b87f56103b74c3b931bde198cf7fa496",
+    "excerpts": {
+      "drafting-untrusted-messages": [21, 23],
+      "drafting-files": [27, 29],
+      "drafting-inbox": [37, 40]
+    }
+  },
+  "main/attention/outside.mts": {
+    "sha256": "40a46eb5422a73e9811d843a72c91e1f0f80f1ff788bbc577cc224604f35e10d",
+    "excerpts": {
+      "drafting-no-replies": [3187]
+    }
+  },
+  "main/supervisor.mts": {
+    "sha256": "ad36e6eb5af96c690478b255aed88a0ef80864a6d92037532eab686560897ebf",
+    "excerpts": {
+      "drafting-system": [11516],
+      "drafting-continuation": [14562, 14567]
+    }
+  },
+  "main/phone-inbox.mts": {
+    "sha256": "77747410621e1ae63b0ef780c3e9195ba95d80271020d66a1ce74a9669c7ebb5",
+    "excerpts": {
+      "redrafting-current": [1059, 1060],
+      "drafting-quoted": [1077],
+      "drafting-phone": [1080, 1081]
+    }
+  },
+  "main/picked-levels.mts": {
+    "sha256": "be760d5f64b554fdf641abb4005d65e62914e246ce2a75eb670c107052392ba6",
+    "excerpts": {
+      "learning-priorities": [58, 63]
+    }
+  }
+}

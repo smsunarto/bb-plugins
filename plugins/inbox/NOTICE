@@ -1,0 +1,9 @@
+Inbox includes unmodified briefs and prompt excerpts from Dream (agentbox)
+by Savannah Feder and contributors, under GPL-3.0-only.
+https://github.com/savannahfeder/agentbox
+Commit 65fb1ebed16abab804787e23941eae0e6b0551c1
+
+Additional prompt excerpts from Dream 0.1.69, Mac DMG (agentbox-app,
+unpacked app.asar). The bundle declares GPL-3.0-or-later. These excerpts
+are distributed here under GPL version 3. Source paths, line ranges and
+SHA-256 digests are recorded in bundle-prompts.json.

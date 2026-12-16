@@ -1,0 +1,1055 @@
+import { clockSnapshot, subscribeClock } from "./clock";
+import { priorPending, pendingQuery, combinePending } from "./pending";
+import { limit } from "./queue";
+import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Input } from "@bb-plugins/ui/input";
+import { readMoves, writeMoves, undoMoves, editPrefix, refreshEdits, type Undo } from "./storage";
+import {
+  experimental_useSidebarThreads,
+  definePluginApp,
+  useBbNavigate,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
+import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  useSyncExternalStore,
+  useId,
+  memo,
+  useCallback,
+  useMemo,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { CompactButton as Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import type { contract } from "./server";
+import {
+  age,
+  levels,
+  rows,
+  selectedRow,
+  sources,
+  tabs,
+  type Change,
+  type Row,
+  type State,
+  type Tab,
+} from "./model";
+import "./style.css";
+
+const timestamp = () => Date.now();
+const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } });
+const movesKey = ["moves"];
+function refreshMoves(ids: Iterable<string>) {
+  client.setQueryData<State>(movesKey, (state) => refreshEdits(localStorage, state ?? {}, ids));
+}
+function useMoves() {
+  const { data } = useQuery(
+    {
+      queryKey: movesKey,
+      queryFn: () => readMoves(localStorage),
+      initialData: () => readMoves(localStorage),
+      staleTime: Infinity,
+    },
+    client,
+  );
+  return data;
+}
+// The badge owns background refresh. Both surfaces observe the same revisioned
+// rows, while only a mounted Inbox requests the richer GitHub previews.
+function useInbox(pane = true) {
+  const rpc = useRpc<typeof contract>();
+  const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
+  const prior = priorPending(client);
+  const agents = useQueries(
+    {
+      queries: threads
+        .filter((t) => t.hasPendingInteraction && !t.isArchived && !t.isHidden)
+        .map((t) =>
+          pendingQuery(
+            prior,
+            t,
+            (threadId, revision) => rpc.call("pending", { threadId, revision }),
+            !pane,
+          ),
+        ),
+      combine: combinePending,
+    },
+    client,
+  );
+  const github = useQuery(
+    {
+      queryKey: ["GitHub"],
+      queryFn: () => rpc.call("list", { source: "GitHub" }),
+      refetchInterval: pane ? false : 60000,
+    },
+    client,
+  );
+  const queries = [agents, github];
+  const state = useMoves();
+  const now = useSyncExternalStore(subscribeClock, clockSnapshot);
+  const a = agents.data,
+    g = github.data;
+  const top = useMemo(() => g?.slice(0, 50) ?? [], [g]);
+  const { data: extra } = useQuery(
+    {
+      queryKey: ["previews", top.map((row) => row.id)],
+      enabled: pane && top.length > 0,
+      queryFn: () => rpc.call("previews", { targets: top.map((r) => r.target) }),
+    },
+    client,
+  );
+  const all = useMemo(() => {
+    const items = rows("GitHub", g ?? [], state, now);
+    if (pane)
+      extra?.forEach((preview, i) => {
+        const row = items[i];
+        if (!row || row.target !== preview.target) return;
+        if (preview.sender) row.sender = preview.sender;
+        if (preview.body) row.body = preview.body;
+      });
+    return [...rows("Agents", a ?? [], state, now), ...items];
+  }, [a, g, state, now, extra, pane]);
+  return { queries, all, now, rpc };
+}
+function useBadge() {
+  useEffect(() => {
+    const changed = new Set<string>();
+    let frame = 0;
+    function receive(e: StorageEvent) {
+      if (!e.key?.startsWith(editPrefix)) return;
+      changed.add(e.key.slice(editPrefix.length));
+      if (!frame)
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          refreshMoves(changed);
+          changed.clear();
+        });
+    }
+    window.addEventListener("storage", receive);
+    return () => {
+      window.removeEventListener("storage", receive);
+      cancelAnimationFrame(frame);
+    };
+  }, []);
+  const { all } = useInbox(false);
+  const count = all.filter((r) => r.tab === "Needs you").length;
+  return count ? { count, label: count + " need you" } : null;
+}
+function Glyph({ name }: { name: string }) {
+  return <Icon name={name} className="size-4" aria-hidden />;
+}
+const loadHistory = limit(2);
+function History({ row }: { row: Row }) {
+  const rpc = useRpc<typeof contract>();
+  const { data, isError } = useQuery(
+    {
+      queryKey: ["history", row.key],
+      queryFn: async ({ signal }) => {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 180);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+        signal.throwIfAborted();
+        return loadHistory(
+          () =>
+            rpc.call("history", {
+              source: row.source,
+              target: row.target,
+              ...(row.trigger ? { trigger: row.trigger } : {}),
+            }),
+          signal,
+        );
+      },
+    },
+    client,
+  );
+  return (
+    <>
+      {isError && <p>Couldn’t load the conversation. Open the original to read it.</p>}
+      {data?.partial && (
+        <output>Some messages couldn’t load. Open the original for the full conversation.</output>
+      )}
+      {(data?.messages.length ? data.messages : [row]).map((m) => (
+        <article key={m.sender + m.time + m.body.slice(0, 30)}>
+          <header>
+            <b title={m.sender}>{m.sender}</b>
+            <span />
+            {row.source} · {age(m.time)}
+          </header>
+          <p>{m.body}</p>
+        </article>
+      ))}
+    </>
+  );
+}
+const filters = ["Sort", "Priority", "Received"];
+const classifications = [
+  "Needs your attention",
+  "Waiting for a reply",
+  "Later",
+  "Done",
+  "Hide from inbox",
+  "Rules ↗",
+];
+const empty = [
+  "Nothing needs you.",
+  "Nothing is running.",
+  "Nothing is waiting for later.",
+  "Nothing done yet. Finished threads wait in Needs you.",
+];
+const Mail = memo(function Mail({
+  r,
+  focused,
+  selected,
+  toggle,
+  show,
+}: {
+  r: Row;
+  focused: boolean;
+  selected: boolean;
+  toggle: (key: string, checked: boolean) => void;
+  show: (key: string) => void;
+}) {
+  const checkbox = useId();
+  const tab = r.tab;
+  const elapsed = age(tab === "Needs you" ? r.time : (r.moved ?? r.time));
+  const status =
+    tab === "Closed"
+      ? r.hidden
+        ? "Dream hid "
+        : "You marked done "
+      : tab === "In progress"
+        ? "Waiting on " + r.sender + " "
+        : "";
+  return (
+    <div className="mail" data-focused={focused}>
+      <label htmlFor={checkbox} title={"Select " + r.title}>
+        <Checkbox
+          id={checkbox}
+          aria-label={"Select " + r.title}
+          checked={selected}
+          onCheckedChange={(v) => toggle(r.key, v === true)}
+        />
+        <Glyph name={r.source === "Agents" ? "Bot" : "Github"} />
+      </label>
+      <button
+        title={[r.sender, r.place, r.title, r.body].join(" · ")}
+        onClick={() => {
+          show(r.key);
+        }}
+      >
+        <span>
+          <b>{r.sender}</b> {r.place}
+        </span>
+        <span>
+          <b>{r.title}</b>　{r.body}
+        </span>
+        <small title={r.priority}>{"▮".repeat(4 - levels.indexOf(r.priority))}</small>
+        <time title={status + elapsed}>
+          {status && <span>{status}</span>}
+          {elapsed}
+        </time>
+      </button>
+    </div>
+  );
+});
+const commands = {
+  done: "Done",
+  later: "Later",
+  hide: "Hide",
+  undo: "Undo",
+  filter: "Filter…",
+  clear: "Clear filter",
+};
+type Action = keyof typeof commands;
+const panels = new Map<HTMLElement, Partial<Record<Action, () => void>>>();
+function focusedActions() {
+  for (const [root, actions] of panels) if (root.contains(document.activeElement)) return actions;
+  return undefined;
+}
+
+function useView() {
+  const { queries, all, now, rpc } = useInbox();
+  const ready = queries.some((q) => !q.isPending);
+  const navigate = useBbNavigate();
+  const [tab, setTab] = useState<Tab>("Needs you");
+  const [source, setSource] = useState("All");
+  const [sort, setSort] = useState("Priority");
+  const [priority, setPriority] = useState<string[]>([]);
+  const [received, setReceived] = useState("Any time");
+  const [selected, select] = useState<string[]>([]);
+  const [focus, setFocus] = useState("");
+  const [detail, open] = useState(false);
+  const [collapsed, collapse] = useState(false);
+  const [menu, setMenu] = useState("");
+  const [reason, setReason] = useState("");
+  const [undo, setUndo] = useState<Undo>();
+  const [error, setError] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+
+  const { group, list } = useMemo(
+    () => filterRows(all, tab, source, priority, received, sort, now),
+    [all, tab, source, priority, received, sort, now],
+  );
+  const visibleTabs = useMemo(
+    () => tabs.filter((t) => t !== "Later" || all.some((r) => r.tab === t)),
+    [all],
+  );
+  if (!visibleTabs.includes(tab)) setTab("Needs you");
+  const show = useCallback((key: string) => {
+    setFocus(key);
+    open(true);
+  }, []);
+  const toggle = useCallback(
+    (key: string, checked: boolean) =>
+      select((old) => (checked ? [...old, key] : old.filter((k) => k !== key))),
+    [],
+  );
+  const current = collapsed ? undefined : selectedRow(list, focus, detail);
+  if (detail && !current) open(false);
+  const index = current ? list.indexOf(current) : -1;
+  const visible = useMemo(() => new Set(list.map((r) => r.key)), [list]);
+  const active = useMemo(
+    () => (collapsed ? [] : selected.filter((k) => visible.has(k))),
+    [collapsed, selected, visible],
+  );
+  useEffect(() => {
+    if (ready) root.current?.focus({ preventScroll: !detail });
+  }, [ready, detail]);
+  useEffect(() => {
+    if (!detail && focus)
+      root.current?.querySelector("[data-focused=true]")?.scrollIntoView({ block: "nearest" });
+  }, [focus, detail]);
+  function reset() {
+    select([]);
+    setFocus("");
+    open(false);
+    collapse(false);
+    setMenu("");
+  }
+
+  return {
+    queries,
+    all,
+    ready,
+    navigate,
+    rpc,
+    tab,
+    setTab,
+    source,
+    setSource,
+    sort,
+    setSort,
+    priority,
+    setPriority,
+    received,
+    setReceived,
+    select,
+    focus,
+    setFocus,
+    detail,
+    open,
+    collapsed,
+    collapse,
+    menu,
+    setMenu,
+    reason,
+    setReason,
+    undo,
+    setUndo,
+    error,
+    setError,
+    root,
+    group,
+    list,
+    current,
+    index,
+    active,
+    visibleTabs,
+    show,
+    toggle,
+    reset,
+  };
+}
+type View = ReturnType<typeof useView>;
+function filterRows(
+  all: Row[],
+  tab: Tab,
+  source: string,
+  priority: string[],
+  received: string,
+  sort: string,
+  now: number,
+) {
+  const priorities = new Set(priority);
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  if (received === "This week") day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
+  const group = all.filter((r) => r.tab === tab);
+  const list = group
+    .filter(
+      (r) =>
+        (source === "All" || source === r.source) &&
+        (!priority.length || priorities.has(r.priority)) &&
+        (received === "Any time" || r.time >= day.getTime()),
+    )
+    .sort(
+      (a, b) =>
+        (sort === "Priority" && levels.indexOf(a.priority) - levels.indexOf(b.priority)) ||
+        b.time - a.time,
+    );
+
+  return { group, list };
+}
+function actionsFor(view: View) {
+  const {
+    navigate,
+    current,
+    index,
+    list,
+    active,
+    detail,
+    reason,
+    setReason,
+    setError,
+    setMenu,
+    select,
+    open,
+    setFocus,
+    undo,
+    setUndo,
+    reset,
+  } = view;
+  function save(keys: string[], operation: () => void) {
+    try {
+      operation();
+      refreshMoves(keys);
+      setError("");
+      return true;
+    } catch {
+      setError("Couldn’t save inbox changes.");
+      return false;
+    }
+  }
+  function update(change: Change) {
+    if (!current) return;
+    const keys = active.length && !detail ? active : [current.key];
+    if (
+      !save(keys, () =>
+        setUndo(writeMoves(localStorage, keys, { ...change, ...(reason ? { reason } : {}) })),
+      )
+    )
+      return;
+    setMenu("");
+    setReason("");
+    if (change.tab) {
+      view.root.current?.focus({ preventScroll: true });
+      select([]);
+      open(false);
+      const moved = new Set(keys);
+      setFocus(list.slice(index + 1).find((r) => !moved.has(r.key))?.key ?? "");
+    }
+  }
+  function move(tab: Tab, hidden = false) {
+    update({ tab, hidden, moved: timestamp() });
+  }
+  function restore() {
+    if (
+      undo &&
+      save(
+        undo.map((edit) => edit.key),
+        () => undoMoves(localStorage, undo),
+      )
+    ) {
+      setUndo(undefined);
+      reset();
+    }
+  }
+  function step(delta: number) {
+    view.root.current?.focus({ preventScroll: true });
+    setFocus(list[Math.max(0, Math.min(list.length - 1, index + delta))]?.key ?? "");
+  }
+  async function original() {
+    if (!current) return;
+    if (current.source === "Agents") return navigate.toThread(current.target);
+    if (!/\/releases\/\d+$/.test(current.target)) {
+      window.open(current.target, "_blank", "noopener,noreferrer");
+      return;
+    }
+    // Reserve the tab while the click still carries user activation.
+    const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
+    try {
+      const url = await view.rpc.call("release", { target: current.target });
+      if (tab) tab.location.replace(url);
+      else window.location.assign(url);
+    } catch {
+      tab?.close();
+      setError("Couldn’t open this release. Try again.");
+    }
+  }
+  function done() {
+    move(view.tab === "Later" ? "Needs you" : "Closed");
+  }
+  return { update, move, restore, step, original, done };
+}
+type Actions = ReturnType<typeof actionsFor>;
+function useKeys(view: View, actions: Actions) {
+  const {
+    root,
+    detail,
+    open,
+    tab,
+    setTab,
+    menu,
+    setMenu,
+    current,
+    list,
+    select,
+    reset,
+    visibleTabs,
+    undo,
+    setSource,
+    setPriority,
+    setReceived,
+    setSort,
+  } = view;
+  const { step, original, move, restore, done } = actions;
+  const prefix = useRef(0);
+  function rowShortcut(k: string) {
+    const actions: Record<string, () => void> = {
+      j: () => step(1),
+      arrowdown: () => step(1),
+      k: () => step(-1),
+      arrowup: () => step(-1),
+      enter: () => (detail ? original() : current && view.show(current.key)),
+      e: done,
+      h: () => move("Closed", true),
+      x: () => move("Closed", current?.source !== "Agents"),
+      l: () => move("Later"),
+      m: () => move("Needs you"),
+      o: original,
+      p: () => {
+        if (current) view.show(current.key);
+        setMenu("Priority");
+      },
+      pageup: () => root.current?.querySelector("section")?.scrollBy(0, -400),
+      pagedown: () => root.current?.querySelector("section")?.scrollBy(0, 400),
+    };
+    const action = actions[k];
+    if (!action) return false;
+    action();
+    return true;
+  }
+
+  function modified(k: string) {
+    if (detail && (k === "arrowup" || k === "arrowdown"))
+      return rowShortcut(k === "arrowup" ? "pageup" : "pagedown");
+    if (k !== "a" || detail || view.collapsed) return false;
+    select(list.map((r) => r.key));
+
+    return true;
+  }
+  function jump(k: string) {
+    if (k === "g") {
+      prefix.current = timestamp() + 1200;
+      return true;
+    }
+    if (timestamp() > prefix.current) return false;
+    prefix.current = 0;
+    const dest = tabs[["i", "p", "l", "e"].indexOf(k)];
+    if (!dest || !visibleTabs.includes(dest)) return false;
+    reset();
+    setTab(dest);
+    return true;
+  }
+  function handleGlobal(e: KeyboardEvent, k: string) {
+    if (e.ctrlKey || e.metaKey) return modified(k);
+    if (!menu && jump(k)) return true;
+    if (k === "escape") {
+      if (menu) setMenu("");
+      else if (detail) open(false);
+      else select([]);
+    } else if (k === "tab" && !detail && !menu && e.target === root.current) {
+      reset();
+      const n = visibleTabs.length;
+      setTab(visibleTabs[(visibleTabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + n) % n]!);
+    } else if (k === "u" || k === "z") restore();
+    else return undefined;
+    return true;
+  }
+  function keys(e: KeyboardEvent) {
+    if ((e.target instanceof HTMLInputElement && e.target.type !== "checkbox") || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const handled = handleGlobal(e, k);
+    if (handled === false) return;
+    if (!handled) {
+      if (!current || menu || (k === "enter" && e.target instanceof HTMLButtonElement)) return;
+      if (!rowShortcut(k)) return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    el.addEventListener("keydown", keys);
+    panels.set(el, {
+      ...(current
+        ? {
+            done: () => rowShortcut("e"),
+            later: () => rowShortcut("l"),
+            hide: () => rowShortcut("h"),
+          }
+        : {}),
+      ...(undo ? { undo: restore } : {}),
+      ...(!detail
+        ? {
+            filter: () => setMenu("Filters"),
+            clear: () => {
+              setSource("All");
+              setPriority([]);
+              setReceived("Any time");
+              setSort("Priority");
+              reset();
+            },
+          }
+        : {}),
+    });
+    return () => {
+      panels.delete(el);
+      el.removeEventListener("keydown", keys);
+    };
+  });
+}
+function menuFor(view: View, actions: Actions) {
+  const {
+    detail,
+    menu,
+    setMenu,
+    priority,
+    setPriority,
+    received,
+    setReceived,
+    sort,
+    setSort,
+    source,
+    group,
+    list,
+    reason,
+    setReason,
+  } = view;
+  const { update, move } = actions;
+  function choose(name: string, value: string) {
+    if (name === "Filters") {
+      setMenu(value);
+      return;
+    }
+    if (name === "Sort") setSort(value);
+    else if (name === "Received") setReceived(value);
+    else if (name === "Priority" && detail) {
+      update({ priority: value });
+      return;
+    } else if (name === "Priority") {
+      setPriority(
+        value === "Any"
+          ? []
+          : priority.includes(value)
+            ? priority.filter((p) => p !== value)
+            : [...priority, value],
+      );
+      return;
+    } else if (name === "Automation") {
+      update({ automation: value });
+      return;
+    } else {
+      move(
+        tabs[classifications.indexOf(value)] ?? "Closed",
+        value === "Hide" || value === "Hide from inbox",
+      );
+      return;
+    }
+    setMenu("");
+  }
+  function popup(
+    name: string,
+    label: string,
+    options: string[],
+    checked: string[] = [],
+    glyph?: string,
+  ) {
+    const nested = name === "Filters" && filters.includes(menu) && !detail;
+    const submenus: Record<string, string[]> = {
+      Sort: ["Priority", "Received"],
+      Received: ["Today", "This week", "Any time"],
+      Priority: ["Any", ...levels],
+    };
+    const choices: Record<string, string[]> = {
+      Sort: [sort],
+      Received: [received],
+      Priority: priority.length ? priority : ["Any"],
+    };
+    const values = nested ? submenus[menu]! : options;
+    const selected = nested ? choices[menu]! : checked;
+    function hint(v: string, i: number) {
+      if (selected.includes(v)) return "✓";
+      if (name === "Filters" && !nested) return [sort, priority.join(", ") || "Any", received][i];
+      return v === "Later" ? "24h" : "";
+    }
+    return (
+      <Popover
+        open={menu === name || nested}
+        onOpenChange={(v) => {
+          setMenu(v ? name : "");
+          setReason("");
+        }}
+      >
+        <PopoverTrigger asChild>
+          <Button
+            variant="ghost"
+            shape="round"
+            title={label}
+            aria-label={label}
+            data-filtered={
+              name === "Filters" &&
+              (source !== "All" ||
+                priority.length > 0 ||
+                received !== "Any time" ||
+                sort !== "Priority")
+            }
+          >
+            {glyph ? (
+              <Glyph name={glyph} />
+            ) : (
+              <>
+                <span>{label}</span>⌄
+              </>
+            )}
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent
+          onKeyDown={(e) => {
+            if (
+              name === "Priority" &&
+              detail &&
+              levels[Number(e.key) - 1] &&
+              !(e.target instanceof HTMLInputElement)
+            )
+              update({ priority: levels[Number(e.key) - 1] });
+          }}
+          className="inbox-menu"
+          data-bb-plugin="inbox"
+        >
+          {nested && (
+            <Button variant="ghost" onClick={() => setMenu("Filters")}>
+              ‹ {menu}
+            </Button>
+          )}
+          {values.map((v, i) => (
+            <Button
+              key={v}
+              variant="ghost"
+              title={v}
+              disabled={["Forward", "Ask an agent", "Rules ↗"].includes(v)}
+              onClick={() => choose(nested ? menu : name, v)}
+            >
+              <span>{v}</span>
+              {hint(v, i)}
+            </Button>
+          ))}
+          {name === "Filters" ? (
+            <small>
+              Showing {list.length} of {group.length}
+            </small>
+          ) : (
+            ["Classification", "Priority"].includes(name) && (
+              <Input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                aria-label="Reason"
+                placeholder="Add a reason (optional)"
+              />
+            )
+          )}
+        </PopoverContent>
+      </Popover>
+    );
+  }
+
+  return popup;
+}
+type Popup = ReturnType<typeof menuFor>;
+function ThreadDetail({
+  view,
+  actions,
+  popup,
+  current,
+}: {
+  view: View;
+  actions: Actions;
+  popup: Popup;
+  current: Row;
+}) {
+  const { index, tab, list, open } = view;
+  const { step, original } = actions;
+  return (
+    <>
+      <header>
+        <Button variant="ghost" onClick={() => open(false)} title="Back to Inbox (Esc)">
+          ‹ Inbox
+        </Button>
+        <span title={current.title}>{current.title}</span>
+        <Button
+          variant="ghost"
+          title="Previous thread (K)"
+          disabled={!index}
+          onClick={() => step(-1)}
+        >
+          ↑
+        </Button>
+        <Button
+          variant="ghost"
+          title="Next thread (J)"
+          disabled={index === list.length - 1}
+          onClick={() => step(1)}
+        >
+          ↓
+        </Button>
+        {popup(
+          "More",
+          "More actions",
+          ["Later", "Hide", "Forward", "Ask an agent"],
+          [],
+          "MoreHorizontal",
+        )}
+      </header>
+      <section key={current.key}>
+        <main>
+          <h2 title={current.title}>{current.title}</h2>
+          <header>
+            {popup("Classification", "Asks you", classifications, [
+              current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
+            ])}
+            {popup("Priority", current.priority, levels, [current.priority])}
+            {popup(
+              "Automation",
+              current.automation ?? "Ask me first",
+              ["Ask me first", "Always ask", "Never automate"],
+              [current.automation ?? "Ask me first"],
+            )}
+          </header>
+          <History row={current} />
+        </main>
+      </section>
+      <footer>
+        <Input disabled placeholder="Reply…" aria-label="Reply" />
+        <Button shape="round" onClick={original}>
+          Open in {current.source === "Agents" ? "bb" : current.source}
+        </Button>
+      </footer>
+    </>
+  );
+}
+function Threads({ view, actions, popup }: { view: View; actions: Actions; popup: Popup }) {
+  const {
+    visibleTabs,
+    tab,
+    setTab,
+    all,
+    source,
+    setSource,
+    reset,
+    group,
+    undo,
+    queries,
+    collapsed,
+    collapse,
+    list,
+    active,
+    focus,
+    show,
+    toggle,
+    select,
+  } = view;
+  const { restore, move, done } = actions;
+  const selected = new Set(active);
+  return (
+    <>
+      <nav>
+        <header>
+          {visibleTabs.map((t) => (
+            <Button
+              key={t}
+              variant="ghost"
+              title={t}
+              aria-pressed={tab === t}
+              onClick={() => {
+                reset();
+                setTab(t);
+              }}
+            >
+              <span>{t}</span>
+              {all.filter((r) => r.tab === t).length || ""}
+            </Button>
+          ))}
+        </header>
+        <header>
+          {["All", ...sources].map((s) => (
+            <Button
+              key={s}
+              shape="round"
+              variant="ghost"
+              aria-pressed={s === source}
+              title={s}
+              onClick={() => {
+                reset();
+                setSource(s);
+              }}
+            >
+              {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
+              {s} {s === "All" ? "" : group.filter((r) => r.source === s).length}
+            </Button>
+          ))}
+
+          {undo && (
+            <Button variant="ghost" title="Undo" onClick={restore}>
+              ↶
+            </Button>
+          )}
+          {popup("Filters", "Inbox view and filters", filters, [], "SlidersHorizontal")}
+        </header>
+      </nav>
+      {queries.map(
+        (q, i) =>
+          q.isError && (
+            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
+              {sources[i]} unavailable · Retry
+            </Button>
+          ),
+      )}
+      <section>
+        {tab === "In progress" && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              select([]);
+              collapse(!collapsed);
+            }}
+          >
+            {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
+          </Button>
+        )}
+        {!list.length && queries.every((q) => q.isSuccess) && (
+          <p className="quiet">
+            {group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]}
+          </p>
+        )}
+        {!collapsed &&
+          list.map((r) => (
+            <Mail
+              key={r.key}
+              r={r}
+              focused={r.key === focus}
+              selected={selected.has(r.key)}
+              toggle={toggle}
+              show={show}
+            />
+          ))}
+      </section>
+      {!!active.length && (
+        <footer className="selection">
+          <span>{active.length} selected</span>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              view.root.current?.focus({ preventScroll: true });
+              select([]);
+            }}
+          >
+            Cancel
+          </Button>
+          <Button variant="ghost" onClick={() => move("Later")}>
+            L Later
+          </Button>
+          <Button shape="round" onClick={done}>
+            {tab === "Later" ? "Back to inbox" : "E Done"}
+          </Button>
+        </footer>
+      )}
+    </>
+  );
+}
+function Inbox() {
+  const fade = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(fade.current), []);
+
+  const view = useView();
+  const { error, ready, detail, current, root } = view;
+  const actions = actionsFor(view);
+  useKeys(view, actions);
+  const popup = menuFor(view, actions);
+  if (!ready) return null;
+  return (
+    <div
+      role="application"
+      onScrollCapture={(e) => {
+        const area = e.target;
+        if (!(area instanceof HTMLElement) || area.tagName !== "SECTION") return;
+        const fraction = area.clientHeight / area.scrollHeight;
+        area.style.setProperty("--thumb", 100 * fraction + "%");
+        area.style.setProperty("--offset", (100 * area.scrollTop) / area.scrollHeight + "%");
+        area.dataset.scrolling = "true";
+        clearTimeout(fade.current);
+        fade.current = setTimeout(() => delete area.dataset.scrolling, 700);
+      }}
+      aria-label="Inbox"
+      className="dream"
+      data-bb-plugin="inbox"
+      tabIndex={-1}
+      ref={root}
+    >
+      {error && <p role="alert">{error}</p>}
+      {detail && current ? (
+        <ThreadDetail view={view} actions={actions} popup={popup} current={current} />
+      ) : (
+        <Threads view={view} actions={actions} popup={popup} />
+      )}
+    </div>
+  );
+}
+export default definePluginApp((app) => {
+  app.commands.register({
+    id: "open-inbox",
+    title: "Open Inbox",
+    run: ({ navigate }) => navigate.toPluginPanel("inbox"),
+  });
+  for (const key of Object.keys(commands) as Action[]) {
+    app.commands.register({
+      id: key,
+      title: "Inbox: " + commands[key],
+      experimental_keyScope: "pluginPage",
+      isAvailable: () => !!focusedActions()?.[key],
+      run: () => {
+        focusedActions()?.[key]?.();
+      },
+    });
+  }
+  app.slots.navPanel({
+    id: "inbox",
+    title: "Inbox",
+    icon: "Inbox",
+    path: "inbox",
+    component: Inbox,
+    experimental_useBadge: useBadge,
+  });
+});

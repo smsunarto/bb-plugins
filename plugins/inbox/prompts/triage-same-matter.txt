@@ -1,0 +1,6 @@
+// Dream 0.1.69 bundle: shared/attention.mts:969-973
+const ONE_MATTER = [
+  'One matter is one specific thing: the same customer\'s request, the same payment, the same document, the same choice between the same options,',
+  'even when someone else asks about it or adds to it, so that one answer from them settles both.',
+].join(' ');
+const NOT_ONE_MATTER = 'only share a topic, a word or a sender, or are separate requests of the same kind: two refunds, a review and a decision, a fix and a question about it';

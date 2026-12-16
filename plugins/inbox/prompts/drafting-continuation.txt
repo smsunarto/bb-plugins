@@ -1,0 +1,7 @@
+// Dream 0.1.69 bundle: main/supervisor.mts:14562-14567
+      draftBrief(item.labels, this.pastReplies(item.labels)),
+      autonomousActionBrief(item.labels, this.autonomousActionsText()),
+      `Title: ${item.title}`,
+      item.body ? `\n${item.body}` : '',
+      conversation,
+      continuation && item.answer ? `\n# Follow-up from the person\n\n> ${item.answer}` : item.answer ? `\n# Steering from the person\n\n> ${item.answer}` : '',

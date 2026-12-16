@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1119-1119
+  if (!q.name.startsWith('reason-')) return { ...q, instructions: `Answer by rule "${q.name}".` };

@@ -1,0 +1,13 @@
+// Dream 0.1.69 bundle: shared/attention.mts:194-205
+  { value: 'asks you something', shown: 'Needs a reply from you', hidden: 'Needs no reply', many: 'Questions to you', yours: true },
+  { value: 'needs your decision', shown: 'Needs your decision', hidden: 'Needs no reply', many: 'Decisions waiting on you', yours: true },
+  { value: 'something is broken', shown: 'Something is broken', hidden: 'Needs no reply', many: 'Reports that something is broken', yours: true },
+  { value: 'you must know this', shown: 'Just for you to know', hidden: 'Needs no reply', many: 'Things you should know', yours: true },
+  { value: 'an answer to what the person reading asked or said', shown: 'Answers you', hidden: 'Needs no reply', many: 'Answers to you', yours: false },
+  { value: 'talk between other people', shown: 'Might need you', hidden: 'Not to you', many: 'Talk not addressed to you', yours: false },
+  { value: 'someone else is handling it', shown: 'Might need you', hidden: 'Someone else has it', many: 'Questions someone else is handling', yours: false },
+  { value: 'a routine notice that all is well', shown: 'Might need you', hidden: 'Routine notice', many: 'Routine notices', yours: false },
+  { value: 'social chat', shown: 'Might need you', hidden: 'Social', many: 'Social chat', yours: false },
+  { value: 'news with nothing for you to do', shown: 'Might need you', hidden: 'For your information', many: 'News', yours: false },
+  { value: 'marketing: a promotion, a sale, an offer, an advert or a newsletter', shown: 'Might need you', hidden: 'Marketing', many: 'Marketing and newsletters', yours: false },
+  { value: 'a thank-you or acknowledgment ("got it", "will do", "ok") that asks nothing', shown: 'Might need you', hidden: 'Needs no reply', many: 'Thank-yous', yours: false },

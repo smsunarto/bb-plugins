@@ -1,0 +1,37 @@
+// Dream 0.1.69 bundle: shared/attention-on-plan.mts:29-64
+  const example = { n: 1, needs: 0.1, level: 'low', kind: 3, ...(keys.length ? { reasons: Object.fromEntries(keys.map((k) => [k, 'no'])) } : {}), ...(elsewhere ? { same: 0, settles: 'no' } : {}), ...(earlier ? { earlier: 'no' } : {}) };
+  return [
+    `Below are ${asks.length} message${asks.length === 1 ? '' : 's'}, each under a line "--- message <n> ---".`,
+    'Answer the questions about each message on its own. Where a question says "the input", it means that one message.',
+    ...(custom ? [
+      '',
+      'Personal sorting instructions written by the person reading. Follow these directly when answering needs, level, and kind. When they disagree with the general rules below, these instructions win:',
+      custom,
+    ] : []),
+    '',
+    `needs: a number from 0 to 1, how likely the answer is yes. ${needs.instructions}`,
+    '',
+    `level: one of ${LEVELS.join(', ')}. ${level.instructions}`,
+    '',
+    `kind: the number of the one that fits best. ${kind.instructions}`,
+    ...MESSAGE_KINDS.map((k, i) => `${i + 1}. ${k.value}`),
+    `Pick ${OWNED.map((v) => MESSAGE_KINDS.findIndex((k) => k.value === v) + 1).join(', ')} only for what is addressed to the person reading or is theirs to deal with.`,
+    'A question put to someone else by name is talk between other people, and a notice to everyone is news or a routine notice.',
+    ...reasons.flatMap((q) => ['', `${reasonKey(q.name)}: "yes" or "no". ${q.instructions}`]),
+    ...(elsewhere ? [
+      '',
+      `Some messages list items under "${ELSEWHERE}": things that wait on the person reading in another app. For those messages only:`,
+      `same: the number of the item the message is about, only when you are sure, else 0. ${sameQuestion('that item')}`,
+      `settles: "yes" or "no". ${settlesQuestion('that item')}`,
+    ] : []),
+    ...(earlier ? [
+      '',
+      `Some messages show a line "${EARLIER}". For those messages only:`,
+      `earlier: "yes" or "no". ${settlesQuestion('that earlier message')}`,
+    ] : []),
+    '',
+    'Reply with a JSON array and nothing else: one object per message, each on one line, like',
+    JSON.stringify([example]),
+    '',
+    ...asks.flatMap(({ event, reader }, i) => [`--- message ${i + 1} ---`, inputFor(event, reader), '']),
+  ].join('\n');

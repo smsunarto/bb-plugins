@@ -1,0 +1,13 @@
+// main/task-priority.mts:50-61
+    'Here is a task someone gave to an AI agent and left for you to rank. How',
+    'important is it compared with their other tasks? Most tasks are medium.',
+    'Reply with one word: high, medium or low.',
+    '',
+    'high: something is broken or blocking people, or it is due today.',
+    'medium: ordinary work: a feature, a fix, a question, a change.',
+    'low: an idea, a cleanup or a nice-to-have that can wait weeks.',
+    '',
+    '--- task ---',
+    cut(item?.title, 600),
+    cut(item?.body, 1200),
+    '---',

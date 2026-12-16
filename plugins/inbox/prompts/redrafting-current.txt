@@ -1,0 +1,3 @@
+// Dream 0.1.69 bundle: main/phone-inbox.mts:1059-1060
+        const edit = typeof v.edit === 'string' && v.edit.trim() ? `\n\nCurrent draft:\n\n${v.edit.trim()}` : '';
+        const instruction = `${words || 'Draft a reply.'}${edit}`;

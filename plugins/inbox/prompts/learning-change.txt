@@ -1,0 +1,3 @@
+// Dream 0.1.69 bundle: shared/attention.mts:911-912
+  if (lesson.level) return `changed how soon ${lesson.about.length > 1 ? 'these messages need' : 'a message needs'} them from ${lesson.level.from} to ${lesson.level.to}`;
+  return lesson.to === 'hidden' ? 'took a message out of their inbox' : 'moved a message into their inbox';

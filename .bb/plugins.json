@@ -4,6 +4,10 @@
   "name": "bb-plugins",
   "plugins": [
     {
+      "name": "inbox",
+      "source": "./plugins/inbox"
+    },
+    {
       "name": "t3-composer",
       "source": "./plugins/t3-composer"
     },

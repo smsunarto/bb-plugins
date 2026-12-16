@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:980-980
+export const EARLIER = 'Their earlier message here, still waiting on the person reading:';

@@ -1,0 +1,4 @@
+// Dream 0.1.69 bundle: shared/attention-cases.mts:306-308
+  if (agent) return `handed to an agent ("${oneLine(agent.label ?? '')}")`;
+  if (c.did?.action === 'picked-option' && c.did.kind === 'done') return `closed it ("${oneLine(c.did.label ?? '')}")`;
+  return c.did?.action === 'done-no-reply' ? 'no reply' : `"${oneLine(c.did?.sent ?? '')}"`;

@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:991-991
+      { name: 'settles', type: 'choice' as const, instructions: `Each numbered item under "${ELSEWHERE}" waits on the person reading in another app. Which item does the message settle, ${SETTLES}? None when it ${NOT_SETTLED}, or is about none of them.`, choices: itemChoices(elsewhere) },

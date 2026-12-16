@@ -2,6 +2,7 @@
 // license itself — a LICENSE at the repo root is not in a leaf tarball. The
 // copies are only safe if nothing lets them drift, hence this suite.
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALLOWED_LICENSES } from "./package-check";
@@ -24,6 +25,15 @@ describe("licensing", () => {
 
   for (const plugin of plugins) {
     test(`${plugin.id} carries its complete license`, () => {
+      if (plugin.id === "inbox") {
+        // Full GPL text from agentbox@65fb1eb.
+        expect(
+          createHash("sha256")
+            .update(readFileSync(join(plugin.dir, "LICENSE")))
+            .digest("hex"),
+        ).toBe("3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986");
+        return;
+      }
       if (plugin.manifest.license === "Apache-2.0") {
         const text = readFileSync(join(plugin.dir, "LICENSE"), "utf8");
         expect(text).toContain("Apache License");
@@ -47,6 +57,10 @@ describe("licensing", () => {
       // under them, but only an expression the publish gate also accepts.
       const license = plugin.manifest.license;
       if (license === undefined) throw new Error(`${plugin.id} has no package licence`);
+      if (plugin.id === "inbox" && plugin.manifest.private) {
+        expect(license).toBe("GPL-3.0-only");
+        return;
+      }
       expect([...ALLOWED_LICENSES]).toContain(license);
     });
 

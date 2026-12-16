@@ -1,0 +1,8 @@
+// main/teammates.mts:820-826
+        'Time to learn from what the person said on your recent work. The threads they replied on are written out whole in your brief, under "Threads named in what woke you", and the notes your runs kept since your method last changed are under "Learned since your method was last tidied".',
+        '',
+        '1. Read each thread whole.',
+        '2. Check your method against them and the notes. Fold every note in. Fix any rule their words since contradict or have moved past, merge rules that say the same thing, and add any correction, approval or turn-down it is missing, quoted with its date and thread.',
+        '3. Keep it tight. The newest word wins, a remark about one piece of work is not a rule for all of it, and the whole method stays under the cap.',
+        '',
+        'Do no other work in this run. If the method changed, save it with team_method and post one line in the team chat saying what changed. If nothing needed changing, post nothing. Either way, close this run yourself.',

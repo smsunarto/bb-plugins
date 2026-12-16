@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: main/attention/outside.mts:3187-3187
+      const noReplies = c.source === 'gmail' && !!m.from.bot && !m.replyTo ? `${m.from.name} is a system that takes no replies.` : '';

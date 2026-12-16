@@ -1,0 +1,12 @@
+// main/message-priority.mts:78-88
+    'A teammate sent this message to the person you work for. How soon do they',
+    'need to read it and answer? Reply with one word: urgent, high, medium or low.',
+    '',
+    'urgent: something is broken or blocked now, or it is due within hours.',
+    'high: it needs an answer today.',
+    'medium: an ordinary question or request.',
+    'low: a thank you, an FYI or a social note that needs no answer.',
+    '',
+    '--- message ---',
+    text,
+    '---',

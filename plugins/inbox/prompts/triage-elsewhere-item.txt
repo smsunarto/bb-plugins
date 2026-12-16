@@ -1,0 +1,5 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1083-1086
+  const title = isChatSource(x.source) ? '' : oneLine(x.title, 120);
+  const text = oneLine(x.text, 200);
+  const about = title && !text.startsWith(title) ? `${/[.?!]$/.test(title) ? title : `${title}.`} ${text}` : text;
+  return `${[appName(x.source), x.place, x.from].filter(Boolean).join(', ')}: ${about}`.slice(0, 300);

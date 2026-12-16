@@ -73,6 +73,7 @@ const customIcons = new Map<
       body: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
     },
   ],
+  ["inbox", { name: "Inbox", body: '<path d="M3 13 7 4h10l4 9v7H3zM3 13h5l2 3h4l2-3h5"/>' }],
   [
     "kitchen-sink",
     {

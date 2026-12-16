@@ -1,0 +1,4 @@
+// Dream 0.1.69 bundle: shared/attention.mts:875-877
+  'The input is a new message. Do their words say, with "unless", "except", "but" or by naming it, that a message like the new one still needs them?',
+  'Words that hide only what they did themselves leave out a warning that someone else may have signed in or changed their account.',
+  'No when their words say nothing of the kind.',

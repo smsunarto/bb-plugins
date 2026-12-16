@@ -1,0 +1,11 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1018-1027
+        'What kind of message is this, for the person reading?',
+        'A reply that only says the answer or the work will come later ("let me check and come back to you", "not yet, I will have it tomorrow") is an acknowledgment, not an answer,',
+        'unless it also asks them something: then it asks them something.',
+        // Asked of the room, "Who is in for lunch tomorrow?" was talk between others, which is shown while the inbox learns.
+        'An invitation to the group to lunch, coffee, drinks or a party is social chat, even when it is a question.',
+        'One written to the person reading alone, asking to meet or when they are free, asks them something.',
+        'A newsletter, a sale, an offer, an advert or a product announcement sent to a list is marketing, even when it greets them by name.',
+        'A bill or invoice they still have to pay is their decision. A receipt for what is already paid, a payment they sent, a payment that will go out on its own, an order summary, a statement, an update to terms of service, a transcript of a chat that has ended,',
+        'or their own registration waiting on someone else\'s approval tells them what is already done or under way: it is a routine notice, not their decision.',
+        'A notice that a person, such as a doctor, a pharmacy, a bank or a support agent, left them a message they must sign in to read is something they must know: they read it there, and the notice takes no reply.',

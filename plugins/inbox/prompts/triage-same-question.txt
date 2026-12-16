@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:990-990
+      { name: 'same', type: 'choice' as const, instructions: `Each numbered item under "${ELSEWHERE}" waits on the person reading in another app. Which item is about the very same matter as the message? ${ONE_MATTER} None when the message and every item ${NOT_ONE_MATTER}.`, choices: itemChoices(elsewhere) },

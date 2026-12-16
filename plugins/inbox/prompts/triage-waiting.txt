@@ -1,0 +1,5 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1094-1097
+      'The input is one message a person wrote in a workplace chat or on a pull request, sometimes with what was said just before it.',
+      'Is its writer now waiting to hear back? Yes when any part of it asks a question, or asks for something to be sent, confirmed or reported back to them,',
+      'even if the rest of it answers or instructs.',
+      'No only when no part of it asks for a reply: it answers, decides, gives an instruction, thanks, agrees or informs, even if someone then has work to do.',

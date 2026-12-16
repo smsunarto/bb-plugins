@@ -1,0 +1,2 @@
+// Dream 0.1.69 bundle: shared/attention.mts:1121-1121
+  return rule ? { ...q, instructions: `${q.instructions.slice(0, -rule[1].length).trim()} Answer by rule "${rule[0]}".` } : q;
