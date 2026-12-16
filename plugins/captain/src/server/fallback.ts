@@ -40,7 +40,7 @@ import {
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import type { TasksTask } from "./tasks-client.ts";
+import { tasksFor, type TasksTask } from "./tasks-client.ts";
 
 /**
  * The rate-limit fallback, one step of the background check. A crew thread
@@ -507,9 +507,7 @@ async function resolveUnattachedTask(
   }
   let task: TasksTask | null;
   try {
-    task = await (
-      deps.tasks.forCaptain?.(captain.threadId, repo?.bbProjectId) ?? deps.tasks
-    ).getTask(binding.taskId);
+    task = await tasksFor(deps.tasks, captain.threadId, repo?.bbProjectId).getTask(binding.taskId);
   } catch (error) {
     if (signal?.aborted) throw error;
     deps.bb.log.warn(

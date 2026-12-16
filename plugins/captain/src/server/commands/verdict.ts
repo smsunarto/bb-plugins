@@ -26,7 +26,7 @@ import {
 } from "../roles.ts";
 import type { ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
-import { TasksError, type TasksTask } from "../tasks-client.ts";
+import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
 const BEFORE_REVIEW: ReadonlySet<string> = new Set(["backlog", "todo", "in_progress"]);
@@ -104,7 +104,7 @@ async function maybeAdvanceToReview(
   if (field !== "review" || !SHIP_READY_REVIEWS.has(value) || !BEFORE_REVIEW.has(task.status))
     return [];
   try {
-    await (deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks).updateTaskStatus({
+    await tasksFor(deps.tasks, captain.threadId).updateTaskStatus({
       taskId: task.id,
       status: "in_review",
       authorName: `${captain.name} Captain`,

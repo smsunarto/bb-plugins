@@ -71,9 +71,6 @@ export function useDefer(captainId: string) {
  */
 const snoozedStore = createKeyedStore<boolean>(false);
 const pendingRevealStore = createKeyedStore<boolean>(false);
-export const setSnoozedOpen = (captainId: string, open: boolean) =>
-  snoozedStore.set(captainId, open);
-export const useSnoozedOpen = (captainId: string) => snoozedStore.use(captainId);
 
 /**
  * Opens the Snoozed list and asks the Overview to expand Needs you around it.
@@ -227,7 +224,7 @@ export function SnoozedList(props: {
   now: number;
 }) {
   const { captainId, items, now } = props;
-  const open = useSnoozedOpen(captainId);
+  const open = snoozedStore.use(captainId);
   const body = useId();
   const { later } = useDefer(captainId);
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +242,7 @@ export function SnoozedList(props: {
           aria-expanded={open}
           aria-controls={body}
           className="min-w-0 flex-1 justify-start gap-1.5 px-2"
-          onClick={() => setSnoozedOpen(captainId, !open)}
+          onClick={() => snoozedStore.set(captainId, !open)}
         >
           <Icon name={open ? "ChevronDown" : "ChevronRight"} aria-hidden className="size-4" />
           <Icon name="Clock" aria-hidden className="size-3.5" />

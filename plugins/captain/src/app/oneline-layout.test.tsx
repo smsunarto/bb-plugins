@@ -20,18 +20,14 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
-import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
+import { toShipPreview, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
 import { shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
-
-// Radix Select asks for pointer capture, which jsdom lacks.
-Element.prototype.hasPointerCapture ??= () => false;
 
 /** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
 const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
@@ -67,7 +63,6 @@ const {
 } = await A.loadCaptainSlots();
 
 const sdk = {
-  experimental_rpcContract: captainContract,
   pluginId: "captain",
   composer: {
     scope: {
@@ -86,7 +81,7 @@ const sdk = {
   canOpenFileExternally: () => true,
 };
 
-type Slot = ReturnType<typeof renderSlot>;
+type Slot = ReturnType<typeof A.renderCaptainSlot>;
 type Queue = Parameters<typeof F.rpcFor>[0];
 type Overrides = Parameters<typeof F.rpcFor>[1];
 type Surface = {
@@ -108,8 +103,11 @@ async function capture(slot: Slot, ready: (slot: Slot) => Promise<unknown>): Pro
   return html;
 }
 
-const renderIn = (comp: unknown, props: unknown, rpc: Record<string, unknown>): Slot =>
-  renderSlot(comp as never, props as never, { ...sdk, rpc: rpc as never });
+const renderIn = (
+  comp: unknown,
+  props: Record<string, unknown>,
+  rpc: Record<string, unknown>,
+): Slot => A.renderCaptainSlot(comp, props, { ...sdk, rpc: rpc as never });
 const renderBanner = (queue: Queue, ov?: Overrides) => renderIn(banner, {}, F.rpcFor(queue, ov));
 const renderOverview = (queue: Queue, ov?: Overrides) =>
   renderIn(tab, { threadId: F.CAPTAIN, environment: null }, F.rpcFor(queue, ov));
@@ -293,7 +291,7 @@ const SURFACES: Surface[] = [
     (s) => U.clickFound(s, "Other…"),
   ),
   bSurf("all clear, in progress open", {}, "In progress", [], (s) =>
-    s.findByTestId("captain-in-progress-list"),
+    U.findId(s, "captain-in-progress-list"),
   ),
   ovSurf(
     "Needs you, Tasks, Routines and Drive",
@@ -323,8 +321,8 @@ const SURFACES: Surface[] = [
     [ASK, LEGACY_OPTION, LEGACY_PLAIN],
     async (s) => {
       fireEvent.click((await s.findAllByText(ASK))[0]!);
-      await s.findByTestId("captain-overview-answer");
-      await s.findByTestId("captain-snoozed");
+      await U.findId(s, "captain-overview-answer");
+      await U.findId(s, "captain-snoozed");
     },
     undefined,
     () => revealSnoozed(F.CAPTAIN),
@@ -373,15 +371,15 @@ const SURFACES: Surface[] = [
     async (s) => {
       await s.findAllByText(ASK);
       // The row may stay open from the surface before: the Overview keeps it per ask.
-      if (s.queryByTestId("captain-overview-answer") === null)
+      if (U.queryId(s, "captain-overview-answer") === null)
         fireEvent.click(s.getAllByText(ASK)[0]!);
-      await s.findByTestId("captain-overview-answer");
+      await U.findId(s, "captain-overview-answer");
       await shows(/Sending/u);
     },
   ),
   ovSurf("a routine open and editing", {}, ["When to run · Every weekday"], async (s) => {
     await clickRoutineAction(s, "Edit");
-    await s.findByTestId("captain-routine-form");
+    await U.findId(s, "captain-routine-form");
   }),
   setSurf(
     "Settings: Crew models",
@@ -447,21 +445,23 @@ const SURFACES: Surface[] = [
 const OFF_BY_ONE = "Ship GAMESTUDIO-137: update release plan audit";
 const OFF_BY_ONE_KEY = "ship title, off by one";
 
+let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
+
 async function compileCss(html: string): Promise<string> {
   const tokens = new Set(
     [...html.matchAll(/class="([^"]+)"/gu)].flatMap(([, c]) => c!.split(/\s+/u)).filter(Boolean),
   );
-  const tailwindPath = require.resolve("tailwindcss/index.css");
-  const compiled = await compileTailwind(
+  tailwindCompiler ??= compileTailwind(
     `@import "tailwindcss";\n@theme inline { --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem; }`,
     {
       loadStylesheet: async (id) => {
         if (id !== "tailwindcss") throw new Error(`Unexpected stylesheet import: ${id}`);
+        const tailwindPath = require.resolve("tailwindcss/index.css");
         return { path: tailwindPath, base: ROOT, content: readFileSync(tailwindPath, "utf8") };
       },
     },
   );
-  return compiled.build([...tokens]);
+  return (await tailwindCompiler).build([...tokens]);
 }
 
 const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
@@ -701,9 +701,9 @@ describe("in-progress phone row layout", () => {
     o?: Partial<CaptainTaskItem>,
   ): CaptainTaskItem => A.makeTaskItem({ key, title: TASK_TITLE, updatedAt: F.NOW, crew, ...o });
   const idle = (threadId: string, since: number) =>
-    ({ threadId, role: "Implement", state: "idle", since, reportedAt: since }) as const;
+    A.makeCrew("idle", "Implement", threadId, { since, reportedAt: since });
   const work = (threadId: string, role: "Implement" | "Review", since: number) =>
-    ({ threadId, role, state: "working", since }) as const;
+    A.makeCrew("working", role, threadId, { since });
   const ready = { status: "in_review" as const, ready: true };
   const IP_TASKS = [
     ip("GAMESTUDIO-137", idle("thr_a", F.NOW), {
@@ -713,7 +713,7 @@ describe("in-progress phone row layout", () => {
     ip("GAMESTUDIO-138", null, { ...ready, pullRequests: [U.pr(1236)] }),
     ip("GAMESTUDIO-139", idle("thr_c", F.NOW - 6 * F.DAY)),
     ip("GAMESTUDIO-140", work("thr_d", "Review", F.NOW - 3_725_000), { status: "in_review" }),
-    ip("GAMESTUDIO-141", { threadId: "thr_e", role: "Implement", state: "needs-input" }),
+    ip("GAMESTUDIO-141", A.makeCrew("needs-input", "Implement", "thr_e")),
     ip("GAMESTUDIO-142", null),
     ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
   ];
@@ -726,7 +726,7 @@ describe("in-progress phone row layout", () => {
 
   async function renderList(tasks: CaptainTaskItem[]): Promise<string> {
     const { slot } = A.renderCaptainBanner(banner, { tasks });
-    const html = (await slot.findByTestId("captain-in-progress-list")).outerHTML;
+    const html = (await U.findId(slot, "captain-in-progress-list")).outerHTML;
     slot.unmount();
     cleanup();
     return html;
@@ -927,22 +927,18 @@ describe("ship ask placeholders reserve the loaded height", () => {
     });
 
   async function askMarkup(data: ShipSummary, state: "loading" | "loaded"): Promise<string> {
-    const { slot } = A.renderCaptainBanner(banner, {
-      asks: [A.makeShipAsk(null, { text: "Ship BBP-282: Heights", shipPath: data.path })],
-      context: { projectId: "proj_home", threadId: F.CAPTAIN },
-      rpc: {
-        shipReview: (): ShipReviewResult | Promise<ShipReviewResult> =>
-          state === "loading"
-            ? new Promise<never>(() => {})
-            : { summary: data, unavailableReason: null },
-      },
+    const { slot } = A.renderShipBanner(banner, {
+      summary: data,
+      preview: null,
+      ask: { text: "Ship BBP-282: Heights" },
+      pendingReview: state === "loading",
     });
-    const el = await slot.findByTestId("captain-ship-ask");
+    const el = await U.findId(slot, "captain-ship-ask");
     if (state === "loaded")
       await waitFor(() =>
         expect(el.querySelector("[data-testid=ship-work-summary]")).not.toBeNull(),
       );
-    else await slot.findByTestId("ship-loading");
+    else await U.findId(slot, "ship-loading");
     const html = el.outerHTML;
     cleanup();
     return html;

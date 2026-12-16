@@ -7,7 +7,7 @@ import { readCallerFile, refuseCrew } from "../caller.ts";
 import { tasksBlocker } from "../crew.ts";
 import { DRIVE_FILES } from "../drive.ts";
 import { withCaptainLock } from "../deadline.ts";
-import { guard, refuse, Refusal, render, type Blocker } from "../output.ts";
+import { refuse, Refusal, render, type Blocker } from "../output.ts";
 import type { Repo } from "../store.ts";
 import {
   applyLink,
@@ -105,25 +105,23 @@ export function newCommand(deps: CommandDeps) {
       },
       json: JSON_OPTION,
     },
-    run(input, ctx) {
+    async run(input, ctx) {
       const json = input.options.json;
-      return guard("captain new", json, async () => {
-        // Crew would start or reconfigure a Captain that acts for them.
-        await refuseCrew(deps, ctx, "start a Captain");
-        const path = input.options["prompt-file"];
-        const started = await startCaptain(deps, {
-          name: input.options.name,
-          repos: input.options.repo,
-          team: input.options.team,
-          unbound: input.options.unbound,
-          ...(path === undefined
-            ? {}
-            : { promptFile: { path, read: () => readCallerFile(deps.bb, ctx, path) } }),
-        });
-        if (!started.ok) return refuse("captain new", started.blockers, json);
-        const { notes, threadId, state, ...data } = started.captain;
-        return render([{ id: threadId, ok: true, state, detail: data.name, data }], json, notes);
+      // Crew would start or reconfigure a Captain that acts for them.
+      await refuseCrew(deps, ctx, "start a Captain");
+      const path = input.options["prompt-file"];
+      const started = await startCaptain(deps, {
+        name: input.options.name,
+        repos: input.options.repo,
+        team: input.options.team,
+        unbound: input.options.unbound,
+        ...(path === undefined
+          ? {}
+          : { promptFile: { path, read: () => readCallerFile(deps.bb, ctx, path) } }),
       });
+      if (!started.ok) return refuse("captain new", started.blockers, json);
+      const { notes, threadId, state, ...data } = started.captain;
+      return render([{ id: threadId, ok: true, state, detail: data.name, data }], json, notes);
     },
   });
 }

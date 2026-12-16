@@ -166,18 +166,15 @@ function commitDismiss(captainId: string, item: QueueItem, how: DismissSend): vo
     );
 }
 
-function dismissItems(captainId: string, items: readonly QueueItem[], how: DismissSend) {
-  const { sending } = dismissStore.get(captainId);
-  const fresh = items.filter((i) => !timers.has(timerKey(captainId, i.key)) && !sending.has(i.key));
-  if (fresh.length === 0) return;
+function dismissOne(captainId: string, item: QueueItem, how: DismissSend) {
+  const k = timerKey(captainId, item.key);
+  if (timers.has(k) || dismissStore.get(captainId).sending.has(item.key)) return;
   setRefused(captainId, []);
-  for (const item of fresh) {
-    timers.set(
-      timerKey(captainId, item.key),
-      window.setTimeout(() => commitDismiss(captainId, item, how), DISMISS_UNDO_MS),
-    );
-  }
-  dismissStore.update(captainId, (cur) => ({ ...cur, pending: [...cur.pending, ...fresh] }));
+  timers.set(
+    k,
+    window.setTimeout(() => commitDismiss(captainId, item, how), DISMISS_UNDO_MS),
+  );
+  dismissStore.update(captainId, (cur) => ({ ...cur, pending: [...cur.pending, item] }));
 }
 
 function undoDismissals(captainId: string): readonly QueueItem[] {
@@ -295,9 +292,9 @@ export function useDismiss(
       }
     : null;
   return {
-    dismiss: (list: readonly QueueItem[]) =>
+    dismiss: (target: QueueItem) =>
       // The calls are taken at the press, so they still send once the banner is gone.
-      dismissItems(captainId, list, {
+      dismissOne(captainId, target, {
         send: (item) =>
           dismissItem.mutate({
             captainId,

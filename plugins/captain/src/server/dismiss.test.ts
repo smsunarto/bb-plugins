@@ -4,11 +4,17 @@ import { ANSWER_BACKOFF_MS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
 import { dismissedAskSql } from "./store/asks.ts";
 import {
+  attachPr,
   captainSession,
   deferred,
+  expectCliOk,
+  expectCliRefused,
   expectUsesIndex,
+  firstResult,
   newCaptain,
-  parseCliJson as json,
+  PLUGIN_CALLER,
+  secretInteraction,
+  sentTexts,
   writeDrive,
 } from "../../test/test-host.ts";
 
@@ -39,15 +45,6 @@ const approvalInteraction = (threadId: string, id: string, title: string) => ({
   payload: { kind: "approval", title, subject: { kind: "command_execution" }, data: null },
 });
 
-const secretInteraction = (threadId: string, id: string, data: Record<string, unknown>) => ({
-  id,
-  threadId,
-  status: "pending" as const,
-  createdAt: 2_000,
-  origin: { kind: "plugin", pluginId: "scott-secrets", rendererId: "secret-request" },
-  payload: { kind: "plugin", title: "Secrets for KEY", data },
-});
-
 /** A Captain with one decision ask, a1, on BBPLUGINS-1, and a PR there for a ship ask. */
 async function dismissHost() {
   const session = await captainSession({
@@ -58,15 +55,11 @@ async function dismissHost() {
   });
   const { host, captainId, run, as, rpc, dispatch } = session;
   writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
-  host.tasks.pullRequests.set(host.tasks.tasks[0]!.id, [
-    {
-      url: "https://github.com/get-bb/bb-plugins/pull/42",
-      number: 42,
-      title: "Render PR images",
-      state: "open",
-      threadIds: [],
-    },
-  ]);
+  attachPr(host, host.tasks.tasks[0]!.id, {
+    url: "https://github.com/get-bb/bb-plugins/pull/42",
+    number: 42,
+    title: "Render PR images",
+  });
   const asks = async () => (await rpc<Items>("asks", { captainId })).items;
   const crew = async () => (await rpc<Items>("crew", { captainId })).items;
   const dismiss = (key: string, extra: Record<string, unknown> = {}) =>
@@ -76,7 +69,7 @@ async function dismissHost() {
   const ask = (id = "a1") => host.server.store.ask(id);
   const noticeDismissed = (key: string) => host.server.store.noticeDismissed(key);
   const wakes = (match = "a1 dismissed") =>
-    host.sent.filter((s) => s.threadId === captainId && s.text.includes(match)).map((s) => s.text);
+    sentTexts(host, captainId).filter((text) => text.includes(match));
   const blockCrew = async (title = "Run the migration") => {
     const thread = await dispatch("BBPLUGINS-2");
     host.updateThread(thread, { status: "idle", hasPendingInteraction: true });
@@ -84,12 +77,12 @@ async function dismissHost() {
     return thread;
   };
   const openAndDismissShip = async () => {
-    expect((await as(verdictArgs)).exitCode).toBe(0);
+    expectCliOk(await as(verdictArgs));
     const ship = host.server.store.asksOf(captainId).find((item) => item.kind === "ship")!;
     await dismiss(`ask:${ship.id}`);
     return ship;
   };
-  expect((await as(askArgs)).exitCode).toBe(0);
+  expectCliOk(await as(askArgs));
   return {
     ...session,
     asks,
@@ -120,7 +113,7 @@ describe("Dismiss on an ask", () => {
     expect(wakes()).toEqual([WAKE]);
     // Nothing is posted on the task.
     expect(host.tasks.comments.length).toBe(comments);
-    expect(json((await show("a1", "--json")).stdout).results[0]).toMatchObject({
+    expect(firstResult(await show("a1", "--json"))).toMatchObject({
       id: "a1",
       state: "dismissed",
       dismissed: true,
@@ -131,9 +124,9 @@ describe("Dismiss on an ask", () => {
 
     // An option named Dismissed stays an ordinary answer.
     await as([...ASK_ON_TASK, "Keep or drop", "--option", "Dismissed", "--option", "Keep"]);
-    expect((await resolve("a2", "--answer", "Dismissed")).exitCode).toBe(0);
+    expectCliOk(await resolve("a2", "--answer", "Dismissed"));
     expect(ask("a2")).toMatchObject({ answer: "Dismissed", dismissedAt: null });
-    expect(json((await show("a2", "--json")).stdout).results[0]).toMatchObject({
+    expect(firstResult(await show("a2", "--json"))).toMatchObject({
       state: "answered",
       dismissed: false,
     });
@@ -143,25 +136,23 @@ describe("Dismiss on an ask", () => {
     const { host, captainId, as, rpc, asks, dismiss, resolve, ask, wakes } = await dismissHost();
     // Only the user dismisses, from a bb client.
     await expect(
-      host.harness.behavior.callRpc("dismiss", { captainId, key: "ask:a1" }, {
-        experimental_caller: { kind: "plugin", pluginId: "other" },
-      } as never),
+      host.callRpc("dismiss", { captainId, key: "ask:a1" }, PLUGIN_CALLER),
     ).rejects.toThrow("only the user can dismiss a banner item");
     expect(ask()?.answer).toBeNull();
 
     await dismiss("ask:a1");
     await expect(rpc("undismiss", { captainId, key: "ask:a1" })).rejects.toThrow();
     await expect(dismiss("ask:a1")).rejects.toThrow("a1 is already dismissed");
-    const answered = await resolve("a1", "--answer", "Redis");
-    expect(answered.exitCode).toBe(1);
-    expect(answered.stderr).toContain("a1 was dismissed by the user: not now");
+    expectCliRefused(
+      await resolve("a1", "--answer", "Redis"),
+      "a1 was dismissed by the user: not now",
+    );
     host.setNow(host.now() + 60 * 60_000);
     await host.server.check.pass();
     expect(wakes()).toEqual([WAKE]);
 
     // Asking again after a Dismiss opens one new ask and says not now; the dismissed one stays closed.
-    const again = await as(askArgs);
-    expect(again.exitCode).toBe(0);
+    const again = expectCliOk(await as(askArgs));
     expect(again.stdout + again.stderr).toContain(
       "the user dismissed a1, the same ask, which means not now",
     );
@@ -214,16 +205,15 @@ describe("Dismiss on an ask", () => {
 
   test("the earlier-dismissal lookup searches the dismissed-rows index, never scans asks (finding 12)", async () => {
     const { host } = await dismissHost();
-    const db = host.bb.storage.database();
-    for (const column of ["text", "head"] as const) {
-      for (const task of ["BBPLUGINS-1", null]) {
-        const sql = dismissedAskSql(column);
-        const params = ["thr_x", "decision", task, "x"];
-        expectUsesIndex(host, sql, params, "asks_dismissed");
-        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[];
-        expect(plan.some((row) => /^SCAN asks\b/u.test(row.detail))).toBe(false);
-      }
-    }
+    for (const column of ["text", "head"] as const)
+      for (const task of ["BBPLUGINS-1", null])
+        expectUsesIndex(
+          host,
+          dismissedAskSql(column),
+          ["thr_x", "decision", task, "x"],
+          "asks_dismissed",
+          /^SCAN asks\b/mu,
+        );
   });
 });
 
@@ -233,20 +223,19 @@ describe("Dismiss on a ship ask", () => {
     const ship = await openAndDismissShip();
     expect(wakes(`${ship.id} dismissed`)).toHaveLength(1);
     expect(isShipApproval(ask(ship.id)?.answer)).toBe(false);
-    expect((await resolve(ship.id, "--answer", "Ship")).exitCode).toBe(1);
+    expectCliRefused(await resolve(ship.id, "--answer", "Ship"));
     expect(ask(ship.id)?.answer).toBe(DISMISSED_ANSWER);
 
     // A rerun at the same head finds no approved ask, opens a new one, and says why.
-    const rerun = await as([...verdictArgs, "--json"]);
-    expect(rerun.exitCode).toBe(0);
+    const rerun = expectCliOk(await as([...verdictArgs, "--json"]));
     expect(rerun.stderr).toContain(`the user dismissed ${ship.id}, the same ask`);
     const reopened = host.server.store
       .asksOf(captainId)
       .filter((item) => item.kind === "ship" && item.answer === null);
     expect(reopened.map((item) => item.id)).not.toContain(ship.id);
 
-    expect((await as(["verdict", "BBPLUGINS-1", "review", "findings"])).exitCode).toBe(0);
-    expect((await as(["task", "status", "BBPLUGINS-1", "done"])).exitCode).toBe(0);
+    expectCliOk(await as(["verdict", "BBPLUGINS-1", "review", "findings"]));
+    expectCliOk(await as(["task", "status", "BBPLUGINS-1", "done"]));
     expect(ask(ship.id)).toMatchObject({
       answer: DISMISSED_ANSWER,
       dismissedAt: expect.any(Number),
@@ -258,7 +247,8 @@ describe("Dismiss on a ship ask", () => {
 
 describe("Dismiss on a crew row", () => {
   test("only hides the row keyed to interaction id: interaction stays pending, new request shows, non-pending refused (round 2, findings 3, 4, 7)", async () => {
-    const { host, captainId, rpc, crew, dismiss, noticeDismissed, blockCrew } = await dismissHost();
+    const { host, captainId, rpc, crew, dismiss, noticeDismissed, wakes, blockCrew } =
+      await dismissHost();
     const thread = await blockCrew();
     const approval = (id: string, title: string) => approvalInteraction(thread, id, title);
     const dismissBlocked = (id: string) => dismiss(`blocked:${id}`, { threadId: thread });
@@ -268,9 +258,7 @@ describe("Dismiss on a crew row", () => {
     expect(host.interactions.get(thread)?.[0]).toMatchObject({ id: "int_1", status: "pending" });
     // The fake's interactions API can only list and get: any answer, deny or cancel would throw.
     // No wake for a crew row.
-    expect(host.sent.filter((s) => s.threadId === captainId && s.text.includes("int_1"))).toEqual(
-      [],
-    );
+    expect(wakes("int_1")).toEqual([]);
     expect(await rpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 1 });
 
     // The same request, changed: nothing is compared, so it stays hidden.
@@ -294,7 +282,7 @@ describe("Dismiss on a crew row", () => {
       await dismissHost();
     const thread = await blockCrew();
     host.interactions.set(thread, [
-      secretInteraction(thread, "pint_own", { fields: [{ name: "KEY" }] }),
+      secretInteraction(thread, "pint_own", { data: { fields: [{ name: "KEY" }] } }),
     ]);
     await expect(
       rpc("dismiss", { captainId: thread, key: "blocked:pint_own", threadId: thread }),
@@ -337,23 +325,26 @@ describe("Dismiss on a crew row", () => {
           ],
         }),
       );
-      const opened = await as([
-        ...ASK_ON_TASK,
-        "Store the deploy key",
-        "--kind",
-        "access",
-        "--steps-file",
-        path,
-      ]);
-      expect(opened.exitCode, opened.stderr).toBe(0);
+      expectCliOk(
+        await as([
+          ...ASK_ON_TASK,
+          "Store the deploy key",
+          "--kind",
+          "access",
+          "--steps-file",
+          path,
+        ]),
+      );
       host.interactions.set(captainId, [
         secretInteraction(captainId, "pint_key", {
-          purpose: "Deploy",
-          destination: { kind: "dotenv", path: "/repo/.env.local" },
-          fields: [{ name: "KEY", description: null }],
+          data: {
+            purpose: "Deploy",
+            destination: { kind: "dotenv", path: "/repo/.env.local" },
+            fields: [{ name: "KEY", description: null }],
+          },
         }),
       ]);
-      expect((await as(["ask", "bind", "a2", "--step", "1"])).exitCode).toBe(0);
+      expectCliOk(await as(["ask", "bind", "a2", "--step", "1"]));
       if (state === "snoozed") await rpc("defer", { captainId, key: "ask:a2", action: "later" });
       const read = () => rpc<Items & { secretSteps?: { status: string }[] }>("crew", { captainId });
       expect((await read()).items.find((item) => item["key"] === "blocked:pint_key")).toMatchObject(
@@ -388,6 +379,6 @@ describe("Dismiss writes only the calling Captain's rows (finding 10)", () => {
     expect(noticeDismissed("blocked:int_1")).toBe(false);
     expect((await crew()).map((item) => item["key"])).toEqual([healthKey, "blocked:int_1"]);
     expect(ask()?.answer).toBeNull();
-    expect((await show("a1", "--json")).exitCode).toBe(0);
+    expectCliOk(await show("a1", "--json"));
   });
 });

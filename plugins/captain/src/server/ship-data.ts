@@ -36,7 +36,8 @@ import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset, type ShipVerdict } from "./roles.ts";
 import type { Ask } from "./store.ts";
-import type { TasksTask, TasksTaskPullRequests } from "./tasks-client.ts";
+import { parseColumn } from "./store/references.ts";
+import { tasksFor, type TasksTask, type TasksTaskPullRequests } from "./tasks-client.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -373,16 +374,10 @@ export function parseStoredShipSummary(
   raw: string | null,
   expectedHead: string | null,
 ): ShipSummary | null {
-  if (raw === null) return null;
-  try {
-    const parsed = shipSummarySchema.safeParse(JSON.parse(raw));
-    if (!parsed.success) return null;
-    return expectedHead !== null && parsed.data.head !== expectedHead.toLowerCase()
-      ? null
-      : parsed.data;
-  } catch {
-    return null;
-  }
+  const parsed = parseColumn(raw, shipSummarySchema);
+  return parsed !== null && (expectedHead === null || parsed.head === expectedHead.toLowerCase())
+    ? parsed
+    : null;
 }
 
 // ── GitHub provider (strictly remote via `gh`, never local crew git) ───
@@ -1150,7 +1145,7 @@ export function createShipService(provider: ShipDataProvider) {
       captain: Pick<Captain, "threadId">,
       input: { task: TasksTask; head: string; verdict: ShipVerdict; reason: string | null },
     ): Promise<ShipPrepared> {
-      if (deps.tasks.forCaptain) deps = { ...deps, tasks: deps.tasks.forCaptain(captain.threadId) };
+      deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) };
       const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       const head = input.head.toLowerCase();
       try {

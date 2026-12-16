@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ladderSchema, rungLabel, type LadderRole, type Rung } from "../contract/ladder.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import type { RungCheck } from "./rung-checks.ts";
+import { parseColumn } from "./store/references.ts";
 import type { Store } from "./store.ts";
 
 /**
@@ -257,10 +258,8 @@ export function roleLadder(
   store: Pick<Store, "ladderJson">,
   role: LadderRole,
 ): { rungs: Rung[]; custom: boolean } {
-  const json = store.ladderJson(role);
-  if (json !== null) {
-    const parsed = ladderSchema.safeParse(JSON.parse(json));
-    if (parsed.success) return { rungs: parsed.data, custom: true };
-  }
-  return { rungs: [...DEFAULT_LADDERS[role]], custom: false };
+  const rungs = parseColumn(store.ladderJson(role), ladderSchema);
+  return rungs !== null
+    ? { rungs, custom: true }
+    : { rungs: [...DEFAULT_LADDERS[role]], custom: false };
 }

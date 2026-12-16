@@ -26,9 +26,15 @@ import {
   type ShipRepoInfo,
 } from "./ship-data.ts";
 import {
+  attachPr as attachTaskPr,
   captainSession,
+  expectCliOk,
+  expectCliRefused,
   makeCompare as baseCompare,
   makeShipProvider,
+  makeShipSummary,
+  openStoredAsk,
+  seedCrewRole,
   writeDrive,
   type CaptainHost,
 } from "../../test/test-host.ts";
@@ -52,10 +58,12 @@ const makePr = (
   headSha,
   ...rest,
 });
-const attachPr = (h: CaptainHost, tid: string, pr: ShipPullRequest, threadIds: string[] = []) =>
-  h.tasks.pullRequests.set(tid, [
-    { url: pr.url, number: pr.number, title: pr.title, state: pr.state, threadIds },
-  ]);
+const attachPr = (
+  h: CaptainHost,
+  tid: string,
+  { url, number, title, state }: ShipPullRequest,
+  threadIds: string[] = [],
+) => attachTaskPr(h, tid, { url, number, title, state, threadIds });
 const makeChecks = (rows: readonly [string, ShipCheckItem["state"], string?][]): ShipChecks => {
   const items = rows.map(([name, state, url]) => ({ name, state, url: url ?? null }));
   const n = (s: ShipCheckItem["state"]) => items.filter((i) => i.state === s).length;
@@ -105,12 +113,10 @@ const attachThread = (
   h.addThread({ id, parentThreadId: null, ...thread });
   h.attach(tid, id, label);
   if (role)
-    h.server.store.putCrewRole({
+    seedCrewRole(h.server.store, roleCaptainId ?? thread.parentThreadId!, {
       threadId: id,
-      captainId: roleCaptainId ?? thread.parentThreadId!,
       role,
-      reportDueSince: null,
-      contractSent: true,
+      rung: null,
       baseBranch: "main",
     });
 };
@@ -122,28 +128,6 @@ const attachImpl = (h: CaptainHost, cap: string, tid: string, id: string, branch
   });
 const readShipReview = (h: CaptainHost, captainId: string, askId = "a1") =>
   h.callRpc("shipReview", { captainId, askId }) as Promise<ShipReviewResult>;
-const openShipAsk = (
-  h: CaptainHost,
-  captainId: string,
-  taskKey: string,
-  head: string,
-  shipData: Record<string, unknown> | null,
-  overrides: Record<string, unknown> = {},
-) =>
-  h.server.store.openAsk({
-    captainId,
-    kind: "ship",
-    taskKey,
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    shipData: shipData === null ? null : JSON.stringify(shipData),
-    text: `Ship ${taskKey}`,
-    detail: "Review passed.",
-    options: ["Ship", "Hold"],
-    askedAt: h.now(),
-    ...overrides,
-  });
 
 type ShipOpts = {
   provider?: ProviderOverrides;
@@ -176,20 +160,17 @@ async function shipSession(num: string, opts: ShipOpts = {}) {
   const ask = () => host.server.store.ask("a1");
   const shipVerdict = (head: string, ...extra: string[]) =>
     as(["verdict", taskKey, "review", "passed", "--head", head, "--ship", ...extra]);
-  const expectShipOk = async (head: string, ...extra: string[]) => {
-    const res = await shipVerdict(head, ...extra);
-    expect(res.exitCode, res.stderr).toBe(0);
-    return res;
-  };
+  const expectShipOk = async (head: string, ...extra: string[]) =>
+    expectCliOk(await shipVerdict(head, ...extra));
   const expectShipRefused = async (
     head: string,
     expectedIn: string | readonly string[],
     expectedOut: readonly string[] = [],
   ) => {
-    const res = await shipVerdict(head);
-    expect(res.exitCode, taskKey).toBe(1);
-    for (const s of typeof expectedIn === "string" ? [expectedIn] : expectedIn)
-      expect(res.stderr, taskKey).toContain(s);
+    const res = expectCliRefused(
+      await shipVerdict(head),
+      ...(typeof expectedIn === "string" ? [expectedIn] : expectedIn),
+    );
     for (const s of expectedOut) expect(res.stderr, taskKey).not.toContain(s);
     expect(host.server.store.asksOf(captainId)).toHaveLength(0);
     expect(host.server.store.verdictsOf(host.tasks.tasks.map((t) => t.id)).size).toBe(0);
@@ -540,28 +521,23 @@ describe("snapshot-only shipReview", () => {
         },
       }),
     });
-    const baseData = {
-      path: "direct",
-      targetBranch: "main",
-      repo: REPO,
-      pr: null,
-      verdict: "passed",
-      reviewRounds: 1,
-      note: null,
-      checks: passing,
-      checksCapturedAt: host.now(),
-      checksStale: false,
-      headMoved: null,
-      unavailableReason: null,
-      diffAvailable: true,
-    };
     const askIds = Array.from({ length: 65 }, (_, idx) => {
       const [i, head] = [idx + 1, headOf(idx + 1)];
-      return openShipAsk(host, captainId, `BBPLUGINS-${i}`, head, {
-        ...baseData,
-        ...baseCompare(head, { commits: [{ sha: head, subject: `feat: task ${i}` }] }),
-        head,
+      const summary = makeShipSummary(head, {
+        commits: [{ sha: head, subject: `feat: task ${i}` }],
         crewBranch: `crew/t${i}`,
+        checks: passing,
+        checksCapturedAt: host.now(),
+      });
+      return openStoredAsk(host.server.store, captainId, {
+        taskKey: `BBPLUGINS-${i}`,
+        head,
+        verdict: "passed",
+        shipPath: "direct",
+        shipData: JSON.stringify(summary),
+        text: `Ship BBPLUGINS-${i}`,
+        detail: "Review passed.",
+        askedAt: host.now(),
       }).id;
     });
     const read = (i: number) => readShipReview(host, captainId, askIds[i]!);
@@ -634,10 +610,9 @@ describe("fail-closed verdict --ship classification", () => {
       description: DIRECT,
       impl: ["thr_impl_r2", "crew/r2"],
     });
-    expect(
-      (await as(["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge"]))
-        .exitCode,
-    ).toBe(0);
+    expectCliOk(
+      await as(["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge"]),
+    );
     await expectShipOk(head, "--reason", "clean");
     expect(snapshot().reviewRounds).toBe(2);
   });
@@ -645,11 +620,16 @@ describe("fail-closed verdict --ship classification", () => {
   test("a ship ask without stored ship_data reports unavailable without mutating the store", async () => {
     const head = "f".repeat(40);
     const { host, captainId } = await captainSession({ shipData: makeProvider() });
-    const ask = openShipAsk(host, captainId, "BBPLUGINS-50", head, null, {
+    const ask = openStoredAsk(host.server.store, captainId, {
+      taskKey: "BBPLUGINS-50",
+      head,
+      verdict: "passed",
       shipPath: null,
+      shipData: null,
       text: "Merge BBPLUGINS-50: Missing snapshot",
       detail: `Review passed at ${head}.`,
       options: ["Merge", "Hold"],
+      askedAt: host.now(),
     });
     const review = await readShipReview(host, captainId, ask.id);
     expect([review.summary, Boolean(review.unavailableReason)]).toEqual([null, true]);

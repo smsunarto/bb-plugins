@@ -11,14 +11,14 @@ const unboundArgs = ["--name", "Test", "--repo", "bb-plugins", "--unbound"];
 test("mixed bound/unbound Overview, list, remove and exact bind guidance", async () => {
   const v2 = new V2Fake();
   v2.projectMaps.set("proj_rampage", null);
-  const { ok, stderr, as, host, captainId, rpc } = await v2Session({
+  const { ok, stderr, as, host, captainId, capRpc } = await v2Session({
     v2,
     captainArgs: ["--name", "Personal", "--repo", "bb-plugins,rampage"],
   });
   expect((await as(["repo", "list", "--json"])).stdout).toContain("proj_rampage");
   await stderr(create("proj_rampage"), "bb captain repo bind proj_rampage --team");
   await ok(create());
-  expect(await rpc("tasks", { captainId })).toMatchObject({
+  expect(await capRpc()).toMatchObject({
     tasks: [{ key: "BBP-30" }],
     unavailable: [],
   });
@@ -32,13 +32,11 @@ test("mixed bound/unbound Overview, list, remove and exact bind guidance", async
 test("same prefix across orgs needs UUID and distinct project IDs, duplicate binding refused", async () => {
   const v2 = new V2Fake();
   const other = v2.addTeam("BBP", "proj_rampage", null);
-  const { ok, fail, stderr, asJson } = await v2Session({ v2 });
+  const { ok, fail, stderr } = await v2Session({ v2 });
   await fail("repo add rampage --team BBP");
   await stderr(`repo add rampage --team ${bound.teamId}`, "duplicate");
   await ok("repo add rampage --unbound");
-  expect((await asJson(["repo", "bind", "rampage", "--team", other.teamId])).result.exitCode).toBe(
-    0,
-  );
+  await ok(`repo bind rampage --team ${other.teamId} --json`);
   await fail(create());
   await ok(create("proj_rampage"));
   expect(v2.tasks.at(-1)).toMatchObject({
@@ -79,14 +77,11 @@ test.each([
   { kind: "ambiguous", teamIds: [bound.teamId, uuid(41)] },
   { kind: "mapped", teamId: uuid(41) },
 ])("projectMap conflict %j isolates the affected repo", async (map) => {
-  const v2 = new V2Fake();
-  v2.addTeam("ALT", "proj_rampage");
-  const { ok, stderr, rpc, captainId } = await v2Session({ v2 });
-  await ok("repo add rampage");
+  const { v2, ok, stderr, capRpc } = await v2Session({ extraTeam: "ALT" });
   v2.projectMap = map;
   await stderr(create(), "projectMap conflict");
   await ok(create("ALT"));
-  expect(await rpc("tasks", { captainId })).toMatchObject({
+  expect(await capRpc()).toMatchObject({
     tasks: [{ key: "ALT-30" }],
     unavailable: ["proj_plugins"],
   });
@@ -102,8 +97,8 @@ test("grant loss and cross-team moves pause dispatch before attach", async () =>
 });
 
 test("bound dispatch attaches and advances backlog, unbound repos are absent from adoption", async () => {
-  const { v2, host, as, rpc, adopt, dispatch, captainId } = await v2Session();
-  await as(["repo", "add", "rampage", "--unbound"]);
+  const { v2, host, ok, rpc, adopt, dispatch, captainId } = await v2Session();
+  await ok("repo add rampage --unbound");
   host.bb.storage
     .database()
     .prepare("UPDATE captain_repos SET tasks_project_key='RAMP' WHERE bb_project_id='proj_rampage'")

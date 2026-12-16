@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { surface } from "@bb-plugins/ui/surface";
 import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../contract/queue.ts";
 import { withTaskSessions } from "./banner.tsx";
 import { directActions, formSelector, openLink } from "./banner-actions.tsx";
@@ -8,7 +9,6 @@ import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, ui: U } = A;
 const { banner } = await A.loadCaptainSlots();
-Element.prototype.scrollIntoView ??= () => undefined;
 
 const resetForms = () => (
   A.cleanupBannerTest(),
@@ -119,21 +119,14 @@ function render(
 
 async function renderCard(items: RenderItems, opts?: Parameters<typeof render>[1]) {
   const ctx = render(items, opts);
-  return { ...ctx, card: await ctx.slot.findByTestId("captain-needs-you") };
+  return { ...ctx, card: await U.findId(ctx.slot, "captain-needs-you") };
 }
 
-const buttonNames = (root: HTMLElement) =>
-  [...root.querySelectorAll("[data-captain-answer-row] button")].map(
-    (b) => b.getAttribute("aria-label") ?? b.textContent,
-  );
-const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const spyOpen = () => vi.spyOn(window, "open").mockReturnValue(null);
 const expectOpened = (open: ReturnType<typeof spyOpen>, url: string) =>
   expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
 const expectSplit = (slot: ReturnType<typeof render>["slot"], threadId = "thr_crew") =>
-  expect(slot.inspection.navigateCalls).toEqual([
-    { method: "toThread", threadId, options: { split: true } },
-  ]);
+  U.toThread(slot, threadId, { split: true });
 
 /** A bb pending form in a composer: collapsed, with its field already in the DOM, as bb keeps it. */
 function pendingForm(composer: Element, testId: string, requestKind?: string) {
@@ -255,11 +248,11 @@ test("an access ask's link is primary with host & O/Enter shortcuts; clicking op
   const open = spyOpen();
   const { slot, card, of } = await renderCard({ asks: [signIn] });
   const link = U.btn(slot, "Sign in to Linear linear.app");
-  expect(buttonNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
-  expect(link.getAttribute("aria-keyshortcuts")).toBe("O");
-  expect(link.getAttribute("aria-description")).toBe("Opens linear.app");
-  expect(U.btn(slot, "Done Recommended").getAttribute("aria-keyshortcuts")).toBe("1");
-  expect(U.btn(slot, "Can't now").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(U.buttonNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
+  expect(U.attr(link, "aria-keyshortcuts")).toBe("O");
+  expect(U.attr(link, "aria-description")).toBe("Opens linear.app");
+  expect(U.attr(U.btn(slot, "Done Recommended"), "aria-keyshortcuts")).toBe("1");
+  expect(U.attr(U.btn(slot, "Can't now"), "aria-keyshortcuts")).toBe("2");
 
   fireEvent.click(link);
   expectOpened(open, "https://linear.app/login");
@@ -300,7 +293,7 @@ test("a link that is not https or loopback http gives no button and never opens"
 });
 
 test("access ask without link, blocker note link, colliding label, and look-alike host", async () => {
-  expect(buttonNames((await renderCard({ asks: [plainAccess as QueueItem] })).card)).toEqual(
+  expect(U.buttonNames((await renderCard({ asks: [plainAccess as QueueItem] })).card)).toEqual(
     ACCESS_BUTTONS,
   );
   cleanup();
@@ -313,14 +306,14 @@ test("access ask without link, blocker note link, colliding label, and look-alik
       }),
     ],
   });
-  expect(buttonNames(noteView.card).slice(0, 2)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
+  expect(U.buttonNames(noteView.card).slice(0, 2)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
   U.clickBtn(noteView.slot, /Sign in to Expo/u);
   expectOpened(open, "https://expo.dev/login");
   cleanup();
 
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const dup = await renderCard({ asks: [withLink({ label: "Done" })] });
-  expect(buttonNames(dup.card).slice(0, 2)).toEqual(["Donelinear.app", "DoneRecommended"]);
+  expect(U.buttonNames(dup.card).slice(0, 2)).toEqual(["Donelinear.app", "DoneRecommended"]);
   expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
   cleanup();
 
@@ -458,19 +451,16 @@ test("a preview that keeps failing stops after five reads, exposes press states,
     },
   );
   const { slot } = await renderCard({ asks: [localAsk()] }, { sdk });
-  for (let step = 0; step < 6; step += 1) await tick(20_000);
+  for (let step = 0; step < 6; step += 1) await U.tick(20_000);
   expect(reads).toBe(5);
   U.hasText(slot.getByRole("figure"), "Preview unavailable");
-  const tokens =
-    "hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none banner-hover".split(
-      " ",
-    );
+  const tokens = `${surface.bannerHover} hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none`;
   for (const control of [U.btn(slot, /Headless browser/u), U.btn(slot, "Retry")]) {
-    for (const token of tokens) expect(control.className).toContain(token);
+    U.tokens(control, tokens);
     expect(control.className).not.toContain("animate-pulse");
   }
   U.clickBtn(slot, "Retry");
-  await tick(100);
+  await U.tick(100);
   expect(reads).toBe(6);
 });
 
@@ -572,7 +562,7 @@ test("task-linked and blocked-crew browser sessions offer Open browser", async (
     interactionKind: "user_question",
     browser: browserRef("desktop"),
   });
-  expect(buttonNames((await renderCard({ crew: [row] }, { sdk })).card).slice(0, 2)).toEqual([
+  expect(U.buttonNames((await renderCard({ crew: [row] }, { sdk })).card).slice(0, 2)).toEqual([
     "Open browser",
     "Open thread",
   ]);
@@ -631,10 +621,10 @@ test.each([
 
 test("the preview throttles at 400 ms, backs off on error, and ends on lease expiry", async () => {
   const ok = renderPreview(undefined, true);
-  await tick(50);
+  await U.tick(50);
   U.hasText(ok.slot.getByRole("figure"), "Live");
   const before = ok.reads.length;
-  await tick(2_000);
+  await U.tick(2_000);
   expect(ok.reads.length - before).toBeGreaterThanOrEqual(4);
   expect(ok.reads.length - before).toBeLessThanOrEqual(5);
   cleanup();
@@ -642,7 +632,7 @@ test("the preview throttles at 400 ms, backs off on error, and ends on lease exp
   const fail = renderPreview(() => {
     throw new Error("down");
   }, true);
-  await tick(50);
+  await U.tick(50);
   expect(fail.reads).toHaveLength(1);
   U.hasText(fail.slot.getByRole("figure"), "Reconnecting…");
   for (const [ms, expected] of [
@@ -651,13 +641,13 @@ test("the preview throttles at 400 ms, backs off on error, and ends on lease exp
     [3_800, 2],
     [300, 3],
   ] as const) {
-    await tick(ms);
+    await U.tick(ms);
     expect(fail.reads).toHaveLength(expected);
   }
   cleanup();
 
   const expired = renderPreview(() => frameReply(1, Date.now() - 1), true);
-  await tick(50);
+  await U.tick(50);
   expect(expired.slot.queryByRole("figure")).toBeNull();
   U.noBtns(expired.slot, "Open browser");
   expect(U.btn(expired.slot, "Ask crew to reopen")).toBeTruthy();
@@ -678,26 +668,22 @@ test("a hidden page reads no frames, and leaving aborts the read in flight", asy
 });
 
 test("the preview collapses when the banner turns compact, until the user picks", async () => {
-  const listeners = new Set<() => void>();
   let phone = false;
-  vi.stubGlobal("matchMedia", (media: string) => ({
-    get matches() {
-      return media.includes("639px") ? phone : false;
-    },
-    media,
-    addEventListener: (_: string, l: () => void) => listeners.add(l),
-    removeEventListener: (_: string, l: () => void) => listeners.delete(l),
-  }));
-  const { slot } = renderPreview();
-  await slot.findByRole("img");
-  phone = true;
-  act(() => listeners.forEach((l) => l()));
-  expect(slot.queryByRole("img")).toBeNull();
-  U.clickBtn(slot, /Show live view/u);
-  expect(await slot.findByRole("img")).toBeTruthy();
-  phone = false;
-  act(() => listeners.forEach((l) => l()));
-  expect(slot.getByRole("img")).toBeTruthy();
+  const mm = A.mockMatchMedia((media) => media.includes("639px") && phone);
+  try {
+    const { slot } = renderPreview();
+    await slot.findByRole("img");
+    phone = true;
+    mm.fire();
+    expect(slot.queryByRole("img")).toBeNull();
+    U.clickBtn(slot, /Show live view/u);
+    expect(await slot.findByRole("img")).toBeTruthy();
+    phone = false;
+    mm.fire();
+    expect(slot.getByRole("img")).toBeTruthy();
+  } finally {
+    mm.restore();
+  }
 });
 
 test("the selected item survives the pane remounting when a split opens", async () => {

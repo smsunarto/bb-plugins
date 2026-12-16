@@ -25,7 +25,7 @@ import { DEFAULT_ICON_GLYPH, type CaptainIcon } from "../contract/icon.ts";
 import type { CrewRosterMember, CrewState } from "../contract/rpc.ts";
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { NO_INPUT } from "./collapsed-storage.ts";
-import { useCaptainKeyedQuery, useCaptainQuery } from "./rpc-hooks.ts";
+import { plural, useCaptainKeyedQuery, useCaptainQuery } from "./rpc-hooks.ts";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 
 /** Slot registration order kept alongside the shared statusbar host (`kitchen-sink` = 10). */
@@ -282,7 +282,7 @@ function ResolvedHeaderPublisher(props: {
           })
         : crewThreadsSegment(
             `Crew (${members.length})`,
-            `${members.length} crew ${members.length === 1 ? "thread" : "threads"} — jump to thread`,
+            `${plural(members.length, "crew thread")} — jump to thread`,
             members,
             threadId,
             onNavigate,

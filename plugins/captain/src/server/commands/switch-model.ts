@@ -9,7 +9,7 @@ import { listChildren, rawCrewMetadata } from "../crew.ts";
 import { errorMessage, withCaptainLock, withDeadline } from "../deadline.ts";
 import { refreshIcon } from "../icon.ts";
 import { drivePreview } from "../routines.ts";
-import { Refusal, refuse, guard, refuseWith, render } from "../output.ts";
+import { Refusal, refuse, refuseWith, render } from "../output.ts";
 import { setPushLevel } from "../push.ts";
 import { OWNER_TABLES } from "../store/switch.ts";
 import { CAPTAIN_JSON_OPTIONS, ensureStorageRoot, type CommandDeps } from "./deps.ts";
@@ -53,77 +53,75 @@ export function switchModelCommand(deps: CommandDeps) {
       },
       "dry-run": { type: "boolean", description: "Show the move without writing anything" },
     },
-    run({ options }, ctx) {
-      return guard("captain switch-model", options.json, async () => {
-        const address = options.captain?.trim();
-        const pending =
-          address && (deps.store.modelMove(address) ?? deps.store.pendingDelivery(address));
-        const { captain } = await actingFor(deps, ctx, {
-          switching: true,
-          captain: pending && pending.message !== null ? pending.successor : address,
-        });
-        const source =
-          deps.store.modelMove(captain.threadId)?.source ??
-          deps.store.pendingDelivery(captain.threadId)?.source ??
-          captain.threadId;
-        const target: Target = {
-          providerId: options.provider?.trim() ?? "",
-          model: options.model?.trim() ?? "",
-          reasoningLevel: options.reasoning?.trim() ?? "",
-        };
-        if (options.abort) {
-          if (!address || options["dry-run"] || Object.values(target).some(Boolean))
-            refuseWith("Abort takes only a Captain", "use switch-model --captain <id> --abort");
-        } else if (Object.values(target).some((v) => !v)) {
-          refuseWith("Missing model settings", "provide --provider, --model and --reasoning");
-        }
-        return withCaptainLock(source, async () => {
-          try {
-            if (options.abort) {
-              const warnings = await abortMove(deps, source, captain.name);
-              return render(
-                [{ id: source, ok: true, state: "aborted", detail: "Source Captain restored" }],
-                options.json,
-                warnings,
-              );
-            }
-            const data = await move(deps, source, captain.name, target, options["dry-run"]);
+    async run({ options }, ctx) {
+      const address = options.captain?.trim();
+      const pending =
+        address && (deps.store.modelMove(address) ?? deps.store.pendingDelivery(address));
+      const { captain } = await actingFor(deps, ctx, {
+        switching: true,
+        captain: pending && pending.message !== null ? pending.successor : address,
+      });
+      const source =
+        deps.store.modelMove(captain.threadId)?.source ??
+        deps.store.pendingDelivery(captain.threadId)?.source ??
+        captain.threadId;
+      const target: Target = {
+        providerId: options.provider?.trim() ?? "",
+        model: options.model?.trim() ?? "",
+        reasoningLevel: options.reasoning?.trim() ?? "",
+      };
+      if (options.abort) {
+        if (!address || options["dry-run"] || Object.values(target).some(Boolean))
+          refuseWith("Abort takes only a Captain", "use switch-model --captain <id> --abort");
+      } else if (Object.values(target).some((v) => !v)) {
+        refuseWith("Missing model settings", "provide --provider, --model and --reasoning");
+      }
+      return withCaptainLock(source, async () => {
+        try {
+          if (options.abort) {
+            const warnings = await abortMove(deps, source, captain.name);
             return render(
-              [
-                {
-                  id: source,
-                  ok: true,
-                  state: options["dry-run"] ? "planned" : "switched",
-                  detail: [
-                    ...data.plan,
-                    ...data.blockers.map((b) => `Blocked: ${b.reason}. ${b.fix}`),
-                    ...data.warnings,
-                  ].join("\n"),
-                  data,
-                },
-              ],
+              [{ id: source, ok: true, state: "aborted", detail: "Source Captain restored" }],
               options.json,
-            );
-          } catch (error) {
-            if (error instanceof Refusal) {
-              appendAbortHint(deps.store, source, error.blockers);
-              if (error instanceof MoveRefusal) return error.render(options.json);
-              throw error;
-            }
-            if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
-            const committed = Boolean(deps.store.pendingDelivery(source));
-            if (options.abort && committed)
-              return refuseWith("Switch already committed", DELIVER_FIX);
-            return refuseWith(
-              errorMessage(error),
-              options.abort
-                ? "resolve the error and repeat --abort"
-                : committed
-                  ? DELIVER_FIX
-                  : `resolve the error and rerun switch-model with the same arguments, or undo a pending move with bb captain switch-model --captain ${source} --abort`,
+              warnings,
             );
           }
-        });
+          const data = await move(deps, source, captain.name, target, options["dry-run"]);
+          return render(
+            [
+              {
+                id: source,
+                ok: true,
+                state: options["dry-run"] ? "planned" : "switched",
+                detail: [
+                  ...data.plan,
+                  ...data.blockers.map((b) => `Blocked: ${b.reason}. ${b.fix}`),
+                  ...data.warnings,
+                ].join("\n"),
+                data,
+              },
+            ],
+            options.json,
+          );
+        } catch (error) {
+          if (error instanceof Refusal) {
+            appendAbortHint(deps.store, source, error.blockers);
+            if (error instanceof MoveRefusal) return error.render(options.json);
+            throw error;
+          }
+          if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
+          const committed = Boolean(deps.store.pendingDelivery(source));
+          if (options.abort && committed)
+            return refuseWith("Switch already committed", DELIVER_FIX);
+          return refuseWith(
+            errorMessage(error),
+            options.abort
+              ? "resolve the error and repeat --abort"
+              : committed
+                ? DELIVER_FIX
+                : `resolve the error and rerun switch-model with the same arguments, or undo a pending move with bb captain switch-model --captain ${source} --abort`,
+          );
+        }
       });
     },
   });
@@ -256,7 +254,7 @@ async function transfer(
       }
       if ((await listAllChildren(bb, source)).length) throw new Error("Source still has children");
       await drainQueue(deps, source, source, threadId);
-      await requireQuiet(deps, source);
+      await requireIdle(deps, source, "source", true);
       await threads.archive({ threadId: source });
     }
     // Queue inspection and archive are separate SDK calls. Pick up any row
@@ -338,20 +336,6 @@ async function moveCrew(
     await threads.update({ threadId: childId, parentNotifications: "auto" });
     store.clearMutedChild(journal, childId);
   }
-}
-
-async function requireQuiet(
-  deps: CommandDeps,
-  source: string,
-  role: "source" | "successor" = "source",
-) {
-  const thread = await deps.bb.sdk.threads.get({ threadId: source });
-  const blockers = idleBlockers(
-    thread,
-    role,
-    (await deps.bb.sdk.threads.queuedMessages.list({ threadId: source })).length,
-  );
-  if (blockers.length) throw new Refusal(blockers);
 }
 
 function routineWarnings(
@@ -455,7 +439,7 @@ async function spawnSuccessor(
   target: Target,
 ) {
   const source = old.id;
-  await requireQuiet(deps, source);
+  await requireIdle(deps, source, "source", true);
   const enabled = await deps.routines.preflightSchedules(source);
   // Hold the first turn through a process restart or a long retry. Only release the recorded row.
   const created = await deps.bb.sdk.threads.spawn({
@@ -665,7 +649,7 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
         undefined,
       )?.id;
     await drainQueue(deps, source, successor, source, { heldId: continuation });
-    await requireQuiet(deps, successor, "successor");
+    await requireIdle(deps, successor, "successor", true);
     await threads.archive({ threadId: successor });
   }
   await drainQueue(deps, source, successor, source, {

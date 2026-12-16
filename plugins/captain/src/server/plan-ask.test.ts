@@ -6,14 +6,21 @@ import { planReviewOf } from "./crew.ts";
 import { MIGRATIONS } from "./store.ts";
 import { addActionColumns } from "./store/action.ts";
 import { ensureUnnumberedTables } from "./store/migrations.ts";
-import { captainSession, parseCliJson as json, writeDrive } from "../../test/test-host.ts";
+import {
+  captainSession,
+  expectCliOk,
+  expectCliRefused,
+  firstResult,
+  parseCliJson as json,
+  writeDrive,
+} from "../../test/test-host.ts";
 
 const PLAN = "## Plan\n\n1. Add the `plan` kind.\n2. Render it in the banner.\n";
 /** A plan that opens with a four-space indented code block, which trimming would break. */
 const CODE_PLAN =
   "    bb captain ask --kind plan\n    bb captain ask resolve a1\n\nThen ship it.\n";
 
-async function planHost() {
+async function planHost(opts: { open?: boolean } = {}) {
   const session = await captainSession({ tasks: [{ key: "BBPLUGINS-1", title: "Plan approval" }] });
   const { host, as } = session;
   host.pushes.length = 0;
@@ -36,16 +43,15 @@ async function planHost() {
     ask(title, "--task", "BBPLUGINS-1", "--option", opts[0], "--option", opts[1], ...extra);
   const resolveAsUser = (id: string, answer: string, ...extra: string[]) =>
     host.runCli(["ask", "resolve", id, "--answer", answer, ...extra]);
+  if (opts.open) expectCliOk(await openPlan(file("plan.md", PLAN)));
   return { ...session, file, planCmd, openPlan, decisionAsk, resolveAsUser };
 }
 
 describe("bb captain ask --kind plan", () => {
   test("opens a plan ask with the Markdown plan as its detail and the fixed answers", async () => {
     const { host, captainId, file, openPlan } = await planHost();
-    const result = await openPlan(file("plan.md", PLAN));
-
-    expect(result.exitCode).toBe(0);
-    expect(json(result.stdout).results[0]).toMatchObject({
+    const result = expectCliOk(await openPlan(file("plan.md", PLAN)));
+    expect(firstResult(result)).toMatchObject({
       id: "a1",
       state: "open",
       kind: "plan",
@@ -69,9 +75,7 @@ describe("bb captain ask --kind plan", () => {
 
   test("keeps the plan's Markdown exactly, so a leading indented code block stays code", async () => {
     const { host, captainId, file, openPlan } = await planHost();
-    const result = await openPlan(file("code.md", CODE_PLAN));
-
-    expect(result.exitCode).toBe(0);
+    expectCliOk(await openPlan(file("code.md", CODE_PLAN)));
     expect(host.server.store.asksOf(captainId)[0]?.detail).toBe(CODE_PLAN);
     // The queue the banner reads carries the same bytes.
     const { items } = (await host.callRpc("asks", { captainId })) as {
@@ -92,7 +96,10 @@ describe("bb captain ask --kind plan", () => {
     const refused = await openPlan(file("over-limit.md", `${atLimit}\n`));
 
     expect(accepted.exitCode).toBe(0);
-    expect(host.server.store.asksOf(captainId)[0]?.detail).toBe(atLimit);
+    expect(refused.exitCode).toBe(1);
+    const asks = host.server.store.asksOf(captainId);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.detail).toBe(atLimit);
     expect(json(refused.stdout).blockers).toEqual([
       {
         reason: `the plan is ${PLAN_MAX_BYTES + 1} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
@@ -101,7 +108,7 @@ describe("bb captain ask --kind plan", () => {
     ]);
   });
 
-  test("refuses a missing, empty or oversize plan file, and bad flag combinations", async () => {
+  test("refuses a missing or empty plan file, and bad flag combinations", async () => {
     const { host, captainId, file, planCmd, openPlan, decisionAsk } = await planHost();
     const path = file("plan.md", PLAN);
     const missing = await openPlan(join(host.storageRoot, "plans", "nope.md"));
@@ -113,13 +120,13 @@ describe("bb captain ask --kind plan", () => {
     ] as const;
     const cases: readonly [string, Promise<{ stdout: string }>, string, string][] = [
       ["empty file", openPlan(file("empty.md", "  \n\n")), ...needsPlan],
+      ["no file", planCmd("--task", "BBPLUGINS-1"), ...needsPlan],
       [
         "oversize file",
-        openPlan(file("big.md", "x".repeat(PLAN_MAX_BYTES + 1))),
+        openPlan(file("huge.md", "x".repeat(PLAN_MAX_BYTES + 1))),
         `the plan is ${PLAN_MAX_BYTES + 1} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
         "shorten the plan; link longer notes from a Drive file",
       ],
-      ["no file", planCmd("--task", "BBPLUGINS-1"), ...needsPlan],
       [
         "--option",
         openPlan(path, "--option", "Ship it", "--option", "Later"),
@@ -151,11 +158,10 @@ describe("bb captain ask --kind plan", () => {
   });
 
   test("a rerun keeps the open ask and its plan, and says a changed plan was ignored", async () => {
-    const { host, captainId, file, openPlan } = await planHost();
-    await openPlan(file("plan.md", PLAN));
+    const { host, captainId, file, openPlan } = await planHost({ open: true });
     const again = await openPlan(file("plan2.md", `${PLAN}3. More.\n`));
 
-    expect(json(again.stdout).results[0]).toMatchObject({ id: "a1", state: "exists" });
+    expect(firstResult(again)).toMatchObject({ id: "a1", state: "exists" });
     expect(again.stderr).toContain(
       "note: a1 is already open, so it keeps its plan; the new plan file was ignored",
     );
@@ -165,16 +171,11 @@ describe("bb captain ask --kind plan", () => {
 
 describe("answering a plan ask", () => {
   test("Request changes needs feedback; it reaches the Captain and the task with the answer", async () => {
-    const { host, captainId, file, openPlan, resolveAsUser } = await planHost();
-    await openPlan(file("plan.md", PLAN));
+    const { host, captainId, resolveAsUser } = await planHost({ open: true });
 
-    const bare = await resolveAsUser("a1", "Request changes");
+    expectCliRefused(await resolveAsUser("a1", "Request changes"), "say what to change");
     const feedback = "Split the store change into its own commit.";
-    const resolved = await resolveAsUser("a1", "Request changes", "--feedback", feedback);
-
-    expect(bare.exitCode).toBe(1);
-    expect(bare.stderr).toContain("say what to change");
-    expect(resolved.exitCode).toBe(0);
+    expectCliOk(await resolveAsUser("a1", "Request changes", "--feedback", feedback));
     expect(host.server.store.ask("a1")).toMatchObject({
       answer: "Request changes",
       feedback,
@@ -193,20 +194,17 @@ describe("answering a plan ask", () => {
   });
 
   test("a failed send is retried with the stored feedback, even when the rerun gives none", async () => {
-    const { host, captainId, file, openPlan, resolveAsUser } = await planHost();
-    await openPlan(file("plan.md", PLAN));
+    const { host, captainId, resolveAsUser } = await planHost({ open: true });
     host.sendFails.add(captainId);
     await resolveAsUser("a1", "Request changes", "--feedback", "Keep the old regex path.");
     host.sendFails.delete(captainId);
 
-    const retried = await resolveAsUser("a1", "Request changes");
-    expect(retried.exitCode).toBe(0);
+    expectCliOk(await resolveAsUser("a1", "Request changes"));
     expect(host.sent.at(-1)?.text).toContain("Feedback:\nKeep the old regex path.");
   });
 
   test("Approve and Hold take no feedback; other words and the Captain's own first answer are refused", async () => {
-    const { host, captainId, as, file, openPlan, resolveAsUser } = await planHost();
-    await openPlan(file("plan.md", PLAN));
+    const { host, captainId, as, resolveAsUser } = await planHost({ open: true });
 
     for (const [res, expected] of [
       [
@@ -224,7 +222,7 @@ describe("answering a plan ask", () => {
     ] as const)
       expect(res.stderr).toContain(expected);
 
-    expect((await resolveAsUser("a1", "Approve")).exitCode).toBe(0);
+    expectCliOk(await resolveAsUser("a1", "Approve"));
     expect(host.sent).toEqual([
       {
         threadId: captainId,
@@ -325,26 +323,27 @@ describe("a crew thread's plan-mode request", () => {
     return { crewId, items };
   }
 
-  test("shows its plan on the blocked row, which still opens the thread's own form", async () => {
-    const { crewId, items } = await blockedCrewWithPlan(PLAN);
-    expect(items).toEqual([
-      expect.objectContaining({
-        kind: "blocked",
-        key: "blocked:pint_plan",
-        threadId: crewId,
-        interactionKind: "approval",
-        role: "Implement",
-        task: "BBPLUGINS-1",
-        plan: PLAN,
-      }),
-    ]);
-  });
-
-  test("keeps the plan's Markdown exactly, so a leading indented code block stays code", async () => {
-    const { crewId, items } = await blockedCrewWithPlan(CODE_PLAN);
-    expect(planReviewOf(planReview(crewId, CODE_PLAN))).toBe(CODE_PLAN);
-    expect(items[0]?.plan).toBe(CODE_PLAN);
-  });
+  test.each([
+    ["its Markdown plan", PLAN],
+    ["a leading indented code block verbatim", CODE_PLAN],
+  ])(
+    "shows %s on the blocked row, which still opens the thread's own form",
+    async (_label, plan) => {
+      const { crewId, items } = await blockedCrewWithPlan(plan);
+      expect(planReviewOf(planReview(crewId, plan))).toBe(plan);
+      expect(items).toEqual([
+        expect.objectContaining({
+          kind: "blocked",
+          key: "blocked:pint_plan",
+          threadId: crewId,
+          interactionKind: "approval",
+          role: "Implement",
+          task: "BBPLUGINS-1",
+          plan,
+        }),
+      ]);
+    },
+  );
 
   test("reads only a plan subject, and cuts a long plan at a line", () => {
     for (const invalid of [

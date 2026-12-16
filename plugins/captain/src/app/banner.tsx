@@ -91,7 +91,13 @@ import {
   type CachedBannerLayout,
   type PlaceholderHeightRecord,
 } from "./banner-loading.tsx";
-import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP, useDisclosureToggle } from "./banner-tokens.ts";
+import {
+  BANNER_PRIMARY,
+  FOCUS_OUTLINE,
+  HORIZONTAL_SCROLL,
+  TAP,
+  useDisclosureToggle,
+} from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -700,7 +706,7 @@ function useAskCardModel(args: {
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
   see: (item: QueueItem | undefined) => void;
-  dismiss: (items?: readonly QueueItem[]) => void;
+  dismiss: () => void;
 }) {
   const { captainId, id, item, root, consumeShortcutEvent, onClearSelected, see, dismiss } = args;
   const itemKey = item?.key ?? null;
@@ -856,16 +862,14 @@ function Queue(props: {
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
-  const dismiss = (goneItems: readonly QueueItem[] = item ? [item] : []) => {
-    if (goneItems.length === 0) return;
-    for (const gone of goneItems) {
-      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
-      setSelected(next);
-      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
-      if (shown !== undefined) scrollTo(shown);
-    }
+  const dismiss = () => {
+    if (!item) return;
+    const next = item.kind === "note" ? noteAfterDismiss(waiting, item.id) : null;
+    setSelected(next);
+    const shown = next ?? tabs.find((entry) => entry.key !== item.key)?.key;
+    if (shown !== undefined) scrollTo(shown);
     keepFocusIn(root);
-    dismissal.dismiss(goneItems);
+    dismissal.dismiss(item);
   };
   const undo = () => {
     keepFocusIn(root);
@@ -1957,8 +1961,7 @@ function actionButtonMeta(
           BANNER_CONTROL,
           MOBILE_ANSWER,
           bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
-          action.primary &&
-            "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
+          action.primary && BANNER_PRIMARY,
           action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
           className,
         )

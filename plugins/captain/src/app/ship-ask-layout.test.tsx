@@ -5,14 +5,14 @@
  * its own, in every ship path and loading state. Also the whole-title helper
  * and the ship row's quiet Later.
  */
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
 import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import { shipAskTitle } from "./ship-ask.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
-const { CAPTAIN, SHIP_HEAD: HEAD, ui: U } = A;
+const { SHIP_HEAD: HEAD, ui: U } = A;
 const { banner } = await A.loadCaptainSlots();
 const TASK = "BBP-282";
 const LONG_TITLE =
@@ -46,14 +46,14 @@ type RenderShipOpts = {
 
 function renderShip(opts: RenderShipOpts = {}) {
   const data = opts.data ?? summary();
-  const item = A.makeShipAsk(opts.legacy ? null : data, {
-    text: opts.text ?? `Ship ${TASK}: Ship ask banner layout`,
-    task: TASK,
-    answer: opts.answer ?? null,
-    shipPath: data.path,
-  });
-  return A.renderCaptainBanner(banner, {
-    asks: [item],
+  return A.renderShipBanner(banner, {
+    summary: data,
+    preview: opts.legacy ? null : data,
+    ask: {
+      text: opts.text ?? `Ship ${TASK}: Ship ask banner layout`,
+      task: TASK,
+      answer: opts.answer ?? null,
+    },
     tasks:
       opts.taskTitle === undefined
         ? []
@@ -66,22 +66,19 @@ function renderShip(opts: RenderShipOpts = {}) {
               crew: null,
             }),
           ],
-    context: { projectId: "proj_home", threadId: CAPTAIN },
-    rpc: {
-      shipReview: opts.review ?? (() => ({ summary: data, unavailableReason: null })),
-      shipTaskTitle: () => ((titleReads += 1), { title: opts.readTitle ?? null }),
-    },
+    shipReview: opts.review,
+    rpc: { shipTaskTitle: () => ((titleReads += 1), { title: opts.readTitle ?? null }) },
   }).slot;
 }
 
 const expectTitle = (slot: ReturnType<typeof renderShip>, expected: string) =>
-  waitFor(() => expect(slot.getByTestId("ship-title").textContent).toBe(expected));
+  waitFor(() => expect(U.byId(slot, "ship-title").textContent).toBe(expected));
 const linksGroup = (el: Element) =>
   el
     .closest("[data-captain-ship-footer]")!
     .querySelector<HTMLElement>("[data-captain-ship-links]")!;
 const expectLinksIn = (group: HTMLElement) =>
-  LINK_IDS.forEach((id) => expect(within(group).getByTestId(id)).toBeTruthy());
+  LINK_IDS.forEach((id) => expect(U.byId(group, id)).toBeTruthy());
 
 /** A class token that draws a border: `border`, `border-t`, `border-2`, `border-x-4`… */
 const BORDER_WIDTH = /^(?:[a-z-]+:)*border(?:-[xytrbse])?(?:-\d+|-\[[^\]]+\])?$/u;
@@ -173,10 +170,10 @@ describe("ship ask layout", () => {
     "%s: nothing inside the ask draws its own box",
     async (name, data, review) => {
       const slot = renderShip({ data, review });
-      const ask = await slot.findByTestId("captain-ship-ask");
-      await slot.findByTestId("ship-path-line");
-      if (name === "review failed") await slot.findByTestId("ship-error-reason");
-      if (name === "CI failing, head moved") await slot.findByTestId("ship-head-moved");
+      const ask = await U.findId(slot, "captain-ship-ask");
+      await U.findId(slot, "ship-path-line");
+      if (name === "review failed") await U.findId(slot, "ship-error-reason");
+      if (name === "CI failing, head moved") await U.findId(slot, "ship-head-moved");
       expect(nestedSurfaces(ask)).toEqual([]);
       // Where it goes, then the evidence, in reading order.
       const [where, evidence] = [
@@ -187,25 +184,25 @@ describe("ship ask layout", () => {
       // The links left the ask for its action row.
       for (const id of LINK_IDS) expect(ask.querySelector(`[data-testid=${id}]`)).toBeNull();
       // CI shows only when it is not a clean pass, and then among the evidence.
-      const badge = slot.queryByTestId("ship-checks-badge");
+      const badge = U.queryId(slot, "ship-checks-badge");
       if (name === "PR, CI passing" || name === "review loading") expect(badge).toBeNull();
       else expect(badge !== null && evidence.contains(badge)).toBe(true);
-      expect(evidence.contains(slot.getByTestId("ship-work-summary"))).toBe(true);
+      expect(evidence.contains(U.byId(slot, "ship-work-summary"))).toBe(true);
     },
   );
 
   test("the PR title is one line with its tooltip, path line carries no icon, and facts stay", async () => {
     const slot = renderShip();
-    const title = await slot.findByTestId("ship-pr-title");
+    const title = await U.findId(slot, "ship-pr-title");
     expect(title.textContent).toBe("fix(captain): clean up the ship ask banner");
     // A label, so one line (BBP-286); the layout test checks it in Chromium.
     expect(title.className).toMatch(/\btruncate\b/u);
     expect(title.title).toBe("fix(captain): clean up the ship ask banner");
-    expect(slot.getByTestId("ship-path-line").querySelector("[data-icon]")).toBeNull();
+    expect(U.byId(slot, "ship-path-line").querySelector("[data-icon]")).toBeNull();
     expect(
-      slot.getByTestId("ship-source-control-link").querySelector('[data-icon="GitPullRequest"]'),
+      U.byId(slot, "ship-source-control-link").querySelector('[data-icon="GitPullRequest"]'),
     ).not.toBeNull();
-    const ask = slot.getByTestId("captain-ship-ask");
+    const ask = U.byId(slot, "captain-ship-ask");
     U.hasText(
       ask,
       "Ships PR #402 into main",
@@ -224,14 +221,17 @@ describe("ship ask layout", () => {
     const slot = renderShip();
     const later = await U.findBtn(slot, "Remind me later");
     expect(later.textContent).toBe("Later");
-    expect(later.getAttribute("data-variant")).not.toBe("outline");
-    const labelOf = (el: Element) => el.getAttribute("aria-label") ?? el.textContent;
-    expect(
-      [...later.closest("[data-captain-answer-row]")!.querySelectorAll("button")].map(labelOf),
-    ).toEqual(["ShipRecommended", "Don’t ship", "Remind me later", "Dismiss"]);
+    expect(U.attr(later, "data-variant")).not.toBe("outline");
+    const labelOf = (el: Element) => U.attr(el, "aria-label") ?? el.textContent;
+    expect(U.buttonNames(later.closest<HTMLElement>("[data-captain-answer-row]")!)).toEqual([
+      "ShipRecommended",
+      "Don’t ship",
+      "Remind me later",
+      "Dismiss",
+    ]);
     const order = [
       ...later.closest("[data-captain-ship-footer]")!.querySelectorAll("a, button"),
-    ].map((el) => el.getAttribute("data-testid") ?? labelOf(el));
+    ].map((el) => U.attr(el, "data-testid") ?? labelOf(el));
     // Room for one more quiet action after Later, such as Dismiss.
     expect(order.slice(0, 3)).toEqual(["ShipRecommended", "Don’t ship", "Remind me later"]);
     expect(order.slice(-2)).toEqual([...LINK_IDS]);
@@ -239,8 +239,8 @@ describe("ship ask layout", () => {
     const group = linksGroup(later);
     expect(group.closest("[data-captain-answer-row]")).toBeNull();
     for (const id of LINK_IDS) {
-      expect(group.contains(slot.getByTestId(id))).toBe(true);
-      expect(slot.getByTestId(id).getAttribute("title")).toBeTruthy();
+      expect(group.contains(U.byId(slot, id))).toBe(true);
+      expect(U.attr(U.byId(slot, id), "title")).toBeTruthy();
     }
     // Shift-click opens the answer box prefilled with the option.
     fireEvent.click(U.btn(slot, "Don’t ship"), { shiftKey: true });
@@ -278,15 +278,15 @@ describe("shipAskTitle", () => {
 describe("ship ask layout, round 1", () => {
   test("a surface drawn on the ask's own wrapper fails the contract", async () => {
     const slot = renderShip();
-    const ask = await slot.findByTestId("captain-ship-ask");
-    await slot.findByTestId("ship-work-summary");
+    const ask = await U.findId(slot, "captain-ship-ask");
+    await U.findId(slot, "ship-work-summary");
     expect(nestedSurfaces(ask)).toEqual([]);
     expect(EDGE.length).toBeGreaterThan(0);
     ask.classList.add(...EDGE);
     expect(nestedSurfaces(ask)).toEqual(["div.surface-edge"]);
     ask.classList.remove(...EDGE);
     // The title's and the action row's wrappers are covered too.
-    slot.getByTestId("ship-title").parentElement!.classList.add("border");
+    U.byId(slot, "ship-title").parentElement!.classList.add("border");
     ask
       .closest("[data-testid=captain-needs-you]")!
       .querySelector<HTMLElement>("[data-captain-answer-row]")!
@@ -330,12 +330,12 @@ describe("ship ask layout, round 1", () => {
       titleReads = 0;
       const slot = renderShip(opts);
       await expectTitle(slot, expected);
-      await slot.findByTestId("ship-work-summary");
+      await U.findId(slot, "ship-work-summary");
       expect(titleReads).toBe(reads);
       if (checkClasses) {
         // One line that truncates (BBP-286); More opens it whole.
-        expect(slot.getByTestId("ship-title").className).toContain("truncate");
-        expect(slot.getByTestId("ship-title").className).not.toContain("line-clamp");
+        expect(U.byId(slot, "ship-title").className).toContain("truncate");
+        expect(U.byId(slot, "ship-title").className).not.toContain("line-clamp");
       }
     },
   );
@@ -346,16 +346,16 @@ describe("ship ask layout, round 1", () => {
       () => ({ scrollWidth: clipped ? 640 : 320, clientWidth: 320 }),
       async (notify) => {
         const slot = renderShip({ text: FULL_SHIP });
-        const card = await slot.findByTestId("captain-needs-you");
+        const card = await U.findId(slot, "captain-needs-you");
         const more = await U.findBtn(slot, "More");
         expect(more.hidden).toBe(false);
         act(() => more.focus());
-        expect(document.activeElement).toBe(more);
+        U.focused(more);
         // The banner widens: one line now holds the whole title.
         clipped = false;
         notify();
         expect(more.hidden).toBe(true);
-        expect(document.activeElement).toBe(card);
+        U.focused(card);
       },
     );
     cleanup();
@@ -376,7 +376,7 @@ describe("ship ask layout, round 1", () => {
       review: () => new Promise<never>(() => {}),
       legacy: true,
     });
-    const loading = await slot.findByTestId("ship-loading");
+    const loading = await U.findId(slot, "ship-loading");
     // The path line and the counts row; the links load in the action row.
     expect(
       [...loading.querySelectorAll("div")].filter((n) =>

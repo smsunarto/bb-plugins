@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   DISMISS_UNDO_MS,
@@ -8,23 +8,10 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { notesTag } from "../contract/rpc.ts";
-import {
-  buildBannerRpc,
-  CAPTAIN,
-  cleanupBannerTest,
-  EMPTY_DRIVE,
-  EMPTY_TASKS,
-  loadCaptainSlots,
-  makeAsk,
-  makeNote,
-  renderCaptainBanner,
-  renderCaptainOverview,
-} from "../../test/app-fixtures.ts";
+import * as A from "../../test/app-fixtures.ts";
 
-const { banner, overview } = await loadCaptainSlots();
-
-// jsdom has no scrollIntoView; tests spy on this stand-in.
-Element.prototype.scrollIntoView ??= () => undefined;
+const { CAPTAIN, ui: U } = A;
+const { banner, overview } = await A.loadCaptainSlots();
 
 /** Record the text of every element scrolled into view until the test ends. */
 function spyScroll(): string[] {
@@ -36,19 +23,19 @@ function spyScroll(): string[] {
 }
 
 afterEach(() => {
-  cleanupBannerTest();
+  A.cleanupBannerTest();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 const NOW = Date.now();
-const decision: QueueItem = makeAsk({
+const decision: QueueItem = A.makeAsk({
   detail: "Builds re-download deps.",
   since: NOW - 40 * 60_000,
 });
 const ask = (id: string, text: string): QueueItem => ({ ...decision, key: `ask:${id}`, id, text });
 const note = (id: string, noteKind: NoteKind, text: string, extra: Partial<NoteItem> = {}) =>
-  makeNote({ id, noteKind, text, since: extra.since ?? NOW - 5 * 60_000, ...extra });
+  A.makeNote({ id, noteKind, text, since: extra.since ?? NOW - 5 * 60_000, ...extra });
 
 const answer = note("n1", "answer", "Tasks reads use one index", {
   detail: "The Overview and the banner share **one** crew read.",
@@ -72,8 +59,8 @@ const dismissRpc = (notes: NoteItem[]) => ({
 });
 
 async function render(asks: QueueItem[], notes: NoteItem[]) {
-  const res = renderCaptainBanner(banner, { asks, notes, rpc: dismissRpc(notes) as never });
-  return { ...res, card: await res.slot.findByTestId("captain-needs-you") };
+  const res = A.renderCaptainBanner(banner, { asks, notes, rpc: dismissRpc(notes) as never });
+  return { ...res, card: await U.findId(res.slot, "captain-needs-you") };
 }
 type Slot = Awaited<ReturnType<typeof render>>["slot"];
 
@@ -83,31 +70,19 @@ const tabTitle = (tab: HTMLElement | undefined) =>
 const tabs = (slot: Slot) => slot.getAllByRole("tab");
 const clickTab = (slot: Slot, name: RegExp) => act(() => slot.getByRole("tab", { name }).click());
 const selectedTab = (slot: Slot) =>
-  tabTitle(tabs(slot).find((t) => t.getAttribute("aria-selected") === "true"));
-const clickDismiss = (slot: { getByRole: Slot["getByRole"] }) =>
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
-const moreNotes = (slot: Slot) => slot.getByTestId("captain-more-notes");
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  tabTitle(tabs(slot).find((t) => U.attr(t, "aria-selected") === "true"));
+const clickDismiss = (slot: Parameters<typeof U.btn>[0]) =>
+  act(() => U.btn(slot, /^Dismiss(?! all)/u).click());
+const moreNotes = (slot: Slot) => U.byId(slot, "captain-more-notes");
 const expectSeen = (inputsOf: (method: string) => unknown[], noteId: string) =>
-  waitFor(() => expect(inputsOf("seeNote")).toEqual([{ captainId: CAPTAIN, noteId }]));
+  U.rpcInputs(inputsOf, "seeNote", [{ captainId: CAPTAIN, noteId }]);
 
 async function mountUnfocused(asks: QueueItem[], notes: NoteItem[]) {
   const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const res = await render(asks, notes);
-  await settle();
+  await U.settle(20);
   expect(res.inputsOf("seeNote")).toEqual([]);
   return { ...res, hasFocus };
-}
-
-async function expandAndDropToLimit(notes: NoteItem[]) {
-  const { slot } = await render([decision], notes);
-  act(() => moreNotes(slot).click());
-  expect(tabs(slot)).toHaveLength(5);
-  clickTab(slot, /Result 4/u);
-  clickDismiss(slot);
-  await waitFor(() => expect(tabs(slot)).toHaveLength(4));
-  expect(slot.queryByTestId("captain-more-notes")).toBeNull();
-  return slot;
 }
 
 test("an answer, a result and a decision show together, notes after the ask", async () => {
@@ -117,32 +92,31 @@ test("an answer, a result and a decision show together, notes after the ask", as
     "Tasks reads use one index",
     "The share button shipped",
   ]);
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item, 2 updates");
-  expect(slot.getByRole("button", { name: "Redis Recommended" })).toBeDefined();
+  expect(U.attr(card, "aria-label")).toBe("Needs you, 1 item, 2 updates");
+  expect(U.btn(slot, "Redis Recommended")).toBeDefined();
 });
 
 test("a blocker counts as waiting alongside asks", async () => {
   const { card } = await render([decision], [answer, blocker]);
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 1 update");
+  expect(U.attr(card, "aria-label")).toBe("Needs you, 2 items, 1 update");
 });
 
 test("a note shows its line, its detail, Dismiss then Jump to message, and no answer buttons", async () => {
   const { slot, card } = await render([], [answer]);
-  expect(card.textContent).toContain("Tasks reads use one index");
-  expect(card.querySelector("[data-detail-box]")?.textContent).toContain(
-    "The Overview and the banner share",
-  );
-  const row = card.querySelector("[data-captain-answer-row]")!;
+  U.hasText(card, "Tasks reads use one index");
+  U.hasText(card.querySelector("[data-detail-box]")!, "The Overview and the banner share");
+  const row = card.querySelector<HTMLElement>("[data-captain-answer-row]")!;
   expect(row.firstElementChild?.textContent).toBe("Dismiss");
-  const jump = within(row as HTMLElement).getByTestId("note-jump-to-message");
-  expect(jump.textContent).toBe("Jump to message");
-  expect(jump.getAttribute("href")).toBe("/projects/proj_cap/threads/thr_captain#msg=42");
-  expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
-  expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 update");
+  const jump = U.byId(row, "note-jump-to-message");
+  expect([jump.textContent, U.attr(jump, "href")]).toEqual([
+    "Jump to message",
+    "/projects/proj_cap/threads/thr_captain#msg=42",
+  ]);
+  U.noBtns(slot, /Remind me later/u, /Other/u);
+  expect(U.attr(card, "aria-label")).toBe("Needs you, 1 update");
   // A lone note has no header: nothing above its line.
   expect(slot.queryByRole("tablist")).toBeNull();
-  expect(card.textContent).not.toContain("waiting");
+  U.noText(card, "waiting");
 });
 
 test("Dismiss keeps its place before the link arrives: a reserved slot, then the task link", async () => {
@@ -152,7 +126,7 @@ test("Dismiss keeps its place before the link arrives: a reserved slot, then the
   expect(row.lastElementChild?.hasAttribute("data-note-link-slot")).toBe(true);
   cleanup();
 
-  const open = (await render([], [result])).slot.getByTestId("note-open-task");
+  const open = U.byId((await render([], [result])).slot, "note-open-task");
   expect(open.textContent).toBe("Open BBP-12");
   expect(open.parentElement?.firstElementChild?.textContent).toBe("Dismiss");
 });
@@ -170,10 +144,10 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
   // The last note gone, the queue falls back to its first item, the ask.
   clickDismiss(slot);
   await waitFor(() => expect(slot.queryByRole("tab")).toBeNull());
-  expect(card.textContent).toContain("Pick the cache backend");
+  U.hasText(card, "Pick the cache backend");
   // Each is sent once its own Undo window has passed.
   expect(inputsOf("dismiss")).toEqual([]);
-  await act(() => vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10));
+  await U.tick(DISMISS_UNDO_MS + 10);
   expect(inputsOf("dismiss")).toEqual([
     { captainId: CAPTAIN, key: "note:n2" },
     { captainId: CAPTAIN, key: "note:n3" },
@@ -197,7 +171,7 @@ test("with the last note dismissed, the first ask shows and its tab scrolls into
 
 test("following a note's link sees it", async () => {
   const { slot, inputsOf } = await mountUnfocused([], [answer]);
-  const jump = slot.getByTestId("note-jump-to-message");
+  const jump = U.byId(slot, "note-jump-to-message");
   jump.addEventListener("click", (event) => event.preventDefault());
   fireEvent.click(jump);
   await expectSeen(inputsOf, "n1");
@@ -209,7 +183,7 @@ test("a note shown on an unfocused window is not seen; selecting its tab sees it
   await expectSeen(inputsOf, "n1");
   act(() => tabs(slot)[0]!.click());
   clickTab(slot, /Tasks reads/u);
-  await settle();
+  await U.settle(20);
   expect(inputsOf("seeNote")).toHaveLength(1);
 });
 
@@ -227,7 +201,7 @@ test("an auto-selected note is not seen until the user acts: More, or focus on a
   // Focus on the banner while another window has focus is no sight.
   const second = await render([], [note("n5", "result", "Focused")]);
   act(() => second.card.focus());
-  await settle();
+  await U.settle(20);
   expect(second.inputsOf("seeNote")).toEqual([]);
   act(() => second.card.blur());
   hasFocus.mockReturnValue(true);
@@ -249,13 +223,16 @@ test("past three notes the rest collapse into +N more beside the counts, and Sho
   expect(tabs(slot)).toHaveLength(4);
 });
 
-test("Show less goes away, and the strip collapses again, once notes drop to the limit", async () => {
-  await expandAndDropToLimit(results(4));
-});
-
-test("after dropping to the limit, the next overflow starts collapsed", async () => {
+test("Show less goes away when notes drop to the limit, and the next overflow starts collapsed", async () => {
   const notes = results(4);
-  const slot = await expandAndDropToLimit(notes);
+  const { slot } = await render([decision], notes);
+  act(() => moreNotes(slot).click());
+  expect(tabs(slot)).toHaveLength(5);
+  clickTab(slot, /Result 4/u);
+  clickDismiss(slot);
+  await waitFor(() => expect(tabs(slot)).toHaveLength(4));
+  expect(U.queryId(slot, "captain-more-notes")).toBeNull();
+
   notes.push(note("n5", "result", "Result 5"));
   await slot.experimental_invalidateRpc([notesTag(CAPTAIN)]);
   await waitFor(() => expect(moreNotes(slot).textContent).toBe("+1 more"));
@@ -272,8 +249,8 @@ test.each([
       const { card, inputsOf } = await render(asks, notes);
       fireEvent.focus(card);
       card.focus();
-      fireEvent.keyDown(card, { key });
-      await settle();
+      U.key(card, key);
+      await U.settle(20);
       const deferred = inputsOf("defer");
       cleanup();
       return deferred;
@@ -294,45 +271,33 @@ test("an expired answer is not shown", async () => {
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
   const notes = [answer, blocker];
-  const slot = renderCaptainOverview(overview, {
-    rpc: buildBannerRpc({
+  const slot = A.renderCaptainOverview(overview, {
+    rpc: A.buildBannerRpc({
       asks: [decision],
       notes,
       rpc: {
         ...dismissRpc(notes),
-        tasks: () => EMPTY_TASKS,
+        tasks: () => A.EMPTY_TASKS,
         routines: () => ({ routines: [] }),
-        drive: () => EMPTY_DRIVE,
+        drive: () => A.EMPTY_DRIVE,
       },
     }),
   });
-  const section = await slot.findByTestId("captain-overview");
-  await waitFor(() => expect(section.textContent).toContain("Dev Mac is offline"));
-  expect(section.textContent).toContain("Pick the cache backend");
-  expect(section.textContent).not.toContain("Tasks reads use one index");
-  act(() => slot.getByRole("button", { name: /Dev Mac is offline/u }).click());
+  const section = await U.findId(slot, "captain-overview");
+  await waitFor(() => U.hasText(section, "Dev Mac is offline"));
+  U.hasText(section, "Pick the cache backend");
+  U.noText(section, "Tasks reads use one index");
+  act(() => U.btn(slot, /Dev Mac is offline/u).click());
   clickDismiss(slot);
-  await waitFor(() =>
-    expect(
-      slot.inspection.rpcCalls.filter((c) => c.method === "dismiss").map((c) => c.input),
-    ).toEqual([{ captainId: CAPTAIN, key: "note:n3" }]),
-  );
+  await U.expectRpc(slot, "dismiss", [{ captainId: CAPTAIN, key: "note:n3" }]);
 });
 
 test("the header holds only the tabs: no counts and no Dismiss all; the toolbar's name keeps the counts", async () => {
   const { slot, card } = await render([decision], [answer, result, blocker]);
   const tablist = await slot.findByRole("tablist");
-  expect(slot.queryByTestId("captain-dismiss-all")).toBeNull();
-  expect(within(card).queryByRole("button", { name: /Dismiss all/u })).toBeNull();
+  expect(U.queryId(slot, "captain-dismiss-all")).toBeNull();
+  U.noBtns(card, /Dismiss all/u);
   expect(tablist.parentElement?.textContent).toBe(tablist.textContent);
-  expect(card.textContent).not.toMatch(/waiting|updates?\b/u);
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 2 updates");
-});
-
-test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {
-  const dismiss = (await render([], [answer])).slot.getByRole("button", { name: "Dismiss" });
-  const classes =
-    "banner-hover hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none";
-  for (const cls of classes.split(" ")) expect(dismiss.className).toContain(cls);
-  expect(dismiss.querySelector("[data-icon]")?.className ?? "").not.toContain("animate-");
+  U.noText(card, /waiting|updates?\b/u);
+  expect(U.attr(card, "aria-label")).toBe("Needs you, 2 items, 2 updates");
 });

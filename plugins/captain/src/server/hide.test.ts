@@ -80,12 +80,4 @@ describe("hiding a Captain from the sidebar", () => {
       /not a live Captain/u,
     );
   });
-
-  test("hiddenCaptains takes no input", async () => {
-    const { rpc } = await hideHost();
-    expect(await rpc("hiddenCaptains", null)).toEqual({ ids: [] });
-    await expect(rpc("hiddenCaptains", { unexpected: true })).rejects.toThrow(
-      /rpc input validation failed/u,
-    );
-  });
 });

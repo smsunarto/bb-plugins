@@ -2,12 +2,19 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createIssues, DETACHED } from "./issues.ts";
 import { openStore } from "./store.ts";
-import { captainSession, deferred } from "../../test/test-host.ts";
+import {
+  captainSession,
+  deferred,
+  expectCliOk,
+  expectOne as only,
+  seedIssueThread,
+  taskCalls,
+} from "../../test/test-host.ts";
 
 const HEAD = "c".repeat(40);
 const iso = (at: number) => new Date(at).toISOString();
 const expectOne = (list: unknown[], fields: Record<string, unknown>) =>
-  expect(list).toEqual([expect.objectContaining(fields)]);
+  expect(only(list)).toMatchObject(fields);
 
 type StatusRow = {
   state: string;
@@ -35,8 +42,7 @@ async function issuesHost() {
     verdictOk: async (field: string, value: string, head?: string) => {
       const argv = ["verdict", "BBPLUGINS-1", field, value];
       if (head) argv.push("--head", head);
-      const res = await as(argv);
-      expect(res.exitCode, res.stdout).toBe(0);
+      expectCliOk(await as(argv));
     },
     expectBinding: (tid: string, fields: Record<string, unknown>) =>
       expectOne(host.server.store.issueThreadsOf([tid]), fields),
@@ -142,7 +148,7 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
     });
     comment.delivery = { state: "undeliverable", reason: "parent archived" };
     await host.server.check.pass();
-    expect((await as(["task", "show", "BBPLUGINS-1", "--json"])).exitCode).toBe(0);
+    expectCliOk(await as(["task", "show", "BBPLUGINS-1", "--json"]));
     expectOne(store.latestReports([tid]), {
       firstLine: "Blocked: need a token",
       delivery: { state: "undeliverable", reason: "parent archived" },
@@ -175,7 +181,7 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
 
     const held = deferred();
     host.crewSnapshotHold.afterCapture = held.promise;
-    const snaps = () => host.tasks.calls.filter((c) => c.method === "crewSnapshot").length;
+    const snaps = () => taskCalls(host, "crewSnapshot").length;
     const before = snaps();
     const pending = host.server.issues.read(["thr_side"]);
     await vi.waitFor(() => expect(snaps()).toBe(before + 1));
@@ -230,13 +236,9 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
       { taskId: "task_1", taskKey: "BBP-1" },
       { threadId: "thr_crew", presetName: "Captain Implement · 1", liveStatus: "idle" },
     ];
-    store.bindIssueThread({
+    seedIssueThread(store, "thr_captain", {
       ...shared,
       ...ref,
-      captainId: "thr_captain",
-      role: "implement",
-      rung: 1,
-      source: "dispatch",
       attachedAt: 10,
       updatedAt: 10,
     });

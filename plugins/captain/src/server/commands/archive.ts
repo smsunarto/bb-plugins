@@ -1,7 +1,7 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { actingFor } from "../caller.ts";
-import { guard, render, type Item } from "../output.ts";
+import { render, type Item } from "../output.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
 
@@ -12,38 +12,36 @@ export function archiveCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Release the crew with notifications off, then archive the Captain",
     options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
-    run(input, ctx) {
+    async run(input, ctx) {
       const json = input.options.json;
-      return guard("captain archive", json, async () => {
-        const address = input.options.captain?.trim();
-        const done = address === undefined ? null : deps.store.captain(address);
-        if (done !== null && done.archivedAt !== null) {
-          return render(
-            [{ id: done.threadId, ok: true, state: "archived", detail: done.name }],
-            json,
-          );
-        }
-        const { captain } = await actingFor(deps, ctx, { captain: address });
-        return deps.store.withArchive(captain.threadId, async () => {
-          const items = await releaseCrew(deps, captain.threadId);
-          if (items.some((item) => !item.ok)) {
-            items.push({
-              id: captain.threadId,
-              ok: false,
-              state: "refused",
-              blockers: [{ reason: "some crew were not released", fix: "bb captain archive" }],
-            });
-            return render(items, json);
-          }
-          const thread = await deps.bb.sdk.threads.get({ threadId: captain.threadId });
-          if (thread.archivedAt === null)
-            await deps.bb.sdk.threads.archive({ threadId: captain.threadId });
-          deps.registry.archive(captain.threadId, deps.now());
-          deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
-          refreshIcon(deps, captain.threadId);
-          items.push({ id: captain.threadId, ok: true, state: "archived", detail: captain.name });
+      const address = input.options.captain?.trim();
+      const done = address === undefined ? null : deps.store.captain(address);
+      if (done !== null && done.archivedAt !== null) {
+        return render(
+          [{ id: done.threadId, ok: true, state: "archived", detail: done.name }],
+          json,
+        );
+      }
+      const { captain } = await actingFor(deps, ctx, { captain: address });
+      return deps.store.withArchive(captain.threadId, async () => {
+        const items = await releaseCrew(deps, captain.threadId);
+        if (items.some((item) => !item.ok)) {
+          items.push({
+            id: captain.threadId,
+            ok: false,
+            state: "refused",
+            blockers: [{ reason: "some crew were not released", fix: "bb captain archive" }],
+          });
           return render(items, json);
-        });
+        }
+        const thread = await deps.bb.sdk.threads.get({ threadId: captain.threadId });
+        if (thread.archivedAt === null)
+          await deps.bb.sdk.threads.archive({ threadId: captain.threadId });
+        deps.registry.archive(captain.threadId, deps.now());
+        deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
+        refreshIcon(deps, captain.threadId);
+        items.push({ id: captain.threadId, ok: true, state: "archived", detail: captain.name });
+        return render(items, json);
       });
     },
   });

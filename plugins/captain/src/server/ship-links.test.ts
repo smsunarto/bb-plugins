@@ -14,7 +14,7 @@ import {
   type ShipPullRequest,
   type ShipReviewResult,
 } from "../contract/ship.ts";
-import { EMPTY_CHECKS, parseExactHeadPullRequest, type ShipDataProvider } from "./ship-data.ts";
+import { parseExactHeadPullRequest, type ShipDataProvider } from "./ship-data.ts";
 import {
   extractCompletedTimelineTurns,
   matchesAskMessage,
@@ -26,8 +26,10 @@ import { MESSAGE_SEQ_NONE, visibleMessageSeq } from "./store.ts";
 import {
   captainSession,
   deferred,
-  makeCompare,
+  expectCliOk,
   makeShipProvider,
+  makeShipSummary,
+  timelineTurnRows,
   writeDrive,
 } from "../../test/test-host.ts";
 
@@ -108,10 +110,8 @@ const sys = (turnId: string | null, seq: number, at: number, systemKind: string,
   row(`root:sys_${seq}`, "system", turnId, seq, at, { systemKind, status: null, ...x });
 const work = (turnId: string, seq: number, at: number, x?: Extra) =>
   row(`root:work_${seq}`, "work", turnId, seq, at, { status: "completed", ...x });
-const turn = (id: string, seq: number, start: number, end: number, text: string, x?: Extra) => [
-  turnRow(id, seq - 2, start, end, x),
-  msg(id, seq, end - 10, text),
-];
+const turn = (id: string, seq: number, start: number, end: number, text: string, x?: Extra) =>
+  timelineTurnRows(id, seq, start, end, text, x ? { turnExtra: x } : {});
 const scLink = (p: Partial<Parameters<typeof buildSourceControlLink>[0]>) =>
   buildSourceControlLink({
     path: "pr",
@@ -158,9 +158,7 @@ async function shipAskSession(
     environmentBranchName: opts.branch ?? `scott/${key.toLowerCase()}`,
   });
   host.attach(task.id, impl.id, "Implement");
-  expect(
-    (await as(["verdict", key, "review", "passed", "--head", HEAD, "--ship", "--json"])).exitCode,
-  ).toBe(0);
+  expectCliOk(await as(["verdict", key, "review", "passed", "--head", HEAD, "--ship", "--json"]));
   const ask = host.server.store.ask("a1")!;
   const timelineCalls = () =>
     host.sdkCalls<{ includeNestedRows?: string; signal?: AbortSignal }>("threads.timeline");
@@ -181,10 +179,11 @@ async function shipAskSession(
         summary,
       }),
     idle: (lastAssistantText?: string) =>
-      host.harness.behavior.emitThreadEvent("thread.idle", {
-        thread: { id: captainId, parentThreadId: null },
-        ...(lastAssistantText !== undefined && { lastAssistantText }),
-      } as never),
+      host.emitThread(
+        "thread.idle",
+        { id: captainId, parentThreadId: null },
+        lastAssistantText === undefined ? undefined : { lastAssistantText },
+      ),
     setRows: (rows: Row[]) => host.timelines.set(captainId, { rows }),
     pushRows: (...rows: Row[]) => host.timelines.get(captainId)!.rows.push(...rows),
     askSeq: () => host.server.store.ask("a1")?.messageSeq,
@@ -296,40 +295,18 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     expect(threadMessageUrl(null, "thr_cap1", 0)).toBe("/threads/thr_cap1#msg=0");
     expect(taskDetailUrl("BBP/185#1")).toBe("/plugins/scott-tasks/tasks/task/BBP%2F185%231");
 
-    const {
-      mergeBase: _m,
-      commits: _c,
-      files: _f,
-      ...stats
-    } = makeCompare(HEAD, { mergeBase: MERGE_BASE, commits: [] });
-    const shared = {
-      ...stats,
-      path: "direct" as const,
-      head: HEAD,
-      targetBranch: "main",
-      repo: "owner/repo/../../settings",
-      pr: null,
-      verdict: "passed" as const,
-      reviewRounds: 1,
-      checks: EMPTY_CHECKS,
-      checksCapturedAt: null,
-      checksStale: false,
-      headMoved: null,
-      unavailableReason: null,
-      diffAvailable: true,
-    };
-    const summary = {
-      ...shared,
+    const summary = makeShipSummary(HEAD, {
       mergeBase: MERGE_BASE,
+      repo: "owner/repo/../../settings",
       crewBranch: "scott/fix",
-      note: null,
       commits: [],
       files: [],
-    };
+    });
+    const { mergeBase: _m, note: _n, commits: _c, files: _f, ...previewBase } = summary;
     expect(shipSummarySchema.safeParse(summary).success).toBe(false);
-    expect(shipPreviewSchema.safeParse({ ...shared, commitCount: 0, fileCount: 0 }).success).toBe(
-      false,
-    );
+    expect(
+      shipPreviewSchema.safeParse({ ...previewBase, commitCount: 0, fileCount: 0 }).success,
+    ).toBe(false);
 
     const pr: ShipPullRequest = { ...SAMPLE_PR, number: 300, url: prUrl(300) };
     expect(scLink({ pr })).toEqual(changeLink(`gh:${REPO}:smsunarto:scott/bbp-185`, "PR #300"));
@@ -384,14 +361,14 @@ describe("timeline-based message resolution", () => {
   const subMsg = (seq: number, at: number, text: string) => msg("turn_sub", seq, at, text);
   const errW = (seq: number, at: number) => work("turn_1", seq, at, { status: "error" });
   const failed = [
-    turnRow("turn_err", 10, 1_010, 1_100, { status: "error" }),
-    msg("turn_err", 11, 1_050, "Starting BBP-185 presentation..."),
+    ...timelineTurnRows("turn_err", 11, 1_010, 1_100, "Starting BBP-185 presentation...", {
+      status: "error",
+    }),
     sys("turn_err", 12, 1_100, "error", { status: "error" }),
   ];
-  const interrupted = [
-    turnRow("turn_int", 15, 1_110, 1_200, { status: "interrupted" }),
-    msg("turn_int", 16, 1_150, "Partial BBP-185"),
-  ];
+  const interrupted = timelineTurnRows("turn_int", 16, 1_110, 1_200, "Partial BBP-185", {
+    status: "interrupted",
+  });
   const pending = [
     work("turn_pend", 20, 1_250, { status: "pending" }),
     msg("turn_pend", 21, 1_260, "Streaming BBP-185"),

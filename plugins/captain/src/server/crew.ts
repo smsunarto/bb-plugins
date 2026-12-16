@@ -14,7 +14,7 @@ import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, parseRole, ROLE_SPECS, roleOfPreset, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import { TasksError, type TasksTask } from "./tasks-client.ts";
+import { TasksError, tasksFor, type TasksTask } from "./tasks-client.ts";
 
 /**
  * A Captain's crew is bb's children of the Captain thread, nothing more. This
@@ -355,7 +355,7 @@ export async function resolveTask(
 ): Promise<{ task: TasksTask } | { blocker: Blocker }> {
   const fail = (reason: string, fix: string) => ({ blocker: { reason, fix } });
   const key = address.trim().toUpperCase();
-  const client = deps.tasks.forCaptain?.(captain.threadId) ?? deps.tasks;
+  const client = tasksFor(deps.tasks, captain.threadId);
   if (issue !== undefined && (!z.uuid().safeParse(issue).success || issue !== issue.toLowerCase()))
     return fail("invalid --issue UUID", "use the canonical issue UUID");
   if (!key && issue === undefined)

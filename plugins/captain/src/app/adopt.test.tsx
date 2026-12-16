@@ -1,16 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { captainContract, type AdoptOptions, type AdoptResult } from "../contract/rpc.ts";
-import { adoptItem, adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
+import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
+import { adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, ui: U } = A;
-Element.prototype.scrollIntoView ??= () => {};
-Element.prototype.hasPointerCapture ??= () => false;
-Element.prototype.releasePointerCapture ??= () => {};
-
 const { adoptOverlay: overlay, adoptAction: registration } = await A.loadCaptainSlots();
 
 afterEach(() => {
@@ -50,6 +45,9 @@ test("hidden with no live Captain and on a Captain; disabled on crew on a task a
     disabled: true,
     detail: "Already a Captain's crew",
   });
+  expect(
+    item(target({ parentThreadId: CAPTAIN }), data({ thr_side: CAPTAIN }, [CAPTAIN, "thr_b"])),
+  ).toMatchObject({ detail: "Move to another Captain" });
   expect(item(target({ archivedAt: 1 }), data())).toMatchObject({ disabled: true });
   // A Captain's child on no task, such as a half-finished adopt, can be adopted.
   expect(
@@ -90,15 +88,21 @@ const adopted: AdoptResult = {
 type State = { options: AdoptOptions; adopt?: (input: unknown) => unknown };
 
 function render(state: State = { options: base }) {
-  const slot = renderSlot(overlay, {} as never, {
-    experimental_rpcContract: captainContract,
-    rpc: {
-      adoptOptions: () => state.options,
-      adopt: (input: unknown) => (state.adopt === undefined ? adopted : state.adopt(input)),
-    } as never,
-  });
-  const calls = slot.inspection.rpcCalls;
-  return { slot, calls, adoptInput: () => calls.find((c) => c.method === "adopt")?.input };
+  const slot = A.renderCaptainSlot(
+    overlay,
+    {},
+    {
+      rpc: {
+        adoptOptions: () => state.options,
+        adopt: (input: unknown) => (state.adopt === undefined ? adopted : state.adopt(input)),
+      },
+    },
+  );
+  return {
+    slot,
+    calls: slot.inspection.rpcCalls,
+    adoptInput: () => U.inputsOf(slot, "adopt")[0],
+  };
 }
 
 type Slot = ReturnType<typeof render>["slot"];
@@ -108,11 +112,11 @@ const open = async (slot: Slot, threadId = "thr_side") => (
 );
 /** Open a picker by its label and choose the option with this name. */
 async function choose(slot: Slot, label: string, option: string | RegExp) {
-  U.openTrigger(slot.getByLabelText(label));
+  U.openTrigger(U.field(slot, label));
   fireEvent.click(await slot.findByRole("option", { name: option }));
   await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
 }
-const titleValue = (slot: Slot) => (slot.getByLabelText("Title") as HTMLInputElement).value;
+const titleValue = (slot: Slot) => U.field(slot, "Title").value;
 const close = (slot: Slot) => act(() => U.clickBtn(slot, /Cancel|Done/u));
 
 test("the overlay reads nothing until the action opens it", async () => {
@@ -136,9 +140,7 @@ test("defaults to a new task from the title as Implement; names Captain without 
   await slot.findByText(/Adopted into Plugins as Implement on BBP-2 \(new task\)/u);
   expect(slot.getByText("It gets its brief with the Captain's next message.")).toBeTruthy();
   U.noText(dialog, "contract");
-  expect(U.attr(slot.getByRole("link", { name: "Open BBP-2" }), "href")).toBe(
-    "/plugins/scott-tasks/tasks/task/BBP-2",
-  );
+  expect(U.attr(U.link(slot, "Open BBP-2"), "href")).toBe("/plugins/scott-tasks/tasks/task/BBP-2");
   expect(U.btn(slot, "Open Captain")).not.toBeNull();
   expect(adoptInput()).toEqual({
     captainId: CAPTAIN,
@@ -262,7 +264,7 @@ test("a title over the limit is clamped, so Adopt sends a valid one", async () =
 
 test("each open reads fresh options: a renamed thread's new title reaches the field", async () => {
   const state: State = { options: base };
-  const { slot, calls } = render(state);
+  const { slot } = render(state);
   await open(slot);
   close(slot);
   await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
@@ -270,7 +272,7 @@ test("each open reads fresh options: a renamed thread's new title reaches the fi
   state.options = { ...base, thread: { ...base.thread, title: "Stop the flicker on resize" } };
   await open(slot);
   expect(titleValue(slot)).toBe("Stop the flicker on resize");
-  expect(calls.filter((c) => c.method === "adoptOptions")).toHaveLength(2);
+  expect(U.inputsOf(slot, "adoptOptions")).toHaveLength(2);
 });
 
 test("the CLI's adopt detail reads as what happens next", () => {
@@ -301,7 +303,7 @@ test("crew of another Captain: the dialog says so and its button moves the threa
   act(() => openAdopt("thr_side"));
   // It starts on the other Captain, never the one it is crew of.
   const move = await U.findBtn(slot, "Move to Rampage");
-  expect(slot.getByTestId("captain-adopt-move").textContent).toBe(
+  expect(U.byId(slot, "captain-adopt-move").textContent).toBe(
     "Plugins has this thread now. Adopting moves it to Rampage.",
   );
   fireEvent.click(move);
@@ -312,21 +314,9 @@ test("crew of another Captain: the dialog says so and its button moves the threa
 test("the optional goal goes with the adopt, trimmed, and is left out when empty", async () => {
   const { slot, adoptInput } = render();
   await open(slot);
-  U.change(
-    slot.getByLabelText("What should the Captain do with this?"),
-    "  Finish the fix and open a PR  ",
-  );
+  U.setField(slot, "What should the Captain do with this?", "  Finish the fix and open a PR  ");
   U.clickBtn(slot, "Adopt");
   await slot.findByText(/Adopted into Plugins/u);
   expect(adoptInput()).toMatchObject({ goal: "Finish the fix and open a PR" });
   expect(adoptInput()).not.toHaveProperty("moveFrom");
-});
-
-test("the menu item moves crew when another Captain is live, and stays disabled with one", () => {
-  const thread = target({ parentThreadId: CAPTAIN });
-  const crewOf = { thr_side: CAPTAIN };
-  expect(adoptItem({ thread, data: data(crewOf, [CAPTAIN]) })).toMatchObject({ disabled: true });
-  expect(adoptItem({ thread, data: data(crewOf, [CAPTAIN, "thr_b"]) })).toMatchObject({
-    detail: "Move to another Captain",
-  });
 });

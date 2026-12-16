@@ -4,13 +4,12 @@
  * in place of answer buttons. Ordering, collapse and expiry are the contract's
  * (`contract/queue.ts`).
  */
-import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { cn } from "@bb-plugins/ui/utils";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
 import { buildReviewLink } from "../contract/ship.ts";
 import { DismissButton } from "./banner-dismiss.tsx";
+import { useCaptainMutation } from "./rpc-hooks.ts";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 
 /**
@@ -23,14 +22,10 @@ export function useDismissNote(
   setError: (value: string | null) => void,
   onDismissed?: (noteId: string) => void,
 ) {
-  const dismiss = useRpcMutation({
-    contract: captainContract,
-    method: "dismiss",
-    optimistic({ key }, cache) {
-      cache.update("notes", { captainId }, (current) => ({
-        items: current.items.filter((item) => item.key !== key),
-      }));
-    },
+  const dismiss = useCaptainMutation("dismiss", ({ key }, cache) => {
+    cache.update("notes", { captainId }, (current) => ({
+      items: current.items.filter((item) => item.key !== key),
+    }));
   });
   return (noteId: string) => {
     onDismissed?.(noteId);
@@ -50,7 +45,7 @@ export function useDismissNote(
  * looking at is not seen. Blockers never expire, so they are never marked.
  */
 export function useSeeNote(captainId: string): (item: QueueItem | undefined) => void {
-  const { mutate } = useRpcMutation({ contract: captainContract, method: "seeNote" });
+  const { mutate } = useCaptainMutation("seeNote");
   const sent = useRef(new Set<string>());
   return useCallback(
     (item: QueueItem | undefined) => {
@@ -125,7 +120,6 @@ export function NoteFooter({
       ) : (
         <ReviewLinkItem
           review={link}
-          edge="inline"
           className="max-sm:w-full max-sm:justify-center"
           label="Jump to message"
           testId={link.kind === "message" ? "note-jump-to-message" : "note-open-task"}

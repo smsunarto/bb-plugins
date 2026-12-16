@@ -4,6 +4,7 @@ import {
   type BbPluginApi,
   type PluginCliContext,
 } from "@get-bb/plugin-sdk";
+import { errorMessage } from "./deadline.ts";
 import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import type { Captain, Registry } from "./registry.ts";
@@ -169,29 +170,15 @@ async function callerHostId(bb: Pick<BbPluginApi, "sdk">, ctx: PluginCliContext)
 
 const FILE_TOO_LARGE_RE = /HTTP 413|exceeds the \d+\s*MB limit/iu;
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 async function readLocalCallerFile(absolute: string, maxBytes: number): Promise<string> {
-  if (Number.isFinite(maxBytes)) {
-    let size: number;
-    try {
-      size = (await stat(absolute)).size;
-    } catch (error) {
-      refuseWith(
-        `could not read ${absolute}: ${errorMessage(error)}`,
-        "check the path on the calling machine",
-      );
-    }
-    if (size > maxBytes) {
-      refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
-    }
-  }
   let buf: Buffer;
   try {
+    if (Number.isFinite(maxBytes) && (await stat(absolute)).size > maxBytes) {
+      refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
+    }
     buf = await readFile(absolute);
   } catch (error) {
+    if (error instanceof Refusal) throw error;
     refuseWith(
       `could not read ${absolute}: ${errorMessage(error)}`,
       "check the path on the calling machine",

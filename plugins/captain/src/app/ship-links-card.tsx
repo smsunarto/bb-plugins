@@ -72,15 +72,6 @@ function SourceControlLinkItem(props: { sourceControl: ShipSourceControlLink; is
   );
 }
 
-/** Where the link sits in its row: first, last after other content, or between controls. */
-export type ReviewLinkEdge = "start" | "end" | "inline";
-
-const EDGE_CLASS: Record<ReviewLinkEdge, string | undefined> = {
-  start: "-ml-1.5 max-sm:-ml-1",
-  end: "ml-auto -mr-1.5 max-sm:-mr-1",
-  inline: undefined,
-};
-
 /** Where a review link goes, the icon that says so, and its default tooltip. */
 function reviewDestination(review: ShipReviewLink): {
   href: string;
@@ -128,28 +119,17 @@ function ReviewAnchor(props: {
 
 /**
  * Jump to the Captain's message, or open the task when no message is known,
- * as banner notes show it: notes pass their own label and test id. `edge`
- * pulls a link at the row's start or end flush with the text; an `inline`
- * link keeps the row's gap on both sides.
+ * as banner notes show it: notes pass their own label and test id.
  */
 export function ReviewLinkItem(props: {
   review: ShipReviewLink;
-  edge: ReviewLinkEdge;
-  label?: string;
-  testId?: string;
+  label: string;
+  testId: string;
   title?: string;
   className?: string;
   onClick?: () => void;
 }) {
-  const {
-    review,
-    edge,
-    label = "Jump to review",
-    testId = "ship-jump-to-review",
-    title,
-    className,
-    onClick,
-  } = props;
+  const { review, label, testId, title, className, onClick } = props;
   return (
     <ReviewAnchor
       review={review}
@@ -158,7 +138,6 @@ export function ReviewLinkItem(props: {
       onClick={onClick}
       className={cn(
         BANNER_ACTION,
-        EDGE_CLASS[edge],
         className,
         "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
       )}

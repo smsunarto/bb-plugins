@@ -1,7 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { normalizeIconName } from "../contract/icon.ts";
 import { iconTag } from "../contract/rpc.ts";
-import { captainSession } from "../../test/test-host.ts";
+import {
+  captainSession,
+  expectCliOk,
+  expectCliRefused,
+  firstResult,
+} from "../../test/test-host.ts";
 
 /** The smallest valid PNG: one transparent pixel. */
 const PNG = Buffer.from(
@@ -29,16 +34,13 @@ async function iconHost() {
     ...s,
     cli,
     cliOk: async (argv: string[], match: Record<string, unknown>) => {
-      const { result, json } = await cli(argv);
-      expect(result.exitCode).toBe(0);
-      expect(json.results[0]).toMatchObject(match);
+      const { result } = await cli(argv);
+      expectCliOk(result);
+      expect(firstResult(result)).toMatchObject(match);
       return result;
     },
-    cliFail: async (argv: string[], stderrNeedle?: string) => {
-      const { result } = await cli(argv);
-      expect(result.exitCode).toBe(1);
-      if (stderrNeedle) expect(result.stderr).toContain(stderrNeedle);
-    },
+    cliFail: async (argv: string[], ...snips: string[]) =>
+      expectCliRefused((await cli(argv)).result, ...snips),
     icons,
     setIcon: (icon: unknown) => s.rpc("setIcon", { captainId: s.captainId, icon }),
     expectIcon: async (expected: unknown) =>
@@ -47,8 +49,9 @@ async function iconHost() {
 }
 
 describe("a Captain's sidebar icon", () => {
-  test("is the default glyph until set; every other key gets null, never a missing entry", async () => {
+  test("is the default glyph until set; every other key gets null, never a missing entry, and title is name alone", async () => {
     const { host, captainId, icons } = await iconHost();
+    expect(host.threads.get(captainId)?.title).toBe("Plugins");
     host.addThread({ id: "thr_other" });
     // bb's keyed read fails the whole batch when a key is missing from the answer.
     expect(await icons([captainId, "thr_other", "thr_missing"])).toEqual({
@@ -101,11 +104,17 @@ describe("a Captain's sidebar icon", () => {
     await cliFail(["Star", "--clear"]);
   });
 
-  test("settings stores the PNG it made, and refuses any other image", async () => {
+  test("settings stores canonical base64 for the validated PNG, and refuses any other image", async () => {
     const { setIcon, expectIcon, invalidations, captainId } = await iconHost();
-    const before = invalidations().length;
-    expect(await setIcon({ kind: "image", src: PNG_URL })).toEqual({ kind: "image", src: PNG_URL });
-    expect(invalidations().slice(before)).toContain(iconTag(captainId));
+    const canonical = { kind: "image", src: PNG_URL };
+    for (const src of [PNG_URL, PNG_URL.replace(/=+$/u, "")]) {
+      await setIcon(null);
+      await expectIcon({ kind: "default" });
+      const before = invalidations().length;
+      expect(await setIcon({ kind: "image", src })).toEqual(canonical);
+      expect(invalidations().slice(before)).toContain(iconTag(captainId));
+      await expectIcon(canonical);
+    }
 
     // Cut short: no closing IEND chunk.
     const truncated = PNG.subarray(0, -12);
@@ -123,11 +132,11 @@ describe("a Captain's sidebar icon", () => {
     for (const type of ["jpeg", "gif", "webp", "svg+xml"]) {
       await expect(setIcon({ kind: "image", src: pngUrl(PNG, type) })).rejects.toThrow();
     }
-    await expectIcon({ kind: "image", src: PNG_URL });
+    await expectIcon(canonical);
   });
 
-  test("a stored row that fails the contract reads as the default glyph, not an error", async () => {
-    const { host, expectIcon, rpc, captainId } = await iconHost();
+  test("captainIcons falls back to default for invalid stored rows and lists each live Captain's set icon", async () => {
+    const { host, setIcon, expectIcon, rpc, captainId } = await iconHost();
     for (const bad of [
       { kind: "image", src: pngUrl(Buffer.from("<svg/>"), "svg+xml") },
       { kind: "icon", name: "not a name" },
@@ -138,17 +147,6 @@ describe("a Captain's sidebar icon", () => {
     expect(await rpc("captainIcons")).toEqual({
       captains: [{ threadId: captainId, name: "Plugins", icon: { kind: "default" } }],
     });
-  });
-
-  test("settings stores canonical base64 for the validated PNG bytes", async () => {
-    const { setIcon, expectIcon } = await iconHost();
-    const canonical = { kind: "image", src: PNG_URL };
-    expect(await setIcon({ ...canonical, src: PNG_URL.replace(/=+$/u, "") })).toEqual(canonical);
-    await expectIcon(canonical);
-  });
-
-  test("settings lists each live Captain with its name and icon", async () => {
-    const { setIcon, rpc, captainId } = await iconHost();
     await setIcon({ kind: "icon", name: "Brain" });
     expect(await rpc("captainIcons")).toEqual({
       captains: [{ threadId: captainId, name: "Plugins", icon: { kind: "icon", name: "Brain" } }],
@@ -172,10 +170,5 @@ describe("a Captain's sidebar icon", () => {
     await expectIcon(null);
     // The row is gone, not just hidden: the store reads the default for it.
     expect(host.server.store.captainIcon(captainId)).toEqual({ kind: "default" });
-  });
-
-  test("a new Captain is titled with its name alone", async () => {
-    const { host, captainId } = await iconHost();
-    expect(host.threads.get(captainId)?.title).toBe("Plugins");
   });
 });

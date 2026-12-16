@@ -1,7 +1,14 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { captainSession, queuedRow, writeDrive, type CaptainHost } from "../../test/test-host.ts";
+import {
+  captainSession,
+  fireRoutine as fireCaptainRoutine,
+  queuedRow,
+  seedIssueThread,
+  writeDrive,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 import {
   excludedEntry,
   migratedEntry,
@@ -26,8 +33,16 @@ const routineOf = (host: CaptainHost) =>
   host.server.store.allRoutines().find((r) => r.automationId)!;
 const fireRoutine = (host: CaptainHost) => {
   const r = routineOf(host);
-  return host.server.routines.fire(r.id, { automationId: r.automationId!, runId: null });
+  return fireCaptainRoutine(host, r.id, r.automationId!);
 };
+const exportTask = (
+  id: string,
+  taskKey: string,
+  projectKey: string,
+  title: string,
+  status = "todo",
+  aliases: string[] = [],
+) => ({ id, key: taskKey, projectKey, aliases, parentId: null, title, status });
 const sent = (host: CaptainHost, match: string, tid?: string) =>
   host.sent.filter((s) => (!tid || s.threadId === tid) && s.text.includes(match));
 
@@ -61,30 +76,31 @@ async function fixture(extra = 0) {
   sql
     .prepare("UPDATE routines SET instruction=? WHERE seq=(SELECT min(seq) FROM routines)")
     .run(original);
-  const addOwner = sql.prepare(
+  const ownerStmt = sql.prepare(
     "INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES(?,?,?,'claimed',1)",
   );
-  addOwner.run(captainId, "closed", "BBPLUGINS-2");
-  sql
-    .prepare(
-      "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state,delivery_attempts) VALUES(?,?,?,'legacy-report',1,1,'delivered',1)",
-    )
-    .run(thread, id, key);
+  const addOwner = (taskId: string, taskKey: string) => ownerStmt.run(captainId, taskId, taskKey);
+  const reportStmt = sql.prepare(
+    "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state,delivery_attempts) VALUES(?,?,?,?,1,?,'delivered',1)",
+  );
+  const addReport = (taskId: string, taskKey: string, commentId: string, at = 2) =>
+    reportStmt.run(thread, taskId, taskKey, commentId, at);
+  const addRepo = (bbId: string, projectKey: string) =>
+    host
+      .database()
+      .prepare(
+        "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,?,?)",
+      )
+      .run(captainId, bbId, projectKey);
+  addOwner("closed", "BBPLUGINS-2");
+  addReport(id, key, "legacy-report", 1);
   const others = Array.from({ length: extra }, (_, i) => host.addTask("BBPLUGINS-" + (i + 10)));
-  for (const t of others) addOwner.run(captainId, t.id, t.key);
-  const old = {
-    id,
-    key,
-    projectKey: "BBPLUGINS",
-    aliases: ["OLD-1"],
-    parentId: null,
-    title: "Rehearsal",
-    status: "todo",
-  };
+  for (const t of others) addOwner(t.id, t.key);
+  const old = exportTask(id, key, "BBPLUGINS", "Rehearsal", "todo", ["OLD-1"]);
   const page = [
     old,
-    { ...old, id: "closed", key: "BBPLUGINS-2", status: "done", aliases: [] },
-    ...others.map((t) => ({ ...old, id: t.id, key: t.key, aliases: [] })),
+    exportTask("closed", "BBPLUGINS-2", "BBPLUGINS", "Rehearsal", "done"),
+    ...others.map((t) => exportTask(t.id, t.key, "BBPLUGINS", "Rehearsal")),
   ];
   const deps = JSON.parse((await as(["migrate", "inventory", "--json"])).stdout).dependencies;
   const { raw, digest, manifest } = migrationManifest([page], [], deps);
@@ -133,6 +149,24 @@ async function fixture(extra = 0) {
     expect(read("NOTES.md")).toBe(original);
     expect(db().routines(captainId)[0]?.instruction).toBe(original);
   };
+  const patchManifest = (opts: {
+    extraPage?: Record<string, unknown>[];
+    extraTasks?: (digest: string, pageLength: number) => unknown[];
+    mutateTasks?: (tasks: any[]) => void;
+  }) => {
+    const manifest = JSON.parse(read("manifest"));
+    const page = [...JSON.parse(read("export").trim()).tasks, ...(opts.extraPage ?? [])];
+    const updated = migrationManifest([page], [], manifest.dependencies);
+    for (const t of manifest.tasks)
+      if (t.status === "excluded") t.archiveLocator.exportDigest = updated.digest;
+    opts.mutateTasks?.(manifest.tasks);
+    updated.manifest.tasks = [
+      ...manifest.tasks,
+      ...(opts.extraTasks?.(updated.digest, page.length) ?? []),
+    ];
+    writeFileSync(path("manifest"), JSON.stringify(updated.manifest));
+    writeFileSync(path("export"), updated.raw);
+  };
   return {
     host,
     captainId,
@@ -149,6 +183,10 @@ async function fixture(extra = 0) {
     restore,
     path,
     read,
+    addOwner,
+    addReport,
+    addRepo,
+    patchManifest,
   };
 }
 
@@ -567,16 +605,14 @@ test("inventory flags a stale closed link read-only, then the first check clears
   const t = host.addTask("BBPLUGINS-2", { id: "closed", status: "done" });
   host.attach(t.id, threadId, "Implement");
   host.tasks.taskThreads.find((r) => r.threadId === threadId)!.liveStatus = "archived";
-  store.bindIssueThread({
+  seedIssueThread(store, captainId, {
     threadId,
     taskId: t.id,
     taskKey: t.key,
-    captainId,
     liveStatus: "idle",
     role: null,
     rung: null,
     presetName: null,
-    source: "dispatch",
     attachedAt: 1,
     updatedAt: 1,
   });
@@ -594,32 +630,16 @@ test("inventory flags a stale closed link read-only, then the first check clears
 });
 test("canary skips unbound closed-only legacy repos while still verifying bound repos", async () => {
   const f = await fixture();
-  const { host, captainId, sql, ok, path, read } = f;
-  const manifest = JSON.parse(read("manifest"));
-  const page = JSON.parse(read("export").trim()).tasks;
-  page.push({
-    id: "closed_rampage",
-    key: "RAMPAGE-1",
-    projectKey: "RAMPAGE",
-    aliases: [],
-    parentId: null,
-    title: "Closed legacy repo task",
-    status: "done",
+  const { host, captainId, ok, addRepo, patchManifest } = f;
+  patchManifest({
+    extraPage: [
+      exportTask("closed_rampage", "RAMPAGE-1", "RAMPAGE", "Closed legacy repo task", "done"),
+    ],
+    extraTasks: (digest, pageLength) => [
+      excludedEntry("closed_rampage", "RAMPAGE-1", "RAMPAGE", digest, 1, pageLength - 1),
+    ],
   });
-  const updated = migrationManifest([page], [], manifest.dependencies);
-  for (const t of manifest.tasks)
-    if (t.status === "excluded") t.archiveLocator.exportDigest = updated.digest;
-  updated.manifest.tasks = [
-    ...manifest.tasks,
-    excludedEntry("closed_rampage", "RAMPAGE-1", "RAMPAGE", updated.digest, 1, page.length - 1),
-  ];
-  writeFileSync(path("manifest"), JSON.stringify(updated.manifest));
-  writeFileSync(path("export"), updated.raw);
-  sql
-    .prepare(
-      "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,'proj_rampage','RAMPAGE')",
-    )
-    .run(captainId);
+  addRepo("proj_rampage", "RAMPAGE");
   await toV2(f);
   expect(host.server.store.captain(captainId)?.repos).toEqual([
     expect.objectContaining({
@@ -643,41 +663,26 @@ test("canary skips unbound closed-only legacy repos while still verifying bound 
 });
 test("canary fails when an unbound legacy repo still has migrated issues", async () => {
   const f = await fixture();
-  const { host, captainId, run } = f;
+  const { run, addRepo } = f;
   await toV2(f);
-  host
-    .database()
-    .prepare(
-      "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,'proj_rampage','BBPLUGINS')",
-    )
-    .run(captainId);
+  addRepo("proj_rampage", "BBPLUGINS");
   const res = await run("canary");
   expect(res.exitCode).not.toBe(0);
   expect(res.stdout).toContain("select one granted team");
 });
 test("canary batches team task lookups and paginated issue comment lookups, catching mismatches", async () => {
   const f = await fixture(3);
-  const { host, captainId, thread, sql, v2, db, ok, out, path, read } = f;
+  const { host, v2, db, ok, out, addOwner, addReport, addRepo, patchManifest } = f;
   const ram = v2.addTeam("RAM", "proj_rampage");
-  sql
-    .prepare(
-      "INSERT INTO captain_repos(captain_id,bb_project_id,tasks_project_key) VALUES(?,'proj_rampage','RAMPAGE')",
-    )
-    .run(captainId);
+  addRepo("proj_rampage", "RAMPAGE");
   const ram1 = host.addTask("RAMPAGE-1");
   const ram2 = host.addTask("RAMPAGE-2");
-  const addOwner = sql.prepare(
-    "INSERT INTO task_owners(captain_id,task_id,task_key,source,recorded_at) VALUES(?,?,?,'claimed',1)",
-  );
-  addOwner.run(captainId, ram1.id, ram1.key);
-  addOwner.run(captainId, ram2.id, ram2.key);
-  const addReport = sql.prepare(
-    "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state,delivery_attempts) VALUES(?,?,?,?,1,2,'delivered',1)",
-  );
+  addOwner(ram1.id, ram1.key);
+  addOwner(ram2.id, ram2.key);
   const primaryId = host.tasks.tasks[0]!.id;
-  addReport.run(thread, primaryId, key, "legacy-report-2");
-  addReport.run(thread, primaryId, key, "legacy-report-page2");
-  addReport.run(thread, ram1.id, ram1.key, "legacy-report-ram");
+  addReport(primaryId, key, "legacy-report-2");
+  addReport(primaryId, key, "legacy-report-page2");
+  addReport(ram1.id, ram1.key, "legacy-report-ram");
 
   for (const n of [100, 101, 102]) v2.tasks.push(task(n));
   const ramTask = (n: number) => ({
@@ -693,81 +698,42 @@ test("canary batches team task lookups and paginated issue comment lookups, catc
 
   // Add enough comments on uuid(3) so legacy-report-page2 lands on page 2 (limit 500).
   const baseComment = v2.comments[0]!;
-  for (let i = 0; i < 503; i++) {
-    v2.comments.push({
-      ...baseComment,
-      id: uuid(600 + i),
-      taskId: uuid(3),
-      parentId: null,
-      body: "Filler " + i,
-    });
-  }
-  const page2Comment = {
-    ...baseComment,
-    id: uuid(510),
-    taskId: uuid(3),
-    parentId: null,
-    body: "Page 2 report",
-  };
-  const ramComment = {
-    ...baseComment,
-    id: uuid(520),
-    taskId: uuid(200),
-    parentId: null,
-    body: "RAM report",
-  };
-  v2.comments.push(page2Comment, ramComment);
+  const addComment = (n: number, taskId: string, body: string) =>
+    v2.comments.push({ ...baseComment, id: uuid(n), taskId, parentId: null, body });
+  for (let i = 0; i < 503; i++) addComment(600 + i, uuid(3), "Filler " + i);
+  addComment(510, uuid(3), "Page 2 report");
+  addComment(520, uuid(200), "RAM report");
 
-  const manifest = JSON.parse(read("manifest"));
-  const page = JSON.parse(read("export").trim()).tasks;
-  page.push(
-    {
-      id: ram1.id,
-      key: ram1.key,
-      projectKey: "RAMPAGE",
-      aliases: [],
-      parentId: null,
-      title: "Ram 1",
-      status: "todo",
-    },
-    {
-      id: ram2.id,
-      key: ram2.key,
-      projectKey: "RAMPAGE",
-      aliases: [],
-      parentId: null,
-      title: "Ram 2",
-      status: "todo",
-    },
-  );
-  const updated = migrationManifest([page], [], manifest.dependencies);
-  for (const t of manifest.tasks) {
-    if (t.status === "excluded") t.archiveLocator.exportDigest = updated.digest;
-    if (t.status === "migrated" && t.legacyTaskId === primaryId) {
-      t.comments.push(
+  patchManifest({
+    extraPage: [
+      exportTask(ram1.id, ram1.key, "RAMPAGE", "Ram 1"),
+      exportTask(ram2.id, ram2.key, "RAMPAGE", "Ram 2"),
+    ],
+    mutateTasks: (tasks) => {
+      const primary = tasks.find((t) => t.status === "migrated" && t.legacyTaskId === primaryId);
+      primary?.comments.push(
         { legacyCommentId: "legacy-report-2", commentId: uuid(7), origin: "proven" },
         { legacyCommentId: "legacy-report-page2", commentId: uuid(510), origin: "proven" },
       );
-    }
-  }
-  updated.manifest.tasks = [
-    ...manifest.tasks,
-    migratedEntry(ram1.id, ram1.key, "RAMPAGE", 200, {
-      organizationId: ram.organizationId,
-      teamId: ram.teamId,
-      identifier: ramTask1.key,
-      url: ramTask1.url,
-      comments: [{ legacyCommentId: "legacy-report-ram", commentId: uuid(520), origin: "proven" }],
-    }),
-    migratedEntry(ram2.id, ram2.key, "RAMPAGE", 201, {
-      organizationId: ram.organizationId,
-      teamId: ram.teamId,
-      identifier: ramTask2.key,
-      url: ramTask2.url,
-    }),
-  ];
-  writeFileSync(path("manifest"), JSON.stringify(updated.manifest));
-  writeFileSync(path("export"), updated.raw);
+    },
+    extraTasks: () => [
+      migratedEntry(ram1.id, ram1.key, "RAMPAGE", 200, {
+        organizationId: ram.organizationId,
+        teamId: ram.teamId,
+        identifier: ramTask1.key,
+        url: ramTask1.url,
+        comments: [
+          { legacyCommentId: "legacy-report-ram", commentId: uuid(520), origin: "proven" },
+        ],
+      }),
+      migratedEntry(ram2.id, ram2.key, "RAMPAGE", 201, {
+        organizationId: ram.organizationId,
+        teamId: ram.teamId,
+        identifier: ramTask2.key,
+        url: ramTask2.url,
+      }),
+    ],
+  });
 
   await toV2(f);
   v2.calls.length = 0;
@@ -829,13 +795,14 @@ test("canary retries rate_limited responses across version, checkTeams, listTask
 
   // Fail >=3 times on read RPCs (tasks-v2 performs at most 1 internal retry per call)
   // and 1 time on version (never retried inside tasks-v2) so cutover's retry loop is exercised.
-  const remaining = new Map<string, number>([
-    ["version", 1],
-    ["v2ListTeams", 3],
-    ["v2GetStateMap", 3],
-    ["v2ListTasks", 3],
-    ["v2ListComments", 3],
-  ]);
+  const expectedHits = {
+    version: 1,
+    v2ListTeams: 3,
+    v2GetStateMap: 3,
+    v2ListTasks: 3,
+    v2ListComments: 3,
+  };
+  const remaining = new Map(Object.entries(expectedHits));
   const hit = new Map<string, number>();
   const restore = v2.intercept((method, _input, next) => {
     const left = remaining.get(method) ?? 0;
@@ -853,11 +820,7 @@ test("canary retries rate_limited responses across version, checkTeams, listTask
       reports: 1,
     });
     expect([...remaining.values()].every((n) => n === 0)).toBe(true);
-    expect(hit.get("version")).toBe(1);
-    expect(hit.get("v2ListTeams")).toBe(3);
-    expect(hit.get("v2GetStateMap")).toBe(3);
-    expect(hit.get("v2ListTasks")).toBe(3);
-    expect(hit.get("v2ListComments")).toBe(3);
+    expect(Object.fromEntries(hit)).toEqual(expectedHits);
     expect(v2.callsOf("v2GetTask")).toHaveLength(0);
     expect(v2.callsOf("v2GetComment")).toHaveLength(0);
     expect(v2.calls.every((m) => /^(version|v2Get|v2List)/u.test(m))).toBe(true);
@@ -870,28 +833,15 @@ test("recover skips deleted threads (HTTP 404), records ack, and continues to li
   const f = await fixture();
   const { host, captainId, thread, db, ok, freeze } = f;
   const ghost = "thr_ghost_captain";
-  host
-    .database()
-    .prepare(
-      "INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES(?,'Ghost','proj_plugins',1)",
-    )
-    .run(ghost);
-  host
-    .database()
-    .prepare(
-      "INSERT INTO routines(id,captain_id,name,instruction,schedule,automation_id,created_at,updated_at) VALUES('r_ghost',?,'Ghost sweep','sweep','{\"cron\":\"0 9 * * *\",\"timezone\":\"UTC\"}','auto_ghost',1,1)",
-    )
-    .run(ghost);
+  host.database().exec(`
+    INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES('${ghost}','Ghost','proj_plugins',1);
+    INSERT INTO routines(id,captain_id,name,instruction,schedule,automation_id,created_at,updated_at) VALUES('r_ghost','${ghost}','Ghost sweep','sweep','{"cron":"0 9 * * *","timezone":"UTC"}','auto_ghost',1,1);`);
   await toV2(f);
-  const freezeAt = host.database().prepare("SELECT at FROM captain_maintenance").get() as {
-    at: number;
-  };
   host
     .database()
-    .prepare(
-      "INSERT INTO routine_runs(routine_id,trigger,status,reason,at) VALUES('r_ghost','schedule','skipped','Captain maintenance',?)",
-    )
-    .run(freezeAt.at + 1);
+    .exec(
+      "INSERT INTO routine_runs(routine_id,trigger,status,reason,at) SELECT 'r_ghost','schedule','skipped','Captain maintenance',at+1 FROM captain_maintenance",
+    );
   await freeze(false);
   const notFound = () => Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
   host

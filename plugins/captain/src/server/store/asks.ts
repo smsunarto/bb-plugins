@@ -1,5 +1,4 @@
-import { sqlOps, visibleReference, referenceColumns } from "./references.ts";
-import type { z } from "zod";
+import { parseColumn, sqlOps, visibleReference, referenceColumns } from "./references.ts";
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
@@ -150,22 +149,11 @@ function toAsk({
     options: options === null ? [] : (JSON.parse(options) as string[]),
     ...actionOf({ link_url, link_label, link_bb_browser, browser_session }),
     optionDetails: optionDetails === null ? [] : (JSON.parse(optionDetails) as (string | null)[]),
-    steps: parseColumn(stepsSchema, steps),
-    stepProgress: parseColumn(stepProgressSchema, stepProgress),
+    steps: parseColumn(steps, stepsSchema),
+    stepProgress: parseColumn(stepProgress, stepProgressSchema),
     feedback: rest.feedback ?? null,
     dismissedAt: rest.dismissedAt ?? null,
   };
-}
-
-/** A JSON column read back through its schema; null when empty or unreadable. */
-function parseColumn<T>(schema: z.ZodType<T>, json: string | null): T | null {
-  if (json == null) return null;
-  try {
-    const parsed = schema.safeParse(JSON.parse(json));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
 }
 
 const OPEN_SECRET_STEP_WHERE = `WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
@@ -321,7 +309,7 @@ export function asksTables(db: Database, native = false) {
         [`"interaction":${JSON.stringify(interaction)}`],
       );
       for (const row of rows) {
-        const at = (parseColumn(stepProgressSchema, row.step_progress)?.bindings ?? []).findIndex(
+        const at = (parseColumn(row.step_progress, stepProgressSchema)?.bindings ?? []).findIndex(
           (b, step) => b?.interaction === interaction && !(row.id === askId && step === index),
         );
         if (at !== -1) return `step ${at + 1} of ${row.id}`;

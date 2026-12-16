@@ -4,9 +4,7 @@ import { join } from "node:path";
 import { act, cleanup, render as rtlRender, waitFor } from "@testing-library/react";
 import ts from "typescript";
 import { afterEach, expect, test, vi } from "vitest";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
 import {
   BANNER_REVEAL_DURATION_MS,
   BANNER_REVEAL_EASING,
@@ -14,7 +12,7 @@ import {
 } from "./banner-loading.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
-const { CAPTAIN, EMPTY_TASKS, deferred } = A;
+const { CAPTAIN, EMPTY_TASKS, deferred, ui: U } = A;
 const { banner, crewModels, captainIcons } = await A.loadCaptainSlots();
 const NOW = Date.now();
 HTMLElement.prototype.animate ??= (() => ({ cancel: () => {} })) as never;
@@ -58,8 +56,8 @@ const mount = (threadId: string, rpc: Record<string, (...args: never[]) => unkno
 const switchTo = (slot: ReturnType<typeof mount>, threadId: string) =>
   slot.setComposerScope({ kind: "thread", threadId, projectId: "proj_home", environmentId: null });
 const loadingMinHeight = (slot: ReturnType<typeof mount>) =>
-  slot.getByTestId("captain-banner-loading").style.minHeight;
-const isLoading = (el: Element) => el.getAttribute("data-testid") === "captain-banner-loading";
+  U.byId(slot, "captain-banner-loading").style.minHeight;
+const isLoading = (el: Element) => U.attr(el, "data-testid") === "captain-banner-loading";
 const effectiveReservedHeight = (el: HTMLElement) =>
   Number.parseFloat(el.style.height) || Number.parseFloat(el.style.minHeight) || 0;
 
@@ -91,9 +89,7 @@ function mockLayout(
     function (this: HTMLElement) {
       if (isLoading(this)) return rect(loadingOf(this));
       return rect(
-        o.anyNonLoading || this.getAttribute("data-testid") === "captain-needs-you"
-          ? cardHeight
-          : 0,
+        o.anyNonLoading || U.attr(this, "data-testid") === "captain-needs-you" ? cardHeight : 0,
       );
     },
   );
@@ -130,7 +126,7 @@ async function mountDeferredAll() {
         if (k === "activeTasks") d.activeTasks.resolve(EMPTY_TASKS);
         else d[k].resolve({ items: [] });
       }
-      await A.ui.settle(20);
+      await U.settle(20);
     });
   return { slot, ...d, resolveEmpty };
 }
@@ -145,7 +141,7 @@ test.each([
   const asks = deferred<{ items: QueueItem[] }>();
   const animCalls = mockLayout(130, reduced ? { reduced: true, loadingHeight: 32 } : undefined);
   const slot = mount(CAPTAIN, { asks: () => asks.promise });
-  const placeholder = await slot.findByTestId("captain-banner-loading");
+  const placeholder = await U.findId(slot, "captain-banner-loading");
   if (!reduced) {
     expect(effectiveReservedHeight(placeholder)).toBeGreaterThanOrEqual(32);
     expect(placeholder.getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
@@ -153,7 +149,7 @@ test.each([
     expect(placeholder.className).toContain("pointer-coarse:min-h-11");
   }
   await act(async () => asks.resolve({ items: [decision] }));
-  await slot.findByTestId("captain-needs-you");
+  await U.findId(slot, "captain-needs-you");
   if (reduced) {
     expect(animCalls).toHaveLength(0);
     return;
@@ -167,7 +163,7 @@ test.each([
 
 test("warm visit restores tall 423px card and idle 44px placeholder without animating", async () => {
   const animCalls = mockLayout(423, { loadingHeight: 423 });
-  await mount(CAPTAIN, { asks: () => ({ items: [decision] }) }).findByTestId("captain-needs-you");
+  await U.findId(mount(CAPTAIN, { asks: () => ({ items: [decision] }) }), "captain-needs-you");
   await expectSavedLayout({ askCount: 1, height: 423 });
   cleanup();
 
@@ -177,7 +173,7 @@ test("warm visit restores tall 423px card and idle 44px placeholder without anim
   await act(async () => captains.resolve({ ids: [CAPTAIN] }));
   expect(loadingMinHeight(reload)).toBe("423px");
   await act(async () => asks.resolve({ items: [decision] }));
-  await reload.findByTestId("captain-needs-you");
+  await U.findId(reload, "captain-needs-you");
   expect(animCalls).toHaveLength(0);
   cleanup();
 
@@ -186,10 +182,11 @@ test("warm visit restores tall 423px card and idle 44px placeholder without anim
   await mount(CAPTAIN).findByText("All clear");
   await expectSavedLayout({ askCount: 0, height: 44 });
   cleanup();
-  const placeholder = await mount(CAPTAIN, {
-    asks: () => deferred<{ items: QueueItem[] }>().promise,
-  }).findByTestId("captain-banner-loading");
-  expect([placeholder.getAttribute("data-reserved-asks"), placeholder.style.minHeight]).toEqual([
+  const placeholder = await U.findId(
+    mount(CAPTAIN, { asks: () => deferred<{ items: QueueItem[] }>().promise }),
+    "captain-banner-loading",
+  );
+  expect([U.attr(placeholder, "data-reserved-asks"), placeholder.style.minHeight]).toEqual([
     "0",
     "44px",
   ]);
@@ -205,13 +202,13 @@ test("warm reload holds saved placeholder until activeTasks finishes instead of 
 
   // Placeholder holds at 156px while activeTasks is still in flight; no shorter tasks-loading flash.
   expect(loadingMinHeight(slot)).toBe("156px");
-  expect(slot.queryByTestId("captain-tasks-loading")).toBeNull();
+  expect(U.queryId(slot, "captain-tasks-loading")).toBeNull();
   expect(slot.queryByText("All clear")).toBeNull();
   expect(animCalls).toHaveLength(0);
 
   await act(async () => activeTasks.resolve(EMPTY_TASKS));
   await slot.findByText("All clear");
-  expect(slot.queryByTestId("captain-banner-loading")).toBeNull();
+  expect(U.queryId(slot, "captain-banner-loading")).toBeNull();
   expect(animCalls).toHaveLength(1);
   expect(animCalls[0]?.keyframes).toEqual([{ height: "156px" }, { height: "44px" }]);
 });
@@ -227,16 +224,16 @@ test("leaving a loading Captain and switching to an already-loaded Captain does 
       captainId === captainA ? asksA.promise : { items: [decision] },
   });
   // Prime captainB in the query cache first.
-  await slot.findByTestId("captain-needs-you");
+  await U.findId(slot, "captain-needs-you");
   animCalls.length = 0;
 
   // Switch to captainA while its asks stay pending; its 156px placeholder mounts and records height.
   await switchTo(slot, captainA);
-  expect((await slot.findByTestId("captain-banner-loading")).style.minHeight).toBe("156px");
+  expect((await U.findId(slot, "captain-banner-loading")).style.minHeight).toBe("156px");
 
   // Leave captainA before it loads and return to already-loaded captainB.
   await switchTo(slot, captainB);
-  await slot.findByTestId("captain-needs-you");
+  await U.findId(slot, "captain-needs-you");
   expect(animCalls).toEqual([]);
 });
 
@@ -253,7 +250,7 @@ test("waits for notes to load before showing All clear or persisting an empty la
 
   await act(async () => notes.resolve({ items: [sampleNote] }));
   await slot.findByText("Only note in queue");
-  expect(slot.queryByTestId("captain-banner-loading")).toBeNull();
+  expect(U.queryId(slot, "captain-banner-loading")).toBeNull();
   expect(slot.queryByText("All clear")).toBeNull();
 });
 
@@ -267,7 +264,7 @@ test("shows no busy placeholder when the captains RPC fails, and clears cache wh
     async () => (captains.reject(new Error("server unavailable")), await Promise.resolve()),
   );
   await waitFor(() => {
-    expect(failed.queryByTestId("captain-banner-loading")).toBeNull();
+    expect(U.queryId(failed, "captain-banner-loading")).toBeNull();
     expect(failed.container.querySelector('[aria-busy="true"]')).toBeNull();
   });
   // Transient RPC error does not delete the saved layout; an affirmative archive does.
@@ -277,7 +274,7 @@ test("shows no busy placeholder when the captains RPC fails, and clears cache wh
   const archived = mount(CAPTAIN, { captains: () => ({ ids: [] }) });
   await waitFor(
     () => (
-      expect(archived.queryByTestId("captain-banner-loading")).toBeNull(),
+      expect(U.queryId(archived, "captain-banner-loading")).toBeNull(),
       expect(readLayout()).toBeNull()
     ),
   );
@@ -343,11 +340,8 @@ test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefe
     [captainIcons, "captainIcons"],
   ] as const) {
     checkPulses(
-      renderSlot(slotDef as never, {} as never, {
-        experimental_rpcContract: captainContract,
-        pluginId: "captain",
-        rpc: { [method]: () => never } as never,
-      }).container,
+      A.renderCaptainSlot(slotDef, {}, { pluginId: "captain", rpc: { [method]: () => never } })
+        .container,
     );
   }
 

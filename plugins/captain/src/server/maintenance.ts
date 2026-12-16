@@ -5,19 +5,19 @@ import { CAPTAINS_TAG } from "../contract/rpc.ts";
 import { JSON_OPTION, type CommandDeps } from "./commands/deps.ts";
 import { guard, refuseWith } from "./output.ts";
 import type { Database } from "./store/migrations.ts";
+import { sqlOps } from "./store/references.ts";
 
 export type Policy = "allow" | "freeze" | "record";
 export const maintenanceMessage = "Captain is in maintenance, retry after it ends";
 
 export function maintenanceTables(db: Database) {
+  const { run, get, all } = sqlOps(db);
   // The trigger queues the comment in the same transaction as the answer.
   // The existing answer queue owns its wake, including dismissals without comments.
-  const trigger = db
-    .prepare<[], { sql: string }>(
-      "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='hold_answer_comment'",
-    )
-    .get();
-  if (trigger && !trigger.sql.includes("NEW.linear_issue_id"))
+  const trigger = get<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='hold_answer_comment'",
+  );
+  if (trigger?.sql.includes("NEW.linear_issue_id") === false)
     db.exec("DROP TRIGGER hold_answer_comment");
   db.exec(`CREATE TABLE IF NOT EXISTS captain_maintenance (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL, actor TEXT, at INTEGER, reason TEXT);
@@ -43,12 +43,13 @@ export function maintenanceTables(db: Database) {
  WHEN OLD.answer IS NULL AND NEW.answer IS NOT NULL AND NEW.dismissed_at IS NULL
  AND (NEW.task_key IS NOT NULL OR NEW.linear_issue_id IS NOT NULL) AND (SELECT enabled FROM captain_maintenance)=1
  BEGIN INSERT OR IGNORE INTO held_answer_comments VALUES(NEW.id); END;`);
-  const read = db.prepare<
-    [],
-    { enabled: number; actor: string | null; at: number | null; reason: string | null }
-  >("SELECT enabled,actor,at,reason FROM captain_maintenance");
   const maintenance = () => {
-    const row = read.get();
+    const row = get<{
+      enabled: number;
+      actor: string | null;
+      at: number | null;
+      reason: string | null;
+    }>("SELECT enabled,actor,at,reason FROM captain_maintenance");
     if (!row) throw new Error("Missing maintenance state");
     return { ...row, enabled: Boolean(row.enabled) };
   };
@@ -63,13 +64,11 @@ export function maintenanceTables(db: Database) {
     requireNotArchiving,
     async withArchive<T>(id: string, work: () => Promise<T>) {
       requireNotArchiving(id);
-      const pending = db
-        .prepare<
-          [string],
-          { id: string }
-        >(`SELECT id FROM asks WHERE captain_id=? AND answer IS NOT NULL
-      AND (answer_delivered_at IS NULL OR id IN (SELECT id FROM held_answer_comments)) LIMIT 1`)
-        .get(id);
+      const pending = get<{ id: string }>(
+        `SELECT id FROM asks WHERE captain_id=? AND answer IS NOT NULL
+      AND (answer_delivered_at IS NULL OR id IN (SELECT id FROM held_answer_comments)) LIMIT 1`,
+        [id],
+      );
       if (pending)
         refuseWith(
           `Pending answer or task comment for ${pending.id}`,
@@ -83,66 +82,54 @@ export function maintenanceTables(db: Database) {
       }
     },
     holdRoutineEvent: (id: string, action: "pause" | "remove") =>
-      db
-        .prepare(
-          action === "pause"
-            ? "INSERT OR IGNORE INTO held_routine_events VALUES(?,?)"
-            : "INSERT OR REPLACE INTO held_routine_events VALUES(?,?)",
-        )
-        .run(id, action),
+      run(
+        action === "pause"
+          ? "INSERT OR IGNORE INTO held_routine_events VALUES(?,?)"
+          : "INSERT OR REPLACE INTO held_routine_events VALUES(?,?)",
+        [id, action],
+      ),
     duePauses: (id: string, at: number) =>
-      db
-        .prepare<[string, number], { routineId: string; attempts: number }>(
-          "SELECT routine_id AS routineId,attempts FROM held_pauses WHERE captain_id=? AND retry_at<=?",
-        )
-        .all(id, at),
+      all<{ routineId: string; attempts: number }>(
+        "SELECT routine_id AS routineId,attempts FROM held_pauses WHERE captain_id=? AND retry_at<=?",
+        [id, at],
+      ),
     retryPause: (id: string, routineId: string, at: number) =>
-      db
-        .prepare(
-          "UPDATE held_pauses SET attempts=attempts+1,retry_at=? WHERE captain_id=? AND routine_id=?",
-        )
-        .run(at, id, routineId),
+      run(
+        "UPDATE held_pauses SET attempts=attempts+1,retry_at=? WHERE captain_id=? AND routine_id=?",
+        [at, id, routineId],
+      ),
     finishPause: (id: string, routineId: string) =>
-      db.prepare("DELETE FROM held_pauses WHERE captain_id=? AND routine_id=?").run(id, routineId),
+      run("DELETE FROM held_pauses WHERE captain_id=? AND routine_id=?", [id, routineId]),
     hasPauses: (id: string) =>
-      Boolean(db.prepare("SELECT 1 FROM held_pauses WHERE captain_id=? LIMIT 1").get(id)),
+      Boolean(get("SELECT 1 FROM held_pauses WHERE captain_id=? LIMIT 1", [id])),
     routineEvents: () =>
-      db
-        .prepare<[], { id: string; action: "pause" | "remove" }>(
-          "SELECT id,action FROM held_routine_events",
-        )
-        .all(),
+      all<{ id: string; action: "pause" | "remove" }>("SELECT id,action FROM held_routine_events"),
     clearRoutineEvent: (id: string, action: "pause" | "remove") =>
-      db.prepare("DELETE FROM held_routine_events WHERE id=? AND action=?").run(id, action),
+      run("DELETE FROM held_routine_events WHERE id=? AND action=?", [id, action]),
     holdsComment: (id: string) =>
-      !!db.prepare("SELECT 1 FROM held_answer_comments WHERE id=?").get(id),
+      Boolean(get("SELECT 1 FROM held_answer_comments WHERE id=?", [id])),
     heldComments: () =>
-      db
-        .prepare<[], { id: string; attempts: number }>(
-          "SELECT id, COALESCE(attempts,0) attempts FROM held_answer_comments LEFT JOIN held_comment_failures USING(id)",
-        )
-        .all(),
+      all<{ id: string; attempts: number }>(
+        "SELECT id, COALESCE(attempts,0) attempts FROM held_answer_comments LEFT JOIN held_comment_failures USING(id)",
+      ),
     failComment: (id: string) =>
-      db
-        .prepare(
-          "INSERT INTO held_comment_failures VALUES(?,1) ON CONFLICT(id) DO UPDATE SET attempts=attempts+1",
-        )
-        .run(id),
+      run(
+        "INSERT INTO held_comment_failures VALUES(?,1) ON CONFLICT(id) DO UPDATE SET attempts=attempts+1",
+        [id],
+      ),
     retryComment: (id: string) =>
-      db.prepare("DELETE FROM held_comment_failures WHERE id=?").run(id).changes > 0,
-    holdComment: (id: string) =>
-      db.prepare("INSERT OR IGNORE INTO held_answer_comments VALUES(?)").run(id),
-    finishComment: (id: string) =>
-      db.prepare("DELETE FROM held_answer_comments WHERE id=?").run(id),
+      run("DELETE FROM held_comment_failures WHERE id=?", [id]).changes > 0,
+    holdComment: (id: string) => run("INSERT OR IGNORE INTO held_answer_comments VALUES(?)", [id]),
+    finishComment: (id: string) => run("DELETE FROM held_answer_comments WHERE id=?", [id]),
     setMaintenance(enabled: boolean, actor: string, at: number, reason: string | null) {
       if (enabled && active)
         refuseWith("Captain work is in flight", "retry maintenance on after it settles");
-      db.prepare("UPDATE captain_maintenance SET enabled=?, actor=?, at=?, reason=?").run(
+      run("UPDATE captain_maintenance SET enabled=?, actor=?, at=?, reason=?", [
         Number(enabled),
         actor,
         at,
         reason,
-      );
+      ]);
     },
     // Take the lease before yielding. A successful freeze never races an admitted write.
     async guarded<T>(policy: Policy, work: () => T | Promise<T>): Promise<T> {

@@ -19,13 +19,16 @@ import {
   deferred,
   newCaptain,
   queuedRow,
+  runPasses,
+  seedTaskOwner,
+  sleep,
   type CaptainHost,
   type FakeOptions,
 } from "./test-host.ts";
+export { runPasses, sleep };
 
 export const sha256 = (data: string | Uint8Array) =>
   createHash("sha256").update(data).digest("hex");
-export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 export const bound = { organizationId: uuid(1), teamId: uuid(2) };
 export const target = { ...bound, taskId: uuid(3) };
@@ -428,9 +431,6 @@ export class V2Fake {
 }
 
 const toArgs = (cmd: string | string[]) => (typeof cmd === "string" ? cmd.split(" ") : cmd);
-export async function runPasses(host: CaptainHost, n = 1) {
-  for (let i = 0; i < n; i++) await host.server.check.pass();
-}
 export async function otherScope(host: CaptainHost) {
   const captainId = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
   return { captainId, repo: host.server.store.captain(captainId)!.repos[0]! };
@@ -506,12 +506,14 @@ export async function v2Session(
     captainArgs?: string[];
     expectedActorId?: string;
     clearCalls?: boolean;
+    extraTeam?: string;
   } = {},
 ) {
-  const { expectedActorId, clearCalls, ...sessionOpts } = opts;
+  const { expectedActorId, clearCalls, extraTeam, ...sessionOpts } = opts;
   const v2 = sessionOpts.v2 ?? new V2Fake();
+  if (extraTeam) v2.addTeam(extraTeam, "proj_rampage");
   const session = await captainSession({ tasksMode: "v2", ...sessionOpts, v2 });
-  const { host, captainId, as, rpc } = session;
+  const { host, captainId, run, as, rpc } = session;
   const { store, registry } = host.server;
   const client = selectTasksClient(host.bb, "v2");
   const warn = vi.fn();
@@ -519,13 +521,15 @@ export async function v2Session(
   const tasks = nativeTasks(client, binds, store, { warn, expectedActorId }).forCaptain!(captainId);
   const snapshots = nativeSnapshots(client, binds);
   const scope = { captainId, repo: store.captain(captainId)!.repos[0]! };
-  if (clearCalls) v2.calls = [];
-  const cli = (cmd: string | string[]) => as(toArgs(cmd));
-  const ok = async (cmd: string | string[]) => {
-    const r = await cli(cmd);
+  const cli = (cmd: string | string[], threadId?: string) =>
+    threadId === undefined ? as(toArgs(cmd)) : run(toArgs(cmd), threadId);
+  const ok = async (cmd: string | string[], threadId?: string) => {
+    const r = await cli(cmd, threadId);
     expect(r.exitCode, r.stderr).toBe(0);
     return r;
   };
+  if (extraTeam) await ok("repo add rampage");
+  if (clearCalls) v2.calls = [];
   return Object.assign(session, {
     v2,
     store,
@@ -535,13 +539,13 @@ export async function v2Session(
     snapshots,
     scope,
     ok,
-    fail: async (cmd: string | string[]) => {
-      const r = await cli(cmd);
+    fail: async (cmd: string | string[], threadId?: string) => {
+      const r = await cli(cmd, threadId);
       expect(r.exitCode).not.toBe(0);
       return r;
     },
-    stderr: async (cmd: string | string[], text: string) => {
-      const r = await cli(cmd);
+    stderr: async (cmd: string | string[], text: string, threadId?: string) => {
+      const r = await cli(cmd, threadId);
       expect(r.stderr).toContain(text);
       return r;
     },
@@ -552,7 +556,7 @@ export async function v2Session(
       extra: Record<string, unknown> = {},
     ) => rpc("adopt", { captainId, threadId, role: "implement", task: taskRef, ...extra }),
     own: (taskId: string, taskKey: string) =>
-      store.recordTaskOwner({ captainId, taskId, taskKey, source: "created", at: 0 }),
+      seedTaskOwner(store, captainId, taskId, taskKey, { at: 0 }),
     passes: (n = 1) => runPasses(host, n),
     reloadAndPass: async (n = 2) => {
       await host.reload();
@@ -564,10 +568,15 @@ export async function v2Session(
       await ok(`repo bind rampage --team ${other.teamId}`);
       return other;
     },
-    watchRpc: async (fn: () => Promise<void>, method = "tasks", wait = true) => {
+    watchRpc: async (fn: () => Promise<void>, method = "tasks", wait: boolean | number = true) => {
       const stop = host.harness.behavior.experimental_watchRpc(method, { input: { captainId } });
       try {
-        if (wait) await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
+        if (wait)
+          await vi.waitFor(() =>
+            expect(v2.calls.filter((c) => c === "v2WatchChanges").length).toBeGreaterThanOrEqual(
+              typeof wait === "number" ? wait : 1,
+            ),
+          );
         await fn();
       } finally {
         stop();

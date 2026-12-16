@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { captainSession, crewSpawns } from "../../test/test-host.ts";
+import { captainSession, crewSpawns, seedIssueThread } from "../../test/test-host.ts";
 import {
   otherScope,
   refusal,
@@ -180,12 +180,12 @@ test("without a Linear attachment the local thread retains its parent, verdict a
 });
 
 test("confirmed report retries once to its target with the stored text, milestones never wake", async () => {
-  const { dispatch, run, store, host, captainId } = await setup();
+  const { dispatch, ok, store, host, captainId } = await setup();
   const crew = await dispatch("BBP-3");
   host.sendFails.add(captainId);
-  expect((await run(["milestone", "BBP-3", "--body", "progress"], crew)).exitCode).toBe(0);
+  await ok(["milestone", "BBP-3", "--body", "progress"], crew);
   expect(store.owesReports()).toBe(false);
-  expect((await run(["report", "BBP-3", "--body", "Final: sent"], crew)).exitCode).toBe(0);
+  await ok(["report", "BBP-3", "--body", "Final: sent"], crew);
   const [pending] = store.dueReports(Number.MAX_SAFE_INTEGER, 10);
   expect(pending?.wakeText).toContain("Final: sent");
   host.sendFails.delete(captainId);
@@ -531,7 +531,7 @@ test("overflow misses expire on a new revision and transient failures can retry 
 test.each([true, false])(
   "one matching overflow parent across two teams watched=%s",
   async (watched) => {
-    const { v2, host, captainId, ok, dispatch, bindRam } = await setup();
+    const { v2, ok, dispatch, bindRam, watchRpc } = await setup();
     const thread = await dispatch("BBP-4");
     v2.links = [];
     v2.tasks[1]!.parentId = uuid(900);
@@ -541,20 +541,13 @@ test.each([true, false])(
       sortOrder: 99999,
       updatedAt: "2031-01-01T00:00:00Z",
     });
-    const stop = watched
-      ? host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } })
-      : () => {};
-    try {
-      if (watched)
-        await vi.waitFor(() =>
-          expect(v2.callsOf("v2WatchChanges").length).toBeGreaterThanOrEqual(2),
-        );
+    const check = async () => {
       const result = await ok("status --all --json");
       expect(result.stdout).toContain(thread);
       expect(result.stdout).toContain("1924992000000");
-    } finally {
-      stop();
-    }
+    };
+    if (watched) await watchRpc(check, "tasks", 2);
+    else await check();
   },
 );
 
@@ -585,16 +578,12 @@ test("unwatched issues.read batches missing bindings in chunks of 50 without get
     v2.tasks.push(row);
     const threadId = `thr_batch_${i}`;
     threadIds.push(threadId);
-    store.bindIssueThread({
+    seedIssueThread(store, captainId, {
       threadId,
       taskId: row.id,
       taskKey: row.key,
-      captainId,
-      role: "implement",
-      rung: 1,
       presetName: "Implement",
       liveStatus: "idle",
-      source: "dispatch",
       attachedAt: 1,
       updatedAt: 1,
     });

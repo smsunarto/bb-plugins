@@ -10,7 +10,6 @@ import {
   sha256,
   task,
   uuid,
-  V2Fake,
   v2Session,
 } from "../../test/tasks-v2-fake.ts";
 import { openNotes } from "./notes.ts";
@@ -200,7 +199,7 @@ test("bare keys fail closed, exact match is allowed, and v1 rejects --issue", as
   await stderr("task show BBP-3", "manifest");
 });
 test("old keys, aliases and mixed batches refuse before any action, explicit UUID verifies current occupant", async () => {
-  const { v2, as, ok, fail, stderr, run, host, captainId, adopt, store } = await v2Session({
+  const { v2, ok, fail, stderr, host, captainId, adopt, store } = await v2Session({
     manifest: null,
   });
   const { manifest, raw, migrated } = fixture();
@@ -221,7 +220,7 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
     `tell BBP-5 ${key} --message Hello --rule`.split(" "),
     `claim BBP-5 ${key}`.split(" "),
   ])
-    expect((await as(args)).stderr, args.join(" ")).toContain(migrated.url);
+    await stderr(args, migrated.url);
   expect(store.ownedTaskIds(captainId)).toEqual(new Set());
   await ok("claim BBP-5");
   await stderr(`release BBP-5 ${key}`, migrated.url);
@@ -255,8 +254,8 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
   await ok(["tell", "--message", "Hello", ...override]);
   for (const name of ["milestone", "report"]) {
     const body = ["--body", "Final: ready"];
-    expect((await run([name, key, ...body], thread)).stderr).toContain(migrated.url);
-    expect((await run([name, ...override, ...body], thread)).exitCode).toBe(0);
+    await stderr([name, key, ...body], migrated.url, thread);
+    await ok([name, ...override, ...body], thread);
   }
   const db = host.bb.storage.database();
   for (const table of "asks notes task_owners issue_threads issue_verdicts crew_reports".split(" "))
@@ -278,10 +277,7 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
 test.each(["BBP", "NEW"])(
   "BBP-423 validation detects collision on %s using only latest grants",
   async (prefix) => {
-    const v2 = new V2Fake();
-    v2.addTeam("ALT", "proj_rampage");
-    const { ok, stderr } = await v2Session({ v2 });
-    await ok("repo add rampage");
+    const { v2, stderr } = await v2Session({ extraTeam: "ALT" });
     v2.teams[0]!.key = prefix;
     v2.tasks[0]!.key = prefix + "-3";
     v2.calls = [];
@@ -298,10 +294,7 @@ test.each(["BBP", "NEW"])(
   },
 );
 test("native ask and pending adoption recover by ID after a rename and cold multi-team restart", async () => {
-  const v2 = new V2Fake();
-  v2.addTeam("ALT", "proj_rampage");
-  const { ok, host, captainId, rpc, store } = await v2Session({ v2 });
-  await ok("repo add rampage");
+  const { v2, host, captainId, rpc, store } = await v2Session({ extraTeam: "ALT" });
   const task = v2.tasks[0]!;
   store.beginAdoption("thr_new", captainId, task);
   const ask = openTestAsk(store, captainId, {

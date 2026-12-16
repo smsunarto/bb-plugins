@@ -18,11 +18,11 @@ import { surface } from "@bb-plugins/ui/surface";
 import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
+import { localDateTimeValue } from "../contract/snooze.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import * as A from "../../test/app-fixtures.ts";
 
-const { CAPTAIN, EMPTY_TASKS } = A;
-const U = A.ui;
+const { CAPTAIN, EMPTY_TASKS, ui: U } = A;
 
 const sdkHooks = vi.hoisted(() => {
   type PanelTabs = import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null;
@@ -120,10 +120,6 @@ function mockScrollTop(el: HTMLElement) {
   return { get: () => value, set: (v: number) => void (value = v) };
 }
 
-const byId = (s: Slot, id: string) => s.getByTestId(id);
-const findId = (s: Slot, id: string) => s.findByTestId(id);
-const queryId = (s: Slot, id: string) => s.queryByTestId(id);
-const link = (s: Slot, name: string | RegExp) => s.getByRole("link", { name });
 const inv = (s: Slot, tag = asksTag(CAPTAIN)) => s.behavior.experimental_invalidateRpc([tag]);
 const taskHref = (k: string) => `/plugins/scott-tasks/tasks/task/${k}`;
 const taskRow = (
@@ -140,10 +136,6 @@ const expectDefer = (inputsOf: InputsOf, ...entries: Record<string, unknown>[]) 
     "defer",
     entries.map((e) => Object.assign({ captainId: CAPTAIN }, e)),
   );
-const expectToThread = (s: Slot, threadId: string) =>
-  expect(s.inspection.navigateCalls).toEqual([
-    expect.objectContaining({ method: "toThread", threadId }),
-  ]);
 
 const otherBox = (s: Slot) =>
   s.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
@@ -154,8 +146,8 @@ const submitOther = (box: HTMLTextAreaElement, value: string) => (
 );
 const expectBrowserLink = (el: HTMLElement, url: string) => {
   expect(isSdkUrlLink(el)).toBe(true);
-  expect([el.getAttribute("href"), el.getAttribute("target")]).toEqual([url, "_blank"]);
-  expect(el.getAttribute("rel")).toContain("noopener");
+  expect([U.attr(el, "href"), U.attr(el, "target")]).toEqual([url, "_blank"]);
+  expect(U.attr(el, "rel")).toContain("noopener");
 };
 const activeListing = (o: Partial<ActiveTasksListing> = {}): ActiveTasksListing => ({
   ...EMPTY_TASKS,
@@ -268,14 +260,16 @@ const renderTasks = (tasks: RenderOpts["tasks"], extra?: RenderOpts) =>
   render(CAPTAIN, [], { tasks, ...extra });
 async function renderList(tasks: RenderOpts["tasks"], extra?: RenderOpts) {
   const view = renderTasks(tasks, extra);
-  return { ...view, list: await findId(view.slot, "captain-in-progress-list") };
+  return { ...view, list: await U.findId(view.slot, "captain-in-progress-list") };
 }
 const renderShipAsk = (
   summary: Parameters<typeof A.makeShipAsk>[0],
   shipReview?: RenderOpts["shipReview"],
 ) =>
-  render(CAPTAIN, [A.makeShipAsk(summary, { task: "PLUG-8", since: decision.since })], {
-    shipReview: shipReview ?? (() => ({ summary, unavailableReason: null })),
+  A.renderShipBanner(banner, {
+    summary,
+    ask: { task: "PLUG-8", since: decision.since },
+    shipReview,
   });
 const expectShipDemoted = (s: Slot) => (
   U.noBtns(s, "Ship Recommended"),
@@ -284,7 +278,7 @@ const expectShipDemoted = (s: Slot) => (
 
 async function renderCard(items: Parameters<typeof render>[1] = [decision], options?: RenderOpts) {
   const view = render(CAPTAIN, items, options);
-  return { ...view, card: await findId(view.slot, "captain-needs-you") };
+  return { ...view, card: await U.findId(view.slot, "captain-needs-you") };
 }
 
 async function startOtherSubmit(
@@ -303,7 +297,7 @@ test("on a thread that is not a Captain, the banner reads only the Captain list 
   const { slot, calls } = render("thr_other", [decision]);
   await waitFor(() => expect(calls.map((c) => c.method)).toEqual(["captains"]));
   await U.settle();
-  expect(queryId(slot, "captain-needs-you")).toBeNull();
+  expect(U.queryId(slot, "captain-needs-you")).toBeNull();
   expect(calls.map((c) => c.method)).toEqual(["captains"]);
 });
 
@@ -349,11 +343,11 @@ test("a lone item has no header unless something is snoozed, when header shows a
 
 test("an item's task key sits on its title's line unless omitted or already in the title", async () => {
   const { slot } = await renderCard();
-  const [row, taskKey] = [byId(slot, "captain-title-row"), byId(slot, "captain-task-key")];
+  const [row, taskKey] = [U.byId(slot, "captain-title-row"), U.byId(slot, "captain-task-key")];
   expect([...row.children].map((c) => c.textContent)).toEqual(["Pick the cache backend", "PLUG-8"]);
   expect(row.lastElementChild).toBe(taskKey);
-  expect(row.firstElementChild?.getAttribute("title")).toBe("Pick the cache backend");
-  expect(taskKey.getAttribute("title")).toBe("PLUG-8");
+  expect(U.attr(row.firstElementChild, "title")).toBe("Pick the cache backend");
+  expect(U.attr(taskKey, "title")).toBe("PLUG-8");
   cleanup();
 
   for (const item of [
@@ -367,10 +361,10 @@ test("an item's task key sits on its title's line unless omitted or already in t
     },
   ] as QueueItem[]) {
     const view = await renderCard([item]);
-    expect(queryId(view.slot, "captain-title-row")).toBeNull();
-    expect(queryId(view.slot, "captain-task-key")).toBeNull();
+    expect(U.queryId(view.slot, "captain-title-row")).toBeNull();
+    expect(U.queryId(view.slot, "captain-task-key")).toBeNull();
     if (item.kind === "ask" && item.askKind !== "ship")
-      expect(view.slot.getByText(item.text).getAttribute("title")).toBe(item.text);
+      expect(U.attr(view.slot.getByText(item.text), "title")).toBe(item.text);
     cleanup();
   }
 
@@ -378,12 +372,11 @@ test("an item's task key sits on its title's line unless omitted or already in t
   const shipNoKey = render(CAPTAIN, [
     { ...decision, askKind: "ship", text: "Pick the cache backend", options: ["Ship", "Hold"] },
   ]);
-  const title = await findId(shipNoKey.slot, "ship-title");
-  const shipKey = byId(shipNoKey.slot, "captain-task-key");
-  expect([...byId(shipNoKey.slot, "captain-title-row").children]).toEqual([title, shipKey]);
-  expect(shipKey.textContent).toBe("PLUG-8");
-  expect(shipKey.getAttribute("title")).toBe("PLUG-8");
-  expect(title.getAttribute("id")).toBeTruthy();
+  const title = await U.findId(shipNoKey.slot, "ship-title");
+  const shipKey = U.byId(shipNoKey.slot, "captain-task-key");
+  expect([...U.byId(shipNoKey.slot, "captain-title-row").children]).toEqual([title, shipKey]);
+  expect([shipKey.textContent, U.attr(shipKey, "title")]).toEqual(["PLUG-8", "PLUG-8"]);
+  expect(U.attr(title, "id")).toBeTruthy();
   expect(shipNoKey.slot.getAllByText("PLUG-8")).toHaveLength(1);
 });
 
@@ -399,11 +392,11 @@ test("arrow keys choose among three or more asks and keep tab focus", async () =
   expect(slot.getByText("1 later")).toBeDefined();
   act(() => tabs[0]!.focus());
   U.key(tabs[0]!, "ArrowLeft");
-  expect(document.activeElement).toBe(tabs[2]);
-  expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
+  U.focused(tabs[2]!);
+  expect(U.attr(tabs[2], "aria-selected")).toBe("true");
   U.hasText(slot.getByRole("tabpanel"), "Third ask");
   U.key(tabs[2]!, "ArrowRight");
-  expect(document.activeElement).toBe(tabs[0]);
+  U.focused(tabs[0]!);
 });
 
 test("keys: a number answers, S skips, L hides it, Enter on the banner picks the recommended", async () => {
@@ -511,18 +504,18 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   U.noBtns(slot, "Other…");
   // Slim preview renders immediately before shipReview resolves.
   U.noText(card, "Ship lets the Captain ship it", "checks passed");
-  const pathLine = byId(slot, "ship-path-line");
+  const pathLine = U.byId(slot, "ship-path-line");
   U.hasText(pathLine, "Ships PR #285 into main");
-  const prLink = within(pathLine).getByRole("link", { name: "Open PR #285 on GitHub" });
+  const prLink = U.link(pathLine, "Open PR #285 on GitHub");
   // The same GitHub PR link the in-progress rows use: browser-owned, so bb opens github.com outside bb.
-  expect(prLink.getAttribute("data-testid")).toBe("ship-pr-link");
+  expect(U.attr(prLink, "data-testid")).toBe("ship-pr-link");
   expectBrowserLink(prLink, PR_285_URL);
   expect(prLink.textContent).toBe("PR #285");
   U.hasText(card, "Review passed · 1 round", "+135", "−42");
   // A clean CI pass is the expected case, so the ask does not say it.
-  expect(queryId(slot, "ship-checks-badge")).toBeNull();
+  expect(U.queryId(slot, "ship-checks-badge")).toBeNull();
   // The counts row has no commit count: View diff opens the PR in Source Control once live head matches.
-  U.noText(byId(slot, "ship-work-summary"), /commit/u);
+  U.noText(U.byId(slot, "ship-work-summary"), /commit/u);
 
   await waitFor(() => expect(liveHead()).toBe("matched"));
 
@@ -548,7 +541,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     pr: pr285(reviewedHead),
   });
   const renderShip = (summary: ShipSummary, shipReview: RenderOpts["shipReview"]) =>
-    render(CAPTAIN, [A.makeShipAsk(summary, { since: decision.since })], { shipReview });
+    A.renderShipBanner(banner, { summary, ask: { since: decision.since }, shipReview });
   const reviewOf = (summary: ShipSummary, liveHead: ShipReviewResult["liveHead"]) => ({
     summary,
     unavailableReason: null,
@@ -562,7 +555,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     const liveHead = watchLiveHead();
     const pendingReview = A.deferred<ShipReviewResult>();
     const { slot, of } = renderShip(baseSummary, () => pendingReview.promise);
-    await findId(slot, "ship-work-summary");
+    await U.findId(slot, "ship-work-summary");
     await waitFor(() => expect(of("shipReview").length).toBe(1));
     U.clickBtn(slot, "View diff");
     expect(taken).toEqual([]);
@@ -585,20 +578,20 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     [
       () => reviewOf(baseSummary, "unknown"),
       async (slot: Slot, lh: () => string | undefined) => (
-        await findId(slot, "ship-work-summary"),
+        await U.findId(slot, "ship-work-summary"),
         await waitFor(() => expect(lh()).toBe("unknown"))
       ),
     ],
     // 2b. Lookup failed with RPC error -> opens pinned compare, never Source Control.
     [
       () => Promise.reject(new Error("gh pr view failed")),
-      (slot: Slot) => findId(slot, "ship-error-reason"),
+      (slot: Slot) => U.findId(slot, "ship-error-reason"),
     ],
     // 3. Head moved -> opens pinned compare, never Source Control or live PR.
     [
       () => reviewOf(movedSummary, "moved"),
       async (slot: Slot) =>
-        U.hasText(await findId(slot, "ship-head-moved"), "showing reviewed aaaaaaa only"),
+        U.hasText(await U.findId(slot, "ship-head-moved"), "showing reviewed aaaaaaa only"),
     ],
   ] as const) {
     await withSourceControl(async (taken) => {
@@ -632,7 +625,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     U.openUrls(slot, pinnedCompareUrl);
 
     slowRefresh.resolve(reviewOf({ ...staleChecks, headMoved: moved }, "moved"));
-    await findId(slot, "ship-head-moved");
+    await U.findId(slot, "ship-head-moved");
     U.clickBtn(slot, "View diff");
     expect(taken).toHaveLength(1);
     U.openUrls(slot, pinnedCompareUrl, pinnedCompareUrl);
@@ -647,7 +640,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     commits: [{ sha: reviewedHead, subject: "feat: only commit" }],
   });
   const singleSlot = renderShip(single, () => reviewOf(single, "moved")).slot;
-  await findId(singleSlot, "ship-head-moved");
+  await U.findId(singleSlot, "ship-head-moved");
   U.clickBtn(singleSlot, "View diff");
   U.openUrls(singleSlot, `${PR_285_URL}/commits/${reviewedHead}`);
   cleanup();
@@ -655,7 +648,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
   // Multi-commit moved PR without mergeBase hides View diff rather than opening the live PR.
   const noBase = { ...movedSummary, mergeBase: null };
   const noBaseSlot = renderShip(noBase, () => reviewOf(noBase, "moved")).slot;
-  await findId(noBaseSlot, "ship-head-moved");
+  await U.findId(noBaseSlot, "ship-head-moved");
   U.noBtns(noBaseSlot, "View diff");
 });
 
@@ -804,7 +797,7 @@ test("More disclosure styling, Less focus retention, and focus return when previ
   layout.relayout({ lines: 2, content: 4 });
   act(() => more.focus());
   fireEvent.click(more);
-  expect(document.activeElement).toBe(more);
+  U.focused(more);
   expect(more.textContent).toBe("More");
   expect(U.expanded(more)).toBe("false");
 
@@ -815,7 +808,7 @@ test("More disclosure styling, Less focus retention, and focus return when previ
   act(() => less.focus());
   fireEvent.click(less);
   U.noBtns(slot, /More|Less/u);
-  expect(document.activeElement).toBe(card);
+  U.focused(card);
   // The next Enter was meant for the toggle: it answers nothing.
   U.key(card, "Enter");
   await U.settle();
@@ -936,15 +929,11 @@ test("Remind me later menu snoozes by preset or Pick a time…, and ignores arri
 
   const pick = await renderCard();
   snoozeWith(U.btn(pick.slot, "Remind me later"), "Pick a time…");
-  const dialog = await within(document.body).findByTestId("captain-snooze-pick");
+  const dialog = await U.findId(document.body, "captain-snooze-pick");
   const next = new Date();
   next.setDate(next.getDate() + 2);
   next.setHours(14, 30, 0, 0);
-  const pad = (v: number) => String(v).padStart(2, "0");
-  U.change(
-    within(dialog).getByLabelText("Until"),
-    `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T14:30`,
-  );
+  U.setField(dialog, "Until", localDateTimeValue(next.getTime()));
   U.clickBtn(dialog, "Snooze");
   await expectDefer(pick.inputsOf, { key: "ask:a1", action: "later", until: next.getTime() });
   cleanup();
@@ -959,7 +948,7 @@ test("Remind me later menu snoozes by preset or Pick a time…, and ignores arri
   // An access ask outranks the decision, so it takes the banner while the menu is open.
   asks = [decision, access];
   await inv(slot);
-  await waitFor(() => U.hasText(byId(slot, "captain-needs-you"), "deploy key"));
+  await waitFor(() => U.hasText(U.byId(slot, "captain-needs-you"), "deploy key"));
   fireEvent.click(
     within(document.body)
       .getAllByRole("menuitem")
@@ -1136,11 +1125,11 @@ test.each([
       checksCapturedAt: NOW - 30_000,
     });
     const { slot } = renderShipAsk(summary);
-    await findId(slot, "ship-work-summary");
+    await U.findId(slot, "ship-work-summary");
     const [badge, askCard, pathLine] = [
-      queryId(slot, "ship-checks-badge"),
-      byId(slot, "captain-ship-ask"),
-      byId(slot, "ship-path-line"),
+      U.queryId(slot, "ship-checks-badge"),
+      U.byId(slot, "captain-ship-ask"),
+      U.byId(slot, "ship-path-line"),
     ];
     if (expectedText === null) {
       expect(badge).toBeNull();
@@ -1189,10 +1178,10 @@ test.each([
   ],
 ] as const)("%s", async (_name, summary, badgeText, cardTexts, expectRetry) => {
   const { slot } = renderShipAsk(summary);
-  const badge = await findId(slot, "ship-checks-badge");
-  expect(badge.getAttribute("data-check-stale")).toBe("true");
+  const badge = await U.findId(slot, "ship-checks-badge");
+  expect(U.attr(badge, "data-check-stale")).toBe("true");
   U.hasText(badge, badgeText);
-  if (cardTexts.length) U.hasText(byId(slot, "captain-ship-ask"), ...cardTexts);
+  if (cardTexts.length) U.hasText(U.byId(slot, "captain-ship-ask"), ...cardTexts);
   if (expectRetry) expect(U.btn(slot, "Retry")).toBeTruthy();
   expectShipDemoted(slot);
 });
@@ -1207,16 +1196,16 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   });
   const pending = A.deferred<ShipReviewResult>();
   const { slot } = renderShipAsk(summary, () => pending.promise);
-  await findId(slot, "ship-work-summary");
+  await U.findId(slot, "ship-work-summary");
 
   pending.reject(new Error("gh auth expired"));
-  U.hasText(await findId(slot, "ship-error-reason"), "gh auth expired");
-  const checksBadge = byId(slot, "ship-checks-badge");
-  expect(checksBadge.getAttribute("data-check-stale")).toBe("true");
+  U.hasText(await U.findId(slot, "ship-error-reason"), "gh auth expired");
+  const checksBadge = U.byId(slot, "ship-checks-badge");
+  expect(U.attr(checksBadge, "data-check-stale")).toBe("true");
   U.hasText(checksBadge, "stale");
   expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
   expectShipDemoted(slot);
-  U.noText(byId(slot, "captain-ship-ask"), "PR #999");
+  U.noText(U.byId(slot, "captain-ship-ask"), "PR #999");
 
   // Direct-ship View diff compares the captured mergeBase against the reviewed head, never the moving target branch.
   expect(toShipPreview(summary).mergeBase).toBe("1".repeat(40));
@@ -1226,7 +1215,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
 
   // Direct ship without a captured mergeBase hides View diff rather than comparing the moving target branch.
   const unpinnedSlot = renderShipAsk(directShipSummary({ head, mergeBase: null })).slot;
-  await findId(unpinnedSlot, "ship-work-summary");
+  await U.findId(unpinnedSlot, "ship-work-summary");
   U.noBtns(unpinnedSlot, "View diff");
 });
 
@@ -1244,22 +1233,22 @@ test("two in-flight answers each have a selectable Sending panel until delivered
   fireEvent.click(decisionTab);
   const panel = slot.getByRole("tabpanel");
   U.hasText(panel, 'Answered "SQLite"');
-  expect(panel.getAttribute("aria-labelledby")).toBe(decisionTab.id);
+  expect(U.attr(panel, "aria-labelledby")).toBe(decisionTab.id);
 
   act(() => decisionTab.focus());
   U.key(decisionTab, "ArrowRight");
-  expect(document.activeElement).toBe(accessTab);
-  expect(accessTab.getAttribute("aria-selected")).toBe("true");
-  expect(panel.getAttribute("aria-labelledby")).toBe(accessTab.id);
+  U.focused(accessTab);
+  expect(U.attr(accessTab, "aria-selected")).toBe("true");
+  expect(U.attr(panel, "aria-labelledby")).toBe(accessTab.id);
   U.hasText(panel, 'Answered "Grant read-write"');
 
   await act(async () => release.get("a2")!());
   await inv(slot);
   await waitFor(() => expect(slot.queryByRole("tablist")).toBeNull());
-  U.hasText(byId(slot, "captain-needs-you"), 'Answered "SQLite"');
+  U.hasText(U.byId(slot, "captain-needs-you"), 'Answered "SQLite"');
   await act(async () => release.get("a1")!());
   await inv(slot);
-  await waitFor(() => expect(queryId(slot, "captain-needs-you")).toBeNull());
+  await waitFor(() => expect(U.queryId(slot, "captain-needs-you")).toBeNull());
 });
 
 test.each([
@@ -1453,7 +1442,7 @@ test("refresh removing the submitting editor restores focus and arms the next as
   await inv(slot);
   await waitFor(() => expect(slot.queryByRole("textbox")).toBeNull());
 
-  const next = byId(slot, "captain-needs-you");
+  const next = U.byId(slot, "captain-needs-you");
   U.focused(next);
   U.key(next, "2");
   await waitFor(() =>
@@ -1511,11 +1500,11 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
   });
 
   // Ask renders while crew is still pending, mounting Queue and setting root.
-  await findId(slot, "captain-needs-you");
+  await U.findId(slot, "captain-needs-you");
   // Deferring the final ask clears items while crew has not resolved yet.
   currentAsks = [];
   snoozeWith(U.btn(slot, "Remind me later"), "In 1 hour");
-  await waitFor(() => expect(queryId(slot, "captain-needs-you")).toBeNull());
+  await waitFor(() => expect(U.queryId(slot, "captain-needs-you")).toBeNull());
 
   // Wrap rendered children in BB's host <section aria-label="captain"> to verify
   // the overview-default CSS rule hides the card while only the hidden anchor and
@@ -1581,22 +1570,19 @@ test("useNow gates its 30s interval on document.visibilityState and active flag"
   }
 });
 
-const crewRef = (
-  threadId: string,
-  state: NonNullable<CaptainTaskItem["crew"]>["state"],
-  role: "Implement" | "Review" = "Implement",
-  extra: Partial<NonNullable<CaptainTaskItem["crew"]>> = {},
-) => ({ threadId, role, state, ...extra });
-
 const activeTasksFixture: CaptainTaskItem[] = (
   [
     ["BBP-155", "Direct-ship script follow-ups", { status: "in_review", ready: true, crew: null }],
     [
       "BBP-158",
       "Ship asks show reviewable work",
-      { status: "in_review", crew: crewRef("thr_review_158", "working", "Review") },
+      { status: "in_review", crew: A.makeCrew("working", "Review", "thr_review_158") },
     ],
-    ["BBP-162", "Captain banner mobile layout", { crew: crewRef("thr_impl_162", "working") }],
+    [
+      "BBP-162",
+      "Captain banner mobile layout",
+      { crew: A.makeCrew("working", "Implement", "thr_impl_162") },
+    ],
     ["BBP-170", "Backlog item stays out of banner", { status: "todo", crew: null }],
   ] as [string, string, Partial<CaptainTaskItem>][]
 ).map(([k, title, extra], i) =>
@@ -1606,36 +1592,36 @@ const activeTasksFixture: CaptainTaskItem[] = (
 test("todo-only tasks read All clear; open asks take priority over in-progress rows", async () => {
   const { slot } = renderTasks([activeTasksFixture[3]!]);
   await slot.findByText("All clear");
-  expect(queryId(slot, "captain-in-progress")).toBeNull();
+  expect(U.queryId(slot, "captain-in-progress")).toBeNull();
   cleanup();
 
   const open = await renderCard([decision], { tasks: activeTasksFixture });
   expect(open.slot.getByText("Pick the cache backend")).toBeDefined();
   U.noBtns(open.card, /in progress/u);
-  expect(queryId(open.slot, "captain-in-progress-list")).toBeNull();
+  expect(U.queryId(open.slot, "captain-in-progress-list")).toBeNull();
 });
 
 test("with no open ask, in-progress and in-review tasks replace All clear and open their task or crew thread", async () => {
   const { slot, list } = await renderList(activeTasksFixture);
   expect(slot.queryByText("All clear")).toBeNull();
-  U.hasText(byId(slot, "captain-in-progress"), "In progress", "3");
+  U.hasText(U.byId(slot, "captain-in-progress"), "In progress", "3");
   U.hasText(list, "BBP-155", "BBP-158", "Reviewing", "BBP-162", "Working");
   expect(within(list).getByTitle("Waiting on ship").textContent).toBe("Ready");
   U.noText(list, "BBP-170");
 
   // Task link opens the task in Tasks; crew button opens the crew thread.
-  expect(link(slot, /BBP-162/u).getAttribute("href")).toBe(taskHref("BBP-162"));
+  expect(U.attr(U.link(slot, /BBP-162/u), "href")).toBe(taskHref("BBP-162"));
   U.clickBtn(slot, /open BBP-162's Implement thread/u);
-  expectToThread(slot, "thr_impl_162");
+  U.toThread(slot, "thr_impl_162");
 
   // Header collapses and re-expands the list; Overview still opens the Overview tab.
   const toggle = U.btn(slot, /In progress 3/u);
   expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
   expect(U.expanded(toggle)).toBe("false");
-  expect(queryId(slot, "captain-in-progress-list")).toBeNull();
+  expect(U.queryId(slot, "captain-in-progress-list")).toBeNull();
   fireEvent.click(toggle);
-  expect(byId(slot, "captain-in-progress-list")).toBeDefined();
+  expect(U.byId(slot, "captain-in-progress-list")).toBeDefined();
   U.clickBtn(slot, "Overview");
   expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
 });
@@ -1657,28 +1643,32 @@ const DIRECT_LINK = {
 } as const;
 const [PR_42, PR_43] = [U.pr(42), U.pr(43)];
 
-const waitingOnShip = (k: string, o: Partial<CaptainTaskItem> = {}): CaptainTaskItem => ({
-  key: k,
-  title: `${k} waits on ship`,
-  status: "in_review",
-  ready: true,
-  crew: null,
-  updatedAt: NOW - 5_000,
-  ...o,
-});
+const waitingOnShip = (key: string, o: Partial<CaptainTaskItem> = {}): CaptainTaskItem =>
+  A.makeTaskItem({
+    key,
+    title: `${key} waits on ship`,
+    status: "in_review",
+    ready: true,
+    crew: null,
+    updatedAt: NOW - 5_000,
+    ...o,
+  });
 
 test("a waiting-on-ship row opens its change: the Source Control page for a PR, the pinned compare for a direct ship", async () => {
   const { slot } = await renderList([
     waitingOnShip("BBP-301", { sourceControl: PR_LINK }),
-    waitingOnShip("BBP-302", { crew: crewRef("thr_impl_302", "idle"), sourceControl: DIRECT_LINK }),
+    waitingOnShip("BBP-302", {
+      crew: A.makeCrew("idle", "Implement", "thr_impl_302"),
+      sourceControl: DIRECT_LINK,
+    }),
   ]);
-  const [prRow, direct] = [link(slot, /BBP-301/u), link(slot, /BBP-302/u)];
-  expect([prRow.getAttribute("href"), direct.getAttribute("href")]).toEqual([
+  const [prRow, direct] = [U.link(slot, /BBP-301/u), U.link(slot, /BBP-302/u)];
+  expect([U.attr(prRow, "href"), U.attr(direct, "href")]).toEqual([
     PR_CHANGE_HREF,
     DIRECT_COMPARE_HREF,
   ]);
-  expect(prRow.getAttribute("title")).toContain("Open PR #42 in Source Control");
-  expect(direct.getAttribute("title")).toContain("Compare main...0123456 on GitHub");
+  expect(U.attr(prRow, "title")).toContain("Open PR #42 in Source Control");
+  expect(U.attr(direct, "title")).toContain("Compare main...0123456 on GitHub");
 
   // Each opens through bb, so the external compare never navigates bb away; crew control still opens crew thread.
   fireEvent.click(prRow);
@@ -1696,16 +1686,16 @@ test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link
     waitingOnShip("BBP-341", { sourceControl: DIRECT_LINK }),
     waitingOnShip("BBP-342"),
     waitingOnShip("BBP-312", {
-      crew: crewRef("thr_impl_312", "working"),
+      crew: A.makeCrew("working", "Implement", "thr_impl_312"),
       sourceControl: PR_LINK,
       pullRequests: [PR_42],
     }),
     waitingOnShip("BBP-314", {
-      crew: crewRef("thr_impl_314", "needs-input"),
+      crew: A.makeCrew("needs-input", "Implement", "thr_impl_314"),
       sourceControl: PR_LINK,
     }),
     waitingOnShip("BBP-315", {
-      crew: crewRef("thr_impl_315", "errored"),
+      crew: A.makeCrew("errored", "Implement", "thr_impl_315"),
       sourceControl: DIRECT_LINK,
     }),
     waitingOnShip("BBP-344", {
@@ -1715,14 +1705,14 @@ test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link
       pullRequests: [PR_42],
     }),
   ]);
-  expect(queryId(slot, "captain-task-pr-link")).toBeNull();
+  expect(U.queryId(slot, "captain-task-pr-link")).toBeNull();
   expect(slot.queryByRole("link", { name: /on GitHub/u })).toBeNull();
 
   const keys = ["BBP-341", "BBP-342", "BBP-312", "BBP-314", "BBP-315", "BBP-344"];
   const urls = keys.map((k) => (k === "BBP-341" ? DIRECT_COMPARE_HREF : taskHref(k)));
   keys.forEach((k, i) => {
-    const row = link(slot, new RegExp(k, "u"));
-    expect(row.getAttribute("href")).toBe(urls[i]);
+    const row = U.link(slot, new RegExp(k, "u"));
+    expect(U.attr(row, "href")).toBe(urls[i]);
     fireEvent.click(row);
   });
   U.openUrls(slot, ...urls);
@@ -1746,7 +1736,7 @@ test("waiting-on-ship row keeps focus when its change link arrives, and its tool
   changeLink = PR_LINK;
   await inv(slot, activeTasksTag(CAPTAIN));
   await waitFor(() => expect(U.attr(row, "href")).toBe(PR_CHANGE_HREF));
-  expect(link(slot, /BBP-321/u)).toBe(row);
+  expect(U.link(slot, /BBP-321/u)).toBe(row);
   U.focused(row);
   expect(row.title).not.toMatch(/Open BBP-321 in (Linear|Tasks)/u);
   expect(row.title).toContain("Source Control");
@@ -1756,28 +1746,28 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
   const { slot } = await renderList([
     waitingOnShip("BBP-331", { sourceControl: PR_LINK, pullRequests: [PR_42] }),
     waitingOnShip("BBP-332", {
-      crew: crewRef("thr_impl_332", "idle"),
+      crew: A.makeCrew("idle", "Implement", "thr_impl_332"),
       sourceControl: PR_LINK,
       pullRequests: [U.pr(377)],
     }),
   ]);
-  const [row, prLink] = [link(slot, /BBP-331/u), link(slot, "PR #42 on GitHub")];
-  expect(prLink.getAttribute("data-testid")).toBe("captain-task-pr-link");
+  const [row, prLink] = [U.link(slot, /BBP-331/u), U.link(slot, "PR #42 on GitHub")];
+  expect(U.attr(prLink, "data-testid")).toBe("captain-task-pr-link");
   // One PR: no overflow.
-  expect(queryId(slot, "captain-task-pr-overflow")).toBeNull();
+  expect(U.queryId(slot, "captain-task-pr-overflow")).toBeNull();
   // An explicit target keeps the anchor browser-owned: github.com opens in the browser, not in bb.
   expectBrowserLink(prLink, PR_42.url);
   expect(prLink.textContent).toBe("PR #42");
   // The row still opens its change.
-  expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF);
+  expect(U.attr(row, "href")).toBe(PR_CHANGE_HREF);
   // A sibling after the row link, never nested in it: its own focus stop, in reading order.
   expect(row.contains(prLink)).toBe(false);
   expect(prLink.parentElement).toBe(row.parentElement);
   U.follows(row, prLink);
   prLink.focus();
-  expect(document.activeElement).toBe(prLink);
+  U.focused(prLink);
   row.focus();
-  expect(document.activeElement).toBe(row);
+  U.focused(row);
 
   // The PR link uses the banner's press/hover tokens and stays shrink-0 beside the truncating title.
   U.tokens(prLink, `${TEXT_ACTION_PRESS} ${TAP} shrink-0`);
@@ -1788,8 +1778,8 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
 
   // With a crew, the PR link still ends the row, after the crew control.
   const [crewRow, crewPr, crewButton] = [
-    link(slot, /BBP-332/u),
-    link(slot, "PR #377 on GitHub"),
+    U.link(slot, /BBP-332/u),
+    U.link(slot, "PR #377 on GitHub"),
     U.btn(slot, /open BBP-332's Implement thread/u),
   ];
   U.follows(crewRow, crewButton);
@@ -1805,15 +1795,15 @@ test("a row with several candidate PRs links the first and lists every one behin
     waitingOnShip("BBP-335", { sourceControl: PR_LINK, pullRequests: [PR_42, PR_43] }),
   ]);
   const [row, first, more] = [
-    link(slot, /BBP-335/u),
-    link(slot, "PR #42 on GitHub"),
+    U.link(slot, /BBP-335/u),
+    U.link(slot, "PR #42 on GitHub"),
     U.btn(slot, "+1 more PR: #43"),
   ];
   expect(isSdkUrlLink(first)).toBe(true);
   expect(first.textContent).toBe("PR #42");
   expect(slot.queryByRole("link", { name: "PR #43 on GitHub" })).toBeNull();
   expect(more.textContent).toBe("+1");
-  expect(more.getAttribute("aria-haspopup")).toBe("menu");
+  expect(U.attr(more, "aria-haspopup")).toBe("menu");
   U.tokens(more, `${TEXT_ACTION_PRESS} ${TAP}`);
   // Both are siblings after the row link, in reading order, each its own focus stop.
   expect(row.contains(first) || row.contains(more)).toBe(false);
@@ -1823,7 +1813,7 @@ test("a row with several candidate PRs links the first and lists every one behin
   act(() => more.focus());
   U.key(more, "Enter");
   const items = within(document.body).getAllByRole("menuitem");
-  expect(items.map((i) => i.getAttribute("aria-label"))).toEqual([
+  expect(items.map((i) => U.attr(i, "aria-label"))).toEqual([
     "PR #42 on GitHub",
     "PR #43 on GitHub",
   ]);
@@ -1840,7 +1830,7 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
   // Loading state reserves the row with aria-busy and never shows All clear.
   const pendingTasks = A.deferred<ActiveTasksListing>();
   const loadingSlot = fromListing(() => pendingTasks.promise);
-  expect(U.attr(await findId(loadingSlot, "captain-tasks-loading"), "aria-busy")).toBe("true");
+  expect(U.attr(await U.findId(loadingSlot, "captain-tasks-loading"), "aria-busy")).toBe("true");
   expect(loadingSlot.queryByText("All clear")).toBeNull();
   pendingTasks.resolve(activeListing());
   await loadingSlot.findByText("All clear");
@@ -1887,16 +1877,16 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
       crewError: "bb threads offline",
     }),
   );
-  U.hasText(await findId(partialSlot, "captain-in-progress-list"), "Crew unavailable", "BBP-162");
+  U.hasText(await U.findId(partialSlot, "captain-in-progress-list"), "Crew unavailable", "BBP-162");
 });
 
 test("active tasks preserve server order and label errored, needs-input, ship, and working states", async () => {
   const ordered: CaptainTaskItem[] = (
     [
-      ["BBP-205", "Errored crew run", { crew: crewRef("thr_err", "errored") }],
-      ["BBP-204", "Needs user input", { crew: crewRef("thr_ni", "needs-input") }],
+      ["BBP-205", "Errored crew run", { crew: A.makeCrew("errored", "Implement", "thr_err") }],
+      ["BBP-204", "Needs user input", { crew: A.makeCrew("needs-input", "Implement", "thr_ni") }],
       ["BBP-203", "Ready to ship", { status: "in_review", ready: true, crew: null }],
-      ["BBP-202", "Implement running", { crew: crewRef("thr_w", "working") }],
+      ["BBP-202", "Implement running", { crew: A.makeCrew("working", "Implement", "thr_w") }],
       ["BBP-201", "Plain in progress", { crew: null }],
     ] as [string, string, Partial<CaptainTaskItem>][]
   ).map(([k, title, extra], i) =>
@@ -1910,9 +1900,9 @@ test("active tasks preserve server order and label errored, needs-input, ship, a
   expect(U.btn(slot, "Needs you: open BBP-204's Implement thread")).toBeDefined();
   // The short status shows; the full wording stays in its tooltip.
   expect(slot.getByTitle("Waiting on ship").textContent).toBe("Ready");
-  expect(U.attr(link(slot, /^BBP-203 Ready to ship ?Ready$/u), "href")).toBe(taskHref("BBP-203"));
+  expect(U.attr(U.link(slot, /^BBP-203 Ready to ship ?Ready$/u), "href")).toBe(taskHref("BBP-203"));
   U.clickBtn(slot, "Working: open BBP-202's Implement thread");
-  expectToThread(slot, "thr_w");
+  U.toThread(slot, "thr_w");
 });
 
 test("collapsed list header surfaces degraded cues and Retry, and unmounting a focused row returns focus", async () => {
@@ -1953,7 +1943,7 @@ test("loading placeholder reserves rows using saved collapse state and last know
   cleanup();
 
   // Next mount while loading reserves 3 shimmer rows (matching expanded state).
-  const exp = await findId(
+  const exp = await U.findId(
     render(CAPTAIN, [], { tasksListing: pending }).slot,
     "captain-tasks-loading-rows",
   );
@@ -1964,8 +1954,8 @@ test("loading placeholder reserves rows using saved collapse state and last know
   await U.clickFound(renderTasks(activeTasksFixture).slot, /In progress 3/u);
   cleanup();
   const loadingCollapsed = render(CAPTAIN, [], { tasksListing: pending }).slot;
-  await findId(loadingCollapsed, "captain-tasks-loading");
-  expect(queryId(loadingCollapsed, "captain-tasks-loading-rows")).toBeNull();
+  await U.findId(loadingCollapsed, "captain-tasks-loading");
+  expect(U.queryId(loadingCollapsed, "captain-tasks-loading-rows")).toBeNull();
 });
 
 test("in-progress collapse state persists per Captain thread across count changes and remounts", async () => {
@@ -1990,7 +1980,7 @@ test("in-progress collapse state persists per Captain thread across count change
   // Remounting the same Captain keeps the list collapsed; another Captain starts expanded.
   const remount = renderTasks(() => currentTasks, { captains }).slot;
   expect(U.expanded(await U.findBtn(remount, /In progress 4/u))).toBe("false");
-  expect(queryId(remount, "captain-in-progress-list")).toBeNull();
+  expect(U.queryId(remount, "captain-in-progress-list")).toBeNull();
   cleanup();
   const other = render("thr_other_cap", [], { captains, tasks: activeTasksFixture }).slot;
   expect(U.expanded(await U.findBtn(other, /In progress 3/u))).toBe("true");
@@ -2008,7 +1998,7 @@ test("blocked crew item outranks asks, opens its thread, and exposes Remind me l
   const { slot, inputsOf } = await renderCard([decision], { crew: [blocked] });
   U.noBtns(slot, "Other…");
   U.clickBtn(slot, "Open thread");
-  expectToThread(slot, "thr_crew_m");
+  U.toThread(slot, "thr_crew_m");
   snoozeWith(U.btn(slot, "Remind me later"), "In 1 hour");
   await expectDefer(inputsOf, {
     key: "blocked:int_mobile",
@@ -2020,15 +2010,10 @@ test("blocked crew item outranks asks, opens its thread, and exposes Remind me l
 test("with everything snoozed, All clear keeps an `N later` chip that opens Overview's Snoozed", async () => {
   const { slot } = render(CAPTAIN, [{ ...decision, snoozedUntil: Date.now() + 3_600_000 }]);
   await slot.findByText("All clear");
-  const chip = await findId(slot, "captain-later-chip");
+  const chip = await U.findId(slot, "captain-later-chip");
   U.hasText(chip, "1 later");
   fireEvent.click(chip);
-  expect(slot.experimental_panelCalls).toEqual([
-    expect.objectContaining({
-      method: "openTab",
-      options: { tab: expect.objectContaining({ id: "overview" }) },
-    }),
-  ]);
+  expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
 });
 
 describe("Other… drafts", () => {
@@ -2111,23 +2096,23 @@ test("in the banner, crew rows stay one line with elapsed time, compact Needs Ca
     taskRow(
       "BBP-301",
       "Port the build",
-      crewRef("thr_w", "working", "Implement", { since: Date.now() - 125_000 }),
+      A.makeCrew("working", "Implement", "thr_w", { since: Date.now() - 125_000 }),
     ),
     taskRow(
       "BBP-302",
       "Fix the flake",
-      crewRef("thr_r", "idle", "Review", { since: NOW, reportedAt: NOW }),
+      A.makeCrew("idle", "Review", "thr_r", { since: NOW, reportedAt: NOW }),
     ),
     taskRow(
       "GAMESTUDIO-37",
       long,
-      crewRef("thr_ship", "idle", "Implement", { since: NOW, reportedAt: NOW }),
+      A.makeCrew("idle", "Implement", "thr_ship", { since: NOW, reportedAt: NOW }),
       { status: "in_review", ready: true, pullRequests: [U.pr(377), U.pr(378)] },
     ),
     taskRow(
       "GAMESTUDIO-13",
       "Agents can obtain a provider key without the user pasting it",
-      crewRef("thr_cap", "idle", "Implement", {
+      A.makeCrew("idle", "Implement", "thr_cap", {
         since: NOW - 6 * 86_400_000,
         reportedAt: NOW - 6 * 86_400_000,
       }),
@@ -2165,14 +2150,14 @@ test("in the banner, crew rows stay one line with elapsed time, compact Needs Ca
     expect(U.attr(control, "title")?.startsWith(visible), visible).toBe(true);
   }
   expect(U.btn(list, "+1 more PR: #378")).toBeDefined();
-  const prLink = within(list).getByTestId("captain-task-pr-link");
+  const prLink = U.byId(list, "captain-task-pr-link");
   expect([U.attr(prLink, "aria-label"), U.attr(prLink, "title")]).toEqual([
     "PR #377 on GitHub",
     "Open PR #377 on GitHub",
   ]);
   // The PR link and its +N overflow still sit on the ready row.
   U.hasText(prLink, "PR #377");
-  expect(within(list).getByTestId("captain-task-pr-overflow").textContent).toBe("+1");
+  expect(U.byId(list, "captain-task-pr-overflow").textContent).toBe("+1");
 });
 
 describe("a plan ask", () => {
@@ -2229,31 +2214,31 @@ describe("a plan ask", () => {
     });
     U.change(box, "Keep it");
     U.clickBtn(slot, "Send changes");
-    await waitFor(() => U.hasText(byId(slot, "captain-needs-you"), "already answered"));
+    await waitFor(() => U.hasText(U.byId(slot, "captain-needs-you"), "already answered"));
     expect(planBox(slot).value).toBe("Keep it");
   });
 
   test("Request changes validates empty input, toggles plan keeping draft, cancels on Escape, and submits via Ctrl/⌘-Enter", async () => {
     const { slot, inputsOf, box } = await openPlanFeedback();
-    expect(document.activeElement).toBe(box);
+    U.focused(box);
     // Empty feedback is refused; typing clears the alert.
     U.change(box, "   \n ");
     expect(U.btn(slot, "Send changes").disabled).toBe(true);
     U.key(box, "Enter", { ctrlKey: true });
     expect(slot.getByRole("alert").textContent).toBe("Say what should change before sending.");
-    expect(box.getAttribute("aria-invalid")).toBe("true");
-    expect(document.activeElement).toBe(box);
+    expect(U.attr(box, "aria-invalid")).toBe("true");
+    U.focused(box);
     // Toggling the plan keeps the draft; Escape cancels and returns focus to Request changes.
     U.change(box, "Step 3 first.");
     expect(slot.queryByRole("alert")).toBeNull();
     const read = U.btn(slot, "Read plan");
     fireEvent.click(read);
     expect(U.expanded(read)).toBe("true");
-    expect(document.getElementById(read.getAttribute("aria-controls")!)).not.toBeNull();
+    expect(document.getElementById(U.attr(read, "aria-controls")!)).not.toBeNull();
     expect(box.value).toBe("Step 3 first.");
     U.key(box, "Escape");
     expect(slot.queryByRole("textbox")).toBeNull();
-    expect(document.activeElement).toBe(U.btn(slot, "Request changes"));
+    U.focused(U.btn(slot, "Request changes"));
     expect(inputsOf("resolveAsk")).toEqual([]);
     expect(inputsOf("defer")).toEqual([]);
 
@@ -2270,7 +2255,7 @@ describe("a plan ask", () => {
       feedback: "Split the store change\ninto its own commit.",
     });
     await waitFor(() =>
-      U.hasText(byId(slot, "captain-needs-you"), 'Answered "Request changes" · Sending…'),
+      U.hasText(U.byId(slot, "captain-needs-you"), 'Answered "Request changes" · Sending…'),
     );
     cleanup();
 
@@ -2292,7 +2277,7 @@ describe("a plan ask", () => {
     expect(inputsOf("resolveAsk")).toEqual([]);
     U.key(card, "2");
     const box = planBox(slot);
-    expect(document.activeElement).toBe(box);
+    U.focused(box);
     U.key(box, "1");
     expect(inputsOf("resolveAsk")).toEqual([]);
     U.key(box, "Escape");

@@ -19,12 +19,11 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
+import { TOUCH_ROW } from "./banner-tokens.ts";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { iconImage } from "./icon-image.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
-/** A phone or touch screen gets 44px targets, Apple's minimum. */
-const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
 /** bb's own glyph for a question, drawn for a name bb has no icon by. */
 const UNKNOWN_ICON = "CircleQuestion";

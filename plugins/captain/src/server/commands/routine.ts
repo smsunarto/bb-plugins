@@ -1,7 +1,7 @@
 import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
 import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/routines.ts";
 import { actingFor, readCallerFile } from "../caller.ts";
-import { guard, render, type Item, refuseWith } from "../output.ts";
+import { render, type Item, refuseWith } from "../output.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 /**
@@ -108,16 +108,12 @@ async function named(
   );
 }
 
-const runNamedRoutine = (
+const runNamedRoutine = async (
   deps: CommandDeps,
-  command: string,
   ctx: PluginCliContext,
   input: { positionals: { routine: string }; options: { captain?: string; json: boolean } },
   run: (routine: Routine) => Promise<PluginCliResult>,
-) =>
-  guard(command, input.options.json, async () =>
-    run(await named(deps, ctx, input.positionals.routine, input.options.captain)),
-  );
+) => run(await named(deps, ctx, input.positionals.routine, input.options.captain));
 
 /** A time in the routine's zone, as the Captain repeats it to the user. */
 export function formatAt(at: number, timezone: string | undefined): string {
@@ -243,7 +239,7 @@ export function routineUpdateCommand(deps: CommandDeps) {
       ...CAPTAIN_JSON_OPTIONS,
     },
     run: (input, ctx) =>
-      runNamedRoutine(deps, "captain routine update", ctx, input, async (routine) => {
+      runNamedRoutine(deps, ctx, input, async (routine) => {
         const { options } = input;
         const current = "timezone" in routine.schedule ? routine.schedule : null;
         // A new --timezone alone moves the current cron to that zone.
@@ -303,7 +299,7 @@ export function routineShowCommand(deps: CommandDeps) {
       ...CAPTAIN_JSON_OPTIONS,
     },
     run: (input, ctx) =>
-      runNamedRoutine(deps, "captain routine show", ctx, input, async (routine) => {
+      runNamedRoutine(deps, ctx, input, async (routine) => {
         const view = await deps.routines.view(routine);
         const runs = input.options.runs === true ? deps.store.routineRuns(routine.id) : [];
         if (input.options.json) {
@@ -339,7 +335,7 @@ function actionCommand(
     positionals: [ROUTINE],
     options: CAPTAIN_JSON_OPTIONS,
     run: (input, ctx) =>
-      runNamedRoutine(deps, `captain routine ${action}`, ctx, input, async (routine) => {
+      runNamedRoutine(deps, ctx, input, async (routine) => {
         const result = await deps.routines.act(routine, action === "remove" ? "delete" : action);
         if (result.view === null)
           return render(
@@ -392,48 +388,46 @@ export function routineFireCommand(deps: CommandDeps) {
       run: { type: "string", placeholder: "id", description: "The calling automation run's id" },
       ...CAPTAIN_JSON_OPTIONS,
     },
-    run({ positionals, options }, ctx) {
-      return guard("captain routine fire", options.json, async () => {
-        const routine = deps.store.routine(positionals.routine);
-        // A thread-bound call is refused unless it is the routine's own Captain.
-        if (ctx.threadId !== undefined) {
-          await actingFor(deps, ctx, {
-            captain: routine?.captainId ?? "",
-            action: "manage routines",
-          });
-        }
-        if (routine !== null) {
-          const target = options.captain?.trim();
-          const owner = deps.store.captain(routine.captainId);
-          if (
-            target !== undefined &&
-            target !== routine.captainId &&
-            target.toLowerCase() !== owner?.name.toLowerCase()
-          ) {
-            refuseWith(
-              `${routine.id} belongs to ${owner?.name ?? routine.captainId} Captain, not ${JSON.stringify(target)}`,
-              "drop --captain or pass the routine's Captain",
-            );
-          }
-        }
-        const result = await deps.routines.fire(positionals.routine, {
-          automationId: options.automation,
-          runId: options.run || null,
+    async run({ positionals, options }, ctx) {
+      const routine = deps.store.routine(positionals.routine);
+      // A thread-bound call is refused unless it is the routine's own Captain.
+      if (ctx.threadId !== undefined) {
+        await actingFor(deps, ctx, {
+          captain: routine?.captainId ?? "",
+          action: "manage routines",
         });
-        const detail = `${result.run.trigger}${result.run.reason === null ? "" : `  ${result.run.reason}`}`;
-        return render(
-          [
-            {
-              id: positionals.routine,
-              ok: true,
-              state: result.state,
-              detail,
-              data: { run: result.run },
-            },
-          ],
-          options.json,
-        );
+      }
+      if (routine !== null) {
+        const target = options.captain?.trim();
+        const owner = deps.store.captain(routine.captainId);
+        if (
+          target !== undefined &&
+          target !== routine.captainId &&
+          target.toLowerCase() !== owner?.name.toLowerCase()
+        ) {
+          refuseWith(
+            `${routine.id} belongs to ${owner?.name ?? routine.captainId} Captain, not ${JSON.stringify(target)}`,
+            "drop --captain or pass the routine's Captain",
+          );
+        }
+      }
+      const result = await deps.routines.fire(positionals.routine, {
+        automationId: options.automation,
+        runId: options.run || null,
       });
+      const detail = `${result.run.trigger}${result.run.reason === null ? "" : `  ${result.run.reason}`}`;
+      return render(
+        [
+          {
+            id: positionals.routine,
+            ok: true,
+            state: result.state,
+            detail,
+            data: { run: result.run },
+          },
+        ],
+        options.json,
+      );
     },
   });
 }

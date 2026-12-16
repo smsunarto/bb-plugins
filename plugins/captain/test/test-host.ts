@@ -15,8 +15,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect } from "vitest";
+import type { ShipSummary } from "../src/contract/ship.ts";
+import type { ROUTINE_ENV } from "../src/server/automations-client.ts";
 import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/ship-data.ts";
 import { start, type StartOptions } from "../src/server/server.ts";
+import type { Store } from "../src/server/store.ts";
 
 export const SERVER_HOST = "host_server";
 export const MAC_HOST = "host_mac";
@@ -1199,7 +1202,13 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
         .map(([a]) => (a ?? {}) as T),
     logs: () => insp().logEntries,
     rpcInvalidations: () => insp().experimental_rpcInvalidations,
-    callRpc: (m: string, i: unknown) => beh().callRpc(m, i),
+    callRpc: (m: string, i: unknown, opts?: Parameters<ReturnType<typeof beh>["callRpc"]>[2]) =>
+      beh().callRpc(m, i, opts),
+    emitThread: (
+      event: Parameters<ReturnType<typeof beh>["emitThreadEvent"]>[0],
+      thread: Partial<Thread> & { id: string },
+      extra?: Rec,
+    ) => beh().emitThreadEvent(event, { thread: makeThread(thread), ...extra } as never),
     runCli: (argv: string[], opt: { threadId?: string; cwd?: string } = {}) =>
       beh().runCli(argv, opt),
     resolveConfig: (ov: Parameters<typeof makePluginAgentConfigurationContext>[0]) =>
@@ -1379,10 +1388,317 @@ export function expectNoLeakedSecret(host: CaptainHost, secret: string) {
   expect(JSON.stringify(host.logs())).not.toContain(secret);
 }
 
-export function expectUsesIndex(host: CaptainHost, sql: string, params: unknown[], index: string) {
+export const PLUGIN_CALLER = {
+  experimental_caller: { kind: "plugin", pluginId: "other" },
+} as const;
+
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const expectOne = <T>(items: readonly T[]): T => (expect(items).toHaveLength(1), items[0]!);
+export const expectCliOk = <T extends { exitCode: number; stderr?: string }>(r: T): T => (
+  expect(r.exitCode, r.stderr).toBe(0),
+  r
+);
+const checkStderr = <T extends { stderr: string }>(r: T, snips: (string | RegExp)[]): T => {
+  for (const s of snips)
+    if (typeof s === "string") expect(r.stderr).toContain(s);
+    else expect(r.stderr).toMatch(s);
+  return r;
+};
+export const expectCliRefused = <T extends { exitCode: number; stderr: string }>(
+  r: T,
+  ...snips: (string | RegExp)[]
+): T => (expect(r.exitCode).toBe(1), checkStderr(r, snips));
+export const expectCliFail = <T extends { exitCode: number; stderr: string }>(
+  r: T,
+  ...snips: (string | RegExp)[]
+): T => (expect(r.exitCode).not.toBe(0), checkStderr(r, snips));
+export const firstResult = (r: { stdout: string }) => parseCliJson(r.stdout).results[0]!;
+export const taskCalls = (host: CaptainHost, method: string) =>
+  host.tasks.calls.filter((c) => c.method === method);
+export const sentTo = (host: CaptainHost, threadId: string) =>
+  host.sent.filter((m) => m.threadId === threadId);
+export const sentTexts = (host: CaptainHost, threadId: string) =>
+  sentTo(host, threadId).map((m) => m.text);
+export const setPreset = (host: CaptainHost, name: string, patch: Rec) =>
+  Object.assign(
+    host.tasks.presets.find((p) => p.name === name)!,
+    patch,
+  );
+export function gateAutomations(host: CaptainHost, methods?: readonly string[]) {
+  const gate = deferred<void>();
+  host.automations.gate = {
+    until: gate.promise,
+    ...(methods && { methods: new Set(methods) }),
+  };
+  return {
+    gate,
+    release: () => {
+      host.automations.gate = null;
+      gate.resolve();
+    },
+  };
+}
+export function wireRoutineRun(host: CaptainHost) {
+  const envKey: typeof ROUTINE_ENV = "BB_CAPTAIN_ROUTINE_ID";
+  host.automations.onRun = async (row, runId) => {
+    await host.server.routines.fire(row.execution.env?.[envKey] as string, {
+      automationId: row.id,
+      runId,
+    });
+  };
+}
+export const fireRoutine = (
+  host: CaptainHost,
+  routineId: string,
+  automationId: string,
+  runId: string | null = null,
+) => host.server.routines.fire(routineId, { automationId, runId });
+export function attachPr(
+  host: CaptainHost,
+  taskId: string,
+  pr: Partial<FakePr> & { url: string; number: number },
+) {
+  const list = host.tasks.pullRequests.get(taskId) ?? [];
+  list.push({ title: `PR #${pr.number}`, state: "open", threadIds: [], ...pr });
+  host.tasks.pullRequests.set(taskId, list);
+}
+export function addComment(
+  host: CaptainHost,
+  taskId: string,
+  body: string,
+  ov: Partial<FakeComment> = {},
+) {
+  const row: FakeComment = {
+    id: `c_${host.tasks.comments.length + 1}`,
+    taskId,
+    body,
+    authorName: "agent",
+    source: "agent",
+    threadId: undefined,
+    notifyParent: false,
+    delivery: { state: "delivered" },
+    createdAt: new Date(host.now()).toISOString(),
+    ...ov,
+  };
+  host.tasks.comments.push(row);
+  return row;
+}
+export async function runPasses(host: CaptainHost, n = 1) {
+  for (let i = 0; i < n; i++) await host.server.check.pass();
+}
+
+export function makeShipSummary(
+  head: string,
+  ov: Partial<Omit<ShipSummary, "repo">> & { repo?: string | null } = {},
+): ShipSummary {
+  const { repo = "smsunarto/bb-plugins", ...rest } = ov;
+  return {
+    ...makeCompare(head),
+    path: "direct",
+    head,
+    targetBranch: "main",
+    repo,
+    crewBranch: null,
+    pr: null,
+    verdict: "passed",
+    reviewRounds: 1,
+    note: null,
+    checks: EMPTY_CHECKS,
+    checksCapturedAt: null,
+    checksStale: false,
+    headMoved: null,
+    unavailableReason: null,
+    diffAvailable: true,
+    ...rest,
+  };
+}
+export const openStoredAsk = (
+  store: Store,
+  captainId: string,
+  ov: Partial<Parameters<Store["openAsk"]>[0]> = {},
+) =>
+  store.openAsk({
+    captainId,
+    taskKey: "BBPLUGINS-1",
+    kind: "ship",
+    text: "Ship BBPLUGINS-1: Render PR images",
+    detail: "",
+    options: ["Ship", "Hold"],
+    askedAt: 1_000,
+    ...ov,
+  });
+export const seedIssueThread = (
+  store: Store,
+  captainId: string,
+  ov: Partial<Parameters<Store["bindIssueThread"]>[0]> & { threadId: string; taskId: string },
+) =>
+  store.bindIssueThread({
+    taskKey: "BBP-1",
+    captainId,
+    role: "implement",
+    rung: 1,
+    presetName: "Captain Implement · 1",
+    liveStatus: "working",
+    source: "dispatch",
+    attachedAt: 1_000,
+    updatedAt: 1_000,
+    ...ov,
+  });
+export const seedCrewRole = (
+  store: Store,
+  captainId: string,
+  ov: Partial<Parameters<Store["putCrewRole"]>[0]> & { threadId: string },
+) =>
+  store.putCrewRole({
+    captainId,
+    role: "implement",
+    reportDueSince: null,
+    contractSent: true,
+    rung: 1,
+    baseBranch: null,
+    ...ov,
+  });
+export const seedTaskOwner = (
+  store: Store,
+  captainId: string,
+  taskId: string,
+  taskKey: string,
+  ov: Partial<Parameters<Store["recordTaskOwner"]>[0]> = {},
+) =>
+  store.recordTaskOwner({
+    captainId,
+    taskId,
+    taskKey,
+    source: "created",
+    at: 1_000,
+    ...ov,
+  });
+export const secretInteraction = (
+  threadId: string,
+  id: string,
+  ov: {
+    status?: string;
+    createdAt?: number;
+    rendererId?: string;
+    title?: string;
+    data?: Rec;
+    resolution?: unknown;
+  } = {},
+) => ({
+  id,
+  threadId,
+  status: ov.status ?? "pending",
+  createdAt: ov.createdAt ?? 2_000,
+  origin: {
+    kind: "plugin",
+    pluginId: "scott-secrets",
+    rendererId: ov.rendererId ?? "secret-request",
+  },
+  payload: {
+    kind: "plugin",
+    title: ov.title ?? "Add secrets",
+    data: ov.data ?? {
+      purpose: "Deploy",
+      destination: { kind: "dotenv", path: "/repo/.env" },
+      fields: [{ name: "API_KEY", description: null }],
+    },
+  },
+  ...(ov.resolution !== undefined && { resolution: ov.resolution }),
+});
+export const timelineTurnRows = (
+  turnId: string,
+  seq: number,
+  startedAt: number,
+  endedAt: number | null,
+  text: string,
+  opts: {
+    status?: "completed" | "interrupted" | "error";
+    turnExtra?: Rec;
+    msgExtra?: Rec;
+  } = {},
+) => {
+  const status = opts.status ?? "completed";
+  const at = endedAt ?? startedAt;
+  return [
+    {
+      id: `root:${turnId}:turn`,
+      kind: "turn",
+      turnId,
+      sourceSeqStart: seq - 3,
+      sourceSeqEnd: seq - 1,
+      startedAt,
+      createdAt: at,
+      status,
+      summaryCount: 1,
+      completedAt: status === "completed" ? endedAt : null,
+      children: null,
+      ...opts.turnExtra,
+    },
+    {
+      id: `root:msg_${seq}`,
+      kind: "conversation",
+      role: "assistant",
+      turnId,
+      messageSeq: seq,
+      sourceSeqStart: seq,
+      sourceSeqEnd: seq,
+      startedAt: at - 15,
+      createdAt: at - 10,
+      text,
+      ...opts.msgExtra,
+    },
+  ];
+};
+export function failRateLimit(
+  host: CaptainHost,
+  threadId: string,
+  opts: {
+    decision?: "decline" | "retry" | "none";
+    error?: unknown;
+    requestId?: string;
+    retryAt?: number;
+  } = {},
+) {
+  host.updateThread(threadId, { status: "error", updatedAt: host.now() });
+  host.events.set(threadId, [
+    {
+      type: "provider/error",
+      createdAt: host.now(),
+      data: opts.error ?? {
+        message: "Provider error",
+        detail:
+          "API Error: Request rejected (429) · No Account Pooler account is currently eligible.",
+        errorInfo: { category: "rate-limit", providerCode: null, httpStatusCode: 429 },
+      },
+    },
+  ]);
+  const decision = opts.decision ?? "decline";
+  if (decision !== "none") {
+    host.retryDecisions.set(threadId, {
+      requestId: opts.requestId ?? "creq_1",
+      observedAt: host.now() + 50,
+      availability: { kind: "blocked", retryAt: opts.retryAt ?? host.now() + 3_600_000 },
+      decision:
+        decision === "decline"
+          ? { kind: "decline", reason: "beyond-maximum-wait" }
+          : { kind: "retry", reason: "scheduled", sendAt: host.now() + 60_000 },
+    });
+  }
+}
+
+export function expectUsesIndex(
+  host: CaptainHost,
+  sql: string,
+  params: unknown[],
+  index: string,
+  forbid?: string | RegExp,
+) {
   const rows = host.bb.storage
     .database()
     .prepare(`EXPLAIN QUERY PLAN ${sql}`)
     .all(...params) as { detail: string }[];
-  expect(rows.map((r) => r.detail).join("\n")).toContain(`USING INDEX ${index}`);
+  const detail = rows.map((r) => r.detail).join("\n");
+  expect(detail).toContain(`USING INDEX ${index}`);
+  if (typeof forbid === "string") expect(detail).not.toContain(forbid);
+  else if (forbid) expect(detail).not.toMatch(forbid);
 }

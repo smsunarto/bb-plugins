@@ -8,7 +8,13 @@ import { ROUTINES_PER_CAPTAIN } from "../contract/routines.ts";
 import { Refusal } from "./output.ts";
 import plugin from "./server.ts";
 import { MIGRATIONS, openStore } from "./store.ts";
-import { captainHost, captainSession, expectUsesIndex } from "../../test/test-host.ts";
+import {
+  captainHost,
+  captainSession,
+  expectUsesIndex,
+  openStoredAsk,
+  seedTaskOwner,
+} from "../../test/test-host.ts";
 
 type Store = ReturnType<typeof openStore>;
 type RunPatch = Partial<Parameters<Store["recordRoutineRun"]>[0]>;
@@ -26,16 +32,13 @@ const openShipAsk = (
   askedAt: number,
   patch: Partial<Parameters<Store["openAsk"]>[0]> = {},
 ) =>
-  store.openAsk({
-    captainId: "thr_captain",
+  openStoredAsk(store, "thr_captain", {
     taskKey: "BBP-1",
-    kind: "ship",
     head: "a".repeat(40),
     verdict: "passed",
     shipPath: "pr",
     text: "Ship BBP-1",
     detail: "Review passed.",
-    options: ["Ship", "Hold"],
     askedAt,
     ...patch,
   });
@@ -186,13 +189,7 @@ describe("Captain storage migration histories", () => {
       expect(store.answerAsk(ask.id, "Yes", "captain", 5)).toBe(true);
       const run = recordRun(store, "r1", 6, { automationRunId: "arun_new", trigger: "test" });
       store.beginAdoption("thr_new", "thr_captain", { key: "BBP-2", id: "task_2" });
-      store.recordTaskOwner({
-        captainId: "thr_captain",
-        taskId: "task_3",
-        taskKey: "BBP-3",
-        source: "created",
-        at: 7,
-      });
+      seedTaskOwner(store, "thr_captain", "task_3", "BBP-3", { at: 7 });
 
       const reopened = openStore(bb);
       expect(ledger()).toEqual(upgraded);
@@ -336,11 +333,7 @@ describe("routines", () => {
   test("retire, test-run claim, cleanup dedupe, and latest-run index lookup (finding 19)", async () => {
     const { host, store, add } = await routineStore();
     const sql = "SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT 1";
-    expectUsesIndex(host, sql, ["r1"], "routine_runs_by_routine");
-    const plan = host.bb.storage.database().prepare(`EXPLAIN QUERY PLAN ${sql}`).all("r1") as {
-      detail: string;
-    }[];
-    expect(plan.map((r) => r.detail).join(" ")).not.toContain("TEMP B-TREE");
+    expectUsesIndex(host, sql, ["r1"], "routine_runs_by_routine", "TEMP B-TREE");
 
     const r = add("Sweep", "thr_a", 10);
     const key = store.retireRoutine(r.id, { projectId: "p", automationId: "auto_1" }, 20);

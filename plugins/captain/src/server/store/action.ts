@@ -6,6 +6,7 @@ import {
   type ItemLink,
 } from "../../contract/link.ts";
 import { ensureColumns, type Database } from "./migrations.ts";
+import { parseColumn } from "./references.ts";
 
 /**
  * The direct action an access ask or a blocker note stores: a link
@@ -43,16 +44,8 @@ export function actionOf(row: ActionRecord): Action {
     url?.ok && label?.ok
       ? { url: url.url, label: label.label, bbBrowser: row.link_bb_browser === 1 }
       : null;
-  let browser: BrowserSessionRef | null = null;
-  if (row.browser_session !== null) {
-    try {
-      const parsed = browserSessionRefSchema.safeParse(JSON.parse(row.browser_session));
-      if (parsed.success) browser = parsed.data;
-    } catch {
-      // An unreadable row shows no session rather than failing the banner.
-    }
-  }
-  return { link, browser };
+  // An unreadable row shows no session rather than failing the banner.
+  return { link, browser: parseColumn(row.browser_session, browserSessionRefSchema) };
 }
 
 /** The values for the action columns, in `link_url, link_label, link_bb_browser, browser_session` order. */

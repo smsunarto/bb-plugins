@@ -10,7 +10,7 @@ import { taskUrlField } from "./task-url.ts";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  askIdSchema,
+  askIdSchema as askId,
   secretStepStateSchema,
   stepOutcomeSchema,
   stepProgressSchema,
@@ -18,14 +18,14 @@ import {
 import { answerProblem, describeAnswerProblem, PLAN_FEEDBACK_MAX } from "./ask-answer.ts";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
-import { BROWSER_SESSION_ID, threadIdSchema } from "./link.ts";
+import { BROWSER_SESSION_ID, threadIdSchema as threadId } from "./link.ts";
 import {
-  askItemSchema,
-  blockedItemSchema,
-  deferFields,
-  healthItemSchema,
-  noteIdSchema,
-  noteItemSchema,
+  askItemSchema as askItem,
+  blockedItemSchema as blockedItem,
+  deferFields as defer,
+  healthItemSchema as healthItem,
+  noteIdSchema as noteId,
+  noteItemSchema as noteItem,
   taskSessionSchema,
 } from "./queue.ts";
 import {
@@ -42,15 +42,6 @@ import {
   routinesTag,
   routineViewSchema,
 } from "./routines.ts";
-
-const threadId = threadIdSchema;
-const askId = askIdSchema;
-const noteId = noteIdSchema;
-const defer = deferFields;
-const askItem = askItemSchema;
-const healthItem = healthItemSchema;
-const noteItem = noteItemSchema;
-const blockedItem = blockedItemSchema;
 
 export const asksTag = (captainId: string) => `asks:${captainId}`;
 export const crewTag = (captainId: string) => `crew:${captainId}`;

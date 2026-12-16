@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { captainSession } from "../../test/test-host.ts";
-import { bound, refusal, uuid, V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
+import { captainSession, taskCalls } from "../../test/test-host.ts";
+import { bound, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 
 test("v1 checks attachments in one batch without fetching 100 unrelated threads", async () => {
   const { host, rpc } = await captainSession();
@@ -11,16 +11,14 @@ test("v1 checks attachments in one batch without fetching 100 unrelated threads"
   host.tasks.calls.length = 0;
   await rpc("crewOf", { keys });
   expect(count() - before).toBe(0);
-  expect(host.tasks.calls.filter((c) => c.method === "crewSnapshot")).toHaveLength(1);
+  expect(taskCalls(host, "crewSnapshot")).toHaveLength(1);
 });
 
 test.each(["collision", "rate_limited", "failed continuation"])(
   "rename discovery refuses before lookup on %s",
   async (scenario) => {
-    const v2 = new V2Fake();
-    const other = v2.addTeam("ALT", "proj_rampage");
-    const { store, captainId, ok, fail } = await v2Session({ v2 });
-    await ok("repo add rampage");
+    const { v2, store, captainId, fail } = await v2Session({ extraTeam: "ALT" });
+    const other = v2.teams[1]!;
     v2.projectMaps.set("proj_rampage", null);
     v2.projectMap = null;
     v2.teams.forEach((t) => (t.key = "NEW"));

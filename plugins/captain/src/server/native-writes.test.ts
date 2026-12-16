@@ -21,8 +21,8 @@ const accessAsk = [
   "Sign in then click Done",
 ];
 
-async function setup(expectedActorId?: string) {
-  const s = await v2Session({ expectedActorId });
+async function setup(opts: Parameters<typeof v2Session>[0] = {}) {
+  const s = await v2Session(opts);
   const post = (evidence: Evidence) =>
     s.tasks.createComment({
       taskId: uuid(3),
@@ -33,20 +33,8 @@ async function setup(expectedActorId?: string) {
     });
   const evidenceOf = (st = s.host.server.store) =>
     st.evidence(bound.organizationId, bound.teamId, uuid(3));
-  const resolveAsk = async (id = "a1") =>
-    expect((await s.run(["ask", "resolve", id, "--answer", "Done"])).exitCode).toBe(0);
-  const runOk = async (args: string[], thread?: string) =>
-    expect((await s.run(args, thread)).exitCode).toBe(0);
-  const runFail = async (args: string[], thread?: string) =>
-    expect((await s.run(args, thread)).exitCode).not.toBe(0);
-  return { ...s, post, evidenceOf, resolveAsk, runOk, runFail };
-}
-
-async function twoTeams() {
-  const s = await setup();
-  const other = s.v2.addTeam("OTHER", "proj_rampage");
-  await s.ok(`repo add rampage --team ${other.teamId}`);
-  return s;
+  const resolveAsk = (id = "a1") => s.ok(["ask", "resolve", id, "--answer", "Done"]);
+  return { ...s, post, evidenceOf, resolveAsk };
 }
 
 const expectShipFields = (text: string) =>
@@ -95,13 +83,13 @@ test("lost adoption and attachment replies restore the pending adoption by UUID 
 });
 
 test("lost report reply survives reload, commits original evidence and delivers once", async () => {
-  const { host, v2, dispatch, runOk, runFail, store, captainId, evidenceOf, reloadAndPass } =
+  const { host, v2, dispatch, ok, fail, store, captainId, evidenceOf, reloadAndPass } =
     await setup();
   const thread = await dispatch("BBP-3", "Review", ["--base-branch", "feature"]);
   v2.links = [];
   v2.loseReply = true;
   v2.fail("v2GetComment", "warming");
-  await runFail(["report", "BBP-3", "--body", "Final: original"], thread);
+  await fail(["report", "BBP-3", "--body", "Final: original"], thread);
   const id = store.pendingIntents()[0]!.operation_id;
   v2.comments.at(-1)!.body = "edited";
   v2.overrides.clear();
@@ -115,17 +103,16 @@ test("lost report reply survives reload, commits original evidence and delivers 
   expect(after.issueThreadsOf([thread])[0]?.liveStatus).not.toBe("detached");
   v2.loseReply = false;
   v2.comments[0]!.body = "Final: forged";
-  await runOk(["report", "BBP-3", "--body", "Final: second"], thread);
+  await ok(["report", "BBP-3", "--body", "Final: second"], thread);
   expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(2);
 });
 
 test("milestone and report require local agreement even with a forged preset, preserve nested files and explicit external null", async () => {
-  const { host, v2, dispatch, runOk, runFail, asJson, captainId, tasks, evidenceOf } =
-    await setup();
+  const { host, v2, dispatch, ok, fail, asJson, captainId, tasks, evidenceOf } = await setup();
   const thread = await dispatch("BBP-3");
   v2.links = [];
   const mile = ["milestone", "BBP-3", "--body", "progress"];
-  await runOk(mile, thread);
+  await ok(mile, thread);
   v2.comments[0]!.authorName = `agent (${thread})`;
   v2.comments[0]!.body = "Final: forged";
   const { json } = await asJson<{
@@ -144,9 +131,9 @@ test("milestone and report require local agreement even with a forged preset, pr
   expect(evidenceOf()[0]).toMatchObject({ captainId, role: "implement", kind: "milestone" });
   const db = host.bb.storage.database();
   db.prepare("UPDATE issue_threads SET role='review' WHERE thread_id=?").run(thread);
-  await runFail(mile, thread);
+  await fail(mile, thread);
   db.prepare("DELETE FROM crew_roles WHERE thread_id=?").run(thread);
-  await runFail(["report", "BBP-3", "--body", "Final: no"], thread);
+  await fail(["report", "BBP-3", "--body", "Final: no"], thread);
   v2.comments.splice(1, 1);
   await expect(tasks.listComments(uuid(3))).rejects.toThrow(/incomplete/u);
 });
@@ -188,7 +175,7 @@ test.each(["user", "external", "unknown", "wrong_team", "wrong_parent", "actor_i
   "reconcile %s after local commit interruption",
   async (kind) => {
     const { post, store, v2, warn, evidenceOf } = await setup(
-      kind === "actor_id" ? uuid(42) : undefined,
+      kind === "actor_id" ? { expectedActorId: uuid(42) } : {},
     );
     const evidence = { kind: "asked", askId: "a" } as const;
     vi.spyOn(store, "recordCaptainComment").mockImplementationOnce(() => {
@@ -529,7 +516,9 @@ test.each([
 );
 
 test("known Asked scope reserves Answered even when preflight fails for six checks", async () => {
-  const { v2, ok, fail, store, passes, reloadAndPass, resolveAsk } = await twoTeams();
+  const { v2, ok, fail, store, passes, reloadAndPass, resolveAsk } = await setup({
+    extraTeam: "OTHER",
+  });
   await ok(accessAsk);
   v2.fail("v2GetTask", "offline");
   v2.fail("v2CreateComment", "offline");
@@ -549,7 +538,9 @@ test("known Asked scope reserves Answered even when preflight fails for six chec
 test.each([true, false])(
   "cold answer after six offline checks, drop before handoff %s",
   async (drop) => {
-    const { v2, ok, fail, store, captainId, passes, reloadAndPass, resolveAsk } = await twoTeams();
+    const { v2, ok, fail, store, captainId, passes, reloadAndPass, resolveAsk } = await setup({
+      extraTeam: "OTHER",
+    });
     const ask = openTestAsk(store, captainId);
     v2.fail("v2GetTask", "offline");
     await resolveAsk(ask.id);

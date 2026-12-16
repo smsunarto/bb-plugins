@@ -1,9 +1,14 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { budget } from "./configure.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
-import { captainSession, type CaptainHost } from "../../test/test-host.ts";
+import {
+  captainSession,
+  seedCrewRole,
+  writeDrive,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 
 const MAX = 32_768;
 const MARKER = "[… truncated; read the file in the Drive]";
@@ -13,11 +18,7 @@ type ConfigOverrides = Parameters<CaptainHost["resolveConfig"]>[0];
 
 async function setup() {
   const { host, captainId, resolveConfig } = await captainSession();
-  const drive = (path: string, text: string) => {
-    const file = join(host.storageRoot, captainId, path);
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, text);
-  };
+  const drive = (path: string, text: string) => writeDrive(host, captainId, path, text);
   const captain = () =>
     resolveConfig({ thread: { id: captainId }, pluginMetadata: { captain: { name: "Plugins" } } });
   const crew = (id = "thr_crew", projectId = "proj_plugins", extra?: Partial<ConfigOverrides>) =>
@@ -27,13 +28,7 @@ async function setup() {
       ...extra,
     });
   const putReview = (threadId: string) =>
-    host.server.store.putCrewRole({
-      threadId,
-      captainId,
-      role: "review",
-      reportDueSince: null,
-      contractSent: true,
-    });
+    seedCrewRole(host.server.store, captainId, { threadId, role: "review", rung: null });
   return { host, captainId, resolveConfig, drive, captain, crew, putReview };
 }
 

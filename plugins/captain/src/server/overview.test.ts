@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { z } from "zod";
 import {
@@ -12,18 +11,21 @@ import {
   DRIVE_EXCERPT_BYTES,
   driveTag,
 } from "../contract/rpc.ts";
-import type { ShipSummary } from "../contract/ship.ts";
 import { readInside } from "./drive.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
-import { EMPTY_CHECKS } from "./ship-data.ts";
 import {
   captainHost,
   captainSession,
   deferred,
-  makeCompare,
+  expectCliOk,
+  makeShipSummary,
   newCaptain,
+  openStoredAsk,
   pendingInteraction,
+  seedTaskOwner,
   SERVER_HOST,
+  sleep,
+  taskCalls,
   writeDrive,
 } from "../../test/test-host.ts";
 
@@ -31,7 +33,7 @@ type Listing = z.infer<typeof captainContract.tasks.output>;
 type Drive = z.infer<typeof captainContract.drive.output>;
 type WatchMethod = "tasks" | "crew" | "drive" | "activeTasks";
 
-const settle = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+const settle = (ms = 80) => sleep(ms);
 const SCAN_MS = 40;
 const reviewed = (head: string | null = null) => ({
   fields: new Map([["review", { value: "passed", head, writtenAt: "2026-04-01T00:00:00.000Z" }]]),
@@ -72,7 +74,7 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
         stop();
       }
     },
-    callsOf: (m: string) => host.tasks.calls.filter((c) => c.method === m),
+    callsOf: (m: string) => taskCalls(host, m),
     trackTags: () => {
       const before = invalidations().length;
       return () => invalidations().slice(before);
@@ -88,13 +90,7 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
     ) {
       const { fields, ...rest } = overrides;
       const task = host.addTask(key, rest);
-      host.server.store.recordTaskOwner({
-        captainId: owner,
-        taskId: task.id,
-        taskKey: key,
-        source: "created",
-        at: 0,
-      });
+      seedTaskOwner(host.server.store, owner, task.id, key, { at: 0 });
       // A verdict lives in Captain's `issue_verdicts`, as `bb captain verdict` writes it.
       for (const [field, verdict] of fields ?? [])
         host.server.store.putVerdict({ taskId: task.id, taskKey: key, field, ...verdict }, 0);
@@ -278,9 +274,7 @@ describe("drive", () => {
     expect(res.folder).toEqual({ hostId: SERVER_HOST, path: driveDir });
 
     const tags = trackTags();
-    expect(
-      (await as(["drive", "write", "briefs/BBPLUGINS-1.md", "--content", "# Brief"])).exitCode,
-    ).toBe(0);
+    expectCliOk(await as(["drive", "write", "briefs/BBPLUGINS-1.md", "--content", "# Brief"]));
     expect(tags()).toContain(driveTag(captainId));
   });
 });
@@ -296,9 +290,7 @@ describe("crew status changes & shared crew read", () => {
 
     const tags = trackTags();
     const active = host.updateThread(second, { status: "active" });
-    await host.harness.behavior.emitThreadEvent("thread.active", {
-      thread: makeThreadResponse({ ...active, parentThreadId: captainId }),
-    } as never);
+    await host.emitThread("thread.active", { ...active, parentThreadId: captainId });
     expect(tags()).toContain(crewTag(captainId));
     expect(await state()).toBe("working");
   });
@@ -508,7 +500,7 @@ describe("Drive bounds", () => {
     const { as, drive } = await overviewHost();
     const big = `# Big brief\n\n${"é and more text. ".repeat(4_000)}`;
     // `drive write` caches the whole file, as a crew session build does for CREW.md.
-    expect((await as(["drive", "write", "briefs/BIG.md", "--content", big])).exitCode).toBe(0);
+    expectCliOk(await as(["drive", "write", "briefs/BIG.md", "--content", big]));
     const ex = (await drive()).files.find((f) => f.path === "briefs/BIG.md")?.excerpt ?? "";
     expect(Buffer.byteLength(ex)).toBeLessThanOrEqual(DRIVE_EXCERPT_BYTES);
     expect([ex.startsWith("# Big brief"), ex.endsWith("\uFFFD")]).toEqual([true, false]);
@@ -689,21 +681,6 @@ describe("activeTasks banner read", () => {
     const { store } = s.host.server;
     const [HEAD, OLD, REPO] = ["a".repeat(40), "b".repeat(40), "smsunarto/bb-plugins"];
     let askedAt = 1_000;
-    const baseSummary = {
-      ...makeCompare(HEAD, { mergeBase: null as unknown as string, commits: [] }),
-      targetBranch: "main",
-      repo: REPO,
-      crewBranch: null,
-      verdict: "passed" as const,
-      reviewRounds: 1,
-      note: null,
-      checks: EMPTY_CHECKS,
-      checksCapturedAt: null,
-      checksStale: false,
-      headMoved: null,
-      unavailableReason: null,
-      diffAvailable: true,
-    };
     const openShip = (
       n: number,
       o: {
@@ -730,17 +707,15 @@ describe("activeTasks banner read", () => {
         : null;
       const shipData = o.none
         ? null
-        : JSON.stringify({ ...baseSummary, path: o.path ?? "pr", head, pr } satisfies ShipSummary);
-      return store.openAsk({
-        captainId: o.owner ?? s.captainId,
+        : JSON.stringify(
+            makeShipSummary(head, { mergeBase: null, commits: [], path: o.path ?? "pr", pr }),
+          );
+      return openStoredAsk(store, o.owner ?? s.captainId, {
         taskKey: `BBPLUGINS-${n}`,
-        kind: "ship",
         head,
         verdict: "passed",
         shipData,
         text: `Ship BBPLUGINS-${n}?`,
-        detail: "",
-        options: ["Ship", "Hold"],
         askedAt: askedAt++,
       });
     };

@@ -2,12 +2,12 @@ import { sleep } from "./deadline.ts";
 import { pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { TasksClientV2 } from "./tasks-v2.ts";
-import { OPEN_STATUSES } from "./tasks-client.ts";
+import { ALL_STATUSES } from "./tasks-client.ts";
 
 type Page = Extract<Result<"listTasks">, { ok: true }>;
 type View = Pick<Page, "items" | "snapshot" | "truncated">;
 type Change = Extract<Result<"watchChanges">, { ok: true }>;
-const statuses = [...OPEN_STATUSES, "done", "canceled"];
+const statuses = [...ALL_STATUSES];
 export const TASKS_READ_MAX = 2_000;
 type CrewPage = Extract<Result<"crewSnapshot">, { ok: true }>;
 export type LinkBatch = { items: CrewPage["items"]; complete: boolean };

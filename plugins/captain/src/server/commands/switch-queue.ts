@@ -10,9 +10,13 @@ export async function requireIdle(
   { bb }: CommandDeps,
   threadId: string,
   role: "source" | "successor" = "source",
+  quiet = false,
 ) {
   const thread = await bb.sdk.threads.get({ threadId });
-  const blockers = idleBlockers(thread, role);
+  const queued = quiet
+    ? (await bb.sdk.threads.queuedMessages.list({ threadId })).length
+    : undefined;
+  const blockers = idleBlockers(thread, role, queued);
   if (blockers.length) throw new Refusal(blockers);
   return thread;
 }
