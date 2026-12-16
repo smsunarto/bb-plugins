@@ -159,9 +159,7 @@ test("all registered RPCs via Captain, no database access, v1 dark mode", async 
     expect(result, method).toMatchObject({ ok: true });
     expect(wire).toContain(wireName(method));
   }
-  expect(calls.filter((c) => c.method === "dataSubscribe").every((c) => c.input.background)).toBe(
-    true,
-  );
+  expect(calls.find((c) => c.method === "dataSubscribe")?.input.background).toBe(false);
   expect(calls.find((c) => c.method === "dataIssueCreate")?.input).toMatchObject({
     id: taskId,
     fields: { stateId: states[1].id },
@@ -1195,7 +1193,7 @@ test("cold link scan respects confirmed detach", async () => {
   const sent = deferred(),
     gate = deferred();
   replies.dataAttachments = async ({ background }: { background?: boolean }) => {
-    if (background) {
+    if (background === false) {
       sent.resolve();
       await gate.promise;
     }
@@ -2045,7 +2043,7 @@ test.each(["cold", "repeat"])("a %s gap during an issue read cannot hide a child
   const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
   let reads = 0;
   replies.dataIssues = async ({ background }: { background?: boolean }) => {
-    if (background) {
+    if (background === false) {
       if (mode === "cold") await notify(2);
       return ok(page([]));
     }
@@ -2428,4 +2426,77 @@ test.each([false, true])("link scans honor provider backoff (mid-scan gap %s)", 
   expect(scans).toBe(2);
   expect(org.linkStale).toBe(false);
   await expectLinks(client, "current");
+});
+
+test("cold issue fills precede older warm scans and cold links get foreground priority", async () => {
+  const { org, calls, other } = await warmPair();
+  const warm = org.bindings.get(teamId),
+    cold = org.bindings.get(other.id);
+  if (!warm || !cold) throw Error();
+  calls.length = 0;
+  warm.delta = 0;
+  cold.full = 0;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(calls.find((c) => c.method === "dataIssues")?.input).toMatchObject({
+    teamId: other.id,
+    background: false,
+  });
+  expect(cold.full).toBeGreaterThan(0);
+  calls.length = 0;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(calls.find((c) => c.method === "dataIssues")?.input).toMatchObject({
+    teamId,
+    background: true,
+  });
+  cold.linkFull = 0;
+  calls.length = 0;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(calls.find((c) => c.method === "dataAttachments")?.input.background).toBe(false);
+  expect(cold.linkFull).toBeGreaterThan(0);
+  warm.full = Date.now() - budget(org.level).full;
+  org.linkDirty = Date.now() - budget(org.level).window;
+  calls.length = 0;
+  await vi.advanceTimersByTimeAsync(1000);
+  for (const method of ["dataIssues", "dataAttachments"])
+    expect(calls.find((c) => c.method === method)?.input.background).toBe(true);
+});
+
+test.each([true, false])(
+  "long provider backoff depends on remaining cold bindings (%s)",
+  async (cold) => {
+    const { org, replies, tasks, links } = await warmPair();
+    if (cold) for (const b of org.bindings.values()) b.linkFull = 0;
+    org.links = 0;
+    replies.dataAttachments = { ...denied("rate_limited"), retryAfterMs: 3000000 };
+    await vi.advanceTimersByTimeAsync(1000);
+    const delay = cold ? 120000 : 3000000;
+    expect(org.retry).toBe(Date.now() + delay);
+    expect(tasks.harness.logEntries).toContainEqual({
+      level: "warn",
+      message: `Linear refresh failed organizationId=${organizationId} code=rate_limited retryAfterMs=3000000 retryInMs=${delay} level=1 cold=${cold}`,
+    });
+    replies.dataAttachments = ok(page(links));
+    await vi.advanceTimersByTimeAsync(119999);
+    expect(org.linkStale).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(org.linkStale).toBe(!cold);
+  },
+);
+
+test("short local retries warn once per code per 30 seconds without degradation", async () => {
+  const { org, replies, tasks } = await warmPair();
+  org.links = 0;
+  replies.dataAttachments = { ...denied("rate_limited"), retryAfterMs: 1000 };
+  const warnings = () =>
+    tasks.harness.logEntries.filter(
+      (e) => e.level === "warn" && e.message.startsWith("Linear refresh failed"),
+    );
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(warnings()).toHaveLength(1);
+  expect(org.level).toBe(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(warnings()).toHaveLength(2);
+  replies.dataAttachments = denied("offline");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(warnings()[2]?.message).toContain("code=offline");
 });

@@ -53,8 +53,8 @@ interface Bucket {
   usage: { at: number; points: number }[];
 }
 
-const DATA_REQUESTS = 1500;
-const DATA_POINTS = 1200000;
+const DATA_REQUESTS = 3_000;
+const DATA_POINTS = 2_400_000;
 const MAX_QUERY_COST = 10000;
 const REQUEST_RESERVE = 10;
 const COMPLEXITY_RESERVE = 10000;
@@ -149,11 +149,11 @@ export class RateGate {
     const bucket = this.bucket(org, now);
     const usage = bucket.usage;
     while (usage[0] && usage[0].at + 3600000 <= now) usage.shift();
-    const ceiling = background ? 1100 : DATA_REQUESTS;
+    const ceiling = background ? 2_400 : DATA_REQUESTS;
     const points = usage.reduce((sum, r) => sum + r.points, 0);
     const until = Math.max(bucket.dataUntil, bucket.endpointUntil.get(endpoint) ?? 0);
     if (until > now) return until - now;
-    if (usage.length >= ceiling || points + MAX_QUERY_COST > (background ? 900000 : DATA_POINTS))
+    if (usage.length >= ceiling || points + MAX_QUERY_COST > (background ? 2_000_000 : DATA_POINTS))
       return (usage[0]?.at ?? now) + 3600000 - now;
     const wait = this.take(org, now, { stream: background });
     if (wait) return wait;

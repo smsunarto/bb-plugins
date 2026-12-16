@@ -117,6 +117,7 @@ export function registerDataRpc(
   subscribe: (org: string, plugin: string) => { feedEpoch: string },
   settings: DataSettings,
 ) {
+  const warnings = new Map<string, number>();
   // Linear orders by creation time only. Keep just the unfinished timestamp
   // group until the next page establishes its boundary. Tokens cannot cross
   // plugin, installation or issue boundaries, and retries keep their cursor.
@@ -192,6 +193,20 @@ export function registerDataRpc(
       await sleep(delay, undefined, { signal }).catch(() => fail("offline"));
       return true;
     }
+    function warnRateLimit(endpoint: string, local: boolean, retryAfterMs: number | null) {
+      const key = JSON.stringify([org, endpoint, background, local]);
+      const now = Date.now();
+      for (const [id, expires] of warnings) {
+        if (expires > now) break;
+        warnings.delete(id);
+      }
+      if (!warnings.has(key) && warnings.size < 1024) {
+        warnings.set(key, now + 30000);
+        bb.log.warn(
+          `Linear rate limited organizationId=${org} endpoint=${endpoint} background=${background} local=${local} retryAfterMs=${retryAfterMs}`,
+        );
+      }
+    }
     async function request(
       endpoint: string,
       query: string,
@@ -218,6 +233,7 @@ export function registerDataRpc(
           if (e.local) mayHaveWritten = false;
           if (await waitForAdmission(e.local, e.retryAfterMs))
             return request(endpoint, query, variables, mutation);
+          warnRateLimit(endpoint, e.local === true, e.retryAfterMs);
           fail("rate_limited", e.retryAfterMs);
         }
         case "TokenUnavailable":

@@ -361,17 +361,17 @@ test("bulk pages yield to interactive calls", async () => {
 test("data caps count the whole installation while session capacity stays available", () => {
   const gate = new RateGate({ load: () => null, save: () => {} });
   const headers = new Headers({ "x-complexity": "1" });
-  for (let i = 0; i < 1500; i++) {
+  for (let i = 0; i < 3000; i++) {
     const record = gate.admitData("org", i * 1000, false);
     if (typeof record === "number") throw new Error("unexpected denial");
     record(headers);
   }
-  expect(gate.admitData("org", 1500000, false)).toBe(2100000);
-  expect(gate.take("org", 1500000)).toBe(0);
+  expect(gate.admitData("org", 3000000, false)).toBe(600000);
+  expect(gate.take("org", 3000000)).toBe(0);
   expect(typeof gate.admitData("org", 3600000, false)).toBe("function");
-  for (let i = 0; i < 120; i++)
+  for (let i = 0; i < 240; i++)
     expect(typeof gate.admitData("other", i * 1000, false)).toBe("function");
-  expect(gate.admitData("other", 120000, false)).toBe(3480000);
+  expect(gate.admitData("other", 240000, false)).toBe(3360000);
 });
 test("reported complexity exhaustion defers data reads", async () => {
   const { call, calls } = await setup(
@@ -569,8 +569,8 @@ test("renewal preserves epoch and reload signals a feed gap", async () => {
   expect(renewed).not.toEqual(epoch);
 });
 test.each([
-  [1100, 1],
-  [90, 10000],
+  [2400, 1],
+  [200, 10000],
 ])("background ceiling at %i leaves interactive headroom", (count, cost) => {
   const gate = new RateGate({ load: () => null, save: () => {} });
   for (let n = 0; n < count; n++) {
@@ -1171,26 +1171,29 @@ test("data-probe reports cleanup failure and honors the comment count", async ()
   expect(exit).toBe(1);
 });
 
-test.each([0, 15])("headerless probe drains and archives after %i prior calls", async (prior) => {
-  const { report, archived, row } = await probe("no costs", prior);
-  expect(report.issues100Over5000).toBeNull();
-  expect(report.pagination.error).toContain("complexity");
-  expect(report.pagination.createdCount).toBeGreaterThan(0);
-  expect(report.pagination).toMatchObject({
-    pagesFetched: 1,
-    missingNumbers: [],
-    uniqueReturnedCount: report.pagination.createdCount,
-  });
-  expect(report.authorship.dataComments).toEqual(report.authorship.dataComment);
-  expect(report.calls).toContainEqual(
-    expect.objectContaining({ call: "dataComments", complexityPresent: false }),
-  );
-  expect(archived).toEqual([row.id]);
-  expect(report.cleanup[0].archived).toBe(true);
-  expect(report.reads.archived.dataIssue.ok).toBe(true);
-});
+test.each([120, 135])(
+  "headerless probe drains and archives after %i prior calls",
+  async (prior) => {
+    const { report, archived, row } = await probe("no costs", prior);
+    expect(report.issues100Over5000).toBeNull();
+    expect(report.pagination.error).toContain("complexity");
+    expect(report.pagination.createdCount).toBeGreaterThan(0);
+    expect(report.pagination).toMatchObject({
+      pagesFetched: 1,
+      missingNumbers: [],
+      uniqueReturnedCount: report.pagination.createdCount,
+    });
+    expect(report.authorship.dataComments).toEqual(report.authorship.dataComment);
+    expect(report.calls).toContainEqual(
+      expect.objectContaining({ call: "dataComments", complexityPresent: false }),
+    );
+    expect(archived).toEqual([row.id]);
+    expect(report.cleanup[0].archived).toBe(true);
+    expect(report.reads.archived.dataIssue.ok).toBe(true);
+  },
+);
 test("probe refuses before writing when the shared gate cannot cover cleanup", async () => {
-  const { report, fetch, exit } = await probe("no costs", 111);
+  const { report, fetch, exit } = await probe("no costs", 231);
   expect(exit).toBe(1);
   expect(report.error).toContain("dataIssueCreate: shared");
   expect(
@@ -1211,15 +1214,15 @@ test("a partial comment failure preserves the error and drains confirmed comment
 });
 test("shared headroom reflects request count, updated charges and expiry without spending", () => {
   const gate = new RateGate({ load: () => null, save: () => {} });
-  for (let i = 0; i < 1499; i++) {
+  for (let i = 0; i < 2999; i++) {
     const observe = gate.admitData("org", i * 1100, false);
     if (typeof observe !== "function") throw new Error("unexpected throttle");
     observe(new Headers({ "x-complexity": "1" }));
   }
-  expect(gate.dataHeadroom("org", 1700000)).toBe(1);
-  expect(gate.dataHeadroom("org", 1700000)).toBe(1);
-  expect(gate.dataHeadroom("other", 1700000)).toBe(120);
-  expect(gate.dataHeadroom("org", 5400000)).toBe(120);
+  expect(gate.dataHeadroom("org", 3300000)).toBe(1);
+  expect(gate.dataHeadroom("org", 3300000)).toBe(1);
+  expect(gate.dataHeadroom("other", 3300000)).toBe(240);
+  expect(gate.dataHeadroom("org", 7000000)).toBe(240);
 });
 
 test.each([{ requests: 18 }, { points: 90000 }])(
@@ -1314,4 +1317,28 @@ test("short upstream 429 and background local refusal never wait", async () => {
   });
   expect(spy).toHaveBeenCalledTimes(2);
   expect(calls).toHaveLength(1);
+});
+
+test("unwaited rate limits warn once per priority every 30 seconds", async () => {
+  const { call, harness, calls } = await setup();
+  using gate = vi.spyOn(RateGate.prototype, "admitData").mockReturnValue(60000);
+  const now = Date.now();
+  using time = vi.spyOn(Date, "now").mockReturnValue(now);
+  const warnings = () =>
+    harness.inspection.logEntries.filter(
+      (e) => e.level === "warn" && e.message.startsWith("Linear rate limited"),
+    );
+  for (const background of [false, false, true])
+    expect(await call("dataIssue", { ...get, background })).toMatchObject({ code: "rate_limited" });
+  expect(warnings().map((e) => e.message)).toEqual(
+    [false, true].map(
+      (background) =>
+        `Linear rate limited organizationId=org-1 endpoint=issue background=${background} local=true retryAfterMs=60000`,
+    ),
+  );
+  time.mockReturnValue(now + 30000);
+  await call("dataIssue", get);
+  expect(warnings()).toHaveLength(3);
+  expect(gate).toHaveBeenCalledTimes(4);
+  expect(calls).toHaveLength(0);
 });

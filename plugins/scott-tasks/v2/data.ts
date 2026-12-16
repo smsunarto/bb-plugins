@@ -132,7 +132,7 @@ export class Data {
   constructor(
     readonly bb: BbPluginApi,
     readonly signal: AbortSignal,
-    readonly background = false,
+    readonly background?: boolean,
   ) {}
   async call<K extends keyof typeof values>(
     method: K,
@@ -145,7 +145,10 @@ export class Data {
       .callRpc({
         pluginId: "linear-agent",
         method,
-        input: { ...input, ...(this.background ? { background: true } : {}) } as never,
+        input: {
+          ...input,
+          ...(this.background === undefined ? {} : { background: this.background }),
+        } as never,
         outputSchema: response,
         signal: this.signal,
       })

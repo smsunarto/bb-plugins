@@ -208,13 +208,16 @@ class Organization {
     // loadTeams owns the shared request and resets on confirmed grant loss.
     void this.loadTeams(d).catch(() => {});
   }
+  hasColdLinks() {
+    return [...this.bindings.values()].some((b) => !b.linkFull && b.problem !== "unauthorized");
+  }
   needsLinkFull(now: number, policy: ReturnType<typeof budget>) {
     return (
       this.linkUncertain ||
       now - this.linkFull >= policy.full ||
       (this.linkDirty !== 0 && now - this.linkDirty >= policy.window) ||
       // A denied team waits for its issue retry, even if discovery still lists it.
-      [...this.bindings.values()].some((b) => !b.linkFull && b.problem !== "unauthorized")
+      this.hasColdLinks()
     );
   }
   confirmLinkFull(bindings: Binding[], now: number, dirtySeq: number) {
@@ -431,6 +434,7 @@ export class Cache {
     if (!c.teamId && (!key || ![...org.bindings.values()].some((b) => b.issues.has(key))))
       for (const b of org.bindings.values()) b.markUncertain();
   }
+  private readonly warnings = new Map<string, number>();
   tick() {
     const now = Date.now();
     for (const org of this.orgs.values()) {
@@ -439,7 +443,7 @@ export class Cache {
       const policy = budget(org.level);
       const due = [...org.bindings.values()]
         .filter((b) => (b.full !== 0 || now >= org.nextCold) && b.due(now, policy))
-        .sort((a, b) => a.lastAttempt - b.lastAttempt);
+        .sort((a, b) => Number(!b.full) - Number(!a.full) || a.lastAttempt - b.lastAttempt);
       if (
         !due.length &&
         now - org.renewal < 5 * minute &&
@@ -449,24 +453,45 @@ export class Cache {
         continue;
       org.busy = true;
       this.active++;
+      const cold = due[0]?.full === 0 || org.hasColdLinks();
       const data = new Data(
         this.bb,
         AbortSignal.any([this.stop.signal, AbortSignal.timeout(120000)]),
-        true,
+        !cold,
       );
       const resets = org.resets;
       void this.refresh(org, data, now, due)
         .catch((error) => {
           const e = failure.safeParse(error).data?.error;
-          if (e?.code === "rate_limited" && e.retryAfterMs !== null && e.retryAfterMs <= 5000) {
-            org.retry = Date.now() + e.retryAfterMs;
-            return;
+          const code = e?.code ?? "unknown";
+          const retryAfterMs = e?.retryAfterMs ?? null;
+          const failedAt = Date.now();
+          let retryInMs = Math.max(30000, retryAfterMs ?? 0);
+          if (code === "rate_limited") {
+            if (retryAfterMs !== null && retryAfterMs <= 5000) retryInMs = retryAfterMs;
+            else {
+              if (
+                [...org.bindings.values()].some(
+                  (b) => (!b.full || !b.linkFull) && b.problem !== "unauthorized",
+                )
+              )
+                retryInMs = Math.min(retryInMs, 2 * minute);
+              org.lastLimit = failedAt;
+              org.level = Math.min(4, org.level + 1);
+            }
+          } else if (code === "unauthorized" && resets === org.resets) org.reset();
+          org.retry = failedAt + retryInMs;
+          const key = JSON.stringify([org.organizationId, code]);
+          for (const [id, expires] of this.warnings) {
+            if (expires > failedAt) break;
+            this.warnings.delete(id);
           }
-          org.retry = Date.now() + Math.max(30000, e?.retryAfterMs ?? 0);
-          if (e?.code === "rate_limited") {
-            org.lastLimit = Date.now();
-            org.level = Math.min(4, org.level + 1);
-          } else if (e?.code === "unauthorized" && resets === org.resets) org.reset();
+          if (!this.warnings.has(key) && this.warnings.size < 1024) {
+            this.warnings.set(key, failedAt + 30000);
+            this.bb.log.warn(
+              `Linear refresh failed organizationId=${org.organizationId} code=${code} retryAfterMs=${retryAfterMs} retryInMs=${retryInMs} level=${org.level} cold=${cold}`,
+            );
+          }
         })
         .finally(() => {
           org.busy = false;
