@@ -79,7 +79,9 @@ export function configure(
     case "captain":
       return captainConfiguration(identity, deps);
     case "crew":
-      return crewConfiguration(identity, context.thread.id, context.project.id, deps);
+      return crewConfiguration(identity, context.project.id, deps, (captainId, spec, rendered) =>
+        recordServed(deps, context.thread.id, captainId, spec, rendered),
+      );
   }
 }
 
@@ -110,11 +112,15 @@ function captainConfiguration(
   };
 }
 
-function crewConfiguration(
+export function crewConfiguration(
   identity: Extract<Identity, { kind: "crew" }>,
-  threadId: string,
   projectId: string,
-  deps: ConfigureDeps,
+  deps: Pick<ConfigureDeps, "registry" | "drive" | "files">,
+  onServed?: (
+    captainId: string,
+    spec: InstructionSpec,
+    rendered: ReturnType<typeof renderFixed>,
+  ) => void,
 ): PluginAgentConfiguration {
   const { registry, drive, files } = deps;
   const { captain, role } = identity;
@@ -127,7 +133,7 @@ function crewConfiguration(
   };
   const rendered = renderFixed(files, spec);
   // The check reaches crew only through their Captain, so crew with none is not recorded.
-  if (captain !== null) recordServed(deps, threadId, captain.threadId, spec, rendered);
+  if (captain !== null) onServed?.(captain.threadId, spec, rendered);
   const sections: DriveSection[] = [];
   if (captain !== null && dir !== null) {
     sections.push(driveFile(drive, dir, "CREW.md"));

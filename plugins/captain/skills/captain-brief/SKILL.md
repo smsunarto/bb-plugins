@@ -7,14 +7,17 @@ description: Write the brief for a crew thread, the description of the task the 
 
 A brief is the task's description. Every role dispatched on the task reads the same brief: Implement builds against it, and Review checks the change against it. It holds only what this task needs: the change, done means, scope, and what the threads can rely on. The role contracts and `CREW.md` already carry the standing rules.
 
+- **If it is your own `<name> Captain` project:** the Drive and each repo's checkout are its folders, and `bb captain repo add`/`remove` keep them in step.
+- **If it is the shared Captains project:** you have no folders, and `repo add` records the repo only. You stay there until bb can move a thread between projects.
+
 ## Write it
 
-1. **Before the first dispatch to a project:** run `bb tasks project show <KEY>` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. If the repo reloads or deploys from a local checkout, record `Live checkout: <path>` in `repos/<KEY>.md`. Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).
+1. **Before the first dispatch to a project:** run `bb captain repo list --json` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. If the repo reloads or deploys from a local checkout, record `Live checkout: <path>` in `repos/<KEY>.md`. Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).
 2. Copy the template below into `briefs/<slug>.md` in your Drive, the path your Captain rules name.
 3. Fill every section, including the `Target branch:` and `Remote:` lines.
    - Quote the user's request verbatim in the opening, redacting secrets or credentials per `Leave out` and prefixing every quoted line with `> `.
    - Before naming a library, component, doc, or third-party API, verify and link the exact reference (URL, package, or file path). Resolve any ambiguous name — or ask the user — before dispatching.
-   - Match `Remote:` to `CAPTAIN.md`'s push rules and `captain-ship`'s direct-ship list: `direct ship` for a direct-ship repo, `yes` for the PR path, or `none` for local-only commits. `captain-ship` classifies the repo again at ship time.
+   - Follow `CAPTAIN.md` push rules. For local commits use `Remote: none`. Otherwise read the single Drive `Repo:` line per `captain-ship`, run `bb captain repo list --repo <owner/repo> --json` and set `Remote: direct ship` for `shipPath=direct` or `Remote: yes` for PR. Ask on failure or conflicting rules.
    - Write each done-means item as a check you can run yourself from the commits, tests, PR, pushed branch, or a run. List platform hard limits (sizes, character caps, API surface, target version) and realistic live-environment parity as checkable items.
    - For a state machine or durable workflow, give each risky transition a compact row under `initial state | event | expected durable result | forbidden side effect | check`. Name what must still hold after a restart.
    - **For bug hunts:** use functional or QA wording, phrase known security issues neutrally, and require every repro to go through the real entry path.
@@ -56,9 +59,4 @@ Remote: <yes: push the branch and open a draft PR | direct ship: push the branch
 - Your own guesses at the cause or the fix, unless you checked them. Mark anything unchecked as a hypothesis.
 - Secrets and credentials. The thread requests them with `bb secret request`.
 
-## Steer Review
-
-- Add a `Lenses:` line to the brief to add or drop lenses, such as `Lenses: +visual -performance`, or to name a Drive lens.
-- Without it, the Review thread picks lenses from the diff.
-- Drop lenses that cannot apply to the diff, such as `-visual` for a server-only diff.
-- The implementer's report stays out of the brief: post nothing from it into the description, so the lenses stay blind.
+Review picks lenses from the diff. Use `Lenses: +visual -performance` to add a Drive or built-in lens or drop an inapplicable one. Keep Implement’s report out of the description so Review stays blind.

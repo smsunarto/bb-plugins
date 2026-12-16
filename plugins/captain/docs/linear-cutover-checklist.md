@@ -38,9 +38,7 @@ Only the release operator runs this on the target server. Keep a single writer. 
 
 ## Release audit
 
-Phase 4 only, after the rollback decision, coordinate these changes with the runner and wrapper owners.
+Phase 4 prompt audit complete after rollback closure. Captain prompts, skills, released defaults, presets and CLI guidance use team bindings from `bb captain repo list`. Resolve checkout paths with `bb project show`. Native Tasks supports attachment add/get, update --description-file, detach and list --project. Use `bb captain report` for wakes.
 
-- Audit `instructions/captain.md`, `instructions/report.md`, `instructions/roles/implement.md`, all `instructions/routines/*.md` (backlog grooming, rebase crew work, stuck crew cleanup), `instructions/routine-presets/*.md`, user routines and active briefs.
-- Update `skills/captain-brief/SKILL.md`, `skills/captain-ship/SKILL.md`, spawn seeds and served instruction tracking. Bump release hashes in `src/server/default-routines.ts` only with the matching bodies. Review the actual served diffs and preservation of edited routines.
-- Audit help, hints and refusal paths in create.ts, repos.ts, commands/repo.ts, adopt.ts, crew.ts and spawn.ts. Replace project show/link with Captain repo commands. Verify attachment add/get, description-file updates and detach support. Remove obsolete notify-parent and UI directions. Check scripts, pasted keys, list/search and UUID disambiguation.
+- At rollout, coordinate with runner and wrapper owners. Inspect user routines, active briefs and scripts separately for old project commands, pasted keys and UUID ambiguity. Preserve edits. Check served changes and released hashes after refresh.
 - Phase 5 only after rollback closes, retire legacy client paths, compatibility fields and obsolete migration tools under a separate reviewed change. Preserve archive evidence.

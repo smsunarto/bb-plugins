@@ -1,3 +1,5 @@
+import { actingFor } from "../caller.ts";
+import { crewConfiguration } from "../configure.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { roleLadder } from "../ladder.ts";
 import { refuseWith, render, type Item } from "../output.ts";
@@ -9,11 +11,37 @@ function row(id: string, state: string, data: NonNullable<Item["data"]>): Item {
   return { id, state, ok: true, data, detail: JSON.stringify(data) };
 }
 
-export function roleShowCommand({ store }: CommandDeps) {
+export function roleShowCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Show global saved crew settings and v1 import status",
-    options: { json: JSON_OPTION },
-    run({ options }) {
+    options: {
+      json: JSON_OPTION,
+      contract: {
+        type: "boolean",
+        description: "Recover this crew thread’s instructions without changing its served record",
+      },
+    },
+    async run({ options }, ctx) {
+      const { store } = deps;
+      if (options.contract) {
+        const id = ctx.threadId;
+        const { captain, crew } = await actingFor(deps, ctx, { crew: true });
+        const binding = id ? store.crewRole(id) : null;
+        if (!id || !crew || binding?.captainId !== captain.threadId)
+          refuseWith(
+            "Missing crew role",
+            "retry after dispatch or ask your Captain to confirm your role",
+          );
+        const config = crewConfiguration(
+          { kind: "crew", captain, role: binding.role },
+          ctx.projectId ?? "",
+          deps,
+        );
+        return {
+          exitCode: 0,
+          stdout: (options.json ? JSON.stringify(config) : config.instructions) + "\n",
+        };
+      }
       const { saved, importedAt } = readSettings(store);
       return render(
         ROLES.map((role) =>

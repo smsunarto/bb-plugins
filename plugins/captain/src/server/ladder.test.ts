@@ -749,13 +749,19 @@ describe("rate-limit fallback", () => {
         parentThreadId: captainId,
         senderThreadId: captainId,
         parentNotifications: "stuck",
-        prompt: expect.stringContaining("# Role: Implement"),
+        prompt: expect.stringContaining("bb captain role show --contract"),
         origin: "plugin",
         originPluginId: "captain",
       },
     ]);
     const restarted = lastCrew(host);
     expect(restarted).not.toBe(failed);
+    const config = await host.resolveConfig({
+      thread: { id: restarted, parentThreadId: captainId },
+      pluginMetadata: JSON.parse(JSON.stringify(host.metadata.get(restarted + " captain")!)),
+    });
+    expect(config.instructions).toContain("# Role: Implement");
+    expect(config.instructions).toContain("bb captain report <key>");
     expect([taskCalls(host, "delegate"), archivedAt(host, failed) !== null]).toEqual([[], true]);
     expect(taskCalls(host, "listPresets")).toHaveLength(1);
     expect(sentTo(host, captainId).map((m) => m.senderThreadId)).toEqual([undefined]);

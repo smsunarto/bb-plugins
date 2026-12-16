@@ -188,7 +188,7 @@ async function crewHost(options: FakeOptions = {}) {
 }
 
 describe("bb captain dispatch", () => {
-  test("spawns directly with the Captain as parent, stuck, the rung's execution, report contract and role contract", async () => {
+  test("spawns directly with the Captain as parent, stuck, the rung's execution and a recovery pointer", async () => {
     const s = await crewHost();
     const res = await s.asOk(["dispatch", "bbplugins-1", "--role", IMPL]);
     const [key, threadId, role, state] = res.stdout.trim().split(/\s{2,}/u);
@@ -210,7 +210,7 @@ describe("bb captain dispatch", () => {
         reasoningLevel: "high",
         permissionMode: "full",
         title: `${T1} · Render PR images`,
-        prompt: expect.stringMatching(/bb captain report[\s\S]*# Role: Implement/u),
+        prompt: expect.stringContaining("bb captain role show --contract"),
         origin: "plugin",
         originPluginId: "captain",
       },
@@ -281,7 +281,10 @@ describe("bb captain dispatch", () => {
       workspace: { type: "managed-worktree", baseBranch: { kind: "named", name } },
     });
     expect(s.spawns().slice(1)).toMatchObject([
-      { environment: wt(branch), prompt: expect.stringContaining("# Role: Review") },
+      {
+        environment: wt(branch),
+        prompt: expect.stringContaining("bb captain role show --contract"),
+      },
       { environment: wt("scott/sidebar") },
     ]);
   });
@@ -406,6 +409,7 @@ describe("bb captain dispatch", () => {
       // Inside B's spawn, both dispatches are pending: rebuild A's session.
       const { skills, instructions } = await s.resolveConfig({
         thread: { id: first, parentThreadId: s.captainId },
+        pluginMetadata: JSON.parse(JSON.stringify(s.host.metadata.get(first + " captain")!)),
       });
       firstSessions.push({ skills, instructions });
     };
@@ -1415,4 +1419,17 @@ describe("bb captain status", () => {
     expect(ids(since)).toEqual(["BBPLUGINS-3 blocked", `${T2} stalled`, `${T1} working`]);
     expect(ids(unchanged)).toEqual(["BBPLUGINS-3 blocked", `${T2} stalled`]);
   });
+});
+
+test("a skipped configure recovers current crew rules without claiming delivery", async () => {
+  const s = await crewHost();
+  const id = await s.dispatch(T1, IMPL);
+  const read = () => s.host.runCli(["role", "show", "--contract"], { threadId: id });
+  expect(s.store.servedOf([id])).toEqual([]);
+  const result = await read();
+  expect(result.stdout).toContain("# Role: Implement");
+  expect(result.stdout).toContain("bb captain report <key>");
+  expect(s.store.servedOf([id])).toEqual([]);
+  expect(await read()).toEqual(result);
+  expectCliRefused(await s.as(["role", "show", "--contract"]), "Missing crew role");
 });

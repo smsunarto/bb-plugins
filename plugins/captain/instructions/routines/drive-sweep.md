@@ -1,4 +1,4 @@
-In a background subagent, tidy this Captain's Drive and finished crew threads.
+Tidy this Captain's Drive and finished crew threads.
 
 - Bring `NOTES.md` up to the current plan and drop what is done.
 - Move briefs, findings, and attachments of `done` or `canceled` tasks into `archive/` in the Drive.
@@ -6,5 +6,4 @@ In a background subagent, tidy this Captain's Drive and finished crew threads.
 - Archive crew threads whose task is `done` or `canceled` and whose final report you have read, using `bb thread archive <id>`.
 - Never edit `CAPTAIN.md`, `CREW.md`, `repos/*.md`, or `skills/`. If you spot a rule in `CAPTAIN.md` that contradicts another rule, report the contradiction in one line instead of changing the file.
 - Never dispatch crew or add or change routines from this routine.
-
-Reply with one line only if something needs the user's action or a rule change, you spot a contradiction in `CAPTAIN.md`, or a step failed; otherwise end the turn with no text.
+- Reply with one line only if something needs the user's action or a rule change, you spot a contradiction in `CAPTAIN.md`, or a step failed.

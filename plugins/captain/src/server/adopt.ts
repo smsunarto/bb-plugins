@@ -1094,6 +1094,8 @@ async function markedTask(
   return await tasksOrRefuse(async () => {
     const tasks = tasksFor(deps.tasks, captain.threadId);
     const project = (await tasks.listProjects()).find((each) => each.prefix === projectKey);
+    if (!project && deps.store.native)
+      refuseWith(`No bound team ${projectKey}`, "bb captain repo list");
     if (project === undefined) refuseWith(`Tasks has no ${projectKey} project`, "bb tasks list");
     const pendingId = await pendingTaskId(deps, threadId, captain.threadId);
     if (deps.store.native) {

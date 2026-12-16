@@ -207,8 +207,16 @@ function statusClause(action: string) {
 }
 export function reportCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Post your Final: or Blocked: report on your task and wake your Captain",
-    description: `Run it from the crew thread on the task. The first line starts with Final: or Blocked:; the wake carries it. The Captain retries a wake that fails, and the report shows as undeliverable once it gives up. ${ATTACH_HINT}`,
+    summary: "Post your Final: or Blocked: report on your bound issue and wake your Captain",
+    description: `Run it from the crew thread on the task. The first line starts with Final: or Blocked:; the wake carries it. The Captain retries a wake that fails, and the report shows as undeliverable once it gives up. ${ATTACH_HINT}
+
+key="<task-key>"
+cat > "$BB_THREAD_STORAGE/report.md" <<'EOF'
+Final: <what is done>
+
+<detail>
+EOF
+bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
     positionals: [TASK_POS],
     options: {
       issue: ISSUE_OPTION,

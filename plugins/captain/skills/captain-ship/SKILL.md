@@ -11,27 +11,16 @@ You ship only what the user approved, exactly as reviewed. Run the ship through 
 
 - **Check before acting:** run each safety, pull, or readiness check and the mutation it guards as separate calls, and read the check's output before acting — never chain a check and a mutation in one command.
 
-## Direct-ship repos
-
-A direct-ship repo lands approved work on its target branch by a fast-forward push of the reviewed head, with no PR. Direct ship gives up PR CI before landing: CI often runs only on PRs and the target branch, so the first CI run at the head comes after it lands.
-
-- Every repo whose GitHub owner is `smsunarto`, except forks. A fork the user owns, such as `smsunarto/bb`, ships by PR to its parent.
-- `Argus-Labs/game-studio`. Its `main` has an org ruleset that requires PRs and linear history. A direct push lands only through the user's ruleset bypass, which the user asked for. A crew branch that holds a merge commit is refused there, so its history must be linear.
-
-This list is the only one. To add a repo, add a bullet to it.
-
 ## Choose the path
 
 Classify at ship time, outside any crew checkout (so a mistaken bare `gh` call has no remotes to resolve from):
 
-1. Read `Repo: <owner>/<repo>` from the Captain's Drive file `repos/<KEY>.md`, where `<KEY>` is the task's Tasks project. **If zero `Repo:` lines or more than one `Repo:` line appear:** stop and ask the user for `<owner>/<repo>`, then write that single `Repo: <owner>/<repo>` line to `repos/<KEY>.md`, replacing any existing `Repo:` lines. Never derive it from a checkout, git config, the brief, or `gh repo view` with no repository argument.
-2. Run `gh repo view <owner>/<repo> --json nameWithOwner,isFork,parent`. **If `gh` fails:** ask the user.
-3. **If `isFork` is true:** the change ships by PR. Its PR opens against the parent, `<parent.owner.login>/<parent.name>`.
-4. Otherwise match `nameWithOwner` against the list above, without regard to case, and pass `nameWithOwner` explicitly to `<skill-dir>/scripts/direct-ship.mjs` and to every `gh run list -R <owner>/<repo>` call. The script builds `https://github.com/<owner>/<repo>.git` (or SSH with `--ssh`) from that argument; never read a URL from any checkout's git config. On a bb host with machine git credentials enabled (which inject `insteadOf` rewrites from `git@github.com:` to HTTPS), omit `--ssh` and use the default HTTPS URL: `--ssh` stops at the URL verification check there.
+1. Read `Repo: <owner>/<repo>` from the Captain's Drive file `repos/<KEY>.md`, where `<KEY>` is the team key from `bb captain repo list`. **If zero `Repo:` lines or more than one `Repo:` line appear:** stop and ask the user for `<owner>/<repo>`, then write that single `Repo: <owner>/<repo>` line to `repos/<KEY>.md`, replacing any existing `Repo:` lines. Never derive it from a checkout, git config, the brief, or `gh repo view` with no repository argument.
+2. Run `bb captain repo list --repo <owner/repo> --json`. Use the returned canonical name and shipPath. Forks ship by PR to their parent. Ask on failure or missing fork parent.
 
 A task ships direct only when all of these hold. Otherwise it ships by PR, and a task with no PR goes to the user as an ask.
 
-- Steps 1-4 name a listed repo via `repos/<KEY>.md` and `gh repo view`.
+- The server returns `shipPath=direct` for the Drive repo.
 - The brief's `Remote:` line says `direct ship`. Direct ship named only in the brief's prose does not count.
 - The task has no open PR. `bb captain task show <key> --json` lists the task's `pullRequests`.
 
@@ -56,9 +45,9 @@ The grant covers one change at one full head, once. Before shipping, confirm the
 Any new head needs re-verification and a new ship ask, whatever made it: a fix, a rebase after a rejected push, or another approved change landing first.
 
 1. Have the implementer produce the new head, and re-verify it with the task's Review thread.
-2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --ship`. That call supersedes the open ask for the old head.
+2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --report <token> --ship`. That call supersedes the open ask for the old head.
 
-The old Ship answer never covers a new head. Open ship asks only through `verdict --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --ship` classifies the ship path from `repos/<KEY>.md`, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
+The old Ship answer never covers a new head. Open ship asks only through `verdict --report <token> --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --report <token> --ship` classifies the ship path from `repos/<KEY>.md`, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
 
 ### Shipping by PR
 
@@ -67,54 +56,13 @@ The old Ship answer never covers a new head. Open ship asks only through `verdic
 
 ### Shipping direct
 
-The subagent runs the direct-ship git sequence through `<skill-dir>/scripts/direct-ship.mjs` and reports each result to you. `clone` creates a fresh temp directory `<workdir>` (under `$BB_THREAD_STORAGE` or `$TMPDIR`, refusing any pre-existing directory if `--dir` is given) and prints `dir: <workdir>`. Pass that `--dir "<workdir>"` to every subsequent subcommand. The script manages two fresh clones of the URL built from `<owner>/<repo>`:
-
-- `<workdir>/bare.git`: bare blobless clone used by `verify` for refs, ancestry, and the commit list.
-- `<workdir>/checks`: second fresh clone with its own `.git` directory, checked out detached at `<sha>`, used for running the brief's checks.
-- `push`, `confirm`, and `verify`'s `already-landed` check never trust `<workdir>/bare.git` or `<workdir>/checks` for landed decisions: each creates its own fresh bare clone in a new temp directory outside `<workdir>`, makes the ref, ancestry, and landing decision there (`push` also pushes from there), and cleans up that fresh clone on every script exit (not signal kills) except `status: landing-uncertain`.
-
-- **Trust boundary:** fresh clones and `repos/<KEY>.md` remove crew repo-local git state (replace refs, grafts, shallow, alternates, refspecs, local hooks, and worktree-scoped `includeIf` config), and `push`/`confirm`'s fresh post-check clones ensure package scripts editing `<workdir>/bare.git` during checks cannot fake a landing or hijack the push. They do not remove `~/.gitconfig`, credentials, or files that crew or package scripts running as the same OS user can reach directly, and `verified.json` guards against agent argument mistakes rather than same-user tampering.
-- **Completion and cleanup rule:** every `status:` line prints to stdout. A step completes only when it exits `0` and prints its expected `status:` line from the table below. A failing subcommand removes the clones it created before exiting, except on `status: landing-uncertain` (kept so you can retry `confirm` or inspect) and on precondition/argument mismatches (such as a mistyped `--repo`/`--ssh`/`--sha`/`--target`, missing `verified.json`, or rerunning `verify` on an already-verified workdir — fix args or run `cleanup`). Run `cleanup` on every other exit path: after `confirm`, on `already-landed`, and whenever you stop after `status: ready` (unexpected commits, failing brief checks, or red/pending/failed `gh run list -R`).
-
-| Subcommand       | Output `status:` line                             | Exit | Action                                                                                                                                                                                              |
-| ---------------- | ------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clone`          | `status: cloned`                                  | `0`  | Record `dir: <workdir>` and continue to `verify`                                                                                                                                                    |
-| `verify`         | `status: ready`                                   | `0`  | Inspect the commit list, run the brief's checks in `<workdir>/checks`, and run `gh run list -R`                                                                                                     |
-| `verify`         | `status: already-landed`                          | `0`  | Run `cleanup`, report it, then run Go live (unless post-landing CI failed) and Finish                                                                                                               |
-| `verify`         | `status: crew-branch-missing`                     | `2`  | Have the implementer push `<crew-branch>` at the same head, then re-clone from scratch and rerun checks 1-4                                                                                         |
-| `verify`         | `status: not-fast-forward`                        | `3`  | Follow New heads                                                                                                                                                                                    |
-| `verify`         | `status: stale-clone`                             | `6`  | Crew or target branch moved after `clone`; run `cleanup`, then `clone` and `verify` again at the same head (the existing Ship ask still covers it)                                                  |
-| `push`           | `status: pushed`                                  | `0`  | Run `confirm`                                                                                                                                                                                       |
-| `push`           | `status: already-landed`                          | `0`  | Run `confirm`, then `cleanup`; continue to post-push CI and Finish                                                                                                                                  |
-| `push`           | `status: target-moved`                            | `5`  | Target moved to an ancestor of `<sha>`; re-clone and re-verify the same head (the existing Ship ask still covers it)                                                                                |
-| `push`           | `status: not-fast-forward`                        | `3`  | Follow New heads                                                                                                                                                                                    |
-| `push`           | `status: refused`                                 | `1`  | Stop and ask the user; open no PR in its place                                                                                                                                                      |
-| `push`/`confirm` | `status: landing-uncertain`                       | `4`  | Push may have landed on origin; do not treat as unshipped or re-push blindly. Retry `confirm` or inspect `refs/heads/<target>` from outside `<workdir>`, then `cleanup` workdir and `ephemeral_dir` |
-| `confirm`        | `status: confirmed`                               | `0`  | Run `cleanup`, then poll post-push CI                                                                                                                                                               |
-| `cleanup`        | `status: cleaned`                                 | `0`  | Clones and workdir removed                                                                                                                                                                          |
-| `cleanup`        | `status: partially-cleaned`                       | `0`  | Clones removed, but extra files remain in `<workdir>` (listed under `remaining:`); marker kept so you can remove them and rerun `cleanup`                                                           |
-| Any              | Missing `status:` line or any other non-zero exit | any  | Stop and report it. Before `push` ran: ensure `cleanup` ran if clones remain and ship nothing. During or after `push`: verify `refs/heads/<target>` from outside `<workdir>` first                  |
-
-1. `<skill-dir>/scripts/direct-ship.mjs clone --repo "<owner>/<repo>"` (add `--ssh` only on hosts without bb machine git credential `insteadOf` rewrites). Read `dir: <workdir>` from stdout.
-2. `<skill-dir>/scripts/direct-ship.mjs verify --repo "<owner>/<repo>" --dir "<workdir>" --target "<target>" --branch "<crew-branch>" --sha "<sha>"` — act on its `status:` line per the table above.
-3. Read the commit list `verify` printed: confirm it holds only this task's commits. They land as they are, with no squash. If unexpected commits appear, run `cleanup` and ship nothing.
-4. Checks are green at `<sha>`. Only checks you or your subagent ran in `<workdir>/checks` count; a crew report, Review's included, is a claim.
-   - Run the brief's checks in `<workdir>/checks`. They are required whether or not CI ran. If any check fails, run `cleanup` and ship nothing.
-   - Run `gh run list -R "<owner>/<repo>" --commit "<sha>" --limit 100 --json status,conclusion,name` outside any crew checkout: every run must be `completed` with conclusion `success`, `skipped`, or `neutral`. Any other conclusion, such as `failure` or `cancelled`, a pending run, or a failed `gh` call means run `cleanup` and ship nothing.
+Before any direct shipment read and follow [direct-ship.md](direct-ship.md) for grant checks, push and verification.
 
 ## Ship a PR
 
 1. Give a subagent exactly this PR, its expected head, and the merge method the repo uses.
 2. The subagent merges without force and without rewriting the head, then confirms the PR is merged.
 3. **If the repo reloads or deploys after landing:** run Go live, then Finish. Otherwise run Finish.
-
-## Ship direct
-
-1. Give a subagent the verified `<owner>/<repo>` (from `gh repo view`'s `nameWithOwner`), the target branch, the crew branch, and the full reviewed head.
-2. The subagent runs the Shipping direct checks (`clone`, `verify`, reads the commit list, runs the brief's checks in `<workdir>/checks`, and reads `gh run list -R`), then pushes as a separate call: `<skill-dir>/scripts/direct-ship.mjs push --repo "<owner>/<repo>" --dir "<workdir>" --target "<target>" --sha "<sha>"`. None of the git calls the script makes run client-side hooks (including `pre-push`), and Shipping direct check 4 already ran the brief's checks in `<workdir>/checks`. Act on `push`'s `status:` line per the table above.
-3. Run `<skill-dir>/scripts/direct-ship.mjs confirm --repo "<owner>/<repo>" --dir "<workdir>" --target "<target>" --sha "<sha>"`, then run `<skill-dir>/scripts/direct-ship.mjs cleanup --dir "<workdir>"`. The target may already have moved past the head, so the tip need not equal it.
-4. Poll `gh run list -R "<owner>/<repo>" --commit "<sha>" --branch "<target>" --limit 100 --json status,conclusion,name` outside any crew checkout once a minute for up to 30 minutes, until every run is `completed`. Report "no runs" only after 5 minutes with none, since GitHub registers runs a little after the push. When the 30 minutes pass, report the runs still pending.
-5. The subagent reports the push, the `confirm` landing check, and the CI result to you. **If a run fails:** say so in your ship report, skip Go live, run Finish, and fix or revert only through a new task. Otherwise, **if the repo reloads or deploys after landing:** run Go live, then Finish; else run Finish.
 
 ## Go live
 

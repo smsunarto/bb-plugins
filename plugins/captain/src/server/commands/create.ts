@@ -74,7 +74,7 @@ export function createCommand(deps: CommandDeps) {
         type: "string",
         required: true,
         placeholder: "KEY",
-        description: "The Tasks project key of one of the Captain's repos, such as BBP",
+        description: "Team key or bb project ID from bb captain repo list (legacy: project key)",
       },
       title: { type: "string", required: true, description: "Task title" },
       "description-file": {

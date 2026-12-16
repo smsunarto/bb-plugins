@@ -432,12 +432,11 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       `diagram.png · ${att2.id}`,
       "### Worker · agent · 2026-07-15T17:02:00.000Z\n\nComment 2",
       "### Worker · agent · 2026-07-15T17:06:00.000Z\n\nComment 6",
-      "## Report-back contract",
-      "bb captain report <key> --body-file",
+      "bb captain role show --contract",
       "## Preset instructions\n\nPrefer focused changes.",
-      "## Additional instructions\n\n# Role: Implement",
     ])
       expect(prompt).toContain(piece);
+    expect(prompt).not.toMatch(/Report-back contract|# Role: Implement|bb captain report/u);
     expect(prompt).not.toContain("BBPLUGINS-99");
     expect(prompt).not.toContain("Comment 1");
     expect(prompt.match(/01JATT00000000000000000001/gu)).toHaveLength(2);

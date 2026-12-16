@@ -75,14 +75,14 @@ type SeedOptions = {
 
 export type SeedPromptInput = SeedOptions & {
   task: Pick<TasksTask, "key" | "title" | "description">;
-  project: Pick<TasksProject, "name" | "linkedBbProjectId">;
+  project: Pick<TasksProject, "name" | "linkedBbProjectId" | "native">;
   subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[];
   attachments: readonly TasksAttachment[];
   recentComments: readonly (Partial<TasksComment> &
     Pick<TasksComment, "authorName" | "kind" | "body" | "createdAt">)[];
   presetInstructions: string;
   extraInstructions?: string;
-  reportContract: string;
+  reportContract?: string;
 };
 
 const joinOrNone = <T>(items: readonly T[], fmt: (item: T) => string, sep = "\n"): string =>
@@ -103,7 +103,9 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     ["Description", (input.task.description ?? "").trim() || "No description provided."],
     [
       "Project context",
-      `- Name: ${input.project.name}\n- Linked bb project: ${input.project.linkedBbProjectId ?? "Not linked"}`,
+      input.project.native
+        ? `- Linear team: ${taskPrefix(input.task.key)}\n- bb project: ${input.project.native.repo.bbProjectId}`
+        : `- Name: ${input.project.name}\n- Linked bb project: ${input.project.linkedBbProjectId ?? "Not linked"}`,
     ],
     ["Sub-tasks", joinOrNone(input.subtasks, (s) => `- ${s.key} · ${s.title} (${s.status})`)],
     [
@@ -132,7 +134,7 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     ]);
   }
   sections.push(
-    ["Report-back contract", input.reportContract.trim()],
+    ["Report-back contract", input.reportContract?.trim() ?? ""],
     ["Preset instructions", input.presetInstructions.trim()],
     ["Additional instructions", input.extraInstructions?.trim() ?? ""],
   );
@@ -363,7 +365,9 @@ export function checkOwnedProject(
       bound.linearOrganizationId !== expectedRepo.linearOrganizationId ||
       bound.bbProjectId !== expectedRepo.bbProjectId
     )
-      return fail("Unbound or wrong team");
+      return fail(
+        "Unbound or wrong team. Check bb captain repo list and bb tasks show <key> --json",
+      );
     return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
   }
   const project =
@@ -899,8 +903,8 @@ export async function spawnCrew(
             baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
             presetInstructions: start.defaults.instructions,
             extraInstructions:
-              roleContract(deps, start.role) + (round ? "\n\n" + roundSeed(deps, round) : ""),
-            reportContract: deps.files.read("report"),
+              deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +
+              (round ? "\n\n" + roundSeed(deps, round) : ""),
           }),
           pluginMetadata: crewMetadataPayload({
             captainId: captain.threadId,
@@ -948,6 +952,6 @@ export async function spawnCrew(
   }
 }
 
-/** The role's contract, carried into the first prompt whatever the session timing. */
+/** Adopted threads need the role contract explicitly. */
 export const roleContract = (deps: Pick<CommandDeps, "files">, role: Role): string =>
   deps.files.read(ROLE_SPECS[role].contract);
