@@ -2500,3 +2500,61 @@ test("short local retries warn once per code per 30 seconds without degradation"
   await vi.advanceTimersByTimeAsync(1000);
   expect(warnings()[2]?.message).toContain("code=offline");
 });
+
+test.each(["offline", "invalid_state_map"] as const)(
+  "a cold team failing with %s gets first attempt without starving a warm sibling",
+  async (code) => {
+    const { org, calls, other, replies } = await warmPair();
+    const warm = org.bindings.get(teamId),
+      cold = org.bindings.get(other.id);
+    if (!warm || !cold) throw Error();
+    warm.delta = 0;
+    cold.invalidate();
+    calls.length = 0;
+    if (code === "invalid_state_map") replies.dataStateMap = denied(code);
+    else
+      replies.dataIssues = ({ teamId: id }: { teamId: string }) =>
+        id === other.id ? denied(code) : ok(page([issue]));
+    const start = Date.now();
+    await vi.advanceTimersByTimeAsync(32000);
+    const teams = calls
+      .filter((c) => c.method === "dataStateMap" || c.method === "dataIssues")
+      .map((c) => (c.input.teamId === other.id ? "cold" : "warm"));
+    expect(teams[0]).toBe("cold");
+    expect(teams).toContain("warm");
+    expect(warm.delta).toBeGreaterThan(start);
+    expect(cold.full).toBe(0);
+  },
+);
+
+test.each([true, false])(
+  "renewal rechecks scan priority after subscription (changed epoch %s)",
+  async (changed) => {
+    const { org, calls, replies } = await warmPair();
+    org.renewal = 0;
+    for (const b of org.bindings.values()) b.delta = 0;
+    replies.dataSubscribe = ok({ feedEpoch: changed ? crypto.randomUUID() : epoch });
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls.find((c) => c.method === "dataSubscribe")?.input.background).toBe(true);
+    expect(org.resets).toBe(Number(changed));
+    for (const method of changed
+      ? ["dataTeams", "dataStateMap", "dataIssues", "dataAttachments"]
+      : ["dataIssues"])
+      expect(calls.find((c) => c.method === method)?.input.background, method).toBe(!changed);
+  },
+);
+
+test("a renewal reset makes the failure log and retry cap cold", async () => {
+  const { org, replies, tasks } = await warmPair();
+  org.renewal = 0;
+  for (const b of org.bindings.values()) b.delta = 0;
+  replies.dataSubscribe = ok({ feedEpoch: crypto.randomUUID() });
+  replies.dataIssues = { ...denied("rate_limited"), retryAfterMs: 3000000 };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(org.retry).toBe(Date.now() + 120000);
+  expect(tasks.harness.logEntries).toContainEqual({
+    level: "warn",
+    message: `Linear refresh failed organizationId=${organizationId} code=rate_limited retryAfterMs=3000000 retryInMs=120000 level=1 cold=true`,
+  });
+});

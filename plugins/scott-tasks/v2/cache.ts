@@ -25,6 +25,9 @@ export function budget(level: number) {
     stale: level >= 4,
   };
 }
+function foreground(d: Data) {
+  return d.background ? new Data(d.bb, d.signal, false) : d;
+}
 // A coalesced read belongs to the cache. Each waiter can leave independently.
 function sharedData(d: Data, stop: AbortSignal) {
   return new Data(d.bb, AbortSignal.any([stop, AbortSignal.timeout(30000)]), d.background);
@@ -57,6 +60,10 @@ export class Binding {
   invalidations = 0;
   uncertain?: { since: number };
   lastAttempt = 0;
+  coldAttempted = false;
+  get firstFill() {
+    return !this.full && !this.coldAttempted;
+  }
   lastUncertainScan = 0;
 
   workflow?: Workflow;
@@ -140,6 +147,7 @@ export class Binding {
   }
   invalidate() {
     this.invalidations++;
+    this.coldAttempted = false;
     this.loadingMap = undefined;
     this.uncertain = undefined;
     this.lastUncertainScan = 0;
@@ -443,7 +451,7 @@ export class Cache {
       const policy = budget(org.level);
       const due = [...org.bindings.values()]
         .filter((b) => (b.full !== 0 || now >= org.nextCold) && b.due(now, policy))
-        .sort((a, b) => Number(!b.full) - Number(!a.full) || a.lastAttempt - b.lastAttempt);
+        .sort((a, b) => Number(b.firstFill) - Number(a.firstFill) || a.lastAttempt - b.lastAttempt);
       if (
         !due.length &&
         now - org.renewal < 5 * minute &&
@@ -453,11 +461,11 @@ export class Cache {
         continue;
       org.busy = true;
       this.active++;
-      const cold = due[0]?.full === 0 || org.hasColdLinks();
+      const startsCold = due[0]?.full === 0 || org.hasColdLinks();
       const data = new Data(
         this.bb,
         AbortSignal.any([this.stop.signal, AbortSignal.timeout(120000)]),
-        !cold,
+        !startsCold,
       );
       const resets = org.resets;
       void this.refresh(org, data, now, due)
@@ -466,16 +474,14 @@ export class Cache {
           const code = e?.code ?? "unknown";
           const retryAfterMs = e?.retryAfterMs ?? null;
           const failedAt = Date.now();
+          const cold = [...org.bindings.values()].some(
+            (b) => (!b.full || !b.linkFull) && b.problem !== "unauthorized",
+          );
           let retryInMs = Math.max(30000, retryAfterMs ?? 0);
           if (code === "rate_limited") {
             if (retryAfterMs !== null && retryAfterMs <= 5000) retryInMs = retryAfterMs;
             else {
-              if (
-                [...org.bindings.values()].some(
-                  (b) => (!b.full || !b.linkFull) && b.problem !== "unauthorized",
-                )
-              )
-                retryInMs = Math.min(retryInMs, 2 * minute);
+              if (cold) retryInMs = Math.min(retryInMs, 2 * minute);
               org.lastLimit = failedAt;
               org.level = Math.min(4, org.level + 1);
             }
@@ -524,6 +530,8 @@ export class Cache {
     const { organizationId } = org;
     if (now - org.renewal >= 5 * minute) await this.renew(org, d, now);
     if (!this.orgs.has(organizationId)) return;
+    // Renewal can invalidate every binding after tick chose background priority.
+    if (org.hasColdLinks()) d = foreground(d);
     await org.loadTeams(d);
     // One team per turn keeps slow fills from monopolizing a worker or delaying renewal.
     const b = due.find((candidate) => org.bindings.has(candidate.scope.teamId));
@@ -566,6 +574,10 @@ export class Cache {
   }
   private async refreshTeam(b: Binding, d: Data, now: number, policy: ReturnType<typeof budget>) {
     b.lastAttempt = now;
+    if (!b.full) {
+      b.coldAttempted = true;
+      d = foreground(d);
+    }
     const invalidations = b.invalidations;
     const full = b.needsFull(now, policy);
     const delta = now - b.delta >= policy.delta;
@@ -631,7 +643,10 @@ export class Cache {
     this.applyRows(b, next, rows);
     const changed = diff(b.issues, next, (x) => x.id);
     b.issues = next;
-    if (full) b.full = now;
+    if (full) {
+      b.full = now;
+      b.coldAttempted = false;
+    }
     if (kind !== "targeted") b.delta = now;
     b.stale = false;
     if (changed.length) b.change(changed);
@@ -645,6 +660,7 @@ export class Cache {
   ) {
     const full = org.needsLinkFull(now, policy);
     if (!retry && !full && now - org.links < policy.delta) return;
+    if (org.hasColdLinks()) d = foreground(d);
     const all = [...org.bindings.values()];
     try {
       await this.scanLinks(org, d, now, full, all);
