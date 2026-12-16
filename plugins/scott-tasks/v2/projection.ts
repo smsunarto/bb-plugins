@@ -252,6 +252,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       (!b.full ||
         b.uncertain ||
         org.linkUncertain ||
+        org.linkStale ||
         org.linkDirty ||
         b.stale ||
         budget(org.level).stale ||
@@ -329,7 +330,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       return { ok: true, snapshot: snapshot(), task: projected };
     },
     async listTasks(i) {
-      if (b.problem) fail(b.problem);
+      b.checkProblem();
       const unavailable = i.cursor ? "stale_cursor" : "warming";
       const f = i.filter;
       if ((f.kind === "children" || f.kind === "ids") && snapshot(true).freshness === "stale")
@@ -404,7 +405,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       return { ok: true, snapshot: snapshot(!fresh), ...prs };
     },
     async crewSnapshot(i) {
-      if (b.problem) fail(b.problem);
+      b.checkProblem();
       if (!b.full) fail(i.cursor ? "stale_cursor" : "warming", 2000);
       const wanted = new Set<string>(i.threadIds);
       const rows = (await links(undefined, i.cursor))

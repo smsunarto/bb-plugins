@@ -2101,31 +2101,32 @@ async function warmPair() {
     expect(b.full).toBeGreaterThan(0);
     expect(b.linkFull).toBeGreaterThan(0);
   }
-  return { ...fixture, org, other };
+  const { call, links } = fixture;
+  const attachment = (seq: number) =>
+    call(
+      "linearDataChanged",
+      {
+        feedEpoch: epoch,
+        seq,
+        changes: [
+          {
+            ...scope,
+            teamId: crypto.randomUUID(),
+            entity: "Attachment",
+            id: links[0].id,
+            issueId: crypto.randomUUID(),
+          },
+        ],
+      },
+      "linear-agent",
+    );
+  return { ...fixture, org, other, attachment };
 }
 
 test.each(["offline", "rate_limited"])(
   "dirty links stay readable through %s and a racing attachment",
   async (code) => {
-    const { client, call, replies, links, org } = await warmPair();
-    const notify = (seq: number) =>
-      call(
-        "linearDataChanged",
-        {
-          feedEpoch: epoch,
-          seq,
-          changes: [
-            {
-              ...scope,
-              teamId: crypto.randomUUID(),
-              entity: "Attachment",
-              id: links[0].id,
-              issueId: crypto.randomUUID(),
-            },
-          ],
-        },
-        "linear-agent",
-      );
+    const { client, attachment: notify, replies, links, org } = await warmPair();
     const gate = deferred();
     let scans = 0;
     replies.dataAttachments = async () => {
@@ -2273,4 +2274,111 @@ test("a denied team still listed by discovery stays out of attachment scans", as
   expect(calls.filter((c) => c.method === "dataAttachments").map((c) => c.input.teamIds)).toEqual([
     [teamId],
   ]);
+});
+
+test("attachment denial prunes a revoked team and retries only the surviving team", async () => {
+  const { org, other, replies, links, client, attachment } = await warmPair();
+  replies.dataTeams = ok(page([team]));
+  const scans: string[][] = [];
+  replies.dataAttachments = ({ teamIds }: { teamIds: string[] }) => {
+    scans.push(teamIds);
+    return teamIds.includes(other.id) ? denied("missing_grant") : ok(page(links));
+  };
+  await attachment(1);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(scans).toEqual([[teamId, other.id], [teamId]]);
+  expect(org.resets).toBe(0);
+  expect(org.bindings.has(other.id)).toBe(false);
+  await expectLinks(client, "current");
+});
+
+test.each(["offline", "rate_limited", "missing_grant"])(
+  "periodic link delta stays stale during %s backoff",
+  async (code) => {
+    const { org, replies, client, calls, links } = await warmPair();
+    org.links = Date.now() - budget(org.level).delta;
+    calls.length = 0;
+    replies.dataAttachments = denied(code);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(org.retry).toBeGreaterThan(Date.now());
+    expect(org.resets).toBe(0);
+    await expectLinks(client, "stale");
+    replies.dataAttachments = ok(page(links));
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(calls.filter((c) => c.method === "dataAttachments")).toHaveLength(1);
+    await expectLinks(client, "stale");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.filter((c) => c.method === "dataAttachments")).toHaveLength(2);
+    await expectLinks(client, "current");
+  },
+);
+
+test.each([0, 31000])(
+  "a racing attachment waits a full window after a %i ms scan",
+  async (delay) => {
+    const { org, replies, attachment, links, client } = await warmPair();
+    const gate = deferred();
+    let scans = 0;
+    replies.dataAttachments = async () => {
+      scans++;
+      await gate.promise;
+      return ok(page(links));
+    };
+    await attachment(1);
+    const started = Date.now() + 30000;
+    await vi.advanceTimersByTimeAsync(30000 + delay);
+    expect(scans).toBe(1);
+    await attachment(2);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(scans).toBe(1);
+    expect(org.linkFull).toBe(started);
+    await expectLinks(client, "stale");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scans).toBe(2);
+    await expectLinks(client, "current");
+  },
+);
+
+test("cached denial on crew and task lists leaves siblings warm", async () => {
+  const { org, other, replies, client } = await warmPair();
+  const revoked = org.bindings.get(other.id);
+  if (!revoked) throw Error();
+  replies.dataIssues = denied("missing_grant");
+  revoked.delta = 0;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(revoked.problem).toBe("unauthorized");
+  const expected = { error: { code: "unauthorized" } };
+  expect(await client.crewSnapshot(sample("crewSnapshot", { teamId: other.id }))).toMatchObject(
+    expected,
+  );
+  expect(await client.listTasks(sample("listTasks", { teamId: other.id }))).toMatchObject(expected);
+  expect(org.resets).toBe(0);
+  await expectLinks(client, "current");
+});
+
+test("invalidating a warm team cools only its links during the rescan", async () => {
+  const { org, other, replies, links, client } = await warmPair();
+  const b = org.bindings.get(other.id);
+  if (!b) throw Error();
+  const gate = deferred();
+  replies.dataStateMap = denied("invalid_state_map");
+  replies.dataAttachments = async () => {
+    await gate.promise;
+    return ok(page(links));
+  };
+  b.full = Date.now() - budget(org.level).full;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(b.problem).toBe("invalid_state_map");
+  expect(b.linkFull).toBe(0);
+  expect(
+    await client.listTaskThreads(
+      sample("listTaskThreads", { teamId: other.id, consistency: "snapshot" }),
+    ),
+  ).toMatchObject({ error: { code: "warming" } });
+  await expectLinks(client, "current");
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(b.linkFull).toBeGreaterThan(0);
+  await expectLinks(client, "current");
 });

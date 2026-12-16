@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { failure } from "../shared/v2-contract";
-import { Data, fail, type Attachment, type Issue, type Workflow } from "./data";
+import { Data, fail, MissingGrant, type Attachment, type Issue, type Workflow } from "./data";
 export const feed = z.object({
   feedEpoch: z.uuid(),
   seq: z.int().positive(),
@@ -82,6 +82,10 @@ export class Binding {
   stale = false;
   retry = 0;
   problem?: "invalid_state_map" | "unauthorized";
+  checkProblem() {
+    if (this.problem === "unauthorized") throw new MissingGrant();
+    if (this.problem) fail(this.problem);
+  }
   truncated = false;
   constructor(
     readonly scope: Scope,
@@ -193,6 +197,7 @@ class Organization {
   linkFull = 0;
   linkGeneration = 0;
   linkUncertain = false;
+  linkStale = false;
   linkDirtySeq = 0;
   private nextGrantCheck = 0;
   checkMissingGrant(d: Data) {
@@ -216,7 +221,7 @@ class Organization {
     this.linkFull = now;
     this.linkUncertain = false;
     for (const b of bindings) b.linkFull = now;
-    this.linkDirty = this.linkDirtySeq === dirtySeq ? 0 : now;
+    this.linkDirty = this.linkDirtySeq === dirtySeq ? 0 : Date.now();
   }
   teams = 0;
   private rows?: Team[];
@@ -269,6 +274,11 @@ class Organization {
     if (this.grant && this.grant !== grant) this.reset();
     this.grant = grant;
   }
+  sameBindings(all: Binding[]) {
+    return (
+      all.length === this.bindings.size && all.every((b) => this.bindings.get(b.scope.teamId) === b)
+    );
+  }
   checkTeams(rows: { id: string }[]) {
     const granted = new Set(rows.map((row) => row.id));
     for (const [id, b] of this.bindings)
@@ -284,6 +294,7 @@ class Organization {
     this.nextCold = 0;
     this.nextGrantCheck = 0;
     this.linkUncertain = false;
+    this.linkStale = false;
     this.linkDirtySeq = 0;
     this.linkDirty = 0;
     this.links = this.linkFull = this.teams = 0;
@@ -604,11 +615,29 @@ export class Cache {
     d: Data,
     now: number,
     policy: ReturnType<typeof budget>,
+    retry = false,
   ) {
-    const { organizationId } = org;
     const full = org.needsLinkFull(now, policy);
-    if (!full && now - org.links < policy.delta) return;
+    if (!retry && !full && now - org.links < policy.delta) return;
+    const generation = org.linkGeneration;
     const all = [...org.bindings.values()];
+    try {
+      await this.scanLinks(org, d, now, full, all);
+    } catch (error) {
+      if (generation !== org.linkGeneration) return;
+      org.linkStale = true;
+      if (failure.safeParse(error).data?.error.code !== "unauthorized") throw error;
+      // Discovery can distinguish a revoked team from installation loss.
+      if (retry) fail("unavailable");
+      org.teams = 0;
+      await org.loadTeams(d);
+      if (generation !== org.linkGeneration) return;
+      if (org.sameBindings(all)) fail("unavailable");
+      await this.refreshLinks(org, d, now, policy, true);
+    }
+  }
+  private async scanLinks(org: Organization, d: Data, now: number, full: boolean, all: Binding[]) {
+    const { organizationId } = org;
     const bindings = all.filter((b) => b.problem !== "unauthorized");
     const dirtySeq = org.linkDirtySeq;
     const generation = org.linkGeneration;
@@ -622,17 +651,13 @@ export class Cache {
           urlPrefix: this.prefix,
           ...(full ? {} : { since: new Date(org.links - minute).toISOString() }),
         });
-        if (
-          all.length !== org.bindings.size ||
-          generation !== org.linkGeneration ||
-          all.some((b) => org.bindings.get(b.scope.teamId) !== b)
-        )
-          return;
+        if (generation !== org.linkGeneration || !org.sameBindings(all)) return;
         for (const b of bindings) applyLinks(b, rows, source);
       } finally {
         for (const b of bindings) b.linkJournal = undefined;
       }
     }
+    org.linkStale = false;
     org.links = now;
     if (full) org.confirmLinkFull(bindings, now, dirtySeq);
   }
