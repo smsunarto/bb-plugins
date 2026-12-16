@@ -758,7 +758,7 @@ describe("rate-limit fallback", () => {
     expect(restarted).not.toBe(failed);
     const config = await host.resolveConfig({
       thread: { id: restarted, parentThreadId: captainId },
-      pluginMetadata: JSON.parse(JSON.stringify(host.metadata.get(restarted + " captain")!)),
+      pluginMetadata: await host.bb.sdk.threads.getPluginMetadata({ threadId: restarted }),
     });
     expect(config.instructions).toContain("# Role: Implement");
     expect(config.instructions).toContain("bb captain report <key>");

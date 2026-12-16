@@ -409,7 +409,7 @@ describe("bb captain dispatch", () => {
       // Inside B's spawn, both dispatches are pending: rebuild A's session.
       const { skills, instructions } = await s.resolveConfig({
         thread: { id: first, parentThreadId: s.captainId },
-        pluginMetadata: JSON.parse(JSON.stringify(s.host.metadata.get(first + " captain")!)),
+        pluginMetadata: await s.host.bb.sdk.threads.getPluginMetadata({ threadId: first }),
       });
       firstSessions.push({ skills, instructions });
     };
@@ -1432,4 +1432,8 @@ test("a skipped configure recovers current crew rules without claiming delivery"
   expect(s.store.servedOf([id])).toEqual([]);
   expect(await read()).toEqual(result);
   expectCliRefused(await s.as(["role", "show", "--contract"]), "Missing crew role");
+  expectCliRefused(
+    await s.host.runCli(["role", "show", "--contract"]),
+    "inside the dispatched crew thread",
+  );
 });

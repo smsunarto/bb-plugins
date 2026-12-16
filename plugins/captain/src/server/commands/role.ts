@@ -25,9 +25,14 @@ export function roleShowCommand(deps: CommandDeps) {
       const { store } = deps;
       if (options.contract) {
         const id = ctx.threadId;
+        if (!id)
+          refuseWith(
+            "Missing crew thread",
+            "run bb captain role show --contract inside the dispatched crew thread",
+          );
         const { captain, crew } = await actingFor(deps, ctx, { crew: true });
-        const binding = id ? store.crewRole(id) : null;
-        if (!id || !crew || binding?.captainId !== captain.threadId)
+        const binding = store.crewRole(id);
+        if (!crew || binding?.captainId !== captain.threadId)
           refuseWith(
             "Missing crew role",
             "retry after dispatch or ask your Captain to confirm your role",
