@@ -84,6 +84,8 @@ export interface Program {
   readonly roots: readonly Expr[];
   /** Top-level `Watch($state, Set(...))` rules in source order. */
   readonly watches?: readonly WatchRule[];
+  /** Only blocks with an explicit model binding need to collect selections. */
+  readonly sharesSelection?: true;
   /**
    * Local (bb-plugins): the `Card(null, [Form([Radio])])` calls Decision
    * questions became. A Form holding one, at any depth, takes its Radio as

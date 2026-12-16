@@ -93,6 +93,8 @@ const children = { name: "children", kind: "nodes" } as const;
 const source = { name: "source", kind: "string", optional: true, unlisted: true } as const;
 /** Declarative validation rules on a bound input; listed once in the reference instead of per signature. */
 const checks = { name: "checks", kind: "list", optional: true, unlisted: true } as const;
+/** Only non-freeform controls may expose their selection to ui_state. */
+const model = { name: "model", kind: "boolean", optional: true, unlisted: true } as const;
 
 export const COMPONENTS = {
   Card: {
@@ -277,6 +279,7 @@ export const COMPONENTS = {
       { name: "step", kind: "number", optional: true },
       label,
       checks,
+      model,
     ],
   },
   Stepper: {
@@ -289,6 +292,7 @@ export const COMPONENTS = {
       { name: "step", kind: "number", optional: true },
       label,
       checks,
+      model,
     ],
     summary: "counts",
   },
@@ -299,30 +303,31 @@ export const COMPONENTS = {
       { name: "value", kind: "binding", holds: "boolean" },
       { name: "label", kind: "string" },
       checks,
+      model,
     ],
   },
   Choice: {
     group: "Inputs",
     formField: true,
-    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks],
+    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks, model],
     summary: "short options",
   },
   Radio: {
     group: "Inputs",
     formField: true,
-    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks],
+    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks, model],
     summary: "{value,detail} options",
   },
   Select: {
     group: "Inputs",
     formField: true,
-    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks],
+    params: [{ name: "value", kind: "binding", holds: "scalar" }, { name: "options", kind: "list" }, label, checks, model],
     summary: "many options",
   },
   Checklist: {
     group: "Inputs",
     formField: true,
-    params: [{ name: "value", kind: "binding", holds: "list" }, { name: "options", kind: "list" }, label, checks],
+    params: [{ name: "value", kind: "binding", holds: "list" }, { name: "options", kind: "list" }, label, checks, model],
     summary: "multi-select, state []",
   },
   ListEditor: {
@@ -359,7 +364,7 @@ export const COMPONENTS = {
   DateInput: {
     group: "Inputs",
     formField: "typed",
-    params: [{ name: "value", kind: "binding", holds: "text" }, label, checks],
+    params: [{ name: "value", kind: "binding", holds: "text" }, label, checks, model],
     summary: "yyyy-mm-dd",
   },
   Rating: {
@@ -370,6 +375,7 @@ export const COMPONENTS = {
       { name: "max", kind: "number", optional: true },
       label,
       checks,
+      model,
     ],
   },
   Button: {
@@ -521,7 +527,7 @@ export const COMPONENTS = {
   OptionCards: {
     group: "Inputs",
     formField: true,
-    params: [{ name: "value", kind: "binding" }, { name: "options", kind: "list" }, label, checks],
+    params: [{ name: "value", kind: "binding" }, { name: "options", kind: "list" }, label, checks, model],
     summary: "picture or detail options {value, title?, detail?, image?, icon?}; a list state picks several",
   },
   Swatches: {
@@ -532,6 +538,7 @@ export const COMPONENTS = {
       { name: "value", kind: "binding", holds: "text", optional: true },
       label,
       checks,
+      model,
     ],
     summary: "CSS colors or {value, name?}; with a $state the user picks one",
   },

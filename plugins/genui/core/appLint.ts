@@ -6,6 +6,7 @@
 // the click that allows them, and 100vh layouts in a frame sized to its
 // content. This reads the page; it never runs it. Server only (node:vm).
 import vm from "node:vm";
+import { appLibraries } from "./appLibraries";
 import { formatDiagnostics } from "./index";
 import type { Diagnostic } from "./types";
 
@@ -39,6 +40,8 @@ export function lintApp(html: string): Diagnostic[] {
     const { line, column } = position(starts, offset);
     findings.push({ offset, severity, line, column, message });
   };
+  const libraries = appLibraries(html);
+  if (!libraries.ok) report(0, "error", libraries.error);
   // Comments hide their tags from the browser, so they do from the scan too.
   const page = html.replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => comment.replace(/[^\n]/g, " "));
   const tag = /<([a-zA-Z][\w:-]*)((?:\s+[^\s=/>"']+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*\/?>/g;
@@ -182,7 +185,7 @@ function scanCss(css: string, offset: number, report: Report) {
 }
 
 /** Calls that only work when a click, key or change handler is running. */
-const GESTURE_CALLS: Record<string, true> = { answer: true, openLink: true };
+const GESTURE_CALLS: Record<string, true> = { answer: true, openLink: true, setModelState: true };
 /** Globals a bare call or reference resolves to (also reached through these). */
 const GLOBAL_OBJECTS: Record<string, true> = { window: true, self: true, globalThis: true };
 

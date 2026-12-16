@@ -6,8 +6,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEve
 import { toast } from "sonner";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { applyWatchers, collectLoads, dataKey, evaluate, initialState, type LoadedData, type Program } from "../core";
+import { modelSelection } from "../core/modelState";
+import { SelectionStatus } from "./SelectionStatus";
 import { answersText } from "../core/answers";
-import type { Action, Diagnostic, Value } from "../core/types";
+import type { Action, Diagnostic, UiState, Value } from "../core/types";
 import { GALLERY_SHEET, sheetFor, useBlockAnswers, type Selection } from "./answerSheet";
 import { copyText } from "./clipboard";
 import {
@@ -69,6 +71,28 @@ function readStoredValues(storageKey: string): Record<string, Value> {
   }
 }
 
+function withEdits(initial: UiState, edits: UiState): Record<string, Value> {
+  return Object.fromEntries(
+    Object.entries(initial).map(([name, value]) => [name, Object.hasOwn(edits, name) ? edits[name] : value]),
+  );
+}
+
+/** A restored selection must never look like a fresh edit to the agent. */
+function useLocalEdits(stateKey: string) {
+  const [restored] = useState(() => readStoredValues(stateKey));
+  const [changed, setChanged] = useState(restored);
+  const edited = changed !== restored;
+  useEffect(() => {
+    if (!edited) return;
+    try {
+      localStorage.setItem(stateKey, JSON.stringify(changed));
+    } catch {
+      // Storage full or unavailable: the UI keeps working, it just won't persist.
+    }
+  }, [stateKey, changed, edited]);
+  return { changed, setChanged, edited };
+}
+
 function isReadingSource(file: SourceFile): boolean {
   return file.status === "reading";
 }
@@ -117,38 +141,15 @@ export function LiveUi({
   // Keeping the two apart lets a still-streaming program add state variables
   // without resetting the ones the user already moved.
   const initial = useMemo(() => initialState(program, data), [program, data]);
-  const [changed, setChanged] = useState(() => readStoredValues(stateKey));
-  const state = useMemo(
-    () =>
-      Object.fromEntries(
-        Object.entries(initial).map(([name, value]) => [
-          name,
-          Object.hasOwn(changed, name) ? changed[name] : value,
-        ]),
-      ),
-    [initial, changed],
-  );
-  const restored = useRef(changed);
-  useEffect(() => {
-    if (changed === restored.current) return;
-    try {
-      localStorage.setItem(stateKey, JSON.stringify(changed));
-    } catch {
-      // Storage full or unavailable: the UI keeps working, it just won't persist.
-    }
-  }, [stateKey, changed]);
+  const { changed, setChanged, edited } = useLocalEdits(stateKey);
+  const state = useMemo(() => withEdits(initial, changed), [initial, changed]);
 
   const navigate = useBbNavigate();
   const setValue = useCallback(
     (name: string, value: Value) => {
       if (!Object.hasOwn(initial, name)) return;
       setChanged((previous) => {
-        const prevState: Record<string, Value> = Object.fromEntries(
-          Object.entries(initial).map(([key, initVal]) => [
-            key,
-            Object.hasOwn(previous, key) ? previous[key] : initVal,
-          ]),
-        );
+        const prevState = withEdits(initial, previous);
         const nextState = { ...prevState, [name]: value };
         const { state: settled, changed: cascaded } = applyWatchers(program, prevState, nextState, data);
         const updated: Record<string, Value> = { ...previous, [name]: value };
@@ -156,7 +157,7 @@ export function LiveUi({
         return updated;
       });
     },
-    [initial, program, data],
+    [initial, program, data, setChanged],
   );
 
   // Whether the press that runs an action held a modifier: Buttons run actions on any click, and
@@ -241,9 +242,16 @@ export function LiveUi({
   }, []);
   const answers = useBlockAnswerTarget(target, stateKey, superseded === true, place);
 
-  const { roots, diagnostics } = useMemo(() => evaluate(program, state, data), [program, state, data]);
-  // Memoized elements let React skip the tree when only a parent re-renders.
-  const tree = useMemo(() => <RenderNodes nodes={roots} isolate />, [roots]);
+  // Select and render the same evaluated controls. Memoizing the elements
+  // lets React skip the tree when only a parent re-renders.
+  const { tree, shared, diagnostics } = useMemo(() => {
+    const { roots, diagnostics } = evaluate(program, state, data);
+    return {
+      tree: <RenderNodes nodes={roots} isolate />,
+      shared: program.sharesSelection ? modelSelection(roots) : null,
+      diagnostics,
+    };
+  }, [program, state, data]);
   // The gallery reads files from its own folder, so they're listed under gallery/.
   const inGallery = gallery !== undefined;
   const files = useMemo(
@@ -293,6 +301,9 @@ export function LiveUi({
                   {tree}
                 </div>
               </div>
+              {target.kind === "thread" && !streaming && shared !== null ? (
+                <SelectionStatus threadId={target.threadId} block={stateKey} values={shared} edited={edited} />
+              ) : null}
               {preview === null ? null : <AnswersPreview text={preview} />}
             </Frame>
           </HintProvider>

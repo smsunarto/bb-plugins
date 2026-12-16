@@ -4,10 +4,7 @@ import { previewThreadVideo, checkThreadVideo } from "./video-source";
 import { instructionFiles } from "@bb-plugins/instructions";
 // bb-plugin-genui backend. Agents write ```ui and ```app blocks straight into
 // their replies, so a UI costs no extra model call. The backend:
-// - decides which sessions are told about the blocks, in three sections: the
-//   language reference (the instructions of the optional check_ui and
-//   ui_examples tools, which let an agent verify a block or see working
-//   examples first) and the rules with worked examples (configure instructions),
+// - lists components for human-facing sessions and serves references on demand,
 // - loads the files specs reference with Load(path) and Snippet(path), and
 //   the images Image(path) shows,
 // - renders replies as plain markdown for clients that don't run the UI
@@ -39,7 +36,11 @@ import {
   readGallerySpec,
   sketchFontDataUrl,
 } from "./data-source";
-import { checkApp, MAX_APP_CHARS } from "./core/appLint";
+import { selectionInput, selectionSnapshot, Selections } from "./selections";
+import { appLibrary } from "./browser-bundle";
+import { APP_LIBRARIES } from "./core/appLibraries";
+import { blockLanguage, blockParameters, registerPreview } from "./preview/tool";
+import { checkApp } from "./core/appLint";
 import { brokenUiBlocks, checkSpec, mayHaveUiBlock, renderReplyMarkdown } from "./fallback";
 import type { Value } from "./core/types";
 import {
@@ -56,13 +57,7 @@ import {
   type PluginsResult,
 } from "./core/project";
 import { examplesReport } from "./examples";
-import {
-  AGENT_INSTRUCTIONS,
-  AGENT_INSTRUCTIONS_WEB_OFF,
-  CODE_WORK_INSTRUCTIONS,
-  UI_REFERENCE,
-  UI_REFERENCE_MORE,
-} from "./instructions";
+import { AGENT_INSTRUCTIONS, AGENT_INSTRUCTIONS_WEB_OFF, UI_INDEX } from "./instructions";
 import { foundImageSchema, wikiPhotoSchema } from "./web/commons";
 import { locatedSchema } from "./web/geocode";
 import { createWebLookups, MAX_TILE_ZOOM } from "./web/lookups";
@@ -76,7 +71,7 @@ const instructionText = instructionFiles(import.meta.url);
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
-/** Thread ids kept for the code-work instruction section (see configure). */
+/** Bound the person-thread repair allowlist. */
 const MAX_PERSON_THREADS = 10_000;
 
 /** Local (bb-plugins): a repair asked about reply `asked`, or answered by reply `answered`. */
@@ -148,6 +143,15 @@ const webImage = z.discriminatedUnion("ok", [
 ]);
 
 export const rpcContract = defineRpcContract({
+  read_selections: {
+    input: selectionInput.pick({ threadId: true }),
+    output: z.array(selectionSnapshot),
+  },
+  share_selection: { input: selectionInput, output: z.boolean() },
+  app_library: {
+    input: z.object({ name: z.enum(APP_LIBRARIES) }),
+    output: z.string(),
+  },
   get_ui: {
     input: z.object({ id: z.string().regex(UI_ID) }),
     output: z.object({ source: z.string() }),
@@ -281,7 +285,33 @@ export const rpcContract = defineRpcContract({
 
 export default async function plugin(bb: BbPluginApi) {
   const web = createWebLookups(bb);
+  registerPreview(bb);
   bb.settings.define(MOTION_SETTINGS);
+  const sharing = bb.settings.define({
+    shareSelections: {
+      type: "boolean",
+      label: "Share selections with the agent",
+      description:
+        "Let the agent read filters shared by interactive blocks in this thread for up to 24 hours. Turning this off clears recent selections.",
+      default: true,
+    },
+  });
+  const selections = new Selections();
+  sharing.onChange(({ shareSelections }) => {
+    if (!shareSelections) selections.clear();
+  });
+  bb.events.on("thread.deleted", ({ thread }) => selections.clear(thread.id));
+  bb.events.on("thread.archived", ({ thread }) => selections.clear(thread.id));
+  bb.agents.registerTool({
+    name: "ui_state",
+    description: instructionText.read("tools/ui_state"),
+    parameters: z.object({}),
+    presentation: { label: { pending: "Reading selections", completed: "Read selections" } },
+    async execute(_, { threadId }) {
+      const enabled = (await sharing.get()).shareSelections;
+      return JSON.stringify({ enabled, selections: enabled ? selections.read(threadId) : [] });
+    },
+  });
   /** Image searches and Wikipedia photos (Map places) for markdown renderings: the photo found, or null (none, or lookups off). */
   const findImage = {
     search: async (query: string) => {
@@ -303,25 +333,12 @@ export default async function plugin(bb: BbPluginApi) {
     // Agents call it before every ui or app block, so Antigravity lists it
     // directly instead of behind bb's tool search.
     experimental_alwaysListed: true,
-    instructions: UI_REFERENCE,
-    parameters: z.object({
-      // A ```ui spec has its own, smaller cap, which compile reports.
-      spec: z
-        .string()
-        .min(1)
-        .max(MAX_APP_CHARS)
-        .describe("The block's content, without the ``` fence lines"),
-      language: z
-        .enum(["ui", "app"])
-        .optional()
-        .describe(
-          'The fence\'s language; default "app" when the content starts with "<", else "ui"',
-        ),
-    }),
+    instructions: UI_INDEX,
+    parameters: blockParameters,
     presentation: { label: { pending: "Checking UI", completed: "Checked UI" }, suppress: true },
     async execute({ spec, language }, ctx) {
       const { ok, report } =
-        (language ?? (spec.trimStart().startsWith("<") ? "app" : "ui")) === "app"
+        blockLanguage({ language, spec }) === "app"
           ? checkApp(spec)
           : await checkSpec(
               spec,
@@ -338,7 +355,6 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.registerTool({
     name: "ui_examples",
     description: instructionText.read("tools/ui_examples"),
-    instructions: UI_REFERENCE_MORE,
     parameters: z.object({
       components: z
         .array(z.string().min(1).max(40))
@@ -351,16 +367,11 @@ export default async function plugin(bb: BbPluginApi) {
       suppress: true,
     },
     async execute({ components }) {
-      const { ok, text } = await examplesReport(components);
+      const { ok, text } = await examplesReport(components, web.isOn());
       return { content: [{ type: "text", text }], isError: !ok };
     },
   });
 
-  // Threads configure last found to have a person reading their replies. BB
-  // resolves configure before it asks instruction contributors, within the
-  // same session resolution, so the code-work section below reaches exactly
-  // the sessions that get the other three. Bounded; oldest forgotten first.
-  const personThreads = new Set<string>();
   /** Person threads whose broken UI blocks are repaired: all but `bb genui ask` trials. */
   const repairThreads = new Set<string>();
   bb.agents.configure((context) => {
@@ -372,23 +383,19 @@ export default async function plugin(bb: BbPluginApi) {
       context.pluginMetadata.audience === "person" ||
       (context.thread.parentThreadId === null &&
         (context.origin.pluginId === null || context.origin.pluginId === "side-chat"));
-    personThreads.delete(context.thread.id);
     repairThreads.delete(context.thread.id);
     if (!forPerson) return { tools: [], skills: [] };
-    personThreads.add(context.thread.id);
-    if (personThreads.size > MAX_PERSON_THREADS)
-      personThreads.delete(personThreads.values().next().value!);
     // A `bb genui ask` trial keeps its reply as written: a repair would skew what it measures.
     if (context.pluginMetadata.trial !== true) repairThreads.add(context.thread.id);
     if (repairThreads.size > MAX_PERSON_THREADS)
       repairThreads.delete(repairThreads.values().next().value!);
     const instructions = web.isOn() ? AGENT_INSTRUCTIONS : AGENT_INSTRUCTIONS_WEB_OFF;
-    return { tools: ["check_ui", "ui_examples"], skills: [], instructions };
+    return {
+      tools: ["check_ui", "ui_examples", "ui_state", "preview_ui"],
+      skills: [],
+      instructions,
+    };
   });
-  bb.agents.contributeInstructions(({ threadId }) =>
-    personThreads.has(threadId) ? CODE_WORK_INSTRUCTIONS : null,
-  );
-
   const repairSettings = bb.settings.define(UI_REPAIR_SETTINGS);
   // One repair per broken reply. `repair:<thread>` holds `{asked}` while the
   // agent answers a repair, so the next reply, whatever it holds, is that
@@ -483,6 +490,13 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.rpc.register(rpcContract, {
+    app_library: ({ name }) => appLibrary(name),
+    async read_selections({ threadId }) {
+      return (await sharing.get()).shareSelections ? selections.read(threadId) : [];
+    },
+    async share_selection(input) {
+      return (await sharing.get()).shareSelections && selections.update(input);
+    },
     async get_ui({ id }) {
       const parsed = storedUiSchema.safeParse(await bb.storage.kv.get(`ui:${id}`));
       if (!parsed.success) throw new Error(`UI ${id} not found`);

@@ -5,6 +5,7 @@ import { instructionFiles } from "@bb-plugins/instructions";
 // specs the gallery page renders, so an example the tool returns is known to
 // compile and draw. "app" returns the ```app guide instead, with the example
 // pages in gallery/app/ (appLint.test.ts keeps them lint-clean).
+import { MODEL_CONTROLS, referenceFor, SHARING_GUIDE } from "./instructions";
 import { readFile } from "node:fs/promises";
 import { collectLoads, compile } from "./core";
 import { componentSignature, TAUGHT_COMPONENTS, type ComponentName } from "./core/catalog";
@@ -96,11 +97,25 @@ async function describe(name: string): Promise<string> {
 /** The tool's text: each requested component's signature and its examples, or the app guide for "app". */
 export async function examplesReport(
   components: readonly string[],
+  web = true,
 ): Promise<{ ok: boolean; text: string }> {
-  const names = await listGallery();
+  let names: string[] | undefined;
   const sections: string[] = [];
   let ok = true;
-  for (const component of components) {
+  if (
+    components.some(
+      (component) => isComponentName(component) && MODEL_CONTROLS.includes(component),
+    ) &&
+    !components.includes("syntax")
+  ) {
+    sections.push(SHARING_GUIDE);
+  }
+  for (const component of new Set(components)) {
+    const reference = referenceFor(component, web);
+    if (reference !== undefined) {
+      sections.push(reference);
+      continue;
+    }
     if (component.toLowerCase() === "app") {
       sections.push(await appGuide());
       continue;
@@ -110,6 +125,7 @@ export async function examplesReport(
       sections.push(`${component}: not a component.`);
       continue;
     }
+    names ??= await listGallery();
     const examples = examplesOf(names, component).slice(0, 3);
     const described = await Promise.all(examples.map(describe));
     const source = SOURCES[component];

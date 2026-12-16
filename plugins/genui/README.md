@@ -9,7 +9,7 @@ The upstream Apache-2.0 license and bundled font license are preserved.
 
 Local changes: workspace package metadata and dependency management, local
 build/test commands, and agent text stored in `instructions/` for Agent Instructions → Plugin prompts.
-The renderer, gallery, and runtime behavior are retained from upstream.
+This fork adds visual previews, shared selection context, an on-demand reference and locally bundled app libraries.
 The validator (`core/validate.ts`) carries the input coercions from upstream's
 open pull requests #23, #24, #27 and #28, at `b1aa2eb`, plus local ones marked
 `Local (bb-plugins)`: `name:` in an input's config object names its state, a
@@ -27,9 +27,7 @@ list, and the failure card scrolls past a fixed height. A closed block that
 doesn't compile shows that card, never the part of it that compiles. A local
 `Number(x)` function reads the number a text input holds, and an `Input`
 bound to a state declared as a number keeps it a number while its text reads
-as one. The `check_ui` tool's thread snippet tells agents to run it before
-sending a block that needs it, since Claude Code defers the tool and its
-description. When a person's thread goes idle on a reply whose `ui` block
+as one. The compact instructions point to `check_ui` even on providers that defer tools. When a person's thread goes idle on a reply whose `ui` block
 fails to compile, the server asks the agent once, agent-only, to resend it
 fixed (not in `bb genui ask` trials); the _Repair broken UI_ setting turns
 this off. Environments reads a worktree's pull request from Source Control's
@@ -65,7 +63,7 @@ values with `bb plugin config genui set <key> <value>` after installation.
 
 Agents in BB answer in markdown: a table for a comparison, a numbered list for a plan, a wall of pasted output after a test run. With this plugin they answer with the component the content calls for, and you can use it. Drag a slider and the numbers recompute. Click a box in a diagram to read about it. Pick an option or fill in a form and your answer goes into your message, beside anything you type; you send it when you're ready.
 
-There is nothing to set up. Once the plugin is on, agents in your threads know the components and use them on their own.
+Agents in new sessions receive the component index. Only the optional visual preview needs a browser installation on the BB server.
 
 ## What an answer looks like
 
@@ -150,7 +148,7 @@ For anything the components can't express, such as a small game or a simulation,
 bb plugin install https://github.com/ComicBit/bb-plugin-genui.git
 ```
 
-Requires BB 0.45 or later. Agent sessions started after the install pick up the components. To update later, run `bb plugin update genui`.
+This fork requires BB 0.52 or later. Agent sessions started after the install pick up the components. To update later, run `bb plugin update genui`.
 
 To try it, ask an agent something with a shape: _"Compare Postgres, SQLite and DuckDB for a local analytics tool"_, _"Plan a two-day trip to Lisbon"_, _"Run the tests and show me what failed"_. Or let the plugin open a subthread for you:
 
@@ -160,7 +158,10 @@ bb genui ask "Plan a two-day trip to Lisbon"
 
 ## What it costs, and what it touches
 
-- **Tokens.** Sessions whose replies you read get about 15 KB of instructions (6,432 tokens, measured) that teach the components. Worker threads that another agent spawns get none. A UI costs no extra model call: it is part of the reply. BB sends the instructions again each time it restarts the agent process for a thread, and those copies stay in the context until it is compacted.
+- **Instructions.** Person-facing sessions get a short guide and component index. Including the tool descriptions this is about 1,000 tokens with the o200k_base tokenizer, excluding provider wrappers and schemas. `ui_examples` serves signatures, examples, `syntax`, `recipes`, `code-work` and `app` on request. Worker threads get none.
+- **Selection context.** A selection control outside a Form can opt in with `model: true`, for example `Choice($range, [7, 30], model: true)`. Apps can call `genui.setModelState({range: 30})` from a user gesture. Use `null` to clear. The agent can read those selections on demand with `ui_state` in the same thread. Selections never send a message or authorize an action. The server holds up to four recent blocks per thread in memory for up to 24 hours. Use **Clear** under the block or disable **Share selections with the agent** to clear shared context. Earlier tool results remain in conversation history.
+- **Offline libraries.** Start an app with `<!-- genui: chart, konva, three -->`, listing only the libraries needed. The globals are `Chart`, `Konva` and `THREE`. BB loads pinned packages on demand and embeds them in standalone downloads. The app has no network access.
+- **Visual preview.** On the BB server install the matching Chromium shell once with `bunx playwright-core install --only-shell chromium` from this checkout. The plugin needs its workspace dependencies and built app stylesheet. `preview_ui` renders ui and app blocks offline, by default at 768 and 390 CSS pixels, and returns screenshots, dimensions, layout hints and console output. It can also take a width from 240 to 1440 and a dark or light appearance. The screenshot stops at 1,600 px and 1.5 MB. Use the actual BB client to check live data, remote media, host controls and device behavior. Static `check_ui` stays available without Chromium.
 - **Web lookups**, on by default and controlled by the plugin's _Web lookups_ setting. They run on the BB server, never in the page: photo search on Wikimedia Commons (ImageSearch), the lead photo of a Wikipedia article a Map place names (en.wikipedia.org and Commons), place names to coordinates with Photon (Map), map tiles from OpenStreetMap, and https images a UI shows, fetched through a proxy that refuses private addresses. Each service sees your IP address and what is looked up (the search words, the article titles, the place names, the map area), never the rest of the thread. With the setting off, nothing is fetched and the components say so.
 - **Files.** Components read only the thread's workspace, its thread storage and `/tmp`. Screenshots returned from external tool/cache directories must first be copied into one of those locations. `check_ui` verifies local images in Image, Gallery, Compare, Hotspots and Entity with the same sandboxed image loader as the renderer, including missing-file and size failures.
 - **Elsewhere.** `bb genui render` prints a thread's last reply with every UI turned into plain markdown, for the terminal or for tools that read BB's SDK.
