@@ -12,8 +12,6 @@ import {
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 /** Kept out of Release Please, though the marketplace lists them. */
 const NOT_RELEASED = new Set([
-  // Excluded on purpose (270bf3f7).
-  "plugins/traces",
   // Listed in the marketplace without a release tag today.
   "plugins/vimium",
 ]);

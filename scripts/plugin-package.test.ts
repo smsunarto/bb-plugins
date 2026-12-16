@@ -122,7 +122,7 @@ describe("isTitleCase", () => {
       "Agent Instructions",
       "bb Monokai",
       "GTD Sidebar (Capy List)",
-      "Account Pooler+",
+      "Example Plugin+",
       "T3 Composer",
       "Plan for the Day",
       "Generative UI",

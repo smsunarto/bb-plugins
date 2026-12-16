@@ -26,7 +26,6 @@ import {
 } from "./pool.ts";
 
 export const POOL_PLUGIN_ID = "account-pool";
-export const POOL_PLUGIN_IDS = ["account-pool-plus", POOL_PLUGIN_ID] as const;
 
 type ExtrasReader = (provider: SourceProviderId, accountId: string) => Promise<ExtrasUpdate>;
 
@@ -213,7 +212,7 @@ async function builtinSource(
   const collected: Collected[] = [];
   let failures = 0;
   for (const { pluginId } of sources) {
-    if ((POOL_PLUGIN_IDS as readonly string[]).includes(pluginId)) continue;
+    if (pluginId === POOL_PLUGIN_ID) continue;
     try {
       collected.push(...(await collect(bb, pluginId, primaryHostId, signal, refresh, cache)));
     } catch (error) {
@@ -266,11 +265,9 @@ async function readSource(
     method: USAGE_LIST_METHOD,
     signal,
   });
-  for (const poolId of POOL_PLUGIN_IDS) {
-    if (sources.some((source) => source.pluginId === poolId)) {
-      const pool = await poolSource(bb, poolId, signal, readWeb);
-      if (pool !== null) return pool;
-    }
+  if (sources.some((source) => source.pluginId === POOL_PLUGIN_ID)) {
+    const pool = await poolSource(bb, POOL_PLUGIN_ID, signal, readWeb);
+    if (pool !== null) return pool;
   }
   return builtinSource(bb, sources, signal, refresh, cache, readWeb);
 }

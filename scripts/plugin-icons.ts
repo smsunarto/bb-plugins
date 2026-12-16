@@ -13,13 +13,6 @@ const customIcons = new Map<
   { name: string; body: string; solid?: boolean; viewBox?: string }
 >([
   [
-    "account-pool-plus",
-    {
-      name: "Account Pooler+",
-      body: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
-    },
-  ],
-  [
     "agent-instructions",
     {
       name: "Agent Instructions",
@@ -117,13 +110,6 @@ const customIcons = new Map<
     },
   ],
   [
-    "scott-workspace",
-    {
-      name: "Workspace",
-      body: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18m4-13h4m-4 4h4m-4 4h2"/>',
-    },
-  ],
-  [
     "slopcop",
     {
       name: "SlopCop",
@@ -142,13 +128,6 @@ const customIcons = new Map<
     {
       name: "T3 Composer",
       body: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
-    },
-  ],
-  [
-    "traces",
-    {
-      name: "Traces",
-      body: '<path d="m10.586 5.414l-5.172 5.172m13.172 2.828l-5.172 5.172M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/>',
     },
   ],
   [
