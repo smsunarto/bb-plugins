@@ -221,11 +221,21 @@ export async function teams(cache: Cache, d: Data, input: Input<"listTeams">) {
     projectMap: resolution,
   };
 }
-async function appActor(d: Data, scope: Scope) {
+async function appActor(d: Data, scope: Scope, assigning = false) {
   const { organizations } = await d.call("dataWorkspaces", {});
   const org = organizations.find((o) => o.id === scope.organizationId);
-  if (!org) fail("unauthorized");
+  if (
+    !org?.appUserId ||
+    (assigning &&
+      (!org.scopes.some((s) => s === "app:assignable" || s === "write") ||
+        !z.uuid().safeParse(org.appUserId).success))
+  )
+    fail("unauthorized");
   return org.appUserId;
+}
+async function delegation(d: Data, scope: Scope, value: "app" | null | undefined) {
+  if (value === undefined) return {};
+  return { delegateId: value === null ? null : await appActor(d, scope, true) };
 }
 async function issue(d: Data, scope: Scope, id: string) {
   const rows = await d.pages("dataIssues", { ...scope, ids: [id] });
@@ -440,6 +450,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
           ...scope,
           id: i.id,
           fields: {
+            ...(await delegation(d, scope, i.delegate)),
             title: i.title,
             description: i.description,
             priority: priorities.indexOf(i.priority),
@@ -450,21 +461,28 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       );
     },
     async updateTask(i) {
-      const [current, map] = await Promise.all([
-        d.call("dataIssue", { ...scope, id: i.taskId }),
-        workflow(true, true),
-      ]);
+      const [current, map] =
+        i.status === undefined
+          ? [undefined, await workflow()]
+          : await Promise.all([
+              d.call("dataIssue", { ...scope, id: i.taskId }),
+              workflow(true, true),
+            ]);
       if (
-        current.id !== i.taskId ||
-        current.state.id !== i.expectedStateId ||
-        map.mapRevision !== i.mapRevision
+        current &&
+        (current.id !== i.taskId ||
+          current.state.id !== i.expectedStateId ||
+          map.mapRevision !== i.mapRevision)
       )
         fail("conflict");
       return recordWrite(
         b,
         await d.call("dataIssueUpdate", {
           ...target(i.taskId),
-          fields: { stateId: map.destinations[i.status] },
+          fields: {
+            ...(await delegation(d, scope, i.delegate)),
+            ...(i.status === undefined ? {} : { stateId: map.destinations[i.status] }),
+          },
         }),
         map,
       );

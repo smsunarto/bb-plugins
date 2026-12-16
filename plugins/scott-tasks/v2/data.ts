@@ -37,6 +37,7 @@ const issue = owned.extend({
   description: text.nullable(),
   priority: z.int().min(0).max(4),
   url: text,
+  delegate: ref.nullable().optional(),
   parent: ref.nullable(),
   state: ref,
   sortOrder: z.number(),
@@ -75,7 +76,12 @@ const values = {
   dataVersion: text,
   dataWorkspaces: z.object({
     organizations: z.array(
-      ref.extend({ urlKey: text, name: text, appUserId: text, scopes: z.array(text) }),
+      ref.extend({
+        urlKey: text,
+        name: text,
+        appUserId: text.nullish().transform((value) => value ?? ""),
+        scopes: z.array(text),
+      }),
     ),
     projectMap: z.array(
       z.object({ projectId: text, workspace: text.nullable(), team: text, label: text.nullable() }),

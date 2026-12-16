@@ -221,7 +221,7 @@ export async function loadPlugin(options: {
     now: () => clock.now,
     ...(options.oauthRecheckMs === undefined ? {} : { oauthRecheckMs: options.oauthRecheckMs }),
   })(bb);
-  const store = openStore(bb.storage);
+  const store = openStore(bb.storage, () => clock.now);
   return { bb, harness, store, clock, settingsReads: () => settingsReads };
 }
 

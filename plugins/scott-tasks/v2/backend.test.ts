@@ -171,8 +171,10 @@ test("all registered RPCs via Captain, no database access, v1 dark mode", async 
     );
 });
 test("cold warming and crew filtering before pagination, missing threads and PRs", async () => {
-  const { client, warm } = setup();
-  expect(await client.listTasks(sample("listTasks"))).toMatchObject({ error: { code: "warming" } });
+  const { client, call, warm } = setup();
+  expect(await call(wireName("listTasks"), sample("listTasks"))).toMatchObject({
+    error: { code: "warming" },
+  });
   await warm();
   expect(await client.crewSnapshot(sample("crewSnapshot", { limit: 1 }))).toMatchObject({
     items: [{ threadId: "thr_a", parentTask: null, lastNotifyingComment: null }],
@@ -1924,7 +1926,7 @@ test("a link scan started before a sequence gap cannot certify the index", async
   expect(scans).toBe(1);
   expect(org?.linkFull).toBe(0);
   expect(org?.bindings.get(teamId)?.linkFull).toBe(0);
-  expect(await client.crewSnapshot(sample("crewSnapshot"))).toMatchObject({
+  expect(await call(wireName("crewSnapshot"), sample("crewSnapshot"))).toMatchObject({
     error: { code: "warming" },
   });
   expect(await client.crewSnapshot(sample("crewSnapshot", { cursor: "old" }))).toMatchObject({
@@ -2356,7 +2358,7 @@ test("cached denial on crew and task lists leaves siblings warm", async () => {
 });
 
 test("invalidating a warm team cools only its links during the rescan", async () => {
-  const { org, other, replies, links, client } = await warmPair();
+  const { org, other, replies, links, client, call } = await warmPair();
   const b = org.bindings.get(other.id);
   if (!b) throw Error();
   const gate = deferred();
@@ -2370,7 +2372,8 @@ test("invalidating a warm team cools only its links during the rescan", async ()
   expect(b.problem).toBe("invalid_state_map");
   expect(b.linkFull).toBe(0);
   expect(
-    await client.listTaskThreads(
+    await call(
+      wireName("listTaskThreads"),
       sample("listTaskThreads", { teamId: other.id, consistency: "snapshot" }),
     ),
   ).toMatchObject({ error: { code: "warming" } });
@@ -2595,3 +2598,70 @@ test.each([true, false])(
     ).toBe(false);
   },
 );
+
+test("delegate-app is optional and status and delegation share one write", async () => {
+  const { call, calls, replies, warm } = setup();
+  const appUserId = crypto.randomUUID();
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    organizations: [{ ...discovery.organizations[0], appUserId }],
+  });
+  expect(await call("version", {})).toMatchObject({
+    major: 2,
+    minor: 0,
+    capabilities: expect.arrayContaining(["delegate-app"]),
+  });
+  await warm();
+  for (const delegate of ["app", null, undefined]) {
+    expect(await call("v2CreateTask", { ...sample("createTask"), delegate })).toMatchObject({
+      ok: true,
+    });
+    const fields = [...calls].reverse().find((c) => c.method === "dataIssueCreate")?.input.fields;
+    if (delegate === undefined) expect(fields).not.toHaveProperty("delegateId");
+    else expect(fields).toMatchObject({ delegateId: delegate === null ? null : appUserId });
+  }
+  const target = { ...scope, taskId };
+  const transition = sample("updateTask", {
+    expectedStateId: issue.state.id,
+    status: states[2].status,
+  });
+  for (const input of [
+    target,
+    { ...target, status: "todo", delegate: null },
+    { ...target, expectedStateId: issue.state.id },
+    { ...target, mapRevision: "old", delegate: "app" },
+    { ...target, delegate: "app", extra: true },
+    { ...target, delegate: "other" },
+  ])
+    expect(await call("v2UpdateTask", input)).toMatchObject({
+      error: { code: "invalid_input", outcome: "no_write" },
+    });
+  for (const input of [
+    { ...target, delegate: "app" },
+    { ...target, delegate: null },
+    transition,
+    { ...transition, delegate: "app" },
+  ])
+    expect(await call("v2UpdateTask", input)).toMatchObject({ ok: true, task: { id: taskId } });
+  expect(
+    calls.filter((c) => c.method === "dataIssueUpdate").map((c) => c.input.fields),
+  ).toStrictEqual([
+    { delegateId: appUserId },
+    { delegateId: null },
+    { stateId: states[2].id },
+    { stateId: states[2].id, delegateId: appUserId },
+  ]);
+});
+test("delegating without assignment rights refuses before writing", async () => {
+  const { call, calls, replies } = setup();
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    organizations: [
+      { ...discovery.organizations[0], appUserId: crypto.randomUUID(), scopes: ["read"] },
+    ],
+  });
+  expect(await call("v2UpdateTask", { ...scope, taskId, delegate: "app" })).toMatchObject({
+    error: { code: "unauthorized", outcome: "no_write" },
+  });
+  expect(calls.some((c) => c.method === "dataIssueUpdate")).toBe(false);
+});
