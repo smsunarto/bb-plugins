@@ -304,6 +304,20 @@ export async function crewRead(
     if (state === "undeliverable" && comment)
       items.push(reportHealth(deps, member.thread.id, task, comment));
   }
+  for (const row of deps.store.missingEvidence(captainId))
+    items.push(
+      reportHealth(
+        deps,
+        row.threadId,
+        row.taskKey,
+        {
+          id: row.commentId!,
+          createdAt: new Date(row.createdAt).toISOString(),
+          delivery: { reason: row.error },
+        },
+        true,
+      ),
+    );
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
   // Hidden after the secret steps read, so a step still finds its bound request.
   return {
@@ -338,9 +352,12 @@ const reportHealth = (
   threadId: string,
   task: string | null,
   comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
+  evidence = false,
 ): HealthItem =>
-  healthItem(deps, NOTICE.reportHealth(comment.id), {
-    title: `Report not delivered${task === null ? "" : `: ${task}`}`,
+  healthItem(deps, evidence ? NOTICE.evidenceHealth(comment.id) : NOTICE.reportHealth(comment.id), {
+    title: evidence
+      ? `Retry report evidence: ${task}`
+      : `Report not delivered${task === null ? "" : `: ${task}`}`,
     detail: comment.delivery.reason ?? null,
     task,
     since: comment.createdAt ? Date.parse(comment.createdAt) : 0,
@@ -582,6 +599,7 @@ async function rowProblem(
 ): Promise<string | null> {
   const notOurs = `${key} is not on this Captain's banner`;
   const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
+  const owned = (ok: boolean) => (ok ? null : notOurs);
   const answerId = strip("health:answer:");
   if (answerId !== null) {
     const ask = deps.store.ask(answerId);
@@ -592,6 +610,9 @@ async function rowProblem(
       ? null
       : notOurs;
   }
+  const evidenceId = strip("health:evidence:");
+  if (evidenceId !== null)
+    return owned(deps.store.missingEvidence(captainId).some((row) => row.commentId === evidenceId));
   const commentId = strip("health:report:");
   if (commentId !== null) {
     const report = deps.store.reportsByComment([commentId]).get(commentId);
@@ -599,7 +620,7 @@ async function rowProblem(
       ? null
       : notOurs;
   }
-  if (key.startsWith("health:")) return key.startsWith(`health:${captainId}:`) ? null : notOurs;
+  if (key.startsWith("health:")) return owned(key.startsWith(`health:${captainId}:`));
   if (threadId === undefined || !(await isCrewOf(deps, captainId, threadId))) return notOurs;
   const pending = await readInteractions(deps, [threadId], AbortSignal.timeout(READ_DEADLINE_MS));
   const id = key.slice("blocked:".length);

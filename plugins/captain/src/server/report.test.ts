@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { issuesTables } from "./store/issues.ts";
+import { describe, expect, test, vi } from "vitest";
 import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {
@@ -25,7 +26,7 @@ type StatusRow = { id: string; state: string; thread: string | null; note: strin
 type CliRes = { exitCode: number; stdout: string; stderr: string };
 
 const askWakes = (h: CaptainHost, id: string, askId: string) =>
-  sentTo(h, id).filter((m) => m.text.includes(askId));
+  sentTo(h, id).filter((m) => !m.text.startsWith("[tasks]") && m.text.includes(askId));
 const taskOf = (h: CaptainHost, key: string) => h.tasks.tasks.find((e) => e.key === key);
 const commentsOn = (h: CaptainHost, key: string) =>
   h.tasks.comments.filter((c) => c.taskId === taskOf(h, key)?.id);
@@ -147,7 +148,7 @@ describe("bb captain report", () => {
     expect(wakes()).toEqual([
       {
         threadId: captainId,
-        text: `[tasks] BBPLUGINS-1 ${body} · ${crew} ${preset}`,
+        text: `[tasks] BBPLUGINS-1 ${body} · ${crew} ${preset} · report ${reports()[0]?.token}`,
         mode: "steer-if-active",
         senderThreadId: crew,
       },
@@ -478,9 +479,9 @@ describe("bb captain report: delivery & files", () => {
     const crew = lastCrew(s1.host);
     expect(s1.host.server.store.crewRole(crew)?.attachedAt).toBeNull();
     expect(s1.host.tasks.taskThreads.some((r) => r.threadId === crew)).toBe(false);
-    await ok(s1.run(["report", "BBPLUGINS-1", "--body", "Blocked: need a key"], crew));
+    await ok(s1.run(["report", "BBPLUGINS-1", "--body", "Blocked: Provide a key"], crew));
     expect(sentTexts(s1.host, s1.captainId)).toEqual([
-      `[tasks] BBPLUGINS-1 Blocked: need a key · ${crew}`,
+      `[tasks] BBPLUGINS-1 Blocked: Provide a key · ${crew} · report ${s1.host.server.store.reportsOfTask(s1.host.tasks.tasks[0]!.id)[0]?.token}`,
     ]);
 
     const s2 = await reportHost();
@@ -723,4 +724,232 @@ test("explicitly dropping an exhausted comment preserves the answer, unblocks ar
   await ok(s2.resolve());
   expect(askWakes(s2.host, s2.captainId, s2.ask.id)).toHaveLength(1);
   await ok(s2.archive());
+});
+
+test("invalid summaries leave no comments, reports or wakes", async () => {
+  const s = await reportHost();
+  for (const body of [
+    "  ",
+    "done",
+    "Final: ",
+    "Blocked:",
+    "Blocked: I cannot proceed",
+    "Blocked: Credentials expired yesterday",
+    "Blocked: Credentials are missing",
+    "Blocked: API is down",
+    "Blocked: Auth failed",
+    "Blocked: " + "a".repeat(81),
+  ])
+    await fail(s.report(body));
+  expect(s.tasks.calls.filter((c) => c.method === "createComment")).toHaveLength(0);
+  expect(s.reports()).toEqual([]);
+  expect(s.wakes()).toEqual([]);
+});
+
+test("delayed wakes resolve one immutable ID and declared files only", async () => {
+  const s = await reportHost();
+  const taskId = s.tasks.tasks[0]!.id;
+  s.tasks.attachments.set(taskId, [
+    { id: "file", fileName: "old.png" },
+    { id: "other", fileName: "other.png" },
+  ]);
+  const body = "Final: original\nAttachments: file old.png";
+  await ok(s.report(body));
+  const token = s.wakes()[0]!.text.split(" ").at(-1)!;
+  const id = s.reports()[0]!.commentId;
+  await ok(s.milestone("next"));
+  await ok(s.report("Final: newer"));
+  const cmd = ["report", "show", token];
+  expect((await s.okJson(cmd)).body).toMatchObject({
+    body,
+    commentId: id,
+    attachments: [{ id: "file", mime: "image/png", sizeBytes: null }],
+  });
+  await fail(s.as(["report", "show"]), "ambiguous");
+  expect(s.store.reportByToken("thr_foreign", token)).toBeUndefined();
+  await fail(s.run(cmd, s.crew));
+  const original = s.tasks.comments[0]!;
+  original.body = "Final: replaced";
+  await fail(s.as(cmd), "changed");
+  original.body = body;
+  await ok(s.as(cmd));
+  expect(s.store.missingEvidence(s.captainId)).toEqual([]);
+  s.tasks.attachments.clear();
+  await fail(s.as(cmd), "expired");
+  expect(await s.rpc("crew", { captainId: s.captainId })).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ title: expect.stringContaining("Retry report evidence") }),
+    ]),
+  });
+});
+test("v1 reconciles lost reply after restart and separates a frozen-clock tell", async () => {
+  const s = await reportHost();
+  s.tasks.onComment = () => {
+    throw new Error("reply lost");
+  };
+  await fail(s.report());
+  s.tasks.onComment = undefined;
+  await s.host.reload();
+  await ok(s.report());
+  await ok(s.report());
+  expect(s.tasks.comments).toHaveLength(1);
+  expect(s.wakes()).toHaveLength(1);
+  await ok(s.as(["tell", s.crew, "--message", "Repeat"]));
+  await ok(s.report());
+  expect(s.tasks.comments).toHaveLength(2);
+  expect(new Set(s.wakes().map((w) => w.text))).toHaveProperty("size", 2);
+});
+
+test("imperatives can request a check with a subordinate clause", async () => {
+  const s = await reportHost();
+  for (const action of [
+    "Provide a key",
+    "Choose a target",
+    "Confirm whether CI is green",
+    "Confirm that CI is green",
+    "Confirm CI is green",
+    "Verify prod is healthy",
+    "Check auth is enabled",
+    "Retry failed tests",
+  ])
+    await ok(s.report("Blocked: " + action));
+});
+
+test("lost v1 reply reconciles display dimensions while preserving edits and explicit sizes", async () => {
+  const s = await reportHost();
+  const url = "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file";
+  const body = `Final: proof\nAttachments: file proof.png\n![proof](${url}) ![fixed](${url}&w=4&h=5) ![next](<${url}>)`;
+  s.tasks.attachments.set(s.tasks.tasks[0]!.id, [{ id: "file", fileName: "proof.png" }]);
+  const display = body.replaceAll(/=file(?=[)>])/gu, "=file&w=100&h=200");
+  s.tasks.onComment = () => {
+    s.tasks.comments[0]!.body = display;
+    throw new Error("lost reply");
+  };
+  await fail(s.report(body));
+  s.tasks.onComment = undefined;
+  await s.host.reload();
+  await ok(s.report(body));
+  expect(s.tasks.comments).toHaveLength(1);
+  expect(s.wakes()).toHaveLength(1);
+  const cmd = ["report", "show", s.wakes()[0]!.text.split(" ").at(-1)!];
+  expect((await s.okJson(cmd)).body).toMatchObject({ body });
+  for (const edit of [
+    display.replace("w=4", "w=8"),
+    display.replace("w=100", "w=x"),
+    display + " edited",
+  ]) {
+    s.tasks.comments[0]!.body = edit;
+    await fail(s.as(cmd), "changed");
+  }
+});
+
+test("tell advances the missing-role fallback obligation across reload at frozen time", async () => {
+  const s = await reportHost();
+  s.host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id=?").run(s.crew);
+  await ok(s.report());
+  await ok(s.as(["tell", s.crew, "--message", "Repeat"]));
+  await s.host.reload();
+  await ok(s.report());
+  await ok(s.report());
+  expect(s.tasks.comments).toHaveLength(2);
+  expect(s.wakes()).toHaveLength(2);
+  expect(new Set(s.wakes().map((w) => w.text.split(" ").at(-1))).size).toBe(2);
+});
+
+test("client preview errors survive metadata reads, reload and other files loading", async () => {
+  const s = await reportHost();
+  const files = ["one", "two"].map((id) => ({ id, fileName: id + ".png" }));
+  s.tasks.attachments.set(s.tasks.tasks[0]!.id, files);
+  await ok(s.report("Final: screenshots\nAttachments: one one.png\nAttachments: two two.png"));
+  const token = s.reports()[0]!.token!;
+  const result = (id: string, loaded: boolean) =>
+    s.rpc("reportPreviewResult", { captainId: s.captainId, token, id, loaded });
+  await expect(result("foreign", false)).rejects.toThrow();
+  await result("one", false);
+  await result("two", false);
+  await s.host.reload();
+  await ok(s.as(["report", "show", token]));
+  await result("two", true);
+  expect(s.host.server.store.missingEvidence(s.captainId)).toHaveLength(1);
+  await result("one", true);
+  expect(s.host.server.store.missingEvidence(s.captainId)).toEqual([]);
+});
+
+test("undeliverable and evidence alerts are independently dismissible", async () => {
+  const s = await reportHost();
+  s.host.updateThread(s.crew, { status: "idle", updatedAt: 20000 });
+  await ok(s.failWake());
+  for (let i = 1; i < REPORT_MAX_ATTEMPTS; i++) await s.passAt(s.due()!.nextAttemptAt!);
+  const row = s.reports()[0]!;
+  s.store.evidenceError(row.id, "missing");
+  const keys = async () =>
+    ((await s.rpc("crew", { captainId: s.captainId })) as { items: { key: string }[] }).items.map(
+      (item) => item.key,
+    );
+  const delivery = "health:report:" + row.commentId;
+  const evidence = "health:evidence:" + row.commentId;
+  expect(await keys()).toEqual(expect.arrayContaining([delivery, evidence]));
+  await s.rpc("dismiss", { captainId: s.captainId, key: delivery });
+  expect(await keys()).toContain(evidence);
+  expect(await keys()).not.toContain(delivery);
+  await s.rpc("dismiss", { captainId: s.captainId, key: evidence });
+  expect(await keys()).not.toContain(evidence);
+});
+
+test("missing evidence uses the partial Captain index for either task schema", async () => {
+  const s = await reportHost();
+  const db = s.host.bb.storage.database();
+  for (const native of [false, true]) {
+    const store = issuesTables(db, native);
+    const prepare = vi.spyOn(db, "prepare");
+    store.missingEvidence(s.captainId);
+    const sql = prepare.mock.calls[0]?.[0];
+    prepare.mockRestore();
+    expect(sql).toContain(native ? "linear_issue_id" : "task_id");
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(s.captainId);
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining("USING INDEX report_evidence_error"),
+      }),
+    );
+  }
+});
+
+test("preview health invalidates crew only on a durable error transition", async () => {
+  const s = await reportHost();
+  const taskId = s.tasks.tasks[0]!.id;
+  const file = {
+    id: "proof",
+    fileName: "proof.png",
+    mime: "image/png",
+    sizeBytes: 68,
+    isImage: true,
+  };
+  s.tasks.attachments.set(taskId, [file]);
+  await ok(s.report("Final: done\nAttachments: proof proof.png"));
+  const input = { captainId: s.captainId, token: s.reports()[0]!.token!, id: file.id };
+  const preview = () => s.rpc("reportPreview", input);
+  const outcome = (loaded: boolean) => s.rpc("reportPreviewResult", { ...input, loaded });
+  const start = s.invalidations().length;
+  const changes = () =>
+    s
+      .invalidations()
+      .slice(start)
+      .filter((tag) => tag === crewTag(s.captainId)).length;
+  expect(await preview()).toEqual({ size: 68, mime: file.mime, base64: null });
+  await outcome(true);
+  expect(changes()).toBe(0);
+  await outcome(false);
+  await outcome(false);
+  await preview();
+  expect(changes()).toBe(1);
+  await outcome(true);
+  expect(changes()).toBe(2);
+  s.tasks.attachments.clear();
+  await expect(preview()).rejects.toThrow(/Missing/u);
+  await expect(preview()).rejects.toThrow(/Missing/u);
+  expect(changes()).toBe(3);
+  s.tasks.attachments.set(taskId, [file]);
+  await preview();
+  expect(changes()).toBe(4);
 });

@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { parseColumn } from "./store/references.ts";
+import { previewFile } from "./report-files.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
@@ -247,18 +250,55 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
+    reportPreviewResult: ({ captainId, token, id, loaded }, { experimental_caller }) =>
+      asUser(experimental_caller, "Only the user can record preview health", () => {
+        live(captainId);
+        const row = deps.store.reportByToken(captainId, token);
+        if (!row?.declared || !parseColumn(row.declared, z.array(z.string()))?.includes(id))
+          throw new Error("Attachment not in this report");
+        const changed = deps.store.evidenceError(
+          row.id,
+          loaded ? null : "Could not load image. Retry the attachment preview.",
+          "preview:" + id,
+        );
+        if (changed) deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        return null;
+      }),
+    reportPreview: (input, { experimental_caller }) =>
+      asUser(experimental_caller, "Only the user can preview evidence", () => {
+        live(input.captainId);
+        let changed = false;
+        return previewFile(deps, input, (...args) => {
+          const updated = deps.store.evidenceError(...args);
+          changed ||= updated;
+          return updated;
+        }).finally(() => {
+          if (changed) deps.bb.rpc.experimental_invalidate([crewTag(input.captainId)]);
+        });
+      }),
     asks: ({ captainId }) => ({
       items: askItems(deps, captainId).map((item) => {
         if (item.kind !== "ask") return item;
         const taskUrl = link(captainId, item, item.ship?.taskUrl);
         item.taskUrl = taskUrl;
+        if (item.askKind === "ship") {
+          const evidence = deps.store.evidenceFor(captainId, item.task, item.issueId, item.since);
+          if (evidence) item.evidence = evidence;
+        }
         if (item.ship) item.ship.taskUrl = taskUrl;
         return item;
       }),
     }),
     notes: ({ captainId }) => ({
       items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
-        (item) => Object.assign(item, { taskUrl: link(captainId, item) }),
+        (item) => {
+          const evidence = deps.store.evidenceFor(captainId, item.task, item.issueId, item.since);
+          return Object.assign(
+            item,
+            { taskUrl: link(captainId, item) },
+            evidence ? { evidence } : {},
+          );
+        },
       ),
     }),
     reopenBrowser: (input, { experimental_caller: caller }) =>
@@ -789,6 +829,7 @@ export const isContextGone = (error: unknown): boolean =>
 type RpcName = keyof ExperimentalPluginRpcHandlersWithContext<typeof captainContract>;
 
 const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
+  reportPreviewResult: "record",
   resolveAsk: "record",
   finishSteps: "record",
   dismiss: "record",

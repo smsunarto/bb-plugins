@@ -1,3 +1,4 @@
+import { ReportPreview } from "./report-preview.tsx";
 /**
  * Ship-ask review surface inside the Needs you banner.
  *
@@ -221,6 +222,7 @@ function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | 
 }
 
 function ShipPreviewBody(props: {
+  evidence: import("../contract/queue.ts").AskItem["evidence"];
   captainId: string;
   detail: string;
   preview: ShipSummary | ShipPreview;
@@ -241,6 +243,11 @@ function ShipPreviewBody(props: {
       </div>
       <div className={GROUP} data-ship-group="evidence">
         <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+        <ReportPreview
+          key={props.evidence?.[0]?.token}
+          captainId={captainId}
+          evidence={props.evidence}
+        />
         {/* The banner's head-moved warning: a tinted line among the evidence, not a nested box. */}
         {preview.headMoved !== null ? (
           <p
@@ -325,6 +332,7 @@ export function ShipAskBody(props: {
         <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
       ) : preview !== null ? (
         <ShipPreviewBody
+          evidence={item.evidence}
           captainId={captainId}
           detail={item.detail}
           preview={preview}

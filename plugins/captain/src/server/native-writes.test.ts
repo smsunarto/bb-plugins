@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { previewFile } from "./report-files.ts";
 import { expect, test, vi } from "vitest";
 import { crewSpawns, newCaptain } from "../../test/test-host.ts";
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
@@ -560,3 +562,70 @@ test.each([true, false])(
     expect(v2.comments.filter((c) => c.body.includes("Answered: Done"))).toHaveLength(drop ? 0 : 1);
   },
 );
+
+test("native retries keep the token until tell and verify exact attachment ownership", async () => {
+  const { host, dispatch, ok, fail, v2, reloadAndPass } = await setup();
+  const crew = await dispatch("BBP-3");
+  const a = { id: uuid(77), fileName: "photo.png", commentId: null };
+  v2.attachments.set(uuid(3), [a]);
+  const cmd = ["report", "BBP-3", "--body", "Final: ready\nAttachments: " + a.id + " photo.png"];
+  await ok(cmd, crew);
+  await reloadAndPass();
+  await ok(cmd, crew);
+  const reports = () => host.server.store.reportsOfTask(uuid(3));
+  expect(reports()).toHaveLength(1);
+  const show = ["report", "show", reports()[0]!.token!, "--json"];
+  await ok(show);
+  await ok(["tell", crew, "--message", "Repeat"]);
+  await ok(cmd, crew);
+  expect(new Set(reports().map((r) => r.token)).size).toBe(2);
+  expect(v2.callsOf("v2CreateComment")).toHaveLength(2);
+  for (const commentId of [reports()[1]!.commentId, uuid(99)]) {
+    v2.attachments.set(uuid(3), [{ ...a, commentId }]);
+    await fail(show);
+  }
+});
+
+test("native preview validates size before download and verifies the bytes", async () => {
+  const { host, dispatch, ok, v2, store, captainId, tasks } = await setup();
+  const thread = await dispatch("BBP-3");
+  const id = uuid(81);
+  v2.attachments.set(uuid(3), [{ id, fileName: "test.png", commentId: null }]);
+  await ok(["report", "BBP-3", "--body", "Final: done\nAttachments: " + id + " test.png"], thread);
+  const token = store.reportsOfTask(uuid(3))[0]!.token!;
+  const bytes = Buffer.from("89504e470d0a1a0a", "hex");
+  const metadata = {
+    size: 3 * 1024 * 1024,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  const callRpc = vi.fn(async ({ method }: { method: string }) => ({
+    ok: true,
+    value:
+      method === "dataAttachment"
+        ? {
+            id,
+            metadata,
+            url: "https://uploads.linear.app/test",
+            issue: { id: uuid(3), team: { id: bound.teamId } },
+          }
+        : bytes.toString("base64"),
+  }));
+  const bb = { sdk: { plugins: { callRpc } } } as unknown as typeof host.bb;
+  const load = () => previewFile({ bb, tasks, store }, { captainId, token, id });
+  await expect(load()).rejects.toThrow();
+  expect(callRpc).toHaveBeenCalledTimes(1);
+  metadata.size = bytes.length;
+  await expect(load()).resolves.toEqual({
+    mime: "image/png",
+    size: bytes.length,
+    base64: bytes.toString("base64"),
+  });
+  metadata.sha256 = "wrong";
+  await expect(load()).rejects.toThrow();
+  expect(store.missingEvidence(captainId)).toHaveLength(1);
+  await ok(["report", "show", token]);
+  expect(store.missingEvidence(captainId)).toHaveLength(1);
+  metadata.sha256 = createHash("sha256").update(bytes).digest("hex");
+  await load();
+  expect(store.missingEvidence(captainId)).toEqual([]);
+});

@@ -43,6 +43,7 @@ const commentJson = (c: TasksComment) => ({
 
 /** A report from `crew_reports`: a `Final:` or `Blocked:` (`notify`) or a milestone. */
 const reportJson = (r: CrewReport) => ({
+  token: r.token,
   threadId: r.threadId,
   commentId: r.commentId,
   firstLine: r.firstLine,

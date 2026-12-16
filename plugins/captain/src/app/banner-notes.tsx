@@ -1,3 +1,4 @@
+import { ReportPreview } from "./report-preview.tsx";
 /**
  * The banner's notes: what the Captain tells the user that needs no click (an
  * answer, a result, a blocker). Each shows Dismiss and a Jump to message link
@@ -110,17 +111,23 @@ export function NoteFooter({
         "col-start-2 flex min-w-0 items-center gap-1.5 max-sm:col-span-2 max-sm:col-start-1 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1",
         // A link or browser button takes its own row in a narrow pane; Dismiss wraps below it.
         leading !== undefined && leading.length > 0 && "sm:@max-2xl:flex-wrap",
+        item.evidence && "sm:flex-wrap sm:items-start",
       )}
     >
+      <ReportPreview
+        key={item.evidence?.[0]?.token}
+        captainId={captainId}
+        evidence={item.evidence}
+      />
       {leading !== undefined && leading.length > 0 ? leading : null}
-      <DismissButton onDismiss={() => onDismiss(item.id)} />
+      <DismissButton className="max-md:min-h-11" onDismiss={() => onDismiss(item.id)} />
       {link === null ? (
         // The link's height on a phone, where it gets its own cell.
         <span aria-hidden data-note-link-slot="" className="max-sm:h-8" />
       ) : (
         <ReviewLinkItem
           review={link}
-          className="max-sm:w-full max-sm:justify-center"
+          className="max-md:min-h-11 max-sm:w-full max-sm:justify-center"
           label="Jump to message"
           testId={link.kind === "message" ? "note-jump-to-message" : "note-open-task"}
           title="Jump to the Captain’s message"

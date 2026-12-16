@@ -36,6 +36,7 @@ export const NOTICE = {
   /** The banner asked a crew thread to reopen this ended browser session. */
   reopenBrowser: (sessionId: string) => `reopen-browser:${sessionId}`,
   captainHealth: (captainId: string, since: number) => `health:${captainId}:${since}`,
+  evidenceHealth: (commentId: string) => `health:evidence:${commentId}`,
   reportHealth: (commentId: string) => `health:report:${commentId}`,
   answerHealth: (askId: string) => `health:answer:${askId}`,
   /** One built-in daily routine seeded once for a Captain; a removed default never comes back. */
@@ -405,7 +406,7 @@ export function noticesTables(db: Database, native = false) {
   const { run, get, all } = sqlOps(db);
   function noticeKey(key: string) {
     if (!native) return key;
-    const match = /^(health:report:|push:undeliverable:)(.+)$/u.exec(key);
+    const match = /^(health:report:|health:evidence:|push:undeliverable:)(.+)$/u.exec(key);
     if (!match) return key;
     return (
       get<{ key: string }>("SELECT key FROM notices WHERE linear_comment_id=? AND key LIKE ?", [

@@ -264,7 +264,8 @@ type Row = {
 type Index = ReturnType<typeof indexManifest>;
 function resolveRow(db: Database, table: string, row: Row, { ids, keys, comments }: Index) {
   const oldComment =
-    row.comment_id ?? row.key?.match(/^(?:health:report|push:undeliverable):(.+)$/u)?.[1];
+    row.comment_id ??
+    row.key?.match(/^(?:health:report|health:evidence|push:undeliverable):(.+)$/u)?.[1];
   if (row.task_id == null && row.task_key == null && oldComment == null) return null;
   const comment = oldComment ? comments.get(oldComment) : undefined;
   let task =

@@ -357,13 +357,19 @@ function markReportDue(deps: CommandDeps, captainId: string, member: CrewThread)
     return;
   }
   // A child with no row yet: backfill it from its preset's role, when it names one.
-  if (member.role !== null) {
-    const wrote = deps.store.backfillCrewRole({
-      threadId: member.thread.id,
-      captainId,
-      role: member.role,
-      reportDueSince: now,
-      contractSent: true,
+  const role = member.role;
+  if (role !== null) {
+    const wrote = deps.store.transaction(() => {
+      const inserted = deps.store.backfillCrewRole({
+        threadId: member.thread.id,
+        captainId,
+        role,
+        reportDueSince: now,
+        contractSent: true,
+      });
+      // A report posted before backfill already used the initial obligation.
+      deps.store.setReportDue(member.thread.id, now);
+      return inserted;
     });
     // Crew attached outside dispatch: its tasks are this Captain's, as a dispatch's are.
     // A pending adoption records its task itself once the attach succeeds.

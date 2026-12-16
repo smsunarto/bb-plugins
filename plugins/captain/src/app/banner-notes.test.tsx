@@ -301,3 +301,81 @@ test("the header holds only the tabs: no counts and no Dismiss all; the toolbar'
   U.noText(card, /waiting|updates?\b/u);
   expect(U.attr(card, "aria-label")).toBe("Needs you, 2 items, 2 updates");
 });
+
+test("evidence previews are requested only on click and show missing files", async () => {
+  const evidence = [{ token: "one", id: "file" }];
+  const reportPreview = vi.fn(() => {
+    throw new Error("expired");
+  });
+  const { slot } = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence }],
+    rpc: { reportPreview },
+  });
+  const button = await slot.findByRole("button", { name: "Preview evidence" });
+  expect(reportPreview).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await slot.findByText(/Preview unavailable/u);
+  expect(reportPreview).toHaveBeenCalledTimes(1);
+});
+
+test("note previews render exact images, advance and hide", async () => {
+  await A.checkPreview(
+    A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: A.previewRefs }],
+      rpc: A.previewRpc,
+    }),
+  );
+});
+test("local 404 and image decode errors report the exact failed file", async () => {
+  const evidence = [A.previewRefs[0]!];
+  const local = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence }],
+    rpc: {
+      ...A.previewRpc,
+      reportPreview: vi
+        .fn()
+        .mockReturnValueOnce({ ...A.previewImage, base64: null })
+        .mockReturnValue(A.previewImage),
+    },
+  });
+  fireEvent.click(await slot.findByRole("button", { name: "Preview evidence" }));
+  const retry = await slot.findByRole("button", { name: "Retry preview" });
+  expect(local).toHaveBeenCalledTimes(1);
+  const failure = { captainId: CAPTAIN, ...evidence[0], loaded: false };
+  expect(inputsOf("reportPreviewResult")).toEqual([failure]);
+  fireEvent.click(retry);
+  fireEvent.error(await slot.findByRole("img", { name: "Report evidence" }));
+  await waitFor(() => expect(inputsOf("reportPreviewResult")).toEqual([failure, failure]));
+});
+
+test.each([false, true])(
+  "a rejected health update leaves the loaded preview intact (next=%s)",
+  async (next) => {
+    const pending = A.deferred<null>();
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: A.previewRefs }],
+      rpc: { ...A.previewRpc, reportPreviewResult: () => pending.promise },
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Preview evidence" }));
+    const image = await slot.findByRole("img", { name: "Report evidence" });
+    fireEvent.load(image);
+    await waitFor(() => expect(inputsOf("reportPreviewResult")).toHaveLength(1));
+    if (next) {
+      fireEvent.click(slot.getByRole("button", { name: /Next \(1\/2\)/u }));
+      expect(await slot.findByRole("img", { name: "Report evidence" })).not.toBe(image);
+      fireEvent.error(image);
+    }
+    await act(async () => {
+      pending.reject(new Error("offline"));
+      await pending.promise.catch(() => undefined);
+    });
+    expect(slot.queryByText(/Preview unavailable/u)).toBeNull();
+    expect(slot.getByRole("img", { name: "Report evidence" })).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Hide preview" }));
+    expect(slot.getByRole("button", { name: "Preview evidence" })).toBeTruthy();
+    expect(inputsOf("reportPreviewResult")).toHaveLength(1);
+  },
+);

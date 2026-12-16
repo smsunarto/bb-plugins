@@ -594,3 +594,33 @@ export const ui = {
     fireEvent.keyDown(el, { key, ...init }),
   change: (el: Element, value: string) => fireEvent.change(el, { target: { value } }),
 };
+
+export const previewRefs = [
+  { token: "first", id: "file1" },
+  { token: "second", id: "file2" },
+];
+export const previewImage = {
+  mime: "image/png",
+  size: 68,
+  base64:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+};
+export const previewRpc = { reportPreview: () => previewImage, reportPreviewResult: () => null };
+export async function checkPreview({ slot, inputsOf }: ReturnType<typeof renderCaptainBanner>) {
+  const show = await slot.findByRole("button", { name: "Preview evidence" });
+  expect(inputsOf("reportPreview")).toEqual([]);
+  fireEvent.click(show);
+  const expected = previewRefs.map(({ token, id }) => ({ captainId: CAPTAIN, token, id }));
+  for (let i = 0; i < 2; i++) {
+    const image = await slot.findByRole("img", { name: "Report evidence" });
+    expect(image.getAttribute("src")).toBe("data:image/png;base64," + previewImage.base64);
+    expect(inputsOf("reportPreview")).toEqual(expected.slice(0, i + 1));
+    fireEvent.load(image);
+    await waitFor(() =>
+      expect(inputsOf("reportPreviewResult")).toContainEqual({ ...expected[i], loaded: true }),
+    );
+    const hide = slot.getByRole("button", { name: "Hide preview" });
+    fireEvent.click(i === 0 ? slot.getByRole("button", { name: /Next \(1\/2\)/u }) : hide);
+  }
+  expect(slot.queryByRole("img", { name: "Report evidence" })).toBeNull();
+}

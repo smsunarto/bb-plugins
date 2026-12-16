@@ -1,3 +1,4 @@
+import { declarations } from "./report-files.ts";
 import { mapLimit } from "./deadline.ts";
 import type { Evidence } from "./tasks-client.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,6 +21,8 @@ function identity(p: Payload, c: string, thread: string, org: string, team: stri
     return p.adopt ? `adopt:${c}:${thread}:${org}:${team}` : `create:${c}:${org}:${team}:${hash}`;
   const e = p.evidence;
   if ("askId" in e) return `comment_${e.kind}:${e.askId}`;
+  if (e.kind === "report")
+    return JSON.stringify([e.kind, c, thread, p.taskId, e.obligationSeq ?? 1, hash]);
   if ("role" in e) return `comment_${e.kind}:${c}:${thread}:${p.taskId}:${hash}`;
   const extra = e.kind === "verdict" ? `${e.field}:${e.value}:${e.head ?? "-"}:` : "";
   return `${e.kind}:${c}:${p.taskId}:${extra}${digest(e.reason)}`;
@@ -93,6 +96,9 @@ export function nativeWrites(
         const line = reportFirstLine(p.body);
         if ("role" in e) {
           store.postReport({
+            ...(e.token ? { token: e.token } : {}),
+            declared: JSON.stringify(declarations(p.body)),
+            bodyHash: i.payload_fingerprint,
             threadId,
             taskId: p.taskId,
             taskKey: p.taskKey,
@@ -213,7 +219,7 @@ export function nativeWrites(
         status: "pending",
         created_at: now(),
       },
-      "evidence" in p && !("role" in p.evidence),
+      "evidence" in p && (!("role" in p.evidence) || p.evidence.kind === "report"),
     );
     if (i.status === "quarantined") pause(`quarantined: ${i.quarantine_reason}`);
     if (
