@@ -1,7 +1,7 @@
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
-  verifyRound: async () => async () => {},
+  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
@@ -9,6 +9,7 @@ import { createIssues, DETACHED } from "./issues.ts";
 import { openStore } from "./store.ts";
 import {
   captainSession,
+  writeDrive,
   deferred,
   expectCliOk,
   expectOne as only,
@@ -84,7 +85,10 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
   ] as const)("%s", async (_name, existing, role, presetName, extra) => {
     const { host, captainId, task, dispatchOne, expectBinding } = await issuesHost();
     host.setNow(2_000);
-    if (existing) host.addThread({ id: "thr_side", status: "idle" });
+    if (existing) {
+      writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+      host.addThread({ id: "thr_side", status: "idle", environmentBranchName: "feature" });
+    }
     const threadId = await dispatchOne(role, existing ? ["--thread", "thr_side"] : undefined);
     if (existing) expect(threadId).toBe("thr_side");
     expect(host.tasks.taskThreads).toContainEqual(

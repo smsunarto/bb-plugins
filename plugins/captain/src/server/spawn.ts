@@ -873,6 +873,7 @@ export async function spawnCrew(
             start.baseBranch ?? "",
             start.baseline ?? null,
             reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
+            environment.type === "host" ? (environment.hostId ?? null) : null,
             start.restarts,
           )
         : null;

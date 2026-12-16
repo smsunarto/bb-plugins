@@ -26,7 +26,7 @@ Review checks a change against its brief through blind lens subagents and report
 
 ## Read the batch
 
-Use the latest Review token with `bb captain report show <token> --json`. Match the thread and first SHA to the round. Record each new finding once, including any you reject. Add a disposition for every resolved blocker. Record your own verification with the commands and results at this exact head. For example, send just the fields you checked in each update.
+Use the latest Review token with `bb captain report show <token> --json`. Match the thread and first SHA to the round. Record each finding, including any you reject. Use severity `critical`, `high`, `serious`, `medium`, `low`, `info` or `p0` through `p3`. If a finding returns, submit it under the same ID to reopen it and clear its old disposition. Record a fresh disposition for each resolved blocker at this head. Keep a finding closed when Review only mentions it to confirm a prior fix. Record your own verification with the commands and results at this exact head. For example, send just the fields you checked in each update.
 
 ```sh
 bb captain round update <task> --head <sha> --data '{"findings":[{"id":"F1","severity":"high","blocker":true,"detail":"Retry loses the saved answer"}],"fixtureRefs":["fixture-id"],"acceptedDecisions":["Keep the existing timeout"]}'

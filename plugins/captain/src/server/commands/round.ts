@@ -13,12 +13,24 @@ import {
 } from "./deps.ts";
 
 const text = z.string().trim().min(1);
+const severities = [
+  "critical",
+  "high",
+  "serious",
+  "medium",
+  "low",
+  "info",
+  "p0",
+  "p1",
+  "p2",
+  "p3",
+] as const;
 const patch = z.strictObject({
   findings: z
     .array(
       z.strictObject({
         id: z.string().regex(/^F[0-9]+$/u),
-        severity: text,
+        severity: text.toLowerCase().pipe(z.enum(severities)),
         blocker: z.boolean(),
         detail: text,
       }),
@@ -38,19 +50,27 @@ function applyPatch(r: Round, json: string) {
     refuseWith("invalid round JSON", "pass --data with a JSON object");
   }
   const p = patch.safeParse(data);
+  if (!p.success && p.error.issues.some((i) => i.path.at(-1) === "severity"))
+    refuseWith("invalid finding severity", "use one of " + severities.join(", "));
   if (!p.success)
     refuseWith("invalid round data", "pass --data with valid JSON per captain-review-loop");
   const { findings, dispositions, acceptedDecisions, fixtureRefs, checkEvidence, finalRound } =
     p.data;
+  const known = new Map(r.findings.map((f) => [f.id, f]));
   for (const f of findings ?? []) {
-    if (r.findings.some((old) => old.id === f.id))
-      refuseWith("duplicate finding " + f.id, "record a disposition instead");
-    r.findings.push({ ...f, introduced: r.round });
+    const prior = known.get(f.id);
+    if (prior) Object.assign(prior, f, { reopened: r.round });
+    else {
+      const added = { ...f, introduced: r.round };
+      r.findings.push(added);
+      known.set(f.id, added);
+    }
+    delete r.dispositions[f.id];
   }
-  for (const id of Object.keys(dispositions ?? {}))
-    if (!r.findings.some((f) => f.id === id))
-      refuseWith("unknown finding " + id, "record the finding first");
-  r.dispositions = { ...r.dispositions, ...dispositions };
+  for (const [id, reason] of Object.entries(dispositions ?? {})) {
+    if (!known.has(id)) refuseWith("unknown finding " + id, "record the finding first");
+    r.dispositions[id] = { reason, round: r.round, head: r.currentSha };
+  }
   r.acceptedDecisions.push(...(acceptedDecisions ?? []));
   r.fixtureRefs.push(...(fixtureRefs ?? []));
   r.checkEvidence.push(...(checkEvidence ?? []));
@@ -79,7 +99,8 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
         if (action === "rescope") {
           const reason = options.reason?.trim();
           if (!reason) refuseWith("missing rescope reason", "pass --reason");
-          r = await advanceRound(deps, captain, t, r, reason);
+          const next = await advanceRound(deps, captain, t, r, reason);
+          if (next !== r) r = deps.store.saveRound(next, deps.now());
         } else if (action === "update") {
           if (options.head?.toLowerCase() !== r.currentSha)
             refuseWith("review head mismatch", "pass --head " + r.currentSha);

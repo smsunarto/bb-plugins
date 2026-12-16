@@ -82,6 +82,7 @@ async function prepareShipAsk(
   head: string,
   verdict: "passed" | "skipped",
   reason: string | null,
+  classified?: Extract<ShipPrepared, { ok: true }>["classified"],
 ): Promise<ShipPlan> {
   const existing = deps.store.findShipAskForHead(
     captain.threadId,
@@ -91,6 +92,7 @@ async function prepareShipAsk(
   );
   if (verdict === "skipped") {
     const target = await deps.ship.verifyTarget(deps, captain, task, head);
+    classified = target;
     const current =
       target.path === "pr"
         ? target.pr.headSha
@@ -105,7 +107,13 @@ async function prepareShipAsk(
       ]);
   }
   if (existing !== null) return { existing, prepared: null };
-  const prepared = await deps.ship.prepare(deps, captain, { task, head, verdict, reason });
+  const prepared = await deps.ship.prepare(deps, captain, {
+    task,
+    head,
+    verdict,
+    reason,
+    classified,
+  });
   if (!prepared.ok) throw new Refusal(prepared.blockers);
   if (verdict === "skipped" && prepared.summary.headMoved)
     throw new Refusal([{ reason: "ship head moved", fix: "verify the current commit" }]);
@@ -262,9 +270,9 @@ export function verdictCommand(deps: CommandDeps) {
           // unclassifiable or unpushed ship ask refuses cleanly without side effects.
           const shipPlan =
             options.ship && head !== null && isShipVerdict(value)
-              ? await prepareShipAsk(deps, captain, task, head, value, reason)
+              ? await prepareShipAsk(deps, captain, task, head, value, reason, record?.classified)
               : null;
-          await record?.(shipPlan);
+          await record?.commit(shipPlan);
           const { items, notes } = await applyVerdict(deps, captain, task, {
             field,
             value,

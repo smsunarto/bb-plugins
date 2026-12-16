@@ -1,4 +1,4 @@
-import { advanceRound, roundSeed } from "../rounds.ts";
+import { advanceRound, roundSeed, scopeReads } from "../rounds.ts";
 import {
   ISSUE_OPTION,
   batchTargets,
@@ -27,7 +27,7 @@ import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { crewState } from "../status.ts";
 import type { CrewRule } from "../store.ts";
-import { mapLimit } from "../deadline.ts";
+import { mapLimit, errorMessage } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
@@ -165,13 +165,33 @@ export function tellCommand(deps: CommandDeps) {
             (!deps.store.ruleSeen(m.thread.id, rule.id) && isActive(m.thread.status)),
         );
         const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
-        items.push(
-          ...(await Promise.all(
-            chosen.map((member) =>
-              tellMember(deps, captain, member, text, rule, catalog, options.final),
-            ),
-          )),
-        );
+        const reads = scopeReads(deps, captain);
+        const outcomes = await mapLimit(chosen, 4, async (member): Promise<Item> => {
+          try {
+            return await tellMember(
+              deps,
+              captain,
+              member,
+              text,
+              rule,
+              catalog,
+              options.final,
+              reads,
+            );
+          } catch (error) {
+            if (chosen.length === 1) throw error;
+            return error instanceof Refusal
+              ? { id: member.thread.id, ok: false, state: "refused", blockers: error.blockers }
+              : {
+                  id: member.thread.id,
+                  ok: false,
+                  state: "failed",
+                  detail: errorMessage(error),
+                  data: { error: errorMessage(error) },
+                };
+          }
+        });
+        items.push(...outcomes);
         return render(items, options.json, notes);
       });
     },
@@ -231,6 +251,7 @@ async function reviewMessage(
   captain: Captain,
   member: CrewThread,
   final: boolean,
+  reads: ReturnType<typeof scopeReads>,
 ) {
   const row = member.rows[0];
   const round = row && deps.store.reviewRound(captain.threadId, row.task.id);
@@ -246,7 +267,8 @@ async function reviewMessage(
     row.task.key,
     deps.native ? round.taskId : undefined,
   );
-  return roundSeed(deps, await advanceRound(deps, captain, task, round, undefined, final));
+  const next = await advanceRound(deps, captain, task, round, undefined, final, reads);
+  return { text: roundSeed(deps, next), next: next === round ? null : next };
 }
 async function tellMember(
   deps: CommandDeps,
@@ -256,14 +278,18 @@ async function tellMember(
   rule: CrewRule | null,
   catalog: CatalogViews | null,
   final: boolean,
+  reads: ReturnType<typeof scopeReads>,
 ): Promise<Item> {
   const taskKey = member.rows[0]?.task.key ?? "-";
   const label = member.role === null ? "-" : ROLE_SPECS[member.role].label;
   const skipped = skipTellItem(deps, member, taskKey, label, rule, catalog);
   if (skipped !== null) return skipped;
-  if (rule === null && member.role === "review")
-    text = await reviewMessage(deps, captain, member, final);
-  const owed = member.crewRole !== null && !member.crewRole.contractSent && member.role !== null;
+  const review =
+    rule === null && member.role === "review"
+      ? await reviewMessage(deps, captain, member, final, reads)
+      : null;
+  text = review?.text ?? text;
+  const owed = member.crewRole?.contractSent === false;
   const body =
     owed && member.role !== null
       ? `${adoptionContract(deps, captain, member.role, taskKey)}\n\n---\n\n${text}`
@@ -279,6 +305,7 @@ async function tellMember(
       detail: `${taskKey}  ${label}  ${(error as Error).message}`,
     };
   }
+  if (review?.next) deps.store.saveRound(review.next, deps.now());
   if (owed) deps.store.setContractSent(member.thread.id);
   // A rule broadcast owes no report; any other tell does, from now.
   if (rule === null) markReportDue(deps, captain.threadId, member);

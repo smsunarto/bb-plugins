@@ -1,7 +1,7 @@
 // These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
 vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
-  verifyRound: async () => async () => {},
+  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
 import { tasksBlocker, TASKS_FIX } from "./crew.ts";
 import { TasksError } from "./tasks-client.ts";
@@ -493,7 +493,7 @@ describe("bb captain dispatch --thread", () => {
 
   test("an active thread is steered with its contract at once and owes a report", async () => {
     const s = await crewHost();
-    s.host.addThread({ id: "thr_busy", status: "active" });
+    s.host.addThread({ id: "thr_busy", status: "active", environmentBranchName: "feature" });
     const adopted = await s.dispatchCmd(T1, REV, "--thread", "thr_busy", "--json");
     expect(firstResult(adopted)).toMatchObject({ state: "adopted", contractSent: true });
     expect(s.host.sent).toEqual([

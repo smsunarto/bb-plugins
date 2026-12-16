@@ -424,6 +424,7 @@ async function reconcileExistingUnit(
       unit.baseBranch ?? "",
       flags.baseline ?? null,
       [],
+      existing.thread.environmentHostId ?? null,
     );
     attachReviewer(deps, round, existing.thread.id);
   }

@@ -645,7 +645,7 @@ type ShipDeps = Pick<
  * Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`), or from
  * `crew` when the caller already read it. Propagates errors.
  */
-async function readTaskCrewInfo(
+export async function readTaskCrewInfo(
   deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   taskKey: string,
@@ -659,6 +659,7 @@ async function readTaskCrewInfo(
       includeErrored: true,
     })[0] ?? crew.find((m) => onTask(m, "implement"));
   return {
+    hasImplement: !!anyImpl,
     crewBranch: anyImpl?.thread.environmentBranchName ?? null,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds: new Set(crew.filter((m) => onTask(m, "review")).map((m) => m.thread.id)),
@@ -829,6 +830,25 @@ async function resolveAttachedOpenPrs(
   return openPrs;
 }
 
+function shipBranches(
+  task: TasksTask,
+  head: string,
+  round: ReturnType<ShipDeps["store"]["reviewRound"]>,
+  crewInfo: Awaited<ReturnType<typeof readTaskCrewInfo>>,
+  repoInfo: ShipRepoInfo,
+) {
+  const standalone =
+    !crewInfo.hasImplement && round?.standaloneBaseline && round.currentSha === head ? round : null;
+  return {
+    fallbackTarget:
+      parseBriefTargetBranch(task.description) ??
+      round?.standaloneBaseline ??
+      crewInfo.implementBaseBranch ??
+      repoInfo.defaultBranch,
+    crewBranch: crewInfo.crewBranch ?? standalone?.branch ?? null,
+  };
+}
+
 function pickDirectOrPrPath(input: {
   taskKey: string;
   head: string;
@@ -949,6 +969,7 @@ export function createShipService(provider: ShipDataProvider) {
     task: TasksTask,
     head: string,
     signal: AbortSignal,
+    knownRepo?: ShipRepoInfo,
   ): Promise<ClassifiedShip> {
     const prefix = taskPrefix(task.key);
     const repoPath = prefix === "" ? "repos/<KEY>.md" : `repos/${prefix}.md`;
@@ -969,11 +990,15 @@ export function createShipService(provider: ShipDataProvider) {
         `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
       );
     const configuredRepo = lines[0]!;
-    const repoInfo = await orClassify(
-      () => provider.readRepoInfo(configuredRepo, signal),
-      `gh repo view ${configuredRepo} failed`,
-      `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
-    );
+    if (knownRepo && knownRepo.nameWithOwner.toLowerCase() !== configuredRepo.toLowerCase())
+      refuseClassify("mismatched repo", "check Drive");
+    const repoInfo =
+      knownRepo ??
+      (await orClassify(
+        () => provider.readRepoInfo(configuredRepo, signal),
+        `gh repo view ${configuredRepo} failed`,
+        `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
+      ));
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
     const prResult: TasksTaskPullRequests = await orClassify(
@@ -1008,17 +1033,14 @@ export function createShipService(provider: ShipDataProvider) {
       `could not read crew threads for ${task.key}`,
       "retry once Tasks and bb threads are reachable",
     );
+    const round = deps.store.reviewRound(captain.threadId, task.id, configuredRepo);
     const classified = pickDirectOrPrPath({
       taskKey: task.key,
       head,
       repoInfo,
       prRepo,
       briefDirect: briefRemoteSaysDirectShip(task.description),
-      fallbackTarget:
-        parseBriefTargetBranch(task.description) ??
-        crewInfo.implementBaseBranch ??
-        repoInfo.defaultBranch,
-      crewBranch: crewInfo.crewBranch,
+      ...shipBranches(task, head, round, crewInfo, repoInfo),
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
@@ -1151,6 +1173,7 @@ export function createShipService(provider: ShipDataProvider) {
       captain: Pick<Captain, "threadId">,
       task: TasksTask,
       head: string,
+      knownRepo?: ShipRepoInfo,
     ) {
       const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       return classifyShipPath(
@@ -1159,6 +1182,7 @@ export function createShipService(provider: ShipDataProvider) {
         task,
         head,
         signal,
+        knownRepo,
       );
     },
 
@@ -1166,13 +1190,20 @@ export function createShipService(provider: ShipDataProvider) {
     async prepare(
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
-      input: { task: TasksTask; head: string; verdict: ShipVerdict; reason: string | null },
+      input: {
+        task: TasksTask;
+        head: string;
+        verdict: ShipVerdict;
+        reason: string | null;
+        classified?: ClassifiedShip;
+      },
     ): Promise<ShipPrepared> {
       deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) };
       const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       const head = input.head.toLowerCase();
       try {
-        const classified = await classifyShipPath(deps, captain, input.task, head, signal);
+        const classified =
+          input.classified ?? (await classifyShipPath(deps, captain, input.task, head, signal));
         const pathLine =
           classified.path === "pr"
             ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
