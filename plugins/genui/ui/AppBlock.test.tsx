@@ -238,6 +238,27 @@ describe("an app on screen", () => {
     expect(container.textContent).toContain("Plan B");
   });
 
+  it("uses the latest committed answer handler without reloading the running app", async () => {
+    const before = vi.fn(async () => undefined);
+    const after = vi.fn(async () => undefined);
+    const show = (send: typeof before) => act(() => root.render(
+      <AppBlock html="<button>Pick</button>" ready stateKey="app:handler"
+        answers={{ kind: "thread", threadId: "thr_handler", messageId: "m", fence: 0, reply: 0, send }} />
+    ));
+    show(before);
+    const frame = container.querySelector<HTMLIFrameElement>('iframe[title="App"]')!;
+    show(after);
+    expect(container.querySelector('iframe[title="App"]')).toBe(frame);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { source: "genui-app", type: "answer", text: "Latest" },
+        source: frame.contentWindow,
+      }));
+    });
+    expect(before).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledWith("Latest");
+  });
+
   it("lets the app take the full width bb gives wide blocks", () => {
     mount({ kind: "gallery" });
     expect(container.querySelector('[data-wide-block="fill"] iframe[title="App"]')).not.toBeNull();

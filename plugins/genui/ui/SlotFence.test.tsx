@@ -2,6 +2,7 @@
 import { act, useSyncExternalStore, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
+import { within } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExperimentalCodeFenceRendererProps, PluginSettingsState } from "@get-bb/plugin-sdk/app";
@@ -93,12 +94,12 @@ describe("SlotFence completion", () => {
     // While it streams, only the preview frame, which never runs the model's scripts.
     expect(container.querySelector('iframe[title="App"]')).toBeNull();
     expect(container.querySelector('iframe[title="App preview"]')?.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    expect(within(container).getByRole("status").textContent).toContain("Building app");
     render("app", "closed", html);
     const frame = container.querySelector("iframe");
     expect(frame?.title).toBe("App");
     expect(frame?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
-    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(within(container).queryByRole("status")).toBeNull();
     render("app", "closed", html);
     expect(container.querySelector("iframe")).toBe(frame);
   });
@@ -108,7 +109,7 @@ describe("SlotFence completion", () => {
     render("app", "unclosed", html);
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("pre")).not.toBeNull();
-    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(within(container).queryByRole("status")).toBeNull();
   });
 
   it.each(["closed", "unclosed"] as const)("finalizes invalid UI diagnostics when the fence is %s", (status) => {

@@ -5,7 +5,7 @@
 // variables. While the fence streams, a second frame draws the markup written
 // so far without running any of it. The documents and their bootstrap are in
 // appDocument.ts; what a frame may post back is checked in appBridge.ts.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 import { experimental_saveFile, experimental_WideBlock as WideBlock, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Spinner } from "@bb-plugins/ui/spinner";
@@ -37,7 +37,7 @@ import {
 import { Frame, useBlockAnswerTarget, type AnswerTarget } from "./LiveUi";
 import { usePaneBounds } from "./paneBounds";
 import { rememberHeight, storedHeight } from "./reservedHeight";
-import { AnswersContext } from "./runtime";
+import { AnswersContext, useAnswers } from "./runtime";
 import { AppShareButton } from "./share";
 import { IconButton } from "./components/iconButton";
 import { InMessageLine, SentLine } from "./components/inputs";
@@ -69,22 +69,16 @@ function readHostTheme(): AppTheme {
  */
 function useHostSync(iframe: RefObject<HTMLIFrameElement | null>, motionOff: boolean): () => void {
   const sentCss = useRef("");
-  const motion = useRef(motionOff);
-  motion.current = motionOff;
-
-  // Stable: reads only refs, so the observers below subscribe once.
-  const postTheme = useCallback(
-    (force: boolean) => {
-      const css = themeCss(readHostTheme());
-      if (!force && css === sentCss.current) return;
-      sentCss.current = css;
-      iframe.current?.contentWindow?.postMessage({ source: "genui-host", type: "theme", css }, "*");
-    },
-    [iframe],
-  );
+  const postTheme = (force: boolean) => {
+    const css = themeCss(readHostTheme());
+    if (!force && css === sentCss.current) return;
+    sentCss.current = css;
+    iframe.current?.contentWindow?.postMessage({ source: "genui-host", type: "theme", css }, "*");
+  };
+  const sendTheme = useEffectEvent(() => postTheme(false));
 
   useEffect(() => {
-    const onThemeChange = () => postTheme(false);
+    const onThemeChange = () => sendTheme();
     const observer = new MutationObserver((records) => {
       const themeAttribute = records.some(
         ({ attributeName }) =>
@@ -99,16 +93,35 @@ function useHostSync(iframe: RefObject<HTMLIFrameElement | null>, motionOff: boo
       observer.disconnect();
       scheme.removeEventListener("change", onThemeChange);
     };
-  }, [postTheme]);
+  }, []);
 
   useEffect(() => {
     iframe.current?.contentWindow?.postMessage({ source: "genui-host", type: "motion", off: motionOff }, "*");
   }, [iframe, motionOff]);
 
-  return useCallback(() => {
+  return () => {
     postTheme(true);
-    iframe.current?.contentWindow?.postMessage({ source: "genui-host", type: "motion", off: motion.current }, "*");
-  }, [iframe, postTheme]);
+    iframe.current?.contentWindow?.postMessage({ source: "genui-host", type: "motion", off: motionOff }, "*");
+  };
+}
+
+// Install the listener before srcdoc runs. An effect event sees only the
+// latest committed props, even if React interrupts a render while streaming.
+function useFrameMessages(
+  iframe: RefObject<HTMLIFrameElement | null>,
+  receive: (message: AppMessage, frame: HTMLIFrameElement) => void,
+) {
+  const handle = useEffectEvent(receive);
+  useLayoutEffect(() => {
+    function onMessage(event: MessageEvent) {
+      const frame = iframe.current;
+      if (frame === null || event.source !== frame.contentWindow) return;
+      const message = parseAppMessage(event.data);
+      if (message !== null) handle(message, frame);
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [iframe]);
 }
 
 export function AppBlock({
@@ -185,8 +198,7 @@ function PreviewFrame({
   const [srcdoc] = useState(() => buildPreviewSrcdoc({ theme: readHostTheme(), motionOff }));
   const sync = useHostSync(iframeRef, motionOff);
   const [height, setHeight] = useState(0);
-  const latest = useRef({ html, cover });
-  latest.current = { html, cover };
+  const latest = useRef(html);
   const posting = useRef<{ loaded: boolean; postedAt: number; timer: number | undefined; sent: string }>({
     loaded: false,
     postedAt: 0,
@@ -200,7 +212,7 @@ function PreviewFrame({
     clearTimeout(state.timer);
     state.timer = undefined;
     state.postedAt = performance.now();
-    const { css, body } = processPartialHtml(latest.current.html);
+    const { css, body } = processPartialHtml(latest.current);
     const sent = `${css}\u0000${body}`;
     if (sent === state.sent) return;
     state.sent = sent;
@@ -208,6 +220,7 @@ function PreviewFrame({
   }, []);
 
   useEffect(() => {
+    latest.current = html;
     const state = posting.current;
     if (!state.loaded) return;
     // Covering the app: draw the whole document now, so the hand-over matches.
@@ -222,22 +235,15 @@ function PreviewFrame({
   }, [html, cover, post]);
   useEffect(() => () => clearTimeout(posting.current.timer), []);
 
-  useLayoutEffect(() => {
-    function onMessage(event: MessageEvent) {
-      const frame = iframeRef.current;
-      if (frame === null || event.source !== frame.contentWindow) return;
-      const message = parseAppMessage(event.data);
-      if (message?.type !== "height") return;
-      const next = Math.min(MAX_HEIGHT, Math.ceil(message.height));
-      setHeight(next);
-      if (next === 0) return;
-      onContent();
-      // Once the app runs under it, the app's own height is the one to keep.
-      if (!latest.current.cover) rememberHeight(stateKey, frame.getBoundingClientRect().width, clampHeight(next));
-    }
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [stateKey, onContent]);
+  useFrameMessages(iframeRef, (message, frame) => {
+    if (message.type !== "height") return;
+    const next = Math.min(MAX_HEIGHT, Math.ceil(message.height));
+    setHeight(next);
+    if (next === 0) return;
+    onContent();
+    // Once the app runs under it, the app's own height is the one to keep.
+    if (!cover) rememberHeight(stateKey, frame.getBoundingClientRect().width, clampHeight(next));
+  });
 
   return (
     <div aria-hidden={cover || undefined} className={cn(CARD, cover && "pointer-events-none absolute inset-0 z-10 overflow-hidden")}>
@@ -258,14 +264,12 @@ function PreviewFrame({
         style={{ height }}
       />
       {cover ? null : height > 0 ? (
-        <span role="status" className="sr-only">
-          Building app…
-        </span>
+        <output className="sr-only">Building app…</output>
       ) : (
-        <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <output className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner />
           Building app…
-        </div>
+        </output>
       )}
     </div>
   );
@@ -306,8 +310,6 @@ function AppFrame({
   const [selection, setSelection] = useState<ModelState | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [full, setFull] = useState(false);
-  const fullRef = useRef(full);
-  fullRef.current = full;
   const bounds = usePaneBounds(dialogRef, full);
 
   // Remembered at this width (a remount, a reload): open at it.
@@ -328,14 +330,13 @@ function AppFrame({
     else if (!full && dialog.open) dialog.close();
   }, [full]);
 
-  const handle = useRef<(message: AppMessage, frame: HTMLIFrameElement) => void>(() => undefined);
-  handle.current = (message, frame) => {
+  useFrameMessages(iframeRef, (message, frame) => {
     switch (message.type) {
       case "height": {
         const next = clampHeight(message.height);
         setHeight(next);
         // Full screen lays the app out at its pane's or the window's width: not its height in the reply.
-        if (!fullRef.current) rememberHeight(stateKey, frame.getBoundingClientRect().width, next);
+        if (!full) rememberHeight(stateKey, frame.getBoundingClientRect().width, next);
         return;
       }
       case "error":
@@ -364,27 +365,13 @@ function AppFrame({
         setFull(false);
         return;
     }
-  };
-
-  // A layout effect so the listener exists before the srcdoc document runs.
-  useLayoutEffect(() => {
-    function onMessage(event: MessageEvent) {
-      const frame = iframeRef.current;
-      if (frame === null || event.source !== frame.contentWindow) return;
-      const message = parseAppMessage(event.data);
-      if (message !== null) handle.current(message, frame);
-    }
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, []);
+  });
 
   const download = async () => {
     const file = buildSrcdoc(html, { scripts, theme: readHostTheme(), motionOff: false, storage: storage.current, standalone: true });
     await experimental_saveFile({ fileName: appFileName(html), blob: new Blob([file], { type: "text/html" }) });
   };
 
-  const staged = answers.staged.has(QUESTION);
-  const sent = answers.sent?.filter((entry) => entry.question === QUESTION).at(-1)?.text ?? null;
   return (
     <AnswersContext value={answers}>
       <dialog
@@ -415,55 +402,87 @@ function AppFrame({
           className={cn("block w-full border-0", full && "min-h-0 flex-1", covered && "invisible")}
           style={full ? undefined : { height }}
         />
-        {error === null ? null : (
-          <p className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>
-        )}
-        {note === null ? null : (
-          <p role="status" className="mt-2 text-xs text-muted-foreground">
-            {note}
-          </p>
-        )}
-        {target.kind === "thread" && (selection !== null || html.includes("setModelState")) ? (
-          <SelectionStatus threadId={target.threadId} block={stateKey} values={selection ?? EMPTY_SELECTION} edited={selection !== null} />
-        ) : null}
-        {staged ? (
-          <div className="mt-2">
-            <InMessageLine />
-          </div>
-        ) : sent === null ? null : (
-          <div className="mt-2">
-            <SentLine text={sent} />
-          </div>
-        )}
-        <div
-          className={cn(
-            "z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm transition-opacity duration-150",
-            // Give adjacent buttons real hit areas. On small and touch screens
-            // keep the toolbar in its own row so it can't cover app controls.
-            "max-md:[&_button]:size-11 pointer-coarse:[&_button]:size-11",
-            full
-              ? "order-first mb-2 self-end"
-              : "ml-auto w-fit max-md:mt-1 pointer-coarse:mt-1 md:pointer-fine:absolute md:pointer-fine:right-2 md:pointer-fine:top-2 md:pointer-fine:opacity-0 focus-within:opacity-100 group-hover/app:opacity-100 [@media(hover:none)]:opacity-100",
-          )}
-        >
-          {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
-          <AppShareButton html={html} target={target} full={full} />
-          <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
-            <IconButton label="Download as HTML" onClick={download}>
-              <Icon name="Download" aria-hidden />
-            </IconButton>
-          </span>
-          <span className="inline-flex" title={full ? "Close full screen (Esc)" : undefined}>
-            <IconButton
-              label={full ? "Close full screen" : "Full screen"}
-              tooltip={full ? "Close full screen (Esc)" : "Full screen"}
-              onClick={() => setFull((shown) => !shown)}
-            >
-              <Icon name={full ? "X" : "Maximize2"} aria-hidden />
-            </IconButton>
-          </span>
-        </div>
+        <AppStatus
+          target={target}
+          stateKey={stateKey}
+          selection={selection}
+          sharesSelection={html.includes("setModelState")}
+          error={error}
+          note={note}
+        />
+        <AppToolbar html={html} target={target} full={full} download={download} onToggle={() => setFull((shown) => !shown)} />
       </dialog>
     </AnswersContext>
+  );
+}
+
+function AppStatus({ target, stateKey, selection, sharesSelection, error, note }: {
+  target: AnswerTarget;
+  stateKey: string;
+  selection: ModelState | null;
+  sharesSelection: boolean;
+  error: string | null;
+  note: string | null;
+}) {
+  const answers = useAnswers();
+  const staged = answers.staged.has(QUESTION);
+  let sent: string | null = null;
+  for (const entry of answers.sent ?? []) {
+    if (entry.question === QUESTION) sent = entry.text;
+  }
+  return (
+    <>
+      {error === null ? null : (
+        <p className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">{error}</p>
+      )}
+      {note === null ? null : (
+        <output className="mt-2 block text-xs text-muted-foreground">{note}</output>
+      )}
+      {target.kind === "thread" && (selection !== null || sharesSelection) ? (
+        <SelectionStatus threadId={target.threadId} block={stateKey} values={selection ?? EMPTY_SELECTION} edited={selection !== null} />
+      ) : null}
+      {staged || sent !== null ? (
+        <div className="mt-2">{staged ? <InMessageLine /> : <SentLine text={sent} />}</div>
+      ) : null}
+    </>
+  );
+}
+
+function AppToolbar({ html, target, full, download, onToggle }: {
+  html: string;
+  target: AnswerTarget;
+  full: boolean;
+  download: () => Promise<void>;
+  onToggle: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm transition-opacity duration-150",
+        // Give adjacent buttons real hit areas. On small and touch screens
+        // keep the toolbar in its own row so it can't cover app controls.
+        "max-md:[&_button]:size-11 pointer-coarse:[&_button]:size-11",
+        full
+          ? "order-first mb-2 self-end"
+          : "ml-auto w-fit max-md:mt-1 pointer-coarse:mt-1 md:pointer-fine:absolute md:pointer-fine:right-2 md:pointer-fine:top-2 md:pointer-fine:opacity-0 focus-within:opacity-100 group-hover/app:opacity-100 [@media(hover:none)]:opacity-100",
+      )}
+    >
+      {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
+      <AppShareButton html={html} target={target} full={full} />
+      <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
+        <IconButton label="Download as HTML" onClick={download}>
+          <Icon name="Download" aria-hidden />
+        </IconButton>
+      </span>
+      <span className="inline-flex" title={full ? "Close full screen (Esc)" : undefined}>
+        <IconButton
+          label={full ? "Close full screen" : "Full screen"}
+          tooltip={full ? "Close full screen (Esc)" : "Full screen"}
+          onClick={onToggle}
+        >
+          <Icon name={full ? "X" : "Maximize2"} aria-hidden />
+        </IconButton>
+      </span>
+    </div>
   );
 }

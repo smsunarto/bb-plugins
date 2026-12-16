@@ -1,6 +1,6 @@
 # GenUI
 
-Generative UI renders an assistant reply's ` ```ui ` blocks as live components and its ` ```app ` blocks as sandboxed HTML apps. It also adds a **Gen-UI Gallery** page with every component's examples, three settings, the `bb genui` CLI, and two agent tools, `check_ui` and `ui_examples`, for threads a person reads. Inputs recompute in the page. Picks and Form edits are staged into the thread's composer, not sent. `Load(path)` and `Snippet(path, …)` read files from the thread's workspace, its thread storage, or `/tmp`.
+Generative UI renders an assistant reply's ` ```ui ` blocks as live components and its ` ```app ` blocks as sandboxed HTML apps. It also adds a **Gen-UI Gallery** page with every component's examples, four settings, the `bb genui` CLI, and four agent tools for threads a person reads. Inputs recompute in the page. Picks and Form edits are staged into the thread's composer, not sent. `Load(path)` and `Snippet(path, …)` read files from the thread's workspace, its thread storage, or `/tmp`.
 
 ## Sub-features
 
