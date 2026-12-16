@@ -1,16 +1,19 @@
-import { attachReviewer, dispatchRound } from "../rounds.ts";
 import {
+  recordOutcome,
   ISSUE_OPTION,
   batchTargets,
   CAPTAIN_OPTION,
   JSON_OPTION,
   type CommandDeps,
 } from "./deps.ts";
+
+import { attachReviewer, dispatchRound } from "../rounds.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread, crewResultItem } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
 import {
+  ownerRoute,
   crewOnTask,
   findCaptainRepo,
   memoOnce,
@@ -21,7 +24,7 @@ import {
   type CrewThread,
   recordDispatched,
 } from "../crew.ts";
-import { refuse, render, type Blocker, type Item } from "../output.ts";
+import { Refusal, refuse, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
@@ -160,6 +163,16 @@ export function dispatchCommand(deps: CommandDeps) {
       };
       const { captain } = await actingFor(deps, ctx, { captain: options.captain });
       if (flags.thread !== undefined) {
+        const role = deps.store.crewRole(flags.thread);
+        const owner = role && deps.registry.get(role.captainId);
+        if (owner && owner.threadId !== captain.threadId)
+          throw new Refusal([
+            {
+              ...ownerRoute(owner),
+              reason:
+                ownerRoute(owner).reason + ". Adopt into Captain from the thread's menu moves it",
+            },
+          ]);
         const adopted = await deps.taskGuard(`adopt:${flags.thread}`, () =>
           adoptThread(deps, captain, targets, options.role, flags.thread!, flags),
         );
@@ -217,6 +230,8 @@ async function runDispatchPlan(
         const items: Item[] = [];
         for (const unit of units) {
           const result = await dispatchUnit(deps, plan, unit, crew, flags);
+          if (result.item.state === "started")
+            recordOutcome(deps, plan.captain.threadId, "dispatch", deps.now(), unit.task.id);
           items.push(result.item);
           notes.push(...result.notes);
         }

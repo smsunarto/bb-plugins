@@ -1,3 +1,5 @@
+import { crewTag } from "../../contract/rpc.ts";
+import { routinesTag } from "../../contract/routines.ts";
 import type { BbPluginApi, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import { actingFor, readCallerFile } from "../caller.ts";
@@ -145,4 +147,17 @@ export async function ensureStorageRoot(deps: CommandDeps): Promise<string | nul
   const root = (await deps.bb.sdk.hosts.get({ hostId: primaryHostId })).threadStorageRootPath;
   deps.registry.setStorageRoot(root);
   return root;
+}
+
+export function recordOutcome(
+  deps: CommandDeps,
+  owner: string,
+  action: string,
+  at: number,
+  task?: string,
+  thread?: string,
+  key?: string,
+) {
+  if (deps.store.handleOutcome(owner, action, at, task, thread, key))
+    deps.bb.rpc.experimental_invalidate([crewTag(owner), routinesTag(owner)]);
 }

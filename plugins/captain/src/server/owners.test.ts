@@ -181,3 +181,35 @@ describe("crew attached outside dispatch", () => {
     },
   );
 });
+
+test("shared repo routes both ways and shared previews name both live Captains", async () => {
+  const { as, first, second, create, fail, host, rpc } = await twoCaptains();
+  for (const [owner, other] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    const key = await create(owner, "Work for " + owner);
+    const started = expectCliOk(
+      await as(owner, ["dispatch", key, "--role", "Implement", "--json"]),
+    );
+    const thread = JSON.parse(started.stdout).results[0].thread;
+    const before = host.sent.length;
+    for (const args of [
+      ["dispatch", key, "--role", "Implement"],
+      ["tell", thread, "--message", "Go"],
+      ["ask", "Decision?", "--task", key],
+      ["task", "status", key, "done"],
+      ["verdict", key, "review", "passed", "--head", "a".repeat(40)],
+    ])
+      await fail(other, args, "bb thread tell " + owner + " --mode steer");
+    expect(host.sent.length).toBe(before);
+  }
+  const preview = await rpc<{ affectedCaptains: { threadId: string }[] }>("ladders");
+  expect(preview.affectedCaptains.map((c) => c.threadId).sort()).toEqual([first, second].sort());
+  const prior = host.server.store.roleExecution();
+  const dry = expectCliOk(
+    await as(first, ["role", "set", "implement", "--permission-mode", "auto", "--dry-run"]),
+  );
+  for (const id of [first, second]) expect(dry.stdout).toContain(id);
+  expect(host.server.store.roleExecution()).toEqual(prior);
+});

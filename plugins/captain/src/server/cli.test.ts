@@ -499,8 +499,50 @@ describe("bb captain routine", () => {
     expect(host.automations.rows.size).toBe(1);
   });
 
+  test("quiet schedule ack survives reconnect, no chatter or overdue item", async () => {
+    const { host, captainId, addRoutine, fire, as } = await routineCli();
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
+    const count = host.sent.length;
+    expect((await as(["ack", "routine", "wrong"])).exitCode).toBe(1);
+    for (const note of ["quiet", "duplicate"])
+      expectCliOk(await as(["ack", "routine", id, "--note", note, "--json"]));
+    await host.reload();
+    host.setNow(host.now() + 1e6);
+    await host.server.check.pass();
+    expect(host.sent).toHaveLength(count);
+    expect(host.server.store.pendingObligations(captainId, host.now())).toEqual([]);
+    expect(host.server.store.routineRuns("r1")[0]).toMatchObject({
+      outcomeState: "acked",
+      outcomeDetail: "quiet",
+    });
+  });
+  test("routine retry uses the saved wake after an edit and does not trigger Automations", async () => {
+    const { host, captainId, addRoutine, fire, r, rpc, as } = await routineCli();
+    await addRoutine("Quiet", "--cron", "0 9 * * *");
+    await fire("r1", [...host.automations.rows.values()][0]!.id);
+    const [run] = host.server.store.routineRuns("r1");
+    const initial = host.sent.at(-1)!.text;
+    expect(initial).toContain(run!.wakeId);
+    await r(["update", "r1", "--name", "Changed"]);
+    host.setNow(host.now() + 1e6);
+    await host.server.check.pass();
+    const retry = () =>
+      rpc("retryObligation", { captainId, obligationKind: "routine", obligationId: run!.wakeId });
+    expect(await retry()).toBe(true);
+    expect(host.sent.at(-1)!.text).toBe(initial);
+    await host.reload();
+    expect(await retry()).toBe(false);
+    expect(host.server.store.routineRuns("r1")).toHaveLength(1);
+    expectCliOk(await as(["post", "Checked", "--kind", "result"]));
+    expect(host.server.store.routineRuns("r1")[0]).toMatchObject({
+      outcomeState: "handled",
+      outcomeAction: "post",
+    });
+  });
   test("run wakes the Captain at once and records a test run", async () => {
-    const { host, r, addRoutine, fire } = await routineCli();
+    const { host, r, addRoutine, fire, as } = await routineCli();
     await addRoutine("Sweep", "--cron", "0 9 * * *");
     // The stored script: the fired automation calls the hidden command, with no thread.
     host.automations.onRun = async (row, runId) => {
@@ -513,14 +555,22 @@ describe("bb captain routine", () => {
     expect(host.server.store.routineRuns("r1")).toMatchObject([
       { trigger: "test", status: "sent" },
     ]);
+    const id = host.server.store.routineRuns("r1")[0]!.wakeId!;
+    expectCliOk(await as(["ack", "routine", id, "--note", "Reviewed queue"]));
+    expect((await r(["show", "r1", "--runs"])).stdout).toContain("Reviewed queue");
+    expect((await r(["list", "--json"])).stdout).toContain("Reviewed queue");
   });
 
   test.each([
-    ["a one-shot that ran reads done", "done", /^r1 {2}done {2}"Once" {2}Once, .* {2}ran once\n$/u],
+    [
+      "a one-shot that ran reads done",
+      "done",
+      /^r1 {2}done {2}"Once" {2}Once, .* {2}ran once  custom .*sent .*pending.*\n$/u,
+    ],
     [
       "a one-shot whose only run was skipped reads missed, not done",
       "missed",
-      /^r1 {2}missed {2}"Once" .* its one run was previous run still queued; give it a new time\n$/u,
+      /^r1 {2}missed {2}"Once" .* its one run was previous run still queued; give it a new time  custom .*skipped .*\n$/u,
     ],
     ["a re-armed, paused one-shot does not read done (finding 14)", "rearmed", /^r1 {2}paused /u],
   ] as const)("%s", async (_label, mode, pattern) => {

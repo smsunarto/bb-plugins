@@ -270,6 +270,7 @@ test("an expired answer is not shown", async () => {
 });
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const notes = [answer, blocker];
   const slot = A.renderCaptainOverview(overview, {
     rpc: A.buildBannerRpc({
@@ -289,6 +290,7 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   U.noText(section, "Tasks reads use one index");
   act(() => U.btn(slot, /Dev Mac is offline/u).click());
   clickDismiss(slot);
+  await U.tick(DISMISS_UNDO_MS + 10);
   await U.expectRpc(slot, "dismiss", [{ captainId: CAPTAIN, key: "note:n3" }]);
 });
 

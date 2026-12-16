@@ -1,4 +1,5 @@
 import {
+  recordOutcome,
   ISSUE_OPTION,
   CAPTAIN_JSON_OPTIONS,
   JSON_OPTION,
@@ -139,6 +140,13 @@ export function askCommand(deps: CommandDeps) {
           ...action,
           steps,
         });
+        recordOutcome(
+          deps,
+          captain.threadId,
+          "ask",
+          deps.now(),
+          "task" in resolved ? resolved.task?.id : undefined,
+        );
         // Advice for a new ask only; a rerun keeps the ask as first written.
         const tip =
           item.state === "open" && typeof detail === "string" && kind !== "plan"

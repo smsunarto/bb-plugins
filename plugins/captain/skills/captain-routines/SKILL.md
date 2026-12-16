@@ -39,7 +39,7 @@ Done when the routine is listed in `bb captain routine list`, the user has its s
 
 Weekdays at 09:00, `--cron "0 9 * * 1-5"`, named **Stalled crew sweep**:
 
-> In a background subagent, run `bb captain status --all`. Nudge each crew thread stalled over two hours with `bb captain tell --stalled`. For a thread blocked on an interaction for over an hour, check that it is in Needs you. For any task whose review passed at a full recorded head and that has no ship ask for that head, open or answered Ship or Hold, open one with `bb captain verdict <task> review passed --head <recorded sha> --ship`; a Superseded ask does not count. Reply with one line only if something needs the user or a step failed; otherwise end the turn with no text.
+> In a background subagent, run `bb captain status --all`. Nudge each crew thread stalled over two hours with `bb captain tell <eligible-thread-id>... --message-file <path>`. For a thread blocked on an interaction for over an hour, check that it is in Needs you. For any task whose review passed at a full recorded head and that has no ship ask for that head, open or answered Ship or Hold, open one with `bb captain verdict <task> review passed --head <recorded sha> --ship`; a Superseded ask does not count. Reply with one line only if something needs the user or a step failed; otherwise end the turn with no text.
 
 Mondays at 10:00, `--cron "0 10 * * 1"`, named **Stale PR check**:
 
@@ -50,3 +50,6 @@ Fridays at 16:00, `--cron "0 16 * * 5"`, named **Friday cleanup and digest**:
 > Archive crew threads whose task is done or canceled and whose final report you have read. Update `NOTES.md` with the plan as it stands. Post the digest as a result note: `bb captain post "Friday digest" --kind result --detail-file <path>`, with shipped, in review, blocked, and waiting on the user in at most five lines of detail. Reply in the thread with one line that points at the banner.
 
 Once, `--in 2h`: "Check whether BBP-41's PR merged; if not, say why."
+
+For a quiet scheduled run without a durable action, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
+Use `routine show <id> --runs --json` to distinguish delivery status from outcomeState, outcomeAction, outcomeDetail and outcomeAt.

@@ -374,11 +374,18 @@ export const recordCrewTasks = (
  * Resolve a task key the Captain may act on: it exists and lives in one of the
  * Captain's repos' Tasks projects. Keys are case-insensitive.
  */
+export function ownerRoute(owner: Pick<Captain, "name" | "threadId">): Blocker {
+  return {
+    reason: "Owned by Captain " + owner.name,
+    fix: `bb thread tell ${owner.threadId} --mode steer --message "<handoff>"`,
+  };
+}
 export async function resolveTask(
-  deps: Pick<CommandDeps, "tasks">,
+  deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
   address: string,
   issue?: string,
+  allowTransfer = false,
 ): Promise<{ task: TasksTask } | { blocker: Blocker }> {
   const fail = (reason: string, fix: string) => ({ blocker: { reason, fix } });
   const key = address.trim().toUpperCase();
@@ -391,6 +398,10 @@ export async function resolveTask(
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null) return fail(`no task ${key}`, "bb tasks list");
+  if (!allowTransfer && !deps.store.ownsTask(captain.threadId, task.id)) {
+    const owner = deps.store.liveCaptains().find((c) => deps.store.ownsTask(c.threadId, task.id));
+    if (owner) return { blocker: ownerRoute(owner) };
+  }
   if (deps.tasks.forCaptain) return { task };
   const keys = captain.repos.map(repoKey);
   if (!keys.includes(taskPrefix(task.key)))
@@ -452,10 +463,11 @@ export async function readCrewAndTasks(
   captain: Captain,
   uniqueKeys: readonly string[],
   issue?: string,
+  allowTransfer = false,
 ): Promise<{ crew: CrewThread[]; tasks: TasksTask[] } | { blockers: Blocker[] }> {
   try {
     const resolved = await Promise.all(
-      uniqueKeys.map((key) => resolveTask(deps, captain, key, issue)),
+      uniqueKeys.map((key) => resolveTask(deps, captain, key, issue, allowTransfer)),
     );
     const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
     if (keyBlockers.length > 0) return { blockers: keyBlockers };

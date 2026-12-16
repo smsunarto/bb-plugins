@@ -1,3 +1,4 @@
+import { NOTICE } from "./store.ts";
 import { join } from "node:path";
 import { issuesTables } from "./store/issues.ts";
 import { describe, expect, test, vi } from "vitest";
@@ -960,4 +961,44 @@ test("preview health invalidates crew only on a durable error transition", async
   s.tasks.attachments.set(taskId, [file]);
   await preview();
   expect(changes()).toBe(4);
+});
+
+test("unresolved delivery survives reads and reload, with one targeted retry and idempotent ack", async () => {
+  const { host, report, as, passAt, rpc, captainId, wakes } = await reportHost();
+  await ok(report());
+  const [pending] = host.server.store.pendingObligations(captainId, 1e7);
+  expect(pending?.kind).toBe("report");
+  const id = pending!.id;
+  await ok(as(["report", "show", id]));
+  await ok(as(["status"]));
+  host.updateThread(captainId, { status: "active" });
+  await passAt(950000);
+  expect(host.server.store.noticeSentAt(NOTICE.obligationHealth("report", id))).toBeNull();
+  host.updateThread(captainId, { status: "idle" });
+  await passAt(1000000);
+  const key = NOTICE.obligationHealth("report", id);
+  const first = host.server.store.noticeSentAt(key);
+  expect(first).toBe(1000000);
+  await host.reload();
+  await passAt(2000000);
+  expect(host.server.store.noticeSentAt(key)).toBe(first);
+  const crew = await rpc<{ items: { key: string }[] }>("crew", { captainId });
+  expect(crew.items.filter((x) => x.key === key)).toHaveLength(1);
+  const retry = () =>
+    rpc("retryObligation", { captainId, obligationKind: "report", obligationId: id });
+  const before = wakes().length;
+  expect(await Promise.all([retry(), retry()])).toEqual([true, false]);
+  expect(wakes()).toHaveLength(before + 1);
+  expect(wakes().at(-1)?.text).toContain(id);
+  await ok(as(["ack", "report", id]));
+  await ok(as(["ack", "report", id]));
+  expect(await retry()).toBe(false);
+  expect(host.server.store.pendingObligations(captainId, 1e7)).toEqual([]);
+});
+test("a durable tell handles only the addressed crew report", async () => {
+  const { report, as, store, captainId, crew } = await reportHost();
+  await ok(report());
+  expect(store.pendingObligations(captainId, 1e7)).toHaveLength(1);
+  await ok(as(["tell", crew, "--message", "Please revise"]));
+  expect(store.pendingObligations(captainId, 1e7)).toEqual([]);
 });

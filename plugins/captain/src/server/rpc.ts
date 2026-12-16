@@ -34,6 +34,7 @@ import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
+import { NOTICE } from "./store.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal, refuseWith } from "./output.ts";
@@ -203,7 +204,30 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
     defaults: [...DEFAULT_LADDERS[role]],
   });
   return {
-    ladders: () => ({ roles: LADDER_ROLES.map(ladderOf) }),
+    retryObligation: async ({ captainId, obligationKind: kind, obligationId: id }) => {
+      live(captainId);
+      const key = NOTICE.obligationHealth(kind, id);
+      if (deps.store.noticeSentAt(key) === null || deps.store.noticeDismissed(key)) return false;
+      const text = deps.store.claimRetry(captainId, kind, id, deps.now());
+      if (!text) return false;
+      try {
+        await bb.sdk.threads.send({
+          threadId: captainId,
+          mode: "queue-if-active",
+          input: [{ type: "text", text, mentions: [] }],
+        });
+      } catch (error) {
+        deps.store.failRetry(captainId, kind, id);
+        throw error;
+      } finally {
+        bb.rpc.experimental_invalidate([crewTag(captainId)]);
+      }
+      return true;
+    },
+    ladders: () => ({
+      affectedCaptains: deps.store.liveCaptains().map(({ threadId, name }) => ({ threadId, name })),
+      roles: LADDER_ROLES.map(ladderOf),
+    }),
     setLadder: ({ role, rungs }) => {
       deps.store.setLadderJson(role, rungs === null ? null : JSON.stringify(rungs), deps.now());
       bb.rpc.experimental_invalidate([LADDERS_TAG]);
@@ -718,6 +742,7 @@ function routineHandlers(deps: CommandDeps, live: LiveCaptain) {
     const last = schedules.get(routine.captainId)?.get(routine.id);
     return {
       ...routine,
+      ...deps.store.routineSource(routine.id),
       when: describeSchedule(
         routine.schedule,
         "at" in routine.schedule ? serverTimezone : undefined,
@@ -839,6 +864,7 @@ const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
   finishSteps: "record",
   dismiss: "record",
   reopenBrowser: "freeze",
+  retryObligation: "freeze",
   newCaptain: "freeze",
   adopt: "freeze",
   routineAction: "freeze",

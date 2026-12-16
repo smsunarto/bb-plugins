@@ -36,6 +36,8 @@ import {
   NOTE_TAB_LIMIT,
   nextWake,
   orderQueue,
+  groupQueue,
+  deliveryLabel,
   type AskItem,
   type BlockedItem,
   type QueueItem,
@@ -149,7 +151,7 @@ type LayoutCache = {
 };
 type QueueReads = ReturnType<typeof useBannerReads>["reads"];
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
-const NO_ITEMS: QueueItem[] = [];
+const NO_ITEMS: never[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
 const MOBILE_ANSWER = "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4";
@@ -470,7 +472,7 @@ export function withTaskSessions<T extends QueueItem>(
   });
 }
 
-function useShipAskReview(captainId: string, item: QueueItem | undefined) {
+export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
   const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
   const review = useCaptainQuery("shipReview", input, shipAskId !== null);
@@ -949,6 +951,40 @@ const isQueueEmptyReady = (r: QueueReads) =>
   r.crewError !== undefined ||
   (r.crewReady && r.notesReady && !r.tasksLoading);
 
+export function RelatedNotes({
+  item,
+  dismiss,
+}: {
+  item: QueueItem;
+  dismiss: (note: QueueItem) => void;
+}) {
+  if (!item.related?.length) return null;
+  return (
+    <details className="col-span-full min-w-0 text-xs">
+      <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
+        {deliveryLabel(item)} · {item.related.length} related{" "}
+        {item.related.length === 1 ? "note" : "notes"}
+      </summary>
+      {item.related.map((note) => (
+        <div className="flex min-w-0 items-center gap-2" key={note.key}>
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={note.noteKind + " · " + note.text + " " + note.detail}
+          >
+            {note.noteKind} · {note.text}
+          </span>
+          <button
+            className="min-h-11 min-w-11 shrink-0"
+            type="button"
+            onClick={() => dismiss(note)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </details>
+  );
+}
 function Queue(props: {
   captainId: string;
   items: readonly QueueItem[];
@@ -961,7 +997,10 @@ function Queue(props: {
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
   const dismissal = useDismiss(captainId, items, { labelOf: title, refetch: reads.refetch });
-  const queue = useQueueTabs(dismissal.shown, selected);
+  const queue = useQueueTabs(
+    useMemo(() => groupQueue(dismissal.shown), [dismissal.shown]),
+    selected,
+  );
   const { recordAnswer, waiting, tabs, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
@@ -1073,6 +1112,7 @@ function Queue(props: {
           )}
         />
         <Heading model={activeModel} reads={reads} onToggleGone={onToggleGone} />
+        <RelatedNotes item={activeModel.item} dismiss={dismissal.dismiss} />
         <QueueBody model={activeModel} onToggleGone={onToggleGone} />
         <QueueAskFooter
           model={activeModel}
@@ -1660,6 +1700,7 @@ export function useItemCommands(
 ) {
   // Mark the cached ask answered before the server replies, except when typing
   // in place (so a rejected send keeps the input and draft) or retrying.
+  const retry = useCaptainMutation("retryObligation");
   const resolve = useCaptainMutation("resolveAsk", ({ askId, answer }, cache) => {
     if (editInPlace || answer === undefined) return;
     cache.update("asks", { captainId }, (cur) => ({
@@ -1695,6 +1736,8 @@ export function useItemCommands(
     void op(key).catch(fail);
   };
   return {
+    retryWake: (obligationKind: "report" | "routine", obligationId: string) =>
+      void retry.mutate({ captainId, obligationKind, obligationId }).catch(fail),
     answer,
     /** Snooze the item on show until `until`; an hour when omitted. */
     later: (until?: number) => runDefer((itemKey) => defer.later(itemKey, until)),
@@ -2028,6 +2071,9 @@ function Heading({
       ) : (
         headingText
       )}
+      {!item.related?.length ? (
+        <span className="truncate text-xs text-muted-foreground">{deliveryLabel(item)}</span>
+      ) : null}
       {reads.asksError !== undefined ? (
         <span className="text-muted-foreground" title={reads.asksError}>
           {ASKS_UNAVAILABLE}
@@ -2288,6 +2334,7 @@ function title(item: QueueItem): string {
 }
 
 type ActionContext = {
+  retryWake?: (kind: "report" | "routine", id: string) => void;
   /** Answer an ask; without `text`, send its recorded answer again. */
   answer: (askId: string, text?: string) => void;
   navigate: ReturnType<typeof useBbNavigate>;
@@ -2301,6 +2348,14 @@ type ActionContext = {
 function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: ActionContext): Action[] {
   const { action } = item;
   if (action === null) return [];
+  if (action.kind === "retry-obligation")
+    return [
+      {
+        label: "Retry wake",
+        primary: true,
+        run: () => ctx.retryWake?.(action.obligationKind, action.obligationId),
+      },
+    ];
   if (action.kind === "retry-thread") {
     return [
       {

@@ -19,6 +19,7 @@ function render(implement: Rung[]) {
   const saved: { role: string; rungs: Rung[] | null }[] = [];
   let rungs = implement;
   const ladder = () => ({
+    affectedCaptains: [{ threadId: "thr_one", name: "First" }],
     roles: [
       { role: "implement", label: "Implement", rungs, custom: true, defaults: implement },
       { role: "review", label: "Review", rungs: implement, custom: false, defaults: implement },
@@ -55,6 +56,14 @@ test("a picker that re-emits an ACP rung with its `default` tier saves nothing",
 
   U.setField(picker, "Model", "gemini-4-carbon");
   U.clickBtn(picker, "Apply execution selection");
+  expect(saved).toEqual([]);
+  await slot.findByText(/First/u);
+  U.clickBtn(slot, "Cancel");
+  expect(saved).toEqual([]);
+  U.setField(picker, "Model", "gemini-4-carbon");
+  U.clickBtn(picker, "Apply execution selection");
+  await slot.findByText(/First/u);
+  U.clickBtn(slot, "Apply");
   await waitFor(() =>
     expect(saved).toEqual([
       { role: "implement", rungs: [{ ...ANTIGRAVITY, model: "gemini-4-carbon" }] },

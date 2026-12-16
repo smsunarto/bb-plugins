@@ -104,7 +104,7 @@ type Draft = {
  */
 type RoutineTest = {
   runId: string;
-  outcome: Pick<RoutineRun, "status" | "reason"> | null;
+  outcome: RoutineRun | null;
 };
 
 type RoutinesUi = {
@@ -271,12 +271,16 @@ const whenOf = (routine: RoutineView) =>
   "at" in routine.schedule ? describeSchedule(routine.schedule) : routine.when;
 
 /** The newest run as the closed row's second line, or null before the first. */
+function outcomeText(run: RoutineRun) {
+  if (run.status === "failed" || run.status === "skipped") return "";
+  return " · " + (run.outcomeDetail || run.outcomeAction || run.outcomeState || "pending");
+}
 function lastRunLine(routine: RoutineView): { text: string; failed: boolean } | null {
   const run = routine.lastRun;
   if (run === null) return null;
   const reason = run.reason === null ? "" : `: ${run.reason}`;
   return {
-    text: `Last run ${formatWhen(run.at)} · ${run.trigger === "test" ? "Test · " : ""}${RUN_STATUS[run.status]}${reason}`,
+    text: `Last run ${formatWhen(run.at)} · ${run.trigger === "test" ? "Test · " : ""}${RUN_STATUS[run.status]}${outcomeText(run)}${reason}`,
     failed: run.status === "failed",
   };
 }
@@ -547,6 +551,16 @@ function RoutineRow(props: RoutineRowProps) {
                 {routine.name}
               </span>
               {[
+                {
+                  id: "source",
+                  text:
+                    routine.source === "default"
+                      ? routine.edited
+                        ? "Default · edited"
+                        : "Default"
+                      : "Custom",
+                  danger: false,
+                },
                 { id: "state", text: state.line, danger: state.problem },
                 ...(last === null ? [] : [{ id: "last", text: last.text, danger: last.failed }]),
               ].map((sub) => (
@@ -750,7 +764,7 @@ function RoutineRuns({
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Last runs">
       {data.runs.map((run) => {
-        const text = `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${run.reason === null ? "" : `: ${run.reason}`}`;
+        const text = `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${outcomeText(run)}${run.reason === null ? "" : `: ${run.reason}`}`;
         return (
           <li
             key={run.id}
@@ -769,15 +783,15 @@ function RoutineRuns({
 }
 
 const TEST_OUTCOME: Record<RoutineRun["status"], string> = {
-  sent: "Test sent · the Captain is running it, for real",
-  queued: "Test queued · the Captain runs it after its current turn",
+  sent: "Test sent",
+  queued: "Test queued",
   skipped: "Test skipped",
   failed: "Test failed",
 };
 
 /**
  * What became of the panel's last Test: requested until fire records a test
- * run with the matching Automations ID, then that run's delivery state and reason.
+ * run with the matching Automations ID, then delivery and the durable result for that same run.
  */
 function TestOutcome(p: {
   captainId: string;
@@ -795,15 +809,22 @@ function TestOutcome(p: {
   const match = result?.automationRunId === runId ? result : undefined;
   useEffect(() => {
     const current = uiStore.get(captainId).tests[routineId];
-    if (match === undefined || current?.runId !== runId || current.outcome !== null) return;
+    if (
+      match === undefined ||
+      (match.outcomeState === "pending" &&
+        (match.status === "queued" || match.status === "sent")) ||
+      current?.runId !== runId ||
+      current.outcome !== null
+    )
+      return;
     patchUiRecord(captainId, "tests", routineId, {
       runId,
-      outcome: { status: match.status, reason: match.reason },
+      outcome: match,
     });
   }, [captainId, routineId, runId, match]);
   const run = outcome ?? match;
   const text = run
-    ? `${TEST_OUTCOME[run.status]}${run.reason === null ? "" : `: ${run.reason}`}`
+    ? `${TEST_OUTCOME[run.status]}${outcomeText(run)}${run.reason === null ? "" : `: ${run.reason}`}`
     : "Test requested · waiting for it to reach the Captain";
   return (
     <output

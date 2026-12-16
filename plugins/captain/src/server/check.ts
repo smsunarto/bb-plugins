@@ -10,6 +10,7 @@ import {
   type CrewMetadata,
   type ListedThread,
   recordCrewTasks,
+  readInteractions,
 } from "./crew.ts";
 import { errorMessage, httpStatus, mapLimit, sleep, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
@@ -19,6 +20,7 @@ import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
+import { crewTag } from "../contract/rpc.ts";
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import { liveStatusFromThread, type CrewRow } from "./issues.ts";
@@ -91,6 +93,7 @@ type Refusals = Map<string, { attempts: number; nextAt: number }>;
 export type Check = ReturnType<typeof createCheck>;
 
 export type CheckOptions = {
+  obligationOverdueMs?: number;
   pokeDebounceMs?: number;
   /** Override one Captain's pass deadline; tests shorten it. */
   captainDeadlineMs?: number;
@@ -193,6 +196,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
                 syncWatch,
                 options.fallback,
                 reconcileBudgetMs,
+                options.obligationOverdueMs,
               ),
             ),
           captainDeadlineMs,
@@ -412,14 +416,18 @@ function collectStalls(
   rows: readonly CrewRow[],
   metaByThread: ReadonlyMap<string, CrewMetadata>,
   now: number,
-): { key: string; line: string }[] {
-  const stalls: { key: string; line: string }[] = [];
+): { key: string; line: string; thread: string }[] {
+  const stalls: { key: string; line: string; thread: string }[] = [];
   const cleared: string[] = [];
   for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
     if (due === null) continue;
     const key = NOTICE.stall(member.thread.id, due);
-    if (crewState(member, now) !== "stalled") {
+    if (
+      crewState(member, now) !== "stalled" ||
+      member.thread.hasPendingInteraction ||
+      member.rows.some((r) => deps.store.openAsksOnTask(deps.store.taskRef(r.task)).length)
+    ) {
       // Seen moving again before its wake: the next stall starts a fresh clock.
       cleared.push(key);
       continue;
@@ -428,7 +436,11 @@ function collectStalls(
     if (now - first < STALL_WAKE_AFTER_MS || deps.store.noticeSentAt(key) !== null) continue;
     const label = member.role === null ? "-" : ROLE_SPECS[member.role].label;
     const task = member.rows[0]?.task.key ?? "-";
-    stalls.push({ key, line: `${task} ${member.thread.id} ${label} ${age(now, first)}` });
+    stalls.push({
+      key,
+      thread: member.thread.id,
+      line: `${task} ${member.thread.id} ${label} ${age(now, first)}`,
+    });
   }
   deps.store.clearUnsentNotices(cleared);
   return stalls;
@@ -476,6 +488,30 @@ async function reconcileIssueThreads(deps: CheckDeps, seen: Set<string>, signal?
 }
 
 /** One Captain's part of a pass. Any failed read throws, so nothing is written from a partial view. */
+async function surfaceOverdue(
+  deps: CheckDeps,
+  captain: Captain,
+  signal: AbortSignal,
+  now: number,
+  overdueMs: number,
+) {
+  const overdue = deps.store
+    .pendingObligations(captain.threadId, now - overdueMs)
+    .filter((r) => deps.store.noticeSentAt(NOTICE.obligationHealth(r.kind, r.id)) === null);
+  if (overdue.length) {
+    const own = await deps.bb.sdk.threads.get({ threadId: captain.threadId, signal });
+    signal.throwIfAborted();
+    if (
+      own.status === "idle" &&
+      !(await readInteractions(deps, [captain.threadId], signal)).get(captain.threadId)?.length
+    ) {
+      signal.throwIfAborted();
+      for (const r of overdue) deps.store.claimNotice(NOTICE.obligationHealth(r.kind, r.id), now);
+      deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
+    }
+  }
+}
+
 async function checkCaptain(
   deps: CheckDeps,
   captain: Captain,
@@ -485,8 +521,10 @@ async function checkCaptain(
   syncWatch: (captainId: string, needed: boolean) => void,
   fallbackOptions?: FallbackOptions,
   reconcileBudgetMs = RECONCILE_BUDGET_MS,
+  overdueMs = 900000,
 ): Promise<{ crew: number }> {
   const now = deps.now();
+  await surfaceOverdue(deps, captain, signal, now, overdueMs);
   const threads = await listChildren(deps.bb, captain.threadId, false, signal);
   signal.throwIfAborted();
   for (const thread of threads) seenLiveThreadIds.add(thread.id);
@@ -725,7 +763,7 @@ function recordCommandWaits(deps: CheckDeps, threads: readonly ListedThread[], n
 async function wakeForStalls(
   deps: CheckDeps,
   captain: Captain,
-  stalls: readonly { key: string; line: string }[],
+  stalls: readonly { key: string; line: string; thread: string }[],
   now: number,
 ): Promise<void> {
   const claimed = stalls.filter((stall) => deps.store.claimNotice(stall.key, now));
@@ -734,7 +772,10 @@ async function wakeForStalls(
     await steer(
       deps.bb,
       captain.threadId,
-      deps.files.read("stall", { stalls: claimed.map((s) => s.line).join("; ") }),
+      deps.files.read("stall", {
+        threads: claimed.map((s) => s.thread).join(" "),
+        stalls: claimed.map((s) => s.line).join("; "),
+      }),
       null,
     );
   } catch (error) {

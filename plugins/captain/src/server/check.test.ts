@@ -112,7 +112,7 @@ describe("the stall wake", () => {
     await noWakeAt(20 * MINUTE);
     await host.reload();
     await noWakeAt(30 * MINUTE);
-    const msg = `[captain] stalled, no report since it fell due: BBPLUGINS-1 ${thread} Implement 15m · steer them with \`bb captain tell --stalled --message-file <path>\``;
+    const msg = `[captain] stalled, no report since it fell due: BBPLUGINS-1 ${thread} Implement 15m · steer them with \`bb captain tell ${thread} --message-file <path>\``;
     expect(due.woke).toEqual([
       { threadId: expect.any(String), text: msg, mode: "steer-if-active" },
     ]);
@@ -417,4 +417,17 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     await sleep(90);
     expect(host.sdkCalls("threads.list").length - readsAfterStart).toBe(1);
   });
+});
+
+test("pending forms and open asks never enter stall wakes or compatibility tell", async () => {
+  const { as, idleCrew, host, passAt } = await checkHost();
+  await idleCrew("BBPLUGINS-1");
+  const form = await idleCrew("BBPLUGINS-2");
+  host.updateThread(form, { hasPendingInteraction: true });
+  expect((await as(PICK_ONE_ASK)).exitCode).toBe(0);
+  await passAt(100000);
+  expect((await passAt(2000000)).woke).toEqual([]);
+  host.sent.length = 0;
+  expect((await as(["tell", "--stalled", "--message", "Report"])).exitCode).toBe(0);
+  expect(host.sent).toEqual([]);
 });

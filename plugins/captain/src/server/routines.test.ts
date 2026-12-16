@@ -247,7 +247,10 @@ describe("fire", () => {
     expect((await fire(r, "arun_x")).state).toBe("sent");
     const [send] = routineSends(host, captainId);
     expect(send?.mode).toBe("queue-if-active");
-    expect(send?.text.split("\n")[0]).toBe('[captain] routine r1 "Stalled crew sweep" · scheduled');
+    expect(send?.text.split("\n")[0]).toBe(
+      '[captain] routine r1 "Stalled crew sweep" · scheduled · run ' +
+        store.routineRuns(r.id)[0]?.wakeId,
+    );
     for (const phrase of [
       SWEEP.instruction,
       "the user did not type it",
@@ -858,6 +861,8 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
       seededHash: bodyHash(current(host, "drive-sweep")),
       routine: { instruction: current(host, "drive-sweep") },
     });
+    expect(store.routineSource(rebase.id)).toEqual({ source: "default", edited: true });
+    expect(store.routineSource(grooming.id)).toEqual({ source: "default", edited: false });
     expect(rowOf(rebase.id)).toMatchObject({
       defaultKey: null,
       seededHash: null,

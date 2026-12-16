@@ -179,7 +179,14 @@ const setSurf = (
   name,
   width: BANNER,
   clips,
-  html: () => capture(renderIn(comp, {}, rpc), () => shows(text)),
+  html: () =>
+    capture(renderIn(comp, {}, rpc), async (s) => {
+      await shows(text);
+      if (comp === crewModels) {
+        await U.clickFound(s, "Reset to default");
+        await shows("Affected Captains");
+      }
+    }),
 });
 
 const clickRoutineAction = async (slot: Slot, buttonName: string) => {
@@ -223,7 +230,71 @@ const ADOPT_OPTS: AdoptOptions = {
   current: null,
 };
 
+const grouped = {
+  asks: [
+    { ...decision, task: F.KEY },
+    { ...decision, id: "a789", key: "ask:a789", task: F.KEY, text: "Second decision" },
+  ],
+  notes: [{ ...F.note("n22", "result"), task: F.KEY }],
+};
+const expandNotes = async () => {
+  await shows(/related note/u);
+  document.querySelector("details")?.setAttribute("open", "");
+};
+test.each(["pending", "failed"])(
+  "asks and notes render in both surfaces with crew %s",
+  async (state) => {
+    for (const render of [renderBanner, renderOverview]) {
+      await capture(
+        render(grouped, {
+          crew: () =>
+            state === "pending" ? new Promise(() => {}) : Promise.reject(new Error("offline")),
+        }),
+        async () => {
+          await shows(ASK);
+          await shows(/related note/u);
+        },
+      );
+    }
+  },
+);
 const SURFACES: Surface[] = [
+  ...(["unknown", "matched"] as const).map((liveHead) =>
+    bSurf("head " + liveHead, { asks: [ship] }, new RegExp("Head " + liveHead), [], undefined, {
+      shipReview: () => ({ summary: F.failedChecksSummary, liveHead, unavailableReason: null }),
+    }),
+  ),
+  bSurf("grouped", grouped, ASK, [], expandNotes),
+  ovSurf(
+    "grouped",
+    {
+      ...grouped,
+      routines: ROUTINES.map((r) => ({
+        ...r,
+        source: "default" as const,
+        edited: true,
+        lastRun: {
+          id: 33,
+          routineId: r.id,
+          trigger: "test" as const,
+          status: "sent" as const,
+          at: F.NOW,
+          reason: null,
+          outcomeState: "acked" as const,
+          outcomeDetail: TASK_TITLE,
+        },
+      })),
+    },
+    [],
+    expandNotes,
+  ),
+  bSurf("stale head", { asks: [ship] }, /Head moved/u, [], undefined, {
+    shipReview: () => ({
+      summary: { ...F.failedChecksSummary, checksStale: true },
+      liveHead: "moved",
+      unavailableReason: null,
+    }),
+  }),
   askSurf("decision ask", decision),
   // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
   askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
@@ -340,6 +411,33 @@ const SURFACES: Surface[] = [
     },
   ),
   ovSurf(
+    "real test outcome",
+    {},
+    [],
+    async (s) => {
+      await clickRoutineAction(s, "Test run · starts agent");
+      await shows(/Reviewed queue/u);
+    },
+    {
+      routineAction: () => ({ runId: "arun_2", requestedAt: F.NOW }),
+      routineRuns: () => ({
+        runs: [
+          {
+            id: 5,
+            routineId: ROUTINES[0]!.id,
+            trigger: "test",
+            automationRunId: "arun_2",
+            status: "sent",
+            reason: null,
+            at: F.NOW,
+            outcomeState: "acked",
+            outcomeDetail: "Reviewed queue " + TASK_TITLE,
+          },
+        ],
+      }),
+    },
+  ),
+  ovSurf(
     "a routine's Test run failed",
     {},
     ["Test failed: the Captain thread was busy"],
@@ -386,6 +484,10 @@ const SURFACES: Surface[] = [
     crewModels,
     {
       ladders: () => ({
+        affectedCaptains: [
+          { name: TASK_TITLE, threadId: F.CAPTAIN },
+          { name: "Operations", threadId: "thr_ops" },
+        ],
         roles: [
           {
             role: "implement",

@@ -227,6 +227,7 @@ function ShipPreviewBody(props: {
   detail: string;
   preview: ShipSummary | ShipPreview;
   liveHeadMatched: boolean;
+  freshness: string;
   errorMessage: string | null;
   openUrl: (url: string) => boolean;
   onRetry: () => void;
@@ -242,7 +243,12 @@ function ShipPreviewBody(props: {
         <ShipHeaderLine summary={preview} />
       </div>
       <div className={GROUP} data-ship-group="evidence">
-        <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+        <VerificationStrip
+          freshness={props.freshness}
+          summary={preview}
+          errorMessage={errorMessage}
+          onRetry={onRetry}
+        />
         <ReportPreview
           key={props.evidence?.[0]?.token}
           captainId={captainId}
@@ -305,6 +311,10 @@ function ShipPreviewBody(props: {
   );
 }
 
+function headFreshness(review: ShipReviewQueryState) {
+  if (review.isFetching) return "refreshing";
+  return review.error ? "unknown" : (review.data?.liveHead ?? "unknown");
+}
 export function ShipAskBody(props: {
   captainId: string;
   item: AskItem;
@@ -337,6 +347,7 @@ export function ShipAskBody(props: {
           detail={item.detail}
           preview={preview}
           liveHeadMatched={liveHeadMatched}
+          freshness={headFreshness(review)}
           errorMessage={errorMessage}
           openUrl={navigate.openUrl}
           onRetry={onRetry}
@@ -362,7 +373,9 @@ const RetryGhostButton = ({ onRetry, className }: { onRetry: () => void; classNa
     className={cn("h-6 shrink-0 px-1.5", className)}
     onClick={onRetry}
   >
-    Retry
+    <span className="truncate" title="Retry">
+      Retry
+    </span>
   </BannerButton>
 );
 
@@ -456,6 +469,7 @@ const TONE_CLASS: Record<StatusTone, string> = {
 
 /** Review verdict and any CI trouble as tinted icon-and-text statuses, not pills. */
 function VerificationStrip(props: {
+  freshness: string;
   summary: ShipSummary | ShipPreview;
   errorMessage: string | null;
   onRetry: () => void;
@@ -472,9 +486,12 @@ function VerificationStrip(props: {
       ? formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt)
       : null;
   const showRetry = summary.checks.status === "unavailable" || effectiveStale;
-  if (verdictStatus === null && checkStatus === null && errorMessage === null) return null;
+  const freshness = `Head ${props.freshness} · CI ${effectiveStale ? "stale" : summary.checks.status}${summary.checksCapturedAt == null ? "" : " · " + new Date(summary.checksCapturedAt).toLocaleString()}`;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-verification-strip">
+      <span className="truncate text-xs" title={freshness}>
+        {freshness}
+      </span>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-snug">
         {verdictStatus !== null ? (
           <span
@@ -505,7 +522,7 @@ function VerificationStrip(props: {
             <span className="min-w-0 truncate">{checkStatus.label}</span>
           </span>
         ) : null}
-        {showRetry ? <RetryGhostButton onRetry={onRetry} className="-ml-1.5" /> : null}
+        {showRetry ? <RetryGhostButton onRetry={onRetry} className="min-h-11 min-w-14" /> : null}
       </div>
       {errorMessage !== null ? (
         <p className="m-0 text-xs leading-snug text-warning-text" data-testid="ship-error-reason">
@@ -631,6 +648,7 @@ function ShipSkeleton(props: {
         </div>
       </div>
       <div className={GROUP}>
+        <StillSkeleton className="h-4 w-40" />
         <div className="flex h-[1lh] items-center gap-3 text-xs leading-snug">
           {verdictStatus !== null ? (
             <span className={cn("inline-flex items-center gap-1", TONE_CLASS[verdictStatus.tone])}>

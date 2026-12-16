@@ -1,5 +1,5 @@
-import { taskDetailUrl } from "../../contract/task-url.ts";
 import {
+  recordOutcome,
   ISSUE_OPTION,
   CAPTAIN_JSON_OPTIONS,
   requireTask,
@@ -7,6 +7,7 @@ import {
   TASK_KEY_POSITIONAL,
   type CommandDeps,
 } from "./deps.ts";
+import { taskDetailUrl } from "../../contract/task-url.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
@@ -298,6 +299,7 @@ export function taskStatusCommand(deps: CommandDeps) {
             );
             if (warning !== null) notes.push(warning);
           }
+          recordOutcome(deps, captain.threadId, "task status", deps.now(), task.id);
           // A closed task has nothing left to ship.
           notes.push(...(await supersedeShipAsksOnClose(deps, captain, task, status)));
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);

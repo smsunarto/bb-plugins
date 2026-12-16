@@ -166,6 +166,11 @@ export const routineRunSchema = z
     routineId: z.string(),
     trigger: z.enum(ROUTINE_RUN_TRIGGERS),
     automationRunId: z.string().optional(),
+    wakeId: z.string().nullish(),
+    outcomeState: z.enum(["pending", "handled", "acked"]).optional(),
+    outcomeAction: z.string().nullish(),
+    outcomeDetail: z.string().nullish(),
+    outcomeAt: z.number().nullish(),
     status: z.enum(ROUTINE_RUN_STATUSES),
     reason: z.string().nullable(),
     at: z.number(),
@@ -270,6 +275,8 @@ function pad(value: number): string {
 /** A routine with its live schedule state; `automation` is null when Automations did not answer. */
 export const routineViewSchema = routineSchema
   .extend({
+    source: z.enum(["default", "custom"]).optional(),
+    edited: z.boolean().optional(),
     drivePreview: z.string().optional(),
     /** The schedule in words. */
     when: z.string(),

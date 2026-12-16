@@ -1,9 +1,5 @@
-import type { Round } from "../store/rounds.ts";
-import { cliCommand } from "@get-bb/plugin-sdk";
-import { z } from "zod";
-import { advanceRound } from "../rounds.ts";
-import { refuseWith, render } from "../output.ts";
 import {
+  recordOutcome,
   CAPTAIN_JSON_OPTIONS,
   ISSUE_OPTION,
   requireTask,
@@ -11,6 +7,11 @@ import {
   TASK_KEY_POSITIONAL,
   type CommandDeps,
 } from "./deps.ts";
+import type { Round } from "../store/rounds.ts";
+import { cliCommand } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { advanceRound } from "../rounds.ts";
+import { refuseWith, render } from "../output.ts";
 
 const text = z.string().trim().min(1);
 const severities = [
@@ -117,6 +118,8 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             applyPatch(r, options.data ?? "");
             r = deps.store.saveRound(r, deps.now());
           }
+          if (action !== "show")
+            recordOutcome(deps, captain.threadId, "round " + action, deps.now(), t.id);
           return render(
             [{ id: t.key, ok: true, state: action, detail: JSON.stringify(r), data: r }],
             options.json,

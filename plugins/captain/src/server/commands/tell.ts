@@ -1,5 +1,5 @@
-import { advanceRound, roundSeed, scopeReads } from "../rounds.ts";
 import {
+  recordOutcome,
   ISSUE_OPTION,
   batchTargets,
   requireTask,
@@ -8,11 +8,13 @@ import {
   textOption,
   type CommandDeps,
 } from "./deps.ts";
+import { advanceRound, roundSeed, scopeReads } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   crewOnTask,
+  ownerRoute,
   isActive,
   readCrew,
   recordCrewTasks,
@@ -52,7 +54,12 @@ async function resolveCrew(
   blockers: Blocker[],
 ) {
   const refs = new Map<string, { id: string; key: string }>();
-  if (deps.native) {
+  for (const target of targets) {
+    const role = deps.store.crewRole(target.trim());
+    const owner = role && deps.registry.get(role.captainId);
+    if (owner && owner.threadId !== captain.threadId) throw new Refusal([ownerRoute(owner)]);
+  }
+  if (deps.native || deps.store.liveCaptains().length > 1) {
     targets = [
       ...new Set(
         targets.map((raw) => (THREAD_ID.test(raw.trim()) ? raw.trim() : raw.trim().toUpperCase())),
@@ -69,7 +76,11 @@ async function resolveCrew(
   const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
   return options.stalled
     ? crew.filter(
-        (m) => crewState(m, deps.now()) === "stalled" && (role === null || m.role === role),
+        (m) =>
+          !m.thread.hasPendingInteraction &&
+          !m.rows.some((r) => deps.store.openAsksOnTask(deps.store.taskRef(r.task)).length) &&
+          crewState(m, deps.now()) === "stalled" &&
+          (role === null || m.role === role),
       )
     : pick(crew, targets, role, options.all, blockers, refs);
 }
@@ -97,7 +108,8 @@ export function tellCommand(deps: CommandDeps) {
       all: { type: "boolean", description: "Every live crew thread" },
       stalled: {
         type: "boolean",
-        description: "Every stalled crew thread: idle, owing a report, with none since it fell due",
+        description:
+          "Compatibility only. Prefer named eligible thread IDs. Skips pending interactions and open asks",
       },
       rule: {
         type: "boolean",
@@ -305,7 +317,12 @@ async function tellMember(
   if (review?.next) deps.store.saveRound(review.next, deps.now());
   if (owed) deps.store.setContractSent(member.thread.id);
   // A rule broadcast owes no report; any other tell does, from now.
-  if (rule === null) markReportDue(deps, captain.threadId, member);
+  if (rule === null) {
+    markReportDue(deps, captain.threadId, member);
+    member.rows.forEach((r) =>
+      recordOutcome(deps, captain.threadId, "tell", deps.now(), r.task.id, member.thread.id),
+    );
+  }
   const extras = [
     owed ? "with contract" : null,
     rules === 0 ? null : `with ${rules} unseen rule${rules === 1 ? "" : "s"}`,

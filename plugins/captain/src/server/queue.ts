@@ -148,6 +148,25 @@ const healthItem = (
   fields: Pick<HealthItem, "title" | "detail" | "task" | "since" | "action">,
 ): HealthItem => ({ kind: "health", key, ...fields, ...deps.store.noticeDefer(key) });
 
+function overdueItems(deps: QueueDeps, captainId: string, now: number) {
+  const items: HealthItem[] = [];
+  for (const row of deps.store.pendingObligations(captainId, now)) {
+    const key = NOTICE.obligationHealth(row.kind, row.id);
+    if (deps.store.noticeSentAt(key) !== null)
+      items.push(
+        healthItem(deps, key, {
+          title: `${row.retryFailed ? "Retry unconfirmed" : "Overdue"} ${row.kind} · ${row.label}`,
+          detail: "Delivered without a recorded outcome · " + row.id,
+          task: row.kind === "report" ? row.label : null,
+          since: row.since,
+          action: row.retryFailed
+            ? { kind: "open-thread", threadId: captainId }
+            : { kind: "retry-obligation", obligationKind: row.kind, obligationId: row.id },
+        }),
+      );
+  }
+  return items;
+}
 /** Open asks, and answered ones until the Captain has them: from `data.db` alone. */
 export function askItems(
   deps: Pick<QueueDeps, "store">,
@@ -260,6 +279,7 @@ export async function crewRead(
     ? await collectTaskSessions(deps, captainId, members, now, signal)
     : { needing: new Map<string, SessionNeed>(), sessions: new Map<string, ThreadSessions>() };
   const items: (BlockedItem | HealthItem)[] = [];
+  items.push(...overdueItems(deps, captainId, now));
   const taskSessions: TaskSession[] = [];
   if (own?.status === "error")
     items.push(
@@ -600,6 +620,8 @@ async function rowProblem(
   const notOurs = `${key} is not on this Captain's banner`;
   const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
   const owned = (ok: boolean) => (ok ? null : notOurs);
+  if (strip("health:obligation:") !== null)
+    return owned(overdueItems(deps, captainId, deps.now()).some((row) => row.key === key));
   const answerId = strip("health:answer:");
   if (answerId !== null) {
     const ask = deps.store.ask(answerId);

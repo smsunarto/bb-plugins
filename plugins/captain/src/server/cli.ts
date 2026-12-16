@@ -1,3 +1,4 @@
+import { ackCommand } from "./commands/ack.ts";
 import { roundCommand } from "./commands/round.ts";
 import { cutoverCommand, migrateCommand } from "./commands/migrate.ts";
 import {
@@ -95,6 +96,7 @@ export function captainCli(deps: CommandDeps) {
     "task list": taskListCommand(deps),
     "task show": taskShowCommand(deps),
     "task status": taskStatusCommand(deps),
+    ack: ackCommand(deps),
     tell: tellCommand(deps),
     ask: askCommand(deps),
     "ask bind": askBindCommand(deps),
@@ -175,6 +177,7 @@ export const commandPolicies = {
   "task list": "allow",
   "task show": "allow",
   "task status": "freeze",
+  ack: "freeze",
   tell: "freeze",
   ask: "freeze",
   "ask bind": "allow",

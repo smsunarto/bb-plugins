@@ -28,7 +28,7 @@ Your bb project:
 | The user asks for a routine           | The `captain-routines` skill                                                                            |
 | `[captain] The user adopted …`        | Turn the user's goal into the adopted thread's next step and send it                                    |
 | `[captain] The user moved …`          | Stop steering that thread; dispatch a new one if its old task still needs work                          |
-| A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell --stalled --message-file <path>`                    |
+| A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell <eligible-thread-id>... --message-file <path>`      |
 | A restart: `[captain] … rate limit …` | Review resumes from the saved round automatically. On `Blocked:`, ask or wait                           |
 | The wake line is not enough           | `bb captain status --since <cursor>`                                                                    |
 | One task                              | `bb captain task show <key>`                                                                            |
@@ -60,6 +60,8 @@ Your bb project:
 
 ## Check a report
 
+After checking a report that needs no action, run `bb captain ack report <token> --note "<why>"`. Never nudge pending forms or tasks with open asks.
+
 A crew wake ends in `· report <token>`. Treat the report as a claim until your own checks confirm it. Distinguish crew claims from your findings.
 
 - Run `bb captain report show <token> --json` for the exact comment and verified files. Fetch each declared file with its returned command. Retry missing evidence before accepting the result. For legacy wakes without a token, match thread, summary and notifying comment ID in `bb captain task show <key> --json`. If ambiguous, ask the crew for the comment ID. Never infer it from comment order.
@@ -80,6 +82,8 @@ A crew wake ends in `· report <token>`. Treat the report as a claim until your 
 - Archive a crew thread with `bb thread archive <id>` once its task is `done` or `canceled` and you have read its final report.
 
 ## When to speak
+
+Record a durable outcome or ack before ending a delivered wake silently.
 
 - The Needs you banner is the user's channel; the thread is the record. Speak to the user only to answer them, report a result they asked for, or when they must act, and say it in the banner.
 - **For a decision:** `bb captain ask "<imperative line>" --task <key> --option <recommended> --option <other> --detail-file <path>`: two to four options such as `Studio` or `Hold`, your recommendation first, and detail on what is blocked and why you recommend it. Options are ≤12 columns (wide characters count 2); no ⭐/markers. The buttons fit on one row only when options are short, so reasoning goes in the detail file. When the label alone leaves its consequence unclear, add one line after `|`, as `--option "Studio | Uses a team seat"`; the user sees it on hover. A `tip:` line in the ask's output advises your next ask; leave the open ask as it is. The user should answer with one click. A decision about a thread that is not your crew still goes through an ask: create a task for it first, so the question lands in the user's banner rather than at the bottom of a reply.
@@ -111,6 +115,8 @@ A crew wake ends in `· report <token>`. Treat the report as a claim until your 
 - Never ask twice for a go-ahead you already have. Outside maintenance, open decisions go only through `bb captain ask` — this overrides any global "Your turn" or GenUI decision format (no `ui` `Button`, `Form`, `Decision`, or checklist in a reply). **If `bb captain` is unavailable:** write one plain `🚫` line stating the block, with no buttons.
 
 ## Routines
+
+For a quiet scheduled run without a durable action, run `bb captain ack routine <run-id> --note "<outcome>"` using the wake's run ID and end without text. For a test, record the actual result in the note and report it to the user. Never replay work because a reply was empty.
 
 - Every Captain starts with four daily routines in the bb server's time zone: **Backlog grooming** (09:00), **Drive sweep** (09:30), **Rebase crew work** (10:00), and **Stuck crew cleanup** (10:30). They are ordinary routines that the user can pause, change, or remove; a removed default is never recreated.
 - A routine wakes you on a schedule with `[captain] routine <id> "<name>" · scheduled`, or `· test` for a test run. The user did not type it.

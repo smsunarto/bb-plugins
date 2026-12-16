@@ -7,7 +7,7 @@ import {
   type Schedule,
 } from "../../contract/routines.ts";
 import { Refusal, type Blocker, refuseWith } from "../output.ts";
-import type { Database } from "./migrations.ts";
+import { ensureColumns, type Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
 /** Automations work retried each maintenance pass. */
@@ -42,7 +42,7 @@ type RawCleanup = {
   lastError: string | null;
 };
 
-const RUN_COLS = `id, routine_id AS routineId, trigger, automation_run_id AS automationRunId, status, reason, at`;
+const RUN_COLS = `wake_id AS wakeId,outcome_state AS outcomeState,outcome_action AS outcomeAction,outcome_detail AS outcomeDetail,outcome_at AS outcomeAt,id, routine_id AS routineId, trigger, automation_run_id AS automationRunId, status, reason, at`;
 type RawRun = Omit<RoutineRun, "automationRunId"> & { automationRunId: string | null };
 type CleanupInput =
   | { kind: "delete"; projectId: string; automationId: string; routineId: string }
@@ -120,6 +120,10 @@ function addCleanupRow(run: Ops["run"], c: CleanupInput, error: string, at: numb
 }
 
 export function routinesTables(db: Database) {
+  ensureColumns(db, "routines", ["origin_default_key TEXT"]);
+  db.exec(`UPDATE routines SET origin_default_key=default_key WHERE origin_default_key IS NULL AND default_key IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS routine_origin AFTER INSERT ON routines WHEN NEW.default_key IS NOT NULL BEGIN UPDATE routines SET origin_default_key=NEW.default_key WHERE id=NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS routine_seed AFTER UPDATE OF default_key ON routines WHEN NEW.default_key IS NOT NULL AND NEW.origin_default_key IS NULL BEGIN UPDATE routines SET origin_default_key=NEW.default_key WHERE id=NEW.id; END;`);
   const { run, get, all } = sqlOps(db);
   const byIdSql = `SELECT ${ROUTINE_COLS} FROM routines WHERE id = ?`;
 
@@ -247,12 +251,26 @@ export function routinesTables(db: Database) {
         return toRoutine(get<RawRoutine>(byIdSql, [id])!);
       })();
     },
+    routineSource: routineSource.bind(null, get),
     deleteRoutine: (id: string): void => deleteRows(db, run, id),
-    recordRoutineRun(r: Omit<RoutineRun, "id">, trackSchedule = true): RoutineRun {
+    recordRoutineRun(
+      r: Omit<RoutineRun, "id">,
+      trackSchedule = true,
+      wake: string | null = null,
+    ): RoutineRun {
       return db.transaction(() => {
         const { lastInsertRowid } = run(
-          "INSERT INTO routine_runs (routine_id, trigger, status, reason, at, automation_run_id) VALUES (?, ?, ?, ?, ?, ?)",
-          [r.routineId, r.trigger, r.status, r.reason, r.at, r.automationRunId ?? null],
+          "INSERT INTO routine_runs (routine_id, trigger, status, reason, at, automation_run_id,wake_id,wake_text) VALUES (?, ?, ?, ?, ?, ?,?,?)",
+          [
+            r.routineId,
+            r.trigger,
+            r.status,
+            r.reason,
+            r.at,
+            r.automationRunId ?? null,
+            r.wakeId ?? null,
+            wake,
+          ],
         );
         if (r.trigger === "schedule" && trackSchedule) {
           const delivered = r.status === "sent" || r.status === "queued";
@@ -263,10 +281,18 @@ export function routinesTables(db: Database) {
           );
         }
         run(
-          "DELETE FROM routine_runs WHERE routine_id = ? AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT ?)",
+          "DELETE FROM routine_runs WHERE routine_id = ? AND NOT (wake_id IS NOT NULL AND outcome_state='pending' AND status IN ('sent','queued')) AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ? ORDER BY at DESC, id DESC LIMIT ?)",
           [r.routineId, r.routineId, ROUTINE_RUNS_KEPT],
         );
-        return { ...r, id: Number(lastInsertRowid) };
+        return {
+          ...r,
+          id: Number(lastInsertRowid),
+          wakeId: r.wakeId ?? null,
+          outcomeState: "pending" as const,
+          outcomeAction: null,
+          outcomeDetail: null,
+          outcomeAt: null,
+        };
       })();
     },
     routineRuns: (routineId: string, limit: number = ROUTINE_RUNS_KEPT): RoutineRun[] =>
@@ -323,5 +349,16 @@ export function routinesTables(db: Database) {
     setCleanupError(key: string, error: string): void {
       run("UPDATE routine_cleanup SET last_error = ? WHERE key = ?", [error, key]);
     },
+  };
+}
+
+function routineSource(get: Ops["get"], id: string) {
+  const row = get<{ origin: string | null; current: string | null }>(
+    "SELECT origin_default_key origin,default_key current FROM routines WHERE id=?",
+    [id],
+  );
+  return {
+    source: row?.origin ? ("default" as const) : ("custom" as const),
+    edited: !!row?.origin && !row.current,
   };
 }

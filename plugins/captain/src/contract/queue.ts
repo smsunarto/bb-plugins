@@ -129,6 +129,13 @@ export const blockedItemSchema = z
 export type BlockedItem = z.infer<typeof blockedItemSchema>;
 
 export const healthActionSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("retry-obligation"),
+      obligationKind: z.enum(["report", "routine"]),
+      obligationId: z.string(),
+    })
+    .strict(),
   z.object({ kind: z.literal("retry-thread"), threadId: threadIdSchema }).strict(),
   z.object({ kind: z.literal("retry-answer"), askId: askIdSchema }).strict(),
   z.object({ kind: z.literal("open-thread"), threadId: threadIdSchema }).strict(),
@@ -201,7 +208,37 @@ export function noteExpiresAt(
   return seenAt === null ? posted : Math.min(posted, seenAt + NOTE_SEEN_TTL_MS);
 }
 
-export type QueueItem = AskItem | BlockedItem | HealthItem | NoteItem;
+export type QueueItem = (AskItem | BlockedItem | HealthItem | NoteItem) & { related?: NoteItem[] };
+/** One Captain per read. Keep each ask addressable, attach context only once. */
+export function groupQueue(items: readonly QueueItem[]): QueueItem[] {
+  const primary = new Map<string, QueueItem>();
+  for (const item of items)
+    if (item.kind !== "note" && item.task && !primary.has(item.task)) primary.set(item.task, item);
+  const grouped = new Map<QueueItem, NoteItem[]>();
+  const rows = items.filter((item) => {
+    if (item.kind !== "note" || !item.task || item.browser || item.link) return true;
+    const parent = primary.get(item.task);
+    if (!parent) return true;
+    const notes = grouped.get(parent) ?? [];
+    notes.push(item);
+    grouped.set(parent, notes);
+    return false;
+  });
+  for (const [index, row] of rows.entries()) {
+    const related = grouped.get(row);
+    if (related) rows[index] = { ...row, related };
+  }
+  return rows;
+}
+export function deliveryLabel(item: QueueItem) {
+  if (item.kind === "health")
+    return item.action?.kind === "retry-obligation"
+      ? "Overdue"
+      : item.action?.kind === "retry-answer" || item.key.startsWith("health:report:")
+        ? "Undeliverable"
+        : "Needs attention";
+  return item.kind === "note" ? "Delivered" : "Pending";
+}
 
 /**
  * Health first, then paused crew, then asks by kind, then notes by kind;
