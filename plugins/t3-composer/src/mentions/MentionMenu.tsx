@@ -438,15 +438,6 @@ interface CommandWindow {
   stride: number;
 }
 
-function measureCommandRowStride(list: HTMLElement): number {
-  const row = list.firstElementChild;
-  const height =
-    row instanceof HTMLElement && row.offsetHeight > 0
-      ? row.offsetHeight
-      : COMMAND_ROW_HEIGHT_ESTIMATE;
-  return height;
-}
-
 function WindowedCommandRows({
   groups,
   groupIndex,
@@ -468,13 +459,19 @@ function WindowedCommandRows({
     stride: COMMAND_ROW_HEIGHT_ESTIMATE,
   });
 
+  // Recheck the height as soon as rows return, even if scrolling has stopped.
+  const hasRows = layout.start < layout.end || (selected >= 0 && selected < count);
+  const lastStride = useRef(COMMAND_ROW_HEIGHT_ESTIMATE);
   useEffect(() => {
     const viewport = scrollRef.current;
     const list = listRef.current;
     if (!viewport || !list) return;
 
     const readWindow = (): CommandWindow => {
-      const stride = measureCommandRowStride(list);
+      const row = hasRows ? list.firstElementChild : null;
+      const measured = row instanceof HTMLElement ? row.offsetHeight : 0;
+      if (measured > 0) lastStride.current = measured;
+      const stride = lastStride.current;
       const count = groups[groupIndex]!.suggestions.length;
       const top = viewport.getBoundingClientRect().top - list.getBoundingClientRect().top;
       const bottom = top + viewport.clientHeight;
@@ -507,7 +504,7 @@ function WindowedCommandRows({
       viewport.removeEventListener("scroll", onScroll);
       unobserve();
     };
-  }, [groupIndex, groups, scrollRef]);
+  }, [groupIndex, groups, hasRows, scrollRef]);
 
   const { stride } = layout;
   const start = Math.min(count, layout.start);

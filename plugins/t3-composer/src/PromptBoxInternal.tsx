@@ -1,4 +1,3 @@
-import { UploadOrder, placeBeforeLaterPicks } from "./upload-order";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -34,7 +33,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useReducer,
   type ChangeEvent,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
@@ -526,7 +524,7 @@ export function PromptBoxInternal({
   const mentionGroups = mentionSearch.groups;
   const commandGroups = commandSearch.groups;
   const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<string | null>(null);
-  const [expandedImagePath, setExpandedImagePath] = useState<string | null>(null);
+  const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
   const failedVoiceRecordings = voice?.failedRecordings ?? [];
   const {
@@ -539,8 +537,6 @@ export function PromptBoxInternal({
     playVoiceCompletionTransition,
   } = useVoiceActionTransition(voice);
   const composerKey = composer.key;
-  const [, refreshUploads] = useReducer((revision: number) => revision + 1, 0);
-  const uploadOrder = useMemo(() => new UploadOrder(composerKey, refreshUploads), [composerKey]);
   const composerInputLocked = renderer.inputLocked;
   const suggestionThreadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const { suggestion: offeredPromptSuggestion, dismiss: dismissPromptSuggestion } =
@@ -646,7 +642,7 @@ export function PromptBoxInternal({
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: null,
-        draftKey: uploadOrder.draftKey,
+        draftKey: attachmentDraftKeyRef.current,
         positions: [],
         present: true,
       };
@@ -656,28 +652,13 @@ export function PromptBoxInternal({
         if (recordHistory) recordHistory(id, currentEditor);
         else recordAttachmentHistory(currentEditor.view, id, true);
       }
-      const picks = withUniqueAttachmentNames(files, attachmentNamesRef.current);
-      const finish = uploadOrder.start(picks);
-      void attach(picks).then(
-        (added) => {
-          const following = finish(added);
-          if (
-            entry.present &&
-            added.length &&
-            following.length &&
-            entry.draftKey === attachmentDraftKeyRef.current
-          )
-            onUpdateAttachmentsRef.current?.((current) =>
-              placeBeforeLaterPicks(current, added, following),
-            );
-          entry.attachments = added;
-          if (!entry.present) removeHistoryAttachments(entry, added);
-          return undefined;
-        },
-        () => finish([]),
-      );
+      void attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then((added) => {
+        entry.attachments = added;
+        if (!entry.present) removeHistoryAttachments(entry, added);
+        return undefined;
+      });
     },
-    [removeHistoryAttachments, uploadOrder],
+    [removeHistoryAttachments],
   );
 
   const removeAttachment = useCallback(
@@ -2130,10 +2111,10 @@ export function PromptBoxInternal({
           <div data-promptbox-expanded-only="" inert={showVoiceActionGroup ? true : undefined}>
             <AttachmentPreview
               attachments={attachments}
-              pendingUploads={uploadOrder.previews(pendingUploads)}
+              pendingUploads={pendingUploads}
               attachmentProjectId={attachmentProjectId}
-              expandedImagePath={expandedImagePath}
-              onExpandedImagePathChange={setExpandedImagePath}
+              expandedImageIndex={expandedImageIndex}
+              onExpandedImageIndexChange={setExpandedImageIndex}
               onRemoveAttachment={onUpdateAttachments ? removeAttachment : undefined}
             />
             {attachmentError ? (
