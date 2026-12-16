@@ -15,7 +15,7 @@ import type { Store } from "./store.ts";
  * not an authenticated identity, so these checks stop cooperative crew from
  * acting for their Captain by mistake, not a caller that drops its thread.
  */
-export type Acting = { captain: Captain; crew: boolean };
+export type Acting = { captain: Captain; crew: boolean; crewProjectId?: string | null };
 
 type CallerDeps = {
   bb: Pick<BbPluginApi, "sdk">;
@@ -30,25 +30,29 @@ type CallerDeps = {
  */
 type ThreadRole =
   | { kind: "captain"; captain: Captain }
-  | { kind: "crew"; captain: Captain; live: boolean }
+  | { kind: "crew"; captain: Captain; live: boolean; projectId: string | null }
   | { kind: "other" }
   | { kind: "unreadable"; message: string };
 
 async function threadRole(deps: CallerDeps, threadId: string): Promise<ThreadRole> {
   const own = deps.registry.get(threadId);
   if (own !== null) return { kind: "captain", captain: own };
-  let parentId: string | null;
+  let thread;
   try {
-    parentId = (await deps.bb.sdk.threads.get({ threadId })).parentThreadId ?? null;
+    thread = await deps.bb.sdk.threads.get({ threadId });
   } catch (error) {
     return { kind: "unreadable", message: (error as Error).message };
   }
+  const parentId = thread.parentThreadId ?? null;
+  const projectId = thread.projectId ?? null;
   if (parentId === null) return { kind: "other" };
   deps.store.requireAvailable(parentId);
   const live = deps.registry.get(parentId);
-  if (live !== null) return { kind: "crew", captain: live, live: true };
+  if (live !== null) return { kind: "crew", captain: live, live: true, projectId };
   const archived = deps.store.captain(parentId);
-  return archived === null ? { kind: "other" } : { kind: "crew", captain: archived, live: false };
+  return archived === null
+    ? { kind: "other" }
+    : { kind: "crew", captain: archived, live: false, projectId };
 }
 
 /** A live Captain by thread id or name. */
@@ -142,7 +146,9 @@ export async function actingFor(
         : "drop --captain, or run it from your terminal",
     );
   }
-  return { captain, crew: role.kind === "crew" };
+  return role.kind === "crew"
+    ? { captain, crew: true, crewProjectId: role.projectId }
+    : { captain, crew: false };
 }
 
 /**

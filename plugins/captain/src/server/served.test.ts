@@ -186,3 +186,17 @@ describe("unifiedDiff", () => {
     expect(diff).toContain("@@ -18,3 +18,3 @@");
   });
 });
+
+test("Captain budget, access routing and self-contained continuation", async () => {
+  const { host, captain, configure, captainId } = await setup();
+  await configure(captain);
+  const files = host.server.files;
+  const body = files.read("captain", { name: "Captain", drive: "Drive" });
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(14000);
+  expect(body.trim().split("\n").length).toBeLessThanOrEqual(90);
+  expect(host.server.store.servedOf([captainId])[0]?.text).toContain("captain-access");
+  expect(body).not.toContain("--steps-file");
+  expect(files.read("continuation", { name: "Captain", source: "previous" })).toMatch(
+    /previous.*NOTES.md.*bb captain status --all/u,
+  );
+});

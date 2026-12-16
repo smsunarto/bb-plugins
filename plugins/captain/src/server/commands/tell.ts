@@ -1,3 +1,4 @@
+import { servedCrewContract } from "../served.ts";
 import {
   recordOutcome,
   ISSUE_OPTION,
@@ -335,6 +336,25 @@ function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
 }
 const shouldReview = (rule: CrewRule | null, member: CrewThread) =>
   rule === null && member.role === "review";
+function tellContract(
+  deps: CommandDeps,
+  captain: Captain,
+  member: CrewThread,
+  taskKey: string,
+  text: string,
+) {
+  // Adoption (no rung) always requires the explicit handoff. A reconciled
+  // spawn may have received its fixed rules since the role was backfilled.
+  const { crewRole, role } = member;
+  const pending = crewRole?.contractSent === false && role !== null;
+  const owed =
+    pending &&
+    (crewRole.rung === null ||
+      !servedCrewContract(deps.store, member.thread.id, captain.threadId, role));
+  const body = owed ? `${adoptionContract(deps, captain, role, taskKey)}\n\n---\n\n${text}` : text;
+  return { body, owed, pending };
+}
+
 async function tellMember(
   deps: CommandDeps,
   captain: Captain,
@@ -354,11 +374,7 @@ async function tellMember(
     ? await reviewMessage(deps, captain, member, final, reads)
     : null;
   text = review?.text ?? text;
-  const owed = member.crewRole?.contractSent === false;
-  const body =
-    owed && member.role !== null
-      ? `${adoptionContract(deps, captain, member.role, taskKey)}\n\n---\n\n${text}`
-      : text;
+  let contract: ReturnType<typeof tellContract>;
   let rules: number;
   try {
     if (guard && !(await guard(member.thread.id)))
@@ -368,7 +384,8 @@ async function tellMember(
         state: "skipped",
         detail: "No longer eligible for a stall nudge",
       };
-    rules = await steerCrew(deps, captain, member.thread.id, body, rule ?? undefined);
+    contract = tellContract(deps, captain, member, taskKey, text);
+    rules = await steerCrew(deps, captain, member.thread.id, contract.body, rule ?? undefined);
   } catch (error) {
     return {
       id: member.thread.id,
@@ -378,7 +395,8 @@ async function tellMember(
     };
   }
   if (review?.next) deps.store.saveRound(review.next, deps.now());
-  if (owed) deps.store.setContractSent(member.thread.id);
+  const { owed, pending } = contract;
+  if (pending) deps.store.setContractSent(member.thread.id);
   // A rule broadcast owes no report; any other tell does, from now.
   if (rule === null) {
     markReportDue(deps, captain.threadId, member);

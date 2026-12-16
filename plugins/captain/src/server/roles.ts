@@ -126,6 +126,7 @@ export const ROLE_SPECS: Readonly<Record<Role, RoleSpec>> = {
 
 /** Skills a Captain thread reads on demand. */
 export const CAPTAIN_SKILLS: readonly string[] = [
+  "captain-access",
   "captain-brief",
   "captain-review-loop",
   "captain-routines",

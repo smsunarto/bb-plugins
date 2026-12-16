@@ -95,7 +95,7 @@ const rungDetail = (choice: RungChoice) => {
 export function dispatchCommand(deps: CommandDeps) {
   return cliCommand({
     summary:
-      "Start crew threads on tasks through Tasks' dispatch, with parent, stuck notifications, preset and requires checked",
+      "Start crew via bb.sdk.threads.spawn with parent, stuck notifications and role settings",
     positionals: [
       {
         name: "task",

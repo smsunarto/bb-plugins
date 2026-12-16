@@ -1,0 +1,1 @@
+Before work, if your crew, report or {{role}} rules are missing or conflict, run `bb captain role show --contract` and follow the current rules. If unavailable, retry after dispatch, then stop and alert your Captain.

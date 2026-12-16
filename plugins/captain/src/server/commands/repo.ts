@@ -1,3 +1,4 @@
+import { isSafeRepo, isDirectShipRepo } from "../ship-data.ts";
 import { repoKey } from "../store/captains.ts";
 import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
 import { withCaptainLock } from "../deadline.ts";
@@ -124,15 +125,47 @@ async function addLegacy({ deps, captain, project, current, options, projects }:
 
 export function repoListCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "List this Captain’s repositories and bindings",
-    options: CAPTAIN_JSON_OPTIONS,
+    summary: "List repository bindings or check ship eligibility for one GitHub repo",
+    options: {
+      ...CAPTAIN_JSON_OPTIONS,
+      repo: {
+        type: "string",
+        description:
+          "GitHub owner/repo. Direct eligibility still requires Remote: direct ship and no open PR.",
+      },
+    },
     run: (input, ctx) =>
-      runCaptainCommand(deps, "captain repo list", ctx, input.options, async ({ captain }) =>
-        render(
+      runCaptainCommand(deps, "captain repo list", ctx, input.options, async ({ captain }) => {
+        const name = input.options.repo;
+        if (name !== undefined) {
+          if (!isSafeRepo(name)) refuseWith("Invalid repository", "use --repo owner/repo");
+          const info = await deps.ship.provider
+            .readRepoInfo(name, AbortSignal.timeout(10000))
+            .catch(() =>
+              refuseWith(
+                "Cannot verify GitHub repository",
+                "check the Drive Repo line and GitHub access, then retry",
+              ),
+            );
+          const shipPath = isDirectShipRepo(info) ? "direct" : "pr";
+          return render(
+            [
+              {
+                id: info.nameWithOwner,
+                ok: true,
+                state: shipPath,
+                detail: info.isFork ? `fork of ${info.parent ?? "unknown"}` : "non-fork",
+                data: { ...info, shipPath },
+              },
+            ],
+            input.options.json,
+          );
+        }
+        return render(
           captain.repos.map((r) => repoItem(r, repoKey(r) ? "bound" : "unbound", null)),
           input.options.json,
-        ),
-      ),
+        );
+      }),
   });
 }
 
@@ -168,15 +201,14 @@ export function repoBindCommand(deps: CommandDeps) {
 
 export function repoAddCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Add a repo to the Captain, linking or creating its Tasks project",
+    summary: "Add a repo to the Captain, using --team or --unbound",
     positionals: [PROJECT],
     options: {
       ...bindingOptions,
       tasks: {
         type: "string",
         placeholder: "KEY",
-        description:
-          "The Tasks project key to link; an unlinked one is linked, a missing one is created (default: the linked one, else a new one)",
+        description: "Legacy only: project key to link or create",
       },
       ...CAPTAIN_JSON_OPTIONS,
     },
@@ -201,7 +233,7 @@ export function repoAddCommand(deps: CommandDeps) {
 export function repoRemoveCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Remove a repo from the Captain; its tasks stay in Tasks",
-    positionals: [{ ...PROJECT, description: "A bb project id or name, or its Tasks key" }],
+    positionals: [{ ...PROJECT, description: "A bb project id or name, or its team key" }],
     options: CAPTAIN_JSON_OPTIONS,
     run: (input, ctx) =>
       runLockedRepo(deps, "captain repo remove", ctx, input.options, async (captain) => {

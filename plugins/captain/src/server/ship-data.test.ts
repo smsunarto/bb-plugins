@@ -3,7 +3,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -17,6 +17,8 @@ import {
 } from "../contract/ship.ts";
 import {
   briefRemoteSaysDirectShip,
+  DIRECT_SHIP_OWNERS,
+  DIRECT_SHIP_REPOS,
   countReviewRounds,
   createShipDataProvider,
   EMPTY_CHECKS,
@@ -837,4 +839,60 @@ describe("fail-closed verdict --ship classification", () => {
       await expectShipRefused(H, expectedErr);
     });
   });
+});
+
+test("repo list queries the server policy for one repo and the skill delegates to it", async () => {
+  const skill = readFileSync(
+    new URL("../../skills/captain-ship/SKILL.md", import.meta.url),
+    "utf8",
+  ).toLowerCase();
+  expect(skill).toContain("bb captain repo list --repo");
+  expect(skill).toContain("](direct-ship.md)");
+  for (const name of [...DIRECT_SHIP_OWNERS, ...DIRECT_SHIP_REPOS])
+    expect(skill).not.toContain(name);
+  const readRepoInfo = vi.fn(async (nameWithOwner: string) => ({
+    nameWithOwner,
+    isFork: nameWithOwner.endsWith("/fork"),
+    parent: nameWithOwner.endsWith("/fork") ? "other/base" : null,
+    defaultBranch: "main",
+  }));
+  const { as } = await captainSession({ shipData: makeProvider({ readRepoInfo }) });
+  expectCliOk(await as(["repo", "list"]));
+  expectCliRefused(await as(["repo", "list", "--repo", "bad"]), "owner/repo");
+  expect(readRepoInfo).not.toHaveBeenCalled();
+  readRepoInfo.mockRejectedValueOnce(new Error("unavailable"));
+  expectCliRefused(await as(["repo", "list", "--repo", "smsunarto/demo"]), "Cannot verify");
+  for (const nameWithOwner of [
+    "smsunarto/demo",
+    "smsunarto/fork",
+    "other/demo",
+    "Argus-Labs/game-studio",
+  ]) {
+    const args = ["repo", "list", "--repo", nameWithOwner];
+    const isFork = nameWithOwner.endsWith("/fork");
+    const shipPath = isDirectShipRepo({ nameWithOwner, isFork }) ? "direct" : "pr";
+    expect((await as(args)).stdout).toContain(nameWithOwner + "  " + shipPath);
+    expect(JSON.parse((await as([...args, "--json"])).stdout).results).toMatchObject([
+      { nameWithOwner, isFork, shipPath },
+    ]);
+  }
+});
+
+test("direct shipping routes already-landed heads through CI and skips Go live on failure", () => {
+  const doc = readFileSync(
+    new URL("../../skills/captain-ship/direct-ship.md", import.meta.url),
+    "utf8",
+  );
+  const rows = doc
+    .split("\n")
+    .filter((line) => line.includes("status: already-landed") && line.startsWith("|"));
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toContain("Ship direct step 4");
+  expect(rows[1]).toContain("Ship direct step 3");
+  expect(doc.match(/\[Go live\]/gu)).toHaveLength(1);
+  expect(doc).toMatch(/If a run fails.*skip Go live.*\[Finish\]\(SKILL.md#finish\)/u);
+  expect(doc).toMatch(
+    /if the repo reloads or deploys.*\[Go live\]\(SKILL.md#go-live\).*\[Finish\]/u,
+  );
+  expect(doc.trim()).toMatch(/Otherwise.*\[Finish\]\(SKILL.md#finish\)\.$/u);
 });

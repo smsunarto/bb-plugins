@@ -397,7 +397,7 @@ export async function resolveTask(
   const task = await (issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key));
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
-  if (task === null) return fail(`no task ${key}`, "bb tasks list");
+  if (task === null) return fail(`no task ${key}`, missingTaskHint(deps.tasks));
   if (!allowTransfer && !deps.store.ownsTask(captain.threadId, task.id)) {
     const owner = deps.store.liveCaptains().find((c) => deps.store.ownsTask(c.threadId, task.id));
     if (owner) return { blocker: ownerRoute(owner) };
@@ -749,4 +749,10 @@ export function describeInteraction(interaction: Interaction): string {
     return `approval: ${payload.subject.kind.replace(/_/gu, " ")}`;
   if (typeof payload.title === "string" && payload.title.trim() !== "") return payload.title.trim();
   return payload.kind.replace(/_/gu, " ");
+}
+
+function missingTaskHint(tasks: CommandDeps["tasks"]) {
+  return tasks.forCaptain
+    ? "bb captain repo list, then bb tasks list --project <team>"
+    : "bb tasks list";
 }

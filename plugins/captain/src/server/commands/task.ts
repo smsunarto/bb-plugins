@@ -102,7 +102,7 @@ export function taskListCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "List this Captain's own open tasks: key, status, priority and title",
     description:
-      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt.",
+      "The tasks on this Captain's Overview, never another Captain's, read by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt.",
     options: {
       status: {
         type: "string",
@@ -150,7 +150,7 @@ export function taskShowCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Show a task: its brief, status, comments, pull requests and crew reports",
     description:
-      "--json prints what bb tasks show --json does for task, attachments, pullRequests and comments (each with source.threadId), plus reports[] from Captain's own record: every report and milestone, with each wake's delivery. Fetch a listed file with bb tasks attachment get <id> --out <path>.",
+      "Use bb tasks show <key> --json for the native issue. Here --json includes task, attachments, pullRequests, comments and reports[] from Captain's own record: every report and milestone, with each wake's delivery. Fetch a listed file with bb tasks attachment get <id> --out <path>.",
     positionals: [{ ...TASK_KEY_POSITIONAL, required: false }],
     options: { ...CAPTAIN_JSON_OPTIONS, issue: ISSUE_OPTION },
     run: ({ positionals, options }, ctx) =>

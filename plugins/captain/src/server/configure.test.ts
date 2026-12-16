@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { budget } from "./configure.ts";
-import { DEFAULT_ROUTINES } from "./default-routines.ts";
+
 import {
   captainSession,
   seedCrewRole,
@@ -40,6 +40,7 @@ describe("configure", () => {
 
     const resolved = await captain();
     expect(resolved.skills.sort()).toEqual([
+      "captain-access",
       "captain-brief",
       "captain-review-loop",
       "captain-routines",
@@ -49,7 +50,7 @@ describe("configure", () => {
     expect(resolved.instructions).toContain(join(host.storageRoot, captainId));
     expect(resolved.instructions).toContain("Always answer in British English.");
     expect(resolved.instructions).toContain("- skills/release/SKILL.md");
-    for (const spec of DEFAULT_ROUTINES) expect(resolved.instructions).toContain(spec.name);
+    expect(resolved.instructions).toContain("bb captain routine list");
     expect(resolved.instructions).not.toContain("You are crew");
   });
 
@@ -184,4 +185,33 @@ describe("budget", () => {
   test("skips missing and empty sections without a marker", () => {
     expect(budget(["RULES"], [sec("A.md", null), sec("B.md", "  ")], "[cut]")).toBe("RULES");
   });
+});
+
+test("spawn metadata wins across mixed pending roles and durable role changes win on rebuild", async () => {
+  const { host, captainId, crew, putReview } = await setup();
+  const { store, registry } = host.server;
+  registry.setPending(captainId, "BBPLUGINS-1", "implement");
+  registry.setPending(captainId, "BBPLUGINS-2", "review");
+  const resolve = (role: string) =>
+    crew("thr_" + role, "proj_plugins", {
+      pluginMetadata: { crew: { captainId, taskId: "id", taskKey: "BBPLUGINS-1", role } },
+    });
+  const [impl, review, unknown] = await Promise.all(
+    ["implement", "review", "retired"].map(resolve),
+  );
+  for (const [config, label] of [
+    [impl, "Implement"],
+    [review, "Review"],
+    [unknown, null],
+  ] as const) {
+    const body = config!.instructions!;
+    expect(body.match(/bb captain report <key>\x60/gu)).toHaveLength(1);
+    expect(body.match(/^# Role: .+$/gmu) ?? []).toEqual(label ? ["# Role: " + label] : []);
+  }
+  expect(review!.skills).toEqual(["captain-review-lenses"]);
+  const original = store.servedOf(["thr_implement"])[0]!;
+  expect(original.text).toContain("# Role: Implement");
+  putReview("thr_implement");
+  expect((await resolve("implement")).instructions).toContain("# Role: Review");
+  expect(store.servedOf(["thr_implement"])).toEqual([original]);
 });

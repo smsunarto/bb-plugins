@@ -54,7 +54,7 @@ const GH_MAX_BUFFER = 16 * 1024 * 1024;
 /** Reject leading `-`, `..` path traversal, and empty segments. */
 const SAFE_REF_RE = /^(?!-)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}$/u;
 
-/** Direct-ship repo rules verified against `skills/captain-ship/SKILL.md` in `ship-data.test.ts`. */
+/** Shared policy for repo list and ship verdicts. */
 export const DIRECT_SHIP_OWNERS = new Set(["smsunarto"]);
 export const DIRECT_SHIP_REPOS = new Set(["argus-labs/game-studio"]);
 
@@ -124,7 +124,7 @@ export function parseRepoFromPrUrl(url: string): { repo: string; number: number 
   return isSafeRepo(repo) ? { repo, number: parsed.number } : null;
 }
 
-/** Whether a GitHub repo is eligible for direct ship under `captain-ship`'s list (never forks). */
+/** Whether a GitHub repo is eligible for direct ship under server policy (never forks). */
 export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isFork">): boolean {
   if (info.isFork !== false) return false;
   const lower = info.nameWithOwner.toLowerCase();

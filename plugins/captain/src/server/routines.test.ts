@@ -832,6 +832,9 @@ Reply with one line summarizing what changed, or \`Drive clean\` if nothing chan
       source: "custom",
       edited: false,
     });
+    const before = store.routinesOf(captainId);
+    await rpc("routinePresets", {});
+    expect(store.routinesOf(captainId)).toEqual(before);
     expect(await routines.view(edited)).toMatchObject({ source: "default", edited: true });
     expect(store.routinesOf(captainId).some((r) => r.source === "default" && !r.edited)).toBe(true);
   });

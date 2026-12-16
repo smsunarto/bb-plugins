@@ -50,6 +50,7 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
       "61e2a152a43d75ac2c3225631db2beef70bb04b86aaba6aba37a54bb57103246",
       "a2f9ab964a9c8e4ecdf41826c87ff7af8fbbd122f1ba4bfa5408aa6e8c2f3e15",
       "4e707d4540b6b904390e9c11bdf52783509f7beaab3a147f87fea3dcae23e4a4",
+      "2e3b1d7fdf30c5e19c159ea48a18c27abc1568fb477ae0cdc3cedca2aa4678fd",
     ],
   },
   {
@@ -61,6 +62,7 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
       "5f420ed0c5198d601edeb1e48908eca1c100b9bd1788c9673159f4ef938a8219",
       "ddcee2b8663f7b77ec1f87614051ba44d225b0e558c680b20148789c34ca3faf",
       "a73c0bc93abe55fa129e4433b5162415333dabe2d64a3eda99170f1c8961a143",
+      "df53e52629eb3ca0ff449b4576e720513739026cd0555e547851150be0f6ccd6",
     ],
   },
   {
@@ -75,6 +77,7 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
       "885cf09778de14e5db9eafdf0f762d6d24f4a76911f60983bc21019fb0c37ba7",
       "3b411e0c85bba842f020e9ba36a899c34e8aaf4991f08f898542c36953e7e12d",
       "2fe09da291a0b0dc656cef7ecd842798816dee30d241032c2caa12e1e86bc9ac",
+      "6f89fb1a588e583ee237d87f35745014ecf6aa0c6ecf1d8811637263dd0f05f2",
     ],
   },
   {
@@ -88,6 +91,7 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
       "8b03f359c3060f1f7dc0d5206b0520b3ee6393b499a604a59497f3e4c9cbac83",
       "db9e72230646486f8160b48447b6244504242108414dfee94dc5cef840a796bb",
       "3ee860ecf817433b5926cb8ab9439a3902e5b317e43e42bc1639f780c04df0a5",
+      "7c5c76bd95e7b9755f38a3d31398e955cf760f2909da398b3daabf0de17a7279",
     ],
   },
 ];
