@@ -38,46 +38,6 @@ const swap = useTempoTransition(motionTransition.swap);
 - A number with its unit ('$9/month') swaps as one piece, keyed on its whole text.
 - Larger content (a panel, a card) uses `blur.surface` and its own recipe's transition.
 
-### In Vue
-
-The same swap with Motion for Vue (`references/vue.md`):
-
-```vue
-<script setup lang="ts">
-import { AnimatePresence, motion } from "motion-v";
-import { blur, scale, transition, useTempoTransition } from "@animate-ui/vue/utils/motion";
-
-defineProps<{ copied: boolean }>();
-const swap = useTempoTransition(() => transition.swap);
-</script>
-
-<template>
-  <span class="relative inline-flex">
-    <AnimatePresence mode="popLayout" :initial="false">
-      <motion.span
-        :key="copied ? 'copied' : 'copy'"
-        :initial="{ opacity: 0, scale: scale.icon, filter: blur.icon }"
-        :animate="{
-          opacity: 1,
-          scale: 1,
-          filter: 'blur(0px)',
-          transition: swap,
-        }"
-        :exit="{
-          opacity: 0,
-          scale: scale.icon,
-          filter: blur.icon,
-          transition: swap,
-        }"
-      >
-        <CheckIcon v-if="copied" />
-        <CopyIcon v-else />
-      </motion.span>
-    </AnimatePresence>
-  </span>
-</template>
-```
-
 `useTempoTransition` takes a getter and returns a computed: `swap` in the template.
 
 ## A label taking turns in a control
