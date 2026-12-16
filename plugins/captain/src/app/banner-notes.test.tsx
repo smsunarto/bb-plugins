@@ -350,3 +350,32 @@ test("local 404 and image decode errors report the exact failed file", async () 
   fireEvent.error(await slot.findByRole("img", { name: "Report evidence" }));
   await waitFor(() => expect(inputsOf("reportPreviewResult")).toEqual([failure, failure]));
 });
+
+test.each([false, true])(
+  "a rejected health update leaves the loaded preview intact (next=%s)",
+  async (next) => {
+    const pending = A.deferred<null>();
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: A.previewRefs }],
+      rpc: { ...A.previewRpc, reportPreviewResult: () => pending.promise },
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Preview evidence" }));
+    const image = await slot.findByRole("img", { name: "Report evidence" });
+    fireEvent.load(image);
+    await waitFor(() => expect(inputsOf("reportPreviewResult")).toHaveLength(1));
+    if (next) {
+      fireEvent.click(slot.getByRole("button", { name: /Next \(1\/2\)/u }));
+      expect(await slot.findByRole("img", { name: "Report evidence" })).not.toBe(image);
+      fireEvent.error(image);
+    }
+    await act(async () => {
+      pending.reject(new Error("offline"));
+      await pending.promise.catch(() => undefined);
+    });
+    expect(slot.queryByText(/Preview unavailable/u)).toBeNull();
+    expect(slot.getByRole("img", { name: "Report evidence" })).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Hide preview" }));
+    expect(slot.getByRole("button", { name: "Preview evidence" })).toBeTruthy();
+    expect(inputsOf("reportPreviewResult")).toHaveLength(1);
+  },
+);

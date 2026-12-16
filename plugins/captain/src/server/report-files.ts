@@ -80,6 +80,7 @@ export async function readReport(
   deps: Pick<CommandDeps, "tasks" | "store">,
   captainId: string,
   token: string,
+  evidenceError = deps.store.evidenceError,
 ) {
   const row = deps.store.reportByToken(captainId, token);
   if (!row)
@@ -113,7 +114,7 @@ export async function readReport(
         throw new Error("Missing, expired or foreign attachment: " + id);
       return describe(matches[0]!);
     });
-    if (row.evidenceError) deps.store.evidenceError(row.id, null);
+    if (row.evidenceError) evidenceError(row.id, null);
     return {
       token,
       taskId: row.taskId,
@@ -125,7 +126,7 @@ export async function readReport(
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Report evidence unavailable";
-    deps.store.evidenceError(row.id, reason);
+    evidenceError(row.id, reason);
     refuseWith(reason, "restore the attachment and retry bb captain report show " + token);
   }
 }
@@ -134,9 +135,10 @@ const raster = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 export async function previewFile(
   deps: Pick<CommandDeps, "tasks" | "store" | "bb">,
   input: { captainId: string; token: string; id: string },
+  evidenceError = deps.store.evidenceError,
 ) {
   const { captainId, token, id } = input;
-  const report = await readReport(deps, captainId, token);
+  const report = await readReport(deps, captainId, token, evidenceError);
   const file = report.attachments.find((a) => a.id === id);
   if (!file) throw new Error("Attachment not in this report");
   if (!file.isImage || !raster.has(file.mime))
@@ -151,10 +153,10 @@ export async function previewFile(
   const row = deps.store.reportByToken(captainId, token)!;
   try {
     const image = await nativeImage(deps, report, id, captainId, file.mime);
-    deps.store.evidenceError(row.id, null, "download:" + id);
+    evidenceError(row.id, null, "download:" + id);
     return image;
   } catch {
-    deps.store.evidenceError(
+    evidenceError(
       row.id,
       "Could not verify image. Retry the attachment preview.",
       "download:" + id,

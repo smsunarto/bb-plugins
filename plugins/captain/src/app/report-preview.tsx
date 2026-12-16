@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { TapButton } from "./banner-dismiss.tsx";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import type { NoteItem } from "../contract/queue.ts";
@@ -44,40 +44,53 @@ export function ReportPreview({
   captainId: string;
   evidence: NoteItem["evidence"];
 }) {
-  type FileRef = { token: string; id: string };
-  const [image, setImage] = useState<{ src: string; ref: FileRef } | null>(null);
+  if (!evidence?.length) return null;
+  // An updated list may replace a file while its request is outstanding.
+  return (
+    <PreviewFiles
+      key={JSON.stringify([captainId, evidence])}
+      captainId={captainId}
+      evidence={evidence}
+    />
+  );
+}
+type FileRef = { token: string; id: string };
+function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: FileRef[] }) {
+  const sequence = useRef(0);
+  const [preview, setPreview] = useState<
+    "hidden" | "loading" | "error" | { src: string; ref: FileRef; requestId: number }
+  >("hidden");
+  const image = typeof preview === "object" ? preview : null;
+  const loading = preview === "loading";
+  const error = preview === "error";
   const outcome = useCaptainMutation("reportPreviewResult");
   function record(ref: FileRef, loaded: boolean) {
-    void outcome.mutate({ captainId, ...ref, loaded }).catch(() => failed(true));
+    // Health reporting is best effort. Only fetching or decoding can fail a preview.
+    void outcome.mutate({ captainId, ...ref, loaded }).catch(() => undefined);
   }
   const [index, select] = useState(0);
-  const [loading, busy] = useState(false);
-  const [error, failed] = useState(false);
   const request = useCaptainMutation("reportPreview");
-  if (!evidence?.length) return null;
   async function load(i: number) {
-    const ref = evidence?.[i];
+    const ref = evidence[i];
     if (!ref) return;
-    busy(true);
+    const requestId = ++sequence.current;
     select(i);
-    failed(false);
-    setImage(null);
+    setPreview("loading");
+    let local = false;
     try {
       const { size, mime, base64 } = await request.mutate({ captainId, ...ref });
       if (size <= 0 || size > PREVIEW_LIMIT || !/^image\/(png|jpeg|webp|gif)$/u.test(mime))
         throw new Error();
-      if (base64 === null) {
-        try {
-          setImage({ ref, src: await localImage(ref.id, mime, size) });
-        } catch {
-          record(ref, false);
-          failed(true);
-        }
-      } else setImage({ ref, src: "data:" + mime + ";base64," + base64 });
+      if (sequence.current !== requestId) return;
+      local = base64 === null;
+      const src = local
+        ? await localImage(ref.id, mime, size)
+        : "data:" + mime + ";base64," + base64;
+      if (sequence.current === requestId) setPreview({ ref, src, requestId });
     } catch {
-      failed(true);
-    } finally {
-      busy(false);
+      if (sequence.current !== requestId) return;
+      if (local) record(ref, false);
+      setPreview("error");
     }
   }
   return (
@@ -86,7 +99,12 @@ export function ReportPreview({
         <TapButton
           disabled={loading}
           className="min-w-0 max-md:min-h-11"
-          onClick={() => (image ? setImage(null) : void load(index))}
+          onClick={() => {
+            if (image) {
+              sequence.current++;
+              setPreview("hidden");
+            } else void load(index);
+          }}
         >
           <span className="truncate">
             {loading
@@ -119,12 +137,14 @@ export function ReportPreview({
           className="max-h-48 max-w-full object-contain"
           key={image.ref.token + ":" + image.ref.id}
           src={image.src}
-          onLoad={() => record(image.ref, true)}
+          onLoad={() => {
+            if (image.requestId === sequence.current) record(image.ref, true);
+          }}
           alt="Report evidence"
           onError={() => {
+            if (image.requestId !== sequence.current) return;
             record(image.ref, false);
-            setImage(null);
-            failed(true);
+            setPreview("error");
           }}
         />
       )}

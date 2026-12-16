@@ -256,20 +256,25 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
         const row = deps.store.reportByToken(captainId, token);
         if (!row?.declared || !parseColumn(row.declared, z.array(z.string()))?.includes(id))
           throw new Error("Attachment not in this report");
-        deps.store.evidenceError(
+        const changed = deps.store.evidenceError(
           row.id,
           loaded ? null : "Could not load image. Retry the attachment preview.",
           "preview:" + id,
         );
-        deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        if (changed) deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
         return null;
       }),
     reportPreview: (input, { experimental_caller }) =>
       asUser(experimental_caller, "Only the user can preview evidence", () => {
         live(input.captainId);
-        return previewFile(deps, input).finally(() =>
-          deps.bb.rpc.experimental_invalidate([crewTag(input.captainId)]),
-        );
+        let changed = false;
+        return previewFile(deps, input, (...args) => {
+          const updated = deps.store.evidenceError(...args);
+          changed ||= updated;
+          return updated;
+        }).finally(() => {
+          if (changed) deps.bb.rpc.experimental_invalidate([crewTag(input.captainId)]);
+        });
       }),
     asks: ({ captainId }) => ({
       items: askItems(deps, captainId).map((item) => {

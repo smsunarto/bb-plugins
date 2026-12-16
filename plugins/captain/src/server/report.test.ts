@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { issuesTables } from "./store/issues.ts";
+import { describe, expect, test, vi } from "vitest";
 import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {
@@ -733,6 +734,7 @@ test("invalid summaries leave no comments, reports or wakes", async () => {
     "Final: ",
     "Blocked:",
     "Blocked: I cannot proceed",
+    "Blocked: Credentials expired yesterday",
     "Blocked: Credentials are missing",
     "Blocked: API is down",
     "Blocked: Auth failed",
@@ -804,6 +806,10 @@ test("imperatives can request a check with a subordinate clause", async () => {
     "Provide a key",
     "Choose a target",
     "Confirm whether CI is green",
+    "Confirm that CI is green",
+    "Confirm CI is green",
+    "Verify prod is healthy",
+    "Check auth is enabled",
     "Retry failed tests",
   ])
     await ok(s.report("Blocked: " + action));
@@ -892,17 +898,58 @@ test("undeliverable and evidence alerts are independently dismissible", async ()
 
 test("missing evidence uses the partial Captain index for either task schema", async () => {
   const s = await reportHost();
-  for (const column of ["task_id", "linear_issue_id"]) {
-    const plan = s.host.bb.storage
-      .database()
-      .prepare(
-        `EXPLAIN QUERY PLAN SELECT * FROM crew_reports WHERE ${column} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
-      )
-      .all(s.captainId);
+  const db = s.host.bb.storage.database();
+  for (const native of [false, true]) {
+    const store = issuesTables(db, native);
+    const prepare = vi.spyOn(db, "prepare");
+    store.missingEvidence(s.captainId);
+    const sql = prepare.mock.calls[0]?.[0];
+    prepare.mockRestore();
+    expect(sql).toContain(native ? "linear_issue_id" : "task_id");
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(s.captainId);
     expect(plan).toContainEqual(
       expect.objectContaining({
         detail: expect.stringContaining("USING INDEX report_evidence_error"),
       }),
     );
   }
+});
+
+test("preview health invalidates crew only on a durable error transition", async () => {
+  const s = await reportHost();
+  const taskId = s.tasks.tasks[0]!.id;
+  const file = {
+    id: "proof",
+    fileName: "proof.png",
+    mime: "image/png",
+    sizeBytes: 68,
+    isImage: true,
+  };
+  s.tasks.attachments.set(taskId, [file]);
+  await ok(s.report("Final: done\nAttachments: proof proof.png"));
+  const input = { captainId: s.captainId, token: s.reports()[0]!.token!, id: file.id };
+  const preview = () => s.rpc("reportPreview", input);
+  const outcome = (loaded: boolean) => s.rpc("reportPreviewResult", { ...input, loaded });
+  const start = s.invalidations().length;
+  const changes = () =>
+    s
+      .invalidations()
+      .slice(start)
+      .filter((tag) => tag === crewTag(s.captainId)).length;
+  expect(await preview()).toEqual({ size: 68, mime: file.mime, base64: null });
+  await outcome(true);
+  expect(changes()).toBe(0);
+  await outcome(false);
+  await outcome(false);
+  await preview();
+  expect(changes()).toBe(1);
+  await outcome(true);
+  expect(changes()).toBe(2);
+  s.tasks.attachments.clear();
+  await expect(preview()).rejects.toThrow(/Missing/u);
+  await expect(preview()).rejects.toThrow(/Missing/u);
+  expect(changes()).toBe(3);
+  s.tasks.attachments.set(taskId, [file]);
+  await preview();
+  expect(changes()).toBe(4);
 });

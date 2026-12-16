@@ -241,17 +241,18 @@ function reportTables(
       run("DELETE FROM pending_reports WHERE submission=?", [key]);
     },
     // Each check owns one failure. Only a repeat of that same check can clear it.
-    evidenceError(id: number, error: string | null, check = "metadata") {
+    evidenceError(id: number, error: string | null, check = "metadata"): boolean {
       const prior = get<{ error: string | null }>(
         "SELECT evidence_error AS error FROM crew_reports WHERE id=?",
         [id],
       )?.error;
-      if (!prior && !error) return;
+      if (!prior && !error) return false;
       const failures = evidenceFailures(prior);
       if (error === null) delete failures[check];
       else failures[check] = error;
       const next = Object.keys(failures).length ? JSON.stringify(failures) : null;
-      if (prior !== next) run("UPDATE crew_reports SET evidence_error=? WHERE id=?", [next, id]);
+      if (prior === next) return false;
+      return run("UPDATE crew_reports SET evidence_error=? WHERE id=?", [next, id]).changes > 0;
     },
     missingEvidence: (captainId: string) =>
       all<RawReport & { error: string }>(

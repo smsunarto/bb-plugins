@@ -195,10 +195,13 @@ const TASK_POS = {
 
 // Reject status statements without limiting which verbs a request may start with.
 function statusClause(action: string) {
+  // These take a bare clause as their object ("Confirm CI is green").
+  if (/^(?:please\s+)?(?:confirm|verify|check|ensure|validate|make sure)\s/iu.test(action))
+    return false;
   const [main] = action.split(
     /\b(?:if|whether|that|when|why|how|where|which|who|until|before|after)\b/iu,
   );
-  return /^\S+(?:\s+\S+){0,3}\s+(?:is|are|was|were|has|have|had|does|did|cannot|can[’']t|won[’']t|failed(?=$|[.!,:]| with | because | to )|fails|expired(?=$|[.!,:])|timed out|requires|needs)\b/iu.test(
+  return /^\S+(?:\s+\S+){0,3}\s+(?:is|are|was|were|has|have|had|does|did|cannot|can[’']t|won[’']t|failed(?=$|[.!,:]| with | because | to )|fails|expired|timed out|requires|needs)\b/iu.test(
     main ?? "",
   );
 }
