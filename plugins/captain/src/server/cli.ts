@@ -1,3 +1,4 @@
+import { roundCommand } from "./commands/round.ts";
 import { cutoverCommand, migrateCommand } from "./commands/migrate.ts";
 import {
   decisionCommand,
@@ -84,6 +85,9 @@ export function captainCli(deps: CommandDeps) {
     claim: claimCommand(deps),
     release: releaseCommand(deps),
     dispatch: dispatchCommand(deps),
+    "round show": roundCommand(deps, "show"),
+    "round update": roundCommand(deps, "update"),
+    "round rescope": roundCommand(deps, "rescope"),
     verdict: verdictCommand(deps),
     report: reportCommand(deps),
     "report show": reportShowCommand(deps),
@@ -161,6 +165,9 @@ export const commandPolicies = {
   claim: "freeze",
   release: "freeze",
   dispatch: "freeze",
+  "round show": "allow",
+  "round update": "freeze",
+  "round rescope": "freeze",
   verdict: "freeze",
   report: "freeze",
   "report show": "allow",

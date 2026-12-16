@@ -219,6 +219,12 @@ function reportTables(
       );
       return rows.length ? rows : undefined;
     },
+    latestReviewReport(captainId: string, taskId: string, threadId: string) {
+      return get<RawReport>(
+        `${from} AND captain_id=? AND ${idColumn}=? AND thread_id=? AND notify=1 ORDER BY id DESC LIMIT 1`,
+        [captainId, taskId, threadId],
+      );
+    },
     reportByToken(captainId: string, token: string) {
       return get<RawReport & { imageOffsets: string | null; evidenceError: string | null }>(
         `SELECT ${cols},image_offsets AS imageOffsets,evidence_error AS evidenceError FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND lookup_token=? AND notify=1`,

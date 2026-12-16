@@ -1,8 +1,13 @@
+// These downstream tests start after Review verification. rounds.test.ts exercises the CLI gate.
+vi.mock(import("./rounds.ts"), async (original) => ({
+  ...(await original()),
+  verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
+}));
 import { tasksBlocker, TASKS_FIX } from "./crew.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
 import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
@@ -488,7 +493,7 @@ describe("bb captain dispatch --thread", () => {
 
   test("an active thread is steered with its contract at once and owes a report", async () => {
     const s = await crewHost();
-    s.host.addThread({ id: "thr_busy", status: "active" });
+    s.host.addThread({ id: "thr_busy", status: "active", environmentBranchName: "feature" });
     const adopted = await s.dispatchCmd(T1, REV, "--thread", "thr_busy", "--json");
     expect(firstResult(adopted)).toMatchObject({ state: "adopted", contractSent: true });
     expect(s.host.sent).toEqual([
@@ -620,6 +625,14 @@ describe("bb captain verdict", () => {
 
   test("retitling a task reuses the open ship ask for the same head; passed supersedes a skipped ask at that head", async () => {
     const s = await crewHost();
+    s.host.server.ship.provider.readPullRequest = async () => ({
+      number: 42,
+      title: "docs",
+      url: "https://github.com/get-bb/bb-plugins/pull/42",
+      headSha: HEAD_C,
+      baseBranch: "main",
+      state: "open",
+    });
     const shipVerdict = (v: string, ...extra: string[]) =>
       s.review(T1, v, "--head", HEAD_C, ...extra, "--ship", "--json");
     const skipped = await shipVerdict("skipped", "--reason", "Docs only");

@@ -1,0 +1,111 @@
+import { ensureColumns, type Database } from "./migrations.ts";
+import { referenceColumns, sqlOps } from "./references.ts";
+
+export type Finding = {
+  id: string;
+  severity: string;
+  blocker: boolean;
+  detail: string;
+  introduced: number;
+  reopened?: number;
+};
+export type Round = {
+  captainId: string;
+  taskId: string;
+  repo: string;
+  hostId: string | null;
+  targetRepo: string;
+  branch: string;
+  round: number;
+  version: number;
+  baseRef: string;
+  baseSha: string;
+  priorSha: string | null;
+  priorBase: string | null;
+  currentSha: string;
+  reviewerThreadId: string;
+  sourceReportCommentId: string | null;
+  sourceReportToken: string | null;
+  reportFloor: number;
+  findings: Finding[];
+  // Legacy strings have no scope and cannot adjudicate a re-reported finding.
+  dispositions: Record<string, string | { reason: string; round: number; head: string }>;
+  acceptedDecisions: string[];
+  fixtureRefs: string[];
+  checkEvidence: string[];
+  finalRound: boolean;
+  rescopeReason: string | null;
+  standaloneBaseline: string | null;
+  updatedAt: number;
+};
+
+export function roundsTables(db: Database, native: boolean) {
+  const { idColumn } = referenceColumns(native);
+  const { get, run } = sqlOps(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS review_rounds (
+ captain_id TEXT NOT NULL,task_id TEXT,linear_issue_id TEXT,repo TEXT NOT NULL,
+ host_id TEXT,target_repo TEXT NOT NULL,branch TEXT NOT NULL,round INTEGER NOT NULL,version INTEGER NOT NULL,
+ base_ref TEXT NOT NULL,base_sha TEXT NOT NULL,prior_sha TEXT,prior_base TEXT,current_sha TEXT NOT NULL,
+ reviewer_thread_id TEXT NOT NULL,source_report_comment_id TEXT,source_report_token TEXT,report_floor INTEGER NOT NULL,
+ findings_json TEXT NOT NULL,dispositions_json TEXT NOT NULL,accepted_decisions_json TEXT NOT NULL,
+ fixture_refs_json TEXT NOT NULL,check_evidence_json TEXT NOT NULL,final_round INTEGER NOT NULL,
+ rescope_reason TEXT,standalone_baseline TEXT,updated_at INTEGER NOT NULL,
+ CHECK ((task_id IS NULL) != (linear_issue_id IS NULL)),
+ UNIQUE(captain_id,task_id,repo,version), UNIQUE(captain_id,linear_issue_id,repo,version))`);
+  ensureColumns(db, "review_rounds", ["host_id TEXT"]);
+  function reviewRound(captainId: string, taskId: string, repo?: string): Round | null {
+    const row = get<{ data: string }>(
+      `SELECT json_object('repo',repo,'hostId',host_id,'targetRepo',target_repo,'branch',branch,'round',round,'version',version,
+ 'baseRef',base_ref,'baseSha',base_sha,'priorSha',prior_sha,'priorBase',prior_base,'currentSha',current_sha,
+ 'reviewerThreadId',reviewer_thread_id,'sourceReportCommentId',source_report_comment_id,'sourceReportToken',source_report_token,
+ 'reportFloor',report_floor,'findings',json(findings_json),'dispositions',json(dispositions_json),
+ 'acceptedDecisions',json(accepted_decisions_json),'fixtureRefs',json(fixture_refs_json),'checkEvidence',json(check_evidence_json),
+ 'finalRound',json(iif(final_round,'true','false')),'rescopeReason',rescope_reason,'standaloneBaseline',standalone_baseline,
+ 'updatedAt',updated_at) data FROM review_rounds WHERE captain_id=? AND ${idColumn}=? AND (? IS NULL OR repo=?) ORDER BY rowid DESC LIMIT 1`,
+      [captainId, taskId, repo ?? null, repo ?? null],
+    );
+    return row ? { ...JSON.parse(row.data), captainId, taskId } : null;
+  }
+  return {
+    reviewRound,
+    saveRound(r: Round, now: number): Round {
+      const next = { ...r, version: r.version + 1, updatedAt: now };
+      // Append only. The unique version rejects concurrent edits based on the same snapshot.
+      run(
+        `INSERT INTO review_rounds(captain_id,${idColumn},repo,host_id,target_repo,branch,round,version,base_ref,base_sha,prior_sha,prior_base,current_sha,
+ reviewer_thread_id,source_report_comment_id,source_report_token,report_floor,findings_json,dispositions_json,accepted_decisions_json,
+ fixture_refs_json,check_evidence_json,final_round,rescope_reason,standalone_baseline,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          r.captainId,
+          r.taskId,
+          r.repo,
+          r.hostId,
+          r.targetRepo,
+          r.branch,
+          r.round,
+          next.version,
+          r.baseRef,
+          r.baseSha,
+          r.priorSha,
+          r.priorBase,
+          r.currentSha,
+          r.reviewerThreadId,
+          r.sourceReportCommentId,
+          r.sourceReportToken,
+          r.reportFloor,
+          JSON.stringify(r.findings),
+          JSON.stringify(r.dispositions),
+          JSON.stringify(r.acceptedDecisions),
+          JSON.stringify(r.fixtureRefs),
+          JSON.stringify(r.checkEvidence),
+          Number(r.finalRound),
+          r.rescopeReason,
+          r.standaloneBaseline,
+          now,
+        ],
+      );
+      return next;
+    },
+  };
+}

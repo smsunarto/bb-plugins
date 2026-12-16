@@ -72,6 +72,7 @@ const defaultListFields = () => ({
   queuedWork: "none" as "none" | "waiting" | "failed",
   hasPendingInteraction: false,
   environmentIsWorktree: null as boolean | null,
+  environmentHostId: null as string | null,
   environmentBranchName: null as string | null,
   activity: {
     activeBackgroundAgentCount: 0,
@@ -158,6 +159,7 @@ export const makeShipProvider = (ov: Partial<ShipDataProvider> = {}): ShipDataPr
 
 const noopShipDataProvider = (prs: Map<string, FakePr[]>) =>
   makeShipProvider({
+    readBranchHead: async (_, branch) => (branch === "main" ? "b" : "a").repeat(40),
     readPullRequest: async (_r, num) => {
       const hit = [...prs.values()].flat().find((pr) => pr.number === num);
       if (!hit) return null;
@@ -927,10 +929,12 @@ function makeSpawnedThread(args: SpawnArgs, isCrew: boolean, num: number, now: n
     parentThreadId: args.parentThreadId ?? null,
     parentNotifications: args.parentNotifications ?? "auto",
     originPluginId: args.originPluginId ?? null,
-    environmentId: "env_mac",
+    environmentId: isCrew ? "env_thr_crew" + num : "env_mac",
     createdAt: now,
     updatedAt: now,
     ...(isCrew && {
+      environmentHostId:
+        args.environment.type === "host" ? (args.environment.hostId ?? null) : SERVER_HOST,
       environmentIsWorktree: isWorktree,
       environmentBranchName: isWorktree ? `crew/${slug}-${num}` : "main",
     }),
@@ -1160,7 +1164,18 @@ const createFakeSdk = (s: FakeHostState): FakeSdk => ({
   ...createProvidersSdk(s),
   ...createHostsAndProjectsSdk(s),
   threads: { ...createThreadsLifecycleSdk(s), ...createThreadsInspectSdk(s) },
-  environments: { get: async () => ({ id: "env_mac", hostId: MAC_HOST, path: "/repo" }) },
+  environments: {
+    get: async ({ environmentId }) => {
+      const thread = s.threads.get(environmentId.slice(4));
+      return {
+        id: environmentId,
+        projectId: thread?.projectId ?? "proj_plugins",
+        hostId: thread?.environmentHostId ?? MAC_HOST,
+        branchName: thread?.environmentBranchName ?? null,
+        path: "/repo",
+      };
+    },
+  },
   files: {
     read: async ({ path }) => ({ content: fs.readFileSync(path, "utf8"), contentEncoding: "utf8" }),
   },
@@ -1179,7 +1194,11 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
   return {
     setFolderLimit: (limit: number) => void (s.int.folderLimit = limit),
     addThread: (ov: Partial<Thread> & { id: string }) => {
-      const t = makeThread(ov);
+      const t = makeThread({
+        projectId: "proj_plugins",
+        ...(ov.environmentBranchName ? { environmentId: "env_" + ov.id } : {}),
+        ...ov,
+      });
       return (s.threads.set(t.id, t), t);
     },
     updateThread: (id: string, patch: Partial<Thread>) => patchThread(s, id, patch),

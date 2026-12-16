@@ -5,6 +5,7 @@ import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } f
 import { NOTICE } from "./store.ts";
 import { createTasksClient } from "./tasks-client.ts";
 import {
+  writeDrive,
   addComment,
   captainHost,
   captainSession,
@@ -291,6 +292,8 @@ function failRateLimit(host: CaptainHost, threadId: string, requestId?: string):
 async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
   const session = await captainSession({ tasks: [T1], ...options });
   const { host, captainId, asJson } = session;
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
   const dispatchRole = (keys: string | string[] = T1, role = "Implement", ...extra: string[]) =>
     asJson(["dispatch", ...(Array.isArray(keys) ? keys : [keys]), "--role", role, ...extra]);
   const dispatchOk = async (...args: Parameters<typeof dispatchRole>) => {
@@ -609,6 +612,8 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     const { registry, issues, files } = host.server;
     const deps = {
       bb: host.bb,
+      ship: host.server.ship,
+      drive: host.server.drive,
       store,
       registry,
       tasks: createTasksClient(host.bb),
@@ -1051,7 +1056,7 @@ test("Review and rate-limit replacement keep the branch and exclude claims, repl
     for (const n of [9, 81, 82, 83]) expect(prompt).not.toContain(uuid(n));
   }
   expect(s.spawns()[0]?.["prompt"]).toContain("direct · " + uuid(8));
-  expect(s.spawns()[1]?.["prompt"]).not.toContain(uuid(8));
+  expect(s.spawns()[1]?.["prompt"]).toContain(uuid(8));
   await s.dispatchOk("BBP-3", "Implement");
   const control = String(s.spawns()[2]?.["prompt"]);
   for (const piece of [

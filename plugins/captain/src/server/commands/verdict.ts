@@ -1,3 +1,4 @@
+import { verifyRound, isLocalReview } from "../rounds.ts";
 import {
   ISSUE_OPTION,
   CAPTAIN_JSON_OPTIONS,
@@ -24,7 +25,7 @@ import {
   VERDICT_FIELDS,
   type VerdictField,
 } from "../roles.ts";
-import type { ShipPrepared } from "../ship-data.ts";
+import { verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 
@@ -81,6 +82,7 @@ async function prepareShipAsk(
   head: string,
   verdict: "passed" | "skipped",
   reason: string | null,
+  classified?: Extract<ShipPrepared, { ok: true }>["classified"],
 ): Promise<ShipPlan> {
   const existing = deps.store.findShipAskForHead(
     captain.threadId,
@@ -88,9 +90,34 @@ async function prepareShipAsk(
     head,
     verdict,
   );
+  if (verdict === "skipped") {
+    const target = await deps.ship.verifyTarget(deps, captain, task, head);
+    classified = target;
+    const current =
+      target.path === "pr"
+        ? target.pr.headSha
+        : await deps.ship.provider.readBranchHead(
+            target.repo,
+            target.crewBranch,
+            AbortSignal.timeout(20000),
+          );
+    if (current?.toLowerCase() !== head)
+      throw new Refusal([
+        { reason: "missing or moved ship head", fix: "verify the current commit" },
+      ]);
+  }
   if (existing !== null) return { existing, prepared: null };
-  const prepared = await deps.ship.prepare(deps, captain, { task, head, verdict, reason });
+  const prepared = await deps.ship.prepare(deps, captain, {
+    task,
+    head,
+    verdict,
+    reason,
+    classified,
+  });
   if (!prepared.ok) throw new Refusal(prepared.blockers);
+  if (verdict === "skipped" && prepared.summary.headMoved)
+    throw new Refusal([{ reason: "ship head moved", fix: "verify the current commit" }]);
+  if (verdict === "skipped") await verifySkippedTip(deps.ship.provider, prepared.classified, head);
   return { existing: null, prepared };
 }
 
@@ -191,6 +218,7 @@ export function verdictCommand(deps: CommandDeps) {
     ],
     options: {
       issue: ISSUE_OPTION,
+      report: { type: "string", description: "Latest Review report token" },
       reason: {
         type: "string",
         placeholder: "why",
@@ -229,24 +257,32 @@ export function verdictCommand(deps: CommandDeps) {
         );
         if ("blocker" in resolved) blockers.push(resolved.blocker);
         if (options.ship && field === "review" && "task" in resolved)
-          blockers.push(...shipBlockers(resolved.task.key, value));
+          blockers.push(...shipBlockers(resolved.task.key, value, isLocalReview(resolved.task)));
         if (blockers.length > 0 || field === null || !("task" in resolved))
           throw new Refusal(blockers);
         const { task } = resolved;
-        // Classify and capture the snapshot BEFORE mutating Tasks, so an
-        // unclassifiable or unpushed ship ask refuses cleanly without side effects.
-        const shipPlan =
-          options.ship && head !== null && isShipVerdict(value)
-            ? await prepareShipAsk(deps, captain, task, head, value, reason)
-            : null;
-        const { items, notes } = await applyVerdict(deps, captain, task, {
-          field,
-          value,
-          head,
-          reason,
-          shipPlan,
+        return deps.taskGuard(deps.store.taskRef(task), async () => {
+          const record =
+            field === "review" && value !== "skipped"
+              ? await verifyRound(deps, captain, task, head, value === "passed", options.report)
+              : null;
+
+          // Classify and capture the snapshot BEFORE mutating Tasks, so an
+          // unclassifiable or unpushed ship ask refuses cleanly without side effects.
+          const shipPlan =
+            options.ship && head !== null && isShipVerdict(value)
+              ? await prepareShipAsk(deps, captain, task, head, value, reason, record?.classified)
+              : null;
+          await record?.commit(shipPlan);
+          const { items, notes } = await applyVerdict(deps, captain, task, {
+            field,
+            value,
+            head,
+            reason,
+            shipPlan,
+          });
+          return render(items, options.json, notes);
         });
-        return render(items, options.json, notes);
       }),
   });
 }

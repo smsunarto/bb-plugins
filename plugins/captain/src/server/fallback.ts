@@ -1,3 +1,4 @@
+import { recoverReviewer } from "./rounds.ts";
 import { roleSources } from "./role-settings.ts";
 import { rungLabel, type LadderRole } from "../contract/ladder.ts";
 import type { CheckDeps } from "./check.ts";
@@ -656,6 +657,14 @@ async function restartOrRetryFallback(
             })
           : [];
     for (const note of notes) deps.bb.log.info(note);
+    if (role === "review")
+      recoverReviewer(
+        deps,
+        captain.threadId,
+        fallback.taskId,
+        fallback.failedThreadId,
+        existing.thread.id,
+      );
     return existing.thread.id;
   }
   const toRung = fallback.toRung;

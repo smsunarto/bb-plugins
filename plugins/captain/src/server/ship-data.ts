@@ -286,7 +286,9 @@ export function countReviewRounds(
   reviewThreadIds: ReadonlySet<string>,
   comments: readonly { body: string; kind: string; threadId: string | null }[],
   pendingPassedHead?: string | null,
+  persisted?: number,
 ): number | null {
+  if (persisted !== undefined) return persisted;
   if (verdict === "skipped") return 0;
   let finalComments = 0;
   let verdictComments = 0;
@@ -643,7 +645,7 @@ type ShipDeps = Pick<
  * Reads the task's Implement branch and Review thread ids via `crew.ts` (`threads.list`), or from
  * `crew` when the caller already read it. Propagates errors.
  */
-async function readTaskCrewInfo(
+export async function readTaskCrewInfo(
   deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   taskKey: string,
@@ -657,6 +659,7 @@ async function readTaskCrewInfo(
       includeErrored: true,
     })[0] ?? crew.find((m) => onTask(m, "implement"));
   return {
+    hasImplement: !!anyImpl,
     crewBranch: anyImpl?.thread.environmentBranchName ?? null,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds: new Set(crew.filter((m) => onTask(m, "review")).map((m) => m.thread.id)),
@@ -735,6 +738,32 @@ async function unreadOwners(
 
 type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
 const isOpenPr = (pr: ShipPullRequest) => pr.state === "open" || pr.state === "draft";
+/** A skipped review has no round callback to recheck the target after capture. */
+export async function verifySkippedTip(
+  provider: ShipDataProvider,
+  target: ClassifiedShip,
+  head: string,
+) {
+  const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
+  const moved = () =>
+    refuseWith("missing or moved ship head", "verify the current commit and target branch");
+  if (target.path === "direct") {
+    const live = await provider.readBranchHead(target.repo, target.crewBranch, signal);
+    if (live?.toLowerCase() !== head) moved();
+    return;
+  }
+  const pr = await provider.readPullRequest(target.repo, target.pr.number, signal);
+  if (
+    !pr ||
+    !isOpenPr(pr) ||
+    pr.number !== target.pr.number ||
+    pr.headSha?.toLowerCase() !== head ||
+    pr.baseBranch !== target.targetBranch ||
+    parseRepoFromPrUrl(pr.url)?.repo.toLowerCase() !== target.repo.toLowerCase()
+  )
+    moved();
+}
+
 function refuseClassify(why: string, fix: string): never {
   refuseWith(`cannot classify ship path: ${why}`, fix);
 }
@@ -825,6 +854,25 @@ async function resolveAttachedOpenPrs(
     if (isOpenPr(livePr)) openPrs.push(livePr);
   }
   return openPrs;
+}
+
+function shipBranches(
+  task: TasksTask,
+  head: string,
+  round: ReturnType<ShipDeps["store"]["reviewRound"]>,
+  crewInfo: Awaited<ReturnType<typeof readTaskCrewInfo>>,
+  repoInfo: ShipRepoInfo,
+) {
+  const standalone =
+    !crewInfo.hasImplement && round?.standaloneBaseline && round.currentSha === head ? round : null;
+  return {
+    fallbackTarget:
+      parseBriefTargetBranch(task.description) ??
+      round?.standaloneBaseline ??
+      crewInfo.implementBaseBranch ??
+      repoInfo.defaultBranch,
+    crewBranch: crewInfo.crewBranch ?? standalone?.branch ?? null,
+  };
 }
 
 function pickDirectOrPrPath(input: {
@@ -947,6 +995,7 @@ export function createShipService(provider: ShipDataProvider) {
     task: TasksTask,
     head: string,
     signal: AbortSignal,
+    knownRepo?: ShipRepoInfo,
   ): Promise<ClassifiedShip> {
     const prefix = taskPrefix(task.key);
     const repoPath = prefix === "" ? "repos/<KEY>.md" : `repos/${prefix}.md`;
@@ -967,11 +1016,15 @@ export function createShipService(provider: ShipDataProvider) {
         `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
       );
     const configuredRepo = lines[0]!;
-    const repoInfo = await orClassify(
-      () => provider.readRepoInfo(configuredRepo, signal),
-      `gh repo view ${configuredRepo} failed`,
-      `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
-    );
+    if (knownRepo && knownRepo.nameWithOwner.toLowerCase() !== configuredRepo.toLowerCase())
+      refuseClassify("mismatched repo", "check Drive");
+    const repoInfo =
+      knownRepo ??
+      (await orClassify(
+        () => provider.readRepoInfo(configuredRepo, signal),
+        `gh repo view ${configuredRepo} failed`,
+        `check gh auth and "Repo: ${configuredRepo}" in ${repoPath}`,
+      ));
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
     const prResult: TasksTaskPullRequests = await orClassify(
@@ -1006,17 +1059,14 @@ export function createShipService(provider: ShipDataProvider) {
       `could not read crew threads for ${task.key}`,
       "retry once Tasks and bb threads are reachable",
     );
+    const round = deps.store.reviewRound(captain.threadId, task.id, configuredRepo);
     const classified = pickDirectOrPrPath({
       taskKey: task.key,
       head,
       repoInfo,
       prRepo,
       briefDirect: briefRemoteSaysDirectShip(task.description),
-      fallbackTarget:
-        parseBriefTargetBranch(task.description) ??
-        crewInfo.implementBaseBranch ??
-        repoInfo.defaultBranch,
-      crewBranch: crewInfo.crewBranch,
+      ...shipBranches(task, head, round, crewInfo, repoInfo),
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
@@ -1072,17 +1122,22 @@ export function createShipService(provider: ShipDataProvider) {
         ? `push the reviewed head ${head} to ${repo} and retry`
         : `check that ${head} and ${targetBranch} exist on ${repo}`,
     );
+    const persisted = deps.store.native
+      ? undefined
+      : deps.store.reviewRound(input.captainId, task.id)?.round;
     const [checksResult, comments] = await Promise.all([
       provider.readChecks(repo, head, signal).then(
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
-      deps.store.native ? [] : deps.tasks.listComments(task.id).catch(() => []),
+      deps.store.native || persisted !== undefined
+        ? []
+        : deps.tasks.listComments(task.id).catch(() => []),
     ]);
     const sourceControlKey = path === "pr" ? derivePrChangeKey({ repo, pr }) : null;
     const reviewRounds = deps.store.native
       ? nativeRounds(deps.store, input.captainId, task, verdict, head)
-      : countReviewRounds(verdict, reviewThreadIds, comments, head);
+      : countReviewRounds(verdict, reviewThreadIds, comments, head, persisted);
     return {
       path,
       head,
@@ -1138,18 +1193,43 @@ export function createShipService(provider: ShipDataProvider) {
   return {
     /** Evict any cached live review result for an ask (call on answer/supersede). */
     evict: evictAsk,
+    provider,
+    async verifyTarget(
+      deps: ShipDeps,
+      captain: Pick<Captain, "threadId">,
+      task: TasksTask,
+      head: string,
+      knownRepo?: ShipRepoInfo,
+    ) {
+      const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
+      return classifyShipPath(
+        { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) },
+        captain,
+        task,
+        head,
+        signal,
+        knownRepo,
+      );
+    },
 
     /** Classify the ship path AND capture the immutable snapshot before opening a ship ask. */
     async prepare(
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
-      input: { task: TasksTask; head: string; verdict: ShipVerdict; reason: string | null },
+      input: {
+        task: TasksTask;
+        head: string;
+        verdict: ShipVerdict;
+        reason: string | null;
+        classified?: ClassifiedShip;
+      },
     ): Promise<ShipPrepared> {
       deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) };
       const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       const head = input.head.toLowerCase();
       try {
-        const classified = await classifyShipPath(deps, captain, input.task, head, signal);
+        const classified =
+          input.classified ?? (await classifyShipPath(deps, captain, input.task, head, signal));
         const pathLine =
           classified.path === "pr"
             ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
@@ -1333,6 +1413,8 @@ export function nativeRounds(
   verdict: ShipVerdict,
   head: string,
 ) {
+  const persisted = store.reviewRound(captainId, task.id);
+  if (persisted) return persisted.round;
   if (verdict === "skipped") return 0;
   if (!task.organizationId || !task.teamId)
     refuseClassify("missing issue scope", "refresh the issue");

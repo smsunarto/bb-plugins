@@ -1,3 +1,4 @@
+import { roundsTables } from "./rounds.ts";
 import { cutoverTables } from "./cutover.ts";
 import { journal } from "./journal.ts";
 import { referenceStore } from "./references.ts";
@@ -72,6 +73,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">, override?: boolean) 
     ...asksTables(db, native),
     ...noticesTables(db, native),
     ...issuesTables(db, native),
+    ...roundsTables(db, native),
     ...routinesTables(db),
   };
 }

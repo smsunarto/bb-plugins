@@ -2,6 +2,7 @@ import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test } from "vitest";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import {
+  writeDrive,
   addComment,
   captainSession,
   expectCliOk,
@@ -53,7 +54,13 @@ async function adoptHost() {
     ],
   });
   const { host, captainId, rpc, run, as: cli } = s;
-  host.addThread({ id: "thr_side", status: "idle", title: "Fix the sidebar flicker" });
+  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  host.addThread({
+    id: "thr_side",
+    status: "idle",
+    title: "Fix the sidebar flicker",
+    environmentBranchName: "feature",
+  });
   const adopt = (input: Record<string, unknown>) =>
     rpc<AdoptResult>("adopt", { captainId, threadId: "thr_side", role: "implement", ...input });
   const options = (threadId = "thr_side") =>
@@ -674,8 +681,14 @@ test.each(["same thread", "other thread", "comments"])(
 );
 
 test.each(["implement", "review"])("native new task %s", async (role) => {
-  const { host, adopt, v2 } = await v2Session({ clearCalls: true });
-  host.addThread({ id: "thr_side", status: "idle", title: "Side" });
+  const { host, adopt, v2, captainId } = await v2Session({ clearCalls: true });
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+  host.addThread({
+    environmentBranchName: "feature",
+    id: "thr_side",
+    status: "idle",
+    title: "Side",
+  });
   const result = await adopt(
     "thr_side",
     { kind: "new", projectKey: "BBP", title: "Side" },

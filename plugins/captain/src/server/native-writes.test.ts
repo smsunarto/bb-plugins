@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { previewFile } from "./report-files.ts";
 import { expect, test, vi } from "vitest";
-import { crewSpawns, newCaptain } from "../../test/test-host.ts";
+import { writeDrive, crewSpawns, newCaptain } from "../../test/test-host.ts";
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
@@ -87,6 +87,7 @@ test("lost adoption and attachment replies restore the pending adoption by UUID 
 test("lost report reply survives reload, commits original evidence and delivers once", async () => {
   const { host, v2, dispatch, ok, fail, store, captainId, evidenceOf, reloadAndPass } =
     await setup();
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
   const thread = await dispatch("BBP-3", "Review", ["--base-branch", "feature"]);
   v2.links = [];
   v2.loseReply = true;
@@ -106,7 +107,7 @@ test("lost report reply survives reload, commits original evidence and delivers 
   v2.loseReply = false;
   v2.comments[0]!.body = "Final: forged";
   await ok(["report", "BBP-3", "--body", "Final: second"], thread);
-  expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(2);
+  expect(nativeRounds(after, captainId, v2.tasks[0]!, "passed", "head")).toBe(1);
 });
 
 test("milestone and report require local agreement even with a forged preset, preserve nested files and explicit external null", async () => {

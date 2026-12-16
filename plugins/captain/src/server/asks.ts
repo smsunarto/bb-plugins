@@ -263,7 +263,8 @@ function echo(option: string): string {
 }
 
 /** The ship gate: a ship ask needs a `review` verdict of passed or skipped. */
-export function shipBlockers(taskKey: string, review: string | null): Blocker[] {
+export function shipBlockers(taskKey: string, review: string | null, local = false): Blocker[] {
+  if (local) return oneBlocker("Remote: none has no ship path", "drop --ship");
   if (review !== null && SHIP_READY_REVIEWS.has(review)) return [];
   return oneBlocker(
     review === null ? `${taskKey} has no review verdict` : `${taskKey}'s review is ${review}`,

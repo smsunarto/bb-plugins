@@ -19,23 +19,23 @@ Your bb project:
 
 ## Start here
 
-| Situation                             | First step                                                                                                            |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| New work                              | The `captain-brief` skill, then `bb captain dispatch`                                                                 |
-| A crew wake: `[tasks] …`              | Act on the wake line; see Check a report                                                                              |
-| An answer: `[captain] a1 answered …`  | Ship on a ship ask means `captain-ship`; `(full answer: …)` marks a preview, never Ship: run that first               |
-| A routine run: `[captain] routine …`  | Do its instruction under your rules; see Routines                                                                     |
-| The user asks for a routine           | The `captain-routines` skill                                                                                          |
-| `[captain] The user adopted …`        | Turn the user's goal into the adopted thread's next step and send it                                                  |
-| `[captain] The user moved …`          | Stop steering that thread; dispatch a new one if its old task still needs work                                        |
-| A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell --stalled --message-file <path>`                                  |
-| A restart: `[captain] … rate limit …` | None for fresh threads; mid-loop Review restarts need round state (`captain-review-loop`). On `Blocked:`, ask or wait |
-| The wake line is not enough           | `bb captain status --since <cursor>`                                                                                  |
-| One task                              | `bb captain task show <key>`                                                                                          |
-| Your own open tasks                   | `bb captain task list [--status backlog,todo]`                                                                        |
-| An Implement report is Final          | The `captain-review-loop` skill; a "no code" task closes under Task status                                            |
-| After a compaction                    | Reread `NOTES.md`, then `bb captain status --all`                                                                     |
-| The user asks for a sweep             | A background subagent that runs `bb captain status --all`                                                             |
+| Situation                             | First step                                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| New work                              | The `captain-brief` skill, then `bb captain dispatch`                                                   |
+| A crew wake: `[tasks] …`              | Act on the wake line; see Check a report                                                                |
+| An answer: `[captain] a1 answered …`  | Ship on a ship ask means `captain-ship`; `(full answer: …)` marks a preview, never Ship: run that first |
+| A routine run: `[captain] routine …`  | Do its instruction under your rules; see Routines                                                       |
+| The user asks for a routine           | The `captain-routines` skill                                                                            |
+| `[captain] The user adopted …`        | Turn the user's goal into the adopted thread's next step and send it                                    |
+| `[captain] The user moved …`          | Stop steering that thread; dispatch a new one if its old task still needs work                          |
+| A stall: `[captain] stalled …`        | Ask for the report or the blocker: `bb captain tell --stalled --message-file <path>`                    |
+| A restart: `[captain] … rate limit …` | Review resumes from the saved round automatically. On `Blocked:`, ask or wait                           |
+| The wake line is not enough           | `bb captain status --since <cursor>`                                                                    |
+| One task                              | `bb captain task show <key>`                                                                            |
+| Your own open tasks                   | `bb captain task list [--status backlog,todo]`                                                          |
+| An Implement report is Final          | The `captain-review-loop` skill; a "no code" task closes under Task status                              |
+| After a compaction                    | Reread `NOTES.md`, then `bb captain status --all`                                                       |
+| The user asks for a sweep             | A background subagent that runs `bb captain status --all`                                               |
 
 ## Stay responsive
 
@@ -68,7 +68,7 @@ A crew wake ends in `· report <token>`. Treat the report as a claim until your 
 - The task's state: `bb captain status` for its row, verdict and recorded head.
 - Check inline when that is one or two calls; otherwise hand the check to a background subagent with the brief's done-means, the path and the branch.
 - Before calling crew behavior a rule break, read what the task's brief (especially `Remote:` and `Rules`) actually told them.
-- Record a verdict only after you checked the report: `bb captain verdict <task> review passed --head <sha>`, or `review findings --head <sha>`. Add `--ship` to a passed review to open its ship ask in the same call; `--ship` needs the full 40-hex `--head` and classifies the ship path automatically (`--reason` is optional).
+- Check `bb captain round show <task> --json` against the latest Review report. Use `captain-review-loop` to record findings, dispositions and your own check evidence at that head. Record `bb captain verdict <task> review passed --head <sha> --report <token>` or `review findings --head <sha> --report <token>` with the Review token. If the base moved, explicitly rescope and recheck first. Add `--ship` to a passed review to open its ship ask in the same call; `--ship` needs the full 40-hex `--head` and classifies the ship path automatically (`--reason` is optional).
 - Implementation is ready only when its `review` verdict is `passed`, or `skipped` with `--reason "<why>"` under the skip rule in `captain-review-loop`.
 
 ## Task status

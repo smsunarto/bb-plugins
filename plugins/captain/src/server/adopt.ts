@@ -1,8 +1,10 @@
+import { attachReviewer, dispatchRound, roundSeed } from "./rounds.ts";
 import { repoKey } from "./store/captains.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import { requireTask, type CommandDeps } from "./commands/deps.ts";
 import {
+  findCaptainRepo,
   crewMetadataPayload,
   parseCrewMetadata,
   crewOnTask,
@@ -41,6 +43,7 @@ import {
 export const ADOPT_TASKS_PER_REPO = 100;
 
 export type AdoptFlags = {
+  baseline?: string;
   created?: boolean;
   issue?: string | undefined;
   again: boolean;
@@ -402,6 +405,68 @@ async function hasReviewHistory(
   );
 }
 
+async function adoptedReview(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  thread: Adoptee,
+  flags: AdoptFlags,
+) {
+  const environmentId = thread.environmentId;
+  if (!environmentId)
+    refuseWith("Review thread has no checkout", "choose a thread on the review branch");
+  const env = await withDeadline(
+    (signal) => deps.bb.sdk.environments.get({ environmentId, signal }),
+    SPAWN_SDK_DEADLINE_MS,
+  );
+  const repo = findCaptainRepo(captain, task.key, task.projectId);
+  if (
+    !repo ||
+    thread.projectId !== repo.bbProjectId ||
+    (env.projectId && env.projectId !== repo.bbProjectId)
+  )
+    refuseWith(
+      "Review checkout project mismatch",
+      "choose a thread and checkout from the task's project",
+    );
+  if (!env.branchName || (flags.baseBranch && flags.baseBranch !== env.branchName))
+    refuseWith(
+      "Review checkout branch missing or mismatched",
+      "choose a checkout on the task branch",
+    );
+  return dispatchRound(deps, captain, task, env.branchName, flags.baseline ?? null, [], env.hostId);
+}
+
+async function deliverAdoptionContract(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  thread: Adoptee,
+  role: Role,
+  round: Awaited<ReturnType<typeof adoptedReview>> | null,
+  notes: string[],
+) {
+  const threadId = thread.id;
+  let contract = deps.store.crewRole(threadId)?.contractSent === true ? "sent" : "on first tell";
+  if (contract !== "sent" && isActive(thread.status)) {
+    try {
+      await steerCrew(
+        deps,
+        captain,
+        threadId,
+        adoptionContract(deps, captain, role, task.key) +
+          (round ? "\n\n" + roundSeed(deps, round) : ""),
+      );
+      deps.store.setContractSent(threadId);
+      deps.store.setReportDue(threadId, deps.now());
+      contract = "sent";
+    } catch (error) {
+      notes.push(`contract not sent: ${errorMessage(error)}`);
+    }
+  }
+  return contract;
+}
+
 /**
  * Bring an existing thread into the crew: parent and `stuck`, attached to the
  * task with the role's preset, its role recorded. An active thread gets the
@@ -454,6 +519,7 @@ async function adopt(
     };
   }
 
+  const round = role === "review" ? await adoptedReview(deps, captain, task, thread, flags) : null;
   const source = flags.moveFrom ?? interruptedMove(deps, captain, threadId, task.id);
   await flags.beforeWrite?.(task);
   deps.store.beginAdoption(threadId, captain.threadId, task);
@@ -466,22 +532,15 @@ async function adopt(
   }
   const failed = await attachAndRecordAdoption(deps, captain, task, role, threadId, source);
   if (failed !== null) return failed;
+  if (round) attachReviewer(deps, round, threadId);
   const notes: string[] = [];
   const delegationWarning = flags.created
     ? null
     : await delegateTask(tasksFor(deps.tasks, captain.threadId), task, "app");
-  let contract = deps.store.crewRole(threadId)?.contractSent === true ? "sent" : "on first tell";
-  if (contract !== "sent" && isActive(thread.status)) {
-    try {
-      await steerCrew(deps, captain, threadId, adoptionContract(deps, captain, role, task.key));
-      deps.store.setContractSent(threadId);
-      deps.store.setReportDue(threadId, deps.now());
-      contract = "sent";
-    } catch (error) {
-      notes.push(`contract not sent: ${errorMessage(error)}`);
-    }
-  }
-  const warning = await applyPushLevel(deps.bb, threadId);
+  const [contract, warning] = await Promise.all([
+    deliverAdoptionContract(deps, captain, task, thread, role, round, notes),
+    applyPushLevel(deps.bb, threadId),
+  ]);
   if (warning !== null) notes.push(warning.replace(/^warning:\s*/u, ""));
   return {
     item: crewResultItem(task.key, role, "adopted", {
