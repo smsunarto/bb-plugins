@@ -1,5 +1,5 @@
 import videoPlayerSource, { VIDEO_PLAYER_ETAG } from "@bb-plugins/video-player";
-import { previewThreadVideo, checkThreadVideo } from "./video-source";
+import { previewThreadVideo, createVideoChecker } from "./video-source";
 // Local fork: tool descriptions are loaded from instructions/tools/.
 import { instructionFiles } from "@bb-plugins/instructions";
 // bb-plugin-genui backend. Agents write ```ui and ```app blocks straight into
@@ -326,6 +326,7 @@ export default async function plugin(bb: BbPluginApi) {
   const project = createProjectSource(bb);
   const environments = createEnvironmentsSource(bb.sdk);
   const plugins = createPluginsSource(bb.sdk);
+  const checkThreadVideo = createVideoChecker(bb);
 
   bb.agents.registerTool({
     name: "check_ui",
@@ -346,7 +347,7 @@ export default async function plugin(bb: BbPluginApi) {
               findImage,
               projectReader(project, environments, plugins, ctx.threadId),
               (path) => loadThreadImage(bb, ctx.threadId, path),
-              (path) => checkThreadVideo(bb, ctx.threadId, path),
+              (path) => checkThreadVideo(ctx.threadId, path),
             );
       return { content: [{ type: "text", text: report }], isError: !ok };
     },

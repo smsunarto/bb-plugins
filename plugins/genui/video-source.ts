@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { threadRoots } from "./data-source";
+import { videoContract, type VideoCheck } from "./video-contract";
+import { threadRoots, type ThreadRoots } from "./data-source";
 import { THREAD_STORAGE_PREFIX } from "./core/file-target";
 
 type Lease = { baseUrl: string; expiresAtMs: number };
@@ -12,12 +13,14 @@ const caches = new WeakMap<BbPluginApi, Map<string, Promise<Lease>>>();
 const RENEW_MARGIN_MS = 60_000;
 
 /** Resolve only the thread's workspace/storage. A preview must never expose all of /tmp. */
-export async function previewThreadVideo(
+async function resolveThreadVideo(
   bb: BbPluginApi,
   threadId: string,
   requested: string,
-  renew = false,
-): Promise<VideoUrl> {
+): Promise<
+  | { ok: true; root: NonNullable<ThreadRoots["workspace"]>; file: string }
+  | { ok: false; error: string }
+> {
   try {
     if (!/\.(mp4|webm|mov|ogv)$/i.test(requested))
       return {
@@ -60,7 +63,22 @@ export async function previewThreadVideo(
         error:
           "Video must be in this thread's workspace or storage. Copy the clip into $BB_THREAD_STORAGE on its host.",
       };
-    const { root, file } = found;
+    return { ok: true, ...found };
+  } catch (cause) {
+    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+export async function previewThreadVideo(
+  bb: BbPluginApi,
+  threadId: string,
+  requested: string,
+  renew = false,
+): Promise<VideoUrl> {
+  const source = await resolveThreadVideo(bb, threadId, requested);
+  if (!source.ok) return source;
+  try {
+    const { root, file } = source;
     let cache = caches.get(bb);
     if (!cache) {
       cache = new Map();
@@ -91,24 +109,21 @@ export async function previewThreadVideo(
   }
 }
 
-/** HEAD checks confinement/existence on the owning host without transferring the recording. */
-export async function checkThreadVideo(
-  bb: BbPluginApi,
-  threadId: string,
-  requested: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const source = await previewThreadVideo(bb, threadId, requested);
-  if (!source.ok) return source;
-  try {
-    const response = await fetch(new URL(source.url, bb.server.loopbackBaseUrl), {
-      method: "HEAD",
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    });
-    return response.ok
-      ? { ok: true }
-      : { ok: false, error: `Video could not be read (HTTP ${response.status}).` };
-  } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
-  }
+/** Browser preview URLs require a user session. Validate directly on the owning host. */
+export function createVideoChecker(bb: BbPluginApi) {
+  const host = bb.hosts.experimental_client({ contract: videoContract });
+  return async (threadId: string, requested: string): Promise<VideoCheck> => {
+    const source = await resolveThreadVideo(bb, threadId, requested);
+    if (!source.ok) return source;
+    const { root, file } = source;
+    try {
+      return await host.call(
+        "checkVideo",
+        { rootPath: root.path, file },
+        { hostId: root.hostId, timeoutMs: 15_000 },
+      );
+    } catch (cause) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  };
 }
