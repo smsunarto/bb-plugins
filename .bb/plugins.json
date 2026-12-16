@@ -24,6 +24,10 @@
       "source": "./plugins/devin"
     },
     {
+      "name": "nanocode",
+      "source": "./plugins/nanocode"
+    },
+    {
       "name": "dotfiles",
       "source": "./plugins/dotfiles"
     },

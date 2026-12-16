@@ -89,6 +89,16 @@ const customIcons = new Map<
     },
   ],
   [
+    "nanocode",
+    {
+      name: "Nanocode",
+      // The square and oval from nanocode.xyz/favicon.svg, as a transparent mask.
+      body: '<g fill="none" stroke="currentColor" stroke-width="3"><rect x="3" y="3" width="26" height="26"/><ellipse cx="16" cy="16" rx="6" ry="7.5"/></g>',
+      solid: true,
+      viewBox: "0 0 32 32",
+    },
+  ],
+  [
     "sauce",
     {
       name: "Sauce Live",
