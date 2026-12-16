@@ -20,11 +20,6 @@
 <td align="center"><a href="plugins/agentation/"><b>Agentation</b></a></td>
 <td>Turns a click on any part of bb into a structured annotation an agent can act on.</td>
 </tr>
-<tr>
-<td align="center" width="60"><picture><source media="(prefers-color-scheme: dark)" srcset="plugins/traces/assets/logo-dark.svg" /><img src="plugins/traces/assets/logo.svg" width="40" height="40" alt="" /></picture></td>
-<td align="center"><a href="plugins/traces/"><b>Traces</b></a></td>
-<td>Explore Claude Code and Codex sessions, instructions, and tool activity with keyboard navigation and extensible event renderers.</td>
-</tr>
 </table>
 
 ### Utilities

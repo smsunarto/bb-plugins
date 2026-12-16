@@ -20,10 +20,6 @@
       "source": "./plugins/agent-instructions"
     },
     {
-      "name": "account-pool-plus",
-      "source": "./plugins/account-pool-plus"
-    },
-    {
       "name": "devin",
       "source": "./plugins/devin"
     },
@@ -46,10 +42,6 @@
     {
       "name": "usage-bar",
       "source": "./plugins/usage-bar"
-    },
-    {
-      "name": "traces",
-      "source": "./plugins/traces"
     },
     {
       "name": "vimium",
@@ -78,10 +70,6 @@
     {
       "name": "captain",
       "source": "./plugins/captain"
-    },
-    {
-      "name": "scott-workspace",
-      "source": "./plugins/scott-workspace"
     },
     {
       "name": "linear-agent",

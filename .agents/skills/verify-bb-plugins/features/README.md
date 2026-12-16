@@ -62,7 +62,6 @@ Threads and composer:
 Code and review:
 
 - [Source Control](source-control.md) (`source-control`) covers the branch and PR cards, the review panel, and its guide.
-- [Traces](traces.md) (`traces`) covers the Claude Code and Codex session explorer.
 
 Agents, providers, and automation:
 
@@ -74,5 +73,3 @@ Agents, providers, and automation:
 - [Sauce Live](sauce.md) (`sauce`) covers real-device sessions.
 - [Secrets](scott-secrets.md) (`scott-secrets`) covers credential requests and sudo.
 - [Dotfiles](dotfiles.md) (`dotfiles`) covers the dotfiles source and tracked programs. It stays disabled on the test instance until its repository setting points at a disposable copy.
-
-`plugins/scott-docs` holds only untracked build output; the plugin was removed and has no file.

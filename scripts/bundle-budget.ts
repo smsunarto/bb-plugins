@@ -6,7 +6,6 @@ import { workspacePlugins } from "./plugin-package";
 // Minified JS in decimal kB, before compression. Allow modest growth above
 // the measured build. A single limit applies to both sizes for unsplit apps.
 const limits: Record<string, number | { initial: number; total: number }> = {
-  "account-pool-plus": 380,
   "agent-instructions": { initial: 430, total: 1020 },
   agentation: 590,
   captain: 520,
@@ -19,11 +18,9 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "linear-agent": 230,
   monokai: 70,
   "scott-secrets": 250,
-  "scott-workspace": 740,
   slopcop: 330,
   "source-control": 820,
   "t3-composer": { initial: 860, total: 930 },
-  traces: 380,
   vimium: 65,
 };
 
