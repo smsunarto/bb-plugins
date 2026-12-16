@@ -88,23 +88,27 @@ function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
   return { shared, retry, act, connected, isPending };
 }
 
+function selectionLabel({
+  connected,
+  retry,
+  isPending,
+  shared,
+}: ReturnType<typeof useSelectionSync>) {
+  if (!connected) return "Selection offline";
+  if (retry) return "Couldn't sync selection";
+  if (isPending) return "Syncing selection…";
+  if (!shared) return "Agent can read filter changes";
+  const detail = Object.entries(shared.values)
+    .map(([name, value]) => `${name} = ${String(value)}`)
+    .join(", ");
+  return `Shared with agent · ${detail}`;
+}
+
 function SharedSelection(props: SelectionProps) {
-  const { shared, retry, act, connected, isPending } = useSelectionSync(props);
-  const detail =
-    shared &&
-    Object.entries(shared.values)
-      .map(([name, value]) => `${name} = ${String(value)}`)
-      .join(", ");
+  const sync = useSelectionSync(props);
+  const { shared, retry, act, connected, isPending } = sync;
   const action = retry ? "Retry" : shared ? "Clear" : null;
-  const label = !connected
-    ? "Selection offline"
-    : retry
-      ? "Couldn't sync selection"
-      : isPending
-        ? "Syncing selection…"
-        : detail
-          ? `Shared with agent · ${detail}`
-          : "Agent can read filter changes";
+  const label = selectionLabel(sync);
 
   return (
     <div className="mt-1 flex min-h-6 min-w-0 items-center gap-2 max-md:min-h-11 pointer-coarse:min-h-11">

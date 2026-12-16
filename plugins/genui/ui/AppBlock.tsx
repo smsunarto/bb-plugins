@@ -44,12 +44,6 @@ import { InMessageLine, SentLine } from "./components/inputs";
 import { useAnimationsOff } from "./components/motion";
 
 const CARD = "border-0 bg-transparent p-0";
-/**
- * Full screen on a touch screen, the toolbar's buttons are 44px boxes: they
- * sit 4px apart, so the kit's touch areas (which grow past a small box)
- * would overlap and a tap near one could land on the other.
- */
-const FULL_TOOLBAR_BUTTON = "pointer-coarse:size-11";
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 1400;
 /** How often the streaming preview redraws; the first markup goes at once. */
@@ -444,16 +438,18 @@ function AppFrame({
         <div
           className={cn(
             "z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm transition-opacity duration-150",
-            // Full screen, a row of its own above the app (inside the safe area), so Close never covers the app or sits under the bezel.
+            // Give adjacent buttons real hit areas. On small and touch screens
+            // keep the toolbar in its own row so it can't cover app controls.
+            "max-md:[&_button]:size-11 pointer-coarse:[&_button]:size-11",
             full
               ? "order-first mb-2 self-end"
-              : "absolute right-2 top-2 opacity-0 focus-within:opacity-100 group-hover/app:opacity-100 [@media(hover:none)]:opacity-100",
+              : "ml-auto w-fit max-md:mt-1 pointer-coarse:mt-1 md:pointer-fine:absolute md:pointer-fine:right-2 md:pointer-fine:top-2 md:pointer-fine:opacity-0 focus-within:opacity-100 group-hover/app:opacity-100 [@media(hover:none)]:opacity-100",
           )}
         >
           {/* Full screen, the dialog is in the top layer, above the tooltips' portal, so a native title carries each hint there. */}
           <AppShareButton html={html} target={target} full={full} />
           <span className="inline-flex" title={full ? "Download as HTML" : undefined}>
-            <IconButton label="Download as HTML" onClick={download} className={full ? FULL_TOOLBAR_BUTTON : undefined}>
+            <IconButton label="Download as HTML" onClick={download}>
               <Icon name="Download" aria-hidden />
             </IconButton>
           </span>
@@ -462,7 +458,6 @@ function AppFrame({
               label={full ? "Close full screen" : "Full screen"}
               tooltip={full ? "Close full screen (Esc)" : "Full screen"}
               onClick={() => setFull((shown) => !shown)}
-              className={full ? FULL_TOOLBAR_BUTTON : undefined}
             >
               <Icon name={full ? "X" : "Maximize2"} aria-hidden />
             </IconButton>

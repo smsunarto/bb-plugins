@@ -49,6 +49,47 @@ it("refuses oversized file lists and never starts unrelated checkout discovery",
   expect(harness.inspection.sdk.calls).toHaveLength(0);
 });
 
+it("bounds concurrent reads on the checkout host and stops the queue on failure", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const reads: string[] = [];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "genui",
+    sdk: {
+      threads: {
+        get: async () => ({ id: "one", environment: { path: "/work/repo", hostId: "checkout" } }),
+        storageLocation: async () => ({ storageRootPath: "/storage", hostId: "server" }),
+      },
+      files: {
+        read: async ({ path, hostId }) => {
+          reads.push(`${hostId}:${path}`);
+          if (path.endsWith("0.json")) throw new Error("missing file");
+          await pending;
+          return { path, content: "1", contentEncoding: "utf8", sizeBytes: 1, sha256: "x" };
+        },
+      },
+    },
+  });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const spec = Array.from({ length: 9 }, (_, i) => `Json(Load("${i}.json"))`).join("\n");
+  try {
+    await expect(prepareUi(bb, "one", spec, new AbortController().signal)).rejects.toThrow(
+      "missing file",
+    );
+  } finally {
+    release();
+  }
+  // Let the other two workers finish after the failure.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(reads).toEqual([
+    "checkout:/work/repo/0.json",
+    "checkout:/work/repo/1.json",
+    "checkout:/work/repo/2.json",
+  ]);
+});
+
 // Opt in after building the plugin and installing Playwright's matching
 // chromium-headless-shell. No server, network, user profile or model required.
 const chromiumTest = it.runIf(process.env.GENUI_BROWSER_TESTS === "1");
