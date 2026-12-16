@@ -1,6 +1,9 @@
-import { useRef, type ComponentProps, type ReactNode } from "react";
+import { useState, useRef, type ComponentProps, type ReactNode } from "react";
 import {
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
   DropdownMenuPortal,
   DropdownMenuSubContent,
 } from "@bb-plugins/ui/dropdown-menu";
@@ -32,13 +35,47 @@ export function RailMenuContent({
   );
 }
 
-// A scrolling ancestor would clip nested choices. Position each menu in its own portal.
-export function RailSubContent({ children }: { children: ReactNode }) {
+// The compact sheet renders plain buttons outside Radix's Menu context.
+// Expand the same choices inline there and keep desktop flyouts portalled.
+export function RailSubMenu({
+  label,
+  disabled,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const title = (
+    <span className="max-w-48 truncate" title={label}>
+      {label}
+    </span>
+  );
+  if (useIsCompactViewport())
+    return (
+      <>
+        <DropdownMenuItem
+          disabled={disabled}
+          aria-expanded={open}
+          onSelect={(event) => {
+            event.preventDefault();
+            setOpen((value) => !value);
+          }}
+        >
+          {title}
+        </DropdownMenuItem>
+        {open && <div className="pl-4">{children}</div>}
+      </>
+    );
   return (
-    <DropdownMenuPortal>
-      <DropdownMenuSubContent collisionPadding={4}>
-        <MenuRows>{children}</MenuRows>
-      </DropdownMenuSubContent>
-    </DropdownMenuPortal>
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger disabled={disabled}>{title}</DropdownMenuSubTrigger>
+      <DropdownMenuPortal>
+        <DropdownMenuSubContent className="gtd-rail-menu" collisionPadding={4}>
+          <MenuRows>{children}</MenuRows>
+        </DropdownMenuSubContent>
+      </DropdownMenuPortal>
+    </DropdownMenuSub>
   );
 }

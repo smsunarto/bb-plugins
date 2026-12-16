@@ -24,6 +24,49 @@
   const captains = document.querySelector('section[aria-label="Captains"]');
   const shelved = captains?.querySelector("[data-gtd-shelved-group]");
   if (!pinned || !shelved) throw new Error("Show Pinned, Captains and Shelved");
+  function checkHeader() {
+    const home = document.querySelector('[data-testid="app-nav-rail"] [aria-label="Home"]');
+    const framed = home?.closest("[data-framed]");
+    const shelf = document.querySelector(".gtd-shelf-label");
+    const target = framed
+      ? document.querySelector("[data-sidebar-header-slot] svg.mr-auto")
+      : shelf;
+    if (
+      !home ||
+      !target ||
+      !shelf ||
+      document.querySelector('button[aria-label^="Server ·"],button[aria-label="Threads options"]')
+    )
+      throw new Error("Check rail Home, header and removed buttons");
+    const y = (node) => {
+      const rect = node.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    if (
+      document
+        .elementFromPoint(home.getBoundingClientRect().left + home.offsetWidth / 2, y(home))
+        ?.closest("button") !== home
+    )
+      throw new Error("Home is covered");
+    const gap = shelf.getBoundingClientRect().left - home.getBoundingClientRect().right;
+    const header = { framed: Boolean(framed), home: y(home), target: y(target), gap };
+    if (Math.abs(header.home - header.target) > 0.5 || Math.abs(gap - 16) > 0.5)
+      throw new Error("Header alignment: " + JSON.stringify(header));
+    return header;
+  }
+  const header = checkHeader();
+  function checkFolded(button) {
+    if (button.ariaExpanded !== "false") return;
+    const row = button.closest("[data-sidebar-rename-row]");
+    const copy = (row ?? button).cloneNode(true);
+    if (row) copy.querySelectorAll("[data-gtd-needs-you]").forEach((node) => node.remove());
+    copy
+      .querySelectorAll(
+        '.gtd-shelf-label,.gtd-project-group-name,.gtd-thread-title,.gtd-status-slot,[aria-label$=" workflows"],[aria-label$=" background agents"]',
+      )
+      .forEach((node) => node.remove());
+    if (/\d/.test(copy.textContent)) throw new Error("Collapsed counter on " + button.ariaLabel);
+  }
   const compact = Boolean(pinned.querySelector(".gtd-disclosure-touch"));
   const center = (box) => box.left + box.width / 2;
   const { project, column, threadRoot } = checkColumns();
@@ -215,6 +258,7 @@
         const before = button.ariaExpanded;
         hit.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: x, clientY: y }));
         await new Promise((resolve) => setTimeout(resolve, 300));
+        checkFolded(button);
         if (button.ariaExpanded === before) throw new Error(`${button.ariaLabel} did not toggle`);
       }
     }
@@ -232,6 +276,7 @@
         const before = header.ariaExpanded;
         header.click();
         await new Promise((resolve) => setTimeout(resolve, 300));
+        checkFolded(header);
         if (header.ariaExpanded === before)
           throw new Error(header.textContent + " failed to toggle");
       }
@@ -241,6 +286,7 @@
   const { rows, trailing } = checkRows();
   return {
     geometry,
+    header,
     armClicks: await checkArms(),
     headerClicks: await checkHeaders(),
     hitWidths,

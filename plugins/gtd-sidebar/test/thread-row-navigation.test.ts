@@ -1887,9 +1887,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(rowIds(view.slot), ["a", "b", "c", "d"]);
       fireEvent.click(view.slot.getByRole("button", { name: "One project" }));
       assert.deepEqual(rowIds(view.slot), ["c", "d"]);
-      // The folded count is spoken in words, not as the visible "1 / 2".
+      // The folded count is spoken in words, without a visible counter.
       const one = view.slot.getByRole("button", { name: "One project, 2 threads, 1 needs you" });
-      assert.equal(one.textContent, "One1 / 2");
+      assert.equal(one.textContent, "One");
       // Folding One under Next Action leaves Two open, and the Waiting shelf untouched.
       const waiting = row(view.slot, "d").closest("section");
       assert.equal(waiting?.getAttribute("aria-label"), "Waiting");
@@ -1912,7 +1912,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
       fireEvent.click(view.slot.getByRole("button", { name: "Two project" }));
       const two = view.slot.getByRole("button", { name: "Two project, 2 threads, 2 need you" });
-      assert.equal(two.textContent, "Two2 / 2");
+      assert.equal(two.textContent, "Two");
     });
 
     it("keeps only the project icon when open and folded", () => {
@@ -4243,7 +4243,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ["Pinned", "Captains", "Next Action", "Waiting", "Settled"],
       );
       // Folding the Captains shelf keeps its label bare, names its count to
-      // screen readers, and shows the reused NeedsYouCount cue (3 + 1 = 4).
+      // screen readers, and keeps attention markers on individual rows.
       const toggle = within(captainsRegion).getByRole("button", { name: "Captains" });
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
@@ -4251,11 +4251,14 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(toggle.getAttribute("aria-expanded"), "false");
       assert.equal(toggle.getAttribute("aria-label"), "Captains (3), 4 need you");
       assert.equal(toggle.querySelector(".gtd-shelf-label")?.textContent, "Captains");
-      assert.equal(toggle.querySelector("[data-gtd-needs-you]")?.textContent, "4");
+      assert.equal(toggle.textContent, "Captains");
+      assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
       fireEvent.click(toggle);
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(toggle.textContent, "Captains");
       assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
+      assert.equal(countOf(view.slot, "thr_c1"), "3");
+      assert.equal(countOf(view.slot, "thr_c2"), "1");
       view.setGrouping(false);
       const flat = view.slot.getByRole("region", { name: "Captains" });
       assert.ok(flat.querySelector('[data-sidebar-thread-id="thr_c1"]'));

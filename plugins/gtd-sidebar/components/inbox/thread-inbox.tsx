@@ -27,7 +27,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
-import { NeedsYouCount, ThreadCard } from "./thread-card";
+import { ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import {
   rowActionPlan,
@@ -1763,10 +1763,6 @@ function ShelfHeader({
         )}
       >
         {title}
-        {/* No rule after the label (user feedback on BBP-310): an empty
-            spacer keeps a folded shelf's count at the right edge. */}
-        <span aria-hidden className="flex-1" />
-        {folded ? <NeedsYouCount count={attention} /> : null}
       </button>
     </h2>
   );

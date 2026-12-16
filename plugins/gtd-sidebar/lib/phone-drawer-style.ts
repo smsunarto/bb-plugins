@@ -19,7 +19,25 @@ const reserve = `${drawer} [data-testid="app-sidebar-top-reserve-row"]`;
 const navigationRail = `[data-sidebar-navigation-placement="rail"]:has([data-bb-plugin="gtd-sidebar"] > [data-testid="app-nav-rail"])`;
 const rail = `${drawer} ${navigationRail}`;
 // The host owns the recessed backing behind the navigation slot and Settings.
+// The SDK has no slot for the host rail inset or the framed wrapper's
+// top padding. Share one distance from tile edge to content across both slots.
+const body = `${navigationRail} + [data-testid="nav-rail-sidebar-body"]`;
 const railSurface = `
+  ${body} {
+    --gtd-rail-gap: 16px;
+    --gtd-rail-gutter: 8px;
+    --gtd-content-start: calc(var(--gtd-rail-gap) - var(--gtd-rail-gutter) - var(--gtd-frame-edge, 0px));
+  }
+  [data-framed] ${body} { --gtd-frame-edge: 1px; }
+  [data-framed] ${navigationRail} > div:has(> [data-bb-plugin="gtd-sidebar"]) {
+    padding-top: calc((var(--bb-app-chrome-row-height) - 32px) / 2 - 4px);
+  }
+  @media (pointer: coarse), (max-width: 767px) {
+    ${body} { --gtd-rail-gutter: 2px; }
+  }
+  @media (pointer: coarse) {
+    [data-framed] ${navigationRail} > div:has(> [data-bb-plugin="gtd-sidebar"]) { padding-top: 0; }
+  }
   ${navigationRail},
   ${navigationRail} + [data-testid="nav-rail-sidebar-body"] + div {
     background-color: var(--sidebar);
@@ -45,6 +63,9 @@ const touchDrawer = `
 // The SDK supplies the rail and header contents but not their reserves.
 const slot = '[data-sidebar-header-slot]:has(> [data-bb-plugin="gtd-sidebar"])';
 const compactChrome = `
+  /* Once the reserve is gone the floating opener would intercept Home.
+     Match the dark drawer while open. Closing restores the host control. */
+  ${drawer}:has([data-bb-plugin="gtd-sidebar"] > [data-testid="app-nav-rail"]) ~ ${OPEN_DRAWER} ~ [data-testid="app-sidebar-trigger-overlay"] { visibility: hidden; }
   ${header} { height: auto; }
   ${reserve} > ${slot} { min-height: 0; }
   ${rail} > div[aria-hidden="true"]:first-child:empty { display: none; }
