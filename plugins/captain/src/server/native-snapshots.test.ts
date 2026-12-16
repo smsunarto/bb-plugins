@@ -41,9 +41,11 @@ async function openPair() {
 
 test("four readers share a single fill and poll; a last release stops the delayed host", async () => {
   const { v2, host, captainId, capRpc } = await setup();
+  await host.reload(); // Start cold after plan() populated the workflow cache.
+  v2.calls = [];
   const wait = v2.defer("v2WatchChanges");
   const stops = ["tasks", "activeTasks", "crew", "crewRoster"].map((m) =>
-    host.harness.behavior.experimental_watchRpc(m, { input: { captainId } }),
+    host.currentHarness().behavior.experimental_watchRpc(m, { input: { captainId } }),
   );
   try {
     await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
@@ -92,6 +94,7 @@ test.each(["warming", "rate_limited", "offline", "timeout", "unavailable"] as co
       await vi.advanceTimersByTimeAsync(1);
       expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
       expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+      for (const m of ["v2ListTeams", "v2GetStateMap"]) expect(v2.callsOf(m)).toHaveLength(1);
     }, true);
   },
 );
@@ -697,3 +700,28 @@ test("dispatch listSubtasks accepts stale and warming snapshots cleanly without 
   await dispatch("BBP-4");
   expect(crewSpawns(host)[1]?.["prompt"]).toContain("## Sub-tasks\n\nNone.");
 });
+
+test("unwatched reads reload pages but reuse grants and workflow", async () => {
+  const { v2, snapshots, scope } = await setup();
+  await snapshots.read(scope);
+  v2.tasks[0]!.title = "latest";
+  expect((await snapshots.read(scope)).items[0]?.title).toBe("latest");
+  for (const m of ["v2ListTeams", "v2GetStateMap"]) expect(v2.callsOf(m)).toHaveLength(1);
+});
+
+test.each(["rate_limited", "timeout", "offline", "warming", "unauthorized", "wrong_team"] as const)(
+  "watch recovery after %s rechecks only invalidated bindings",
+  async (code) => {
+    const { v2, snapshots, scope, watchSnap } = await setup();
+    v2.fail("v2WatchChanges", code);
+    await watchSnap(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      v2.overrides.set("v2WatchChanges", () => ({ ...v2.success, kind: "unchanged" }));
+      await vi.advanceTimersByTimeAsync(30000);
+      expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
+      const expected = code === "unauthorized" || code === "wrong_team" ? 2 : 1;
+      for (const m of ["v2ListTeams", "v2GetStateMap"])
+        expect(v2.callsOf(m)).toHaveLength(expected);
+    }, true);
+  },
+);

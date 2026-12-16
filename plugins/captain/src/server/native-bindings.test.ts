@@ -225,3 +225,67 @@ test("validate caches within TTL and invalidates immediately on expiry, binding 
   await binds.validate(scope);
   expect(v2.callsOf("v2ListTeams")).toHaveLength(beforeRepoChange + 1);
 });
+
+async function sharedBindings() {
+  const { v2, host, registry, scope, store } = await v2Session();
+  const captainId = await newCaptain(host, ["--name", "Sibling", "--repo", "bb-plugins"]);
+  const sibling = { captainId, repo: store.captain(captainId)!.repos[0]! };
+  const client = selectTasksClient(host.bb, "v2");
+  const binds = bindings(client, store, registry, () => {});
+  const modes: string[] = [];
+  v2.calls = [];
+  v2.intercept((method, input, next) => {
+    if (method === "v2GetStateMap") modes.push((input as { consistency: string }).consistency);
+    return next();
+  });
+  return { binds, client, v2, registry, scope, sibling, modes, store };
+}
+
+test("Captains share project validation and only share the workflow across projects", async () => {
+  const { binds, v2, registry, scope, sibling, modes, store } = await sharedBindings();
+  v2.teams[0]!.key = "NEW";
+  await Promise.all([binds.validate(scope), binds.validate(sibling)]);
+  await binds.validate(sibling);
+  for (const s of [scope, sibling])
+    expect(store.captain(s.captainId)?.repos[0]?.linearTeamKey).toBe("NEW");
+  expect(v2.callsOf("v2ListTeams")).toHaveLength(1);
+  const other = {
+    ...sibling,
+    repo: { ...sibling.repo, bbProjectId: "proj_rampage", linearTeamKey: "NEW" },
+  };
+  registry.setRepos(sibling.captainId, [other.repo]);
+  v2.projectMaps.set("proj_rampage", { kind: "mapped", teamId: uuid(41) });
+  await expect(binds.validate(other)).rejects.toThrow(/projectMap conflict/u);
+  v2.projectMaps.delete("proj_rampage");
+  await binds.validate(other);
+  await binds.snapshot(scope);
+  expect(modes).toEqual(["snapshot"]);
+  await binds.validate(scope, { fresh: true });
+  expect(modes).toEqual(["snapshot", "fresh"]);
+});
+
+test("repo removal during a shared check fails only the removed Captain", async () => {
+  const { binds, v2, registry, scope, sibling } = await sharedBindings();
+  const first = binds.validate(scope);
+  const second = binds.validate(sibling);
+  registry.setRepos(scope.captainId, []);
+  await expect(first).rejects.toThrow(/repo binding changed/u);
+  await expect(second).resolves.toMatchObject({ teamId: bound.teamId });
+  expect(v2.callsOf("v2ListTeams")).toHaveLength(1);
+});
+
+test.each(["conflict", "invalid_state_map"] as const)(
+  "%s forces one fresh workflow",
+  async (code) => {
+    const { binds, v2, scope, modes, client } = await sharedBindings();
+    await binds.validate(scope);
+    v2.fail("v2GetTask", code);
+    await client.getTask(
+      contract.getTask.input.parse({ ...bound, taskId: uuid(3), consistency: "snapshot" }),
+    );
+    await binds.validate(scope);
+    binds.invalidateSnapshot(scope);
+    await binds.validate(scope);
+    expect(modes).toEqual(["snapshot", "fresh", "snapshot"]);
+  },
+);
