@@ -396,7 +396,9 @@ test("Quit from the menu stops the helper and releases the worker lease", async 
 
 const mac = makeHostResponse({ id: "mac", status: "connected" });
 const poolAccount = {
-  id: "one",
+  // A colon keeps this synthetic account out of the filesystem lookup for
+  // extras. Advancing the fake clock cannot settle a real filesystem read.
+  id: "fixture:one",
   provider: "codex",
   label: "One",
   email: "one@example.com",
@@ -646,8 +648,7 @@ test("unchanged reads only redraw on the heartbeat and Refresh boundaries", asyn
           if (method === "account.refreshUsage") return null;
           reads++;
           if (offline) throw new Error("offline");
-          // A colon keeps this synthetic id out of the filesystem lookup for extras.
-          return [{ ...poolAccount, id: "fixture:one", inFlight }];
+          return [{ ...poolAccount, inFlight }];
         },
       },
     },
