@@ -145,10 +145,8 @@ async function resolveScope(
   const baseRef = target ?? info.defaultBranch;
   if (!baseRef) return fail("missing target branch");
   const targetRepo = info.isFork && info.parent ? info.parent : repo;
-  const [base, head] = await Promise.all([
-    reads.base(targetRepo, baseRef, signal),
-    provider.readBranchHead(repo, branch, signal),
-  ]);
+  const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
+  const head = await provider.readBranchHead(repo, branch, signal);
   return {
     repoInfo: info,
     scope: {
@@ -156,7 +154,7 @@ async function resolveScope(
       targetRepo,
       branch,
       baseRef,
-      baseSha: commit(base, baseRef),
+      baseSha,
       currentSha: commit(head, branch),
     },
   };
@@ -285,11 +283,13 @@ function checkBase(round: Round, s: Scope, key: string) {
       "bb captain round rescope " + key + " --reason <why>",
     );
 }
+const FINAL_BATCH_RE = /^Final:\s+(\d+)\s+findings?\b/iu;
 function hasReviewedHead(round: Round, report: ReturnType<Deps["store"]["latestReviewReport"]>) {
   return (
     report &&
     report.id > round.reportFloor &&
-    report.firstLine?.startsWith("Final:") &&
+    report.firstLine &&
+    FINAL_BATCH_RE.test(report.firstLine) &&
     report.firstLine.toLowerCase().match(/\b[0-9a-f]{40}\b/u)?.[0] === round.currentSha
   );
 }
@@ -367,24 +367,17 @@ const serious = (f: Finding) => f.blocker || /^(critical|high|serious|p[01])$/iu
 function validateBatch(round: Round, head: string, body: string) {
   const heads = body.toLowerCase().match(/\b[0-9a-f]{40}\b/gu);
   if (heads?.[0] !== head) fail("review report head mismatch");
-  const count = Number(/^Final:\s+(\d+)\s+findings?\b/iu.exec(body)?.[1]);
+  const count = Number(FINAL_BATCH_RE.exec(body)?.[1]);
   if (!Number.isInteger(count)) fail("expected Final: N findings at <full SHA>");
   const ids = new Set(body.match(/\bF[0-9]+\b/gu));
   const named = round.findings.filter((f) => ids.has(f.id));
-  const current = named.filter((f) => {
-    const disposition = round.dispositions[f.id];
-    return (
-      (f.reopened ?? f.introduced) === round.round ||
-      (typeof disposition === "object" &&
-        disposition.round === round.round &&
-        disposition.head === head)
-    );
-  });
-  // A batch can also cite a previously fixed ID. Count only current adjudications.
-  const newlyReported = current.filter((f) => (f.reopened ?? f.introduced) === round.round);
+  // An older finding may be named only to confirm its fix.
+  const newlyReported = named.filter(
+    (f) => f.introduced === round.round || f.reopened === round.round,
+  );
   if (round.finalRound && newlyReported.length < count && named.some(serious))
     refuseWith("serious finding reported again in final round", "bb captain ask");
-  if (named.length !== ids.size || current.length < count)
+  if (named.length !== ids.size || newlyReported.length < count)
     refuseWith(
       "record all reported finding IDs first, including reopened findings for this round",
       round.finalRound ? "bb captain ask for a serious new regression" : "bb captain round update",

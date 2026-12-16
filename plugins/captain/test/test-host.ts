@@ -1169,6 +1169,7 @@ const createFakeSdk = (s: FakeHostState): FakeSdk => ({
       const thread = s.threads.get(environmentId.slice(4));
       return {
         id: environmentId,
+        projectId: thread?.projectId ?? "proj_plugins",
         hostId: thread?.environmentHostId ?? MAC_HOST,
         branchName: thread?.environmentBranchName ?? null,
         path: "/repo",
@@ -1194,6 +1195,7 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
     setFolderLimit: (limit: number) => void (s.int.folderLimit = limit),
     addThread: (ov: Partial<Thread> & { id: string }) => {
       const t = makeThread({
+        projectId: "proj_plugins",
         ...(ov.environmentBranchName ? { environmentId: "env_" + ov.id } : {}),
         ...ov,
       });

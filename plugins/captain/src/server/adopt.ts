@@ -4,6 +4,7 @@ import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import type { AdoptInput, AdoptOptions, AdoptResult } from "../contract/rpc.ts";
 import { requireTask, type CommandDeps } from "./commands/deps.ts";
 import {
+  findCaptainRepo,
   crewMetadataPayload,
   parseCrewMetadata,
   crewOnTask,
@@ -418,6 +419,16 @@ async function adoptedReview(
     (signal) => deps.bb.sdk.environments.get({ environmentId, signal }),
     SPAWN_SDK_DEADLINE_MS,
   );
+  const repo = findCaptainRepo(captain, task.key, task.projectId);
+  if (
+    !repo ||
+    thread.projectId !== repo.bbProjectId ||
+    (env.projectId && env.projectId !== repo.bbProjectId)
+  )
+    refuseWith(
+      "Review checkout project mismatch",
+      "choose a thread and checkout from the task's project",
+    );
   if (!env.branchName || (flags.baseBranch && flags.baseBranch !== env.branchName))
     refuseWith(
       "Review checkout branch missing or mismatched",

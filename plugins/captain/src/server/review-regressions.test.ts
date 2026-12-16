@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { checks, finding, H1, H2, key, setup } from "../../test/review-round.ts";
 import {
   captainSession,
+  deferred,
   expectCliOk,
   makeShipProvider,
   writeDrive,
@@ -259,4 +260,174 @@ test("ship classifies once, refreshes only the three tips and refuses a moved PR
     "main",
   ]);
   await s.untouched();
+});
+
+test("a fixed neighbor cannot cover a recurring finding in the batch count", async () => {
+  const s = await setup();
+  await s.report(s.rev, " F1 F2", 2);
+  await s.updateOk({ findings: [finding("F1"), finding("F2")], dispositions: { F1: "fixed" } });
+  s.live.head = H2;
+  expectCliOk(await s.tell());
+  const token = await s.report(s.rev, " F1 regressed, F2 fixed", 1);
+  await s.updateOk({ ...checks, dispositions: { F2: "verified fixed" } });
+  await s.host.reload();
+  expect((await s.pass(token, true)).stderr).toContain("record all reported");
+  await s.untouched();
+  await s.updateOk({ findings: [finding("F1")], dispositions: { F1: "verified" } });
+  expectCliOk(await s.pass(token));
+});
+
+test("a Final without a batch count leaves the previous reviewed head intact", async () => {
+  const s = await setup();
+  await s.report();
+  s.live.head = H2;
+  expectCliOk(await s.tell());
+  expectCliOk(await s.run(["report", key, "--body", "Final: unable to review " + H2], s.rev));
+  s.live.head = H3;
+  expectCliOk(await s.tell());
+  await s.host.reload();
+  expect(s.round().priorSha).toBe(H1);
+  expect(sentTexts(s.host, s.rev).at(-1)).toContain("git diff " + H1 + ".." + H3);
+});
+
+test.each(["thread", "environment"])(
+  "a matching branch in a foreign %s project cannot be adopted",
+  async (mismatch) => {
+    const s = await captainSession({ tasks: [key] });
+    writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+    const id = "thr_other";
+    s.host.addThread({
+      id: "thr_env",
+      projectId: "proj_unrelated",
+      environmentBranchName: "feature",
+    });
+    s.host.addThread({
+      id,
+      status: "idle",
+      projectId: mismatch === "thread" ? "proj_unrelated" : "proj_plugins",
+      environmentId: mismatch === "thread" ? "env_" + id : "env_thr_env",
+      environmentBranchName: "feature",
+    });
+    const result = await s.as([
+      "dispatch",
+      key,
+      "--role",
+      "Review",
+      "--thread",
+      id,
+      "--baseline",
+      "main",
+    ]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr + result.stdout).toContain("project mismatch");
+    expect(s.host.threads.get(id)?.parentThreadId).toBeNull();
+    expect(s.host.server.store.crewRole(id)).toBeNull();
+    expect(s.host.tasks.taskThreads).toHaveLength(0);
+  },
+);
+
+test("a rejected shared base starts no branch reads", async () => {
+  const keys = Array.from({ length: 6 }, (_, i) => "BBPLUGINS-" + (i + 1));
+  const s = await captainSession({ tasks: keys });
+  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  for (const [i, k] of keys.entries())
+    await s.dispatch(k, "Review", ["--base-branch", "feature" + i, "--baseline", "main"]);
+  const read = vi
+    .spyOn(s.host.server.ship.provider, "readBranchHead")
+    .mockRejectedValue(new Error("offline"));
+  const result = await s.as(["tell", ...keys, "--role", "Review", "--message", "recheck"]);
+  expect(result.exitCode).toBe(1);
+  expect(read.mock.calls.map(([, ref]) => ref)).toEqual(["main"]);
+});
+
+test.each(["moved", "closed", "retargeted", "direct"])(
+  "skipped ship rechecks the live tip after capture (%s)",
+  async (change) => {
+    const s = await setup(change === "direct" ? "direct ship" : "yes");
+    if (change === "direct") s.live.pr = false;
+    if (change === "moved" || change === "direct") s.live.move = true;
+    else
+      vi.spyOn(s.host.server.ship.provider, "readPullRequest").mockResolvedValue({
+        number: 1,
+        title: "docs",
+        url: "https://github.com/org/a/pull/1",
+        state: change === "closed" ? "closed" : "open",
+        headSha: H1,
+        baseBranch: change === "retargeted" ? "release" : "main",
+      });
+    const result = await s.as([
+      "verdict",
+      key,
+      "review",
+      "skipped",
+      "--reason",
+      "docs",
+      "--head",
+      H1,
+      "--ship",
+    ]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("moved ship head");
+    await s.untouched();
+  },
+);
+
+test("conflicting duplicate findings reject the whole patch", async () => {
+  const s = await setup();
+  const before = s.round();
+  const result = await s.update({
+    ...checks,
+    finalRound: true,
+    findings: [finding("F1"), { ...finding("F1"), severity: "low", blocker: false }],
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("duplicate finding F1");
+  await s.host.reload();
+  expect(s.round()).toEqual(before);
+});
+
+test("Review tell holds the task guard through delivery and save before queued writers", async () => {
+  const s = await setup();
+  await s.report();
+  s.live.head = H2;
+  const held = deferred(),
+    started = deferred();
+  Object.defineProperty(s.host.threadHolds, "send", {
+    configurable: true,
+    get() {
+      started.resolve();
+      return held.promise;
+    },
+  });
+  const tell = s.tell();
+  await started.promise;
+  const stale = s.update({ acceptedDecisions: ["stale"] });
+  const fresh = s.as([
+    "round",
+    "update",
+    key,
+    "--head",
+    H2,
+    "--data",
+    JSON.stringify({ acceptedDecisions: ["keep"] }),
+  ]);
+  const rescope = s.as(["round", "rescope", key, "--reason", "same scope"]);
+  try {
+    await sleep(20);
+    expect(s.round()).toMatchObject({ currentSha: H1, acceptedDecisions: [] });
+  } finally {
+    held.resolve();
+  }
+  expectCliOk(await tell);
+  expect((await stale).stderr).toContain("review head mismatch");
+  expectCliOk(await fresh);
+  expectCliOk(await rescope);
+  expect(sentTexts(s.host, s.rev).at(-1)).toContain(H2);
+  await s.host.reload();
+  expect(s.round()).toMatchObject({
+    round: 2,
+    priorSha: H1,
+    currentSha: H2,
+    acceptedDecisions: ["keep"],
+  });
 });

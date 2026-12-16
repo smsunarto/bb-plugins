@@ -738,6 +738,32 @@ async function unreadOwners(
 
 type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
 const isOpenPr = (pr: ShipPullRequest) => pr.state === "open" || pr.state === "draft";
+/** A skipped review has no round callback to recheck the target after capture. */
+export async function verifySkippedTip(
+  provider: ShipDataProvider,
+  target: ClassifiedShip,
+  head: string,
+) {
+  const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
+  const moved = () =>
+    refuseWith("missing or moved ship head", "verify the current commit and target branch");
+  if (target.path === "direct") {
+    const live = await provider.readBranchHead(target.repo, target.crewBranch, signal);
+    if (live?.toLowerCase() !== head) moved();
+    return;
+  }
+  const pr = await provider.readPullRequest(target.repo, target.pr.number, signal);
+  if (
+    !pr ||
+    !isOpenPr(pr) ||
+    pr.number !== target.pr.number ||
+    pr.headSha?.toLowerCase() !== head ||
+    pr.baseBranch !== target.targetBranch ||
+    parseRepoFromPrUrl(pr.url)?.repo.toLowerCase() !== target.repo.toLowerCase()
+  )
+    moved();
+}
+
 function refuseClassify(why: string, fix: string): never {
   refuseWith(`cannot classify ship path: ${why}`, fix);
 }

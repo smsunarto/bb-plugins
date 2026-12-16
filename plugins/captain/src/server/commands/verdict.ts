@@ -25,7 +25,7 @@ import {
   VERDICT_FIELDS,
   type VerdictField,
 } from "../roles.ts";
-import type { ShipPrepared } from "../ship-data.ts";
+import { verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 
@@ -117,6 +117,7 @@ async function prepareShipAsk(
   if (!prepared.ok) throw new Refusal(prepared.blockers);
   if (verdict === "skipped" && prepared.summary.headMoved)
     throw new Refusal([{ reason: "ship head moved", fix: "verify the current commit" }]);
+  if (verdict === "skipped") await verifySkippedTip(deps.ship.provider, prepared.classified, head);
   return { existing: null, prepared };
 }
 

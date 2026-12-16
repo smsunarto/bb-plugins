@@ -42,6 +42,14 @@ const patch = z.strictObject({
   finalRound: z.boolean().optional(),
   checkEvidence: z.array(text).optional(),
 });
+function requireUniqueFindings(findings: readonly { id: string }[]) {
+  const ids = new Set<string>();
+  for (const { id } of findings) {
+    if (ids.has(id))
+      refuseWith("duplicate finding " + id, "include each finding only once per update");
+    ids.add(id);
+  }
+}
 function applyPatch(r: Round, json: string) {
   let data: unknown;
   try {
@@ -56,6 +64,7 @@ function applyPatch(r: Round, json: string) {
     refuseWith("invalid round data", "pass --data with valid JSON per captain-review-loop");
   const { findings, dispositions, acceptedDecisions, fixtureRefs, checkEvidence, finalRound } =
     p.data;
+  requireUniqueFindings(findings ?? []);
   const known = new Map(r.findings.map((f) => [f.id, f]));
   for (const f of findings ?? []) {
     const prior = known.get(f.id);
@@ -94,23 +103,26 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
     run: ({ positionals, options }, ctx) =>
       runCaptainCommand(deps, "captain round " + action, ctx, options, async ({ captain }) => {
         const t = await requireTask(deps, captain, positionals.task, options.issue);
-        let r = deps.store.reviewRound(captain.threadId, t.id);
-        if (!r) refuseWith("missing review round", "dispatch Review first");
-        if (action === "rescope") {
-          const reason = options.reason?.trim();
-          if (!reason) refuseWith("missing rescope reason", "pass --reason");
-          const next = await advanceRound(deps, captain, t, r, reason);
-          if (next !== r) r = deps.store.saveRound(next, deps.now());
-        } else if (action === "update") {
-          if (options.head?.toLowerCase() !== r.currentSha)
-            refuseWith("review head mismatch", "pass --head " + r.currentSha);
-          applyPatch(r, options.data ?? "");
-          r = deps.store.saveRound(r, deps.now());
-        }
-        return render(
-          [{ id: t.key, ok: true, state: action, detail: JSON.stringify(r), data: r }],
-          options.json,
-        );
+        const execute = async () => {
+          let r = deps.store.reviewRound(captain.threadId, t.id);
+          if (!r) refuseWith("missing review round", "dispatch Review first");
+          if (action === "rescope") {
+            const reason = options.reason?.trim();
+            if (!reason) refuseWith("missing rescope reason", "pass --reason");
+            const next = await advanceRound(deps, captain, t, r, reason);
+            if (next !== r) r = deps.store.saveRound(next, deps.now());
+          } else if (action === "update") {
+            if (options.head?.toLowerCase() !== r.currentSha)
+              refuseWith("review head mismatch", "pass --head " + r.currentSha);
+            applyPatch(r, options.data ?? "");
+            r = deps.store.saveRound(r, deps.now());
+          }
+          return render(
+            [{ id: t.key, ok: true, state: action, detail: JSON.stringify(r), data: r }],
+            options.json,
+          );
+        };
+        return action === "show" ? execute() : deps.taskGuard(deps.store.taskRef(t), execute);
       }),
   });
 }

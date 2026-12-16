@@ -168,16 +168,13 @@ export function tellCommand(deps: CommandDeps) {
         const reads = scopeReads(deps, captain);
         const outcomes = await mapLimit(chosen, 4, async (member): Promise<Item> => {
           try {
-            return await tellMember(
-              deps,
-              captain,
-              member,
-              text,
-              rule,
-              catalog,
-              options.final,
-              reads,
-            );
+            const send = () =>
+              tellMember(deps, captain, member, text, rule, catalog, options.final, reads);
+            const task = member.rows[0]?.task;
+            // Hold the same lock as round writers until the delivered seed is saved.
+            return await (task && member.role === "review" && !rule
+              ? deps.taskGuard(deps.store.taskRef(task), send)
+              : send());
           } catch (error) {
             if (chosen.length === 1) throw error;
             return error instanceof Refusal
