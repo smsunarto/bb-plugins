@@ -10,6 +10,7 @@ import {
   useBbNavigate,
   useComposer,
   useSdk,
+  useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import {
   useCallback,
@@ -63,6 +64,7 @@ import {
   openThreadForm,
   secretTitle,
   useReopen,
+  usePageVisible,
   useSessionState,
   useFormPollOwner,
   useSplitLayoutReader,
@@ -187,6 +189,116 @@ export function NeedsYouBanner() {
   return scope.kind === "thread" ? <CaptainGate threadId={scope.threadId} /> : null;
 }
 
+function MaintenanceBanner() {
+  const status = useCaptainQuery("maintenanceStatus", NO_INPUT);
+  const d = status.data;
+  const { refetch } = status;
+  const visible = usePageVisible();
+  const connected = useRealtimeConnectionState() === "connected";
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    const restored = !wasVisible.current && visible;
+    wasVisible.current = visible;
+    if (!visible || !connected) return;
+    // BB invalidates live queries on reconnect. A visibility change alone needs a fresh read.
+    if (restored) void refetch();
+    const timer = window.setInterval(() => void refetch(), 30000);
+    return () => window.clearInterval(timer);
+  }, [refetch, visible, connected]);
+  return (
+    <section
+      data-bb-plugin="captain"
+      className="flex max-h-[52dvh] min-w-0 flex-col gap-1 overflow-y-auto px-3 py-2 text-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
+      <strong className="shrink-0 truncate">Captain maintenance is on</strong>
+      {status.error && (
+        <p data-captain-prose="" role="alert">
+          Status unavailable. Check maintenance status in the CLI.
+        </p>
+      )}
+      {d?.enabled && (
+        <>
+          <p data-captain-prose="" className="[overflow-wrap:anywhere]">
+            {d.actor} · {d.at !== null && new Date(d.at).toISOString()} ·{" "}
+            {d.reason || "No reason given"}
+          </p>
+          <p data-captain-prose="">Blocked: {d.blocked}</p>
+          <p data-captain-prose="">Recovery: {d.stage}</p>
+          <p data-captain-prose="">
+            Rollback: {d.rollback}. {d.warning}
+          </p>
+          <p data-captain-prose="">{d.operator}</p>
+          {d.decisions
+            .filter((row) => row.state === "open" || row.state === "expired")
+            .map((row) => (
+              <DecisionControls key={row.id} row={row} closed={d.rollback === "closed"} />
+            ))}
+        </>
+      )}
+    </section>
+  );
+}
+
+function DecisionControls({
+  row,
+  closed,
+}: {
+  row: import("../contract/rpc.ts").RecoveryDecision;
+  closed: boolean;
+}) {
+  const mutation = useCaptainMutation("answerMaintenance");
+  const [message, setMessage] = useState("");
+  const [locked, setLocked] = useState(false);
+  const [expired, setExpired] = useState(() => row.expiresAt <= Date.now());
+  useEffect(() => {
+    const timer = setTimeout(() => setExpired(true), Math.max(0, row.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [row.expiresAt]);
+  const blocked = closed && row.action === "rollback";
+  const expiry = `${expired || row.state === "expired" ? "Expired" : "Expires"} ${new Date(row.expiresAt).toISOString()}${blocked ? " · Rollback closed" : ""}`;
+  async function answer(choice: "approved" | "rejected") {
+    setLocked(true);
+    setMessage("Recording…");
+    try {
+      const { id, incident, head, action, expiresAt } = row;
+      await mutation.mutate({ id, incident, head, action, expiresAt, answer: choice });
+      setMessage("Decision " + choice);
+    } catch (error) {
+      setLocked(false);
+      setMessage(error instanceof Error ? error.message : "Check maintenance status");
+    }
+  }
+  return (
+    <div className="flex shrink-0 flex-col gap-1 border-t py-2">
+      <p data-captain-prose="" className="break-all">
+        Operator decision · {row.incident} · {row.action} · {row.head}
+      </p>
+      <span className="truncate" title={expiry}>
+        {expiry}
+      </span>
+      {message && (
+        <output className="truncate" title={message}>
+          {message}
+        </output>
+      )}
+      <div className="flex gap-2">
+        {(["approved", "rejected"] as const).map((choice) => (
+          <Button
+            key={choice}
+            variant="outline"
+            className="min-h-11 min-w-11 truncate"
+            disabled={
+              locked || expired || row.state === "expired" || (blocked && choice === "approved")
+            }
+            onClick={() => void answer(choice)}
+          >
+            {choice === "approved" ? "Approve" : "Reject"}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
 function CaptainGate({ threadId }: { threadId: string }) {
   const captains = useCaptainQuery("captains", NO_INPUT);
   const captainsLoading = captains.data === undefined && captains.error === null;
@@ -202,14 +314,7 @@ function CaptainGate({ threadId }: { threadId: string }) {
   }, [clear, isCaptain, layout]);
   return (
     <>
-      {isCaptain && captains.data?.maintenance && (
-        <output
-          className="block truncate px-3 py-1 text-sm font-medium"
-          title="Captain maintenance is on"
-        >
-          Captain maintenance is on
-        </output>
-      )}
+      {isCaptain && captains.data?.maintenance && <MaintenanceBanner />}
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
       {isCaptain === true ? (
         <Banner key={threadId} captainId={threadId} layoutCache={{ layout, save, heightRef }} />

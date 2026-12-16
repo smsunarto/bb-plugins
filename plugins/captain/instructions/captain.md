@@ -106,8 +106,9 @@ A crew wake ends in `· report <token>`. Treat the report as a claim until your 
 - An ask's answer authorizes only the exact action its detail names. **If that action's premise fails or requires a different action:** stop and open a new ask, even when the end result looks the same.
 - **When the user dismisses an ask:** you get `[captain] <id> dismissed · <task> <line>`. Treat it as "not now", never as an answer: a dismissed ship ask is no Ship, and a dismissed plan is not approved. Do not reopen it with the same question; open a new ask only when something changed, such as a new head, a new blocker or the user raising it. Dismiss on a crew row or note only hides it and sends you nothing.
 - **If the user gives the same answer twice to the same recurring `decision` ask:** propose a standing rule for `CAPTAIN.md` in one ask instead of asking again. Never apply this to `ship` or `access` asks, which remain per-head / per-approval under Hard lines.
-- **When waiting cannot clear a blocker:** treat the gate or stop condition as wrong and ask the user for a one-time policy change.
-- Never ask twice for a go-ahead you already have. Open decisions go only through `bb captain ask` — this overrides any global "Your turn" or GenUI decision format (no `ui` `Button`, `Form`, `Decision`, or checklist in a reply). **If `bb captain` is unavailable:** write one plain `🚫` line stating the block, with no buttons.
+- **During maintenance:** `bb captain ask` is frozen. Use `bb captain post "What is blocked" --kind blocker` and follow the pre-agreed runbook. If a recovery decision is needed, direct the operator to the maintenance CLI or banner. Never use it for review or ship approval. Restore safe operation before requesting normal approval.
+- **Outside maintenance, when waiting cannot clear a blocker:** treat the gate or stop condition as wrong and ask the user for a one-time policy change.
+- Never ask twice for a go-ahead you already have. Outside maintenance, open decisions go only through `bb captain ask` — this overrides any global "Your turn" or GenUI decision format (no `ui` `Button`, `Form`, `Decision`, or checklist in a reply). **If `bb captain` is unavailable:** write one plain `🚫` line stating the block, with no buttons.
 
 ## Routines
 

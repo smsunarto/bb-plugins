@@ -374,6 +374,39 @@ test("existing native-only evidence locks rollback even after deletion", async (
   sql.exec("DELETE FROM task_owners WHERE task_id IS NULL");
   await out("switch", "rollback window closed", "--mode", "v1");
 });
+test("repeating maintenance on preserves the missed schedule boundary", async () => {
+  const { host, freeze, db } = await fixture();
+  await freeze(true);
+  await fireRoutine(host);
+  const pending = () => db().missedSchedules(host.server.store.maintenance().at);
+  const missed = pending();
+  expect(missed).toHaveLength(1);
+  host.setNow(host.now() + 5000);
+  await freeze(true);
+  expect(pending()).toEqual(missed);
+});
+
+test("schedule catch-up reconciles a lost acknowledgement without another wake", async () => {
+  const f = await fixture();
+  const { host, freeze, run, ok } = f;
+  await freeze(true);
+  await fireRoutine(host);
+  await cycleRollback(f);
+  await abortOn(
+    host,
+    "UPDATE OF ack_at ON cutover_recoveries WHEN NEW.kind LIKE 'routine:%'",
+    "lost",
+    async () => expect((await run("recover")).exitCode).not.toBe(0),
+  );
+  const count = host.sent.length;
+  await host.reload();
+  expect(host.server.store.cutover.pendingRecovery().recoveries).toBe(1);
+  expect(host.server.store.cutover.missedSchedules()).toHaveLength(0);
+  await ok("recover");
+  await ok("recover");
+  expect(host.server.store.cutover.pendingRecovery().recoveries).toBe(0);
+  expect(host.sent).toHaveLength(count);
+});
 test("schedule catch-up reconciles a lost run insert past the first page", async () => {
   const f = await fixture();
   const { host, captainId, freeze, run, ok } = f;

@@ -64,6 +64,12 @@ export function cutoverTables(db: Database) {
   let busy = false;
   return {
     state,
+    pendingRecovery: () =>
+      get<{ reports: number; answers: number; recoveries: number }>(`SELECT
+    (SELECT count(*) FROM crew_reports WHERE delivery_state='pending') reports,
+    (SELECT count(*) FROM asks WHERE answer IS NOT NULL AND (answer_delivered_at IS NULL OR id IN (SELECT id FROM held_answer_comments))) answers,
+    (SELECT count(*) FROM cutover_recoveries WHERE ack_at IS NULL) recoveries`)!,
+
     close,
     busy: () => busy,
     async exclusive<T>(fn: () => Promise<T>) {
@@ -120,12 +126,13 @@ export function cutoverTables(db: Database) {
       run("UPDATE routines SET instruction=? WHERE id=?", [value, id]),
     // The latest skipped schedule represents one catch-up, however many ticks were missed.
     // A successful later run (including a normal scheduled fire) consumes it.
-    missedSchedules: () =>
-      all<{ id: string; automationId: string; captainId: string; missedRunId: number }>(`
+    missedSchedules: (currentFreeze: number | null = null) =>
+      all<{ id: string; automationId: string; captainId: string; missedRunId: number }>(
+        `
         WITH missed AS (
           SELECT routine_id,MAX(id) AS missedRunId FROM routine_runs
           WHERE trigger='schedule' AND reason='Captain maintenance'
-            AND at >= (SELECT freeze_at FROM cutover_state) GROUP BY routine_id
+            AND at >= COALESCE((SELECT freeze_at FROM cutover_state),?) GROUP BY routine_id
         )
         SELECT r.id,r.automation_id automationId,r.captain_id captainId,missedRunId
         FROM routines r JOIN missed ON missed.routine_id=r.id
@@ -134,7 +141,9 @@ export function cutoverTables(db: Database) {
         AND NOT EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
             AND later.id>missedRunId AND later.status IN ('sent','queued'))
         AND NOT EXISTS (SELECT 1 FROM cutover_recoveries
-            WHERE thread_id=r.captain_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`),
+            WHERE thread_id=r.captain_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`,
+        [currentFreeze],
+      ),
     bindings: () =>
       all<{
         captain: string;
@@ -202,6 +211,19 @@ export function cutoverTables(db: Database) {
 
 function recoveries({ run, get }: ReturnType<typeof sqlOps>) {
   return {
+    // A sent or queued run consumes a missed tick even if the process died before ack.
+    ackConsumedSchedules: () =>
+      run(
+        `UPDATE cutover_recoveries SET ack_at=?
+      WHERE ack_at IS NULL AND kind GLOB 'routine:*' AND EXISTS (
+        SELECT 1 FROM routines r JOIN routine_runs missed ON missed.routine_id=r.id
+        WHERE r.captain_id=cutover_recoveries.thread_id
+          AND cutover_recoveries.kind='routine:'||r.id||':'||missed.id
+          AND EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
+            AND later.id>missed.id AND later.status IN ('sent','queued'))
+      )`,
+        [Date.now()],
+      ),
     recovery: (id: string, kind: string) =>
       get<{ message: string; ack_at: number | null; after_seq: number; prior_queued: string }>(
         "SELECT message,ack_at,after_seq,prior_queued FROM cutover_recoveries WHERE thread_id=? AND kind=?",

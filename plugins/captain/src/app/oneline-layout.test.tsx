@@ -987,3 +987,64 @@ describe("ship ask placeholders reserve the loaded height", () => {
     },
   );
 });
+
+test.each([390, 1280])(
+  "maintenance decision headings and controls stay on one line at %ipx",
+  async (width) => {
+    const incident = "INC-" + "x".repeat(76);
+    const html = await capture(
+      renderBanner(
+        {},
+        {
+          captains: () => ({ ids: [F.CAPTAIN], maintenance: true }),
+          maintenanceStatus: () => ({
+            enabled: true,
+            actor: "operator".repeat(12),
+            at: 1,
+            reason:
+              "Reconcile held reports before restoring the scheduled recovery workflow. ".repeat(3),
+            blocked: "Task writes and frozen RPCs",
+            stage: "frozen",
+            rollback: "closed",
+            warning: "Rollback closed",
+            operator: "Operator CLI",
+            pending: { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 },
+            decisions: [
+              {
+                id: crypto.randomUUID(),
+                incident,
+                head: "a".repeat(40),
+                action: "rollback",
+                expiresAt: Date.now() + 60000,
+                state: "open",
+              },
+            ],
+          }),
+        },
+      ),
+      () => shows(incident),
+    );
+    const style = (await compileCss(html)) + CONTROLS_CSS + TOUCH_TYPE;
+    await withRenderedPage(
+      {
+        viewport: { width, height: 844 },
+        touch: width === 390,
+        html: pageHtml(style, html, Math.min(width - 32, 728)),
+      },
+      async (page) => {
+        const section = page.locator("section[data-bb-plugin=captain]");
+        expect(await section.getByRole("button").allTextContents()).toEqual(["Approve", "Reject"]);
+        expect(await section.locator("strong").innerText()).toBe("Captain maintenance is on");
+        expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        const report = await page.evaluate<OnelineReport>(
+          onelineProbeScript('document.querySelector("section[data-bb-plugin=captain]")'),
+        );
+        expect(report.checked).toBeGreaterThanOrEqual(4);
+        expect(report.wrapped).toEqual([]);
+        expect(report.overflowing).toEqual([]);
+        expect(report.hardCut).toEqual([]);
+        expect(report.clipped.filter((item) => !item.reachable)).toEqual([]);
+      },
+    );
+  },
+);

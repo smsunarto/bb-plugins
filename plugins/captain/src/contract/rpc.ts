@@ -351,6 +351,46 @@ const captainTasksOutput = z
   })
   .strict();
 
+export const recoveryScope = z
+  .object({
+    incident: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u),
+    action: z.enum(["resume-cutover", "rollback"]),
+    head: z.string().regex(/^[a-f0-9]{40}$/u),
+    expiresAt: z.number().int().positive().max(8640000000000000),
+  })
+  .strict();
+export const recoveryAnswer = recoveryScope.extend({
+  id: z.string().uuid(),
+  answer: z.enum(["approved", "rejected"]),
+});
+export type RecoveryAnswer = z.infer<typeof recoveryAnswer>;
+const maintenanceStatusSchema = z.object({
+  enabled: z.boolean(),
+  actor: z.string().nullable(),
+  reason: z.string().nullable(),
+  at: z.number().nullable(),
+  blocked: z.string(),
+  operator: z.string(),
+  stage: z.string(),
+  rollback: z.enum(["closed", "local-unclosed"]),
+  warning: z.string(),
+  pending: z.object({
+    reports: z.number(),
+    answers: z.number(),
+    recoveries: z.number(),
+    missedSchedules: z.number(),
+  }),
+  decisions: z.array(
+    recoveryScope.extend({
+      id: z.string(),
+      state: z.enum(["open", "approved", "rejected", "cancelled", "expired"]),
+    }),
+  ),
+});
+export type MaintenanceStatus = z.infer<typeof maintenanceStatusSchema>;
+
+export type RecoveryDecision = MaintenanceStatus["decisions"][number];
+
 export const captainContract = defineRpcContract({
   /** Each dispatched role's model ladder, as Captain settings edit it. */
   ladders: {
@@ -365,6 +405,12 @@ export const captainContract = defineRpcContract({
     input: z.object({ role: z.enum(LADDER_ROLES), rungs: ladderSchema.nullable() }).strict(),
     output: roleLadderSchema,
   },
+  maintenanceStatus: {
+    input: noInput,
+    output: maintenanceStatusSchema,
+    tags: () => [CAPTAINS_TAG],
+  },
+  answerMaintenance: { input: recoveryAnswer, output: z.object({ ok: z.boolean() }) },
   /** Every live Captain's thread id: one shared read that tells the banner where to render. */
   captains: {
     input: noInput,
