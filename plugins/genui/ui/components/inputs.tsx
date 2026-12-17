@@ -41,12 +41,6 @@ export const ROW_TARGET = "max-md:after:absolute max-md:after:inset-0 max-md:aft
 export const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
-/** Text field and dropdown share one compact field shape. */
-export const FIELD = cn(
-  "h-8 w-full min-w-0 rounded-md border border-border bg-background text-[13px] text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-shadow duration-150",
-  FOCUS_RING,
-);
-
 /** The small caption above a control. */
 export const CAPTION = "text-xs leading-5 text-muted-foreground";
 

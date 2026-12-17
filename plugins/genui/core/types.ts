@@ -43,10 +43,6 @@ export interface FunctionValue {
   call(args: readonly Value[]): { readonly value: Value; readonly error: string | null };
 }
 
-export function isFunctionValue(value: unknown): value is FunctionValue {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "function" && "call" in value && typeof value.call === "function";
-}
-
 /**
  * One evaluated catalog component: `type` names its catalog entry and `props`
  * is what the evaluator built from that entry (PropsOf<type>), so a node whose
