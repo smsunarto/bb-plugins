@@ -1,3 +1,4 @@
+import { ExpandButton, useViewer } from "./viewer";
 import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 import { persistedStore } from "../reservedHeight";
 import { createElement, useEffect, useRef, useState, type CSSProperties } from "react";
@@ -78,6 +79,11 @@ function VideoFile({
   const consecutiveFailures = useRef(0);
   const resume = useRef<{ time: number; playing: boolean } | null>(null);
   const image = useImageUrl(poster);
+  const { preview, viewer } = useViewer(
+    image.status === "ready"
+      ? [{ url: image.url, alt: caption ? `${caption} poster` : "Video poster", caption: null }]
+      : [],
+  );
 
   useEffect(() => {
     let active = true;
@@ -146,7 +152,7 @@ function VideoFile({
     );
 
   return (
-    <figure className="m-0 flex min-w-0 flex-col gap-2">
+    <figure className="relative m-0 flex min-w-0 flex-col gap-2">
       {playback.status === "loading" ? (
         <output
           style={{ aspectRatio: size === null ? "16 / 9" : `${size[0]} / ${size[1]}` }}
@@ -220,6 +226,14 @@ function VideoFile({
           ),
         )
       )}
+      {image.status === "ready" && playback.status === "ready" ? (
+        <ExpandButton
+          label="View video poster"
+          onOpen={(button) => preview(0, button)}
+          className="right-2 top-2"
+        />
+      ) : null}
+      {viewer}
       {caption === null ? null : (
         <figcaption className="text-xs text-muted-foreground">{caption}</figcaption>
       )}

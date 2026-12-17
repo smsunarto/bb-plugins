@@ -303,7 +303,7 @@ function ImageEvidence({ evidence, order }: { evidence: Extract<Evidence, { kind
             type="button"
             aria-label={`View ${caption} full size`}
             onClick={(event) => open(event.currentTarget)}
-            className={cn("flex size-full cursor-zoom-in items-center justify-center", FOCUS_RING)}
+            className={cn("flex size-full cursor-pointer hover:brightness-110 items-center justify-center", FOCUS_RING)}
           >
             <img src={image.url} alt={caption} decoding="async" className="block h-full w-auto max-w-full object-contain" />
           </button>

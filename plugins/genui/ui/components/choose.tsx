@@ -82,7 +82,7 @@ function OptionPicture({ src, picture }: { src: string; picture: ImageState }) {
           onLoad={() => setDecoded({ url, ok: true })}
           onError={() => setDecoded({ url, ok: false })}
           className={cn(
-            "absolute inset-0 size-full object-cover transition-opacity duration-300 motion-reduce:transition-none",
+            "absolute inset-0 size-full object-cover hover:brightness-110 transition-opacity duration-300 motion-reduce:transition-none",
             result?.ok ? "opacity-100" : "opacity-0",
           )}
         />
@@ -143,7 +143,10 @@ function OptionCard({
         role={multiple ? "checkbox" : "radio"}
         aria-checked={checked}
         tabIndex={tabIndex}
-        onClick={onSelect}
+        onClick={(event) => {
+          if (event.target instanceof HTMLImageElement) view(event.currentTarget);
+          else onSelect();
+        }}
         {...keepTyping}
         className={cn(
           "relative flex min-w-0 flex-1 cursor-pointer touch-manipulation flex-col overflow-hidden rounded-lg border bg-background text-left transition-[border-color,box-shadow,background-color] duration-150 motion-reduce:transition-none",
