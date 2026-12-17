@@ -1,3 +1,4 @@
+import { PresetPicker } from "./preset-picker";
 import { type RefObject, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -31,6 +32,7 @@ export default function Popup({
   sheet,
   draftKey,
   seed,
+  restoring,
   editorRef,
   closing,
   dismiss: beginExit,
@@ -39,6 +41,7 @@ export default function Popup({
   sheet: boolean;
   draftKey: string;
   seed: ComposerSelection;
+  restoring: boolean;
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
@@ -164,7 +167,8 @@ export default function Popup({
         className="max-h-[92dvh] max-w-3xl gap-2 max-md:[&_[data-promptbox-action-row]_button]:min-h-11! max-md:[&_[data-promptbox-action-row]_button]:min-w-11! overflow-y-auto p-3 shadow-xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <div className="flex min-w-0 items-center justify-between pl-1">
-          <DialogTitle className="truncate text-sm font-medium">New thread</DialogTitle>
+          <DialogTitle className="sr-only">New thread</DialogTitle>
+          <PresetPicker disabled={sending || closing} restoring={restoring} />
           <DialogClose
             disabled={sending}
             aria-label="Close"

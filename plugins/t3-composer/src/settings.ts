@@ -1,0 +1,22 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { defaults, presetSetting } from "./new-thread/presets";
+import { PROMPT_SUGGESTIONS_SETTING_KEY } from "./prompt-suggestion/contract";
+
+export function defineComposerSettings(bb: BbPluginApi) {
+  return bb.settings.define({
+    [presetSetting]: {
+      type: "string",
+      label: "New thread presets",
+      description:
+        "Three presets as JSON. Set id, label, icon and optional projectId, hostId, environmentProviderId, providerId, model, reasoningLevel and permissionMode.",
+      default: JSON.stringify(defaults),
+    },
+    [PROMPT_SUGGESTIONS_SETTING_KEY]: {
+      type: "boolean",
+      label: "Suggest next prompt",
+      description:
+        "Show a predicted next message in the empty composer after a completed turn. Press Tab to accept or Escape to dismiss. Runs a stateless `claude -p --model haiku` call on your Claude plan.",
+      default: false,
+    },
+  });
+}

@@ -11,6 +11,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   );
   registerStarredModels(bb);
   bb.rpc.register(newThreadContract, {
+    async presetTargets() {
+      const [projects, hosts] = await Promise.all([bb.sdk.projects.list(), bb.sdk.hosts.list()]);
+      return { projects: projects.map((p) => p.id), hosts: hosts.map((h) => h.id) };
+    },
     async startThread(request) {
       const thread = await bb.sdk.threads.spawn({ ...request, visibility: "visible" });
       return { threadId: thread.id };

@@ -1531,6 +1531,13 @@
   );
 }
 
+/* Keep the preset destination and its environment visible together. */
+@media (width >= 48rem) {
+  [data-t3-new-thread] [data-new-thread-footer] button[data-state][data-promptbox-project-control] {
+    max-width: 45%;
+  }
+}
+
 /* Leave the touch target beside the project picker for Monokai's clear action. */
 @media (width < 48rem) {
   [data-t3-new-thread]
