@@ -22,6 +22,7 @@ export async function setup(remote = "yes") {
     head: H1,
     base: "b".repeat(40),
     pr: true,
+    prHead: "",
     repo: "org/a",
     pushed: true,
     move: false,
@@ -34,7 +35,7 @@ export async function setup(remote = "yes") {
           url: "https://github.com/" + live.repo + "/pull/1",
           state: "draft" as const,
           baseBranch: "main",
-          headSha: live.head,
+          headSha: live.prHead || live.head,
         }
       : null;
   const s = await captainSession({
@@ -83,6 +84,7 @@ export async function setup(remote = "yes") {
       "-m",
       "feature",
     );
+    live.base = git("rev-parse", "main");
     live.head = git("rev-parse", "HEAD");
     live.pr = live.pushed = false;
     host.projectSources.set(host.server.registry.get(captainId)!.repos[0]!.bbProjectId, [

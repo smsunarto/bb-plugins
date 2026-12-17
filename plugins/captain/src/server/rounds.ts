@@ -48,13 +48,7 @@ async function checkReviewerHost(deps: Deps, round: Round) {
     fail("Remote: none requires the Review checkout to run on the server host");
 }
 
-async function localScope(
-  deps: Deps,
-  projectId: string,
-  branch: string,
-  target: string | null,
-  hostId: string | null,
-) {
+async function localCheckout(deps: Deps, projectId: string, hostId: string | null) {
   const [{ primaryHostId }, p] = await Promise.all([
     deps.bb.sdk.system.config(),
     deps.bb.sdk.projects.get({ projectId }),
@@ -63,9 +57,24 @@ async function localScope(
     return fail("Remote: none requires the Review checkout to run on the server host");
   const source = p.sources?.find((s) => s.hostId === primaryHostId);
   if (!source?.path) return fail("Remote: none requires a checkout on the server host");
+  return {
+    repo: "local:" + projectId + ":" + source.path,
+    path: source.path,
+    hostId: source.hostId,
+  };
+}
+
+async function localScope(
+  deps: Deps,
+  projectId: string,
+  branch: string,
+  target: string | null,
+  hostId: string | null,
+) {
+  const checkout = await localCheckout(deps, projectId, hostId);
   const baseRef =
     target ??
-    (await deps.bb.sdk.projects.branches({ projectId: p.id, hostId: source.hostId }))
+    (await deps.bb.sdk.projects.branches({ projectId, hostId: checkout.hostId }))
       .defaultWorktreeBaseBranch;
   if (!baseRef || !isSafeRef(baseRef)) return fail("missing local review baseline");
   const rev = async (ref: string) =>
@@ -74,12 +83,12 @@ async function localScope(
         await promisify(execFile)(
           "git",
           ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
-          { cwd: source.path, timeout: 10000 },
+          { cwd: checkout.path, timeout: 10000 },
         )
       ).stdout.trim(),
       ref,
     );
-  const repo = "local:" + projectId + ":" + source.path;
+  const { repo } = checkout;
   return {
     repo,
     targetRepo: repo,
@@ -148,6 +157,7 @@ async function resolveScope(
   const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
   const head = await provider.readBranchHead(repo, branch, signal);
   return {
+    projectId: project.bbProjectId,
     repoInfo: info,
     scope: {
       repo,
@@ -393,6 +403,14 @@ function requirePassEvidence(round: Round) {
   if (open.length) fail("unresolved blockers: " + open.map((f) => f.id).join(", "));
   if (!round.checkEvidence.length) fail("missing Captain check evidence");
 }
+async function stagePromotion(deps: Deps, saved: Round, scope: Scope, remoteProjectId?: string) {
+  if (!remoteProjectId || !saved.repo.startsWith("local:")) return saved;
+  const checkout = await localCheckout(deps, remoteProjectId, saved.hostId);
+  if (saved.repo !== checkout.repo || saved.targetRepo !== checkout.repo) fail("mismatched repo");
+  // Keep the reviewed refs and commits for comparison with the remote and PR.
+  return { ...saved, repo: scope.repo, targetRepo: scope.targetRepo };
+}
+
 /** Validate before any ship preparation. The returned commit callback rechecks the
  * captured target and saves the citation only if both observed versions still match. */
 export async function verifyRound(
@@ -403,17 +421,19 @@ export async function verifyRound(
   passed: boolean,
   token?: string,
 ) {
-  const round = deps.store.reviewRound(captain.threadId, task.id);
-  if (!round) return fail("missing review round");
-  if (isLocalReview(task)) await checkReviewerHost(deps, round);
-  const { scope, repoInfo } = await resolveScope(
+  const saved = deps.store.reviewRound(captain.threadId, task.id);
+  if (!saved) return fail("missing review round");
+  if (isLocalReview(task)) await checkReviewerHost(deps, saved);
+  const { scope, repoInfo, projectId } = await resolveScope(
     deps,
     captain,
     task,
-    round.branch,
-    round.standaloneBaseline,
-    round.hostId,
+    saved.branch,
+    saved.standaloneBaseline,
+    saved.hostId,
   );
+  const round = await stagePromotion(deps, saved, scope, passed ? projectId : undefined);
+  const promoting = round.repo !== saved.repo;
   checkBase(round, scope, task.key);
   if (head !== round.currentSha || head !== scope.currentSha) return fail("review head moved");
   const role = deps.store.crewRole(round.reviewerThreadId);
@@ -439,17 +459,17 @@ export async function verifyRound(
   return {
     classified,
     commit: async (ship?: { prepared: Extract<ShipPrepared, { ok: true }> | null } | null) => {
-      if (ship && classified) {
-        if (ship.prepared?.summary.headMoved) fail("review head moved");
+      if ((ship || promoting) && classified) {
+        if (ship?.prepared?.summary.headMoved) fail("review head moved");
         await verifyLiveTips(deps, task, round, classified);
       }
       if (
-        deps.store.reviewRound(captain.threadId, task.id, round.repo)?.version !== round.version ||
+        deps.store.reviewRound(captain.threadId, task.id)?.version !== round.version ||
         deps.store.latestReviewReport(captain.threadId, task.id, round.reviewerThreadId)?.id !==
           report.id
       )
         fail("round or report changed");
-      if (round.sourceReportToken !== report.token)
+      if (promoting || round.sourceReportToken !== report.token)
         deps.store.saveRound(
           { ...round, sourceReportToken: report.token!, sourceReportCommentId: report.commentId },
           deps.now(),

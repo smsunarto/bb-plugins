@@ -90,6 +90,63 @@ test("local commit needs neither PR nor push", async () => {
   expectCliOk(await s.pass(token));
   expect(s.task.status).toBe("in_review");
 });
+test("a local pass promotes once when the reviewed commits reach a draft PR", async () => {
+  const s = await setup("none");
+  await s.updateOk(checks);
+  const token = await s.report();
+  expectCliOk(await s.pass(token));
+  const local = s.round();
+  s.live.pushed = s.live.pr = true;
+  s.task.description = "Target branch: main\nRemote: yes";
+  expectCliOk(await s.pass(token, true));
+  await s.host.reload();
+  expect(s.round()).toEqual({
+    ...local,
+    repo: "org/a",
+    targetRepo: "org/a",
+    version: local.version + 1,
+    updatedAt: expect.any(Number),
+  });
+  expectCliOk(await s.pass(token, true));
+  expect(s.store().asksOf(s.captainId)).toHaveLength(1);
+  expect(s.store().ask("a1")?.head).toBe(local.currentSha);
+  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/b");
+  s.live.repo = "org/b";
+  expect((await s.pass(token, true)).stderr).toContain("mismatched repo");
+});
+
+test("promotion refuses checkout, branch, base and PR mismatches without consuming the report", async () => {
+  const s = await setup("none");
+  await s.updateOk(checks);
+  const token = await s.report();
+  const local = s.round();
+  s.task.description = "Target branch: main\nRemote: yes";
+  s.live.pushed = s.live.pr = true;
+  const published = { ...s.live };
+  for (const change of [
+    { pushed: false },
+    { head: H2 },
+    { base: H2 },
+    { prHead: H2 },
+    { repo: "org/b" },
+    { pr: false },
+    { move: true },
+  ]) {
+    Object.assign(s.live, published, change);
+    expect((await s.pass(token, true, local.currentSha)).exitCode).toBe(1);
+    await s.untouched();
+    expect(s.round()).toEqual(local);
+  }
+  Object.assign(s.live, published);
+  const sources = [...s.host.projectSources.values()][0]!;
+  const original = sources[0]!;
+  sources[0] = { ...original, path: original.path + "/other" };
+  expect((await s.pass(token, true)).stderr).toContain("mismatched repo");
+  await s.untouched();
+  expect(s.round()).toEqual(local);
+  sources[0] = original;
+  expectCliOk(await s.pass(token, true));
+});
 test("ship races refuse before writing, replacement supersedes and exact retry reuses", async () => {
   const s = await setup();
   await s.updateOk(checks);
