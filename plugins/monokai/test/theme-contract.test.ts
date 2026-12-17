@@ -58,6 +58,16 @@ describe("bb Monokai stylesheet guardrails", () => {
     expect(hovered).toBeCloseTo(alpha(roleValues["layer.active"]), 2);
   });
 
+  test("limits only inline-vis frames to assistant prose width", () => {
+    const overrides = styleRules(theme).filter((rule) =>
+      rule.body.includes("--md-wide-block-max:"),
+    );
+    expect(overrides.map((rule) => rule.selector)).toEqual([
+      '.dark [data-message-column="assistant"] [data-bb-plugin="inline-vis"] > [data-wide-block="fill"]',
+    ]);
+    expect(overrides[0]?.body).toContain("--md-wide-block-max: 100% !important");
+  });
+
   test("leaves bb's scroll floor container unpadded", () => {
     // bb sizes the timeline's scroll floor to its container's full height, so
     // block padding there adds scroll past the stream and lifts the composer.

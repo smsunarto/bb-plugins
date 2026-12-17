@@ -3665,6 +3665,13 @@ diffs-container {
   font-style: normal;
 }
 
+/* Keep inline-vis frames aligned with assistant prose. Override bb's
+ * inline measurement so the width and negative end margin agree even
+ * during a panel resize. GenUI apps also use fill and need the breakout. */
+.dark [data-message-column="assistant"] [data-bb-plugin="inline-vis"] > [data-wide-block="fill"] {
+  --md-wide-block-max: 100% !important;
+}
+
 /* A table's breakout wrapper takes the block gap. The start-offset variables
  * above put the table at the column edge: bb 0.51 marks the wrapper only by
  * its inline style; 0.52 renders it as a [data-wide-block]. */
