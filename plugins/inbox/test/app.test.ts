@@ -71,3 +71,13 @@ test("toggle one, select all, cancel and reselect", async () => {
   fireEvent.click(slot.getByText("Cancel"));
   expect(slot.queryByText("1 selected")).toBeNull();
 });
+
+test("Later stays available without deferred rows and participates in tab navigation", async () => {
+  const { slot, root, key } = await mount();
+  fireEvent.click(slot.getByTitle("In progress"));
+  key("Tab");
+  expect(slot.getByTitle("Later").getAttribute("aria-pressed")).toBe("true");
+  expect(root.textContent).toContain("Nothing is waiting for later.");
+  key("Tab");
+  expect(slot.getByTitle("Closed").getAttribute("aria-pressed")).toBe("true");
+});

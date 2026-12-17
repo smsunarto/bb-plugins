@@ -6,7 +6,6 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { Input } from "@bb-plugins/ui/input";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { readMoves, writeMoves, undoMoves, editPrefix, refreshEdits, type Undo } from "./storage";
 import {
   experimental_useSidebarThreads,
@@ -115,7 +114,7 @@ function useInbox(pane = true) {
       });
     return [...rows("Agents", a ?? [], state, now), ...items];
   }, [a, g, state, now, extra, pane]);
-  return { queries, all, now, rpc, state };
+  return { queries, all, now, rpc };
 }
 function useBadge() {
   useEffect(() => {
@@ -337,7 +336,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, now, rpc, state } = useInbox();
+  const { queries, all, now, rpc } = useInbox();
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -358,11 +357,6 @@ function useView() {
     () => filterRows(all, tab, source, priority, received, sort, now),
     [all, tab, source, priority, received, sort, now],
   );
-  const visibleTabs = useMemo(
-    () => tabs.filter((t) => t !== "Later" || all.some((r) => r.tab === t)),
-    [all],
-  );
-  if (!visibleTabs.includes(tab)) setTab("Needs you");
   const show = useCallback((key: string) => {
     setFocus(key);
     open(true);
@@ -398,7 +392,6 @@ function useView() {
   return {
     queries,
     all,
-    state,
     navigate,
     rpc,
     tab,
@@ -432,7 +425,6 @@ function useView() {
     current,
     index,
     active,
-    visibleTabs,
     show,
     toggle,
     reset,
@@ -574,7 +566,6 @@ function useKeys(view: View, actions: Actions) {
     list,
     select,
     reset,
-    visibleTabs,
     undo,
     setSource,
     setPriority,
@@ -625,7 +616,7 @@ function useKeys(view: View, actions: Actions) {
     if (timestamp() > prefix.current) return false;
     prefix.current = 0;
     const dest = tabs[["i", "p", "l", "e"].indexOf(k)];
-    if (!dest || !visibleTabs.includes(dest)) return false;
+    if (!dest) return false;
     reset();
     setTab(dest);
     return true;
@@ -639,8 +630,8 @@ function useKeys(view: View, actions: Actions) {
       else select([]);
     } else if (k === "tab" && !detail && !menu && e.target === root.current) {
       reset();
-      const n = visibleTabs.length;
-      setTab(visibleTabs[(visibleTabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + n) % n]!);
+      const n = tabs.length;
+      setTab(tabs[(tabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + n) % n]!);
     } else if (k === "u" || k === "z") restore();
     else return undefined;
     return true;
@@ -860,31 +851,9 @@ type Popup = ReturnType<typeof menuFor>;
 
 function TabCount({ count }: { count: number }) {
   return (
-    <span className="min-w-[2ch] shrink-0 text-xs md:min-w-[3ch] tabular-nums text-muted-foreground">
+    <span className="min-w-[3ch] shrink-0 text-xs tabular-nums text-muted-foreground">
       {count ? count.toLocaleString() : null}
     </span>
-  );
-}
-
-function InboxSkeleton() {
-  return (
-    <div aria-hidden="true">
-      {["w-2/3", "w-1/2", "w-3/4"].map((width) => (
-        <div key={width} className="flex min-h-11 items-center">
-          <div className="grid size-11 shrink-0 place-items-center">
-            <Skeleton className="size-4 rounded-full motion-reduce:animate-none" />
-          </div>
-          <div className="flex flex-1 flex-col py-2 @2xl:flex-row @2xl:gap-4">
-            <div className="flex h-[1lh] items-center @2xl:basis-1/5">
-              <Skeleton className="h-3 w-24 motion-reduce:animate-none" />
-            </div>
-            <div className="flex h-[1lh] items-center @2xl:flex-1">
-              <Skeleton className={`h-3 motion-reduce:animate-none ${width}`} />
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -966,7 +935,6 @@ function ThreadDetail({
 }
 function Threads({ view, actions, popup }: { view: View; actions: Actions; popup: Popup }) {
   const {
-    visibleTabs,
     tab,
     setTab,
     all,
@@ -988,21 +956,15 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
   const { restore, move, done } = actions;
   const selected = new Set(active);
   const relevant = queries.filter((_, index) => source === "All" || source === sources[index]);
-  // Later comes only from local moves. Reserve its slot until the source confirms the row.
-  const reserveLater =
-    !visibleTabs.includes("Later") &&
-    queries.some((q) => q.isPending) &&
-    Object.values(view.state).some((move) => move.tab === "Later");
   const waiting = list.length === 0 && relevant.some((q) => q.isPending);
   return (
     <>
       <nav className="mb-1 flex shrink-0 flex-col justify-between gap-1 border-b border-border py-1 @3xl:flex-row @3xl:items-center">
-        <header className="flex min-h-11 min-w-0 items-center gap-1">
-          {(reserveLater ? tabs : visibleTabs).map((t) => (
+        <header className="flex min-h-11 min-w-0 items-center md:gap-1">
+          {tabs.map((t) => (
             <Button
               key={t}
-              disabled={reserveLater && t === "Later"}
-              className="disabled:invisible relative min-w-0 shrink! gap-1! bg-transparent! px-1! text-muted-foreground hover:text-foreground aria-pressed:text-foreground aria-pressed:after:absolute aria-pressed:after:inset-x-1 aria-pressed:after:bottom-0 aria-pressed:after:h-px aria-pressed:after:bg-foreground md:px-2!"
+              className="relative min-w-0 shrink! gap-0.5! bg-transparent! px-0.5! md:gap-1! text-muted-foreground hover:text-foreground aria-pressed:text-foreground md:px-2!"
               variant="ghost"
               title={t}
               aria-pressed={tab === t}
@@ -1012,6 +974,12 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               }}
             >
               <span className="truncate">{t}</span>
+              {tab === t && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-1 bottom-0 h-px bg-foreground"
+                />
+              )}
               <TabCount count={all.filter((r) => r.tab === t).length} />
             </Button>
           ))}
@@ -1034,7 +1002,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               {s !== "All" && <SourceGlyph source={s} />}
               <span className={s === "All" ? "truncate" : "sr-only"}>{s}</span>
               {s !== "All" && (
-                <span className="min-w-[2ch] shrink-0 text-xs md:min-w-[3ch] tabular-nums text-muted-foreground">
+                <span className="min-w-[3ch] shrink-0 text-xs tabular-nums text-muted-foreground">
                   {queries[index - 1]?.isSuccess
                     ? group.filter((r) => r.source === s).length.toLocaleString()
                     : "–"}
@@ -1056,7 +1024,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1"
         aria-busy={waiting}
       >
-        {tab === "In progress" && (
+        {!waiting && tab === "In progress" && (
           <Button
             variant="ghost"
             onClick={() => {
@@ -1067,7 +1035,6 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
           </Button>
         )}
-        {waiting && <InboxSkeleton />}
         {!list.length && relevant.every((q) => q.isSuccess) && (
           <EmptyState
             icon="Inbox"
