@@ -6,7 +6,11 @@ HTMLElement.prototype.scrollIntoView ??= () => {};
 const { fireEvent, cleanup, waitFor } = await import("@testing-library/react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const app = await loadPluginApp(() => import("../src/app"));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem("inbox:edit:GitHub:First");
+  localStorage.removeItem("inbox:edit:GitHub:gone");
+});
 function renderInbox(panel = app.navPanels[0]!, ready = Promise.resolve()) {
   return renderSlot(
     panel,
@@ -31,29 +35,44 @@ function renderInbox(panel = app.navPanels[0]!, ready = Promise.resolve()) {
   );
 }
 
-test("an expired move keeps Later hidden during a cold load and after the response", async () => {
-  const name = "inbox:edit:GitHub:First";
-  localStorage.setItem(name, JSON.stringify({ tab: "Later", moved: Date.now() - 86400000 }));
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
+for (const scenario of ["missing", "present", "none", "expired"]) {
+  const title =
+    scenario === "none"
+      ? "g l is a no-op on populated Needs you when Later is hidden"
+      : `Later visibility and g l follow confirmed rows (${scenario})`;
+  test(title, async () => {
+    const id = scenario === "missing" ? "gone" : "First";
+    if (scenario !== "none") {
+      const moved = Date.now() - (scenario === "expired" ? 90000000 : 0);
+      localStorage.setItem("inbox:edit:GitHub:" + id, JSON.stringify({ tab: "Later", moved }));
+    }
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      // Isolate the query cache so each case begins with an unresolved source.
+      const entry = `../src/app.tsx?${scenario}`;
+      const cold = await loadPluginApp(() => import(entry));
+      const slot = renderInbox(cold.navPanels[0]!, pending);
+      const root = await slot.findByRole("application");
+      expect(root.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
+      expect(slot.queryByTitle("Later")).toBeNull();
+      release();
+      await slot.findByText("Second");
+      expect(Boolean(slot.queryByTitle("Later"))).toBe(scenario === "present");
+      const before = localStorage.getItem("inbox:edit:GitHub:First");
+      fireEvent.keyDown(root, { key: "g" });
+      fireEvent.keyDown(root, { key: "l" });
+      expect(localStorage.getItem("inbox:edit:GitHub:First")).toBe(before);
+      const destination = scenario === "present" ? "Later" : "Needs you";
+      expect(slot.getByTitle(destination).getAttribute("aria-pressed")).toBe("true");
+      expect(slot.getByText("First")).toBeTruthy();
+    } finally {
+      release();
+    }
   });
-  try {
-    // Load a separate module so the shared query cache cannot satisfy this cold request.
-    const coldEntry = "../src/app.tsx?cold";
-    const cold = await loadPluginApp(() => import(coldEntry));
-    const slot = renderInbox(cold.navPanels[0]!, pending);
-    const root = await slot.findByRole("application");
-    expect(root.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
-    expect(slot.queryByTitle("Later")).toBeNull();
-    release();
-    await slot.findByText("First");
-    expect(slot.queryByTitle("Later")).toBeNull();
-  } finally {
-    release();
-    localStorage.removeItem(name);
-  }
-});
+}
 
 async function mount() {
   const slot = renderInbox();

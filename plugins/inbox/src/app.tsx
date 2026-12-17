@@ -29,7 +29,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import type { contract } from "./server";
 import {
   age,
-  effectiveTab,
   levels,
   rows,
   selectedRow,
@@ -115,7 +114,7 @@ function useInbox(pane = true) {
       });
     return [...rows("Agents", a ?? [], state, now), ...items];
   }, [a, g, state, now, extra, pane]);
-  return { queries, all, now, rpc, state };
+  return { queries, all, now, rpc };
 }
 function useBadge() {
   useEffect(() => {
@@ -337,7 +336,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, now, rpc, state } = useInbox();
+  const { queries, all, now, rpc } = useInbox();
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -358,14 +357,11 @@ function useView() {
     () => filterRows(all, tab, source, priority, received, sort, now),
     [all, tab, source, priority, received, sort, now],
   );
-  // Local moves are available before either source returns its rows.
-  const visibleTabs = useMemo<readonly Tab[]>(() => {
-    for (const key in state) {
-      if (effectiveTab(state[key], now) === "Later") return tabs;
-    }
-    return tabs.filter((t) => t !== "Later");
-  }, [state, now]);
-  if (tab === "Later" && !visibleTabs.includes(tab)) setTab("Needs you");
+  const visibleTabs = useMemo(
+    () => tabs.filter((t) => t !== "Later" || all.some((r) => r.tab === t)),
+    [all],
+  );
+  if (!visibleTabs.includes(tab)) setTab("Needs you");
   const show = useCallback((key: string) => {
     setFocus(key);
     open(true);
@@ -627,7 +623,9 @@ function useKeys(view: View, actions: Actions) {
     if (timestamp() > prefix.current) return false;
     prefix.current = 0;
     const dest = tabs[["i", "p", "l", "e"].indexOf(k)];
-    if (!dest || !visibleTabs.includes(dest)) return false;
+    if (!dest) return false;
+    // Consume g l even when Later is hidden, or l would defer the focused row.
+    if (!visibleTabs.includes(dest)) return true;
     reset();
     setTab(dest);
     return true;
