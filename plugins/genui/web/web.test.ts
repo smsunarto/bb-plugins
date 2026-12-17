@@ -1,3 +1,4 @@
+import { imageByteLimit, MAX_REMOTE_IMAGE_BYTES } from "./lookups";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { CACHE_MIGRATIONS, WebCache } from "./cache";
@@ -63,6 +64,7 @@ describe("pickImage", () => {
     const response = { query: { pages: [page(3, {}), page(1, { mime: "image/png" }), page(2, { width: 300 })] } };
     expect(pickImage(response)).toEqual({
       url: "https://upload.wikimedia.org/t/3.jpg",
+      originalUrl: "https://upload.wikimedia.org/o/3.jpg",
       width: 1280,
       height: 960,
       title: "Photo 3",
@@ -167,6 +169,7 @@ describe("findWikiPhoto", () => {
       ok: true,
       photo: {
         url: rendition(500),
+        originalUrl: ORIGINAL,
         width: 500,
         height: 477,
         title: "Torre Belém April 2009-4a",
@@ -267,4 +270,11 @@ describe("WebCache", () => {
     expect(cache.get("d")).not.toBeNull();
     expect(cache.size()).toBeLessThanOrEqual(4_000 * 0.8);
   });
+});
+
+it("keeps the higher transfer limit specific to Commons originals", () => {
+  const base = "https://upload.wikimedia.org/wikipedia/commons/";
+  expect(imageByteLimit(base + "6/65/Tower.jpg")).toBe(20 * 1024 * 1024);
+  expect(imageByteLimit(base + "thumb/6/65/Tower.jpg/500px-Tower.jpg")).toBe(MAX_REMOTE_IMAGE_BYTES);
+  expect(imageByteLimit("https://example.com/wikipedia/commons/6/65/Tower.jpg")).toBe(MAX_REMOTE_IMAGE_BYTES);
 });

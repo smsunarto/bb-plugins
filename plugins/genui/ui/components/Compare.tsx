@@ -518,7 +518,7 @@ interface StageProps {
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
-function Stage(props: StageProps) {
+export function Stage(props: StageProps) {
   const { mode, reference, candidate, referenceImage, candidateImage, referenceSize, candidateSize, diff, view, setView, wipe, setWipe } = props;
   const [frame, width] = useWidth<HTMLDivElement>();
   const stage = useRef<HTMLDivElement>(null);
@@ -902,7 +902,10 @@ function Stage(props: StageProps) {
           <IconButton
             label="Open full screen"
             disabled={referenceImage.status !== "ready" && candidateImage.status !== "ready"}
-            onClick={(event) => open(0, event.currentTarget)}
+            onClick={(event) => {
+              cancelPreview();
+              open(0, event.currentTarget);
+            }}
           >
             <Icon name="Maximize2" aria-hidden className="size-3.5" />
           </IconButton>

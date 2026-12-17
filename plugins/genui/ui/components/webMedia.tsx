@@ -56,7 +56,7 @@ export function Credit({ image, compact = false, className }: { image: FoundImag
 
 const SKELETON = "motion-reduce:animate-none";
 const FRAME = "relative block w-full overflow-hidden rounded-lg border border-border bg-surface-recessed";
-const ZOOM_BUTTON =
+export const ZOOM_BUTTON =
   "block w-full cursor-pointer hover:brightness-110 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 /** A picture filling its box (cropped to it, or whole with `contain`), faded in once decoded. */
@@ -134,7 +134,7 @@ export function ImageSearch({ props }: { props: Props }) {
   const url = image.status === "ready" ? image.url : null;
   const credit = found?.ok ? found.image : null;
   const { preview: open, viewer } = useViewer(
-    url === null || credit === null ? [] : [{ url, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
+    url === null || credit === null ? [] : [{ url, originalUrl: credit.originalUrl, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
   );
 
   if (query === "") return <ErrorLine message="ImageSearch needs a description to search for" />;
@@ -309,7 +309,8 @@ export function Gallery({ props }: { props: Props }) {
       report = (state: TileState) =>
         setStates((previous) => {
           const before = previous.get(index);
-          if (before?.status === state.status && (state.status !== "ready" || (before.status === "ready" && before.view.url === state.view.url && before.view.credit === state.view.credit))) {
+          if (before?.status === state.status && (state.status !== "ready" || (before.status === "ready" && before.view.url === state.view.url && before.view.credit === state.view.credit &&
+              before.view.alt === state.view.alt && before.view.caption === state.view.caption))) {
             return previous;
           }
           return new Map(previous).set(index, state);
@@ -328,6 +329,7 @@ export function Gallery({ props }: { props: Props }) {
     views.map(({ index, view: { url, alt, caption, credit } }): Viewable => ({
       id: index,
       url,
+      originalUrl: credit?.originalUrl,
       alt: alt || `Gallery image ${index + 1}`,
       caption,
       credit: credit === null ? undefined : <Credit image={credit} className={VIEWER_CREDIT} />,

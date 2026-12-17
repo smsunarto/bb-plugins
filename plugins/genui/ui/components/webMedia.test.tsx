@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ImageSearch } from "./webMedia";
+import { Gallery, ImageSearch } from "./webMedia";
 import { useImageSearch } from "../webLookups";
 import { useImageUrl } from "./media";
 
+const loadImage = Object.assign(vi.fn(), { peek: () => null });
+vi.mock("./motion", async (original) => ({
+  ...(await original<typeof import("./motion")>()),
+  useEntrance: () => null,
+}));
+vi.mock("../runtime", async (original) => ({
+  ...(await original<typeof import("../runtime")>()),
+  useUiRuntime: () => ({ loadImage: Object.assign(loadImage, { size: () => null }) }),
+}));
 vi.mock("../webLookups", () => ({ useImageSearch: vi.fn() }));
 vi.mock("./media", async (original) => ({
   ...(await original<typeof import("./media")>()),
@@ -12,6 +21,13 @@ vi.mock("./media", async (original) => ({
 }));
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   UrlLink: "a",
+  experimental_ImageLightbox: ({
+    imageAlt,
+    imageSrc,
+  }: {
+    imageAlt: string;
+    imageSrc: string | null;
+  }) => <output data-url={imageSrc}>{imageAlt}</output>,
   experimental_Icon: "span",
   experimental_usePluginId: () => "genui",
   useSettings: () => ({ values: { animations: false } }),
@@ -39,6 +55,7 @@ it("holds the photo and credit slots through search, a miss, success and a decod
     ok: true,
     image: {
       url,
+      originalUrl: url,
       height: 480,
       width: 360,
       title: "Tram",
@@ -58,3 +75,51 @@ it("holds the photo and credit slots through search, a miss, success and a decod
   expect(view.queryByRole("button")).toBeNull();
   expect(slots()).toHaveLength(2);
 });
+it.each([true, false])("Gallery late caption %s", (late) => {
+  vi.mocked(useImageSearch).mockReturnValue(null);
+  vi.mocked(useImageUrl).mockReturnValue({ status: "ready", url: "blob:image" });
+  const gallery = (caption: string) => <Gallery props={{ images: [{ src: "a.png", caption }] }} />;
+  const page = render(gallery(late ? "" : "After"));
+  page.rerender(gallery("After"));
+  fireEvent.click(page.getByRole("button", { name: "After. View full size" }));
+  expect(page.getByRole("status").textContent).toBe("After");
+});
+
+it.each(["search", "gallery"])(
+  "loads only the inline thumbnail until opening a Commons %s photo",
+  async (kind) => {
+    const url = "https://upload.wikimedia.org/t/3.jpg";
+    const originalUrl = "https://upload.wikimedia.org/o/3.jpg";
+    vi.mocked(useImageSearch).mockReturnValue({
+      ok: true,
+      image: {
+        url,
+        originalUrl,
+        width: 1280,
+        height: 960,
+        title: "Photo 3",
+        creator: "Ann & Bo",
+        license: "CC BY-SA 4.0",
+        licenseUrl: null,
+        sourceUrl: "https://commons.wikimedia.org/wiki/File:Photo_3.jpg",
+      },
+    });
+    vi.mocked(useImageUrl).mockReturnValue({ status: "ready", url: "blob:thumbnail" });
+    loadImage.mockReset().mockResolvedValue({ ok: true, url: "blob:original" });
+    const page = render(
+      kind === "search" ? (
+        <ImageSearch props={{ query: "Lisbon" }} />
+      ) : (
+        <Gallery props={{ images: [{ query: "Lisbon" }] }} />
+      ),
+    );
+    expect(page.getByRole("img").getAttribute("src")).toBe("blob:thumbnail");
+    expect(loadImage).not.toHaveBeenCalled();
+    fireEvent.click(page.getByRole("button", { name: "Lisbon. View full size" }));
+    expect(loadImage).toHaveBeenCalledWith(originalUrl);
+    expect(page.getByRole("status").getAttribute("data-url")).toBeNull();
+    await vi.waitFor(() =>
+      expect(page.getByRole("status").getAttribute("data-url")).toBe("blob:original"),
+    );
+  },
+);

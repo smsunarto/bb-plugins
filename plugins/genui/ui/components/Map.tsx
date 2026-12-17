@@ -36,8 +36,8 @@ import {
   type View,
 } from "./mapMath";
 import { EASE_OUT_EXPO, reducedMotion, RISE, useAnimationsOff, useEntrance } from "./motion";
-import { NO_BB_SWIPE } from "./viewer";
-import { Credit, Fill } from "./webMedia";
+import { NO_BB_SWIPE, useViewer } from "./viewer";
+import { Credit, Fill, ZOOM_BUTTON } from "./webMedia";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
 import { IconButton } from "./iconButton";
@@ -295,20 +295,28 @@ function PlacePhoto({ title, name, onOff }: { title: string; name: string; onOff
   useEffect(() => {
     if (off) onOff();
   }, [off, onOff]);
+  const url = image.status === "ready" ? image.url : null;
+  const { preview, viewer } = useViewer(photo && url ? [{
+    url, originalUrl: photo.originalUrl, alt: `${name} · ${photo.creator} · ${photo.license}`, caption: photo.title,
+  }] : []);
   if (found === null) return <Skeleton aria-hidden className={cn("ml-9 mr-2 mb-2 block aspect-[16/9] rounded-md", SKELETON)} />;
   if (photo === null || off) return null;
-  const url = image.status === "ready" ? image.url : null;
   if (image.status === "failed" || (url !== null && broken === url)) {
     return <p className="mb-2 ml-9 mr-2 text-[11px] leading-4 text-muted-foreground">Couldn't load the photo.</p>;
   }
   return (
     <figure className="mb-2 ml-9 mr-2 flex min-w-0 flex-col gap-1">
       <div className="relative aspect-[16/9] overflow-hidden rounded-md border border-border bg-surface-recessed">
-        {url === null ? <Skeleton aria-hidden className={cn("absolute inset-0 rounded-none", SKELETON)} /> : <Fill url={url} alt={name} onFailed={() => setBroken(url)} />}
+        {url === null ? <Skeleton aria-hidden className={cn("absolute inset-0 rounded-none", SKELETON)} /> : (
+          <button type="button" className={cn(ZOOM_BUTTON, "absolute inset-0")} aria-label={`View ${name} full size`} onClick={(event) => preview(0, event.currentTarget)}>
+            <Fill url={url} alt={name} onFailed={() => setBroken(url)} />
+          </button>
+        )}
       </div>
       <figcaption>
         <Credit image={photo} compact />
       </figcaption>
+      {viewer}
     </figure>
   );
 }

@@ -16,6 +16,13 @@ import { parseJson, safeGet, type Fetched, type GetOptions } from "./net";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+// Commons originals (the Belém Tower lead photo is 18.5 MB) load on demand.
+// Keep thumbnails and arbitrary web images at the normal inline budget.
+export function imageByteLimit(url: string): number {
+  return /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[^/?]+\.(?:jpe?g|png|webp)(?:\?|$)/i.test(url)
+    ? 20 * 1024 * 1024
+    : MAX_REMOTE_IMAGE_BYTES;
+}
 const CACHE_BYTES = 128 * 1024 * 1024;
 const DAY_MS = 86_400_000;
 /** OSM's tile policy: honour caching headers, or keep tiles at least 7 days. We keep 7 and revalidate. */
@@ -145,9 +152,8 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
   const api = limiter(2);
   let nextGeocodeAt = 0;
 
-  const imageRequest: GetOptions = {
+  const imageRequest = {
     accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.8",
-    maxBytes: MAX_REMOTE_IMAGE_BYTES,
     timeoutMs: 20_000,
   };
   const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 15_000 };
@@ -165,7 +171,7 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
       const hit = cached(key);
       const hitMime = hit === null ? null : metaOf(hit).mime;
       if (hit !== null && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
-      const fetched = await images(() => safeGet(url, imageRequest));
+      const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes: imageByteLimit(url) }));
       if (!fetched.ok) {
         // A stale copy beats an error when the origin is down.
         return hit !== null && typeof hitMime === "string" ? { ok: true, dataUrl: dataUrl(hitMime, hit.body) } : fetched;

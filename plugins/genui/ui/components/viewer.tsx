@@ -64,6 +64,8 @@ export interface Viewable {
   readonly url: string;
   readonly alt: string;
   readonly caption: string | null;
+  /** For a web thumbnail, the source to read on activation through the runtime. */
+  readonly originalUrl?: string;
   /** Under the caption: a found photo's credit. */
   readonly credit?: ReactNode;
   /** A file of the thread, which the viewer offers to open in BB. */
@@ -1260,6 +1262,39 @@ export function ImageViewer({
   );
 }
 
+/** Keyed by original URL. Navigating or closing drops any late result.
+ * Keep bb's loading lightbox empty until the original is available so
+ * Annotate can never pick up the inline thumbnail.
+ */
+function OriginalPhoto({ src, children, dismiss }: {
+  src: string;
+  children: (url: string | null) => ReactNode;
+  dismiss: () => void;
+}) {
+  const { loadImage } = useUiRuntime();
+  const [url, setUrl] = useState(() => {
+    const cached = loadImage?.peek(src);
+    return cached?.ok ? cached.url : null;
+  });
+  const close = useRef(dismiss);
+  useLayoutEffect(() => { close.current = dismiss; });
+  useEffect(() => {
+    if (url !== null) return;
+    let live = true;
+    void (async () => {
+      const result = await loadImage?.(src);
+      if (!live) return;
+      if (result?.ok) setUrl(result.url);
+      else {
+        close.current();
+        toast.error(`Couldn't load the original photo: ${result?.error ?? "Images unavailable"}`);
+      }
+    })();
+    return () => { live = false; };
+  }, [src, loadImage, url]);
+  return children(url);
+}
+
 /**
  * A component's pictures in the viewer. `open(index, opener)` shows one;
  * closing gives focus back to the opener, then calls `onClose`. The entry
@@ -1287,13 +1322,16 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void) {
     onClose?.();
   };
   const current = items[index];
-  return {
-    // Keep GenUI's swipe, file and attribution controls for explicit expansion.
-    open: (at: number, from: HTMLElement | null) => select(at, from, false),
-    preview: (at: number, from: HTMLElement | null) => select(at, from, true),
-    viewer: !current ? null : host ? (
+  const render = (url: string | null) => {
+    if (!current) return null;
+    if (!host && url !== null) {
+      const pictures = current.url === url ? items : items.map((item, at) => at === index ? { ...item, url } : item);
+      return <ImageViewer items={pictures} index={index} onIndex={show} onClose={close} />;
+    }
+    return (
       <ImageLightbox
-        imageSrc={current.url}
+        isOpen
+        imageSrc={url}
         imageAlt={current.alt || current.caption || `Image ${index + 1}`}
         title={current.caption || current.alt || "Image preview"}
         hasMultipleImages={items.length > 1}
@@ -1304,9 +1342,15 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void) {
         onNext={() => show(index + 1)}
         onClose={close}
       />
-    ) : (
-      <ImageViewer items={items} index={index} onIndex={show} onClose={close} />
-    ),
+    );
+  };
+  return {
+    // Keep GenUI's swipe, file and attribution controls for explicit expansion.
+    open: (at: number, from: HTMLElement | null) => select(at, from, false),
+    preview: (at: number, from: HTMLElement | null) => select(at, from, true),
+    viewer: current?.originalUrl ? (
+      <OriginalPhoto key={current.originalUrl} src={current.originalUrl} dismiss={close}>{render}</OriginalPhoto>
+    ) : render(current?.url ?? null),
   };
 }
 
