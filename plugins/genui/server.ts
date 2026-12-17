@@ -209,7 +209,10 @@ export const rpcContract = defineRpcContract({
   },
   // Web lookups (web/lookups.ts); each answers with a failure value when webLookups is off.
   web_image: {
-    input: z.object({ url: z.string().min(1).max(2048) }),
+    input: z.object({
+      url: z.string().min(1).max(2048),
+      intent: z.literal("viewer-original").optional(),
+    }),
     output: webImage,
   },
   web_search: {
@@ -524,7 +527,7 @@ export default async function plugin(bb: BbPluginApi) {
         video: loadGalleryVideo,
       })[kind](path),
     sketch_font: async () => ({ dataUrl: await sketchFontDataUrl() }),
-    web_image: ({ url }) => web.image(url),
+    web_image: ({ url, intent }) => web.image(url, intent),
     web_search: ({ query }) => web.search(query),
     web_photo: ({ title }) => web.photo(title),
     web_geocode: ({ name, near }) => web.geocode(name, near),

@@ -134,7 +134,7 @@ export function ImageSearch({ props }: { props: Props }) {
   const url = image.status === "ready" ? image.url : null;
   const credit = found?.ok ? found.image : null;
   const { preview: open, viewer } = useViewer(
-    url === null || credit === null ? [] : [{ url, originalUrl: credit.originalUrl, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
+    url === null || credit === null ? [] : [{ url, originalUrl: credit.originalUrl ?? credit.sourceUrl, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
   );
 
   if (query === "") return <ErrorLine message="ImageSearch needs a description to search for" />;
@@ -329,7 +329,7 @@ export function Gallery({ props }: { props: Props }) {
     views.map(({ index, view: { url, alt, caption, credit } }): Viewable => ({
       id: index,
       url,
-      originalUrl: credit?.originalUrl,
+      originalUrl: credit?.originalUrl ?? credit?.sourceUrl,
       alt: alt || `Gallery image ${index + 1}`,
       caption,
       credit: credit === null ? undefined : <Credit image={credit} className={VIEWER_CREDIT} />,

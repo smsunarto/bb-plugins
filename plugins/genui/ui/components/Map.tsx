@@ -297,7 +297,7 @@ function PlacePhoto({ title, name, onOff }: { title: string; name: string; onOff
   }, [off, onOff]);
   const url = image.status === "ready" ? image.url : null;
   const { preview, viewer } = useViewer(photo && url ? [{
-    url, originalUrl: photo.originalUrl, alt: `${name} · ${photo.creator} · ${photo.license}`, caption: photo.title,
+    url, originalUrl: photo.originalUrl ?? photo.sourceUrl, alt: `${name} · ${photo.creator} · ${photo.license}`, caption: photo.title,
   }] : []);
   if (found === null) return <Skeleton aria-hidden className={cn("ml-9 mr-2 mb-2 block aspect-[16/9] rounded-md", SKELETON)} />;
   if (photo === null || off) return null;

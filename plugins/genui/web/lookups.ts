@@ -9,7 +9,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 import { CACHE_MIGRATIONS, WebCache, type CacheEntry } from "./cache";
-import { findWikiPhoto, foundImageSchema, pickImage, searchUrl, wikiPhotoSchema, type FoundImage, type WikiPhoto } from "./commons";
+import { legacyOriginal, findWikiPhoto, foundImageSchema, pickImage, searchUrl, wikiPhotoSchema, type FoundImage, type WikiPhoto } from "./commons";
 import { geocodeUrl, locatedSchema, pickLocation, type Located } from "./geocode";
 import { declaresImage, sniffImage } from "./image";
 import { parseJson, safeGet, type Fetched, type GetOptions } from "./net";
@@ -18,8 +18,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 export const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024;
 // Commons originals (the Belém Tower lead photo is 18.5 MB) load on demand.
 // Keep thumbnails and arbitrary web images at the normal inline budget.
-export function imageByteLimit(url: string): number {
-  return /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[^/?]+\.(?:jpe?g|png|webp)(?:\?|$)/i.test(url)
+export function imageByteLimit(url: string, intent?: "viewer-original"): number {
+  return intent === "viewer-original" && /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[^/?]+\.(?:jpe?g|png|webp)(?:\?|$)/i.test(url)
     ? 20 * 1024 * 1024
     : MAX_REMOTE_IMAGE_BYTES;
 }
@@ -86,7 +86,7 @@ function normalize(text: string): string {
 
 export interface WebLookups {
   /** An https image as a data URL, through the address-checked proxy. */
-  image(url: string): Promise<WebImage>;
+  image(url: string, intent?: "viewer-original"): Promise<WebImage>;
   /** The best freely licensed photo for a description. */
   search(query: string): Promise<WebSearch>;
   /** The credited lead photo of an English Wikipedia article, when it has one we can credit. */
@@ -158,7 +158,7 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
   };
   const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 15_000 };
 
-  async function image(input: string): Promise<WebImage> {
+  async function image(input: string, intent?: "viewer-original"): Promise<WebImage> {
     if (!(await enabled())) return OFF;
     let url: string;
     try {
@@ -166,12 +166,17 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     } catch {
       return { ok: false, error: "not a valid URL" };
     }
-    const key = `img:${url}`;
+    const key = intent ? `original:${url}` : `img:${url}`;
     return once(key, async (): Promise<WebImage> => {
       const hit = cached(key);
-      const hitMime = hit === null ? null : metaOf(hit).mime;
+      const hitMime = hit === null || (!intent && hit.body.length > MAX_REMOTE_IMAGE_BYTES) ? null : metaOf(hit).mime;
       if (hit !== null && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
-      const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes: imageByteLimit(url) }));
+      if (intent && url.startsWith("https://commons.wikimedia.org/")) {
+        const original = await legacyOriginal(new URL(url), (path) => api(() => safeGet(path, jsonRequest)));
+        if (!original) return { ok: false, error: "Original photo metadata unavailable" };
+        url = original;
+      }
+      const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes: imageByteLimit(url, intent) }));
       if (!fetched.ok) {
         // A stale copy beats an error when the origin is down.
         return hit !== null && typeof hitMime === "string" ? { ok: true, dataUrl: dataUrl(hitMime, hit.body) } : fetched;

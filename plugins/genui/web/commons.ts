@@ -14,7 +14,7 @@ export const foundImageSchema = z.object({
   /** https URL of a scaled rendition (≤ THUMB_WIDTH wide). */
   url: z.string(),
   /** Full resolution, fetched only when this photo is opened. */
-  originalUrl: z.string(),
+  originalUrl: z.string().optional(),
   width: z.number(),
   height: z.number(),
   title: z.string(),
@@ -194,6 +194,26 @@ export function fileInfoUrl(file: string): string {
     maxlag: "5",
   });
   return `${API}?${params}`;
+}
+
+/** Older cache entries have only the thumbnail and the credited file page.
+ * Resolve that exact file, never a new search result, when opened. */
+export async function legacyOriginal(page: URL, get: (url: string) => Promise<Fetched>): Promise<string | null> {
+  const prefix = "/wiki/File:";
+  if (page.origin !== "https://commons.wikimedia.org" || !page.pathname.startsWith(prefix)) return null;
+  let file: string;
+  try {
+    file = decodeURIComponent(page.pathname.slice(prefix.length)).replace(/ /g, "_");
+  } catch {
+    return null;
+  }
+  if (!file || file.includes("|")) return null;
+  const info = await get(fileInfoUrl(file));
+  if (!info.ok) return null;
+  const pages = record(record(parseJson(info.body)).query).pages;
+  const entries = record(Array.isArray(pages) ? pages[0] : undefined).imageinfo;
+  const url = https(record(Array.isArray(entries) ? entries[0] : undefined).url);
+  return commonsFile(url, ORIGINAL_HOSTS) === file && !url?.includes("/commons/thumb/") ? url : null;
 }
 
 /** Licences a photo can be shown under with a credit: Creative Commons (CC BY, CC BY-SA, CC0) or public domain. */

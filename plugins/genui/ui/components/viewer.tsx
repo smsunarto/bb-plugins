@@ -1273,7 +1273,7 @@ function OriginalPhoto({ src, children, dismiss }: {
 }) {
   const { loadImage } = useUiRuntime();
   const [url, setUrl] = useState(() => {
-    const cached = loadImage?.peek(src);
+    const cached = loadImage?.peek(src, "viewer-original");
     return cached?.ok ? cached.url : null;
   });
   const close = useRef(dismiss);
@@ -1282,7 +1282,7 @@ function OriginalPhoto({ src, children, dismiss }: {
     if (url !== null) return;
     let live = true;
     void (async () => {
-      const result = await loadImage?.(src);
+      const result = await loadImage?.(src, "viewer-original");
       if (!live) return;
       if (result?.ok) setUrl(result.url);
       else {

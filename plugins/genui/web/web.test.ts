@@ -274,7 +274,8 @@ describe("WebCache", () => {
 
 it("keeps the higher transfer limit specific to Commons originals", () => {
   const base = "https://upload.wikimedia.org/wikipedia/commons/";
-  expect(imageByteLimit(base + "6/65/Tower.jpg")).toBe(20 * 1024 * 1024);
-  expect(imageByteLimit(base + "thumb/6/65/Tower.jpg/500px-Tower.jpg")).toBe(MAX_REMOTE_IMAGE_BYTES);
-  expect(imageByteLimit("https://example.com/wikipedia/commons/6/65/Tower.jpg")).toBe(MAX_REMOTE_IMAGE_BYTES);
+  expect(imageByteLimit(base + "6/65/Tower.jpg")).toBe(MAX_REMOTE_IMAGE_BYTES);
+  expect(imageByteLimit(base + "6/65/Tower.jpg", "viewer-original")).toBe(20 * 1024 * 1024);
+  expect(imageByteLimit(base + "thumb/6/65/Tower.jpg/500px-Tower.jpg", "viewer-original")).toBe(MAX_REMOTE_IMAGE_BYTES);
+  expect(imageByteLimit("https://example.com/wikipedia/commons/6/65/Tower.jpg", "viewer-original")).toBe(MAX_REMOTE_IMAGE_BYTES);
 });

@@ -18,7 +18,7 @@ type LoadedImage = { ok: true; dataUrl: string } | { ok: false; error: string; o
 
 interface Loaders {
   data(path: string, raw: boolean | undefined): Promise<LoadedData>;
-  image(path: string): Promise<LoadedImage>;
+  image(path: string, intent?: "viewer-original"): Promise<LoadedImage>;
 }
 
 /** Stable per thread (or gallery), however the caller builds its scope object. */
@@ -35,7 +35,7 @@ function useLoaders(scope: FileScope): Loaders {
         threadId === null
           ? (path, raw) => rpc.call("gallery_data", { path, raw })
           : (path, raw) => rpc.call("load_data", { threadId, path, raw }),
-      image: (src) => (/^https:\/\//i.test(src) ? rpc.call("web_image", { url: src }) : file(src)),
+      image: (src, intent) => (/^https:\/\//i.test(src) ? rpc.call("web_image", { url: src, intent }) : file(src)),
     };
   }, [rpc, threadId]);
 }
@@ -138,8 +138,9 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
   const loaders = useLoaders(scope);
   const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
   return useMemo(() => {
-    const load = (src: string): Promise<ImageUrl> => {
-      const key = `${scopeKey}|${src}`;
+    const imageKey = (src: string, intent?: "viewer-original") => `${intent ?? "inline"}|${scopeKey}|${src}`;
+    const load = (src: string, intent?: "viewer-original"): Promise<ImageUrl> => {
+      const key = imageKey(src, intent);
       const cached = IMAGES.get(key);
       if (cached !== undefined) {
         // Most recently used last, so the oldest unused image goes first.
@@ -147,7 +148,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
         IMAGES.set(key, cached);
         return cached.pending;
       }
-      const pending = loaders.image(src).then(
+      const pending = loaders.image(src, intent).then(
         (loaded): ImageUrl => (loaded.ok ? { ok: true, url: loaded.dataUrl } : loaded),
         (cause: unknown): ImageUrl => ({ ok: false, error: cause instanceof Error ? cause.message : String(cause) }),
       );
@@ -166,7 +167,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
       return pending;
     };
     return Object.assign(load, {
-      peek: (src: string) => IMAGES.get(`${scopeKey}|${src}`)?.read ?? null,
+      peek: (src: string, intent?: "viewer-original") => IMAGES.get(imageKey(src, intent))?.read ?? null,
       size: (src: string): ImageSize | null => {
         const entry = imageSizes.store().entry(`${scopeKey}|${src}`);
         if (entry !== null) return { width: entry[0], height: entry[1] };
@@ -181,7 +182,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
         imageSizes.save();
       },
       forget: (src: string) => {
-        const key = `${scopeKey}|${src}`;
+        const key = imageKey(src);
         const entry = IMAGES.get(key);
         if (entry === undefined) return;
         IMAGES.delete(key);

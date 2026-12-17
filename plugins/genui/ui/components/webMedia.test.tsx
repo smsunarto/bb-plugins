@@ -85,11 +85,17 @@ it.each([true, false])("Gallery late caption %s", (late) => {
   expect(page.getByRole("status").textContent).toBe("After");
 });
 
-it.each(["search", "gallery"])(
-  "loads only the inline thumbnail until opening a Commons %s photo",
-  async (kind) => {
+it.each([
+  ["search", false],
+  ["gallery", false],
+  ["search", true],
+  ["gallery", true],
+] as const)(
+  "loads only the inline thumbnail until opening a Commons %s photo (legacy=%s)",
+  async (kind, legacy) => {
     const url = "https://upload.wikimedia.org/t/3.jpg";
-    const originalUrl = "https://upload.wikimedia.org/o/3.jpg";
+    const originalUrl = legacy ? undefined : "https://upload.wikimedia.org/o/3.jpg";
+    const sourceUrl = "https://commons.wikimedia.org/wiki/File:Photo_3.jpg";
     vi.mocked(useImageSearch).mockReturnValue({
       ok: true,
       image: {
@@ -101,7 +107,7 @@ it.each(["search", "gallery"])(
         creator: "Ann & Bo",
         license: "CC BY-SA 4.0",
         licenseUrl: null,
-        sourceUrl: "https://commons.wikimedia.org/wiki/File:Photo_3.jpg",
+        sourceUrl,
       },
     });
     vi.mocked(useImageUrl).mockReturnValue({ status: "ready", url: "blob:thumbnail" });
@@ -116,7 +122,7 @@ it.each(["search", "gallery"])(
     expect(page.getByRole("img").getAttribute("src")).toBe("blob:thumbnail");
     expect(loadImage).not.toHaveBeenCalled();
     fireEvent.click(page.getByRole("button", { name: "Lisbon. View full size" }));
-    expect(loadImage).toHaveBeenCalledWith(originalUrl);
+    expect(loadImage).toHaveBeenCalledWith(originalUrl ?? sourceUrl, "viewer-original");
     expect(page.getByRole("status").getAttribute("data-url")).toBeNull();
     await vi.waitFor(() =>
       expect(page.getByRole("status").getAttribute("data-url")).toBe("blob:original"),
