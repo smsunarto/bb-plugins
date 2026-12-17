@@ -309,18 +309,21 @@ test("evidence previews are requested only on click and show missing files", asy
   const reportPreview = vi.fn(() => {
     throw new Error("expired");
   });
-  const { slot } = A.renderCaptainBanner(banner, {
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     notes: [{ ...result, evidence }],
-    rpc: { reportPreview },
+    rpc: { ...A.previewRpc, reportPreview },
   });
   const button = await slot.findByRole("button", { name: "Preview evidence" });
   expect(reportPreview).not.toHaveBeenCalled();
   fireEvent.click(button);
   await slot.findByText(/Preview unavailable/u);
   expect(reportPreview).toHaveBeenCalledTimes(1);
+  expect(inputsOf("reportPreviewResult")).toEqual([
+    { captainId: CAPTAIN, ...evidence[0], loaded: false },
+  ]);
 });
 
-test("note previews render exact images, advance and hide", async () => {
+test("note previews open a gallery and reuse hidden images", async () => {
   await A.checkPreview(
     A.renderCaptainBanner(banner, {
       notes: [{ ...result, evidence: A.previewRefs }],
@@ -344,40 +347,36 @@ test("local 404 and image decode errors report the exact failed file", async () 
     },
   });
   fireEvent.click(await slot.findByRole("button", { name: "Preview evidence" }));
-  const retry = await slot.findByRole("button", { name: "Retry preview" });
+  const retry = await slot.findByRole("button", { name: "Retry evidence 1 of 1" });
   expect(local).toHaveBeenCalledTimes(1);
   const failure = { captainId: CAPTAIN, ...evidence[0], loaded: false };
   expect(inputsOf("reportPreviewResult")).toEqual([failure]);
   fireEvent.click(retry);
-  fireEvent.error(await slot.findByRole("img", { name: "Report evidence" }));
+  fireEvent.error(await slot.findByRole("img", { name: "Report evidence 1 of 1" }));
   await waitFor(() => expect(inputsOf("reportPreviewResult")).toEqual([failure, failure]));
 });
 
 test.each([false, true])(
-  "a rejected health update leaves the loaded preview intact (next=%s)",
+  "a rejected health update leaves the loaded preview intact (expanded=%s)",
   async (next) => {
     const pending = A.deferred<null>();
     const { slot, inputsOf } = A.renderCaptainBanner(banner, {
       notes: [{ ...result, evidence: A.previewRefs }],
       rpc: { ...A.previewRpc, reportPreviewResult: () => pending.promise },
     });
-    fireEvent.click(await slot.findByRole("button", { name: "Preview evidence" }));
-    const image = await slot.findByRole("img", { name: "Report evidence" });
+    fireEvent.click(await slot.findByRole("button", { name: "Preview evidence (2)" }));
+    const image = await slot.findByRole("img", { name: "Report evidence 1 of 2" });
     fireEvent.load(image);
     await waitFor(() => expect(inputsOf("reportPreviewResult")).toHaveLength(1));
-    if (next) {
-      fireEvent.click(slot.getByRole("button", { name: /Next \(1\/2\)/u }));
-      expect(await slot.findByRole("img", { name: "Report evidence" })).not.toBe(image);
-      fireEvent.error(image);
-    }
+    if (next) fireEvent.click(slot.getByRole("button", { name: "Open evidence 1 of 2" }));
     await act(async () => {
       pending.reject(new Error("offline"));
       await pending.promise.catch(() => undefined);
     });
     expect(slot.queryByText(/Preview unavailable/u)).toBeNull();
-    expect(slot.getByRole("img", { name: "Report evidence" })).toBeTruthy();
+    expect(slot.getAllByRole("img", { name: "Report evidence 1 of 2" })).toHaveLength(next ? 2 : 1);
     fireEvent.click(slot.getByRole("button", { name: "Hide preview" }));
-    expect(slot.getByRole("button", { name: "Preview evidence" })).toBeTruthy();
+    expect(slot.getByRole("button", { name: "Preview evidence (2)" })).toBeTruthy();
     expect(inputsOf("reportPreviewResult")).toHaveLength(1);
   },
 );
@@ -400,4 +399,101 @@ test("opening grouped notes records seen once and preserves detail, jump and evi
   expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
   fireEvent.click(summary);
   await expectSeen(inputsOf, "n1");
+});
+
+// The SDK test lightbox renders only an image. Exercise its callbacks across a portal.
+vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
+  const { createPortal } = await import("react-dom");
+  return {
+    ...(await original()),
+    experimental_ImageLightbox: (props) =>
+      createPortal(
+        <dialog open aria-label={props.title}>
+          <img src={props.imageSrc ?? undefined} alt={props.imageAlt} />
+          {props.hasMultipleImages && (
+            <>
+              <button type="button" onClick={props.onPrevious} disabled={props.previousDisabled}>
+                Previous
+              </button>
+              <button type="button" onClick={props.onNext} disabled={props.nextDisabled}>
+                Next
+              </button>
+            </>
+          )}
+          <button type="button" onClick={props.onClose}>
+            Close
+          </button>
+        </dialog>,
+        document.body,
+      ),
+  };
+});
+
+test("gallery limits requests, skips failed tiles, isolates keys and restores focus", async () => {
+  const first = A.deferred<typeof A.previewImage>();
+  const evidence = Array.from({ length: 5 }, (_, i) => ({ id: "file" + i, token: "token" + i }));
+  const reportPreview = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValue(A.previewImage);
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [{ ...answer, task: "BBP-12", evidence }],
+    rpc: { ...A.previewRpc, reportPreview },
+  });
+  fireEvent.click(await slot.findByText(/related note/u));
+  fireEvent.click(await slot.findByText("Preview evidence (5)"));
+  await waitFor(() => expect(reportPreview).toHaveBeenCalledTimes(3));
+  first.resolve(A.previewImage);
+  fireEvent.load(await slot.findByAltText("Report evidence 1 of 5"));
+  fireEvent.error(await slot.findByAltText("Report evidence 2 of 5"));
+  fireEvent.load(await slot.findByAltText("Report evidence 5 of 5"));
+  const opener = slot.getByLabelText("Open evidence 1 of 5");
+  fireEvent.click(opener);
+  const dialog = slot.getByRole("dialog");
+  const next = slot.getByRole("button", { name: "Next" });
+  act(() => next.focus());
+  expect(document.activeElement).toBe(next);
+  for (const key of ["1", "l", "s", "o", "ArrowRight", "Escape"]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true });
+    const stop = vi.spyOn(event, "stopPropagation");
+    fireEvent(next, event);
+    expect(stop).toHaveBeenCalledTimes(key.length === 1 ? 1 : 0);
+  }
+  await U.settle();
+  expect(inputsOf("resolveAsk")).toEqual([]);
+  expect(inputsOf("defer")).toEqual([]);
+  fireEvent.click(next);
+  expect(dialog.getAttribute("aria-label")).toBe("Evidence 5 of 5");
+  fireEvent.click(slot.getByText("Previous"));
+  expect(dialog.getAttribute("aria-label")).toBe("Evidence 1 of 5");
+  fireEvent.click(slot.getByText("Close"));
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+  fireEvent.click(slot.getByLabelText("Retry evidence 2 of 5"));
+  fireEvent.load(await slot.findByAltText("Report evidence 2 of 5"));
+  expect(reportPreview).toHaveBeenCalledTimes(6);
+  expect(slot.getByLabelText("Open evidence 1 of 5")).toBe(opener);
+  act(() => opener.focus());
+  U.key(opener, "1");
+  await waitFor(() => expect(inputsOf("resolveAsk")).toMatchObject([{ answer: "Redis" }]));
+});
+
+test("unmount discards outstanding evidence and stops the queue", async () => {
+  const pending = A.deferred<typeof A.previewImage>();
+  const evidence = Array.from({ length: 4 }, (_, i) => ({ token: "one", id: "file" + i }));
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence }],
+    rpc: { ...A.previewRpc, reportPreview: () => pending.promise },
+  });
+  fireEvent.click(await slot.findByText("Preview evidence (4)"));
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
+  slot.unmount();
+  await act(async () => {
+    pending.reject(new Error("offline"));
+    await pending.promise.catch(() => undefined);
+  });
+  expect(inputsOf("reportPreview")).toHaveLength(3);
+  expect(inputsOf("reportPreviewResult")).toEqual([]);
 });

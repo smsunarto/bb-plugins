@@ -1227,3 +1227,102 @@ test.each([390, 1280])(
     );
   },
 );
+
+describe.each([
+  "banner note",
+  "related note",
+  "banner ship",
+  "overview note",
+  "overview narrow note",
+  "overview ship",
+])("%s evidence", (surface) => {
+  test.each([1, 2, 4, 12])("%i tiles fit the touch layout", async (count) => {
+    const evidence = Array.from({ length: count }, (_, i) => ({
+      token: "proof" + i,
+      id: "file" + i,
+    }));
+    const overview = surface.startsWith("overview");
+    const related = surface === "related note";
+    const queue = surface.endsWith("ship")
+      ? { asks: [{ ...ship, evidence }] }
+      : {
+          asks: related ? grouped.asks : [],
+          notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const, evidence }],
+        };
+    const body = await capture(
+      (overview ? renderOverview : renderBanner)(queue, A.previewRpc),
+      async (slot) => {
+        if (related) await expandNotes();
+        if (overview) {
+          const region = await slot.findByRole("region", { name: "Needs you" });
+          await waitFor(() =>
+            expect(region.querySelector("li button[aria-controls]")).toBeTruthy(),
+          );
+          const row = region.querySelector("li button[aria-controls]")!;
+          if (row.getAttribute("aria-expanded") !== "true") fireEvent.click(row);
+        }
+        fireEvent.click(await slot.findByText(/^Preview evidence/u));
+        await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count));
+        slot
+          .getAllByAltText(/^Report evidence/u)
+          .forEach((img, i) => (i === 1 ? fireEvent.error(img) : fireEvent.load(img)));
+        if (count > 1) await slot.findByText("Retry");
+      },
+    );
+    // A 390px phone leaves 335px inside BB's Overview panel.
+    const narrow = surface === "overview narrow note";
+    const width = narrow ? 335 : overview ? PANEL : BANNER;
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    await withRenderedPage(
+      { viewport: { width: 390, height: 1200 }, touch: true, html: pageHtml(style, body, width) },
+      async (page) => {
+        const report = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
+        expect([
+          ...report.wrapped,
+          ...report.overflowing,
+          ...report.hardCut,
+          ...report.clipped.filter((x) => !x.reachable),
+        ]).toEqual([]);
+        if (narrow) {
+          const link = page.getByTestId("note-jump-to-message");
+          expect(await link.getAttribute("title")).toBe("Jump to the Captain’s message");
+          const label = link.getByText("Jump to message", { exact: true });
+          expect(
+            await label.evaluate((el) => {
+              const style = getComputedStyle(el);
+              return [
+                style.whiteSpace,
+                style.textOverflow,
+                el.getBoundingClientRect().height <= Math.ceil(parseFloat(style.lineHeight)),
+              ];
+            }),
+          ).toEqual(["nowrap", "ellipsis", true]);
+          expect(
+            await link.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientHeight >= 44),
+          ).toBe(true);
+        }
+        const controls = page.getByRole("button", {
+          name: /^(Hide preview|(Retry|Open) evidence)/u,
+        });
+        expect(await controls.count()).toBe(count + 1);
+        expect(
+          await controls.evaluateAll((nodes) =>
+            nodes.every((node) => {
+              const box = node.getBoundingClientRect();
+              return (
+                box.height >= 44 &&
+                box.width >= 44 &&
+                box.left >= 0 &&
+                box.right <= 390 &&
+                node.scrollWidth <= node.clientWidth
+              );
+            }),
+          ),
+        ).toBe(true);
+        expect(
+          await page.locator("body > div").evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).toBe(true);
+      },
+    );
+  });
+});

@@ -4,6 +4,7 @@ import { PREVIEW_LIMIT } from "../contract/preview.ts";
 
 import { tasksFor, type TasksAttachment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
+import { parseColumn } from "./store/references.ts";
 import { refuseWith } from "./output.ts";
 
 // Local Tasks adds dimensions only at unsized inline attachment destinations.
@@ -76,11 +77,49 @@ function verifiedBody(
   throw new Error("Report body changed since submission");
 }
 
-export async function readReport(
-  deps: Pick<CommandDeps, "tasks" | "store">,
+type ReportDeps = Pick<CommandDeps, "tasks" | "store">;
+type ReportRow = NonNullable<ReturnType<ReportDeps["store"]["reportByToken"]>>;
+
+async function verifyReport(deps: ReportDeps, captainId: string, row: ReportRow) {
+  const tasks = tasksFor(deps.tasks, captainId);
+  const files = await tasks.allAttachments?.(row.taskId);
+  const comments = await tasks.listComments(row.taskId, undefined, files);
+  const comment = comments.find((c) => c.id === row.commentId);
+  if (!comment || comment.threadId !== row.threadId || comment.kind !== "agent")
+    throw new Error("Report comment missing or ownership changed");
+  const body = verifiedBody(comment.body, row.bodyHash, deps.store.native, row.imageOffsets);
+  const ids = declarations(body);
+  if (row.declared != null && row.declared !== JSON.stringify(ids))
+    throw new Error("Report attachments changed");
+  const taskFiles =
+    ids.length === 0
+      ? []
+      : (files?.filter((a) => a.commentId === null) ?? (await tasks.listAttachments(row.taskId)));
+  return { body, ids, commentId: comment.id, files: [...taskFiles, ...comment.attachments] };
+}
+
+function resolveAttachment(row: ReportRow, files: TasksAttachment[], id: string) {
+  const matches = files.filter((a) => {
+    if (a.id !== id) return false;
+    if (a.owner?.kind === "task") return a.owner.taskId === row.taskId;
+    if (a.owner?.kind === "comment") return a.owner.commentId === row.commentId;
+    return a.commentId == null || a.commentId === row.commentId;
+  });
+  if (!/^[a-zA-Z0-9_-]+$/u.test(id) || matches.length !== 1)
+    throw new Error("Missing, expired or foreign attachment: " + id);
+  return describe(matches[0]!);
+}
+
+export function readReport(deps: ReportDeps, captainId: string, token: string) {
+  return loadReport(deps, captainId, token, deps.store.evidenceError);
+}
+
+async function loadReport(
+  deps: ReportDeps,
   captainId: string,
   token: string,
-  evidenceError = deps.store.evidenceError,
+  evidenceError: ReportDeps["store"]["evidenceError"],
+  requestedId?: string,
 ) {
   const row = deps.store.reportByToken(captainId, token);
   if (!row)
@@ -88,47 +127,40 @@ export async function readReport(
       "Missing or unknown report token. A legacy wake without a token is ambiguous.",
       "check reports[] by thread and comment ID with bb captain task show <key> --json",
     );
-  const tasks = tasksFor(deps.tasks, captainId);
-  try {
-    const files = await tasks.allAttachments?.(row.taskId);
-    const comments = await tasks.listComments(row.taskId, undefined, files);
-    const comment = comments.find((c) => c.id === row.commentId);
-    if (!comment || comment.threadId !== row.threadId || comment.kind !== "agent")
-      throw new Error("Report comment missing or ownership changed");
-    const body = verifiedBody(comment.body, row.bodyHash, deps.store.native, row.imageOffsets);
-    const ids = declarations(body);
-    if (row.declared != null && row.declared !== JSON.stringify(ids))
-      throw new Error("Report attachments changed");
-    const taskFiles =
-      ids.length === 0
-        ? []
-        : (files?.filter((a) => a.commentId === null) ?? (await tasks.listAttachments(row.taskId)));
-    const attachments = ids.map((id) => {
-      const matches = [...taskFiles, ...comment.attachments].filter((a) => {
-        if (a.id !== id) return false;
-        if (a.owner?.kind === "task") return a.owner.taskId === row.taskId;
-        if (a.owner?.kind === "comment") return a.owner.commentId === comment.id;
-        return a.commentId == null || a.commentId === comment.id;
-      });
-      if (!/^[a-zA-Z0-9_-]+$/u.test(id) || matches.length !== 1)
-        throw new Error("Missing, expired or foreign attachment: " + id);
-      return describe(matches[0]!);
-    });
-    if (row.evidenceError) evidenceError(row.id, null);
-    return {
-      token,
-      taskId: row.taskId,
-      taskKey: row.taskKey,
-      threadId: row.threadId,
-      commentId: comment.id,
-      body,
-      attachments,
-    };
-  } catch (error) {
+
+  // A preview owns only its metadata check, including transient reads of the report.
+  const check = requestedId === undefined ? "metadata" : "metadata:" + requestedId;
+  const failed = (error: unknown): never => {
     const reason = error instanceof Error ? error.message : "Report evidence unavailable";
-    evidenceError(row.id, reason);
+    // Never persist a caller-supplied key unless the submission declared it.
+    if (
+      requestedId === undefined ||
+      (row.declared && parseColumn(row.declared, z.array(z.string()))?.includes(requestedId))
+    )
+      evidenceError(row.id, reason, check);
     refuseWith(reason, "restore the attachment and retry bb captain report show " + token);
-  }
+  };
+  const { body, ids, files, commentId } = await verifyReport(deps, captainId, row).catch(failed);
+  if (requestedId !== undefined && !ids.includes(requestedId))
+    throw new Error("Attachment not in this report");
+  const selected = requestedId === undefined ? ids : [requestedId];
+  const attachments = selected.map((id) => {
+    try {
+      return resolveAttachment(row, files, id);
+    } catch (error) {
+      return failed(error);
+    }
+  });
+  if (row.evidenceError) evidenceError(row.id, null, check);
+  return {
+    token,
+    taskId: row.taskId,
+    taskKey: row.taskKey,
+    threadId: row.threadId,
+    commentId,
+    body,
+    attachments,
+  };
 }
 
 const raster = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -138,9 +170,8 @@ export async function previewFile(
   evidenceError = deps.store.evidenceError,
 ) {
   const { captainId, token, id } = input;
-  const report = await readReport(deps, captainId, token, evidenceError);
-  const file = report.attachments.find((a) => a.id === id);
-  if (!file) throw new Error("Attachment not in this report");
+  const report = await loadReport(deps, captainId, token, evidenceError, id);
+  const file = report.attachments[0]!;
   if (!file.isImage || !raster.has(file.mime))
     throw new Error("Preview supports PNG, JPEG, GIF and WebP");
   if (file.sizeBytes !== null && file.sizeBytes > PREVIEW_LIMIT)

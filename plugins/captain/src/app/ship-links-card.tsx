@@ -139,10 +139,12 @@ export function ReviewLinkItem(props: {
       className={cn(
         BANNER_ACTION,
         className,
-        "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
+        "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
       )}
     >
-      <span>{review.kind === "message" ? label : `Open ${review.taskKey}`}</span>
+      <span className="min-w-0 truncate">
+        {review.kind === "message" ? label : `Open ${review.taskKey}`}
+      </span>
     </ReviewAnchor>
   );
 }
