@@ -5,7 +5,7 @@
 // address-checked proxy (web/lookups.ts), so every surface shows them the
 // same way whatever its CSP, and the webLookups setting governs them.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../core";
 import type { rpcContract } from "../server";
 import { persistedStore } from "./reservedHeight";
@@ -99,10 +99,9 @@ export function useLoadedData(scope: FileScope, program: Program | null): Readon
   return data;
 }
 
-/** Inline web images are shared by URL. Local files stay scoped to their block
- * because a later reply may have rewritten the file. Keep successful reads
- * in LRU order so remounts can render immediately. */
+const WEB_OFF: ImageUrl = { ok: false, off: true, error: "Web lookups are off" };
 interface ImageEntry { readonly pending: Promise<ImageUrl>; read: ImageUrl | null }
+/** Remounts reuse successful reads. Later blocks recheck settings and file contents. */
 const IMAGES = new Map<string, ImageEntry>();
 const MAX_IMAGE_CHARS = 64 * 1024 * 1024;
 let imageChars = 0;
@@ -123,10 +122,13 @@ const imageSizes = persistedStore("bb.genui.image-sizes", 1000);
 /** Keep measured sizes across pages for the first frame of a cold load. */
 export function useImageLoader(scope: FileScope, block: string | null = null, initialSizes?: Readonly<Record<string, ImageSize>>): ImageLoader {
   const loaders = useLoaders(scope);
+  const webOff = useSettings().values?.webLookups === false;
   const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
   return useMemo(() => {
-    const imageKey = (src: string) => /^https:\/\//i.test(src) ? src : `${scopeKey}|${src}`;
+    const disabled = (src: string) => webOff && /^https:\/\//i.test(src);
+    const imageKey = (src: string) => `${scopeKey}|${src}`;
     const load = (src: string, intent?: "viewer-original"): Promise<ImageUrl> => {
+      if (disabled(src)) return Promise.resolve(WEB_OFF);
       const key = imageKey(src);
       const cached = IMAGES.get(key);
       if (cached && (!intent || cached.read)) {
@@ -154,7 +156,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
       return pending;
     };
     return Object.assign(load, {
-      peek: (src: string) => IMAGES.get(imageKey(src))?.read ?? null,
+      peek: (src: string) => disabled(src) ? WEB_OFF : IMAGES.get(imageKey(src))?.read ?? null,
       size: (src: string): ImageSize | null => {
         const entry = imageSizes.store().entry(`${scopeKey}|${src}`);
         if (entry !== null) return { width: entry[0], height: entry[1] };
@@ -176,7 +178,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
         if (entry.read?.ok === true) imageChars -= entry.read.url.length;
       },
     });
-  }, [loaders, scopeKey, initialSizes]);
+  }, [loaders, scopeKey, initialSizes, webOff]);
 }
 
 /** data:<type>;base64,<bytes>, decoded here rather than fetched: BB's CSP may refuse data: fetches. */
