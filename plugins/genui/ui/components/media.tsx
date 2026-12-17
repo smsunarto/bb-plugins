@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { useUiRuntime, type ImageSize, type ImageUrl } from "../runtime";
 import { optionalText, text, type Props } from "../values";
 import { ErrorLine } from "./display";
-import { useViewer } from "./viewer";
+import { ExpandButton, useViewer } from "./viewer";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 type Source =
@@ -147,8 +147,8 @@ export function Image({ props }: { props: Props }) {
   const remembered = target === null ? null : (loadImage?.size(target) ?? null);
   // Already read in this page and of a known size: shown on the first frame, without a fade.
   const [decoded, setDecoded] = useState<Decoded | null>(() => (url !== null && remembered !== null ? { url, ok: true, size: remembered } : null));
-  const { open, viewer } = useViewer(
-    url === null ? [] : [{ url, alt, caption: null, path: source.kind === "file" ? source.path : undefined }],
+  const { preview, open, viewer } = useViewer(
+    url === null ? [] : [{ url, alt: alt || (source.kind === "file" ? source.path.split("/").pop() : null) || "Image", caption: null, path: source.kind === "file" ? source.path : undefined }],
   );
   // Read but not decoded yet: the box may still be the placeholder.
   useHeightHold(url !== null && decoded?.url !== url);
@@ -172,13 +172,13 @@ export function Image({ props }: { props: Props }) {
   };
 
   return (
-    <>
+    <div className="relative min-w-0">
       <button
         type="button"
         disabled={!ready}
         aria-label={alt === "" ? "View image full size" : `${alt}. View full size`}
-        onClick={(event) => open(0, event.currentTarget)}
-        className={cn(SURFACE, "w-full cursor-zoom-in p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default")}
+        onClick={(event) => preview(0, event.currentTarget)}
+        className={cn(SURFACE, "w-full cursor-pointer hover:brightness-110 p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default")}
       >
         {ready && size === null ? (
           // A picture without a size of its own (an SVG) lays itself out.
@@ -213,8 +213,11 @@ export function Image({ props }: { props: Props }) {
           </span>
         )}
       </button>
+      {ready && source.kind === "file" ? (
+        <ExpandButton label="Expand with file controls" onOpen={(button) => open(0, button)} className="right-2 top-2" />
+      ) : null}
       {/* Outside the button: the viewer's clicks bubble through the React tree. */}
       {viewer}
-    </>
+    </div>
   );
 }

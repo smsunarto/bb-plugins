@@ -9,13 +9,20 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 import { CACHE_MIGRATIONS, WebCache, type CacheEntry } from "./cache";
-import { findWikiPhoto, foundImageSchema, pickImage, searchUrl, wikiPhotoSchema, type FoundImage, type WikiPhoto } from "./commons";
+import { legacyOriginal, findWikiPhoto, foundImageSchema, pickImage, searchUrl, wikiPhotoSchema, type FoundImage, type WikiPhoto } from "./commons";
 import { geocodeUrl, locatedSchema, pickLocation, type Located } from "./geocode";
 import { declaresImage, sniffImage } from "./image";
 import { parseJson, safeGet, type Fetched, type GetOptions } from "./net";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+// Commons originals (the Belém Tower lead photo is 18.5 MB) load on demand.
+// Keep thumbnails and arbitrary web images at the normal inline budget.
+export function imageByteLimit(url: string, intent?: "viewer-original"): number {
+  return intent === "viewer-original" && /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/[a-f0-9]\/[a-f0-9]{2}\/[^/?]+\.(?:jpe?g|png|webp)(?:\?|$)/i.test(url)
+    ? 20 * 1024 * 1024
+    : MAX_REMOTE_IMAGE_BYTES;
+}
 const CACHE_BYTES = 128 * 1024 * 1024;
 const DAY_MS = 86_400_000;
 /** OSM's tile policy: honour caching headers, or keep tiles at least 7 days. We keep 7 and revalidate. */
@@ -79,7 +86,7 @@ function normalize(text: string): string {
 
 export interface WebLookups {
   /** An https image as a data URL, through the address-checked proxy. */
-  image(url: string): Promise<WebImage>;
+  image(url: string, intent?: "viewer-original"): Promise<WebImage>;
   /** The best freely licensed photo for a description. */
   search(query: string): Promise<WebSearch>;
   /** The credited lead photo of an English Wikipedia article, when it has one we can credit. */
@@ -145,27 +152,38 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
   const api = limiter(2);
   let nextGeocodeAt = 0;
 
-  const imageRequest: GetOptions = {
+  const imageRequest = {
     accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.8",
-    maxBytes: MAX_REMOTE_IMAGE_BYTES,
     timeoutMs: 20_000,
   };
   const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 15_000 };
 
-  async function image(input: string): Promise<WebImage> {
+  async function image(input: string, intent?: "viewer-original"): Promise<WebImage> {
     if (!(await enabled())) return OFF;
-    let url: string;
-    try {
-      url = new URL(input).href;
-    } catch {
-      return { ok: false, error: "not a valid URL" };
+    const parsed = URL.parse(input);
+    if (!parsed) return { ok: false, error: "not a valid URL" };
+    let url = parsed.href;
+    if (intent && parsed.origin === "https://commons.wikimedia.org") {
+      const key = `metadata:${url}`;
+      const original = await once(key, async () => {
+        const hit = cached(key);
+        const saved = hit && metaOf(hit).originalUrl;
+        if (typeof saved === "string" && !hit?.expired) return saved;
+        const found = await legacyOriginal(parsed, (path) => api(() => safeGet(path, jsonRequest)));
+        if (found) store(() => cache.put(key, Buffer.alloc(0), JSON.stringify({ originalUrl: found }), FOUND_TTL_MS));
+        return found ?? (typeof saved === "string" ? saved : null);
+      });
+      if (!original) return { ok: false, error: "Original photo metadata unavailable" };
+      url = original;
     }
+    // Share stored bytes, but never await a fetch with a different limit.
     const key = `img:${url}`;
-    return once(key, async (): Promise<WebImage> => {
+    const maxBytes = imageByteLimit(url, intent);
+    return once(`${maxBytes}:${key}`, async (): Promise<WebImage> => {
       const hit = cached(key);
-      const hitMime = hit === null ? null : metaOf(hit).mime;
-      if (hit !== null && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
-      const fetched = await images(() => safeGet(url, imageRequest));
+      const hitMime = hit && hit.body.length <= maxBytes ? metaOf(hit).mime : null;
+      if (hit && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
+      const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes }));
       if (!fetched.ok) {
         // A stale copy beats an error when the origin is down.
         return hit !== null && typeof hitMime === "string" ? { ok: true, dataUrl: dataUrl(hitMime, hit.body) } : fetched;

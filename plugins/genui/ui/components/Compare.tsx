@@ -38,6 +38,7 @@ import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { imageSource, useImageUrl } from "./media";
 import { Frame, Heading, Quiet, Segmented, useOpenUrl } from "./kit";
+import { compareActivation } from "./comparePreview";
 import { NO_BB_SWIPE, useViewer } from "./viewer";
 import { clampView, FIT_VIEW, panBy, pinchView, placeImage, wheelZoomFactor, zoomAround, type Point, type View } from "./zoomMath";
 import { IconButton } from "./iconButton";
@@ -348,7 +349,7 @@ function CompareView({ images, ignored }: { images: readonly CompareImage[]; ign
 
   return (
     <>
-      <Heading title={title} meta={meta} />
+      <Heading title={<span className="block truncate" title={title}>{title}</span>} meta={meta} />
       {images.length > 2 ? (
         <CandidatePicker images={images} index={index} onPick={(next) => (setPicked(next), setSelected(null))} />
       ) : null}
@@ -517,7 +518,7 @@ interface StageProps {
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
-function Stage(props: StageProps) {
+export function Stage(props: StageProps) {
   const { mode, reference, candidate, referenceImage, candidateImage, referenceSize, candidateSize, diff, view, setView, wipe, setWipe } = props;
   const [frame, width] = useWidth<HTMLDivElement>();
   const stage = useRef<HTMLDivElement>(null);
@@ -532,12 +533,13 @@ function Stage(props: StageProps) {
   };
   const shown = clampView(view, pane, image);
   const placed = placeImage(shown, pane, image);
+  const zoomed = shown.zoom > 1.001;
   const fit = candidateSize === null || referenceSize === null ? null : placement(referenceSize, candidateSize);
   const candidateBox: Size = { width: image.width, height: fit?.height ?? image.height };
   const percent = Math.round(placed.scale * 100);
   const referenceLabel = reference.named ? `Reference · ${reference.label}` : "Reference";
   // Full screen, the two pictures one after the other (arrows or a swipe step between them).
-  const { open, viewer } = useViewer(
+  const { open, preview, viewer } = useViewer(
     [
       { id: "reference", decoded: referenceImage, caption: referenceLabel },
       { id: "candidate", decoded: candidateImage, caption: candidate.label },
@@ -553,6 +555,12 @@ function Stage(props: StageProps) {
   const gesture = useRef<Gesture | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);
   const travel = useRef(0);
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPreview = () => {
+    if (pending.current !== null) clearTimeout(pending.current);
+    pending.current = null;
+  };
+  useLayoutEffect(() => cancelPreview, [mode, reference.src, candidate.src, view]);
 
   useEffect(() => {
     const element = stage.current;
@@ -560,6 +568,8 @@ function Stage(props: StageProps) {
     const onWheel = (event: WheelEvent) => {
       const paneElement = (event.target as Element).closest<HTMLElement>("[data-compare-pane]");
       if (paneElement === null) return;
+      cancelPreview();
+      if (pointers.current.size) travel.current = Infinity;
       const { pane: size, image: picture, shown: current } = live.current;
       const rect = paneElement.getBoundingClientRect();
       const at = { x: event.clientX - rect.left - paneElement.clientLeft, y: event.clientY - rect.top - paneElement.clientTop };
@@ -587,6 +597,7 @@ function Stage(props: StageProps) {
     const target = event.target as Element;
     const paneElement = target.closest<HTMLElement>("[data-compare-pane]");
     if (paneElement === null) return;
+    cancelPreview();
     if (pointers.current.size === 0) {
       const rect = paneElement.getBoundingClientRect();
       origin.current = { x: rect.left + paneElement.clientLeft, y: rect.top + paneElement.clientTop };
@@ -645,6 +656,7 @@ function Stage(props: StageProps) {
         setView(viewOfRegion(diff.regions[index]!, pane, image));
       }
     }
+    if (event.type === "pointercancel") travel.current = Infinity;
     pointers.current.delete(event.pointerId);
     const [rest] = [...pointers.current.values()];
     if (rest !== undefined && gesture.current?.kind === "pinch") gesture.current = { kind: "pan", last: rest };
@@ -654,7 +666,7 @@ function Stage(props: StageProps) {
   const zoomBy = (factor: number) => setView(zoomAround(shown, factor, { x: pane.width / 2, y: pane.height / 2 }, pane, image));
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
+    if ((event.target !== event.currentTarget && mode !== "side") || event.altKey || event.ctrlKey || event.metaKey) return;
     const step = 0.1;
     const arrows: Record<string, readonly [number, number]> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
     if (event.key === "+" || event.key === "=") zoomBy(ZOOM_STEP);
@@ -670,9 +682,11 @@ function Stage(props: StageProps) {
   };
 
   const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    cancelPreview();
+    if (travel.current > 4) return;
     const target = event.target as Element;
     const paneElement = target.closest<HTMLElement>("[data-compare-pane]");
-    if (paneElement === null || target.closest("[data-compare-divider], [data-compare-marker], button") !== null) return;
+    if (paneElement === null || target.closest("[data-compare-divider], [data-compare-marker], button:not([data-compare-preview])") !== null) return;
     if (shown.zoom > 1.01) {
       setView(FIT_VIEW);
       return;
@@ -715,8 +729,26 @@ function Stage(props: StageProps) {
 
   let panes: ReactNode;
   if (mode === "side") {
+    const trigger = (index: number, label: string) => (
+      <button
+        type="button"
+        data-compare-preview=""
+        aria-label={`View ${label} full size`}
+        className={cn("absolute inset-0 hover:backdrop-brightness-110", zoomed ? "cursor-grab" : "cursor-pointer", FOCUS_RING)}
+        onClick={(event) => {
+          const button = event.currentTarget;
+          cancelPreview();
+          const action = compareActivation(event, travel.current);
+          if (action === "open") preview(index, button);
+          else if (action === "defer") {
+            // Wait out a double click. A new gesture, wheel zoom or unmount cancels it.
+            pending.current = setTimeout(() => preview(index, button), 350);
+          }
+        }}
+      />
+    );
     const caption = (role: string, label: string | null) => (
-      <span className="truncate text-xs leading-5 text-muted-foreground">
+      <span className="truncate text-xs leading-5 text-muted-foreground" title={label === null ? role : `${role} · ${label}`}>
         <span className="font-medium text-foreground">{role}</span>
         {label === null ? null : ` · ${label}`}
       </span>
@@ -728,6 +760,7 @@ function Stage(props: StageProps) {
           <div data-compare-pane className={paneClass} style={paneStyle}>
             {layer(referenceImage, reference.label, image)}
             {paneState(referenceImage, reference.label)}
+            {referenceImage.status === "ready" ? trigger(0, referenceLabel) : null}
           </div>
         </div>
         <div className="flex min-w-0 flex-col gap-1" style={{ width: paneWidth || "100%" }}>
@@ -735,6 +768,7 @@ function Stage(props: StageProps) {
           <div data-compare-pane className={paneClass} style={paneStyle}>
             {layer(candidateImage, candidateLabel, candidateBox)}
             {paneState(candidateImage, candidateLabel)}
+            {candidateImage.status === "ready" ? trigger(referenceImage.status === "ready" ? 1 : 0, candidateLabel) : null}
           </div>
         </div>
       </>
@@ -848,7 +882,6 @@ function Stage(props: StageProps) {
     );
   }
 
-  const zoomed = shown.zoom > 1.001;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -869,7 +902,10 @@ function Stage(props: StageProps) {
           <IconButton
             label="Open full screen"
             disabled={referenceImage.status !== "ready" && candidateImage.status !== "ready"}
-            onClick={(event) => open(0, event.currentTarget)}
+            onClick={(event) => {
+              cancelPreview();
+              open(0, event.currentTarget);
+            }}
           >
             <Icon name="Maximize2" aria-hidden className="size-3.5" />
           </IconButton>

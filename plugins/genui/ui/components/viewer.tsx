@@ -1,6 +1,6 @@
-// The one full-screen viewer every picture opens in (Image, Gallery,
-// ImageSearch, Entity, Hotspots, OptionCards, Compare, evidence images) and
-// that diagrams open in, plus the pan and zoom it shares with the inline
+// Direct picture clicks use bb’s ImageLightbox, like chat attachments.
+// Explicit expansion and diagrams use GenUI’s full-screen viewer.
+// The viewer shares pan and zoom with the inline
 // diagram: wheel and trackpad pinch, drag, two-finger pinch, double tap.
 // The geometry is zoomMath.ts.
 //
@@ -24,7 +24,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
+import { experimental_ImageLightbox as ImageLightbox, experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -64,6 +64,8 @@ export interface Viewable {
   readonly url: string;
   readonly alt: string;
   readonly caption: string | null;
+  /** For a web thumbnail, the source to read on activation through the runtime. */
+  readonly originalUrl?: string;
   /** Under the caption: a found photo's credit. */
   readonly credit?: ReactNode;
   /** A file of the thread, which the viewer offers to open in BB. */
@@ -1260,6 +1262,39 @@ export function ImageViewer({
   );
 }
 
+/** Keyed by original URL. Navigating or closing drops any late result.
+ * Keep bb's loading lightbox empty until the original is available so
+ * Annotate can never pick up the inline thumbnail.
+ */
+function OriginalPhoto({ src, children, dismiss }: {
+  src: string;
+  children: (url: string | null) => ReactNode;
+  dismiss: () => void;
+}) {
+  const { loadImage } = useUiRuntime();
+  const [url, setUrl] = useState(() => {
+    const cached = loadImage?.peek(src);
+    return cached?.ok ? cached.url : null;
+  });
+  const close = useRef(dismiss);
+  useLayoutEffect(() => { close.current = dismiss; });
+  useEffect(() => {
+    if (url !== null) return;
+    let live = true;
+    void (async () => {
+      const result = await loadImage?.(src, "viewer-original");
+      if (!live) return;
+      if (result?.ok) setUrl(result.url);
+      else {
+        close.current();
+        toast.error(`Couldn't load the original photo: ${result?.error ?? "Images unavailable"}`);
+      }
+    })();
+    return () => { live = false; };
+  }, [src, loadImage, url]);
+  return children(url);
+}
+
 /**
  * A component's pictures in the viewer. `open(index, opener)` shows one;
  * closing gives focus back to the opener, then calls `onClose`. The entry
@@ -1267,7 +1302,8 @@ export function ImageViewer({
  * loading meanwhile don't move it or reset its zoom, and repeats of one
  * picture are still separate pages.
  */
-export function useViewer(items: readonly Viewable[], onClose?: () => void): { readonly open: (index: number, opener: HTMLElement | null) => void; readonly viewer: ReactNode } {
+export function useViewer(items: readonly Viewable[], onClose?: () => void) {
+  const [host, setHost] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const index = shown === null ? -1 : findShown(items, shown);
@@ -1275,25 +1311,46 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void): { r
     const item = items[at];
     setShown(item === undefined ? null : { id: item.id, url: item.url, at });
   };
+  const select = (at: number, from: HTMLElement | null, lightbox: boolean) => {
+    opener.current = from;
+    setHost(lightbox);
+    show(at);
+  };
+  const close = () => {
+    flushSync(() => setShown(null));
+    opener.current?.focus({ preventScroll: true });
+    onClose?.();
+  };
+  const current = items[index];
+  const render = (url: string | null) => {
+    if (!current) return null;
+    if (!host && url !== null) {
+      const pictures = current.url === url ? items : items.map((item, at) => at === index ? { ...item, url } : item);
+      return <ImageViewer items={pictures} index={index} onIndex={show} onClose={close} />;
+    }
+    return (
+      <ImageLightbox
+        isOpen
+        imageSrc={url}
+        imageAlt={current.alt || current.caption || `Image ${index + 1}`}
+        title={current.caption || current.alt || "Image preview"}
+        hasMultipleImages={items.length > 1}
+        navigationStatus={`${index + 1} / ${items.length}`}
+        previousDisabled={index === 0}
+        nextDisabled={index === items.length - 1}
+        onPrevious={() => show(index - 1)}
+        onNext={() => show(index + 1)}
+        onClose={close}
+      />
+    );
+  };
   return {
-    open: (at, from) => {
-      opener.current = from;
-      show(at);
-    },
-    viewer:
-      index === -1 ? null : (
-        <ImageViewer
-          items={items}
-          index={index}
-          onIndex={show}
-          onClose={() => {
-            // Gone first: while it is open, the viewer keeps focus inside itself.
-            flushSync(() => setShown(null));
-            opener.current?.focus();
-            onClose?.();
-          }}
-        />
-      ),
+    // Keep GenUI's swipe, file and attribution controls for explicit expansion.
+    open: (at: number, from: HTMLElement | null) => select(at, from, false),
+    preview: (at: number, from: HTMLElement | null) => select(at, from, true),
+    viewer: current?.originalUrl ? (
+      <OriginalPhoto key={current.originalUrl} src={current.originalUrl} dismiss={close}>{render}</OriginalPhoto>
+    ) : render(current?.url ?? null),
   };
 }
 
@@ -1312,7 +1369,7 @@ const GroupContext = createContext<Group | null>(null);
 export function ViewerGroup({ children }: { children: ReactNode }) {
   const [pictures, setPictures] = useState<ReadonlyMap<number, Viewable>>(() => new Map());
   const items = [...pictures].sort(([a], [b]) => a - b).map(([, picture]) => picture);
-  const { open, viewer } = useViewer(items);
+  const { preview: open, viewer } = useViewer(items);
   const latest = useRef({ items, open });
   useLayoutEffect(() => {
     latest.current = { items, open };
@@ -1366,7 +1423,7 @@ export function ExpandButton({ label, onOpen, className }: { label: string; onOp
         onOpen(event.currentTarget);
       }}
       className={cn(
-        "absolute z-10 size-7 cursor-zoom-in rounded-full bg-black/55 text-white shadow-sm backdrop-blur-sm hover:bg-black/75 hover:text-white pointer-coarse:size-8",
+        "absolute z-10 size-7 cursor-pointer rounded-full bg-background/80 text-foreground shadow-sm backdrop-blur-sm hover:bg-background hover:text-foreground max-md:size-11 pointer-coarse:size-11",
         className,
       )}
     >

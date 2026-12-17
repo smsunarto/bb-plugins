@@ -13,6 +13,8 @@ import { parseJson, type Fetched } from "./net";
 export const foundImageSchema = z.object({
   /** https URL of a scaled rendition (≤ THUMB_WIDTH wide). */
   url: z.string(),
+  /** Full resolution, fetched only when this photo is opened. */
+  originalUrl: z.string().optional(),
   width: z.number(),
   height: z.number(),
   title: z.string(),
@@ -98,9 +100,11 @@ export function pickImage(response: unknown): FoundImage | null {
       const mime = typeof info.mime === "string" ? info.mime : "";
       const width = Number(info.width);
       const height = Number(info.height);
-      const url = https(info.thumburl) ?? https(info.url);
+      const originalUrl = https(info.url);
+      if (!originalUrl) return [];
+      const url = https(info.thumburl) ?? originalUrl;
       const sourceUrl = https(info.descriptionurl);
-      if (url === null || sourceUrl === null || !Number.isFinite(width) || !Number.isFinite(height)) return [];
+      if (sourceUrl === null || !Number.isFinite(width) || !Number.isFinite(height)) return [];
       if (width < MIN_WIDTH || height < MIN_WIDTH * 0.5) return [];
       if (mime !== "image/jpeg" && mime !== "image/png" && mime !== "image/webp") return [];
       const fields = record(info.extmetadata);
@@ -112,6 +116,7 @@ export function pickImage(response: unknown): FoundImage | null {
         {
           mime,
           url,
+          originalUrl,
           width: scaled ? thumbWidth : width,
           height: scaled ? thumbHeight : height,
           title: (metadata(fields, "ObjectName") || fileTitle).slice(0, 200),
@@ -191,6 +196,26 @@ export function fileInfoUrl(file: string): string {
   return `${API}?${params}`;
 }
 
+/** Older cache entries have only the thumbnail and the credited file page.
+ * Resolve that exact file, never a new search result, when opened. */
+export async function legacyOriginal(page: URL, get: (url: string) => Promise<Fetched>): Promise<string | null> {
+  const prefix = "/wiki/File:";
+  if (page.origin !== "https://commons.wikimedia.org" || !page.pathname.startsWith(prefix)) return null;
+  let file: string;
+  try {
+    file = decodeURIComponent(page.pathname.slice(prefix.length)).replace(/ /g, "_");
+  } catch {
+    return null;
+  }
+  if (!file || file.includes("|")) return null;
+  const info = await get(fileInfoUrl(file));
+  if (!info.ok) return null;
+  const pages = record(record(parseJson(info.body)).query).pages;
+  const entries = record(Array.isArray(pages) ? pages[0] : undefined).imageinfo;
+  const url = https(record(Array.isArray(entries) ? entries[0] : undefined).url);
+  return commonsFile(url, ORIGINAL_HOSTS) === file && !url?.includes("/commons/thumb/") ? url : null;
+}
+
 /** Licences a photo can be shown under with a credit: Creative Commons (CC BY, CC BY-SA, CC0) or public domain. */
 const REUSABLE = /^(?:CC0|CC[ -]|Public domain$)/i;
 
@@ -209,9 +234,10 @@ export function pickWikiPhoto(response: unknown, lead: { readonly file: string; 
   // Commons hands back the original as the rendition when it is already small, so one always comes.
   if (commonsFile(info.thumburl, RENDITION_HOSTS) !== lead.file) return null;
   const url = https(info.thumburl);
+  const originalUrl = https(info.url);
   const mime = typeof info.mime === "string" ? info.mime : "";
   // SVG leads are maps, flags and coats of arms, not a photo of the place.
-  if (url === null || !mime.startsWith("image/") || mime === "image/svg+xml") return null;
+  if (url === null || originalUrl === null || !mime.startsWith("image/") || mime === "image/svg+xml") return null;
   const fields = record(info.extmetadata);
   const creator = metadata(fields, "Artist");
   const license = metadata(fields, "LicenseShortName");
@@ -222,6 +248,7 @@ export function pickWikiPhoto(response: unknown, lead: { readonly file: string; 
   const described = https(info.descriptionurl);
   return {
     url,
+    originalUrl,
     width,
     height,
     title: (metadata(fields, "ObjectName") || lead.file.replace(/_/g, " ").replace(/\.[a-z0-9]+$/i, "")).slice(0, 200),

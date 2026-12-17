@@ -13,7 +13,7 @@ import { useUiRuntime, type ImageSize } from "../runtime";
 import { croppable, singleBox, tileLayout, type TileLayout } from "./gallery-logic";
 import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine, type ImageState } from "./media";
 import { RISE, useEntrance } from "./motion";
-import { useViewer, type Viewable } from "./viewer";
+import { ExpandButton, useViewer, type Viewable } from "./viewer";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** A Gallery tile's picture, once it can be shown. */
@@ -56,8 +56,8 @@ export function Credit({ image, compact = false, className }: { image: FoundImag
 
 const SKELETON = "motion-reduce:animate-none";
 const FRAME = "relative block w-full overflow-hidden rounded-lg border border-border bg-surface-recessed";
-const ZOOM_BUTTON =
-  "block w-full cursor-zoom-in p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
+export const ZOOM_BUTTON =
+  "block w-full cursor-pointer hover:brightness-110 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 /** A picture filling its box (cropped to it, or whole with `contain`), faded in once decoded. */
 export function Fill({
@@ -133,8 +133,8 @@ export function ImageSearch({ props }: { props: Props }) {
   const [broken, setBroken] = useState<string | null>(null);
   const url = image.status === "ready" ? image.url : null;
   const credit = found?.ok ? found.image : null;
-  const { open, viewer } = useViewer(
-    url === null || credit === null ? [] : [{ url, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
+  const { preview: open, viewer } = useViewer(
+    url === null || credit === null ? [] : [{ url, originalUrl: credit.originalUrl ?? credit.sourceUrl, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
   );
 
   if (query === "") return <ErrorLine message="ImageSearch needs a description to search for" />;
@@ -228,11 +228,13 @@ function Tile({
   layout,
   onState,
   onOpen,
+  onExpand,
 }: {
   entry: Entry;
   layout: TileLayout;
   onState: (state: TileState) => void;
   onOpen: (opener: HTMLButtonElement) => void;
+  onExpand: (opener: HTMLButtonElement) => void;
 }) {
   const rise = useEntrance<HTMLElement>(RISE);
   const found = useImageSearch(query ?? "");
@@ -278,6 +280,7 @@ function Tile({
         ) : (
           <Skeleton role="status" aria-label={label === "" ? "Loading picture" : `Loading ${label}`} className={cn("absolute inset-0 rounded-none", SKELETON)} />
         )}
+        {url !== null ? <ExpandButton label={`Expand gallery: ${label || "picture"}`} onOpen={onExpand} className="right-2 top-2" /> : null}
       </div>
       {caption === null && query === null ? null : (
         <figcaption className="flex min-w-0 flex-col gap-1">
@@ -306,7 +309,8 @@ export function Gallery({ props }: { props: Props }) {
       report = (state: TileState) =>
         setStates((previous) => {
           const before = previous.get(index);
-          if (before?.status === state.status && (state.status !== "ready" || (before.status === "ready" && before.view.url === state.view.url && before.view.credit === state.view.credit))) {
+          if (before?.status === state.status && (state.status !== "ready" || (before.status === "ready" && before.view.url === state.view.url && before.view.credit === state.view.credit &&
+              before.view.alt === state.view.alt && before.view.caption === state.view.caption))) {
             return previous;
           }
           return new Map(previous).set(index, state);
@@ -320,12 +324,13 @@ export function Gallery({ props }: { props: Props }) {
     const state = states.get(index);
     return state?.status === "ready" ? [{ index, view: state.view }] : [];
   });
-  const { open, viewer } = useViewer(
+  const { preview, open, viewer } = useViewer(
     // Keyed by tile, so the shown photo and its zoom stay put while earlier tiles finish loading.
     views.map(({ index, view: { url, alt, caption, credit } }): Viewable => ({
       id: index,
       url,
-      alt,
+      originalUrl: credit?.originalUrl ?? credit?.sourceUrl,
+      alt: alt || `Gallery image ${index + 1}`,
       caption,
       credit: credit === null ? undefined : <Credit image={credit} className={VIEWER_CREDIT} />,
     })),
@@ -358,7 +363,8 @@ export function Gallery({ props }: { props: Props }) {
               entry={item}
               layout={tileLayout(strip, columns ?? auto)}
               onState={reporter(index)}
-              onOpen={(button) => open(views.findIndex((view) => view.index === index), button)}
+              onOpen={(button) => preview(views.findIndex((view) => view.index === index), button)}
+              onExpand={(button) => open(views.findIndex((view) => view.index === index), button)}
             />
           </div>
         ))}

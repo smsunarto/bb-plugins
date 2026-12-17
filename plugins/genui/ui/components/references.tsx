@@ -49,7 +49,7 @@ import {
   type HotspotPoint,
   type SourceLink,
 } from "../../core/references-model";
-import { ExpandButton, useViewer } from "./viewer";
+import { useViewer } from "./viewer";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useReviewLinks } from "../reviewLinks";
 
@@ -184,7 +184,7 @@ export function Entity({ props }: { props: Props }) {
   const shown = url !== null && decoded?.url === url && decoded.ok;
   // The detail dialog is modal: it closes while its picture is full screen and comes back after.
   const backToDetail = useRef(false);
-  const { open: view, viewer } = useViewer(url === null || !shown ? [] : [{ url, alt: name, caption: name }], () => {
+  const { preview: view, viewer } = useViewer(url === null || !shown ? [] : [{ url, alt: name, caption: name }], () => {
     if (backToDetail.current) setOpen(true);
     backToDetail.current = false;
   });
@@ -239,8 +239,14 @@ export function Entity({ props }: { props: Props }) {
                 className="absolute inset-0 size-full object-cover transition-opacity duration-300 motion-reduce:transition-none"
               />
             )}
-            {/* The card opens the detail; the picture alone opens full size from its corner. */}
-            {shown ? <ExpandButton label={`View the picture of ${name} full size`} onOpen={(button) => view(0, button)} className="right-2 top-2" /> : null}
+            {shown ? (
+              <button
+                type="button"
+                aria-label={`View the picture of ${name} full size`}
+                className={cn("absolute inset-0 z-10 cursor-pointer hover:bg-state-hover", FOCUS_RING)}
+                onClick={(event) => view(0, event.currentTarget)}
+              />
+            ) : null}
           </>
         ) : (
           // A monogram stands in for a missing picture in the list layout.
@@ -325,7 +331,7 @@ export function Entity({ props }: { props: Props }) {
                     setOpen(false);
                     view(0, null);
                   }}
-                  className={cn("flex cursor-zoom-in justify-center overflow-hidden rounded-lg bg-surface-recessed", FOCUS_RING)}
+                  className={cn("flex cursor-pointer hover:brightness-110 justify-center overflow-hidden rounded-lg bg-surface-recessed", FOCUS_RING)}
                 >
                   <img
                     src={url}
@@ -606,7 +612,7 @@ export function Hotspots({ props }: { props: Props }) {
   // Until it decodes, the ratio it had before, so the frame and its pins don't change shape.
   const ratio = size?.ratio ?? (remembered === null ? 16 / 9 : remembered.width / remembered.height);
   const active = points.some((point) => point.number === selected) ? selected : null;
-  const { open, viewer } = useViewer(
+  const { preview: open, viewer } = useViewer(
     url === null || !ready ? [] : [{ url, alt: points.length === 0 ? "Picture" : `Picture with ${points.map((point) => `${point.number}. ${point.title}`).join(", ")}`, caption: null }],
   );
 
@@ -651,8 +657,14 @@ export function Hotspots({ props }: { props: Props }) {
               className="absolute inset-0 size-full rounded-lg border border-border object-fill transition-opacity duration-300 motion-reduce:transition-none"
             />
           )}
-          {/* The pins are the picture's own taps, so viewing it full size is its own button. */}
-          {ready ? <ExpandButton label="View the picture full size" onOpen={(button) => open(0, button)} className="right-2 top-2" /> : null}
+          {ready ? (
+            <button
+              type="button"
+              aria-label="View the picture full size"
+              className={cn("absolute inset-0 cursor-pointer rounded-lg hover:bg-state-hover", FOCUS_RING)}
+              onClick={(event) => open(0, event.currentTarget)}
+            />
+          ) : null}
           {ready
             ? points.map((point) => (
                 <Pin

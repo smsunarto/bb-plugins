@@ -426,7 +426,7 @@ function EvidenceImage({ item, order }: { item: Extract<Evidence, { kind: "image
           disabled={image.status !== "ready"}
           onClick={(event) => open(event.currentTarget)}
           className={cn(
-            "flex h-52 min-w-0 cursor-zoom-in items-center justify-center overflow-hidden rounded-md border border-border bg-surface-recessed disabled:cursor-default",
+            "flex h-52 min-w-0 cursor-pointer hover:brightness-110 items-center justify-center overflow-hidden rounded-md border border-border bg-surface-recessed disabled:cursor-default",
             FOCUS_RING,
           )}
         >
