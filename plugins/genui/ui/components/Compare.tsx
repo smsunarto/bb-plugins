@@ -734,7 +734,7 @@ function Stage(props: StageProps) {
         type="button"
         data-compare-preview=""
         aria-label={`View ${label} full size`}
-        className={cn("absolute inset-0 rounded-[inherit] hover:backdrop-brightness-110", zoomed ? "cursor-grab" : "cursor-pointer", FOCUS_RING)}
+        className={cn("absolute inset-0 hover:backdrop-brightness-110", zoomed ? "cursor-grab" : "cursor-pointer", FOCUS_RING)}
         onClick={(event) => {
           const button = event.currentTarget;
           cancelPreview();

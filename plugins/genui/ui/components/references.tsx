@@ -243,7 +243,7 @@ export function Entity({ props }: { props: Props }) {
               <button
                 type="button"
                 aria-label={`View the picture of ${name} full size`}
-                className={cn("absolute inset-0 z-[1] cursor-pointer rounded-[inherit] hover:bg-state-hover", FOCUS_RING)}
+                className={cn("absolute inset-0 z-10 cursor-pointer hover:bg-state-hover", FOCUS_RING)}
                 onClick={(event) => view(0, event.currentTarget)}
               />
             ) : null}
@@ -661,7 +661,7 @@ export function Hotspots({ props }: { props: Props }) {
             <button
               type="button"
               aria-label="View the picture full size"
-              className={cn("absolute inset-0 z-[1] cursor-pointer rounded-[inherit] hover:bg-state-hover", FOCUS_RING)}
+              className={cn("absolute inset-0 cursor-pointer rounded-lg hover:bg-state-hover", FOCUS_RING)}
               onClick={(event) => open(0, event.currentTarget)}
             />
           ) : null}
