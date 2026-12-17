@@ -44,7 +44,12 @@ export function OverlayScrollbar({ scrollRef }: { scrollRef: RefObject<HTMLEleme
       if ((track.dataset.overflow === "true") !== overflows) {
         track.dataset.overflow = String(overflows);
       }
-      if (!overflows) return;
+      if (!overflows) {
+        // An invisible thumb still contributes its old bounds to ancestor overflow.
+        thumb.style.height = "0px";
+        thumb.style.transform = "none";
+        return;
+      }
       const size = Math.max(MIN_THUMB, (viewport * viewport) / content);
       const offset = (Math.min(top, overflow) / overflow) * (viewport - size);
       thumb.style.height = `${size}px`;

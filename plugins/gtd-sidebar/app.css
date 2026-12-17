@@ -183,6 +183,7 @@
   display: none;
 }
 .gtd-scrollbar {
+  overflow: clip;
   position: absolute;
   top: 0;
   right: 2px;
