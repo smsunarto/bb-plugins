@@ -810,8 +810,6 @@ export const ACTIONS = {
   },
 } as const satisfies Record<string, ComponentSpec>;
 
-export type ActionName = keyof typeof ACTIONS;
-
 /** Global pure functions. */
 export const FUNCTIONS = {
   round: "round(x, digits?)",
@@ -873,9 +871,6 @@ export const METHODS = {
   ],
   number: ["toFixed"],
 } as const;
-
-/** Read-only properties allowed on lists and strings (plain objects allow any own key). */
-export const PROPERTIES = { list: ["length"], string: ["length"] } as const;
 
 /** Property names that are always rejected, on every receiver. */
 export const FORBIDDEN_PROPERTIES = [
