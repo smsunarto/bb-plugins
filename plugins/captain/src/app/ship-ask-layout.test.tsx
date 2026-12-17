@@ -400,7 +400,7 @@ test("ship evidence loads on demand and rejects an oversized preview", async () 
   expect(reportPreview).toHaveBeenCalledTimes(1);
 });
 
-test("ship previews render exact images, advance and hide", async () => {
+test("ship previews open a gallery and reuse hidden images", async () => {
   await A.checkPreview(
     A.renderShipBanner(banner, {
       summary: summary(),
