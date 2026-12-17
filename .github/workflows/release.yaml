@@ -115,17 +115,6 @@ jobs:
             bun scripts/plugin-frontend-check.ts "$RELEASE_PATH"
           fi
 
-      - name: Upload plugin source maps
-        if: ${{ contains(fromJSON('["plugins/dotfiles"]'), matrix.path) }}
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-        run: |
-          case "${{ matrix.path }}" in
-            plugins/dotfiles) export SENTRY_PROJECT=bb-plugin-dotfiles ;;
-          esac
-          bun scripts/sentry-release.ts "${{ matrix.path }}"
-
       - name: Publish package
         working-directory: ${{ matrix.path }}
         run: |
