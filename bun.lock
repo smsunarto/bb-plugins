@@ -513,11 +513,13 @@
       "name": "@smsunarto/bb-plugin-inbox",
       "version": "0.1.0",
       "devDependencies": {
+        "@bb-plugins/testing": "workspace:*",
         "@bb-plugins/ui": "workspace:*",
         "@get-bb/plugin-sdk": "0.6.255",
         "@radix-ui/react-checkbox": "^1.4.1",
         "@radix-ui/react-slot": "^1.5.0",
         "@tanstack/react-query": "^5.101.4",
+        "@testing-library/react": "16.3.2",
         "@types/node": "^22.0.0",
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",

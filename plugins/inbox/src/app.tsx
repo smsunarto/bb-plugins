@@ -1,7 +1,10 @@
 import { clockSnapshot, subscribeClock } from "./clock";
 import { priorPending, pendingQuery, combinePending } from "./pending";
 import { limit } from "./queue";
-import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Card } from "@bb-plugins/ui/card";
+import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Kbd } from "@bb-plugins/ui/kbd";
 import { Input } from "@bb-plugins/ui/input";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { readMoves, writeMoves, undoMoves, editPrefix, refreshEdits, type Undo } from "./storage";
@@ -14,7 +17,6 @@ import {
 import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
 import {
   useSyncExternalStore,
-  useId,
   memo,
   useCallback,
   useMemo,
@@ -182,12 +184,19 @@ function History({ row }: { row: Row }) {
       )}
       {(data?.messages.length ? data.messages : [row]).map((m) => (
         <article key={m.sender + m.time + m.body.slice(0, 30)}>
-          <header>
-            <b title={m.sender}>{m.sender}</b>
-            <span />
-            {row.source} · {age(m.time)}
-          </header>
-          <p>{m.body}</p>
+          <Card size="sm" className="px-4">
+            <header className="flex items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
+              <Glyph name={row.source === "Agents" ? "Bot" : "Github"} />
+              <span
+                className="mr-auto truncate font-medium text-sm text-foreground"
+                title={m.sender}
+              >
+                {m.sender}
+              </span>
+              {row.source} · {age(m.time)}
+            </header>
+            <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{m.body}</p>
+          </Card>
         </article>
       ))}
     </>
@@ -221,7 +230,6 @@ const Mail = memo(function Mail({
   toggle: (key: string, checked: boolean) => void;
   show: (key: string) => void;
 }) {
-  const checkbox = useId();
   const tab = r.tab;
   const elapsed = age(tab === "Needs you" ? r.time : (r.moved ?? r.time));
   const status =
@@ -233,31 +241,68 @@ const Mail = memo(function Mail({
         ? "Waiting on " + r.sender + " "
         : "";
   return (
-    <div className="mail" data-focused={focused}>
-      <label htmlFor={checkbox} title={"Select " + r.title}>
-        <Checkbox
-          id={checkbox}
-          aria-label={"Select " + r.title}
-          checked={selected}
-          onCheckedChange={(v) => toggle(r.key, v === true)}
-        />
-        <Glyph name={r.source === "Agents" ? "Bot" : "Github"} />
-      </label>
+    <div
+      className="group flex min-h-11 items-center rounded-md text-muted-foreground transition-colors hover:bg-accent data-[focused=true]:ring-1 data-[focused=true]:ring-inset data-[focused=true]:ring-ring data-[selected=true]:bg-muted motion-reduce:transition-none"
+      data-selected={selected}
+      data-focused={focused}
+    >
+      <Button
+        variant="plain"
+        size="icon"
+        className="size-11! shrink-0 bg-transparent! text-muted-foreground aria-pressed:text-foreground"
+        title={"Select " + r.title}
+        aria-label={"Select " + r.title}
+        aria-pressed={selected}
+        onClick={() => toggle(r.key, !selected)}
+      >
+        {selected ? (
+          <Glyph name="Check" />
+        ) : (
+          <>
+            <span className="group-hover:hidden group-has-focus-visible:hidden">
+              <Glyph name={r.source === "Agents" ? "Bot" : "Github"} />
+            </span>
+            <span className="hidden group-hover:block group-has-focus-visible:block">
+              <Glyph name="Square" />
+            </span>
+          </>
+        )}
+      </Button>
       <button
+        className="grid min-h-11 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 rounded-md py-2 pr-2 text-left focus-visible:ring-2 focus-visible:ring-ring @2xl:flex @2xl:gap-4 @2xl:pr-3"
         title={[r.sender, r.place, r.title, r.body].join(" · ")}
         onClick={() => {
           show(r.key);
         }}
       >
-        <span>
-          <b>{r.sender}</b> {r.place}
+        <span className="truncate @2xl:basis-1/4 @2xl:shrink-0" title={r.sender + " · " + r.place}>
+          <span className="font-medium text-foreground">{r.sender}</span> {r.place}
         </span>
-        <span>
-          <b>{r.title}</b>　{r.body}
+        <span className="col-span-3 row-start-2 truncate @2xl:flex-1">
+          <span className="mr-2 font-medium text-foreground" title={r.title}>
+            {r.title}
+          </span>
+          {r.body}
         </span>
-        <small title={r.priority}>{"▮".repeat(4 - levels.indexOf(r.priority))}</small>
-        <time title={status + elapsed}>
-          {status && <span>{status}</span>}
+        <span
+          title={r.priority}
+          aria-label={r.priority}
+          className="flex h-3 shrink-0 items-end gap-px data-[urgent=true]:text-destructive data-[high=true]:text-primary"
+          data-urgent={r.priority === "Urgent"}
+          data-high={r.priority === "High"}
+        >
+          {["h-1", "h-1.5", "h-2", "h-3"].map((height, i) => (
+            <span
+              key={height}
+              className={`w-0.5 rounded-full bg-current ${height} ${i >= 4 - levels.indexOf(r.priority) ? "opacity-20" : ""}`}
+            />
+          ))}
+        </span>
+        <time
+          className="flex justify-end gap-1 whitespace-nowrap text-xs tabular-nums @2xl:min-w-12 @2xl:max-w-1/4"
+          title={status + elapsed}
+        >
+          {status && <span className="hidden truncate @2xl:block">{status}</span>}
           {elapsed}
         </time>
       </button>
@@ -717,6 +762,8 @@ function menuFor(view: View, actions: Actions) {
           <Button
             variant="ghost"
             shape="round"
+            size={glyph ? "icon-sm" : "sm"}
+            className="min-w-0 shrink! border border-border data-[filtered=true]:bg-muted"
             title={label}
             aria-label={label}
             data-filtered={
@@ -731,7 +778,8 @@ function menuFor(view: View, actions: Actions) {
               <Glyph name={glyph} />
             ) : (
               <>
-                <span>{label}</span>⌄
+                <span className="truncate">{label}</span>
+                <Glyph name="ChevronDown" />
               </>
             )}
           </Button>
@@ -746,28 +794,36 @@ function menuFor(view: View, actions: Actions) {
             )
               update({ priority: levels[Number(e.key) - 1] });
           }}
-          className="inbox-menu"
+          align="end"
+          className="inbox-menu flex w-64 flex-col gap-1 p-1 text-sm"
           data-bb-plugin="inbox"
         >
           {nested && (
             <Button variant="ghost" onClick={() => setMenu("Filters")}>
-              ‹ {menu}
+              <Glyph name="ChevronLeft" /> {menu}
             </Button>
           )}
           {values.map((v, i) => (
             <Button
               key={v}
+              className="w-full justify-start"
               variant="ghost"
               title={v}
               disabled={["Forward", "Ask an agent", "Rules ↗"].includes(v)}
               onClick={() => choose(nested ? menu : name, v)}
             >
-              <span>{v}</span>
-              {hint(v, i)}
+              {name === "Filters" && !nested && (
+                <Glyph name={["ArrowUpDown", "Zap", "Calendar"][i]!} />
+              )}
+              <span className="shrink-0">{v}</span>
+              <span className="ml-auto truncate text-xs text-muted-foreground" title={hint(v, i)}>
+                {hint(v, i)}
+              </span>
+              {name === "Filters" && !nested && <Glyph name="ChevronRight" />}
             </Button>
           ))}
           {name === "Filters" ? (
-            <small>
+            <small className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
               Showing {list.length} of {group.length}
             </small>
           ) : (
@@ -790,14 +846,18 @@ function menuFor(view: View, actions: Actions) {
 type Popup = ReturnType<typeof menuFor>;
 
 function TabCount({ count }: { count: number }) {
-  return <span className="inbox-count">{count ? count.toLocaleString() : null}</span>;
+  return (
+    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+      {count ? count.toLocaleString() : null}
+    </span>
+  );
 }
 
 function InboxSkeleton() {
   return (
     <div aria-hidden="true">
       {["w-2/3", "w-1/2", "w-3/4"].map((width) => (
-        <div key={width} className="inbox-placeholder flex items-center">
+        <div key={width} className="flex min-h-11 items-center">
           <div className="grid size-11 shrink-0 place-items-center">
             <Skeleton className="size-4 rounded-full motion-reduce:animate-none" />
           </div>
@@ -823,18 +883,21 @@ function ThreadDetail({
   const { step, original } = actions;
   return (
     <>
-      <header>
+      <header className="flex min-h-14 items-center gap-1 border-b border-border">
         <Button variant="ghost" onClick={() => open(false)} title="Back to Inbox (Esc)">
-          ‹ Inbox
+          <Glyph name="ChevronLeft" />
+          Inbox
         </Button>
-        <span title={current.title}>{current.title}</span>
+        <span className="flex-1 truncate text-muted-foreground" title={current.title}>
+          {current.title}
+        </span>
         <Button
           variant="ghost"
           title="Previous thread (K)"
           disabled={!index}
           onClick={() => step(-1)}
         >
-          ↑
+          <Glyph name="ChevronUp" />
         </Button>
         <Button
           variant="ghost"
@@ -842,7 +905,7 @@ function ThreadDetail({
           disabled={index === list.length - 1}
           onClick={() => step(1)}
         >
-          ↓
+          <Glyph name="ChevronDown" />
         </Button>
         {popup(
           "More",
@@ -852,10 +915,12 @@ function ThreadDetail({
           "MoreHorizontal",
         )}
       </header>
-      <section key={current.key}>
-        <main>
-          <h2 title={current.title}>{current.title}</h2>
-          <header>
+      <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain" key={current.key}>
+        <main className="mx-auto flex max-w-4xl flex-col gap-4 px-1 py-6 @2xl:py-10">
+          <h2 className="truncate text-xl font-semibold tracking-tight" title={current.title}>
+            {current.title}
+          </h2>
+          <header className="mb-2 flex min-w-0 items-center gap-1 @2xl:gap-2">
             {popup("Classification", "Asks you", classifications, [
               current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
             ])}
@@ -870,8 +935,8 @@ function ThreadDetail({
           <History row={current} />
         </main>
       </section>
-      <footer>
-        <Input disabled placeholder="Reply…" aria-label="Reply" />
+      <footer className="mx-auto flex w-full max-w-4xl items-center gap-2 py-3">
+        <Input className="min-w-0 flex-1" disabled placeholder="Reply…" aria-label="Reply" />
         <Button shape="round" onClick={original}>
           Open in {current.source === "Agents" ? "bb" : current.source}
         </Button>
@@ -906,11 +971,12 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
   const waiting = list.length === 0 && relevant.some((q) => q.isPending);
   return (
     <>
-      <nav>
-        <header>
+      <nav className="mb-1 flex shrink-0 flex-col justify-between gap-1 border-b border-border py-1 @3xl:flex-row @3xl:items-center">
+        <header className="flex min-h-11 min-w-0 items-center gap-1">
           {visibleTabs.map((t) => (
             <Button
               key={t}
+              className="min-w-0 shrink! max-md:px-1! max-md:gap-1! text-muted-foreground aria-pressed:text-foreground aria-pressed:font-semibold"
               variant="ghost"
               title={t}
               aria-pressed={tab === t}
@@ -919,16 +985,17 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
                 setTab(t);
               }}
             >
-              <span>{t}</span>
+              <span className="truncate">{t}</span>
               <TabCount count={all.filter((r) => r.tab === t).length} />
             </Button>
           ))}
         </header>
-        <header>
+        <header className="flex min-h-11 min-w-0 items-center gap-1">
           {["All", ...sources].map((s, index) => (
             <Button
               key={s}
-              className={s === "All" ? undefined : "inbox-source"}
+              className="min-w-0 shrink! border border-border text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+              size="sm"
               shape="round"
               variant="ghost"
               aria-pressed={s === source}
@@ -939,9 +1006,9 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               }}
             >
               {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
-              <span>{s}</span>{" "}
+              <span className="truncate">{s}</span>
               {s !== "All" && (
-                <span className="inbox-count">
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                   {queries[index - 1]?.isSuccess
                     ? group.filter((r) => r.source === s).length.toLocaleString()
                     : "–"}
@@ -950,15 +1017,20 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             </Button>
           ))}
 
+          <span className="ml-auto" />
           {undo && (
             <Button variant="ghost" title="Undo" onClick={restore}>
-              ↶
+              Undo
             </Button>
           )}
           {popup("Filters", "Inbox view and filters", filters, [], "SlidersHorizontal")}
         </header>
       </nav>
-      <section aria-busy={waiting}>
+      <section
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1 data-[selecting=true]:pb-16 data-[selecting=true]:scroll-pb-16"
+        data-selecting={!!active.length}
+        aria-busy={waiting}
+      >
         {tab === "In progress" && (
           <Button
             variant="ghost"
@@ -972,9 +1044,14 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
         )}
         {waiting && <InboxSkeleton />}
         {!list.length && relevant.every((q) => q.isSuccess) && (
-          <p className="quiet">
-            {group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]}
-          </p>
+          <EmptyState
+            icon="Inbox"
+            className="h-full flex-col justify-center text-center"
+            iconClassName="size-6"
+            message={
+              group.length ? "No threads match your current filters." : empty[tabs.indexOf(tab)]!
+            }
+          />
         )}
         {!collapsed &&
           list.map((r) => (
@@ -998,8 +1075,8 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
           ),
       )}
       {!!active.length && (
-        <footer className="selection">
-          <span>{active.length} selected</span>
+        <footer className="absolute right-2 bottom-2 flex max-w-full items-center gap-1 rounded-xl border border-border bg-popover p-1 shadow-lg">
+          <Badge variant="count">{active.length} selected</Badge>
           <Button
             variant="ghost"
             onClick={() => {
@@ -1010,10 +1087,16 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             Cancel
           </Button>
           <Button variant="ghost" onClick={() => move("Later")}>
-            L Later
+            <Kbd className="hidden md:inline-flex">L</Kbd> Later
           </Button>
           <Button shape="round" onClick={done}>
-            {tab === "Later" ? "Back to inbox" : "E Done"}
+            {tab === "Later" ? (
+              "Back to inbox"
+            ) : (
+              <>
+                <Kbd className="hidden md:inline-flex">E</Kbd> Done
+              </>
+            )}
           </Button>
         </footer>
       )}
@@ -1043,7 +1126,7 @@ function Inbox() {
         fade.current = setTimeout(() => delete area.dataset.scrolling, 700);
       }}
       aria-label="Inbox"
-      className="dream"
+      className="dream @container relative flex h-full min-h-0 flex-col bg-background px-2 text-sm text-foreground outline-none md:px-5"
       data-bb-plugin="inbox"
       tabIndex={-1}
       ref={root}

@@ -30,6 +30,8 @@
     "app": "./src/app.tsx"
   },
   "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
+    "@testing-library/react": "16.3.2",
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
     "@radix-ui/react-checkbox": "^1.4.1",
