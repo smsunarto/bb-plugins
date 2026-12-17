@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { defaults, presetSelection, readPresets, remember, remembered } from "./presets";
 
 const code = defaults[0]!;
-const targets = { projects: [code.projectId!], hosts: [code.hostId!] };
+const targets = { projects: [{ id: code.projectId! }], hosts: [{ id: code.hostId! }] };
 it("applies the destination and keeps unspecified execution choices", () => {
   const current = {
     providerId: "codex",
@@ -46,4 +46,18 @@ it("remembers by id across settings edits and tolerates invalid JSON", () => {
   expect(remembered(edited.slice(0, 2))).toBeUndefined();
   expect(readPresets("{")).toEqual(defaults);
   localStorage.clear();
+});
+it("host-only and provider-only overrides preserve the other field", () => {
+  const current = presetSelection(code, {}, targets);
+  const onSecond = { ...code, environmentProviderId: undefined, hostId: "second" };
+  const other = { ...code, hostId: undefined, environmentProviderId: "other" };
+  const both = { ...targets, hosts: [...targets.hosts, { id: "second" }] };
+  expect(presetSelection(onSecond, current, both).environment).toMatchObject({
+    machine: { hostId: "second" },
+    environmentProviderId: code.environmentProviderId,
+  });
+  expect(presetSelection(other, current, both).environment).toMatchObject({
+    machine: { hostId: code.hostId },
+    environmentProviderId: "other",
+  });
 });

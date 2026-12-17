@@ -1,4 +1,5 @@
-import { PresetPicker } from "./preset-picker";
+import { PopupSelection } from "./overlay";
+import { usePresets } from "./preset-picker";
 import { type RefObject, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -31,7 +32,7 @@ export function measureSheet(body: HTMLDivElement) {
 export default function Popup({
   sheet,
   draftKey,
-  seed,
+  seed: fallback,
   restoring,
   editorRef,
   closing,
@@ -52,6 +53,7 @@ export default function Popup({
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const { seed, track, picker } = usePresets(fallback, sheet || restoring, sending || closing);
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   async function submit(request: NewThreadRequest) {
@@ -85,19 +87,21 @@ export default function Popup({
         </p>
       )}
 
-      <Composer
-        draftKey={draftKey}
-        defaultProjectId={seed.projectId}
-        defaultEnvironment={seed.environment}
-        defaultProviderId={seed.providerId}
-        defaultModel={seed.model}
-        defaultReasoningLevel={seed.reasoningLevel}
-        defaultPermissionMode={seed.permissionMode}
-        defaultServiceTier={seed.serviceTier}
-        layout="document"
-        focusRequest={1}
-        onSubmit={submit}
-      />
+      <PopupSelection.Provider value={track}>
+        <Composer
+          draftKey={draftKey}
+          defaultProjectId={seed.projectId}
+          defaultEnvironment={seed.environment}
+          defaultProviderId={seed.providerId}
+          defaultModel={seed.model}
+          defaultReasoningLevel={seed.reasoningLevel}
+          defaultPermissionMode={seed.permissionMode}
+          defaultServiceTier={seed.serviceTier}
+          layout="document"
+          focusRequest={1}
+          onSubmit={submit}
+        />
+      </PopupSelection.Provider>
     </>
   );
   const icon = <Icon name="X" className="size-4" />;
@@ -168,7 +172,7 @@ export default function Popup({
       >
         <div className="flex min-w-0 items-center justify-between pl-1">
           <DialogTitle className="sr-only">New thread</DialogTitle>
-          <PresetPicker disabled={sending || closing} restoring={restoring} />
+          {picker}
           <DialogClose
             disabled={sending}
             aria-label="Close"

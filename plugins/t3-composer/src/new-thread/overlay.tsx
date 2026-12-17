@@ -12,6 +12,7 @@ import type {
 import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
+export const PopupSelection = createContext<((selection: ComposerSelection) => void) | null>(null);
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
 
 type PopupComponent = typeof import("./popup").default;

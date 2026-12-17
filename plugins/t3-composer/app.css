@@ -1553,9 +1553,9 @@
       z-index: 10;
       width: max-content;
       max-width: min(85vw, 42rem);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
       pointer-events: none;
       padding: 0.25rem 0.5rem;
       border-radius: var(--radius);

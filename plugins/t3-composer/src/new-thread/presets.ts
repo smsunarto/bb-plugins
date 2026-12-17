@@ -50,7 +50,7 @@ export const defaults: Preset[] = [
   },
 ];
 
-export function readPresets(value: unknown) {
+export function readPresets(value: unknown = localStorage.getItem(lastKey + ":items")) {
   if (typeof value === "string") {
     try {
       return schema.parse(JSON.parse(value));
@@ -63,26 +63,32 @@ export function readPresets(value: unknown) {
 export function remembered(items: Preset[]) {
   return items.find((item) => item.id === localStorage.getItem(lastKey));
 }
-export function remember(item: Preset) {
+export function remember(item: Preset, items = defaults) {
+  localStorage.setItem(lastKey + ":items", JSON.stringify(items));
   localStorage.setItem(lastKey, item.id);
 }
 
 export function presetSelection(
   item: Preset,
   current: ComposerSelection,
-  targets: { projects: string[]; hosts: string[] },
+  targets: { projects?: readonly { id: string }[]; hosts?: readonly { id: string }[] },
 ): ComposerSelection {
   const { projectId } = item;
   const previous = placementOf(current.environment);
   const hostId = item.hostId ?? previous.hostId;
   const environmentProviderId = item.environmentProviderId ?? previous.providerId;
   const selection: ComposerSelection = {};
-  if (projectId && projectId !== "proj_personal" && !targets.projects.includes(projectId))
+  if (
+    projectId &&
+    projectId !== "proj_personal" &&
+    targets.projects?.every((p) => p.id !== projectId)
+  )
     return selection;
 
   if (projectId) selection.projectId = projectId;
   if (item.environmentProviderId || item.hostId) {
-    if (!hostId || !environmentProviderId || !targets.hosts.includes(hostId)) return {};
+    if (!hostId || !environmentProviderId || targets.hosts?.every((h) => h.id !== hostId))
+      return {};
     selection.environment = {
       type: "provider",
       environmentProviderId,
@@ -90,17 +96,14 @@ export function presetSelection(
       inputs: null,
     };
   }
-  for (const key of [
-    "providerId",
-    "model",
-    "reasoningLevel",
-    "permissionMode",
-    "serviceTier",
-  ] as const) {
-    const value = key === "serviceTier" ? current[key] : (item[key] ?? current[key]);
-    if (value) Object.assign(selection, { [key]: value });
-  }
-  return selection;
+  return {
+    ...selection,
+    providerId: item.providerId ?? current.providerId,
+    model: item.model ?? current.model,
+    reasoningLevel: item.reasoningLevel ?? current.reasoningLevel,
+    permissionMode: item.permissionMode ?? current.permissionMode,
+    serviceTier: current.serviceTier,
+  };
 }
 
 export function destinationError(requested: ComposerSelection, applied: ComposerSelection) {
