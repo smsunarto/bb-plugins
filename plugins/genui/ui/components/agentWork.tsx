@@ -4,7 +4,6 @@
 // icon, and hover lightening the row (no press fill). Every label stays on one
 // line and ends in "…". They share the Project components' Panel frame.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Spinner } from "@bb-plugins/ui/spinner";
@@ -37,7 +36,7 @@ import {
 import { isNode } from "../../core/fields";
 import { RenderNode, RenderNodes } from "../render";
 import { nodes, optionalText, TONE_BADGE, TONE_TEXT, type Props, type Tone } from "../values";
-import { ErrorLine } from "./display";
+import { ErrorLine, Prose as ReservedProse } from "./display";
 import { ToolText } from "./Findings";
 import { Chevron, Disclosure, Panel, useVisible } from "./kit";
 import { RISE, useEntrance } from "./motion";
@@ -221,7 +220,7 @@ function Field({ term, children }: { term: string; children: ReactNode }) {
 
 function Prose({ text }: { text: string }) {
   return (
-    <Markdown
+    <ReservedProse
       content={text}
       className="min-w-0 text-[13px] leading-5 [&>:first-child]:mt-0 [&>:last-child]:mb-0"
     />

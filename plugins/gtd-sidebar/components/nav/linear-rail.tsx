@@ -18,6 +18,7 @@ import {
   DropdownMenuSeparator,
 } from "@bb-plugins/ui/dropdown-menu";
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Icon } from "../hugeicon";
 import { OverlayScrollbar } from "../inbox/overlay-scrollbar";
 import {
@@ -26,7 +27,7 @@ import {
   useHasSidebarActions,
 } from "../../lib/sidebar-actions-bridge";
 import { useCaptainAvailability } from "../../hooks/use-captain";
-import { defaults, onRail, useRailOptions } from "./rail-header";
+import { defaults, onRail, SOURCE_CONTROL, useRailOptions, visibility } from "./rail-header";
 import { moreSummary, navigationLabel } from "./navigation-label";
 
 const Destination = memo(function Destination({
@@ -107,12 +108,13 @@ const More = memo(function More({
   items,
   actions,
   activeItemId,
+  captain,
 }: {
   items: Item[];
   actions: Actions;
   activeItemId: string | null;
+  captain: boolean;
 }) {
-  const { available: captain } = useCaptainAvailability();
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
   const { failure, options } = useRailOptions();
@@ -214,6 +216,7 @@ function Home({ actions, isHomeActive }: { actions: Actions; isHomeActive: boole
 function Rail() {
   const { items, actions, activeItemId, isHomeActive } = useNavigation();
   const { values } = useSettings();
+  const { available: captain, reserveSourceControl } = useCaptainAvailability();
   const { shown, hidden } = useMemo(() => {
     const shown: Item[] = [];
     const hidden: Item[] = [];
@@ -238,10 +241,22 @@ function Rail() {
           <div ref={ref} className="gtd-rail-scroll">
             <div className="flex flex-col items-center gap-1 py-1 max-md:py-0">
               <Home actions={actions} isHomeActive={isHomeActive} />
+              {reserveSourceControl &&
+                visibility(values?.railVisibility, SOURCE_CONTROL) === "Always show" &&
+                !shown.some((item) => item.id === SOURCE_CONTROL) && (
+                  <div aria-hidden="true" className="gtd-tile pointer-events-none">
+                    <Skeleton className="size-3.5 motion-reduce:animate-none" />
+                  </div>
+                )}
               {shown.map((i) => (
                 <Destination key={i.id} item={i} actions={actions} active={activeItemId === i.id} />
               ))}
-              <More items={hidden} actions={actions} activeItemId={activeItemId} />
+              <More
+                items={hidden}
+                actions={actions}
+                activeItemId={activeItemId}
+                captain={captain}
+              />
             </div>
           </div>
           <OverlayScrollbar scrollRef={ref} />

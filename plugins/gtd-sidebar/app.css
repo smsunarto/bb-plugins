@@ -222,20 +222,22 @@
   overflow-y: auto;
 }
 
-[data-gtd-thread-scroll-clearance] {
+/* The list owns its trailing space. An empty full-width spacer below the
+ * rows otherwise moves with every change in the number of placeholders. */
+[data-gtd-thread-scroll="compact"] > [data-gtd-thread-content] {
   position: relative;
-  height: var(--gtd-thread-end-padding);
-  overflow-anchor: none;
-  pointer-events: none;
+  padding-block-end: var(--gtd-thread-end-padding);
 }
 
 /* Measure the clipped part of a strip ending at the last row plus the
    footer inset. Cap the fade depth at the scrollport height. */
 [data-gtd-thread-scroll-end] {
   position: absolute;
-  bottom: calc(100% - var(--gtd-thread-bottom-inset));
+  bottom: calc(var(--gtd-thread-end-padding) - var(--gtd-thread-bottom-inset));
   width: 1px;
   height: min(var(--gtd-thread-fade-length), 100cqh);
+  overflow-anchor: none;
+  pointer-events: none;
 }
 
 [data-gtd-thread-more-below] {
@@ -591,22 +593,15 @@
   position: static;
   transform: none;
   flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
   opacity: 1;
 }
-/* A finger gets the 44px target; a narrow mouse window keeps the 40px header
-   its 40px rows match. */
-@media (pointer: coarse) {
-  .gtd-project-group-header-touch .gtd-project-group-new {
-    width: 44px;
-    height: 44px;
-  }
-  .gtd-project-group-header-touch .gtd-project-group-toggle,
-  .gtd-project-group-header-touch .gtd-disclosure.gtd-project-group-icon {
-    height: 44px;
-  }
+/* Compact project headers use the same height as the rows they disclose. */
+.gtd-project-group-header-touch .gtd-project-group-toggle,
+.gtd-project-group-header-touch .gtd-disclosure.gtd-project-group-icon {
+  height: 44px;
 }
 .gtd-project-group-header-touch .gtd-project-group-new svg {
   width: 16px;
@@ -872,6 +867,10 @@ button.gtd-nested-disclosure svg {
   overscroll-behavior: contain;
   scrollbar-width: none;
   scroll-snap-type: y mandatory;
+}
+
+[data-gtd-phone-nav] [data-gtd-nav-scroll]::-webkit-scrollbar {
+  display: none;
 }
 
 [data-gtd-phone-nav] [data-gtd-nav-scroll][data-gtd-nav-scrolled],

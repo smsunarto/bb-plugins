@@ -187,7 +187,7 @@ function Line({
             onClick={() => onUnfold(row.index)}
             title={`Repeated ${formatNumber(row.count)} times; show each`}
             aria-label={`Repeated ${formatNumber(row.count)} times; show each`}
-            className={cn("ml-2 inline-flex cursor-pointer rounded-full bg-muted px-1 align-baseline font-sans text-[10.5px] font-medium leading-4 text-muted-foreground hover:text-foreground", FOCUS_RING)}
+            className={cn("ml-2 inline-flex cursor-pointer items-center justify-center rounded-full bg-muted px-1 align-middle max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 touch-manipulation font-sans text-[10.5px] font-medium leading-4 text-muted-foreground hover:text-foreground", FOCUS_RING)}
           >
             × {formatNumber(row.count)}
           </button>
@@ -266,7 +266,7 @@ function LevelChips({ output, selected, onToggle }: { output: LogOutput; selecte
           value={level}
           variant="outline"
           aria-label={`${LEVEL_LABEL[level]}, ${formatNumber(output.counts[level])}`}
-          className="h-6 min-w-0 gap-1 rounded-full px-2 text-xs font-normal leading-none"
+          className="h-6 min-w-0 gap-1 rounded-full px-2 text-xs font-normal leading-none max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         >
           <span aria-hidden className={cn("size-1.5 rounded-full", LEVEL_BAR[level])} />
           {LEVEL_LABEL[level]}
@@ -398,7 +398,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
         <>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
             <LevelChips output={output} selected={levels} onToggle={toggleLevel} />
-            <div className="flex min-w-0 flex-1 basis-56 items-center gap-1">
+            <div className="flex min-w-0 flex-1 basis-56 items-center gap-1 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
               <div className="relative flex min-w-0 flex-1 items-center">
                 <Icon name="Search" aria-hidden className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" />
                 <Input
@@ -411,7 +411,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                     setCurrent(0);
                   }}
                   onKeyDown={onSearchKey}
-                  className="min-w-0 pl-8 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
+                  className="min-w-0 pl-8 max-md:h-11 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
                 />
               </div>
               {query === "" ? null : (
@@ -428,7 +428,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                 </>
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1 max-md:[&>button]:min-h-11 max-md:[&>button]:min-w-11 pointer-coarse:[&>button]:min-h-11 pointer-coarse:[&>button]:min-w-11">
               {firstErrorLine === -1 ? null : (
                 <Button
                   type="button"
@@ -478,7 +478,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                 onClick={() => setRange({ view, start: Math.max(0, range.start - PAGE), end: range.end })}
                 variant="ghost"
                 size="sm"
-                className="sticky left-0 mb-1 h-auto px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
+                className="sticky left-0 mb-1 h-auto max-md:min-h-11 pointer-coarse:min-h-11 px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
               >
                 Show {formatNumber(Math.min(PAGE, earlier))} earlier {Math.min(PAGE, earlier) === 1 ? "line" : "lines"}
                 {earlier > PAGE ? ` (${formatNumber(earlier)} in all)` : ""}
@@ -510,7 +510,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
                 onClick={() => setRange({ view, start: range.start, end: end + PAGE >= rows.length ? null : end + PAGE })}
                 variant="ghost"
                 size="sm"
-                className="sticky left-0 mt-1 h-auto px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
+                className="sticky left-0 mt-1 h-auto max-md:min-h-11 pointer-coarse:min-h-11 px-3 py-0 font-sans font-normal leading-5 text-muted-foreground"
               >
                 Show {formatNumber(Math.min(PAGE, later))} later {Math.min(PAGE, later) === 1 ? "line" : "lines"}
                 {later > PAGE ? ` (${formatNumber(later)} in all)` : ""}

@@ -14,9 +14,19 @@ import { forgetHeights, persistedStore } from "./reservedHeight";
 export type GalleryLayout = {
   /** Column widths measured, in CSS px, ascending. */
   readonly widths: readonly number[];
-  /** Per spec file: `sizes` holds [entry, block] heights for each width, flattened. */
+  /** Local gallery pictures, before the browser has decoded its own copy. */
+  readonly images?: Readonly<Record<string, { width: number; height: number }>>;
+  /** `sizes` holds flattened [entry, block] heights. A Mermaid example
+   * also has its drawing's height, excluding the caption and controls. */
   readonly entries: Readonly<
-    Record<string, { readonly hash: string; readonly sizes: readonly number[] }>
+    Record<
+      string,
+      {
+        readonly hash: string;
+        readonly sizes: readonly number[];
+        readonly drawing?: readonly number[];
+      }
+    >
   >;
 };
 
@@ -24,6 +34,7 @@ export type GalleryLayout = {
 export const GALLERY_FILES: readonly string[] = Object.keys(GALLERY_LAYOUT.entries).sort((a, b) =>
   a.localeCompare(b),
 );
+export const GALLERY_IMAGES = GALLERY_LAYOUT.images;
 
 /** Height an example takes when neither this browser nor the manifest knows it. */
 export const UNMEASURED_HEIGHT = 160;
@@ -33,26 +44,24 @@ export function shippedSize(
   file: string,
   width: number,
   layout: GalleryLayout = GALLERY_LAYOUT,
-): { entry: number; block: number } | null {
-  const sizes = layout.entries[file]?.sizes;
+): { entry: number; block: number; drawing?: number } | null {
+  const { sizes, drawing } = layout.entries[file] ?? {};
   const { widths } = layout;
   if (sizes === undefined || widths.length === 0 || sizes.length !== widths.length * 2) return null;
-  const at = (index: number) => ({ entry: sizes[index * 2], block: sizes[index * 2 + 1] });
-  if (width <= widths[0]) return at(0);
-  const last = widths.length - 1;
-  if (width >= widths[last]) return at(last);
   const upper = widths.findIndex((measured) => measured >= width);
-  const low = at(upper - 1);
-  const high = at(upper);
-  const t = (width - widths[upper - 1]) / (widths[upper] - widths[upper - 1]);
+  const high = upper < 0 ? widths.length - 1 : upper;
+  const low = upper <= 0 ? high : upper - 1;
+  const t = low === high ? 0 : (width - widths[low]) / (widths[high] - widths[low]);
+  const blend = (a: number, b: number) => Math.round(a + (b - a) * t);
   return {
-    entry: Math.round(low.entry + (high.entry - low.entry) * t),
-    block: Math.round(low.block + (high.block - low.block) * t),
+    entry: blend(sizes[low * 2], sizes[high * 2]),
+    block: blend(sizes[low * 2 + 1], sizes[high * 2 + 1]),
+    ...(drawing?.length === widths.length ? { drawing: blend(drawing[low], drawing[high]) } : {}),
   };
 }
 
 /** Where each example's entry height is kept as it last settled in this browser, at the column width it was laid out at. */
-export const GALLERY_HEIGHTS_KEY = "bb.genui.gallery-heights.v2";
+export const GALLERY_HEIGHTS_KEY = "bb.genui.gallery-heights.v3";
 /** Each example's block key (its state in localStorage and its height in reservedHeight.ts) starts with this. */
 export const GALLERY_BLOCK_PREFIX = "bb.genui.gallery-v2:";
 /**
@@ -62,6 +71,7 @@ export const GALLERY_BLOCK_PREFIX = "bb.genui.gallery-v2:";
  */
 const RETIRED_KEYS = ["bb.genui.gallery-heights"];
 const RETIRED_BLOCK_PREFIX = "bb.genui.gallery:";
+const COMPACT_HEIGHTS_KEY = "bb.genui.gallery-heights.v2";
 const persisted = persistedStore(GALLERY_HEIGHTS_KEY, 400);
 let retired = false;
 const entryHeights = {
@@ -69,6 +79,12 @@ const entryHeights = {
     if (!retired) {
       retired = true;
       try {
+        // Expire the old row sizes once, keeping all input values and selections.
+        // Both versions use the same block state keys.
+        if (localStorage.getItem(COMPACT_HEIGHTS_KEY) !== null) {
+          forgetHeights(GALLERY_BLOCK_PREFIX);
+          localStorage.removeItem(COMPACT_HEIGHTS_KEY);
+        }
         for (const key of RETIRED_KEYS) localStorage.removeItem(key);
         for (const key of Object.keys(localStorage))
           if (key.startsWith(RETIRED_BLOCK_PREFIX)) localStorage.removeItem(key);

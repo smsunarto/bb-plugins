@@ -1,7 +1,7 @@
 // Code, file snippets, diffs and diagrams drawn by BB's own viewers, so they
 // carry the user's code theme, highlighting and gutters exactly like code
 // elsewhere in BB.
-import { type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   experimental_Diff as HostDiff,
@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import type { PropsOf } from "../../core/types";
 import { useCodeHeight } from "../codeHeight";
-import { useUiRuntime } from "../runtime";
+import { GalleryDrawingHeight, useUiRuntime } from "../runtime";
 import { useSketchFont } from "../sketchFont";
 import { useBackdropColor, useDarkTheme } from "../theme";
 import { optionalText, text, type Props } from "../values";
@@ -56,10 +56,14 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
  */
 function CodeFrame({ caption, actions, lines, children }: { caption: ReactNode; actions: ReactNode; lines?: number | null; children: ReactNode }) {
   const body = useRef<HTMLDivElement>(null);
-  useCodeHeight(body, lines ?? null);
+  const { holdHeight } = useUiRuntime();
+  useCodeHeight(body, lines ?? null, holdHeight);
   return (
     <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-background">
-      <div className="flex h-8 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
+      <div className={cn(
+        "flex h-8 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground",
+        actions != null && "max-md:h-14 pointer-coarse:h-14",
+      )}>
         <span className="flex min-w-0 items-center gap-2 font-mono">{caption}</span>
         {actions}
       </div>
@@ -70,10 +74,13 @@ function CodeFrame({ caption, actions, lines, children }: { caption: ReactNode; 
   );
 }
 
+// The frame clips its contents. Give each action its own space inside the bar.
+const CODE_ACTION = "max-md:size-11 pointer-coarse:size-11";
+
 function CopyButton({ code }: { code: string }) {
   const { run } = useUiRuntime();
   return (
-    <IconButton label="Copy code" onClick={() => run([{ kind: "action", type: "copy", text: code }])}>
+    <IconButton label="Copy code" className={CODE_ACTION} onClick={() => run([{ kind: "action", type: "copy", text: code }])}>
       <Icon name="Copy" className="size-3.5" />
     </IconButton>
   );
@@ -89,7 +96,7 @@ export function Code({ props }: { props: Props }) {
       caption={<span className="truncate" title={language ?? "code"}>{language ?? "code"}</span>}
       actions={
         <span className="flex shrink-0 items-center gap-1">
-          <ShareActionButton label="Share code" tooltip="Share code" payload={sharePayload} />
+          <ShareActionButton label="Share code" tooltip="Share code" className={CODE_ACTION} payload={sharePayload} />
           <CopyButton code={code} />
         </span>
       }
@@ -166,6 +173,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
           {openFile === null ? null : (
             <IconButton
               label={`Open ${path}`}
+              className={CODE_ACTION}
               onClick={async () => {
                 if (!(await openFile(path, from))) toast.error(`Couldn't open ${path}`);
               }}
@@ -178,6 +186,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
               <ShareActionButton
                 label={`Share ${label}`}
                 tooltip="Share code"
+                className={CODE_ACTION}
                 payload={sharePayload}
               />
               <CopyButton code={shown.code} />
@@ -233,9 +242,17 @@ export function Diff({ props }: { props: Props }) {
  * frame. A pinched drawing is zoomed inside its own box: the body clips it.
  */
 const DRAWING_CSS = `
-.genui-drawing>div{margin:0;border:0;border-radius:0;background:transparent}
+.genui-drawing>div{--genui-drawing-tools:1.75rem;margin:0;border:0;border-radius:0;background:transparent}
+.genui-drawing>div>pre{max-height:calc(var(--genui-drawing-height,min(24rem,55dvh)) - var(--genui-drawing-tools));overflow:auto;overscroll-behavior:contain;scrollbar-width:none}
+.genui-drawing>div>pre::-webkit-scrollbar{display:none}
 .genui-drawing>div>div:first-child{justify-content:flex-end;padding:0;opacity:.7;transition:opacity 150ms}
-.genui-drawing:hover>div>div:first-child,.genui-drawing>div>div:first-child:focus-within{opacity:1}
+@media (hover:hover) and (pointer:fine){.genui-drawing:hover>div>div:first-child{opacity:1}}
+.genui-drawing>div>div:first-child:focus-within{opacity:1}
+@media (width < 48rem),(pointer:coarse){
+  .genui-drawing>div{--genui-drawing-tools:max(44px,1.75rem)}
+  .genui-drawing>div>div:first-child{min-height:44px;opacity:1}
+  .genui-drawing>div>div:first-child button{min-width:44px;min-height:44px;touch-action:manipulation}
+}
 .genui-drawing>div>div:first-child>span{display:none}
 .genui-drawing>div>div:last-child{padding:0;overflow:hidden}
 .genui-drawing>div>div:last-child>div{transform-origin:0 0}
@@ -293,6 +310,7 @@ function hash(text: string): string {
  * then BB's "Rendering diagram..."), so it moves once, when it draws.
  */
 export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: boolean, source: string): void {
+  const firstVisitHeight = useContext(GalleryDrawingHeight);
   useLayoutEffect(() => {
     const box = element.current;
     if (box === null) return;
@@ -301,11 +319,14 @@ export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: 
     const drawn = () => box.querySelector("svg[aria-roledescription]") !== null;
     // Drawn, or BB showing the source instead (its toggle, or a diagram it couldn't draw).
     const settled = () => drawn() || box.querySelector("pre") !== null;
-    const reserved = DRAWN_HEIGHTS.get(key);
+    const reserved = DRAWN_HEIGHTS.get(key) ?? firstVisitHeight;
     let holding = !settled();
     if (holding && reserved !== undefined) {
       box.style.height = `${reserved}px`;
       box.style.overflow = "clip";
+      // If BB falls back to a source listing, scroll the listing within
+      // this height. An explicit source toggle after a draw gets more room.
+      box.style.setProperty("--genui-drawing-height", `${reserved}px`);
     } else if (holding) {
       box.style.minHeight = `${box.offsetHeight}px`;
     }
@@ -329,6 +350,7 @@ export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: 
       if (drawn()) rememberHeight(key, box.offsetHeight);
     };
     const content = new MutationObserver(() => {
+      if (drawn()) box.style.removeProperty("--genui-drawing-height");
       if (!holding || !settled()) return;
       release();
       if (frame === null) frame = requestAnimationFrame(measure);
@@ -339,9 +361,10 @@ export function useDrawnHeight(element: RefObject<HTMLDivElement | null>, dark: 
       observer.disconnect();
       content.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
+      box.style.removeProperty("--genui-drawing-height");
       release();
     };
-  }, [element, dark, source]);
+  }, [element, dark, source, firstVisitHeight]);
 }
 
 /**

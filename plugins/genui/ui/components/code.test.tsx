@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SnippetShown } from "../../core/data";
-import { UiRuntimeContext, type UiRuntime } from "../runtime";
+import { GalleryDrawingHeight, UiRuntimeContext, type UiRuntime } from "../runtime";
 import { Snippet, useDrawnHeight } from "./code";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
@@ -128,6 +128,40 @@ describe("a diagram's held height", () => {
   function stored(): [string, number][] {
     return JSON.parse(localStorage.getItem("bb.genui.drawnHeights") ?? "[]") as [string, number][];
   }
+
+  it("reserves the gallery drawing on first visit and prefers the user's own measurement later", async () => {
+    const example = (
+      <GalleryDrawingHeight.Provider value={478}>
+        <Drawing source="graph TD; A-->C" />
+      </GalleryDrawingHeight.Provider>
+    );
+    act(() => root.render(example));
+    const box = container.querySelector<HTMLElement>('[data-testid="drawing"]')!;
+    expect(box.style.height).toBe("478px");
+    await draw();
+    expect(box.style.height).toBe("");
+    expect(box.style.getPropertyValue("--genui-drawing-height")).toBe("");
+    act(() => [...frames.values()].forEach((callback) => callback(0)));
+    act(() => root.render(null));
+    act(() => root.render(example));
+    expect(container.querySelector<HTMLElement>('[data-testid="drawing"]')!.style.height).toBe("200px");
+  });
+
+  it("bounds a source fallback by the reserved drawing and releases that limit on a successful retry", async () => {
+    act(() => root.render(
+      <GalleryDrawingHeight.Provider value={117}>
+        <Drawing source="graph TD; B-->C" />
+      </GalleryDrawingHeight.Provider>,
+    ));
+    const box = container.querySelector<HTMLElement>('[data-testid="drawing"]')!;
+    await act(async () => {
+      box.replaceChildren(document.createElement("pre"));
+    });
+    expect(box.style.overflow).toBe("");
+    expect(box.style.getPropertyValue("--genui-drawing-height")).toBe("117px");
+    await draw();
+    expect(box.style.getPropertyValue("--genui-drawing-height")).toBe("");
+  });
 
   it("releases the box when it draws and measures it a frame later, never inside the mutation callback", async () => {
     act(() => root.render(<Drawing source="graph TD; A-->B" />));

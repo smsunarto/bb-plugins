@@ -71,7 +71,7 @@ const STEPPER_KEYS: Readonly<Record<string, number>> = {
 };
 
 const STEP_BUTTON =
-  "flex h-full w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center text-muted-foreground transition-colors duration-150 hover:bg-surface-recessed hover:text-foreground focus-visible:outline-none disabled:pointer-events-none disabled:opacity-35";
+  "flex h-full w-8 shrink-0 cursor-pointer touch-manipulation max-md:size-11 pointer-coarse:size-11 items-center justify-center text-muted-foreground transition-colors duration-150 hover:bg-surface-recessed hover:text-foreground focus-visible:outline-none disabled:pointer-events-none disabled:opacity-35";
 
 export function Stepper({ props }: { props: PropsOf<"Stepper"> }) {
   const { setValue } = useUiRuntime();
@@ -146,7 +146,7 @@ export function Stepper({ props }: { props: PropsOf<"Stepper"> }) {
         aria-labelledby={label === null ? undefined : labelId}
         aria-label={label === null ? binding.name : undefined}
         onKeyDown={onKeyDown}
-        className="inline-flex h-8 shrink-0 select-none items-stretch overflow-hidden rounded-md border border-border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.04)] [-webkit-touch-callout:none] has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring"
+        className="inline-flex h-8 shrink-0 select-none items-stretch overflow-hidden max-md:h-auto pointer-coarse:h-auto rounded-md border border-border bg-background shadow-xs [-webkit-touch-callout:none] has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring"
       >
         <button
           {...buttonProps(-1)}
@@ -221,7 +221,7 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
             <div
               // oxlint-disable-next-line react/no-array-index-key -- options are positional; the same value may repeat.
               key={index}
-              className="relative flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
+              className="relative flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 max-md:py-3 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <RadioGroupItem id={id} value={String(index)} {...keepTyping} className="mt-0.5 shrink-0" />
               <Label htmlFor={id} {...keepTyping} className={cn("flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-sm font-normal leading-5 text-foreground", ROW_TARGET)}>
@@ -287,7 +287,7 @@ export function ListEditor({ props }: { props: PropsOf<"ListEditor"> }) {
         </Label>
       )}
       {items.length === 0 ? null : (
-        <ul aria-label={label ?? binding.name} className="-mx-1 flex min-w-0 flex-col">
+        <ul aria-label={label ?? binding.name} className="flex min-w-0 flex-col md:pointer-fine:-mx-1">
           {items.map((item, index) => (
             <ListEditorRow
               // oxlint-disable-next-line react/no-array-index-key -- rows are positional; a preset list may repeat an entry.
@@ -391,7 +391,7 @@ function ListEditorRow({
           onClick={onEdit}
           aria-label={`${shown}, edit`}
           className={cn(
-            "min-w-0 flex-1 cursor-text truncate rounded-md px-1 py-1 text-left text-sm leading-5 text-foreground transition-colors duration-150 hover:bg-surface-recessed",
+            "min-w-0 flex-1 cursor-text truncate rounded-md px-1 py-1 text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation text-sm leading-5 text-foreground transition-colors duration-150 hover:bg-surface-recessed",
             FOCUS_RING,
           )}
           title={shown}
@@ -405,7 +405,7 @@ function ListEditorRow({
         size="icon"
         aria-label={`Remove ${shown}`}
         onClick={onRemove}
-        className="size-7 shrink-0 text-muted-foreground [&_svg]:size-3"
+        className="size-7 shrink-0 max-md:size-11 pointer-coarse:size-11 text-muted-foreground [&_svg]:size-3"
       >
         <Glyph d={CROSS} className="size-3" />
       </BaseButton>
@@ -475,7 +475,7 @@ export function TextArea({ props }: { props: PropsOf<"TextArea"> }) {
         onBlur={validation.touch}
         onChange={(event) => setValue(binding.name, event.currentTarget.value)}
         className={cn(
-          "block h-auto min-h-8 resize-none overflow-y-hidden px-2 py-1 text-[13px] leading-5 [scrollbar-width:thin] placeholder:text-subtle-foreground",
+          "block h-auto min-h-8 resize-none overflow-y-hidden overscroll-y-contain px-2 py-1 text-[13px] leading-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden placeholder:text-subtle-foreground",
           validation.showError && "border-destructive/60",
         )}
       />
@@ -592,7 +592,7 @@ export function Rating({ props }: { props: PropsOf<"Rating"> }) {
         aria-describedby={validation.showError ? validation.errorId : undefined}
         onKeyDown={onKeyDown}
         onPointerLeave={() => setPreview(null)}
-        className="-mx-1.5 flex w-fit max-w-full flex-wrap"
+        className="flex w-fit max-w-full flex-wrap md:pointer-fine:-mx-1.5"
       >
         {stars.map((star) => (
           <button
@@ -614,7 +614,7 @@ export function Rating({ props }: { props: PropsOf<"Rating"> }) {
               setPreview(null);
             }}
             className={cn(
-              "flex size-8 cursor-pointer items-center justify-center rounded-md",
+              "flex size-8 cursor-pointer items-center justify-center rounded-md max-md:size-11 pointer-coarse:size-11 touch-manipulation",
               FOCUS_RING,
             )}
           >

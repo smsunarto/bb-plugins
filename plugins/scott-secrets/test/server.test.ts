@@ -255,6 +255,23 @@ test("request still writes the dotenv file with mode 0600", async () => {
   expect(writes[0]).toMatchObject({ content: "API_KEY='s3cret'\n", mode: 0o600 });
 });
 
+test("a long request uses a compact title and keeps the complete field names", async () => {
+  const { harness } = await load();
+  harness.sdk.stub("files.read", () => {
+    throw Object.assign(new Error("missing"), { status: 404 });
+  });
+  const names = ["VERIFY_MOBILE_NOTIFICATION_SETTINGS_EXAMPLE", "VERIFY_BETA"];
+  const run = harness.runCli(["request", ...names, "--write-env", ".env"], {
+    threadId: THREAD,
+    cwd: dir,
+  });
+  const ask = await nextInteraction(harness);
+  expect(ask.title).toBe("2 secrets requested");
+  expect(ask.payload).toMatchObject({ fields: names.map((name) => ({ name })) });
+  harness.cancelInteraction(ask.id);
+  await run;
+});
+
 test("clamp never cuts a UTF-16 surrogate pair in half", () => {
   const loneSurrogate = /[\uD800-\uDFFF]/u;
   const value = `${"a".repeat(8)}😀tail`;

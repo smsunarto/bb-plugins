@@ -62,19 +62,21 @@ function FrameRow({ frame, selected, first, onSelect }: { frame: TraceFrame; sel
         ? null
         : (/\(([^()]+)\)$/.exec(frame.text)?.[1] ?? /@(.+)$/.exec(frame.text)?.[1] ?? null);
   const name = frame.fn ?? (location === null ? frame.text.replace(/^at\s+/, "") : null);
+  const label = name ?? "anonymous";
   const body = (
     <>
       <span
+        title={label}
         className={cn(
-          "min-w-0 font-mono text-[12px] leading-5 [overflow-wrap:anywhere]",
+          "min-w-0 truncate font-mono text-[12px] leading-5",
           frame.app ? "font-medium text-foreground" : "text-muted-foreground",
           name === null && "italic text-muted-foreground",
         )}
       >
-        {name ?? "anonymous"}
+        {label}
       </span>
       {where === null ? null : (
-        <span className="min-w-0 font-mono text-[11px] leading-5 text-muted-foreground [overflow-wrap:anywhere]" title={location?.path}>
+        <span className="min-w-0 truncate font-mono text-[11px] leading-5 text-muted-foreground" title={where}>
           {where}
         </span>
       )}
@@ -93,9 +95,9 @@ function FrameRow({ frame, selected, first, onSelect }: { frame: TraceFrame; sel
         <button
           type="button"
           aria-pressed={selected}
-          aria-label={`Show the code of ${name ?? "anonymous"} at ${where}`}
+          aria-label={`Show the code of ${label} at ${where}`}
           onClick={onSelect}
-          className={cn("flex min-w-0 flex-1 cursor-pointer flex-wrap items-baseline gap-x-2 rounded-sm min-h-6 content-center text-left hover:bg-state-hover", FOCUS_RING)}
+          className={cn("flex min-w-0 flex-1 cursor-pointer flex-wrap items-baseline gap-x-2 rounded-sm min-h-6 content-center text-left hover:bg-state-hover max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
         >
           {body}
         </button>
@@ -133,7 +135,7 @@ function Frames({
                 variant="link"
                 size="sm"
                 onClick={() => setUnfolded((previous) => new Set(previous).add(row.start))}
-                className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground font-mono"
+                className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 font-mono"
               >
                 … {formatNumber(row.count)} library frames
               </Button>
@@ -160,7 +162,7 @@ function Frames({
           variant="link"
           size="sm"
           onClick={() => setAll((value) => !value)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground pl-2.5"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 pl-2.5"
         >
           {all ? "Show fewer frames" : `Show ${formatNumber(rows.length - FRAME_PAGE)} more frames`}
         </Button>
@@ -192,7 +194,7 @@ function Message({ text, large }: { text: string; large: boolean }) {
           variant="link"
           size="sm"
           onClick={() => setAll((value) => !value)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
         >
           {all ? "Show fewer lines" : `Show all ${formatNumber(lines.length)} lines`}
         </Button>
@@ -344,7 +346,7 @@ export function StackTrace({ props }: { props: Props }) {
             variant="link"
             size="sm"
             onClick={() => setMore(true)}
-            className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+            className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
           >
             Show {formatNumber(rest)} more {rest === 1 ? "error" : "errors"}
           </Button>

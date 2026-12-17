@@ -8,7 +8,7 @@
 // ran is "not tested". Reading and wording live in core/acceptance.ts.
 // Wide and narrow layouts switch on the frame's own width (container
 // queries), so a row opens at its final height without measuring first.
-import { useContext, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useContext, useId, useMemo, type KeyboardEvent, type ReactNode } from "react";
 import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -590,7 +590,7 @@ function Cell({ criterion, column, check, open, controls, onToggle, wide }: { cr
       aria-label={`${criterion.name} · ${column}: ${checkLabel(check)}${check.evidence.length > 0 ? ", with evidence" : ""}`}
       onClick={onToggle}
       className={cn(
-        "relative flex min-w-0 cursor-pointer items-center rounded-md text-left transition-[box-shadow,filter] duration-150 hover:brightness-[0.97] dark:hover:brightness-110",
+        "relative flex min-w-0 cursor-pointer items-center rounded-md max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation text-left transition-[box-shadow,filter] duration-150 hover:brightness-[0.97] dark:hover:brightness-110",
         wide ? "h-7 w-full justify-center" : "min-h-7 w-full justify-start gap-1 px-2 py-1",
         check.notApplicable ? "" : CELL_STYLE[check.status],
         open && "ring-2 ring-ring ring-offset-1 ring-offset-background",
@@ -645,7 +645,7 @@ function RowName({ criterion, open, onToggle, controls }: { criterion: Criterion
       aria-controls={open ? controls : undefined}
       aria-label={`${criterion.name}: ${STATUS_LABEL[criterion.own.status]} overall, details`}
       onClick={onToggle}
-      className={cn("group/name w-full min-w-0 cursor-pointer rounded-sm text-left", FOCUS_RING)}
+      className={cn("group/name w-full min-w-0 cursor-pointer rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
     >
       {name}
     </button>
@@ -947,7 +947,7 @@ export function Acceptance({ props }: { props: Props }) {
             variant="link"
             size="sm"
             onClick={() => setShown((count) => count + PAGE)}
-            className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+            className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
           >
             Show {formatNumber(Math.min(rest, PAGE))} more of {formatNumber(rest)}
           </Button>

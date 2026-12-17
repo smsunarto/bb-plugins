@@ -84,7 +84,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const settings = bb.settings.define({
     sudoCacheMinutes: {
       type: "number",
-      label: "Remember sudo password per thread (minutes)",
+      label: "Cache sudo password (minutes)",
       description:
         "How long a thread keeps its sudo password in memory after you type it. Until then that thread runs sudo commands without asking; running commands does not extend the window. Restarting bb forgets the password.",
       default: CACHE_MINUTES_DEFAULT,

@@ -23,6 +23,18 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
   const overview = usePanelView();
   const isCompactViewport = useIsCompactViewport();
 
+  const warning = overview.stale && <StaleBanner stale={overview.stale} retry={overview.retry} />;
+  // On the phone the page owns the picker. Keep it available while the
+  // selected machine is slow, offline, or has no repository.
+  if (isCompactViewport && nav.path === null) {
+    return (
+      <>
+        {warning}
+        <DotfilesSidebar {...props} />
+      </>
+    );
+  }
+
   if (overview.data === undefined) {
     if (overview.error !== null) {
       return (
@@ -43,13 +55,11 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
   }
   return (
     <>
-      {overview.stale !== null && <StaleBanner stale={overview.stale} retry={overview.retry} />}
+      {warning}
       <PageContent
         overview={overview.data}
         path={nav.path}
         onBack={isCompactViewport ? nav.clear : undefined}
-        isCompactViewport={isCompactViewport}
-        panelProps={props}
       />
     </>
   );
@@ -98,14 +108,10 @@ function PageContent({
   overview,
   path,
   onBack,
-  isCompactViewport,
-  panelProps,
 }: {
   readonly overview: RPCOutput<"overview">;
   readonly path: string | null;
   readonly onBack?: () => void;
-  readonly isCompactViewport: boolean;
-  readonly panelProps: PluginNavPanelProps;
 }): ReactElement {
   if (overview.state === "offline") {
     return (
@@ -130,9 +136,6 @@ function PageContent({
     );
   }
   if (path === null) {
-    if (isCompactViewport) {
-      return <DotfilesSidebar {...panelProps} />;
-    }
     return (
       <div className="flex h-full items-center justify-center p-6">
         <EmptyState message="Select a file in the sidebar's Files section to edit it here." />
@@ -153,11 +156,13 @@ function PageContent({
           </div>
         )}
         <UrlLink
-          className="inline-flex items-center gap-1 text-primary underline"
+          className="inline-flex min-w-0 touch-manipulation items-center gap-1 text-primary underline max-md:min-h-11 pointer-coarse:min-h-11"
           href={instructionHref}
         >
-          Edit instructions and skills in Agent Instructions
-          <Icon name="ArrowUpRight" className="size-3.5" aria-hidden="true" />
+          <span className="truncate" title="Edit instructions and skills in Agent Instructions">
+            Open in Agent Instructions
+          </span>
+          <Icon name="ArrowUpRight" className="size-3.5 shrink-0" aria-hidden="true" />
         </UrlLink>
       </div>
     );
@@ -177,28 +182,39 @@ export function DotfilesPage(props: PluginNavPanelProps): ReactElement {
 
 function RepoStatusBadgeBody(): ReactElement | null {
   const overview = usePanelView();
-  if (overview.data === undefined) return null;
+  if (overview.data === undefined)
+    return overview.isPending ? (
+      <Skeleton className="h-4 w-12 md:w-32" aria-label="Loading repository status" />
+    ) : null;
   if (overview.data.state === "offline" || overview.stale?.reason === "offline") {
     return (
-      <span className="truncate text-xs text-muted-foreground">
+      <span
+        className="truncate text-xs text-muted-foreground"
+        title={`${overview.data.host.name} · offline`}
+      >
         {overview.data.host.name} · offline
       </span>
     );
   }
   if (overview.data.state === "noRepository") {
     return (
-      <span className="truncate text-xs text-muted-foreground">
+      <span
+        className="truncate text-xs text-muted-foreground"
+        title={`${overview.data.host.name} · no repository`}
+      >
         {overview.data.host.name} · no repository
       </span>
     );
   }
+  const label = `${overview.data.host.name} · ${overview.data.branch ?? "git status unavailable"}`;
   return (
-    <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground max-md:me-2">
+    <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
       {/* The phone header has room for the badge only; Files repeats the machine and branch. */}
-      <span className="truncate max-md:hidden">
-        {overview.data.host.name} · {overview.data.branch ?? "git status unavailable"}
+      <span className="truncate max-md:hidden" title={label}>
+        {label}
       </span>
-      <GitStatusBadge overview={overview.data} className="shrink-0" />
+      {/* The header sizes icon buttons to a square. This action has a text label. */}
+      <GitStatusBadge overview={overview.data} className="shrink-0 max-md:min-w-max" />
     </span>
   );
 }
@@ -206,7 +222,10 @@ function RepoStatusBadgeBody(): ReactElement | null {
 export function RepoStatusBadge(_props: PluginNavPanelProps): ReactElement {
   return (
     <QueryClientProvider client={queryClient}>
-      <RepoStatusBadgeBody />
+      {/* A long branch must not push the page title or adjacent panel action away. */}
+      <div className="flex w-[min(20rem,30vw)] min-w-0 items-center justify-end max-md:me-2 max-md:w-[min(5.5rem,26vw)]">
+        <RepoStatusBadgeBody />
+      </div>
     </QueryClientProvider>
   );
 }

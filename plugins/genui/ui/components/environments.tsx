@@ -47,7 +47,6 @@ import {
   EXACT_TIME,
   FailureLine,
   Freshness,
-  LoadingRows,
   NeedsThread,
   Panel,
   QuietLine,
@@ -136,7 +135,8 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
   const now = useNow(15_000);
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
-  const details = useDetails(threadId, view, (environmentId) => rpc.call("project_environment", { threadId, environmentId }));
+  const readDetail = useCallback((environmentId: string) => rpc.call("project_environment", { threadId, environmentId }), [rpc, threadId]);
+  const details = useDetails(threadId, view, readDetail);
   const running = view === null ? 0 : view.environments.reduce((sum, environment) => sum + environment.threadCounts.running, 0);
   const waiting = view === null ? 0 : view.environments.reduce((sum, environment) => sum + environment.threadCounts.needsInput, 0);
   const onRefresh = useCallback(() => {
@@ -151,7 +151,7 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
           <>
             <span className="flex min-w-0 items-center gap-1">
               <Icon name="FolderGit" aria-hidden className="size-3.5 shrink-0" />
-              <span className="font-medium text-foreground">Environments</span>
+              <span className="min-w-0 truncate font-medium text-foreground" title="Environments">Environments</span>
               {view === null ? null : <span className="tabular-nums">{formatNumber(view.environments.length)}</span>}
             </span>
             {running > 0 ? (
@@ -161,20 +161,45 @@ function EnvironmentsPanel({ threadId, stateId }: { threadId: string; stateId: s
               </span>
             ) : null}
             {waiting > 0 ? <span className={cn("tabular-nums", TONE_TEXT.warn)}>{waiting} need input</span> : null}
-            {view === null ? null : (
+            {answer === null ? (
+              <span aria-hidden className="ml-auto flex h-6 items-center gap-2 max-md:h-11 pointer-coarse:h-11">
+                <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />
+                <Skeleton className="mx-2 size-4 rounded-full motion-reduce:animate-none" />
+              </span>
+            ) : view === null ? null : (
               <Freshness at={view.fetchedAt} stored={false} refreshing={query.status === "ready" && query.refreshing} onRefresh={onRefresh} now={now} />
             )}
           </>
         }
       >
         {answer === null ? (
-          <LoadingRows label="Loading environments" />
+          <LoadingEnvironment />
         ) : !answer.ok ? (
           <FailureLine failure={answer} />
         ) : (
           <EnvironmentList view={answer} details={details} now={now} stateId={stateId} />
         )}
       </Panel>
+    </div>
+  );
+}
+
+/** Reserve one checkout, its Git summary and the first thread rows. */
+function LoadingEnvironment() {
+  return (
+    <div role="status" aria-label="Loading environments" className="@container flex min-w-0 flex-col gap-1 py-2 pl-9 pr-3">
+      <div className="flex h-10 flex-col justify-center gap-2 @max-lg:h-16">
+        <Skeleton className="h-3 w-3/4 rounded-sm motion-reduce:animate-none" />
+        <Skeleton className="h-2 w-1/2 rounded-sm motion-reduce:animate-none" />
+      </div>
+      <div className="flex h-5 items-center gap-2 @max-lg:h-11 max-md:h-11 pointer-coarse:h-11">
+        <Skeleton className="h-2 w-24 rounded-sm motion-reduce:animate-none" />
+        <Skeleton className="h-2 w-16 rounded-sm motion-reduce:animate-none" />
+      </div>
+      <div>
+        <div className="flex h-5 items-center max-md:h-11 pointer-coarse:h-11"><Skeleton className="h-3 w-2/3 rounded-sm motion-reduce:animate-none" /></div>
+        <div className="flex h-5 items-center max-md:h-11 pointer-coarse:h-11"><Skeleton className="h-3 w-4/5 rounded-sm motion-reduce:animate-none" /></div>
+      </div>
     </div>
   );
 }
@@ -194,18 +219,16 @@ interface Details {
  */
 function useDetails(threadId: string, view: EnvironmentsView | null, read: (environmentId: string) => Promise<EnvironmentDetailResult>): Details {
   const [, rerender] = useReducer((count: number) => count + 1, 0);
-  const reader = useRef(read);
-  reader.current = read;
   const onScreen = useRef(new Set<string>());
   const reading = useRef(new Set<string>());
   const environments = useMemo(() => new Map((view?.environments ?? []).map((environment) => [environment.id, environment])), [view]);
   const order = useMemo(() => (view?.environments ?? []).map((environment) => environment.id), [view]);
-  const key = (environmentId: string) => `${threadId}\0${environmentId}`;
 
   const pump = useRef(() => {});
-  pump.current = () => {
+  const readDue = useCallback(() => {
     const free = DETAIL_CONCURRENCY - reading.current.size;
     if (free <= 0) return;
+    const key = (environmentId: string) => `${threadId}\0${environmentId}`;
     const readAt = new Map<string, number>();
     for (const id of order) {
       const cached = detailCache.get(key(id));
@@ -220,7 +243,7 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
     ).slice(0, free);
     for (const id of due) {
       reading.current.add(id);
-      void reader.current(id)
+      void read(id)
         .catch((cause: unknown): EnvironmentDetailResult => ({ ok: false, reason: "unavailable", message: cause instanceof Error ? cause.message : String(cause) }))
         .then((result) => {
           detailCache.set(key(id), { at: Date.now(), result });
@@ -229,10 +252,16 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
           pump.current();
         });
     }
-  };
+  }, [threadId, order, environments, read]);
 
-  // A new list (first read, a poll, a refresh) may bring rows whose detail is due.
-  useEffect(() => pump.current(), [view]);
+  // Observers and completed requests should only schedule work for a committed list.
+  useEffect(() => {
+    pump.current = readDue;
+    readDue();
+    return () => {
+      pump.current = () => {};
+    };
+  }, [readDue]);
 
   const observer = useRef<IntersectionObserver | null>(null);
   const ids = useRef(new WeakMap<Element, string>());
@@ -268,6 +297,7 @@ function useDetails(threadId: string, view: EnvironmentsView | null, read: (envi
         observing.current().observe(element);
         return () => {
           observer.current?.unobserve(element);
+          ids.current.delete(element);
           onScreen.current.delete(environmentId);
         };
       },
@@ -317,7 +347,7 @@ function MoreButton({ count, onClick }: { count: number; onClick: () => void }) 
       variant="ghost"
       size="sm"
       onClick={onClick}
-      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground"
+      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
     >
       Show {count} more
       <Icon name="ChevronDown" aria-hidden />
@@ -347,7 +377,9 @@ function EnvironmentRow({
   );
   useEffect(() => {
     const node = element.current;
-    return node === null ? undefined : details.watch(node, environment.id);
+    if (node === null) return;
+    const unwatch = details.watch(node, environment.id);
+    return () => unwatch();
   }, [details, environment.id]);
   const navigate = useBbNavigate();
   const opening = openingThread(environment);
@@ -400,7 +432,7 @@ function EnvironmentRow({
           title={`Open “${opening.title}”${environment.path === null ? "" : `\n${environment.path}`}`}
           aria-label={`${title}, ${kindLabel(environment)}: open its newest thread, ${opening.title}`}
           className={cn(
-            "group/row flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 pt-2 text-left transition-colors duration-150 hover:bg-state-hover",
+            "group/row flex w-full min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 cursor-pointer items-center gap-2 px-3 pt-2 text-left transition-colors duration-150 hover:bg-state-hover",
             FOCUS_RING,
           )}
         >
@@ -412,8 +444,11 @@ function EnvironmentRow({
           />
         </button>
       )}
-      <div className="flex min-w-0 flex-col gap-1 pb-2 pl-9 pr-3 pt-1">
-        <Facts environment={environment} detail={detail} />
+      <div className="@container flex min-w-0 flex-col gap-1 pb-2 pl-9 pr-3 pt-1">
+        {/* Two 20px lines and their gap occupy the same space as the PR action. */}
+        <div className={cn("flex min-w-0 items-center", environment.git && "@max-lg:min-h-11 max-md:min-h-11 pointer-coarse:min-h-11")}>
+          <Facts environment={environment} detail={detail} />
+        </div>
         {lines.length === 0 ? (
           <span className="text-[11.5px] leading-5 text-muted-foreground">No threads</span>
         ) : (
@@ -443,7 +478,7 @@ function ThreadLine({ thread }: { thread: EnvironmentThread }) {
         onClick={() => navigate.toThread(thread.id)}
         title={`Open “${thread.title}”`}
         className={cn(
-          "group/thread flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1 text-left text-[12px] leading-5 transition-colors duration-150 hover:bg-state-hover",
+          "group/thread flex w-full min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 cursor-pointer items-center gap-2 rounded-sm px-1 text-left text-[12px] leading-5 transition-colors duration-150 hover:bg-state-hover",
           FOCUS_RING,
         )}
       >
@@ -458,7 +493,7 @@ function ThreadLine({ thread }: { thread: EnvironmentThread }) {
   );
 }
 
-/** The row's git line: uncommitted changes, ahead/behind, pull request; or why there is none. Always one line high while loading. */
+/** Stack the two Git counts beside the pull request when the row is narrow. */
 function Facts({ environment, detail }: { environment: EnvironmentInfo; detail: EnvironmentDetailResult | null }) {
   if (detail === null) {
     return (
@@ -480,9 +515,11 @@ function Facts({ environment, detail }: { environment: EnvironmentInfo; detail: 
     );
   }
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] leading-5 text-muted-foreground">
-      <Uncommitted status={checkout} />
-      <Position status={checkout} environment={environment} />
+    <span className="flex w-full min-w-0 items-center gap-3 text-[11.5px] leading-5 text-muted-foreground">
+      <span className="flex min-w-0 items-center gap-x-3 gap-y-1 @max-lg:flex-1 @max-lg:flex-col @max-lg:items-stretch">
+        <Uncommitted status={checkout} />
+        <Position status={checkout} environment={environment} />
+      </span>
       {detail.pull === null ? null : <PullFact pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
     </span>
   );
@@ -501,10 +538,10 @@ function Uncommitted({ status }: { status: CheckoutStatus }) {
   const { files, additions, deletions, complete } = status.uncommitted;
   if (files === 0) return <span title="No uncommitted changes">clean</span>;
   return (
-    <span className="flex shrink-0 items-center gap-1 tabular-nums" title={`${files} file${files === 1 ? "" : "s"} with uncommitted changes${complete ? "" : " (some without line counts)"}`}>
+    <span className="flex min-w-0 items-center gap-1 tabular-nums" title={`${files} file${files === 1 ? "" : "s"} with uncommitted changes${complete ? "" : " (some without line counts)"}`}>
       <span className="text-success">+{formatNumber(additions)}</span>
       <span className="text-destructive">−{formatNumber(deletions)}</span>
-      <span>
+      <span className="min-w-0 truncate">
         · {formatNumber(files)} uncommitted {files === 1 ? "file" : "files"}
       </span>
     </span>
@@ -512,10 +549,10 @@ function Uncommitted({ status }: { status: CheckoutStatus }) {
 }
 
 function Position({ status, environment }: { status: CheckoutStatus; environment: EnvironmentInfo }) {
-  if (status.checkout === "detached") return <span className="font-mono">detached {status.head ?? ""}</span>;
-  if (status.checkout === "unborn") return <span>no commits yet</span>;
-  if (status.onBase) return <span>{status.base === status.defaultBranch ? "default branch" : `on base ${status.base}`}</span>;
-  if (status.ahead === null || status.behind === null) return <span>no merge base with {status.base}</span>;
+  if (status.checkout === "detached") return <span className="truncate font-mono" title={status.head ?? undefined}>detached {status.head ?? ""}</span>;
+  if (status.checkout === "unborn") return <span className="truncate" title="No commits yet">no commits yet</span>;
+  if (status.onBase) return <span className="truncate" title={status.base}>{status.base === status.defaultBranch ? "default branch" : `on base ${status.base}`}</span>;
+  if (status.ahead === null || status.behind === null) return <span className="truncate" title={`No merge base with ${status.base}`}>no merge base with {status.base}</span>;
   // The branch BB recorded may lag the checkout: say what is checked out when it differs.
   const moved = status.branch !== null && status.branch !== environment.branch;
   return (
@@ -556,9 +593,9 @@ function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadId
   const shown = rows.data === undefined || branch === null ? pull : environmentPull(threadIds, parseThreadStatuses(rows.data), branch);
   if (!shown.ok) {
     return (
-      <span className="flex items-center gap-1" title={shown.message}>
-        <Icon name="GitPullRequest" aria-hidden className="size-3.5" />
-        PR unknown
+      <span className="flex min-w-0 max-w-[45%] items-center gap-1" title={shown.message}>
+        <Icon name="GitPullRequest" aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate">PR unknown</span>
       </span>
     );
   }
@@ -568,9 +605,9 @@ function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadId
   const pr = shown.pullRequest;
   if (pr === null) {
     return (
-      <span className="flex items-center gap-1" title={[failed === null ? "" : `Last read failed: ${failed}`, readText].filter((part) => part !== "").join("\n") || undefined}>
-        <Icon name="GitPullRequest" aria-hidden className="size-3.5" />
-        {noPullLabel(shown.forge)}
+      <span className="flex min-w-0 max-w-[45%] items-center gap-1" title={[noPullLabel(shown.forge), failed === null ? "" : `Last read failed: ${failed}`, readText].filter((part) => part !== "").join("\n")}>
+        <Icon name="GitPullRequest" aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate">{noPullLabel(shown.forge)}</span>
       </span>
     );
   }
@@ -579,11 +616,11 @@ function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadId
     <UrlLink
       href={pr.url}
       title={[`#${pr.number} ${pr.title}`, `${PR_STATE_LABEL[pr.state]} · ${shown.line}`, readText, failed === null ? "" : `Last read failed: ${failed}`].filter((part) => part !== "").join("\n")}
-      className={cn("flex min-w-0 items-center gap-1 rounded-sm text-muted-foreground no-underline hover:text-foreground hover:underline", FOCUS_RING)}
+      className={cn("flex min-w-0 max-w-[45%] items-center gap-1 rounded-sm text-muted-foreground no-underline hover:text-foreground hover:underline max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11", FOCUS_RING)}
     >
       <Icon name={STATE_ICON[pr.state]} aria-hidden className={cn("size-3.5 shrink-0", STATE_TEXT[pr.state])} />
-      <span className="tabular-nums text-foreground">#{pr.number}</span>
-      <span>{PR_STATE_LABEL[pr.state]}</span>
+      <span className="truncate tabular-nums text-foreground">#{pr.number}</span>
+      <span className="truncate">{PR_STATE_LABEL[pr.state]}</span>
       <span className="flex min-w-0 items-center gap-1">
         {tone === "neutral" ? null : <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />}
         <span className="min-w-0 truncate">{shown.line}</span>

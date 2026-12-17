@@ -126,7 +126,7 @@ function OutLink({ url, label }: { url: string; label: string }) {
     // UrlLink takes no ref, so the tooltip anchors on a wrapper; focus inside it still opens the tooltip.
     <WithTooltip tip={label}>
       <span className="inline-flex shrink-0">
-        <UrlLink href={url} aria-label={label} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-6 text-muted-foreground no-underline")}>
+        <UrlLink href={url} aria-label={label} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-6 text-muted-foreground no-underline max-md:size-11 pointer-coarse:size-11")}>
           <Icon name="ExternalLink" aria-hidden className="size-3.5" />
         </UrlLink>
       </span>
@@ -217,7 +217,7 @@ function JobDetail({ job }: { job: PipelineJob }) {
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + STEP_PAGE)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground pl-8"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 pl-8"
         >
           Show {formatNumber(rest)} more {rest === 1 ? "step" : "steps"}
         </BaseButton>
@@ -225,7 +225,7 @@ function JobDetail({ job }: { job: PipelineJob }) {
       {job.url === null ? null : (
         <UrlLink
           href={job.url}
-          className={cn("ml-8 flex w-fit items-center gap-1 rounded-sm text-xs leading-5 text-muted-foreground no-underline hover:text-foreground", FOCUS_RING)}
+          className={cn("ml-8 flex w-fit items-center gap-1 rounded-sm max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation text-xs leading-5 text-muted-foreground no-underline hover:text-foreground", FOCUS_RING)}
         >
           {job.status === "failure" ? "Open the log" : "Open the job"}
           <Icon name="ExternalLink" aria-hidden className="size-3" />
@@ -296,7 +296,7 @@ function JobRow({ job, label, openId, span, opened, inline }: { job: PipelineJob
               aria-controls={inline ? `${id}-steps` : undefined}
               aria-label={`${job.name}, ${STATUS_LABEL[job.status].toLowerCase()}${time === null ? "" : `, ${time}`}`}
               onClick={() => opened.toggle(openId)}
-              className={cn("group flex min-w-0 flex-1 cursor-pointer flex-col gap-1 rounded-md py-1 text-left", FOCUS_RING)}
+              className={cn("group flex min-w-0 flex-1 cursor-pointer flex-col justify-center gap-1 rounded-md py-1 text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
             >
               {body}
             </button>
@@ -335,7 +335,7 @@ function JobList({ jobs, stage, cut, span, opened, inline }: { jobs: readonly Pi
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + JOB_PAGE * 4)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground pl-5"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 pl-5"
         >
           Show {formatNumber(rest)} more {rest === 1 ? "job" : "jobs"}
         </BaseButton>
@@ -454,7 +454,7 @@ function Group({ stage, index, span, opened }: { stage: PipelineStage; index: nu
             aria-controls={`${id}-checks`}
             aria-label={`${stage.name}, ${STATUS_LABEL[stage.status].toLowerCase()}, ${groupCounts(stage)}`}
             onClick={() => setOpen((value) => !value)}
-            className={cn("group flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md min-h-6 text-left text-xs leading-5", FOCUS_RING)}
+            className={cn("group flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md min-h-6 text-left text-xs leading-5 max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
           >
             <Chevron open={open} />
             <StatusMark status={stage.status} />

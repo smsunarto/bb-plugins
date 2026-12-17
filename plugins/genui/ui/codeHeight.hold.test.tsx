@@ -6,9 +6,9 @@ import { useCodeHeight } from "./codeHeight";
 
 declare const jsdom: { window: Window & typeof globalThis };
 
-function Body({ children }: { children: ReactNode }) {
+function Body({ children, holdHeight }: { children: ReactNode; holdHeight?: () => () => void }) {
   const body = useRef<HTMLDivElement>(null);
-  useCodeHeight(body, 2);
+  useCodeHeight(body, 2, holdHeight);
   return (
     <div ref={body} data-testid="body">
       {children}
@@ -37,6 +37,30 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe("useCodeHeight", () => {
+  it("releases the block once when highlighting finishes or the frame is removed", async () => {
+    const release = vi.fn();
+    const hold = vi.fn(() => release);
+    const loading = (
+      <Body holdHeight={hold}>
+        <div className="bb-motion-pulse" />
+      </Body>
+    );
+    const frame = render(loading);
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+    frame.rerender(
+      <Body holdHeight={hold}>
+        <pre>Ready</pre>
+      </Body>,
+    );
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledTimes(1);
+    frame.unmount();
+    expect(release).toHaveBeenCalledTimes(1);
+    render(loading).unmount();
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
   // bb 0.51's Skeleton pulses with `animate-pulse`; 0.52's with `bb-motion-pulse` (useActivityMotion).
   it.each(["animate-pulse", "bb-motion-pulse"])(
     "holds the drawn height while a %s skeleton shows",

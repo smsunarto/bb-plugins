@@ -263,7 +263,7 @@ export function createServerContext(
     },
     settleFinishedThreads: {
       type: "boolean",
-      label: "Settle finished review threads",
+      label: "Settle review threads",
       description:
         "Archive a pull request's review thread once the PR is merged or closed, and an issue thread once its response is verified. Failed issue runs, runs that posted nothing, and runs with attribution problems stay open.",
       default: true,

@@ -166,3 +166,6 @@ export const CardDepthContext = createContext(0);
 
 /** True inside a Table cell, where Badges render as a status dot plus text. */
 export const InTableContext = createContext(false);
+
+/** The single Mermaid drawing in a measured gallery example, before its first render. */
+export const GalleryDrawingHeight = createContext<number | undefined>(undefined);

@@ -257,10 +257,13 @@ function AnnotationBadges({
   routing: AnnotationRouting | undefined;
   threadTitles: ThreadTitles;
 }) {
+  const destination = routing && routingLabel(routing, threadTitles);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Badge variant="outline" className="min-w-0 max-w-full font-mono">
-        <span className="truncate">{annotationTargetLabel(annotation.element)}</span>
+        <span className="truncate" title={annotation.element}>
+          {annotationTargetLabel(annotation.element)}
+        </span>
       </Badge>
       <Badge variant={statusBadge[annotation.status]}>{annotation.status}</Badge>
       {routing ? (
@@ -268,7 +271,9 @@ function AnnotationBadges({
           variant={routing.state === "assigned" ? "info" : "outline"}
           className="min-w-0 max-w-full"
         >
-          <span className="truncate">{routingLabel(routing, threadTitles)}</span>
+          <span className="truncate" title={destination}>
+            {destination}
+          </span>
         </Badge>
       ) : null}
       {annotation.severity ? (
@@ -345,7 +350,7 @@ function AnnotationThread({ thread }: { thread: StoredAnnotation["thread"] }) {
       <Separator orientation="vertical" />
       <ul className="flex min-w-0 flex-1 flex-col gap-1">
         {thread.map((message) => (
-          <li key={message.id} className="text-xs">
+          <li key={message.id} className="text-xs wrap-anywhere">
             <span
               className={cn(
                 "font-medium",
@@ -754,7 +759,11 @@ export function AnnotationPanel() {
           className="flex-wrap justify-start"
         >
           {statusFilters.map((entry) => (
-            <ToggleGroupItem key={entry.id} value={entry.id} className={cn("px-3", TOUCH_TARGET)}>
+            <ToggleGroupItem
+              key={entry.id}
+              value={entry.id}
+              className={cn("min-w-11 px-3 max-[360px]:px-1.5", TOUCH_TARGET)}
+            >
               {entry.label}
             </ToggleGroupItem>
           ))}

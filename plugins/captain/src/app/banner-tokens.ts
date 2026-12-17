@@ -2,7 +2,8 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
 /** Every control a phone user taps gets a 44px target. */
-export const TAP = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+export const TAP =
+  "max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
 /** A phone or touch screen row gets 44px height, Apple's minimum. */
 export const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";

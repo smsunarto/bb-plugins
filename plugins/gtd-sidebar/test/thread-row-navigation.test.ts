@@ -3285,13 +3285,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
     });
 
-    it("sizes unmounted compact rows for the pointer: 44px under a finger, 40px under a mouse", () => {
+    it("reserves 44px for compact rows with either a finger or a paired mouse", () => {
       layout.viewport = 200;
       layout.rowHeight = 44;
-      for (const [coarse, size] of [
-        [true, 48],
-        [false, 44],
-      ] as const) {
+      for (const coarse of [true, false]) {
         setCoarsePointer(coarse);
         const view = mount(hostState(threads), { isCompactViewport: true });
         const mounted = rowIds(view.slot);
@@ -3302,7 +3299,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         // Each unmounted row stands in at its estimate plus the 4px gap.
         assert.equal(
           placeholder.style.height,
-          `${(40 - mounted.length) * size}px`,
+          `${(40 - mounted.length) * 48}px`,
           `coarse ${coarse}`,
         );
         cleanup();
@@ -3341,7 +3338,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         view.updateInbox({ isCompactViewport: true });
         const gap = view.slot.container.querySelector<HTMLElement>("[data-sidebar-windowed-nav]")!;
         const count = gap.getAttribute("data-sidebar-windowed-nav")!.split(" ").length;
-        assert.equal(gap.style.height, `${count * 44}px`);
+        assert.equal(gap.style.height, `${count * 48}px`);
       } finally {
         cleanup();
         estimates.mockRestore();

@@ -61,16 +61,20 @@ export function clampView(view: View, size: Size): View {
 }
 
 /** The view showing every point with `padding` pixels to spare, zoomed in no further than `maxZoom`. */
-export function fitView(points: readonly Point[], size: Size, padding: number, maxZoom: number): View {
+export function fitView(points: readonly Point[], size: Size, padding: number, maxZoom: number, rightInset = 0): View {
   if (points.length === 0) return clampView({ x: 0.5, y: 0.5, zoom: MIN_ZOOM }, size);
   const xs = points.map((point) => point.x);
   const ys = points.map((point) => point.y);
   const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const width = Math.max(1, size.width - 2 * padding);
+  const width = Math.max(1, size.width - 2 * padding - rightInset);
   const height = Math.max(1, size.height - 2 * padding);
   const zoomFor = (span: number, pixels: number) => (span === 0 ? maxZoom : Math.log2(pixels / (span * TILE_SIZE)));
   const zoom = Math.min(maxZoom, zoomFor(maxX - minX, width), zoomFor(maxY - minY, height));
-  return clampView({ x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom }, size);
+  const centered = clampView({ x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom }, size);
+  // Keep a lone pin or a tall route centred if there is already room.
+  const spare = (size.width - (maxX - minX) * worldSize(centered.zoom)) / 2;
+  const shift = Math.min(rightInset / 2, Math.max(0, padding + rightInset - spare));
+  return shift > 0 ? pan(centered, -shift, 0, size) : centered;
 }
 
 /** Where `point` sits in the viewport, using its copy of the world nearest the view's centre. */
@@ -81,6 +85,20 @@ export function toScreen(point: Point, view: View, size: Size): { readonly left:
     left: (dx - Math.round(dx)) * scale + size.width / 2,
     top: (point.y - view.y) * scale + size.height / 2,
   };
+}
+
+/** One zoom level doubles pixel distances. Leave a small gap between the
+ * tapped pin and its nearest neighbour. Coincident places have list rows. */
+export function separatedPinZoom(points: readonly (ReturnType<typeof toScreen> | null)[], index: number, zoom: number, target: number): number {
+  const pin = points[index];
+  if (!pin) return zoom;
+  let gap = Infinity;
+  for (const other of points) {
+    if (!other) continue;
+    const distance = Math.max(Math.abs(pin.left - other.left), Math.abs(pin.top - other.top));
+    if (distance > 0) gap = Math.min(gap, distance);
+  }
+  return gap < target ? Math.min(MAX_ZOOM, zoom + Math.log2((target + 4) / gap)) : zoom;
 }
 
 /** The view moved by a drag of `dx`, `dy` pixels. */

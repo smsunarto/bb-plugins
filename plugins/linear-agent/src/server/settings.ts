@@ -188,7 +188,7 @@ export const settingsDescriptors = {
   },
   projectMap: {
     type: "string",
-    label: "Linear team (and label) → bb project",
+    label: "Team and label mappings",
     description:
       "One entry per line (or comma-separated): `TEAM=projectId`, `TEAM/label=projectId`, or either prefixed with a workspace, `workspace:TEAM=projectId`, plus `workspace:*=projectId` for a workspace's own default. TEAM is the Linear team key; workspace is the workspace's URL key (linear.app/<key>) or organization id. An entry without a workspace applies only while exactly one Linear workspace is installed; with several, it is ignored (bb logs a warning once), so prefix each with its workspace. A label entry wins over its team's plain entry, an entry naming the workspace over one without, and a later entry over an earlier one. A team with no entry is routed by Linear's repository suggestions (never to a project the map gives only to other workspaces), else to the workspace's default, else to the default project.",
     experimental_multiline: true,

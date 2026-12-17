@@ -363,7 +363,7 @@ function WeightControl({
   onChange: (weight: number) => void;
 }) {
   return (
-    <div role="group" aria-label={`Weight of ${name}`} className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background">
+    <div role="group" aria-label={`Weight of ${name}`} className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background max-md:min-h-12 pointer-coarse:min-h-12 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
       <BaseButton
         type="button"
         variant="ghost"

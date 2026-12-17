@@ -34,6 +34,9 @@
   min-width: 0;
   white-space: nowrap;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
 .dream span,
@@ -67,6 +70,20 @@
   box-shadow: 0 1px var(--foreground);
   border-radius: 0;
 }
+.dream nav header:first-child button {
+  flex: 1 1 8rem;
+  max-width: 9rem;
+}
+.dream nav .inbox-count {
+  flex: none;
+  min-width: 2ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.dream nav .inbox-source {
+  flex: 1 1 8rem;
+  max-width: 8rem;
+}
 .dream nav header:last-child button,
 .dream main header button {
   border: 1px solid var(--border);
@@ -79,12 +96,14 @@
   min-height: 0;
   flex: 1;
   overflow: auto;
+  overscroll-behavior: contain;
   scrollbar-width: none;
 }
 .dream section::-webkit-scrollbar {
   display: none;
 }
-.dream .mail {
+.dream .mail,
+.dream .inbox-placeholder {
   height: 48px;
   gap: 0;
   border-radius: var(--radius);
@@ -107,14 +126,12 @@
   grid-area: 1/1;
 }
 .mail label [role="checkbox"],
-.mail:hover label > svg,
 .mail label:has([aria-checked="true"]) > svg,
-.mail label:focus-within > svg {
+.mail label:has(:focus-visible) > svg {
   opacity: 0;
 }
-.mail:hover label [role="checkbox"],
 .mail label [aria-checked="true"],
-.mail label [role="checkbox"]:focus {
+.mail label [role="checkbox"]:focus-visible {
   opacity: 1;
 }
 .mail label > svg {
@@ -129,11 +146,18 @@
 }
 .mail time {
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   min-width: 62px;
   max-width: 25%;
   text-align: right;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
+  .mail:hover label > svg {
+    opacity: 0;
+  }
+  .mail:hover label [role="checkbox"] {
+    opacity: 1;
+  }
   .dream .mail:hover,
   .dream button:hover,
   .inbox-menu button:hover {
@@ -196,6 +220,9 @@
   .dream header {
     gap: 3px;
   }
+  .dream nav header {
+    padding-block: 4px;
+  }
   .dream footer input,
   .dream button,
   .inbox-menu button {
@@ -203,7 +230,8 @@
     min-width: 44px;
     padding-inline: 7px;
   }
-  .dream .mail {
+  .dream .mail,
+  .dream .inbox-placeholder {
     height: 70px;
   }
   .mail > button {
@@ -295,9 +323,12 @@
     grid-row: 1;
   }
 }
-@media (max-width: 760px) {
+@media (width < 48rem), (pointer: coarse) {
+  .dream button,
+  .dream footer input,
   .inbox-menu button {
     min-height: 44px;
+    min-width: 44px;
   }
 }
 .dream article {

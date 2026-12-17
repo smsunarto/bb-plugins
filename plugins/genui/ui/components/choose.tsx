@@ -457,7 +457,7 @@ function FollowUpRow({ prompt, pressed, effect, onPick }: { prompt: string; pres
           onClick={onPick}
           {...keepTyping}
           className={cn(
-            "group/follow flex min-h-10 w-full min-w-0 cursor-pointer touch-manipulation items-center gap-3 rounded-sm py-2 text-left text-sm leading-5 transition-colors duration-150 hover:text-foreground focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default motion-reduce:transition-none",
+            "group/follow flex min-h-10 w-full min-w-0 cursor-pointer max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation touch-manipulation items-center gap-3 rounded-sm py-2 text-left text-sm leading-5 transition-colors duration-150 hover:text-foreground focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default motion-reduce:transition-none",
             pressed ? "font-medium text-foreground" : "text-muted-foreground",
           )}
         >

@@ -434,7 +434,7 @@ function Column({
           variant="link"
           size="sm"
           onClick={onMore}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground self-center px-1"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 self-center px-1"
         >
           {formatNumber(rest)} more
         </Button>
@@ -536,7 +536,7 @@ export function Board({ props }: { props: Props }) {
         role="tablist"
         aria-label="Columns"
         onKeyDown={onKeyDown}
-        className="flex min-w-0 gap-1 overflow-x-auto rounded-lg bg-surface-recessed p-1 [scrollbar-width:none] @xl:hidden"
+        className="flex min-w-0 gap-1 overflow-x-auto overscroll-x-contain rounded-lg bg-surface-recessed p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @xl:hidden"
       >
         {board.columns.map((column, index) => (
           <button
@@ -552,7 +552,7 @@ export function Board({ props }: { props: Props }) {
             tabIndex={index === active ? 0 : -1}
             onClick={() => select(index)}
             className={cn(
-              "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs pointer-coarse:h-11 leading-5 transition-colors duration-150",
+              "flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 h-6 py-0 text-xs max-md:h-11 pointer-coarse:h-11 leading-5 transition-colors duration-150",
               FOCUS_RING,
               index === active ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "text-muted-foreground hover:text-foreground",
             )}
@@ -869,7 +869,7 @@ function RoadmapList({
                           aria-expanded={open}
                           aria-controls={`${detailId}-${item.index}`}
                           onClick={() => onSelect(item.index)}
-                          className={cn("flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-md text-left", FOCUS_RING)}
+                          className={cn("flex w-full min-w-0 cursor-pointer flex-col justify-center gap-1 rounded-md text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             {item.milestone ? <Diamond color={color} className="size-2" /> : null}

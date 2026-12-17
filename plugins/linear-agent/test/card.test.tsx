@@ -209,6 +209,8 @@ describe("linked-issue card", () => {
       expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress"),
     );
     expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("aria-label")).toBe(`${ISSUE.identifier} ${ISSUE.title}`);
+    expect(button.className).toContain("max-md:min-h-11");
     expect(button.className).toContain("pointer-coarse:min-h-11");
     expect(button.className).not.toContain("max-md:pointer-coarse");
     expect(button.className).toContain("whitespace-nowrap");

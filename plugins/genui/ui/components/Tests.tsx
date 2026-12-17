@@ -223,7 +223,7 @@ function Message({ text }: { text: string }) {
               key={`fold-${item.start}`}
               type="button"
               onClick={() => setUnfolded((previous) => new Set(previous).add(item.start))}
-              className={cn("block w-full cursor-pointer whitespace-pre-wrap px-2.5 text-left text-muted-foreground hover:text-foreground", FOCUS_RING)}
+              className={cn("block w-full cursor-pointer truncate px-2.5 max-md:min-h-11 pointer-coarse:min-h-11 text-left text-muted-foreground hover:text-foreground", FOCUS_RING)}
             >
               {"    "}… {item.count} more frames
             </button>
@@ -258,7 +258,7 @@ function Message({ text }: { text: string }) {
           variant="link"
           size="sm"
           onClick={() => setAll((value) => !value)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
         >
           {all ? "Show fewer lines" : `Show ${formatNumber(items.length - MESSAGE_LINES)} more lines`}
         </Button>
@@ -324,7 +324,7 @@ function Disclosure({
           aria-controls={`${id}-body`}
           aria-label={label}
           onClick={() => setOpen((value) => !value)}
-          className={cn("group flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md text-left", FOCUS_RING)}
+          className={cn("group flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md text-left max-md:items-center pointer-coarse:items-center max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
         >
           {header(open)}
         </button>
@@ -443,7 +443,7 @@ function Failures({ failures }: { failures: readonly TestCase[] }) {
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + FAILURE_PAGE)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground pl-10"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 pl-10"
         >
           Show {formatNumber(Math.min(rest, FAILURE_PAGE))} more of {formatNumber(rest)} failures
         </Button>
@@ -491,7 +491,7 @@ function GroupTests({ tests }: { tests: readonly TestCase[] }) {
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + TEST_PAGE)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
         >
           Show {formatNumber(Math.min(rest, TEST_PAGE))} more of {formatNumber(rest)}
         </Button>
@@ -550,7 +550,7 @@ function Groups({ groups, heading }: { groups: readonly TestGroup[]; heading: st
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + GROUP_PAGE)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground pt-1"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 pt-1"
         >
           Show {formatNumber(Math.min(rest, GROUP_PAGE))} more of {formatNumber(rest)}
         </Button>

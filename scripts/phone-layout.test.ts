@@ -8,6 +8,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import {
   parsePhoneLayoutArgs,
   phoneLayoutScript,
+  pluginLayoutRoots,
   uniqueIssues,
   type PhoneLayoutIssue,
 } from "./phone-layout";
@@ -47,6 +48,46 @@ async function fixtureIssues(): Promise<PhoneLayoutIssue[]> {
 }
 
 describe("phoneLayoutIssues", () => {
+  test("checks the matching host-rendered plugin settings page, including labels marked up as prose", async () => {
+    await page.setContent(`<main data-page-scroll-viewport>
+      <a style="display:block;height:44px" href="/settings/plugins/example?view=installed">Plugin details</a>
+      <header><button role="switch" style="width:28px;height:16px"></button></header>
+      <div data-settings-anchor="Local server">
+        <div data-control-placement="trailing" style="width:130px">
+          <div>
+            <div><p>Enable the local server on each machine</p></div>
+            <p>Provides annotation tools outside of bb.</p>
+          </div>
+        </div>
+      </div>
+    </main>`);
+    const issues = async (id: string) =>
+      JSON.parse(
+        await page.evaluate<string>(phoneLayoutScript(pluginLayoutRoots(id))),
+      ) as PhoneLayoutIssue[];
+    expect((await issues("example")).map((issue) => issue.kind)).toEqual(["target", "wrap"]);
+    expect(await issues("exam")).toEqual([]);
+  });
+
+  test("checks the live link, not the inert copy of the same preview", async () => {
+    const issues = await issuesIn(`
+      <div inert><a href="#note">Preview</a></div>
+      <div><a href="#note">Read more</a></div>
+    `);
+    expect(issues.map((issue) => issue.element)).toEqual(['a "Read more"']);
+  });
+
+  test("ignores a fully clipped form proxy but still checks its trigger and visible selects", async () => {
+    const issues = await issuesIn(`
+      <button role="combobox" style="height:32px">Review mode</button>
+      <select aria-hidden="true" tabindex="-1" style="position:absolute;width:1px;height:1px;clip:rect(0,0,0,0)"></select>
+      <select aria-label="Visible" tabindex="-1" aria-hidden="true" style="height:32px"></select>
+    `);
+    expect(issues.filter((issue) => issue.kind === "target").map((issue) => issue.element)).toEqual(
+      ['button "Review mode"', 'select "Visible"'],
+    );
+  });
+
   test("reports a filled control flush against its row's divider", async () => {
     const issues = await issuesIn(
       `<div class="row"><button class="control ghost">All</button><button class="control filled">Backlog</button></div>`,
@@ -85,15 +126,53 @@ describe("phoneLayoutIssues", () => {
     expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual(['spill button "bug"']);
   });
 
+  test("checks rows inside a fixed viewer without treating its empty portal as a row", async () => {
+    const issues = await issuesIn(`
+      <div style="height:0">
+        <div role="dialog" style="position:fixed; inset:0; overflow:hidden">
+          <button class="control">Close</button>
+          <div class="row" style="height:36px; border:0"><button class="control">Spill</button></div>
+        </div>
+      </div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      'spill button "Spill"',
+    ]);
+  });
+
   test("reports a tap target under 44 px unless a pseudo-element hit area covers it", async () => {
     const issues = await issuesIn(`
-      <style>.hit { position: relative } .hit::after { content: ""; position: absolute; inset: -12px; }</style>
+      <style>.hit { position: relative } .hit::after { content: ""; position: absolute; inset: -13px; }</style>
       <div style="display: flex; gap: 24px; padding: 24px">
         <button class="ghost" style="width: 20px; height: 20px" aria-label="Small"></button>
         <button class="ghost hit" style="width: 20px; height: 20px" aria-label="Expanded"></button>
       </div>`);
     expect(issues).toEqual([
       { kind: "target", element: 'button "Small"', detail: "tap target 20×20 px, under 44×44" },
+    ]);
+  });
+
+  test("counts only the hit area available inside a clipped toolbar", async () => {
+    const issues = await issuesIn(`
+      <style>
+        .bar { display: flex; align-items: center; height: 36px; padding-inline: 16px; overflow-x: auto; }
+        .icon { position: relative; width: 24px; height: 24px; border: 1px solid transparent; }
+        .icon::after { content: ""; position: absolute; inset: -11px; }
+        .inert::after { pointer-events: none; }
+      </style>
+      <div class="bar"><span><button class="icon" aria-label="Clipped"></button></span></div>
+      <div class="bar" style="height: 48px"><button class="icon" aria-label="Fits"></button></div>
+      <div style="display: flex; justify-content: center; width: 32px; overflow: hidden; padding-block: 12px">
+        <button class="icon" aria-label="Narrow"></button>
+      </div>
+      <button class="icon inert" aria-label="Decoration"></button>`);
+    expect(issues.filter((issue) => issue.kind === "target")).toEqual([
+      { kind: "target", element: 'button "Clipped"', detail: "tap target 44×36 px, under 44×44" },
+      { kind: "target", element: 'button "Narrow"', detail: "tap target 32×44 px, under 44×44" },
+      {
+        kind: "target",
+        element: 'button "Decoration"',
+        detail: "tap target 24×24 px, under 44×44",
+      },
     ]);
   });
 

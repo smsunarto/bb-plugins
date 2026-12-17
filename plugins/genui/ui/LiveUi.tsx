@@ -2,7 +2,7 @@
 // (no model round trip). Shared by fenced ```ui blocks and stored ::ui UIs;
 // each caller supplies where answers go and how file links reach its thread.
 import { requestPullRequestReview } from "@bb-plugins/review-request";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { applyWatchers, collectLoads, dataKey, evaluate, initialState, type LoadedData, type Program } from "../core";
@@ -38,6 +38,23 @@ const MOUNTED = new Set<string>();
 const REMOUNT_QUIET_MS = 300;
 /** Where a question that is not on screen sorts within its block. */
 const UNPLACED = Number.MAX_SAFE_INTEGER;
+
+function useBlockEntrance(stateKey: string, source: string, streaming: boolean) {
+  const [entrance] = useState(() => ({
+    quietUntil: MOUNTED.has(stateKey) ? performance.now() + REMOUNT_QUIET_MS : 0,
+    stream: newStreamCadence(),
+  }));
+  const tracked = useRef<{ source: string; streaming: boolean } | null>(null);
+  // Count only committed chunks. Newly mounted children read this shared
+  // cadence in layout effects, before a parent's layout effect could set it.
+  useInsertionEffect(() => {
+    MOUNTED.add(stateKey);
+    if (tracked.current?.source === source && tracked.current.streaming === streaming) return;
+    tracked.current = { source, streaming };
+    trackStream(entrance.stream, streaming, performance.now());
+  }, [entrance, source, stateKey, streaming]);
+  return entrance;
+}
 
 /**
  * Where a block's answers go. In a thread they are staged into the thread's
@@ -196,7 +213,7 @@ export function LiveUi({
     [navigate, setValue, threadId],
   );
 
-  // Pictures still being read: the block keeps its remembered height until they arrive.
+  // Keep the last measured height while pictures and code viewers are loading.
   const [holds, setHolds] = useState(0);
   const holdHeight = useCallback(() => {
     setHolds((count) => count + 1);
@@ -266,27 +283,17 @@ export function LiveUi({
       }),
     [program, data, inGallery],
   );
+  // A failed sample can be retried. Keep its measured space and never save
+  // the shorter error message as the size of the working example.
+  const retryData = gallery && files.some((file) => typeof file.status === "object") ? gallery.retryData : undefined;
   const { content, minHeight } = useReservedHeight(
     stateKey,
-    holds > 0 || files.some(isReadingSource),
+    holds > 0 || retryData !== undefined || files.some(isReadingSource),
     superseded === null,
     // A gallery example's size after the reader opens something in it is not its own.
     inGallery,
   );
-  const [entrance] = useState(() => {
-    const remount = MOUNTED.has(stateKey);
-    MOUNTED.add(stateKey);
-    return { quietUntil: remount ? performance.now() + REMOUNT_QUIET_MS : 0, stream: newStreamCadence() };
-  });
-  // During render, before the children that mount with this source run their entrances.
-  const tracked = useRef<{ source: string; streaming: boolean } | null>(null);
-  // oxlint-disable-next-line react/refs -- read and set during render on purpose: the children's entrances read the cadence in this same render
-  if (tracked.current?.source !== source || tracked.current.streaming !== streaming) {
-    // oxlint-disable-next-line react/refs
-    tracked.current = { source, streaming };
-    // oxlint-disable-next-line react/purity -- the time this source arrived, taken once per change by the guard above
-    trackStream(entrance.stream, streaming, performance.now());
-  }
+  const entrance = useBlockEntrance(stateKey, source, streaming);
 
   const preview = answers.target === "gallery" ? answersText([...answers.staged.values()]) : null;
   return (
@@ -299,6 +306,11 @@ export function LiveUi({
               <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
                 <div ref={content} className="flex flex-col gap-3">
                   {tree}
+                  {retryData === undefined ? null : (
+                    <CompactButton variant="outline" size="sm" onClick={retryData} className="self-start max-md:min-h-11 pointer-coarse:min-h-11">
+                      Retry
+                    </CompactButton>
+                  )}
                 </div>
               </div>
               {target.kind === "thread" && !streaming && shared !== null ? (

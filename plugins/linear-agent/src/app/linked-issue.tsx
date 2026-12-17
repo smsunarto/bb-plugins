@@ -190,7 +190,7 @@ function RetryState({
         STATE_SLOT,
         "flex min-h-6 items-center gap-1 rounded-md px-1 text-xs leading-4 whitespace-nowrap text-muted-foreground",
         "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
-        "pointer-coarse:min-h-11",
+        "touch-manipulation select-none max-md:min-h-11 pointer-coarse:min-h-11",
         className,
       )}
     >
@@ -202,6 +202,17 @@ function RetryState({
 
 const issueLabel = (issue: NonNullable<LinkedIssue>) =>
   issue.title ? `${issue.identifier} ${issue.title}` : issue.identifier;
+
+/** Keep the distinguishing issue number visible when the project key is long. */
+function IssueIdentifier({ identifier }: { identifier: string }) {
+  const suffix = identifier.match(/-\d+$/)?.[0] ?? "";
+  return (
+    <span className="flex min-w-0 max-w-full shrink-0 font-medium text-foreground" dir="ltr">
+      <span className="truncate">{identifier.slice(0, identifier.length - suffix.length)}</span>
+      {suffix && <span className="shrink-0">{suffix}</span>}
+    </span>
+  );
+}
 
 /** The context card's row: identifier and title, the state at the end; opens Linear. */
 export function LinkedIssueRow({ threadId }: ExperimentalThreadContextCardProps) {
@@ -275,6 +286,7 @@ export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadCon
       <button
         type="button"
         data-testid="linear-issue-segment"
+        aria-label={issueLabel(issue)}
         title={`${issueLabel(issue)} · ${stateText} — open in Linear`}
         // Below md the state shows as a dot only; its name stays readable here.
         aria-describedby={describedBy}
@@ -283,18 +295,23 @@ export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadCon
           "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs leading-4 whitespace-nowrap max-md:pr-0",
           "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
           // A finger needs 44 px, whatever the viewport.
-          "pointer-coarse:min-h-11 pointer-coarse:text-[13px]",
+          "touch-manipulation select-none max-md:min-h-11 pointer-coarse:min-h-11 pointer-coarse:text-[13px]",
           // The retry beside it takes the gap and padding the slot had, so the title keeps its width.
           view.kind === "unavailable" && "pr-0",
         )}
       >
         <Icon name={ISSUE_ICON} className="size-3.5 shrink-0" aria-hidden />
-        <span className="shrink-0 font-medium text-foreground">{issue.identifier}</span>
-        {issue.title ? (
-          <span data-testid="linear-issue-title" className="min-w-0 truncate text-muted-foreground">
-            {issue.title}
-          </span>
-        ) : null}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <IssueIdentifier identifier={issue.identifier} />
+          {issue.title ? (
+            <span
+              data-testid="linear-issue-title"
+              className="min-w-0 truncate text-muted-foreground"
+            >
+              {issue.title}
+            </span>
+          ) : null}
+        </span>
         {view.kind === "unavailable" ? null : (
           <IssueStateLabel
             view={view}

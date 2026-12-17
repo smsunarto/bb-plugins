@@ -441,11 +441,11 @@ function EditorSkeleton({ label }: { label: string }) {
   );
 }
 
-function Footer(props: { chars: number; over: boolean; loaded: FileContent }) {
+function FileMetadata(props: { chars: number; over: boolean; loaded: FileContent }) {
   const { chars, over, loaded } = props;
   return (
-    <footer className="pe-editor-foot">
-      <span className="pe-meta" data-tone={over ? "bad" : undefined}>
+    <div className="pe-editor-foot md:order-last">
+      <span className="pe-meta tabular-nums" data-tone={over ? "bad" : undefined}>
         {chars.toLocaleString()}
         {loaded.maxChars !== null && ` / ${loaded.maxChars.toLocaleString()}`} chars
       </span>
@@ -458,7 +458,7 @@ function Footer(props: { chars: number; over: boolean; loaded: FileContent }) {
           </span>
         </Hint>
       )}
-    </footer>
+    </div>
   );
 }
 
@@ -586,7 +586,7 @@ function FileEditor(props: {
             <Button
               type="button"
               size="sm"
-              className={TOUCH_TARGET}
+              className={`${TOUCH_TARGET} min-w-28`}
               disabled={!changed || over || save.isPending}
               onClick={submit}
             >
@@ -603,6 +603,9 @@ function FileEditor(props: {
         result={save.data ?? null}
         moved={moved ? file.path : null}
       />
+      {/* The phone editor grows with the document as rich text loads. Keep its
+          character count and placeholder names beside the header on phones. */}
+      <FileMetadata chars={chars} over={over} loaded={loaded.data} />
       <FileEditorField
         path={file.path}
         value={value}
@@ -610,7 +613,6 @@ function FileEditor(props: {
         onChange={updateText}
         onSave={submit}
       />
-      <Footer chars={chars} over={over} loaded={loaded.data} />
     </div>
   );
 }

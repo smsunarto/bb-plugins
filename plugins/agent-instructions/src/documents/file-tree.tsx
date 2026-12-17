@@ -132,7 +132,7 @@ const TreeRow = memo(function TreeRow({
       style={{ paddingInlineStart: 8 + depth * 12 }}
       onClick={() => onActivate(path, folder)}
       className={cn(
-        "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent pe-2 text-start text-[12px] leading-4 text-foreground outline-none [contain-intrinsic-size:auto_28px] [content-visibility:auto] hover:bg-state-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset aria-selected:bg-accent aria-selected:text-accent-foreground max-md:pointer-coarse:h-11",
+        "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent pe-2 text-start text-[12px] leading-4 text-foreground outline-none [contain-intrinsic-size:auto_28px] [content-visibility:auto] hover:bg-state-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset aria-selected:bg-accent aria-selected:text-accent-foreground max-md:h-11 max-md:[contain-intrinsic-size:auto_44px] pointer-coarse:h-11 pointer-coarse:[contain-intrinsic-size:auto_44px]",
         (folder || absent) && "text-muted-foreground",
       )}
     >

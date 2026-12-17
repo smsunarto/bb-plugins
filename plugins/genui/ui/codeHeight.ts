@@ -42,6 +42,12 @@ export class CodeHeights {
     return Math.min(cap, Math.round(near[1] + perLine * (lines - near[0])));
   }
 
+  /** BB 0.52's unwrapped viewer has 32px of padding and 18px lines at
+   * both phone and desktop widths. Prefer the device's own measurements. */
+  placeholder(lines: number, cap: number): number {
+    return this.predict(lines, cap) ?? Math.min(cap, 32 + 18 * lines);
+  }
+
   serialize(): string {
     return JSON.stringify([...this.heights]);
   }
@@ -92,19 +98,25 @@ export const PULSE = ".animate-pulse, .bb-motion-pulse";
  * rows and the viewer's skeleton both pulse: a body without a pulse is drawn,
  * so if BB's skeleton ever stops pulsing nothing is held.
  */
-export function useCodeHeight(body: RefObject<HTMLDivElement | null>, lines: number | null): void {
+export function useCodeHeight(body: RefObject<HTMLDivElement | null>, lines: number | null, holdHeight?: () => () => void): void {
   useLayoutEffect(() => {
     const box = body.current;
     if (box === null || lines === null) return;
     const store = heights();
     const loading = () => box.querySelector(PULSE) !== null;
+    const pending = loading();
+    // The file can be ready well before highlighting finishes. Keep the
+    // enclosing block's reservation even on a first visit with no prediction.
+    let releaseBlock = pending ? holdHeight?.() : undefined;
     const release = () => {
+      releaseBlock?.();
+      releaseBlock = undefined;
       box.style.height = "";
       box.style.overflow = "";
     };
     const cap = Number.parseFloat(getComputedStyle(box).maxHeight);
-    const expected = loading() ? store.predict(lines, Number.isFinite(cap) ? cap : Number.POSITIVE_INFINITY) : null;
-    if (expected !== null) {
+    if (pending) {
+      const expected = store.placeholder(lines, Number.isFinite(cap) ? cap : Number.POSITIVE_INFINITY);
       box.style.setProperty("height", `${expected}px`);
       box.style.setProperty("overflow", "hidden");
     }
@@ -132,5 +144,5 @@ export function useCodeHeight(body: RefObject<HTMLDivElement | null>, lines: num
       drawn.disconnect();
       release();
     };
-  }, [body, lines]);
+  }, [body, lines, holdHeight]);
 }

@@ -250,10 +250,10 @@ describe("estimateInboxItemSize", () => {
     expect(estimateInboxItemSize(slim, coarse)).toBe(48);
   });
 
-  it("keeps 40px cards and headers in a narrow mouse window", () => {
+  it("matches the compact 44px rows in a narrow mouse window", () => {
     const fine = { isCompactViewport: true, isCoarsePointer: false };
-    expect(estimateInboxItemSize(card, fine)).toBe(44);
-    expect(estimateInboxItemSize(header, fine)).toBe(44);
+    expect(estimateInboxItemSize(card, fine)).toBe(48);
+    expect(estimateInboxItemSize(header, fine)).toBe(48);
     expect(estimateInboxItemSize(slim, fine)).toBe(48);
   });
 

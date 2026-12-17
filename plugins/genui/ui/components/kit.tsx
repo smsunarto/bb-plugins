@@ -215,9 +215,10 @@ export function Segmented<T extends string>({
         <ToggleGroupItem
           key={option.value}
           value={option.value}
-          className="h-5 pointer-coarse:h-6 min-w-0 whitespace-nowrap px-2 text-xs leading-5"
+          title={option.label}
+          className="h-5 min-w-0 shrink whitespace-nowrap px-2 text-xs leading-5 max-md:h-11 max-md:min-w-11 max-md:px-1 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:px-1"
         >
-          {option.label}
+          <span className="truncate">{option.label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -415,6 +416,7 @@ export function Freshness({
         label={stored ? "Refresh: replace this snapshot with the current state" : "Refresh"}
         tooltip={stored ? "Replace this snapshot with the current state" : "Refresh"}
         disabled={refreshing}
+        className="max-md:size-11 pointer-coarse:size-11"
         onClick={onRefresh}
       >
         {refreshing ? <Spinner /> : <Icon name="RotateCcw" aria-hidden />}
@@ -465,7 +467,7 @@ export function ShowAll({
       variant="ghost"
       size="sm"
       onClick={onClick}
-      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground"
+      className="h-auto w-full gap-1 rounded-none border-t border-border py-2 font-normal text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
     >
       Show all {count} {noun}
       <Icon name="ChevronDown" aria-hidden />
@@ -960,7 +962,7 @@ export function Disclosure({
           aria-label={label}
           onClick={onToggle}
           className={cn(
-            "group flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md text-left",
+            "group flex w-full min-w-0 cursor-pointer touch-manipulation items-start gap-2 rounded-md text-left max-md:min-h-11 max-md:items-center pointer-coarse:min-h-11 pointer-coarse:items-center",
             FOCUS_RING,
           )}
         >

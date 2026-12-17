@@ -5,9 +5,10 @@
 // SVG belongs to BB's renderer and is replaced on every redraw (source
 // toggle, theme change, streaming), so nodes are decorated with attributes
 // only and re-found by a MutationObserver; events are delegated.
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
+import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import type { Size } from "../../core/compare";
@@ -41,7 +42,7 @@ function roughNodeCss(theme: string, colors: SketchPalette): string {
   return `
 ${node} ${outline}{stroke:${colors.link}!important;stroke-width:2px!important;transition:stroke-width 150ms}
 ${node} ${fill}{transition:stroke 150ms}
-${node}:hover ${fill}{stroke:${colors.hover}!important}
+@media (hover:hover) and (pointer:fine){${node}:hover ${fill}{stroke:${colors.hover}!important}}
 ${node}[${SELECTED_ATTR}] ${fill}{stroke:${colors.selected}!important}
 ${node}[${SELECTED_ATTR}] ${outline}{stroke-width:3px!important}
 ${node}:focus-visible ${outline}{stroke-width:3.5px!important}`;
@@ -55,7 +56,9 @@ ${node}:focus-visible ${outline}{stroke-width:3.5px!important}`;
 const NODE_CSS = `
 [${NODE_ATTR}]{cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent}
 [${NODE_ATTR}]:not(.rough-node) ${SHAPES}{stroke:${ACCENT}!important;transition:fill 150ms,stroke-width 150ms}
+@media (hover:hover) and (pointer:fine){
 [${NODE_ATTR}]:not(.rough-node):hover ${SHAPES}{fill:color-mix(in oklab,${ACCENT} 12%,var(--background))!important}
+}
 [${NODE_ATTR}]:not(.rough-node)[${SELECTED_ATTR}] ${SHAPES}{fill:color-mix(in oklab,${ACCENT} 22%,var(--background))!important;stroke-width:2px!important}
 [${NODE_ATTR}]:not(.rough-node):focus-visible ${SHAPES}{stroke:var(--ring)!important;stroke-width:2.5px!important}
 ${roughNodeCss("html:not(.dark)", sketchPalette(false))}
@@ -99,32 +102,84 @@ interface Decoration {
   readonly labels: Readonly<Record<string, string>>;
 }
 
-/** Marks the nodes that have a detail as buttons (and unmarks ones that lost theirs). Attributes only. */
-function decorate(svg: SVGSVGElement, details: readonly DiagramDetail[], selected: string | null, panelId: string): Decoration {
+const PART_BUTTONS = "(width < 48rem), (pointer: coarse)";
+
+/** The fitted drawing can shrink a node below finger size. The part buttons
+ * then own keyboard focus and accessible names. Tapping the drawing still
+ * selects the same part, without a second focus stop for each node. */
+function PartButtons({
+  parts, labels, selected, panelId, toggle,
+}: {
+  parts: readonly DiagramDetail[];
+  labels: Readonly<Record<string, string>>;
+  selected: string | null;
+  panelId: string;
+  toggle: (key: string) => void;
+}) {
+  if (parts.length === 0) return null;
+  return (
+    <div className="flex min-w-0 shrink-0 flex-wrap gap-2 pt-3 max-md:flex-nowrap max-md:overflow-x-auto pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {parts.map(({ key }) => (
+        <button
+          key={key}
+          type="button"
+          title={labels[key] ?? key}
+          aria-expanded={key === selected}
+          aria-controls={panelId}
+          onClick={() => toggle(key)}
+          className={cn(
+            "h-5 max-w-full shrink-0 cursor-pointer touch-manipulation truncate rounded-full px-2 text-xs transition-colors duration-150 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+            FOCUS_RING,
+            key === selected ? "bg-foreground text-background" : "bg-surface-recessed text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {labels[key] ?? key}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const NODE_BUTTON_ATTRS = ["tabindex", "role", "aria-label", "aria-expanded", "aria-controls"];
+
+function clearNodeButton(element: SVGGElement) {
+  for (const name of NODE_BUTTON_ATTRS) element.removeAttribute(name);
+}
+
+function clearDecoration(element: SVGGElement) {
+  if (!element.hasAttribute(NODE_ATTR)) return;
+  clearNodeButton(element);
+  element.removeAttribute(NODE_ATTR);
+  element.removeAttribute(SELECTED_ATTR);
+}
+
+function decorate(svg: SVGSVGElement, details: readonly DiagramDetail[], selected: string | null, panelId: string, buttons: boolean): Decoration {
   const labels: Record<string, string> = {};
   for (const { element, id, label } of candidates(svg)) {
     const detail = detailFor(details, id, label);
     if (detail === null) {
-      if (element.hasAttribute(NODE_ATTR)) {
-        for (const name of [NODE_ATTR, SELECTED_ATTR, "tabindex", "role", "aria-label", "aria-expanded", "aria-controls"]) {
-          element.removeAttribute(name);
-        }
-      }
+      clearDecoration(element);
       continue;
     }
     labels[detail.key] ??= label || detail.key;
     element.setAttribute(NODE_ATTR, detail.key);
-    element.setAttribute("tabindex", "0");
-    element.setAttribute("role", "button");
-    element.setAttribute("aria-label", label || detail.key);
-    element.setAttribute("aria-expanded", String(detail.key === selected));
-    element.setAttribute("aria-controls", panelId);
+    if (buttons) {
+      clearNodeButton(element);
+    } else {
+      element.setAttribute("tabindex", "0");
+      element.setAttribute("role", "button");
+      element.setAttribute("aria-label", label || detail.key);
+      element.setAttribute("aria-expanded", String(detail.key === selected));
+      element.setAttribute("aria-controls", panelId);
+    }
     if (detail.key === selected) element.setAttribute(SELECTED_ATTR, "");
     else element.removeAttribute(SELECTED_ATTR);
   }
   // BB marks the drawing as one image, which would hide these buttons from screen readers.
   const frame = svg.parentElement;
-  if (Object.keys(labels).length > 0 && frame?.getAttribute("role") === "img") frame.setAttribute("role", "group");
+  if (Object.keys(labels).length > 0 && frame?.matches('[role="img"], [role="group"]')) {
+    frame.setAttribute("role", buttons ? "img" : "group");
+  }
   return { labels };
 }
 
@@ -155,38 +210,31 @@ function DetailBody({ detail }: { detail: DiagramDetail }) {
  */
 export function DiagramDetails({ details, children }: { details: readonly DiagramDetail[]; children: ReactNode }) {
   const panelId = useId();
+  const buttons = useMediaQuery(PART_BUTTONS);
   const host = useRef<HTMLDivElement>(null);
   const interactionScope = useRef<HTMLDivElement>(null);
   const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>(interactionScope);
   const [selected, setSelected] = useState<string | null>(null);
   const [labels, setLabels] = useState<Readonly<Record<string, string>>>({});
   const [drawn, setDrawn] = useState(false);
-  // The observer's callback reads the latest values through a ref.
-  const latest = useRef({ details, selected });
-  latest.current = { details, selected };
-
-  const apply = () => {
+  const apply = useEffectEvent(() => {
     const root = host.current;
     if (root === null) return;
-    const { details, selected } = latest.current;
     const svg = root.querySelector<SVGSVGElement>(DIAGRAM_SVG);
     setDrawn(svg !== null);
     if (svg === null) return;
-    const next = decorate(svg, details, selected, panelId).labels;
+    const next = decorate(svg, details, selected, panelId, buttons).labels;
     setLabels((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next));
-  };
-  const applyRef = useRef(apply);
-  applyRef.current = apply;
+  });
 
   // BB swaps the SVG on every redraw; decorate each new one.
   useLayoutEffect(() => {
     const root = host.current;
     if (root === null) return;
-    applyRef.current();
     let frame = 0;
     const observer = new MutationObserver(() => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => applyRef.current());
+      frame = requestAnimationFrame(() => apply());
     });
     observer.observe(root, { childList: true, subtree: true });
     return () => {
@@ -195,8 +243,8 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
     };
   }, []);
 
-  // A new selection or new details re-mark the nodes.
-  useLayoutEffect(() => applyRef.current(), [selected, details]);
+  // Mark the first drawing and keep it in sync between redraws.
+  useLayoutEffect(() => apply(), [selected, details, buttons]);
 
   const toggle = (key: string) => setSelected((current) => (current === key ? null : key));
   const onClick = (event: MouseEvent) => {
@@ -232,28 +280,7 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
       </div>
       <div ref={outer} className={cn("min-w-0 border-t border-border", SMOOTH_HEIGHT_CLASS)}>
         <div ref={inner} className="flex min-w-0 flex-col">
-          {unmatched.length === 0 ? null : (
-            <div className="flex min-w-0 flex-wrap gap-2 pt-3">
-              {unmatched.map((candidate) => (
-                <button
-                  key={candidate.key}
-                  type="button"
-                  aria-expanded={candidate.key === selected}
-                  aria-controls={panelId}
-                  onClick={() => toggle(candidate.key)}
-                  className={cn(
-                    "max-w-full cursor-pointer truncate rounded-full h-5 px-2 text-xs transition-colors duration-150",
-                    FOCUS_RING,
-                    candidate.key === selected
-                      ? "bg-foreground text-background"
-                      : "bg-surface-recessed text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {candidate.key}
-                </button>
-              ))}
-            </div>
-          )}
+          <PartButtons parts={buttons ? details : unmatched} labels={labels} selected={selected} panelId={panelId} toggle={toggle} />
           <span aria-live="polite" className="sr-only">
             {detail === null ? "" : `Showing ${title}`}
           </span>
@@ -266,11 +293,11 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
               </p>
             ) : (
               <div key={detail.key} className="flex min-w-0 flex-col gap-2 pt-3">
-                <div className="flex min-w-0 items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center justify-between gap-3">
                   <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={title}>
                     {title}
                   </h4>
-                  <IconButton label={`Close ${title}`} onClick={() => setSelected(null)} className="-my-0.5">
+                  <IconButton label={`Close ${title}`} onClick={() => setSelected(null)}>
                     <Icon name="X" aria-hidden />
                   </IconButton>
                 </div>
@@ -308,6 +335,7 @@ export function DiagramViewer({
 }) {
   const { run } = useUiRuntime();
   const popupId = useId();
+  const buttons = useMediaQuery(PART_BUTTONS);
   const drawing = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState(false);
@@ -317,9 +345,9 @@ export function DiagramViewer({
   useLayoutEffect(() => {
     const svg = drawing.current?.querySelector<SVGSVGElement>(DIAGRAM_SVG);
     if (svg === undefined || svg === null) return;
-    const next = decorate(svg, list, selected, popupId).labels;
+    const next = decorate(svg, list, selected, popupId, buttons).labels;
     setLabels((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next));
-  }, [markup, list, selected, popupId]);
+  }, [markup, list, selected, popupId, buttons]);
 
   const pick = (key: string) => {
     setSelected((current) => (current === key ? null : key));
@@ -345,7 +373,8 @@ export function DiagramViewer({
         </ViewerButton>
       }
     >
-      <div className="relative flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {buttons ? <PartButtons parts={list} labels={labels} selected={selected} panelId={popupId} toggle={pick} /> : null}
         <ZoomPane content={size} tone="page" onBackdropTap={() => setSelected(null)}>
           {/* Delegated: the nodes live in the copied SVG, which React does not render. */}
           <div
@@ -375,12 +404,12 @@ export function DiagramViewer({
             <div className="flex min-w-0 shrink-0 items-center gap-1 py-1 pl-1 pr-1">
               <CollapsibleTrigger
                 aria-controls={`${popupId}-body`}
-                className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 py-1 text-left hover:bg-state-hover", FOCUS_RING)}
+                className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 py-1 text-left hover:bg-state-hover max-md:min-h-11 pointer-coarse:min-h-11", FOCUS_RING)}
               >
                 <Icon name="ChevronDown" aria-hidden className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none", folded && "-rotate-90")} />
                 <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5" title={title}>{title}</h4>
               </CollapsibleTrigger>
-              <IconButton label={`Close ${title}`} tooltipLayer={VIEWER_TOOLTIP_LAYER} onClick={() => setSelected(null)} className="size-7 [&_[data-icon-root]]:size-4">
+              <IconButton label={`Close ${title}`} tooltipLayer={VIEWER_TOOLTIP_LAYER} onClick={() => setSelected(null)} className="size-7 max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-4">
                 <Icon name="X" aria-hidden />
               </IconButton>
             </div>

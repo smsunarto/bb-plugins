@@ -173,7 +173,7 @@
   overflow-wrap: anywhere;
 }
 /* A hover fill waits for a hovering pointer, so a tap on a phone leaves none behind. */
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .pe-skill-summary:hover {
     background: var(--state-hover, var(--accent));
   }
@@ -182,7 +182,7 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-@media (max-width: 767px) and (pointer: coarse) {
+@media (pointer: coarse), (max-width: 767px) {
   .pe-skill-summary {
     display: flex;
     align-items: center;
@@ -205,6 +205,18 @@
   gap: 4px;
   padding: 12px 16px 8px;
 }
+.pe-catalog-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: 1.25rem;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .pe-catalog-status {
+    min-height: 2.75rem;
+  }
+}
 .pe-status-row,
 .pe-toolbar {
   display: flex;
@@ -225,7 +237,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.pe-status .pe-meta {
+.pe-status .pe-meta.pe-wrap {
   white-space: normal;
 }
 .pe-meta[data-tone="warn"] {
@@ -280,6 +292,6 @@ form.pe-actions {
   }
   .bb-markdown-frontmatter textarea {
     field-sizing: content;
-    max-height: 40vh;
+    max-height: 40dvh;
   }
 }

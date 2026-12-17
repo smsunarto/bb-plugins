@@ -88,8 +88,13 @@ function rememberedCaptainRow(): boolean {
   }
 }
 
+interface SidebarPlugins {
+  captain: boolean;
+  sourceControl: boolean;
+}
+
 interface CaptainAvailabilityCache {
-  available: boolean | undefined;
+  available: SidebarPlugins | undefined;
   reserveRow: boolean;
   pending: Promise<void> | null;
   unsubscribes: (() => void)[];
@@ -146,25 +151,30 @@ function refreshAvailability(
 ): void {
   const request = raceWithTimeout(sdk.plugins.list(), AVAILABILITY_TIMEOUT_MS)
     .then(
-      ({ plugins }) =>
-        plugins.some(
-          (plugin) =>
-            plugin.id === CAPTAIN_PLUGIN_ID && plugin.enabled && SERVING.has(plugin.status),
-        ),
+      ({ plugins }) => {
+        const running = (id: string) =>
+          plugins.some(
+            (plugin) => plugin.id === id && plugin.enabled && SERVING.has(plugin.status),
+          );
+        return { captain: running(CAPTAIN_PLUGIN_ID), sourceControl: running("source-control") };
+      },
       () => undefined,
     )
     .then((next) => {
       if (cache.pending !== request) return;
-      const available = next ?? false;
-      if (next !== undefined && cache.reserveRow !== next) {
-        cache.reserveRow = next;
+      const available = next ?? { captain: false, sourceControl: false };
+      if (next !== undefined && cache.reserveRow !== next.captain) {
+        cache.reserveRow = next.captain;
         try {
-          globalThis.localStorage.setItem(CAPTAIN_ROW_KEY, next ? "1" : "0");
+          globalThis.localStorage.setItem(CAPTAIN_ROW_KEY, next.captain ? "1" : "0");
         } catch {
           // Storage is optional. Keep the confirmed result in memory.
         }
       }
-      if (cache.available !== available) {
+      if (
+        cache.available?.captain !== available.captain ||
+        cache.available.sourceControl !== available.sourceControl
+      ) {
         cache.available = available;
         for (const listener of cache.listeners) listener();
       }
@@ -235,7 +245,13 @@ export function useCaptainAvailability() {
   );
   const getSnapshot = useCallback(() => cache.available, [cache]);
   const available = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return { available: available === true, reserveRow: available ?? cache.reserveRow };
+  return {
+    available: available?.captain === true,
+    reserveRow: available?.captain ?? cache.reserveRow,
+    // The rail's first default destination can register well after the rail.
+    // This only reserves geometry. Actual navigation still needs a live item.
+    reserveSourceControl: available?.sourceControl ?? true,
+  };
 }
 
 export interface CaptainRoster {

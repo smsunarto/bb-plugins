@@ -9,8 +9,8 @@
  *   bun scripts/phone-layout.ts --session <id> --plugin <plugin-id> [--json]
  *
  * Run it in a session phone-shot has put in phone mode (touch, coarse pointer,
- * a phone viewport), on each screen the change touches. It reads only the
- * plugin's own DOM (`[data-bb-plugin="<id>"]`), prints one line per issue, and
+ * a phone viewport), on each screen the change touches. It reads the plugin's
+ * roots and its BB-rendered settings page, prints one line per issue, and
  * exits 1 when there is any. It also reports a title, label, control, tab or
  * badge whose text wraps to a second line ("wrap"), and text cut off at a box's
  * edge with neither an ellipsis nor a fade ("clip"): such text stays on one
@@ -59,6 +59,13 @@ function px(value: string): number {
 function visible(element: Element): boolean {
   if (element.getClientRects().length === 0) return false;
   const style = getComputedStyle(element);
+  // Radix keeps a clipped native select for form submission. It has a 1px
+  // layout box even though the associated combobox is the only tap target.
+  if (
+    element.matches('select[aria-hidden="true"][tabindex="-1"]') &&
+    style.clip === "rect(0px, 0px, 0px, 0px)"
+  )
+    return false;
   return style.visibility !== "hidden" && Number(style.opacity) > 0;
 }
 
@@ -89,21 +96,43 @@ function painted(style: CSSStyleDeclaration): boolean {
   return opaque(style.backgroundColor) || (edge(style, "Top") && opaque(style.borderTopColor));
 }
 
-/** The control's box, grown by a pseudo-element hit area such as the kit's coarse-pointer buttons draw. */
-function hitBox(element: Element): { width: number; height: number } {
+/** Upper bound on a control's hit area, including the kit's compact ::after. */
+function hitBox(element: Element, root: Element): { width: number; height: number } {
   const rect = element.getBoundingClientRect();
+  const { target } = limits();
+  if (rect.width >= target && rect.height >= target) return rect;
   const after = getComputedStyle(element, "::after");
-  if (after.content === "none" || after.position !== "absolute") return rect;
-  const grow = (side: string) => Math.max(0, -px(side));
-  return {
-    width: rect.width + grow(after.left) + grow(after.right),
-    height: rect.height + grow(after.top) + grow(after.bottom),
-  };
+  if (after.content === "none" || after.position !== "absolute" || after.pointerEvents === "none")
+    return rect;
+  // Insets start at the padding box. The border already counts in rect.
+  const style = getComputedStyle(element);
+  const grow = (inset: string, border: string) => Math.max(0, -px(inset) - px(border));
+  let width =
+    rect.width +
+    grow(after.left, style.borderLeftWidth) +
+    grow(after.right, style.borderRightWidth);
+  let height =
+    rect.height +
+    grow(after.top, style.borderTopWidth) +
+    grow(after.bottom, style.borderBottomWidth);
+  // A scrollable tab strip can reveal a tab off the right edge, but it can
+  // never expose more height than its scrollport. Check capacity, not position.
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const box = getComputedStyle(node);
+    if (box.display !== "contents" && box.display !== "inline") {
+      if (box.overflowX !== "visible")
+        width = Math.min(width, Math.max(rect.width, node.clientWidth));
+      if (box.overflowY !== "visible")
+        height = Math.min(height, Math.max(rect.height, node.clientHeight));
+    }
+    if (node === root || box.position === "fixed") break;
+  }
+  return { width, height };
 }
 
-function targetIssue(control: Element): PhoneLayoutIssue | null {
+function targetIssue(control: Element, root: Element): PhoneLayoutIssue | null {
   const { target, slack } = limits();
-  const hit = hitBox(control);
+  const hit = hitBox(control, root);
   const small = hit.width < target - slack || hit.height < target - slack;
   if (!small || getComputedStyle(control).pointerEvents === "none") return null;
   return {
@@ -140,7 +169,7 @@ function ancestorIssue(
   const over = Math.max(outer.top - rect.top, rect.bottom - outer.bottom);
   if (over > limits().slack) {
     // A clipping ancestor cuts the box; clipTo carries the cut box further up.
-    if (box.overflowY !== "visible") return "next";
+    if (box.overflowY !== "visible") return box.position === "fixed" ? "stop" : "next";
     const detail = `${Math.round(over)} px outside ${describe(ancestor)}, which is ${Math.round(outer.height)} px tall`;
     return { kind: "spill", element: describe(control), detail };
   }
@@ -149,7 +178,9 @@ function ancestorIssue(
     const detail = `touches the ${side} divider of ${describe(ancestor)}`;
     return { kind: "flush", element: describe(control), detail };
   }
-  return box.position === "sticky" ? "stop" : "next";
+  // Check the fixed layer itself. Its portal wrapper does not contain the
+  // layer's box in normal flow and can legitimately be zero pixels tall.
+  return box.position === "sticky" || box.position === "fixed" ? "stop" : "next";
 }
 
 /** `rect` as a clipping ancestor shows it, or null when the ancestor hides all of it. */
@@ -210,6 +241,11 @@ function colorIssues(element: Element): PhoneLayoutIssue[] {
   });
 }
 
+// BB also uses a paragraph for the label immediately above a setting's description.
+function settingLabel(): string {
+  return "[data-settings-anchor] [data-control-placement] > div:first-child > div > p";
+}
+
 /**
  * Text a reader scans rather than reads, which stays on one line: controls,
  * headings, tabs, labels, badges, and kit titles.
@@ -235,6 +271,7 @@ function labelSelector(): string {
     '[role="heading"]',
     '[data-slot="badge"]',
     '[data-slot$="-title"]',
+    settingLabel(),
   ].join(",");
 }
 
@@ -288,7 +325,8 @@ function textRole(parent: Element, root: Element): { owner: Element | null; pros
   const proseElement = parent.closest(proseSelector());
   if (!proseElement) return { owner, prose: false };
   // A heading is a title even when it is editable, and a link inside prose is prose.
-  const heading = owner?.matches("h1, h2, h3, h4, h5, h6, [role=heading]") ?? false;
+  const heading =
+    owner?.matches(`h1, h2, h3, h4, h5, h6, [role=heading], ${settingLabel()}`) ?? false;
   const nested = !owner || owner.contains(proseElement) || proseElement.contains(owner);
   return { owner, prose: nested && !heading };
 }
@@ -448,7 +486,9 @@ function phoneLayoutIssues(rootSelector: string, allWraps = false): PhoneLayoutI
   const issues: PhoneLayoutIssue[] = [];
   for (const root of document.querySelectorAll(rootSelector)) {
     for (const control of [...root.querySelectorAll(controls)].filter(visible)) {
-      for (const issue of [targetIssue(control), placementIssue(control, root)]) {
+      // An inert preview has visible text but neither pointer nor keyboard actions.
+      if (control.closest("[inert]")) continue;
+      for (const issue of [targetIssue(control, root), placementIssue(control, root)]) {
         if (issue) issues.push(issue);
       }
     }
@@ -476,6 +516,7 @@ const PAGE_FUNCTIONS = [
   placementIssue,
   namedColor,
   colorIssues,
+  settingLabel,
   labelSelector,
   proseSelector,
   lineBox,
@@ -498,6 +539,11 @@ export function phoneLayoutScript(rootSelector: string, allWraps = false): strin
   const source = PAGE_FUNCTIONS.map(String).join("\n");
   const args = `${JSON.stringify(rootSelector)}, ${allWraps}`;
   return `(() => {\n${source}\nreturn JSON.stringify(phoneLayoutIssues(${args}));\n})()`;
+}
+
+/** BB owns both the header and the settings form, even for a plugin with no app. */
+export function pluginLayoutRoots(plugin: string): string {
+  return `[data-bb-plugin="${plugin}"], [data-page-scroll-viewport]:has(a[href^="/settings/plugins/${plugin}?"] + header)`;
 }
 
 /** Plugin roots nest, so one element can be reached from two of them. */
@@ -540,7 +586,7 @@ export function parsePhoneLayoutArgs(argv: readonly string[]): PhoneLayoutArgs {
 
 function evaluate(args: PhoneLayoutArgs): PhoneLayoutIssue[] {
   const { session, plugin } = args;
-  const script = phoneLayoutScript(`[data-bb-plugin="${plugin}"]`, args.allWraps);
+  const script = phoneLayoutScript(pluginLayoutRoots(plugin), args.allWraps);
   const result = Bun.spawnSync(["agent-browser", "--session", session, "eval", script], {
     stderr: "pipe",
   });

@@ -20,7 +20,8 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "../hugeicon";
 
-export const defaults = ["source-control/source-control", "__bb__/search-threads"];
+export const SOURCE_CONTROL = "source-control/source-control";
+export const defaults = [SOURCE_CONTROL, "__bb__/search-threads"];
 const modes = ["Always show", "When badged", "More"] as const;
 type Mode = (typeof modes)[number];
 export function visibility(value: unknown, id: string): Mode {
@@ -47,7 +48,7 @@ export function RailHeader({
   const { items, actions } = useNavigation();
   const item = items.find((i) => i.action.kind === "new-thread");
   const { splitProps } = useSplit("__bb__/new-thread");
-  const tile = usePointerCoarse() ? 44 : 28;
+  const tile = usePointerCoarse() || isCompactViewport ? 44 : 28;
   const logoWidth = tile + controlSize + 3 * grid;
   // bb replaces this header together with the inbox for pages with a sidebar.
   if (isCompactViewport || width < tile) return null;

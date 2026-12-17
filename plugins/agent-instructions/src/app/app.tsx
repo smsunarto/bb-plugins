@@ -15,7 +15,14 @@ import { queryClient as promptsQueryClient } from "../prompts/app/query.ts";
 import type { Plugin } from "../prompts/shared/schema.ts";
 import type { RulesState } from "../shared/rules.ts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useSidebarColumnFill } from "@bb-plugins/ui/sidebar-fill";
 import { Button } from "@bb-plugins/ui/button";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -81,20 +88,18 @@ function hasRevisionMoved(
 }
 
 function useSourceLiveUpdates() {
-  const owner = useRef<symbol | null>(null);
-  if (owner.current === null) owner.current = Symbol("sourceChanged");
+  const [owner] = useState(() => Symbol("sourceChanged"));
 
   useEffect(() => {
-    const token = owner.current!;
-    liveUpdateOwners.add(token);
+    liveUpdateOwners.add(owner);
     return () => {
-      liveUpdateOwners.delete(token);
+      liveUpdateOwners.delete(owner);
     };
-  }, []);
+  }, [owner]);
 
   useRealtime("sourceChanged", (payload: unknown) => {
     // Only the first active owner handles each realtime event.
-    if (liveUpdateOwners.size > 0 && liveUpdateOwners.values().next().value !== owner.current) {
+    if (liveUpdateOwners.size > 0 && liveUpdateOwners.values().next().value !== owner) {
       return;
     }
     const { rev, rulesRev } = parseSourceChangedEvent(payload);
@@ -255,7 +260,7 @@ function EditorSwitcher({ section, className }: { section: Section; className: s
             <TabsTrigger
               key={entry.section}
               value={entry.section}
-              className="min-w-0 flex-none truncate px-2 py-1 text-xs max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-1.5"
+              className="min-w-0 flex-none truncate px-2 py-1 text-xs max-md:min-h-11 max-md:px-1.5 pointer-coarse:min-h-11"
               onMouseDown={(event) => {
                 if (entry.section === section && event.button === 0 && !event.ctrlKey) {
                   openSection(entry.section);
@@ -271,7 +276,9 @@ function EditorSwitcher({ section, className }: { section: Section; className: s
                 }
               }}
             >
-              {entry.label}
+              <span className="truncate" title={entry.label}>
+                {entry.label}
+              </span>
             </TabsTrigger>
           ))}
         </TabsList>

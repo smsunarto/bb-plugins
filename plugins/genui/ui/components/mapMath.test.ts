@@ -1,10 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { clampView, fitView, MAX_ZOOM, MIN_ZOOM, pan, project, toScreen, TOUR_MS, tourStep, visibleTiles, zoomAround } from "./mapMath";
+import { clampView, fitView, MAX_ZOOM, MIN_ZOOM, pan, project, separatedPinZoom, toScreen, TOUR_MS, tourStep, visibleTiles, zoomAround } from "./mapMath";
 
 const size = { width: 600, height: 400 };
 const lisbon = project(38.7223, -9.1393);
 const sintra = project(38.8029, -9.3817);
 const cascais = project(38.6979, -9.4215);
+
+it("fits pins beside the zoom controls without offsetting a single place", () => {
+  const screen = { width: 246, height: 256 };
+  const west = project(38.7, -9.25);
+  const east = project(38.7, -9.12);
+  const fit = fitView([west, east], screen, 44, 15, 44);
+  expect(toScreen(west, fit, screen).left).toBeCloseTo(44);
+  expect(toScreen(east, fit, screen).left).toBeCloseTo(screen.width - 88);
+  expect(toScreen(west, fitView([west], screen, 44, 15, 44), screen).left).toBeCloseTo(screen.width / 2);
+});
+
+describe("separatedPinZoom", () => {
+  const pin = { left: 120, top: 70 };
+  it("separates adjacent square tap targets without moving isolated pins", () => {
+    const pair = [pin, { left: 144, top: 82 }];
+    expect(separatedPinZoom(pair, 0, 10, 44)).toBe(11);
+    expect(separatedPinZoom(pair, 1, 10, 24)).toBe(10);
+  });
+  it("ignores unresolved and coincident places and stops at the tile limit", () => {
+    expect(separatedPinZoom([pin, null, pin], 0, 8, 44)).toBe(8);
+    expect(separatedPinZoom([pin, { left: 120, top: 71 }], 0, 17, 44)).toBe(MAX_ZOOM);
+  });
+});
 
 describe("project", () => {
   it("maps the equator and meridian to the world's centre and the antimeridian to its edge", () => {

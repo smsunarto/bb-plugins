@@ -33,7 +33,7 @@ import { list, optionalText, text, type Props } from "../values";
 import { actionIntent } from "./action-logic";
 import { KeyValue } from "./content";
 import { keyValuePairs } from "../../core/content-model";
-import { ErrorLine } from "./display";
+import { ErrorLine, Prose } from "./display";
 import { ActionHint, CAPTION, FOCUS_RING } from "./inputs";
 import { decodedSize, useHeightHold, useReadImage } from "./media";
 import { FADE, reducedMotion, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
@@ -154,6 +154,7 @@ function KindGlyph({ kind, className }: { kind: EntityKind; className?: string }
 
 /** Facts shown on the card; the rest wait in the detail view. */
 const CARD_FACTS = 3;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
  * A card for one thing: thumbnail, kind, name, note and its first facts.
@@ -244,20 +245,20 @@ export function Entity({ props }: { props: Props }) {
         ) : (
           // A monogram stands in for a missing picture in the list layout.
           <span aria-hidden className="text-lg font-semibold uppercase text-muted-foreground">
-            {Array.from(name)[0]}
+            {graphemes.segment(name).containing(0)?.segment}
           </span>
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 px-3 pb-3 pt-3 @min-[18rem]:p-0">
-        <div className="flex min-w-0 items-start gap-1">
-          <KindGlyph kind={kind} className="mt-[3px] size-3.5 shrink-0 text-muted-foreground" />
+        <div className="flex min-w-0 items-center gap-1">
+          <KindGlyph kind={kind} className="size-3.5 shrink-0 text-muted-foreground" />
           {openable ? (
             <DialogTrigger asChild>
               <button
                 type="button"
                 aria-label={KIND_LABEL[kind] === "" ? name : `${name}, ${KIND_LABEL[kind].toLowerCase()}`}
                 title={name}
-                className="min-w-0 cursor-pointer text-left font-medium leading-5 text-foreground after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
+                className="min-w-0 cursor-pointer text-left font-medium leading-5 text-foreground after:absolute max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 touch-manipulation after:inset-0 after:content-[''] focus-visible:outline-none"
               >
                 <span className="block truncate" title={name}>{name}</span>
               </button>
@@ -269,10 +270,14 @@ export function Entity({ props }: { props: Props }) {
           )}
         </div>
         {note === null ? null : (
-          <Markdown
-            content={note}
-            className="pointer-events-none line-clamp-2 min-w-0 text-xs leading-4 text-muted-foreground [&_*]:m-0 [&_*]:text-xs [&_*]:leading-4"
-          />
+          // The card opens the full note. A link in the clipped preview must
+          // not take focus or open independently of the card.
+          <div inert>
+            <Prose
+              content={note}
+              className="line-clamp-2 max-h-[2lh] min-w-0 text-xs leading-4 text-muted-foreground [&_*]:m-0 [&_*]:text-xs [&_*]:leading-4"
+            />
+          </div>
         )}
         {shownFacts.length === 0 ? null : (
           <p className="m-0 flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs leading-4">
@@ -302,7 +307,7 @@ export function Entity({ props }: { props: Props }) {
           {card}
           {open ? (
             <DialogContent
-              className="max-h-[min(88vh,52rem)] gap-4 overflow-y-auto outline-none sm:max-w-xl"
+              className="max-h-[min(88dvh,52rem)] gap-4 overflow-y-auto overscroll-contain outline-none sm:max-w-xl"
               // Focus the dialog, not its link button: Enter must not leave the app by accident.
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
@@ -326,7 +331,7 @@ export function Entity({ props }: { props: Props }) {
                     src={url}
                     alt={name}
                     referrerPolicy="no-referrer"
-                    className="block max-h-[min(50vh,28rem)] w-auto max-w-full object-contain"
+                    className="block max-h-[min(50dvh,28rem)] w-auto max-w-full object-contain"
                   />
                 </button>
               ) : null}
@@ -428,7 +433,7 @@ function SourceChip({ link, onOpen }: { link: Extract<SourceLink, { ok: true }>;
         title={`${link.title}\n${link.path === null ? link.href : `${link.domain}/${link.path}`}`}
         onClick={onOpen}
         className={cn(
-          "inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full bg-surface-recessed pl-1.5 pr-3 text-xs text-foreground no-underline transition-colors duration-150 hover:bg-state-hover hover:duration-0 motion-reduce:transition-none",
+          "inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation bg-surface-recessed pl-1.5 pr-3 text-xs text-foreground no-underline transition-colors duration-150 hover:bg-state-hover hover:duration-0 motion-reduce:transition-none",
           FOCUS_RING,
         )}
       >
@@ -494,8 +499,8 @@ export function Sources({ props }: { props: Props }) {
 /** The tallest the image is drawn, in rem; wide images fill the width first. */
 const HOTSPOT_MAX_HEIGHT_REM = 28;
 
-/** Half a pin's 32 px touch target: pin centers stay this far inside the image's edges. */
-const PIN_INSET = "1rem";
+/** Center each target at least half its diameter inside the image. */
+const PIN_INSET = "var(--pin-inset, 1rem)";
 
 function Pin({
   point,
@@ -520,16 +525,16 @@ function Pin({
       aria-pressed={point.text === null ? selected : undefined}
       aria-controls={rowId}
       onClick={onSelect}
-      onPointerEnter={() => onLight(true)}
+      onPointerEnter={(event) => { if (event.pointerType !== "touch") onLight(true); }}
       onPointerLeave={() => onLight(false)}
-      onFocus={() => onLight(true)}
+      onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) onLight(true); }}
       onBlur={() => onLight(false)}
       style={{
         left: `clamp(${PIN_INSET}, ${point.x}%, calc(100% - ${PIN_INSET}))`,
         top: `clamp(${PIN_INSET}, ${point.y}%, calc(100% - ${PIN_INSET}))`,
       }}
       className={cn(
-        "group/pin absolute flex size-8 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full focus-visible:outline-none",
+        "group/pin absolute flex size-8 -translate-x-1/2 -translate-y-1/2 cursor-pointer touch-manipulation items-center justify-center rounded-full focus-visible:outline-none max-md:size-11 max-md:[--pin-inset:1.375rem] pointer-coarse:size-11 pointer-coarse:[--pin-inset:1.375rem]",
         selected || lit ? "z-[2]" : "z-[1]",
       )}
     >
@@ -552,7 +557,7 @@ function Pin({
  * An image with numbered pins at x/y percentages. The points are also listed
  * under the image with the same numbers (the path for keyboards and screen
  * readers); a pin or a row opens that point's text in the list, and the two
- * light each other up. Pins are 32 px targets kept inside the image at any
+ * light each other up. Pins are 44px targets on touchscreens, kept inside the image at any
  * width. The image keeps its own aspect ratio, so pins sit where they were put.
  */
 export function Hotspots({ props }: { props: Props }) {
@@ -693,12 +698,12 @@ export function Hotspots({ props }: { props: Props }) {
                       aria-pressed={point.text === null ? open : undefined}
                       aria-controls={point.text === null ? undefined : bodyId}
                       onClick={() => toggle(point.number, false)}
-                      onPointerEnter={() => setLit(point.number)}
+                      onPointerEnter={(event) => { if (event.pointerType !== "touch") setLit(point.number); }}
                       onPointerLeave={() => setLit((current) => (current === point.number ? null : current))}
-                      onFocus={() => setLit(point.number)}
+                      onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setLit(point.number); }}
                       onBlur={() => setLit((current) => (current === point.number ? null : current))}
                       className={cn(
-                        "flex min-w-0 cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left transition-colors duration-150 hover:duration-0 motion-reduce:transition-none",
+                        "flex min-w-0 cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left transition-colors max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation max-md:items-center pointer-coarse:items-center duration-150 hover:duration-0 motion-reduce:transition-none",
                         FOCUS_RING,
                         open ? "bg-state-active" : lit === point.number ? "bg-state-hover" : "hover:bg-state-hover",
                       )}

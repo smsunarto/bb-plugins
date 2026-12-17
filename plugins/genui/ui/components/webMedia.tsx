@@ -7,11 +7,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
 import { finiteNumber, isObject, list, optionalText, text, type Props } from "../values";
-import { useImageSearch, type FoundImage } from "../webLookups";
+import { useImageSearch, type FoundImage, type SearchResult } from "../webLookups";
 import { ErrorLine } from "./display";
 import { useUiRuntime, type ImageSize } from "../runtime";
 import { croppable, singleBox, tileLayout, type TileLayout } from "./gallery-logic";
-import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine } from "./media";
+import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine, type ImageState } from "./media";
 import { RISE, useEntrance } from "./motion";
 import { useViewer, type Viewable } from "./viewer";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -30,21 +30,22 @@ const VIEWER_CREDIT = "justify-center text-white/60 [&_a:hover]:text-white";
 /** Photo credit: author and licence, linked to the file's Commons page (which holds the full attribution). Map cards use it too. */
 export function Credit({ image, compact = false, className }: { image: FoundImage; compact?: boolean; className?: string }) {
   return (
-    <p className={cn("flex min-w-0 items-baseline gap-1 text-[11px] leading-4 text-muted-foreground", className)}>
-      <span className="min-w-0 truncate" title={`${image.creator} · ${image.license}`}>
-        {image.creator} ·{" "}
+    <p className={cn("flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11", className)}>
+      <span className="flex min-w-0 items-center gap-1" title={`${image.creator} · ${image.license}`}>
+        <span className="min-w-0 truncate">{image.creator}</span>
+        <span aria-hidden>·</span>
         {image.licenseUrl === null ? (
-          image.license
+          <span className="truncate">{image.license}</span>
         ) : (
-          <UrlLink href={image.licenseUrl} className="underline-offset-2 hover:text-foreground hover:underline">
-            {image.license}
+          <UrlLink href={image.licenseUrl} className="inline-flex min-w-0 touch-manipulation items-center underline-offset-2 hover:text-foreground hover:underline max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+            <span className="truncate">{image.license}</span>
           </UrlLink>
         )}
       </span>
       <span aria-hidden>·</span>
       <UrlLink
         href={image.sourceUrl}
-        className="shrink-0 underline-offset-2 hover:text-foreground hover:underline"
+        className="inline-flex shrink-0 touch-manipulation items-center underline-offset-2 hover:text-foreground hover:underline max-md:min-h-11 pointer-coarse:min-h-11"
         aria-label={`Source: ${image.title} on Wikimedia Commons`}
       >
         {compact ? "Commons" : "Wikimedia Commons"}
@@ -104,6 +105,25 @@ const ASPECTS = {
   tall: { box: "aspect-[3/4]", width: "w-full max-w-xs" },
 } as const;
 
+/** A failed search stops shimmering but still occupies the credit's single row. */
+function CreditSpace({ loading }: { loading: boolean }) {
+  return (
+    <div aria-hidden className="flex h-4 items-center max-md:h-11 pointer-coarse:h-11">
+      {loading ? <Skeleton className={cn("h-4 w-2/3 rounded", SKELETON)} /> : null}
+    </div>
+  );
+}
+
+function searchFailure(query: string, found: SearchResult | null, image: ImageState, broken: string | null) {
+  if ((found?.ok === false && found.off) || (image.status === "failed" && image.off)) {
+    return <WebOffLine what={`Photo of “${query}”`} />;
+  }
+  if (found?.ok === false) return <p className="text-xs leading-5 text-muted-foreground">No photo found for “{query}”.</p>;
+  if (image.status === "failed") return <ErrorLine message={`Couldn't show the photo of “${query}”: ${image.error}`} />;
+  if (image.status === "ready" && broken === image.url) return <ErrorLine message={`Couldn't load the photo of “${query}”`} />;
+  return null;
+}
+
 export function ImageSearch({ props }: { props: Props }) {
   const query = text(props.query).trim();
   const alt = optionalText(props.alt)?.trim() || query;
@@ -118,20 +138,19 @@ export function ImageSearch({ props }: { props: Props }) {
   );
 
   if (query === "") return <ErrorLine message="ImageSearch needs a description to search for" />;
-  if (found !== null && !found.ok) {
-    if (found.off) return <WebOffLine what={`Photo of “${query}”`} />;
-    return <p className="text-xs leading-5 text-muted-foreground">No photo found for “{query}”.</p>;
-  }
-  if (image.status === "failed") {
-    return image.off ? <WebOffLine what={`Photo of “${query}”`} /> : <ErrorLine message={`Couldn't show the photo of “${query}”: ${image.error}`} />;
-  }
-  if (url !== null && broken === url) return <ErrorLine message={`Couldn't load the photo of “${query}”`} />;
+  // Keep the declared aspect ratio even on a miss. Collapsing the figure to
+  // one line moves every control below it just as the search completes.
+  const failure = searchFailure(query, found, image, broken);
 
   return (
     // data-bb-image-preview-ignore: these pictures have their own viewer; image-preview plugins must leave them alone.
     <figure data-bb-image-preview-ignore="" className={cn("m-0 flex min-w-0 flex-col gap-2", aspect.width)}>
       <div className={cn(FRAME, aspect.box)}>
-        {url === null || credit === null ? (
+        {failure !== null ? (
+          <div className="absolute inset-0 flex flex-col overflow-y-auto overscroll-contain p-3 text-center wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="my-auto">{failure}</div>
+          </div>
+        ) : url === null || credit === null ? (
           <Skeleton role="status" aria-label={`Finding a photo of ${query}`} className={cn("absolute inset-0 rounded-none", SKELETON)} />
         ) : (
           <button
@@ -144,8 +163,8 @@ export function ImageSearch({ props }: { props: Props }) {
           </button>
         )}
       </div>
-      {credit === null ? (
-        <Skeleton aria-hidden className={cn("h-4 w-2/3 rounded", SKELETON)} />
+      {credit === null || failure !== null ? (
+        <CreditSpace loading={failure === null} />
       ) : (
         <figcaption>
           <Credit image={credit} />
@@ -260,10 +279,10 @@ function Tile({
           <Skeleton role="status" aria-label={label === "" ? "Loading picture" : `Loading ${label}`} className={cn("absolute inset-0 rounded-none", SKELETON)} />
         )}
       </div>
-      {caption === null && credit === null ? null : (
+      {caption === null && query === null ? null : (
         <figcaption className="flex min-w-0 flex-col gap-1">
           {caption === null ? null : <span className="line-clamp-2 text-xs leading-4 text-foreground">{caption}</span>}
-          {credit === null ? null : <Credit image={credit} compact />}
+          {credit !== null ? <Credit image={credit} compact /> : query !== null ? <CreditSpace loading={!off && failure === null} /> : null}
         </figcaption>
       )}
     </figure>
@@ -328,7 +347,7 @@ export function Gallery({ props }: { props: Props }) {
         aria-label="Gallery"
         className={
           strip
-            ? "flex min-w-0 snap-x snap-mandatory gap-2 overflow-x-auto pb-2 [scrollbar-width:thin]"
+            ? "flex min-w-0 snap-x snap-mandatory gap-2 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             : "grid min-w-0 gap-2"
         }
         style={strip ? undefined : { gridTemplateColumns: template }}

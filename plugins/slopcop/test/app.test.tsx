@@ -257,6 +257,33 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+it("keeps the same focused New rule action and count slot when an empty list arrives", async () => {
+  const app = await loadPluginApp(() => import("../app"));
+  const pending = deferred<{ rules: Rule[] }>();
+  const slot = renderSlot(
+    app.navPanels[0]!,
+    { subPath: "" },
+    {
+      rpc: {
+        listRules: () => pending.promise,
+        listRuns: () => ({ runs: [] }),
+        status: () => ({ ghLogin: null }),
+      },
+    },
+  );
+  const action = slot.getByRole("button", { name: "New rule" });
+  action.focus();
+  const count = slot.getByRole("tab", { name: /rules/i }).querySelector('[data-slot="badge"]');
+  expect(count?.getAttribute("aria-hidden")).toBe("true");
+  pending.resolve({ rules: [] });
+  await slot.findByText("No rules yet");
+  expect(slot.getByRole("button", { name: "New rule" })).toBe(action);
+  expect(document.activeElement).toBe(action);
+  expect(slot.getByRole("tab", { name: /rules 0/i }).querySelector('[data-slot="badge"]')).toBe(
+    count,
+  );
+});
+
 it("shows loading and retryable error states instead of false gh-unauthenticated or empty states", async () => {
   const app = await loadPluginApp(() => import("../app"));
   let rulesAttempt = 0;

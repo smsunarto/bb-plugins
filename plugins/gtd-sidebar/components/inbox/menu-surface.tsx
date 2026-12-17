@@ -49,7 +49,10 @@ export function MenuSubSurface({
         sideOffset={6}
         alignOffset={-5}
         {...props}
-        className={cn(MENU_CONTENT_CLASS, "max-h-[min(24rem,calc(100vh-2rem))] overflow-y-auto")}
+        className={cn(
+          MENU_CONTENT_CLASS,
+          "max-h-[min(24rem,var(--radix-context-menu-content-available-height,calc(100dvh-2rem)))] overflow-y-auto overscroll-contain",
+        )}
         style={MENU_CONTENT_RESET_STYLE}
       >
         <div className={MENU_MATERIAL_CLASS}>{children}</div>

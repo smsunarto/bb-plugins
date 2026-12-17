@@ -32,11 +32,11 @@ import { keepTyping } from "../keepTyping";
 import { linkUrls, useReviewLinks } from "../reviewLinks";
 
 /**
- * On a control's label inside a `relative` row: on touch, its overlay makes
+ * On a control's label inside a `relative` row: on compact or touch layouts its overlay makes
  * the whole row (switch, box or radio included) one target, so a row sized
  * to 44px is tapped as one. Clicking a label clicks its control.
  */
-export const ROW_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:inset-0 pointer-coarse:after:content-['']";
+export const ROW_TARGET = "max-md:after:absolute max-md:after:inset-0 max-md:after:content-[''] pointer-coarse:after:absolute pointer-coarse:after:inset-0 pointer-coarse:after:content-['']";
 
 export const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -85,7 +85,7 @@ export function Slider({ props }: { props: PropsOf<"Slider"> }) {
           validation.touch();
           if (next !== undefined) setValue(binding.name, next);
         }}
-        className="my-1 pointer-coarse:my-0 pointer-coarse:min-h-11"
+        className="my-1 max-md:my-0 max-md:min-h-11 pointer-coarse:my-0 pointer-coarse:min-h-11"
       />
       <FieldValidationMessage id={validation.errorId} message={validation.showError ? validation.firstError : null} />
     </div>
@@ -101,7 +101,7 @@ export function Toggle({ props }: { props: PropsOf<"Toggle"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {/* On touch the whole 44px row toggles: the label's overlay covers the switch and its text. */}
-      <div className="relative flex w-fit max-w-full items-center gap-2 self-start pointer-coarse:min-h-11">
+      <div className="relative flex w-fit max-w-full items-center gap-2 self-start max-md:min-h-11 pointer-coarse:min-h-11">
         <Switch
           id={id}
           checked={on}
@@ -315,7 +315,7 @@ export function Checklist({ props }: { props: PropsOf<"Checklist"> }) {
             <div
               // Options are positional; the same value may repeat.
               key={index}
-              className="relative flex w-fit max-w-full items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
+              className="relative flex w-fit max-w-full items-start gap-2 rounded-md px-1 py-1 max-md:py-3 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <Checkbox id={id} checked={checked} onCheckedChange={() => toggle(option)} {...keepTyping} className="mt-0.5" />
               <Label
@@ -429,7 +429,7 @@ function ButtonView({ props }: { props: Props }) {
           }
         }}
         className={cn(
-          "w-fit max-w-full gap-1 text-[13px]",
+          "w-fit max-w-full gap-1 text-[13px] max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
           !filled && "bg-background text-foreground",
           pressed && "ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background",
           pressed && !filled && "border-transparent bg-surface-recessed",

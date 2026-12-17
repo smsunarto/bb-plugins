@@ -133,7 +133,7 @@ export function CalendarHeatmap({ props }: { props: Props }) {
         <div
           ref={scroller}
           className={cn(
-            "min-w-0 flex-1 overflow-x-auto [scrollbar-width:thin]",
+            "min-w-0 flex-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
             // Weeks hidden off the left edge fade out rather than end in a hard cut.
             scrollLeft > 0 && "[mask-image:linear-gradient(to_right,transparent,black_20px)]",
           )}

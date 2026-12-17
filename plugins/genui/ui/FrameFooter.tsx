@@ -31,6 +31,8 @@ export interface GalleryExample {
   readonly variant: string | null;
   /** Shows this example alone; null where it already is. */
   readonly open: (() => void) | null;
+  /** Read this example's missing data again without reloading its neighbours. */
+  readonly retryData?: () => void;
 }
 
 /** What the source is written in: the spec language, or an ```app block's HTML. */
@@ -82,7 +84,7 @@ function useCopy(text: () => string, what: { done: string; failed: string }): { 
 const SOURCE_COPY = { done: "Source copied", failed: "Couldn't copy the source" };
 
 /** The gallery footer's quiet actions: icon and label from 32rem of width, icon alone below it (the label stays for screen readers). */
-const ACTION = "size-9 shrink-0 px-0 text-xs [&_[data-icon-root]]:size-3.5 text-muted-foreground hover:text-foreground @lg:h-7 @lg:w-auto @lg:px-2";
+const ACTION = "size-9 shrink-0 px-0 text-xs [&_[data-icon-root]]:size-3.5 text-muted-foreground hover:text-foreground @lg:h-7 @lg:w-auto @lg:px-2 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 const ACTION_LABEL = "sr-only @lg:not-sr-only";
 
 /**
@@ -124,7 +126,7 @@ export function GalleryFooter({
     >
       <div
         className={cn(
-          "flex h-12 items-center justify-between gap-3 pl-3 pr-1 transition-colors duration-150 @lg:h-9",
+          "flex h-12 items-center justify-between gap-3 pl-3 pr-1 transition-colors duration-150 @lg:h-9 max-md:min-h-12 pointer-coarse:min-h-12",
           open && "bg-surface-recessed",
         )}
       >

@@ -24,7 +24,7 @@ import {
 } from "../../core/provenance";
 import { formatElapsed } from "../../core/pipeline";
 import { CardDepthContext, useUiRuntime } from "../runtime";
-import { formatNumber, TONE_DOT, TONE_TEXT, type Props } from "../values";
+import { formatNumber, TONE_DOT, type Props } from "../values";
 import { CodeExcerpt, OpenFileButton, ReportFrame, useFileOpener, useFileText, EXACT_TIME } from "./kit";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
@@ -103,7 +103,7 @@ function FactChip({ fact, requested, quiet }: { fact: Fact; requested: boolean; 
       aria-label={`Copy ${fact.label} ${fact.value}${other === null ? "" : `, ${other}`}`}
       onClick={() => void run([{ kind: "action", type: "copy", text: fact.value }])}
       className={cn(
-        "flex min-w-0 max-w-full cursor-pointer flex-col items-start rounded-md px-1 min-h-5 justify-center text-left text-[11px] leading-[18px] transition-colors duration-150",
+        "flex min-w-0 max-w-full cursor-pointer flex-col items-start rounded-md px-1 min-h-5 justify-center max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11 touch-manipulation text-left text-[11px] leading-[18px] transition-colors duration-150",
         FOCUS_RING,
         wrong
           ? "bg-destructive/10 text-destructive hover:bg-destructive/15"
@@ -189,7 +189,7 @@ function StageItem({
           aria-controls={open ? detailId : undefined}
           aria-label={`${stage.name}, ${stageState(stage)}`}
           onClick={onToggle}
-          className={cn("group flex min-w-0 cursor-pointer flex-col items-start rounded-sm text-left", FOCUS_RING)}
+          className={cn("group flex min-w-0 cursor-pointer flex-col items-start justify-center rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
         >
           <span className="flex min-w-0 max-w-full items-center gap-1">
             <span
@@ -228,7 +228,7 @@ function StageItem({
                 size="sm"
                 onClick={onToggle}
                 aria-label={`${stage.name}: ${hidden} more facts`}
-                className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground text-[11px] leading-[18px]"
+                className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground text-[11px] leading-[18px] max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               >
                 +{hidden}
               </Button>

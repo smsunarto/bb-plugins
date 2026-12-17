@@ -4,7 +4,7 @@
 // a group zooms in on click and a breadcrumb leads back. The list view (a
 // toggle, and always the screen-reader version) has the same level sorted by
 // size.
-import { Fragment, useCallback, useMemo, useState } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@bb-plugins/ui/breadcrumb";
 import { Button } from "@bb-plugins/ui/button";
 import { Progress } from "@bb-plugins/ui/progress";
@@ -62,9 +62,6 @@ function tint(group: number, amount: number): string {
   return `color-mix(in oklab, ${color} ${group < GROUP_COLORS.length ? amount : Math.round(amount * 0.6)}%, var(--background))`;
 }
 
-/** Width an ancestor crumb keeps beside the current level, in CSS px: its 1.5rem floor, a separator and two gaps. */
-const CRUMB_ROOM = 24 + 8 + 8;
-
 /** A level's name in the trail; the root of unnamed paths reads "All". */
 function crumbName(node: TreeNode): string {
   return node.name === "" ? "All" : node.name;
@@ -87,25 +84,22 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
     <>
       <Heading
         title={
-          <Breadcrumb aria-label="Treemap level" className="min-w-0">
-            <BreadcrumbList className="min-w-0 items-baseline gap-x-1 gap-y-0 text-[length:inherit] sm:gap-x-1">
+          <Breadcrumb aria-label="Treemap level" className="@container min-w-0">
+            <BreadcrumbList className="min-w-0 items-center gap-x-1 gap-y-0 text-[length:inherit] sm:gap-x-1">
               {shownTrail(crumbs).map((step, index, steps) => {
                 const last = index === steps.length - 1;
-                // Room the ancestors keep beside the current level: each one's 1.5rem floor, its separator and gaps.
-                const reserve = (steps.length - 1) * CRUMB_ROOM;
+                // When four levels won't fit, keep the current level and its way back.
+                const earlier = index < steps.length - 2 && "@max-3xs:hidden";
                 const name = step.kind === "gap" ? "…" : crumbName(step.node);
                 const full = step.kind === "gap" ? step.hidden.map(crumbName).join(" › ") : name;
                 return (
                   <Fragment key={`${step.kind}:${step.node.path}`}>
                     <BreadcrumbItem
-                      // The current level keeps its whole width, up to what the ancestors need beside it.
-                      // The ancestors (a long root included) share the rest equally, each up to its own
-                      // width and down to 1.5rem, and end in "…".
-                      className={last ? "min-w-[3rem] shrink-0" : step.kind === "gap" ? "shrink-0" : "min-w-[1.5rem] max-w-max flex-1"}
-                      style={last ? { maxWidth: `calc(100% - ${reserve}px)` } : undefined}
+                      // Give the current level first claim on space beyond each button's minimum.
+                      className={last ? "min-w-0" : cn("min-w-6 max-w-max flex-1 max-md:min-w-11 pointer-coarse:min-w-11", earlier)}
                     >
                       {last ? (
-                        <BreadcrumbPage className="truncate font-[inherit]" title={name}>
+                        <BreadcrumbPage className="truncate font-[inherit]" title={crumbs.map(crumbName).join(" › ")}>
                           {name}
                         </BreadcrumbPage>
                       ) : (
@@ -116,14 +110,14 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
                             size="sm"
                             aria-label={step.kind === "gap" ? `Up to ${crumbName(step.node)}` : undefined}
                             onClick={() => go(step.node.path)}
-                            className="h-auto min-w-0 shrink p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground"
+                            className="h-auto min-w-0 shrink p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                           >
                             <span className="min-w-0 truncate" title={full}>{name}</span>
                           </Button>
                         </BreadcrumbLink>
                       )}
                     </BreadcrumbItem>
-                    {last ? null : <BreadcrumbSeparator className="font-normal">›</BreadcrumbSeparator>}
+                    {last ? null : <BreadcrumbSeparator className={cn("font-normal", earlier)}>›</BreadcrumbSeparator>}
                   </Fragment>
                 );
               })}
@@ -155,7 +149,7 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
               "The list view has every item, largest first."
             )}
           </p>
-          <div className="sr-only">
+          <div className="sr-only focus-within:not-sr-only">
             <ListView node={current} unit={unit} onZoom={go} />
           </div>
         </>
@@ -167,15 +161,16 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
 }
 
 /**
- * A callback ref and the element's content box, kept current by a
+ * A ref and the element's content box, kept current by a
  * ResizeObserver; 0 × 0 until measured. The map's height comes from CSS
  * (container queries), so it is read, never set.
  */
-function useBox<T extends HTMLElement>(): [(element: T | null) => () => void, { width: number; height: number }] {
+function useBox<T extends HTMLElement>() {
   const [box, setBox] = useState({ width: 0, height: 0 });
-  const ref = useCallback((element: T | null) => {
-    if (element === null) return () => {};
-    setBox({ width: element.clientWidth, height: element.clientHeight });
+  const ref = useRef<T>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null) return;
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (rect !== undefined) setBox((previous) => (previous.width === rect.width && previous.height === rect.height ? previous : { width: rect.width, height: rect.height }));
@@ -183,7 +178,7 @@ function useBox<T extends HTMLElement>(): [(element: T | null) => () => void, { 
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  return [ref, box];
+  return [ref, box] as const;
 }
 
 function MapView({
@@ -296,7 +291,7 @@ function ListView({ node, unit, onZoom }: { node: TreeNode; unit: string | null;
                     type="button"
                     onClick={() => onZoom(child.path)}
                     aria-label={`${child.name}: ${amount}, ${share}. Open its ${child.children.length} items`}
-                    className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm text-left hover:underline", FOCUS_RING)}
+                    className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm text-left hover:underline max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 touch-manipulation", FOCUS_RING)}
                   >
                     {name}
                     <span aria-hidden className="shrink-0 text-xs text-muted-foreground">
@@ -320,7 +315,7 @@ function ListView({ node, unit, onZoom }: { node: TreeNode; unit: string | null;
           variant="link"
           size="sm"
           onClick={() => setShown((count) => count + LIST_PAGE)}
-          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground"
+          className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
         >
           Show {Math.min(rest, LIST_PAGE)} more of {rest}
         </Button>
