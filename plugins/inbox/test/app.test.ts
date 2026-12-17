@@ -13,7 +13,7 @@ async function mount() {
     {
       rpc: {
         list: () =>
-          ["First", "Second"].map((title, i) => ({
+          ["First", "Second", "Third"].map((title, i) => ({
             title,
             id: title,
             target: title,
@@ -30,17 +30,33 @@ async function mount() {
   await slot.findByText("Second");
   return { slot, root, key: (key: string) => fireEvent.keyDown(root, { key }) };
 }
-test("navigate, clamp at list boundaries, open and return", async () => {
+for (const [binding, destination] of [
+  ["j", "Third"],
+  ["ArrowDown", "Third"],
+  ["k", "First"],
+  ["ArrowUp", "First"],
+] as const) {
+  test(binding + " moves one row from the middle", async () => {
+    const { slot, root, key } = await mount();
+    fireEvent.click(slot.getByText("Second"));
+    key("Escape");
+    expect(root.querySelector("[data-focused=true]")?.textContent).toContain("Second");
+    key(binding);
+    expect(root.querySelector("[data-focused=true]")?.textContent).toContain(destination);
+  });
+}
+test("clamp at both boundaries and reopen the last row", async () => {
   const { slot, root, key } = await mount();
-  key("j");
-  key("ArrowDown");
-  expect(root.querySelector("[data-focused=true]")?.textContent).toContain("Second");
-  key("Enter");
-  expect(slot.getByRole("heading").textContent).toBe("Second");
-  key("Escape");
   key("ArrowUp");
-  key("k");
   expect(root.querySelector("[data-focused=true]")?.textContent).toContain("First");
+  key("ArrowDown");
+  key("ArrowDown");
+  key("ArrowDown");
+  expect(root.querySelector("[data-focused=true]")?.textContent).toContain("Third");
+  key("Enter");
+  expect(slot.getByRole("heading").textContent).toBe("Third");
+  key("Escape");
+  expect(root.querySelector("[data-focused=true]")?.textContent).toContain("Third");
 });
 test("toggle one, select all, cancel and reselect", async () => {
   const { slot, root, key } = await mount();
@@ -48,7 +64,7 @@ test("toggle one, select all, cancel and reselect", async () => {
   fireEvent.click(first);
   expect(slot.getByText("1 selected")).toBeTruthy();
   fireEvent.keyDown(root, { key: "a", ctrlKey: true });
-  expect(slot.getByText("2 selected")).toBeTruthy();
+  expect(slot.getByText("3 selected")).toBeTruthy();
   key("Escape");
   expect(first.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(first);

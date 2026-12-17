@@ -115,7 +115,7 @@ function useInbox(pane = true) {
       });
     return [...rows("Agents", a ?? [], state, now), ...items];
   }, [a, g, state, now, extra, pane]);
-  return { queries, all, now, rpc };
+  return { queries, all, now, rpc, state };
 }
 function useBadge() {
   useEffect(() => {
@@ -217,6 +217,17 @@ const empty = [
   "Nothing is waiting for later.",
   "Nothing done yet. Finished threads wait in Needs you.",
 ];
+function SourceGlyph({ source }: { source: string }) {
+  return (
+    <span
+      data-agent={source === "Agents"}
+      className="inline-flex shrink-0 items-center text-foreground data-[agent=true]:text-primary"
+    >
+      <Glyph name={source === "Agents" ? "Bot" : "Github"} />
+    </span>
+  );
+}
+
 const Mail = memo(function Mail({
   r,
   focused,
@@ -259,8 +270,8 @@ const Mail = memo(function Mail({
           <Glyph name="Check" />
         ) : (
           <>
-            <span className="group-hover:hidden group-has-focus-visible:hidden">
-              <Glyph name={r.source === "Agents" ? "Bot" : "Github"} />
+            <span className="flex size-6 items-center justify-center rounded-md bg-muted/60 group-hover:hidden group-has-focus-visible:hidden">
+              <SourceGlyph source={r.source} />
             </span>
             <span className="hidden group-hover:block group-has-focus-visible:block">
               <Glyph name="Square" />
@@ -275,7 +286,7 @@ const Mail = memo(function Mail({
           show(r.key);
         }}
       >
-        <span className="truncate @2xl:basis-1/4 @2xl:shrink-0" title={r.sender + " · " + r.place}>
+        <span className="truncate @2xl:basis-1/5 @2xl:shrink-0" title={r.sender + " · " + r.place}>
           <span className="font-medium text-foreground">{r.sender}</span> {r.place}
         </span>
         <span className="col-span-3 row-start-2 truncate @2xl:flex-1">
@@ -287,7 +298,7 @@ const Mail = memo(function Mail({
         <span
           title={r.priority}
           aria-label={r.priority}
-          className="flex h-3 shrink-0 items-end gap-px data-[urgent=true]:text-destructive data-[high=true]:text-primary"
+          className="col-start-2 row-start-1 flex h-3 shrink-0 items-end gap-px data-[urgent=true]:text-destructive data-[high=true]:text-primary"
           data-urgent={r.priority === "Urgent"}
           data-high={r.priority === "High"}
         >
@@ -299,11 +310,12 @@ const Mail = memo(function Mail({
           ))}
         </span>
         <time
-          className="flex justify-end gap-1 whitespace-nowrap text-xs tabular-nums @2xl:min-w-12 @2xl:max-w-1/4"
+          data-status={!!status}
+          className="flex min-w-0 gap-1 whitespace-nowrap text-xs tabular-nums data-[status=true]:col-span-3 data-[status=true]:row-start-3 @2xl:w-16 @2xl:shrink-0 @2xl:justify-end @2xl:data-[status=true]:w-1/4"
           title={status + elapsed}
         >
-          {status && <span className="hidden truncate @2xl:block">{status}</span>}
-          {elapsed}
+          {status && <span className="truncate">{status}</span>}
+          <span className="shrink-0">{elapsed}</span>
         </time>
       </button>
     </div>
@@ -325,7 +337,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, now, rpc } = useInbox();
+  const { queries, all, now, rpc, state } = useInbox();
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -386,6 +398,7 @@ function useView() {
   return {
     queries,
     all,
+    state,
     navigate,
     rpc,
     tab,
@@ -847,7 +860,7 @@ type Popup = ReturnType<typeof menuFor>;
 
 function TabCount({ count }: { count: number }) {
   return (
-    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+    <span className="min-w-[2ch] shrink-0 text-xs md:min-w-[3ch] tabular-nums text-muted-foreground">
       {count ? count.toLocaleString() : null}
     </span>
   );
@@ -861,7 +874,14 @@ function InboxSkeleton() {
           <div className="grid size-11 shrink-0 place-items-center">
             <Skeleton className="size-4 rounded-full motion-reduce:animate-none" />
           </div>
-          <Skeleton className={`h-4 motion-reduce:animate-none ${width}`} />
+          <div className="flex flex-1 flex-col py-2 @2xl:flex-row @2xl:gap-4">
+            <div className="flex h-[1lh] items-center @2xl:basis-1/5">
+              <Skeleton className="h-3 w-24 motion-reduce:animate-none" />
+            </div>
+            <div className="flex h-[1lh] items-center @2xl:flex-1">
+              <Skeleton className={`h-3 motion-reduce:animate-none ${width}`} />
+            </div>
+          </div>
         </div>
       ))}
     </div>
@@ -968,15 +988,21 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
   const { restore, move, done } = actions;
   const selected = new Set(active);
   const relevant = queries.filter((_, index) => source === "All" || source === sources[index]);
+  // Later comes only from local moves. Reserve its slot until the source confirms the row.
+  const reserveLater =
+    !visibleTabs.includes("Later") &&
+    queries.some((q) => q.isPending) &&
+    Object.values(view.state).some((move) => move.tab === "Later");
   const waiting = list.length === 0 && relevant.some((q) => q.isPending);
   return (
     <>
       <nav className="mb-1 flex shrink-0 flex-col justify-between gap-1 border-b border-border py-1 @3xl:flex-row @3xl:items-center">
         <header className="flex min-h-11 min-w-0 items-center gap-1">
-          {visibleTabs.map((t) => (
+          {(reserveLater ? tabs : visibleTabs).map((t) => (
             <Button
               key={t}
-              className="min-w-0 shrink! max-md:px-1! max-md:gap-1! text-muted-foreground aria-pressed:text-foreground aria-pressed:font-semibold"
+              disabled={reserveLater && t === "Later"}
+              className="disabled:invisible relative min-w-0 shrink! gap-1! bg-transparent! px-1! text-muted-foreground hover:text-foreground aria-pressed:text-foreground aria-pressed:after:absolute aria-pressed:after:inset-x-1 aria-pressed:after:bottom-0 aria-pressed:after:h-px aria-pressed:after:bg-foreground md:px-2!"
               variant="ghost"
               title={t}
               aria-pressed={tab === t}
@@ -1005,10 +1031,10 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
                 setSource(s);
               }}
             >
-              {s !== "All" && <Glyph name={s === "Agents" ? "Bot" : "Github"} />}
-              <span className="truncate">{s}</span>
+              {s !== "All" && <SourceGlyph source={s} />}
+              <span className={s === "All" ? "truncate" : "sr-only"}>{s}</span>
               {s !== "All" && (
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                <span className="min-w-[2ch] shrink-0 text-xs md:min-w-[3ch] tabular-nums text-muted-foreground">
                   {queries[index - 1]?.isSuccess
                     ? group.filter((r) => r.source === s).length.toLocaleString()
                     : "–"}
@@ -1027,8 +1053,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
         </header>
       </nav>
       <section
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1 data-[selecting=true]:pb-16 data-[selecting=true]:scroll-pb-16"
-        data-selecting={!!active.length}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1"
         aria-busy={waiting}
       >
         {tab === "In progress" && (
@@ -1065,17 +1090,8 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             />
           ))}
       </section>
-      {/* A slow source failing must not displace another source's visible rows. */}
-      {queries.map(
-        (q, i) =>
-          q.isError && (
-            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
-              {sources[i]} unavailable · Retry
-            </Button>
-          ),
-      )}
       {!!active.length && (
-        <footer className="absolute right-2 bottom-2 flex max-w-full items-center gap-1 rounded-xl border border-border bg-popover p-1 shadow-lg">
+        <footer className="my-2 flex max-w-full shrink-0 self-end items-center gap-1 rounded-xl border border-border bg-popover p-1 shadow-lg">
           <Badge variant="count">{active.length} selected</Badge>
           <Button
             variant="ghost"
@@ -1099,6 +1115,15 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
             )}
           </Button>
         </footer>
+      )}
+      {/* A slow source failing must not displace another source's visible rows. */}
+      {queries.map(
+        (q, i) =>
+          q.isError && (
+            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
+              {sources[i]} unavailable · Retry
+            </Button>
+          ),
       )}
     </>
   );
@@ -1136,7 +1161,11 @@ function Inbox() {
       ) : (
         <Threads view={view} actions={actions} popup={popup} />
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="shrink-0 px-2 py-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
