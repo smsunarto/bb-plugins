@@ -8,7 +8,7 @@ export function defineComposerSettings(bb: BbPluginApi) {
       type: "string",
       label: "New thread presets",
       description:
-        "Three presets as JSON. Set id, label, icon and optional projectId, hostId, environmentProviderId, providerId, model, reasoningLevel and permissionMode. Setting only hostId or environmentProviderId keeps the current counterpart.",
+        "Three presets as JSON, applied only when you select one. Set id, label, icon and optional projectId, hostId, environmentProviderId, providerId, model, reasoningLevel and permissionMode. Setting only hostId or environmentProviderId keeps the current counterpart.",
       default: JSON.stringify(defaults),
     },
     [PROMPT_SUGGESTIONS_SETTING_KEY]: {

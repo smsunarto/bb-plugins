@@ -1,5 +1,5 @@
 import { PopupSelection } from "./overlay";
-import { usePresets } from "./preset-picker";
+import { usePresetPicker } from "./preset-picker";
 import { type RefObject, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -32,8 +32,7 @@ export function measureSheet(body: HTMLDivElement) {
 export default function Popup({
   sheet,
   draftKey,
-  seed: fallback,
-  restoring,
+  seed,
   editorRef,
   closing,
   dismiss: beginExit,
@@ -42,7 +41,6 @@ export default function Popup({
   sheet: boolean;
   draftKey: string;
   seed: ComposerSelection;
-  restoring: boolean;
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
@@ -53,7 +51,7 @@ export default function Popup({
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const { seed, track, picker } = usePresets(fallback, sheet || restoring, sending || closing);
+  const { track, picker } = usePresetPicker(sending || closing);
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   async function submit(request: NewThreadRequest) {

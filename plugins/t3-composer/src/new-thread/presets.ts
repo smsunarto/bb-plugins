@@ -3,7 +3,6 @@ import { placementOf } from "../machine-picker/machine-options";
 import { z } from "zod";
 
 export const presetSetting = "newThreadPresets";
-const lastKey = "t3-composer:last-preset";
 const schema = z
   .array(
     z.object({
@@ -50,7 +49,7 @@ export const defaults: Preset[] = [
   },
 ];
 
-export function readPresets(value: unknown = localStorage.getItem(lastKey + ":items")) {
+export function readPresets(value: unknown) {
   if (typeof value === "string") {
     try {
       return schema.parse(JSON.parse(value));
@@ -60,18 +59,10 @@ export function readPresets(value: unknown = localStorage.getItem(lastKey + ":it
   }
   return defaults;
 }
-export function remembered(items: Preset[]) {
-  return items.find((item) => item.id === localStorage.getItem(lastKey));
-}
-export function remember(item: Preset, items = defaults) {
-  localStorage.setItem(lastKey + ":items", JSON.stringify(items));
-  localStorage.setItem(lastKey, item.id);
-}
-
 export function presetSelection(
   item: Preset,
   current: ComposerSelection,
-  targets: { projects?: readonly { id: string }[]; hosts?: readonly { id: string }[] },
+  targets: { projects: readonly { id: string }[]; hosts: readonly { id: string }[] },
 ): ComposerSelection {
   const { projectId } = item;
   const previous = placementOf(current.environment);
@@ -81,14 +72,13 @@ export function presetSelection(
   if (
     projectId &&
     projectId !== "proj_personal" &&
-    targets.projects?.every((p) => p.id !== projectId)
+    targets.projects.every((p) => p.id !== projectId)
   )
     return selection;
 
   if (projectId) selection.projectId = projectId;
   if (item.environmentProviderId || item.hostId) {
-    if (!hostId || !environmentProviderId || targets.hosts?.every((h) => h.id !== hostId))
-      return {};
+    if (!hostId || !environmentProviderId || targets.hosts.every((h) => h.id !== hostId)) return {};
     selection.environment = {
       type: "provider",
       environmentProviderId,

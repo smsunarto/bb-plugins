@@ -14,7 +14,7 @@ import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { PopupEditor } from "./overlay";
-import { defaults, remember, remembered } from "./presets";
+import { defaults } from "./presets";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
@@ -198,7 +198,6 @@ it("restores the typed draft and destination after unmount and forwards the requ
   fireEvent.change(prompt, { target: { value: "Review onboarding" } });
   fireEvent.keyDown(prompt, { key: "Escape" });
   await waitFor(() => expect(prompt.isConnected).toBe(false));
-  remember(chat);
   await open();
   expect(screen.queryByRole("radio", { checked: true })).toBeNull();
 
@@ -218,7 +217,7 @@ it("restores the typed draft and destination after unmount and forwards the requ
     originPluginId: "t3-composer",
   });
   await open();
-  expect(await screen.findByText("proj_personal")).toBeTruthy();
+  expect(await screen.findByText("proj_a")).toBeTruthy();
   expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
 });
 
@@ -548,32 +547,39 @@ it("keeps the same popup across rotation through a failed send and a successful 
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("seeds Chat on empty reopen and never rewrites manual choices when places load", async () => {
+it("applies only on click, clears on manual edit and reopens on the current project", async () => {
+  ready = false;
   const open = await mount();
   await open();
-  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
-  ready = false;
-  remember(chat);
-  await open();
-  expect(await screen.findByText("proj_personal")).toBeTruthy();
-  expect(screen.getByText("Chat").closest("button")?.getAttribute("aria-checked")).toBe("true");
-  expect(screen.getByText("full/high")).toBeTruthy();
-  const button = screen.getByText("Chat").closest("button");
-  expect(button?.disabled).toBe(true);
-  fireEvent.click(screen.getByText("Manual"));
+  const button = (await screen.findByText("Chat")).closest("button")!;
+  expect(button.disabled).toBe(true);
   act(() => publishPlaces(true));
-  expect(button?.disabled).toBe(false);
-  expect(screen.getByText("auto/low")).toBeTruthy();
-  expect(screen.getByText("Chat").closest("button")?.getAttribute("aria-checked")).toBe("false");
-  fireEvent.click(screen.getByText("proj_personal"));
-  expect(screen.getByText("proj_b")).toBeTruthy();
   expect(apply).not.toHaveBeenCalled();
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  fireEvent.click(button);
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  expect(apply).toHaveBeenCalledWith(
+    expect.objectContaining({
+      projectId: chat.projectId,
+      permissionMode: "full",
+      reasoningLevel: "high",
+    }),
+  );
+  fireEvent.click(screen.getByText("Manual"));
+  expect(screen.getByText("auto/low")).toBeTruthy();
+  expect(button.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(button);
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
+  await open("proj_other");
+  expect(await screen.findByText("proj_other")).toBeTruthy();
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(apply).toHaveBeenCalledTimes(2);
 });
 it.each(["high", "low", "machine", "environment"])(
   "checks preset result for %s",
   async (result) => {
-    remember(chat);
     const open = await mount();
     await open();
     apply.mockImplementationOnce(async (s) => {
@@ -590,6 +596,6 @@ it.each(["high", "low", "machine", "environment"])(
       expect((await screen.findByRole("alert")).textContent).toContain(
         result === "low" ? "effort" : result,
       );
-    await waitFor(() => expect(remembered(defaults)).toEqual(result === "high" ? code : chat));
+    await screen.findByRole("radio", { name: "Code", checked: result === "high" });
   },
 );

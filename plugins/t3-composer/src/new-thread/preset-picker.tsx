@@ -7,51 +7,38 @@ import { PopupComposer } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
 import {
   presetSetting,
-  remembered,
   readPresets,
   destinationError,
   presetSelection,
-  remember,
   type Preset,
 } from "./presets";
 
 type ActivePreset = { id: string; selection: ComposerSelection };
-export function usePresets(fallback: ComposerSelection, skip: boolean, disabled: boolean) {
-  const places = useCurrentPlaces();
-  const raw = useSettings().values?.[presetSetting];
+export function usePresetPicker(disabled: boolean) {
+  const { projects, hosts } = useCurrentPlaces();
+  const { values, isLoading } = useSettings();
+  const raw = values?.[presetSetting];
   const items = useMemo(() => readPresets(raw), [raw]);
-  // Freeze all defaults together. BB re-seeds every picker if any default changes.
-  const [{ seed, initial }] = useState(() => {
-    const last = !skip && remembered(items);
-    if (last) {
-      const selection = presetSelection(last, fallback, places);
-      if (Object.keys(selection).length)
-        return { seed: { ...fallback, ...selection }, initial: { id: last.id, selection } };
-    }
-    return { seed: fallback, initial: null };
-  });
-  const [active, setActive] = useState<ActivePreset | null>(initial);
+  const [active, setActive] = useState<ActivePreset | null>(null);
   const track = useCallback(
     (selection: ComposerSelection) =>
       setActive((prev) => {
-        if (!prev || prev.selection === selection) return prev;
-        // BB publishes execution choices before the environment is available.
-        const next = { ...prev.selection, ...selection };
-        if (refusedSettingMessage(prev.selection, next) || destinationError(prev.selection, next))
-          return null;
-        return { id: prev.id, selection: next };
+        if (!prev) return null;
+        return refusedSettingMessage(prev.selection, selection) ||
+          destinationError(prev.selection, selection)
+          ? null
+          : prev;
       }),
     [],
   );
   const selected = active?.id ?? "";
   const composer = useContext(PopupComposer);
-  const { projects, hosts } = places;
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   async function choose(item: Preset) {
     const handle = composer?.current;
     if (!handle || !projects || !hosts || pending || disabled) return;
-    const selection = presetSelection(item, handle.selection ?? {}, places);
+    const selection = presetSelection(item, handle.selection ?? {}, { projects, hosts });
     if (!Object.keys(selection).length) return;
     setError(null);
     setPending(true);
@@ -62,7 +49,6 @@ export function usePresets(fallback: ComposerSelection, skip: boolean, disabled:
       setActive(null);
       setError(failure);
     } else if (applied) {
-      remember(item, items);
       setActive({ id: item.id, selection: applied });
     }
     setPending(false);
@@ -84,7 +70,7 @@ export function usePresets(fallback: ComposerSelection, skip: boolean, disabled:
           <ToggleGroupItem
             key={item.id}
             value={item.id}
-            disabled={disabled || !projects || !hosts}
+            disabled={disabled || isLoading || !projects || !hosts}
             aria-disabled={pending}
             title={item.label}
             className="h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
@@ -101,5 +87,5 @@ export function usePresets(fallback: ComposerSelection, skip: boolean, disabled:
       )}
     </>
   );
-  return { seed, track, picker };
+  return { track, picker };
 }

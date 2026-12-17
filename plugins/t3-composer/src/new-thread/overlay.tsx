@@ -137,7 +137,6 @@ export function NewThreadOverlay() {
             editorRef={editorRef}
             closing={phase === "closing"}
             dismiss={() => setPhase("closing")}
-            restoring={selection !== null}
             seed={selection ?? { projectId: request.projectId ?? undefined }}
             close={(restore) => {
               const current = composer.current;

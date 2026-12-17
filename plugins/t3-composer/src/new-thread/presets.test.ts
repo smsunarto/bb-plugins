@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { defaults, presetSelection, readPresets, remember, remembered } from "./presets";
+import { defaults, presetSelection, readPresets } from "./presets";
 
 const code = defaults[0]!;
 const targets = { projects: [{ id: code.projectId! }], hosts: [{ id: code.hostId! }] };
@@ -39,13 +39,11 @@ it("keeps the current destination if either resource disappears and allows retry
   expect(presetSelection(code, {}, { ...targets, hosts: [] })).toEqual({});
   expect(presetSelection(code, {}, targets).projectId).toBe(code.projectId);
 });
-it("remembers by id across settings edits and tolerates invalid JSON", () => {
-  remember(code);
-  const edited = readPresets(JSON.stringify([...defaults.slice(1), { ...code, label: "Build" }]));
-  expect(remembered(edited)?.label).toBe("Build");
-  expect(remembered(edited.slice(0, 2))).toBeUndefined();
+it("uses edited settings and tolerates invalid JSON", () => {
+  expect(
+    readPresets(JSON.stringify([...defaults.slice(1), { ...code, label: "Build" }]))[2]?.label,
+  ).toBe("Build");
   expect(readPresets("{")).toEqual(defaults);
-  localStorage.clear();
 });
 it("host-only and provider-only overrides preserve the other field", () => {
   const current = presetSelection(code, {}, targets);
