@@ -1146,3 +1146,31 @@ test("overdue reads join notice state without individual lookups for dismissed r
     spy.mockRestore();
   }
 });
+
+test("a missing attachment fails only its preview while report show still checks every file", async () => {
+  const s = await reportHost();
+  const task = s.tasks.tasks[0]!.id;
+  const a = { id: "a", fileName: "a.png", sizeBytes: 68 };
+  const b = { id: "b", fileName: "b.png", sizeBytes: 68 };
+  s.tasks.attachments.set(task, [a, b]);
+  await ok(s.report("Final: screenshots\nAttachments: a a.png\nAttachments: b b.png"));
+  const token = s.reports()[0]!.token!;
+  const preview = (id: string) => s.rpc("reportPreview", { captainId: s.captainId, token, id });
+  const health = () => JSON.parse(s.store.reportByToken(s.captainId, token)!.evidenceError ?? "{}");
+  s.tasks.attachments.set(task, [a]);
+  await expect(preview("b")).rejects.toThrow(/Missing/u);
+  await expect(preview("a")).resolves.toEqual({ size: 68, mime: "image/png", base64: null });
+  await expect(preview("other")).rejects.toThrow(/not in this report/u);
+  expect(health()).toEqual({ "metadata:b": expect.stringContaining("attachment: b") });
+  await fail(s.as(["report", "show", token]), "expired");
+  expect(health()).toHaveProperty("metadata");
+  s.tasks.attachments.set(task, [b]);
+  await expect(preview("a")).rejects.toThrow(/Missing/u);
+  await preview("b");
+  expect(Object.keys(health()).sort()).toEqual(["metadata", "metadata:a"]);
+  s.tasks.attachments.set(task, [a, b]);
+  await ok(s.as(["report", "show", token]));
+  expect(Object.keys(health())).toEqual(["metadata:a"]);
+  await preview("a");
+  expect(s.store.missingEvidence(s.captainId)).toEqual([]);
+});

@@ -410,12 +410,16 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
       createPortal(
         <dialog open aria-label={props.title}>
           <img src={props.imageSrc ?? undefined} alt={props.imageAlt} />
-          <button type="button" onClick={props.onPrevious} disabled={props.previousDisabled}>
-            Previous
-          </button>
-          <button type="button" onClick={props.onNext} disabled={props.nextDisabled}>
-            Next
-          </button>
+          {props.hasMultipleImages && (
+            <>
+              <button type="button" onClick={props.onPrevious} disabled={props.previousDisabled}>
+                Previous
+              </button>
+              <button type="button" onClick={props.onNext} disabled={props.nextDisabled}>
+                Next
+              </button>
+            </>
+          )}
           <button type="button" onClick={props.onClose}>
             Close
           </button>
@@ -435,9 +439,11 @@ test("gallery limits requests, skips failed tiles, isolates keys and restores fo
     .mockReturnValueOnce(first.promise)
     .mockReturnValue(A.previewImage);
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [{ ...result, evidence }],
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [{ ...answer, task: "BBP-12", evidence }],
     rpc: { ...A.previewRpc, reportPreview },
   });
+  fireEvent.click(await slot.findByText(/related note/u));
   fireEvent.click(await slot.findByText("Preview evidence (5)"));
   await waitFor(() => expect(reportPreview).toHaveBeenCalledTimes(3));
   first.resolve(A.previewImage);
@@ -447,14 +453,19 @@ test("gallery limits requests, skips failed tiles, isolates keys and restores fo
   const opener = slot.getByLabelText("Open evidence 1 of 5");
   fireEvent.click(opener);
   const dialog = slot.getByRole("dialog");
+  const next = slot.getByRole("button", { name: "Next" });
+  act(() => next.focus());
+  expect(document.activeElement).toBe(next);
   for (const key of ["1", "l", "s", "o", "ArrowRight", "Escape"]) {
     const event = new KeyboardEvent("keydown", { key, bubbles: true });
     const stop = vi.spyOn(event, "stopPropagation");
-    fireEvent(dialog, event);
+    fireEvent(next, event);
     expect(stop).toHaveBeenCalledTimes(key.length === 1 ? 1 : 0);
   }
-  expect(inputsOf("dismiss")).toEqual([]);
-  fireEvent.click(slot.getByText("Next"));
+  await U.settle();
+  expect(inputsOf("resolveAsk")).toEqual([]);
+  expect(inputsOf("defer")).toEqual([]);
+  fireEvent.click(next);
   expect(dialog.getAttribute("aria-label")).toBe("Evidence 5 of 5");
   fireEvent.click(slot.getByText("Previous"));
   expect(dialog.getAttribute("aria-label")).toBe("Evidence 1 of 5");
@@ -464,6 +475,9 @@ test("gallery limits requests, skips failed tiles, isolates keys and restores fo
   fireEvent.load(await slot.findByAltText("Report evidence 2 of 5"));
   expect(reportPreview).toHaveBeenCalledTimes(6);
   expect(slot.getByLabelText("Open evidence 1 of 5")).toBe(opener);
+  act(() => opener.focus());
+  U.key(opener, "1");
+  await waitFor(() => expect(inputsOf("resolveAsk")).toMatchObject([{ answer: "Redis" }]));
 });
 
 test("unmount discards outstanding evidence and stops the queue", async () => {
