@@ -27,7 +27,7 @@ export function unwrap<T>(value: T | Failure): Exclude<T, Failure> {
   return value as Exclude<T, Failure>;
 }
 
-export const VALIDATE_TTL_MS = 30_000;
+export const VALIDATE_TTL_MS = 5 * 60_000;
 const INVALIDATE_CODES = new Set([
   "unauthorized",
   "scope_mismatch",
@@ -36,6 +36,32 @@ const INVALIDATE_CODES = new Set([
   "invalid_state_map",
 ]);
 
+const teamKeyOf = (org: Repo["linearOrganizationId"], team: Repo["linearTeamId"]) =>
+  JSON.stringify([org, team]);
+const bindingKey = ({ repo }: Scope) =>
+  `${teamKeyOf(repo.linearOrganizationId, repo.linearTeamId)}/${repo.bbProjectId}`;
+
+function conflicts(mapping: Teams["projectMap"] | undefined, teamId: Repo["linearTeamId"]) {
+  return mapping?.kind === "ambiguous" || (mapping?.kind === "mapped" && mapping.teamId !== teamId);
+}
+
+// Order observations by request start so a late reply cannot undo a rename.
+function teamKeys() {
+  const latest = new Map<string, { key: string; seq: number }>();
+  let sequence = 0;
+  return {
+    begin: () => ++sequence,
+    clear: () => latest.clear(),
+    get: (id: string) => latest.get(id)?.key,
+    record(id: string, key: string, seq: number) {
+      const prior = latest.get(id);
+      if (prior && prior.seq >= seq) return prior.key;
+      latest.set(id, { key, seq });
+      return key;
+    },
+  };
+}
+
 export function bindings(
   client: TasksClientV2,
   store: Store,
@@ -43,65 +69,90 @@ export function bindings(
   warn: (message: string) => void,
   now: () => number = Date.now,
 ) {
-  const maps = new Map<string, Workflow>();
-  // Concurrent detail reads for one repo may share the grant check, and recent
-  // successful validations are reused for a short TTL until any binding or grant fault.
-  const pending = new Map<string, ReturnType<typeof check>>();
+  type Validation = Awaited<ReturnType<typeof check>>;
+  const pending = new Map<
+    string,
+    { read: Promise<Validation>; fresh: boolean; captains: Set<string> }
+  >();
   const validated = new Map<
     string,
-    { scope: Scope; value: Awaited<ReturnType<typeof check>>; expiresAt: number }
+    { value: Validation; captains: Set<string>; expiresAt: number }
   >();
-  // A watch owns this validation until a reset or workflow change. Project mappings
-  // are project-specific even when two Captains share an installation.
-  const watched = new Map<string, ReturnType<typeof check>>();
+  const watched = new Map<string, Promise<Validation>>();
+  const latestKeys = teamKeys();
+  const workflows = new Map<string, { map: Workflow; expiresAt: number }>();
+  const pendingWorkflows = new Map<string, { read: Promise<Workflow>; fresh: boolean }>();
+  const needsFreshWorkflow = new Set<string>();
+  let freshNextWorkflow = false;
 
   function invalidateCaptain(captainId: string) {
-    for (const [key, entry] of validated)
-      if (entry.scope.captainId === captainId) validated.delete(key);
+    for (const cache of [validated, pending])
+      for (const [key, entry] of cache) if (entry.captains.has(captainId)) cache.delete(key);
   }
-  function invalidateTeam(
-    organizationId: string | null | undefined,
-    teamId: string | null | undefined,
-  ) {
-    if (!organizationId || !teamId) {
-      validated.clear();
-      return;
-    }
-    for (const [key, entry] of validated) {
-      if (
-        entry.scope.repo.linearOrganizationId === organizationId &&
-        entry.scope.repo.linearTeamId === teamId
-      )
-        validated.delete(key);
+  function invalidateTeam(organizationId?: string | null, teamId?: string | null) {
+    const team = organizationId && teamId ? teamKeyOf(organizationId, teamId) : undefined;
+    for (const cache of [validated, pending, watched])
+      for (const key of cache.keys()) if (!team || key.startsWith(team + "/")) cache.delete(key);
+    for (const cache of [workflows, pendingWorkflows]) {
+      if (team) cache.delete(team);
+      else cache.clear();
     }
   }
   registry.onReposChanged?.(invalidateCaptain);
-  client.onReset?.(() => validated.clear());
+  client.onReset?.(() => {
+    invalidateTeam();
+    latestKeys.clear();
+    needsFreshWorkflow.clear();
+    freshNextWorkflow = false;
+  });
   client.onFailure?.((error, input) => {
     if (!INVALIDATE_CODES.has(error.code)) return;
     const target =
       typeof input === "object" && input !== null
         ? (input as { organizationId?: string; teamId?: string })
         : undefined;
-    invalidateTeam(target?.organizationId, target?.teamId);
+    const { organizationId, teamId } = target ?? {};
+    invalidateTeam(organizationId, teamId);
+    if (error.code === "conflict" || error.code === "invalid_state_map") {
+      if (organizationId && teamId) needsFreshWorkflow.add(teamKeyOf(organizationId, teamId));
+      else freshNextWorkflow = true;
+    }
   });
 
-  async function workflow(
-    organizationId: string,
-    teamId: string,
-    consistency: "fresh" | "snapshot" = "fresh",
-  ) {
-    const result = await client.getStateMap(
-      contract.getStateMap.input.parse({ organizationId, teamId, consistency }),
-    );
-    if (!result.ok && result.error.code === "invalid_response") pause("invalid_state_map");
-    const map = unwrap(result);
-    const key = JSON.stringify([organizationId, teamId, map.snapshot.generation, map.mapRevision]);
-    const cached = maps.get(key);
-    if (cached) return cached;
-    if (maps.size >= 128) maps.clear();
-    maps.set(key, map);
-    return map;
+  function workflow(organizationId: string, teamId: string, force = false) {
+    const key = teamKeyOf(organizationId, teamId);
+    const fresh = force || freshNextWorkflow || needsFreshWorkflow.has(key);
+    const active = pendingWorkflows.get(key);
+    if (active && (!fresh || active.fresh)) return active.read;
+    const cached = workflows.get(key);
+    if (!fresh && cached && cached.expiresAt > now()) return Promise.resolve(cached.map);
+    workflows.delete(key);
+    const read = client
+      .getStateMap(
+        contract.getStateMap.input.parse({
+          organizationId,
+          teamId,
+          consistency: fresh ? "fresh" : "snapshot",
+        }),
+      )
+      .then((result) => {
+        if (!result.ok && result.error.code === "invalid_response") pause("invalid_state_map");
+        const map = unwrap(result);
+        if (pendingWorkflows.get(key)?.read === read) {
+          if (fresh) {
+            needsFreshWorkflow.delete(key);
+            freshNextWorkflow = false;
+          }
+          if (workflows.size >= 128) workflows.clear();
+          workflows.set(key, { map, expiresAt: now() + VALIDATE_TTL_MS });
+        }
+        return map;
+      })
+      .finally(() => {
+        if (pendingWorkflows.get(key)?.read === read) pendingWorkflows.delete(key);
+      });
+    pendingWorkflows.set(key, { read, fresh });
+    return read;
   }
 
   async function teams(bbProjectId: string) {
@@ -135,24 +186,46 @@ export function bindings(
         (repo) => projectId({ captainId: scope.captainId, repo }) === projectId(scope),
       ) === true;
 
-  function refresh(scope: Scope, key: string) {
+  function applyKey(scope: Scope, key: string) {
     const repo = current(scope);
     if (repo.linearTeamKey === key) return;
     store.putRepo(scope.captainId, { ...repo, linearTeamKey: key });
     repo.linearTeamKey = key;
   }
 
-  async function check(scope: Scope, consistency: "fresh" | "snapshot" = "fresh") {
-    const {
-      bbProjectId,
-      linearOrganizationId: organizationId,
-      linearTeamId: teamId,
-    } = current(scope);
+  function refresh(scope: Scope, key: string) {
+    const seq = latestKeys.begin();
+    applyKey(scope, key);
+    latestKeys.record(
+      teamKeyOf(scope.repo.linearOrganizationId, scope.repo.linearTeamId),
+      key,
+      seq,
+    );
+  }
+
+  // A watch can outlive a rename. Cached grants can apply a known key locally,
+  // but only a new Linear read can replace it for other Captains.
+  function sync(scope: Scope, value: Validation) {
+    const key = latestKeys.get(teamKeyOf(value.organizationId, value.teamId)) ?? value.teamKey;
+    applyKey(scope, key);
+    if (key === value.teamKey) return value;
+    const grants = value.grants.map((grant) =>
+      grant.organizationId === value.organizationId && grant.teamId === value.teamId
+        ? { ...grant, key }
+        : grant,
+    );
+    return { ...value, teamKey: key, grants };
+  }
+
+  async function check(repo: Repo, fresh = false) {
+    const { bbProjectId, linearOrganizationId: organizationId, linearTeamId: teamId } = repo;
     if (!teamId || !organizationId) pause(`${bbProjectId} is unbound`);
+    const id = teamKeyOf(organizationId, teamId);
+    const seq = latestKeys.begin();
     const { items, mapping } = await teams(bbProjectId);
     const team = items.find((t) => t.teamId === teamId && t.organizationId === organizationId);
     if (!team) pause(`grant lost for ${bbProjectId}`, { code: "unauthorized" });
-    if (mapping?.kind === "ambiguous" || (mapping?.kind === "mapped" && mapping.teamId !== teamId))
+    if (conflicts(mapping, teamId))
       pause(
         `projectMap conflict for ${bbProjectId}; fix projectMap or run bb captain repo bind ${bbProjectId} --team <uuid>`,
       );
@@ -160,13 +233,14 @@ export function bindings(
       warn(
         `${bbProjectId}: ${mapping?.kind ?? "unmapped"} projectMap; continuing with stored team ${teamId}`,
       );
-    const map = await workflow(organizationId, teamId, consistency);
-    refresh(scope, team.key);
+    latestKeys.record(id, team.key, seq);
+    const map = await workflow(organizationId, teamId, fresh);
     return {
       organizationId: team.organizationId,
       teamId: team.teamId,
       mapRevision: map.mapRevision,
       grants: items,
+      teamKey: team.key,
     };
   }
 
@@ -208,7 +282,7 @@ export function bindings(
         )
       )
         pause("duplicate team binding");
-      await workflow(selected.organizationId, selected.teamId);
+      await workflow(selected.organizationId, selected.teamId, true);
       return {
         ...repo,
         linearTeamId: selected.teamId,
@@ -216,68 +290,82 @@ export function bindings(
         linearOrganizationId: selected.organizationId,
       };
     },
-    validate(scope: Scope) {
-      current(scope);
-      const key = projectId(scope);
+    async validate(scope: Scope, { fresh = false } = {}) {
+      const repo = current(scope);
+      const key = bindingKey(scope);
       const cached = validated.get(key);
-      if (cached && cached.expiresAt > now()) return Promise.resolve(cached.value);
-      if (cached) validated.delete(key);
-      let read = pending.get(key);
-      if (!read) {
-        read = check(scope)
-          .then((value) => {
-            if (isCurrent(scope))
-              validated.set(key, { scope, value, expiresAt: now() + VALIDATE_TTL_MS });
-            return value;
-          })
-          .catch((error) => {
-            validated.delete(key);
-            throw error;
-          })
-          .finally(() => pending.delete(key));
-        pending.set(key, read);
+      if (!fresh && cached && cached.expiresAt > now()) {
+        cached.captains.add(scope.captainId);
+        return sync(scope, cached.value);
       }
-      return read;
+      validated.delete(key);
+      let entry = pending.get(key);
+      if (!entry || (fresh && !entry.fresh)) {
+        entry = { read: check(repo, fresh), fresh, captains: new Set() };
+        pending.set(key, entry);
+      }
+      entry.captains.add(scope.captainId);
+      try {
+        const value = await entry.read;
+        if (pending.get(key) === entry)
+          validated.set(key, {
+            value,
+            captains: entry.captains,
+            expiresAt: now() + VALIDATE_TTL_MS,
+          });
+        return sync(scope, value);
+      } finally {
+        if (pending.get(key) === entry) pending.delete(key);
+      }
     },
     refresh,
     async refreshKeys(scopes: readonly Scope[]) {
       const first = scopes[0];
       if (!first) return;
       // Only projectMap is project-specific. Resolve all keys from one complete grant listing.
-      const { items } = await teams(first.repo.bbProjectId);
-      const keys = new Map(items.map((t) => [`${t.organizationId}/${t.teamId}`, t.key]));
+      const seq = latestKeys.begin();
+      const { items, mapping } = await teams(first.repo.bbProjectId);
+      const keys = new Map(items.map((t) => [teamKeyOf(t.organizationId, t.teamId), t.key]));
       for (const scope of scopes) {
-        const key = keys.get(`${scope.repo.linearOrganizationId}/${scope.repo.linearTeamId}`);
-        if (key !== undefined) {
-          if (scope.repo.linearTeamKey !== key) validated.delete(projectId(scope));
-          refresh(scope, key);
+        const { repo } = scope;
+        const id = teamKeyOf(repo.linearOrganizationId, repo.linearTeamId);
+        const key = keys.get(id);
+        const conflict = scope === first && conflicts(mapping, repo.linearTeamId);
+        if (conflict || key === undefined || key !== repo.linearTeamKey) {
+          const binding = bindingKey(scope);
+          validated.delete(binding);
+          pending.delete(binding);
+          if (conflict || key === undefined) watched.delete(binding);
         }
+        if (key !== undefined) applyKey(scope, latestKeys.record(id, key, seq));
       }
     },
     current,
     isCurrent,
-    snapshot(scope: Scope) {
-      current(scope);
-      const key = `${scope.repo.linearOrganizationId}/${scope.repo.linearTeamId}/${scope.repo.bbProjectId}`;
+    async snapshot(scope: Scope) {
+      const repo = current(scope);
+      const key = bindingKey(scope);
       let read = watched.get(key);
       if (!read) {
-        read = check(scope, "snapshot").catch((error) => {
+        read = check(repo).catch((error) => {
           if (watched.get(key) === read) watched.delete(key);
           throw error;
         });
         watched.set(key, read);
       }
-      return read;
+      return sync(scope, await read);
+    },
+    dropWatched({ repo }: Scope) {
+      const prefix = `${teamKeyOf(repo.linearOrganizationId, repo.linearTeamId)}/`;
+      for (const key of watched.keys()) if (key.startsWith(prefix)) watched.delete(key);
     },
     invalidateSnapshot({ repo }: Scope) {
       invalidateTeam(repo.linearOrganizationId, repo.linearTeamId);
-      const prefix = `${repo.linearOrganizationId}/${repo.linearTeamId}/`;
-      for (const key of watched.keys()) if (key.startsWith(prefix)) watched.delete(key);
     },
     invalidateValidation: (scope?: Scope) =>
       scope
         ? invalidateTeam(scope.repo.linearOrganizationId, scope.repo.linearTeamId)
-        : validated.clear(),
+        : invalidateTeam(),
     watchRepos: registry.watchRepos,
   };
 }

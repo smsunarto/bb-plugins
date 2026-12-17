@@ -182,10 +182,7 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
     const result = await attempt();
     if (write || result.ok || method === "version" || method === "watchChanges") return result;
     const { code, retryAfterMs } = result.error;
-    if (
-      !["warming", "offline", "rate_limited", "unavailable"].includes(code) ||
-      retryAfterMs === null
-    )
+    if (!["warming", "offline", "unavailable"].includes(code) || retryAfterMs === null)
       return result;
     const delay = retryAfterMs + 50 + Math.floor(Math.random() * 100);
     // Reserve at least half the shared deadline for the second read.

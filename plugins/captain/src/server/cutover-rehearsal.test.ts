@@ -826,8 +826,7 @@ test("canary retries rate_limited responses across version, checkTeams, listTask
   await toV2(f);
   v2.calls.length = 0;
 
-  // Fail >=3 times on read RPCs (tasks-v2 performs at most 1 internal retry per call)
-  // and 1 time on version (never retried inside tasks-v2) so cutover's retry loop is exercised.
+  // Cutover owns rate-limit retries for both version and read RPCs.
   const expectedHits = {
     version: 1,
     v2ListTeams: 3,

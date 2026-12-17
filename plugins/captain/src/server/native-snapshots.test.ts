@@ -41,9 +41,11 @@ async function openPair() {
 
 test("four readers share a single fill and poll; a last release stops the delayed host", async () => {
   const { v2, host, captainId, capRpc } = await setup();
+  await host.reload(); // Start cold after plan() populated the workflow cache.
+  v2.calls = [];
   const wait = v2.defer("v2WatchChanges");
   const stops = ["tasks", "activeTasks", "crew", "crewRoster"].map((m) =>
-    host.harness.behavior.experimental_watchRpc(m, { input: { captainId } }),
+    host.currentHarness().behavior.experimental_watchRpc(m, { input: { captainId } }),
   );
   try {
     await vi.waitFor(() => expect(v2.calls).toContain("v2WatchChanges"));
@@ -92,6 +94,7 @@ test.each(["warming", "rate_limited", "offline", "timeout", "unavailable"] as co
       await vi.advanceTimersByTimeAsync(1);
       expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
       expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+      for (const m of ["v2ListTeams", "v2GetStateMap"]) expect(v2.callsOf(m)).toHaveLength(1);
     }, true);
   },
 );
@@ -696,4 +699,66 @@ test("dispatch listSubtasks accepts stale and warming snapshots cleanly without 
   v2.fail("v2ListTasks", "warming");
   await dispatch("BBP-4");
   expect(crewSpawns(host)[1]?.["prompt"]).toContain("## Sub-tasks\n\nNone.");
+});
+
+test("unwatched reads reload pages but reuse grants and workflow", async () => {
+  const { v2, snapshots, scope } = await setup();
+  await snapshots.read(scope);
+  v2.tasks[0]!.title = "latest";
+  expect((await snapshots.read(scope)).items[0]?.title).toBe("latest");
+  for (const m of ["v2ListTeams", "v2GetStateMap"]) expect(v2.callsOf(m)).toHaveLength(1);
+});
+
+test.each(["rate_limited", "timeout", "offline", "warming", "unauthorized", "wrong_team"] as const)(
+  "watch recovery after %s rechecks only invalidated bindings",
+  async (code) => {
+    const { v2, snapshots, scope, watchSnap } = await setup();
+    v2.fail("v2WatchChanges", code);
+    await watchSnap(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      v2.overrides.set("v2WatchChanges", () => ({ ...v2.success, kind: "unchanged" }));
+      await vi.advanceTimersByTimeAsync(30000);
+      expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
+      const expected = code === "unauthorized" || code === "wrong_team" ? 2 : 1;
+      for (const m of ["v2ListTeams", "v2GetStateMap"])
+        expect(v2.callsOf(m)).toHaveLength(expected);
+    }, true);
+  },
+);
+
+test("stale last disconnect drops watched approvals for earlier projects on the team", async () => {
+  const { v2, scope, pending, stop, snapshots, watchSnap } = await openPair();
+  try {
+    pending.resolve(refusal("offline"));
+    await vi.waitFor(() =>
+      expect(snapshots.active(scope)?.peek()?.snapshot.freshness).toBe("stale"),
+    );
+  } finally {
+    stop();
+  }
+  v2.projectMaps.set(scope.repo.bbProjectId, { kind: "mapped", teamId: uuid(41) });
+  await watchSnap(async () => {
+    await expect(snapshots.read(scope)).rejects.toThrow(/projectMap conflict/u);
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(1);
+    expect(v2.callsOf("v2GetStateMap")).toHaveLength(1);
+  });
+});
+
+test("a failed cold retry notifies viewers exactly once per failure", async () => {
+  const { v2, scope, snapshots } = await setup();
+  const notify = vi.fn();
+  const stop = new AbortController();
+  vi.useFakeTimers();
+  try {
+    v2.fail("v2ListTasks", "offline");
+    snapshots.watch(scope, stop.signal, notify);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
+    expect(notify).toHaveBeenCalledTimes(2);
+  } finally {
+    stop.abort();
+    vi.useRealTimers();
+  }
 });

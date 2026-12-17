@@ -139,7 +139,7 @@ test("10 s deadline even if the transport ignores abort", async () => {
   expect(fake.lastSignal?.aborted).toBe(true);
   await match(pending, { ...errOf("timeout", "unknown"), cause: { timedOut: true } });
 });
-test.each(["warming", "rate_limited"] as const)(
+test.each(["warming", "offline", "unavailable"] as const)(
   "fast %s reads retry once for standard delays",
   async (code) => {
     vi.useFakeTimers();
@@ -564,4 +564,11 @@ test("disposing Captain aborts an in-flight Tasks negotiation", async () => {
   await plugin.harness.lifecycle.dispose();
   expect((request as { signal: AbortSignal }).signal.aborted).toBe(true);
   expect(await pending).toBeInstanceOf(Error);
+});
+
+test.each([100, 2000])("rate limited reads return without waiting %i ms", async (delay) => {
+  vi.useFakeTimers();
+  fake.fail("v2GetTask", "rate_limited", delay);
+  await eq(client.getTask(get), refusal("rate_limited", delay));
+  expect(fake.callsOf("v2GetTask")).toHaveLength(1);
 });
