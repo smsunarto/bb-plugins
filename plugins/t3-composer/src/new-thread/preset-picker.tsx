@@ -1,0 +1,91 @@
+import { useCallback, useContext, useMemo, useState } from "react";
+import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
+import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { Icon } from "@bb-plugins/ui/icon";
+import { refusedSettingMessage, applySelection } from "../composer-settings/apply-selection";
+import { PopupComposer } from "./overlay";
+import { useCurrentPlaces } from "../machine-picker/machine-data";
+import {
+  presetSetting,
+  readPresets,
+  destinationError,
+  presetSelection,
+  type Preset,
+} from "./presets";
+
+type ActivePreset = { id: string; selection: ComposerSelection };
+export function usePresetPicker(disabled: boolean) {
+  const { projects, hosts } = useCurrentPlaces();
+  const { values, isLoading } = useSettings();
+  const raw = values?.[presetSetting];
+  const items = useMemo(() => readPresets(raw), [raw]);
+  const [active, setActive] = useState<ActivePreset | null>(null);
+  const track = useCallback(
+    (selection: ComposerSelection) =>
+      setActive((prev) => {
+        if (!prev) return null;
+        return refusedSettingMessage(prev.selection, selection) ||
+          destinationError(prev.selection, selection)
+          ? null
+          : prev;
+      }),
+    [],
+  );
+  const selected = active?.id ?? "";
+  const composer = useContext(PopupComposer);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  async function choose(item: Preset) {
+    const handle = composer?.current;
+    if (!handle || !projects || !hosts || pending || disabled) return;
+    const selection = presetSelection(item, handle.selection ?? {}, { projects, hosts });
+    if (!Object.keys(selection).length) return;
+    setError(null);
+    setPending(true);
+    const { applied, error: refusal } = await applySelection(handle, selection);
+    if (composer?.current !== handle) return;
+    const failure = refusal ?? (applied && destinationError(selection, applied));
+    if (failure) {
+      setActive(null);
+      setError(failure);
+    } else if (applied) {
+      setActive({ id: item.id, selection: applied });
+    }
+    setPending(false);
+  }
+  const picker = (
+    <>
+      <ToggleGroup
+        type="single"
+        aria-label="Thread preset"
+        spacing={1}
+        className="min-w-0"
+        value={selected}
+        onValueChange={(id) => {
+          const item = items.find((i) => i.id === (id || selected));
+          if (item) void choose(item);
+        }}
+      >
+        {items.map((item) => (
+          <ToggleGroupItem
+            key={item.id}
+            value={item.id}
+            disabled={disabled || isLoading || !projects || !hosts}
+            aria-disabled={pending}
+            title={item.label}
+            className="h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
+          >
+            <Icon name={item.icon} className="size-3.5" />
+            <span className="truncate">{item.label}</span>
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+      {error && (
+        <span role="alert" title={error} className="min-w-0 truncate px-2 text-xs text-destructive">
+          {error}
+        </span>
+      )}
+    </>
+  );
+  return { track, picker };
+}

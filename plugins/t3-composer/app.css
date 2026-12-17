@@ -1539,6 +1539,42 @@
   );
 }
 
+/* Keep the preset destination and its environment visible together. */
+@media (width >= 48rem) {
+  [data-t3-new-thread]
+    [data-app-composer][data-t3-composer-host]
+    > [data-new-thread-footer]:has([data-promptbox-project-control]:is(:hover, :focus-visible)) {
+    z-index: 2;
+  }
+
+  [data-t3-new-thread] [data-new-thread-footer] button[data-state][data-promptbox-project-control] {
+    max-width: 45%;
+    position: relative;
+    overflow: visible;
+
+    &[data-state="closed"]:hover::after,
+    &[data-state="closed"]:focus-visible::after {
+      content: attr(aria-label);
+      position: absolute;
+      top: 100%;
+      left: 0;
+      z-index: 10;
+      width: max-content;
+      max-width: min(85vw, 42rem);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+      pointer-events: none;
+      padding: 0.25rem 0.5rem;
+      border-radius: var(--radius);
+      background: var(--popover);
+      box-shadow: var(--shadow-md);
+      color: var(--popover-foreground);
+      font-size: 0.75rem;
+    }
+  }
+}
+
 /* Leave the touch target beside the project picker for Monokai's clear action. */
 @media (width < 48rem) {
   [data-t3-new-thread]

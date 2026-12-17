@@ -14,6 +14,7 @@ import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { PopupEditor } from "./overlay";
+import { defaults } from "./presets";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
@@ -30,6 +31,22 @@ const options = {
 // Mount the app's registered T3 renderer inside the SDK composer. Only stub
 // the editor view and unrelated settings, leaving the picker wiring intact.
 let Renderer: ComponentType;
+const code = defaults[0]!,
+  chat = defaults[1]!;
+const places = {
+  projects: defaults.map(({ projectId: id }) => ({ id })),
+  hosts: [{ id: chat.hostId }],
+};
+let ready = true;
+let publishPlaces: (value: boolean) => void;
+const apply = vi.fn(async (s: ComposerSelection) => s);
+vi.mock("../machine-picker/machine-data", () => ({
+  useCurrentPlaces: () => {
+    const [loaded, publish] = useState(ready);
+    publishPlaces = publish;
+    return loaded ? places : {};
+  },
+}));
 const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
 vi.mock("../PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
 vi.mock("../composer-settings/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
@@ -59,7 +76,10 @@ function TestComposer(props: NewThreadComposerProps) {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, [key]);
-  const handle = useMemo(() => ({ selection, isEmpty: !text }), [selection, text]);
+  const handle = useMemo(
+    () => ({ selection, setSelection: apply, isEmpty: !text }),
+    [selection, text],
+  );
   const handleSubmit = async () => {
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
@@ -86,6 +106,16 @@ function TestComposer(props: NewThreadComposerProps) {
       <TestHandle.Provider value={handle}>
         <Renderer />
       </TestHandle.Provider>
+      <button
+        onClick={() =>
+          setSelection({ ...selection, permissionMode: "auto", reasoningLevel: "low" })
+        }
+      >
+        Manual
+      </button>
+      <output>
+        {selection.permissionMode}/{selection.reasoningLevel}
+      </output>
       <button onClick={() => setSelection({ ...options })}>{selection.projectId}</button>
       <textarea
         ref={(node) => {
@@ -107,6 +137,15 @@ function TestComposer(props: NewThreadComposerProps) {
 }
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
+  useSettings: () => ({
+    values: {
+      newThreadPresets: JSON.stringify([
+        { ...code, reasoningLevel: "high" },
+        { ...chat, permissionMode: "full", reasoningLevel: "high" },
+        defaults[2],
+      ]),
+    },
+  }),
   useComposer: () => useContext(TestHandle),
   experimental_useComposerRenderer: () => ({ input: {} }),
   useBbNavigate: () => ({ toThread }),
@@ -116,6 +155,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   experimental_NewThreadComposer: TestComposer,
 }));
 afterEach(() => {
+  ready = true;
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -159,6 +199,8 @@ it("restores the typed draft and destination after unmount and forwards the requ
   fireEvent.keyDown(prompt, { key: "Escape" });
   await waitFor(() => expect(prompt.isConnected).toBe(false));
   await open();
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+
   expect(await screen.findByDisplayValue("Review onboarding")).toBeTruthy();
   expect(screen.getByText("proj_b")).toBeTruthy();
   fireEvent.click(screen.getByText("Send"));
@@ -504,3 +546,56 @@ it("keeps the same popup across rotation through a failed send and a successful 
   await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_done"));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("applies only on click, clears on manual edit and reopens on the current project", async () => {
+  ready = false;
+  const open = await mount();
+  await open();
+  const button = (await screen.findByText("Chat")).closest("button")!;
+  expect(button.disabled).toBe(true);
+  act(() => publishPlaces(true));
+  expect(apply).not.toHaveBeenCalled();
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  fireEvent.click(button);
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  expect(apply).toHaveBeenCalledWith(
+    expect.objectContaining({
+      projectId: chat.projectId,
+      permissionMode: "full",
+      reasoningLevel: "high",
+    }),
+  );
+  fireEvent.click(screen.getByText("Manual"));
+  expect(screen.getByText("auto/low")).toBeTruthy();
+  expect(button.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(button);
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
+  await open("proj_other");
+  expect(await screen.findByText("proj_other")).toBeTruthy();
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(apply).toHaveBeenCalledTimes(2);
+});
+it.each(["high", "low", "machine", "environment"])(
+  "checks preset result for %s",
+  async (result) => {
+    const open = await mount();
+    await open();
+    apply.mockImplementationOnce(async (s) => {
+      if (result === "machine" && s.environment?.type === "provider")
+        return {
+          ...s,
+          environment: { ...s.environment, machine: { type: "existing", hostId: "other" } },
+        };
+      if (result === "environment") return { ...s, environment: undefined };
+      return { ...s, reasoningLevel: result };
+    });
+    fireEvent.click(await screen.findByText("Code"));
+    if (result !== "high")
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        result === "low" ? "effort" : result,
+      );
+    await screen.findByRole("radio", { name: "Code", checked: result === "high" });
+  },
+);

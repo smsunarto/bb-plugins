@@ -1,5 +1,10 @@
-import { useImperativeHandle, useContext } from "react";
-import { PopupComposer, NewThreadOverlay, openNewThread } from "./src/new-thread/overlay";
+import { useImperativeHandle, useContext, useLayoutEffect } from "react";
+import {
+  PopupSelection,
+  PopupComposer,
+  NewThreadOverlay,
+  openNewThread,
+} from "./src/new-thread/overlay";
 import {
   definePluginApp,
   experimental_useComposerRenderer as useComposerRenderer,
@@ -23,6 +28,11 @@ import "./src/hidden-prompt-stack-cards.css";
 function ComposerSettings() {
   const composer = useComposerHandle();
   useImperativeHandle(useContext(PopupComposer), () => composer, [composer]);
+  const changed = useContext(PopupSelection);
+  const selection = composer.selection;
+  useLayoutEffect(() => {
+    if (selection) changed?.(selection);
+  }, [selection, changed]);
   useSettingKeywords();
   return null;
 }

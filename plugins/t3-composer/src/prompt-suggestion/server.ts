@@ -1,3 +1,4 @@
+import { defineComposerSettings } from "../settings";
 import type { BbPluginApi, PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
 import {
   PROMPT_SUGGESTIONS_SETTING_KEY,
@@ -480,16 +481,7 @@ export async function registerPromptSuggestions(
   const now = options.now ?? (() => Date.now());
   const generator = options.generator ?? createClaudeCliGenerator({ log: bb.log });
 
-  const settings = bb.settings.define({
-    [PROMPT_SUGGESTIONS_SETTING_KEY]: {
-      type: "boolean",
-      label: "Suggest next prompt",
-      description:
-        "Show a predicted next message in the empty composer after a completed turn. Press Tab to accept or Escape to dismiss. Runs a stateless `claude -p --model haiku` call on your Claude plan.",
-      default: false,
-    },
-  });
-
+  const settings = defineComposerSettings(bb);
   const initialEnabled = (await settings.get())[PROMPT_SUGGESTIONS_SETTING_KEY];
   const controller = new PromptSuggestionController(
     bb,
