@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dataKey, parseDataFile } from "./index";
 import { imageSearches, specToMarkdown, toMarkdown, toMarkdownWithImages, wikiPhotos, type SearchedImage } from "./markdown";
-import { markdown, markdownWithState, roots } from "./markdown-test-helpers";
+import { markdown, markdownWithExactState, markdownWithState, roots } from "./markdown-test-helpers";
 import type { PropsOf } from "./types";
 
 const EXAMPLE = `$seats = 10
@@ -31,7 +31,7 @@ Seats: 10 (1–50)
 Per seat **$29** · Total **$290**
 
 Options: Go with Pro`);
-    expect(markdownWithState(EXAMPLE, { seats: 20, plan: "Basic" })).toContain("Seats: 20 (1–50)\n\nPer seat **$12** · Total **$240**");
+    expect(markdownWithExactState(EXAMPLE, { seats: 20, plan: "Basic" })).toContain("Seats: 20 (1–50)\n\nPer seat **$12** · Total **$240**");
   });
 
   it("renders tables with badge cells and charts as GFM tables", () => {

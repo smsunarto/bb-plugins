@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { gallery, galleryData, markdown, markdownWithAutoLoads } from "./markdown-test-helpers";
+import { gallery, galleryJson, markdown, markdownWithAutoLoads, markdownWithValues } from "./markdown-test-helpers";
 
 // Board, Roadmap, and Status read today from the clock; every case runs on 2026-10-10 at noon.
 function useFixedClock(): void {
@@ -33,7 +33,7 @@ describe("toMarkdown: Acceptance", () => {
   });
 
   it("writes a matrix as a table of marks, a legend of the marks used, and every gap cell with its reason", () => {
-    const out = markdown(`Acceptance(Load("gate.json"))`, { "gate.json": galleryData("acceptance/coil-gate.json") });
+    const out = markdownWithValues(`Acceptance(Load("gate.json"))`, { "gate.json": galleryJson("acceptance/coil-gate.json") });
     const [head, needs, limitations, table, legend, gaps] = out.split("\n\n");
     expect(head).toBe(`**Coil redesign gate** · 10 criteria · 1 optional · 2 conditions
 **Not done**: 2 of 9 required criteria proven · 2 failing · 1 blocked · 3 not tested · 1 only claimed
@@ -63,7 +63,7 @@ _17 cells (1 not applicable): 6 proven · 2 only claimed · 4 not tested · 2 bl
   });
 
   it("follows the columns param and says how many columns it left out", () => {
-    const out = markdown(`Acceptance(Load("b.json"), ["Mac · Whisper", "iPhone · Whisper"])`, { "b.json": galleryData("acceptance/orbit-baseline.json") });
+    const out = markdownWithValues(`Acceptance(Load("b.json"), ["Mac · Whisper", "iPhone · Whisper"])`, { "b.json": galleryJson("acceptance/orbit-baseline.json") });
     expect(out.split("\n").slice(0, 3)).toEqual([
       "**Baseline: tier × platform × engine** · 4 criteria · 2 conditions · 4 more not shown",
       "**Not done**: 0 of 4 criteria proven · 4 blocked",
@@ -193,7 +193,7 @@ _none_`);
   });
 
   it("reads bb tasks list --json with keys, priorities and sub-tasks", () => {
-    const out = markdown(`Board(Load("tasks.json"))`, { "tasks.json": galleryData("bb-tasks-orb.json") });
+    const out = markdownWithValues(`Board(Load("tasks.json"))`, { "tasks.json": galleryJson("bb-tasks-orb.json") });
     expect(out.split("\n")[0]).toBe("**Tasks** · 23 tasks");
     expect(out).toContain("**Backlog** (13)");
     expect(out).toContain("**In progress** (6)");
@@ -202,7 +202,7 @@ _none_`);
   });
 
   it("reads gh issue list --json as linked issues per state", () => {
-    const out = markdown(`Board(Load("issues.json"))`, { "issues.json": galleryData("gh-issues-nextjs.json") });
+    const out = markdownWithValues(`Board(Load("issues.json"))`, { "issues.json": galleryJson("gh-issues-nextjs.json") });
     expect(out.split("\n")[0]).toBe("**Issues** · 20 issues");
     expect(out).toContain("**Open** (16)");
     expect(out).toContain("**Closed** (4)");

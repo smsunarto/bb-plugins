@@ -3,7 +3,7 @@ import { dataKey, parseDataFile, type LoadedData } from "./data";
 import { compile, evaluate, formatDiagnostics, initialState } from "./index";
 import { projectRequests, specToMarkdown, toMarkdown, toMarkdownWithProject } from "./markdown";
 import { projectRequestKey, type ProjectRequest, type ProjectResult } from "./project";
-import type { UiNode, UiState } from "./types";
+import type { UiNode, UiState, Value } from "./types";
 
 function compileOrThrow(source: string) {
   const { program, diagnostics } = compile(source);
@@ -27,6 +27,11 @@ export function galleryData(name: string): string {
   return gallery(`data/${name}`);
 }
 
+/** Parses a JSON fixture under `plugins/genui/gallery/data/` as a decoded `Value`. */
+export function galleryJson(name: string): Value {
+  return JSON.parse(galleryData(name)) as Value;
+}
+
 /** Renders `source` to markdown, parsing optional raw text files via `parseDataFile`. */
 export function markdown(source: string, files?: Record<string, string>): string {
   const program = compileOrThrow(source);
@@ -38,6 +43,24 @@ export function markdown(source: string, files?: Record<string, string>): string
     ]),
   );
   return toMarkdown(evaluate(program, initialState(program, data), data).roots);
+}
+
+/** Renders `source` to markdown with pre-decoded `Value` fixtures injected directly as `LoadedData`. */
+export function markdownWithValues(source: string, files: Record<string, Value> = {}): string {
+  const program = compileOrThrow(source);
+  const data = new Map<string, LoadedData>(
+    Object.entries(files).map(([path, value]) => [
+      dataKey({ path, raw: false }),
+      { ok: true, value } as LoadedData,
+    ]),
+  );
+  return toMarkdown(evaluate(program, initialState(program, data), data).roots);
+}
+
+/** Renders `source` to markdown using `state` verbatim (or `initialState` when omitted). */
+export function markdownWithExactState(source: string, state?: UiState): string {
+  const program = compileOrThrow(source);
+  return toMarkdown(evaluate(program, state ?? initialState(program)).roots);
 }
 
 /** Renders `source` to markdown with state overrides merged over `initialState`. */
