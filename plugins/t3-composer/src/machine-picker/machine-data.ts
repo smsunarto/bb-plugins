@@ -254,6 +254,12 @@ function currentList<T>(key: string): T | undefined {
   return resource.value as T | undefined;
 }
 
+/** Subscribe without starting another read. The embedded composer holds the lists. */
+export function useCurrentPlaces() {
+  useSyncExternalStore(subscribe, () => version);
+  return currentPlaces();
+}
+
 export interface PlaceLists {
   projects: readonly ProjectSummary[] | undefined;
   hosts: readonly Host[] | undefined;

@@ -1,4 +1,5 @@
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
+import { placementOf } from "../machine-picker/machine-options";
 import { z } from "zod";
 
 export const presetSetting = "newThreadPresets";
@@ -71,19 +72,24 @@ export function presetSelection(
   current: ComposerSelection,
   targets: { projects: string[]; hosts: string[] },
 ): ComposerSelection {
-  const { projectId, hostId, environmentProviderId } = item;
+  const { projectId } = item;
+  const previous = placementOf(current.environment);
+  const hostId = item.hostId ?? previous.hostId;
+  const environmentProviderId = item.environmentProviderId ?? previous.providerId;
   const selection: ComposerSelection = {};
   if (projectId && projectId !== "proj_personal" && !targets.projects.includes(projectId))
     return selection;
-  if (hostId && !targets.hosts.includes(hostId)) return selection;
+
   if (projectId) selection.projectId = projectId;
-  if (environmentProviderId && hostId)
+  if (item.environmentProviderId || item.hostId) {
+    if (!hostId || !environmentProviderId || !targets.hosts.includes(hostId)) return {};
     selection.environment = {
       type: "provider",
       environmentProviderId,
       machine: { type: "existing", hostId },
       inputs: null,
     };
+  }
   for (const key of [
     "providerId",
     "model",
@@ -95,4 +101,13 @@ export function presetSelection(
     if (value) Object.assign(selection, { [key]: value });
   }
   return selection;
+}
+
+export function destinationError(requested: ComposerSelection, applied: ComposerSelection) {
+  const expected = placementOf(requested.environment);
+  const actual = placementOf(applied.environment);
+  if (expected.providerId && expected.providerId !== actual.providerId)
+    return "BB kept a different environment.";
+  if (expected.hostId && expected.hostId !== actual.hostId) return "BB kept a different machine.";
+  return null;
 }
