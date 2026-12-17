@@ -29,6 +29,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import type { contract } from "./server";
 import {
   age,
+  effectiveTab,
   levels,
   rows,
   selectedRow,
@@ -114,7 +115,7 @@ function useInbox(pane = true) {
       });
     return [...rows("Agents", a ?? [], state, now), ...items];
   }, [a, g, state, now, extra, pane]);
-  return { queries, all, now, rpc };
+  return { queries, all, now, rpc, state };
 }
 function useBadge() {
   useEffect(() => {
@@ -336,7 +337,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, now, rpc } = useInbox();
+  const { queries, all, now, rpc, state } = useInbox();
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -357,6 +358,14 @@ function useView() {
     () => filterRows(all, tab, source, priority, received, sort, now),
     [all, tab, source, priority, received, sort, now],
   );
+  // Local moves are available before either source returns its rows.
+  const visibleTabs = useMemo<readonly Tab[]>(() => {
+    for (const key in state) {
+      if (effectiveTab(state[key], now) === "Later") return tabs;
+    }
+    return tabs.filter((t) => t !== "Later");
+  }, [state, now]);
+  if (tab === "Later" && !visibleTabs.includes(tab)) setTab("Needs you");
   const show = useCallback((key: string) => {
     setFocus(key);
     open(true);
@@ -425,6 +434,7 @@ function useView() {
     current,
     index,
     active,
+    visibleTabs,
     show,
     toggle,
     reset,
@@ -566,6 +576,7 @@ function useKeys(view: View, actions: Actions) {
     list,
     select,
     reset,
+    visibleTabs,
     undo,
     setSource,
     setPriority,
@@ -616,7 +627,7 @@ function useKeys(view: View, actions: Actions) {
     if (timestamp() > prefix.current) return false;
     prefix.current = 0;
     const dest = tabs[["i", "p", "l", "e"].indexOf(k)];
-    if (!dest) return false;
+    if (!dest || !visibleTabs.includes(dest)) return false;
     reset();
     setTab(dest);
     return true;
@@ -630,8 +641,8 @@ function useKeys(view: View, actions: Actions) {
       else select([]);
     } else if (k === "tab" && !detail && !menu && e.target === root.current) {
       reset();
-      const n = tabs.length;
-      setTab(tabs[(tabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + n) % n]!);
+      const n = visibleTabs.length;
+      setTab(visibleTabs[(visibleTabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + n) % n]!);
     } else if (k === "u" || k === "z") restore();
     else return undefined;
     return true;
@@ -961,7 +972,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
     <>
       <nav className="mb-1 flex shrink-0 flex-col justify-between gap-1 border-b border-border py-1 @3xl:flex-row @3xl:items-center">
         <header className="flex min-h-11 min-w-0 items-center md:gap-1">
-          {tabs.map((t) => (
+          {view.visibleTabs.map((t) => (
             <Button
               key={t}
               className="relative min-w-0 shrink! gap-0.5! bg-transparent! px-0.5! md:gap-1! text-muted-foreground hover:text-foreground aria-pressed:text-foreground md:px-2!"

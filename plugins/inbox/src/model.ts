@@ -14,17 +14,21 @@ export type Change = {
 };
 export type State = Record<string, Change>;
 export type Row = Item & { source: Provider; key: string; tab: Tab; priority: string } & Change;
+export function effectiveTab(change: Change | undefined, now: number): Tab {
+  if (change?.tab === "Later" && now >= (change.moved ?? 0) + 86400000) return "Needs you";
+  return change?.tab ?? "Needs you";
+}
+
 export function rows(source: Provider, items: Item[], state: State, now: number): Row[] {
   return items.map((item) => {
     const key = source + ":" + item.id;
     const change = state[key];
-    const expired = change?.tab === "Later" && now >= (change.moved ?? 0) + 86400000;
     return {
       ...item,
       ...change,
       source,
       key,
-      tab: expired ? "Needs you" : (change?.tab ?? "Needs you"),
+      tab: effectiveTab(change, now),
       priority: change?.priority ?? "Medium",
     };
   });
