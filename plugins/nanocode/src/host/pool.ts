@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { localPath, localSignature, signatureHeader } from "../shared/local-pool.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -21,7 +24,29 @@ export interface PoolClient {
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
 
+// BB stores bridge-data and server files under the same plugin directory
+// only on the server machine. Enrolled machines use BB's authenticated proxy.
+function localSigningKey(dataDir: string | undefined, ticket: string) {
+  const id = ticket.split(".")[0];
+  if (!dataDir || !id || !/^[a-f0-9]{32}$/.test(id)) return;
+  try {
+    return readFileSync(join(dataDir, "..", "files", "pool-" + id));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return;
+  }
+}
+
+function protocolHeaders(req: IncomingMessage) {
+  const incoming = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (typeof value === "string") incoming.set(name, value);
+  }
+  return modelHeaders(incoming);
+}
+
 interface Turn {
+  dataDir?: string;
   options: BridgeExecutionOptions;
   model: string;
   threadId: string;
@@ -43,6 +68,7 @@ function listModels(model: string) {
 // single-run key. This listener lives exactly as long as the MCP listener.
 export function poolClient({
   options,
+  dataDir,
   model,
   env,
   threadId,
@@ -64,6 +90,8 @@ export function poolClient({
     !url.pathname.endsWith(poolPath)
   )
     throw new Error("Missing the BB Account Pooler route. Check the machine connection and retry.");
+  const localKey = localSigningKey(dataDir, ticket);
+  const endpointBase = url.href + (localKey ? localPath : "");
   const key = randomBytes(32).toString("hex");
   return {
     connect(port) {
@@ -106,13 +134,11 @@ export function poolClient({
       }
       const closed = new AbortController();
       res.once("close", () => closed.abort());
-      const incoming = new Headers();
-      for (const [name, value] of Object.entries(req.headers)) {
-        if (typeof value === "string") incoming.set(name, value);
-      }
-      const headers = modelHeaders(incoming);
+      const headers = protocolHeaders(req);
       headers.set(threadHeader, threadId);
       headers.set(ticketHeader, ticket);
+      if (localKey)
+        headers.set(signatureHeader, localSignature(localKey, route.path, ticket, threadId));
       const body = Readable.toWeb(req);
       if (!(body instanceof ReadableStream)) throw new Error("Invalid Nanocode request stream.");
       const init = {
@@ -124,7 +150,7 @@ export function poolClient({
         signal: AbortSignal.any([closed.signal, signal, AbortSignal.timeout(30 * 60 * 1000)]),
       } as const;
       try {
-        const reply = await fetch(url.href + route.path, init);
+        const reply = await fetch(endpointBase + route.path, init);
         res.writeHead(reply.status, Object.fromEntries(replyHeaders(reply.headers)));
         if (reply.body) await pipeline(reply.body, res);
         else res.end();

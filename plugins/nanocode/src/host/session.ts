@@ -217,7 +217,14 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
     try {
       if (Buffer.byteLength(text) > 10 * 1024 * 1024)
         throw new Error("Nanocode accepts up to 10 MiB of text. Attach larger content as a file.");
-      const pool = poolClient({ options, model: selected, env, threadId, signal });
+      const pool = poolClient({
+        options,
+        dataDir: services.dataDir,
+        model: selected,
+        env,
+        threadId,
+        signal,
+      });
       cleanup = await services.relay.prepare(
         ctx,
         services.tempDir,

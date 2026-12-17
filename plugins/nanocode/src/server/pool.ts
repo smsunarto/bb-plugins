@@ -1,4 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { localPath, localSignature, signatureHeader } from "../shared/local-pool.ts";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -29,7 +32,15 @@ function unavailable(message: string, status = 424) {
 // Bind the daemon's request to a single Nanocode thread on the machine
 // identified by BB. The bridge keeps this proof out of child environments.
 // A reload invalidates all proofs. Every new turn gets a fresh expiry.
-function permits() {
+function permits(bb: BbPluginApi) {
+  // A co-located bridge can prove it shares this plugin's private directory.
+  // Never contribute this key to a thread or send it through the CLI.
+  const id = randomBytes(16).toString("hex");
+  const localKey = randomBytes(32);
+  let file: string | undefined;
+  bb.onDispose(() => {
+    if (file) rmSync(file, { force: true });
+  });
   const key = randomBytes(32);
   const sign = (host: string, thread: string, until: string) =>
     createHmac("sha256", key)
@@ -38,15 +49,31 @@ function permits() {
   return {
     issue(host: string, thread: string) {
       const until = String(Date.now() + 24 * 60 * 60 * 1000);
-      return until + "." + sign(host, thread, until);
+      if (!file) {
+        const path = join(bb.storage.experimental_directory(), "pool-" + id);
+        writeFileSync(path, localKey, { mode: 0o600, flag: "wx" });
+        file = path;
+      }
+      return [id, host, until, sign(host, thread, until)].join(".");
+    },
+    localHost(path: string, headers: Headers) {
+      const ticket = headers.get(ticketHeader);
+      const thread = headers.get(threadHeader);
+      const signature = headers.get(signatureHeader);
+      if (!ticket || !thread || signature?.length !== 64) return null;
+      const expected = localSignature(localKey, path, ticket, thread);
+      const actual = Buffer.from(signature);
+      return actual.length === 64 && timingSafeEqual(Buffer.from(expected), actual)
+        ? (ticket.split(".")[1] ?? null)
+        : null;
     },
     valid(host: string | null, headers: Headers) {
       const thread = headers.get(threadHeader);
       const value = headers.get(ticketHeader);
       if (!host || !thread || !value) return false;
-      const [until, signature] = value.split(".");
+      const [, , until, signature] = value.split(".");
       if (!until || !signature || Number(until) <= Date.now()) return false;
-      const expected = Buffer.from(until + "." + sign(host, thread, until));
+      const expected = Buffer.from([id, host, until, sign(host, thread, until)].join("."));
       const received = Buffer.from(value);
       return received.length === expected.length && timingSafeEqual(received, expected);
     },
@@ -106,7 +133,7 @@ export function registerPool(bb: BbPluginApi) {
         "Route Codex and Claude through BB’s Account Pooler. If the pool is unavailable, the turn stops. Gemini uses its existing connection.",
     },
   });
-  const proof = permits();
+  const proof = permits(bb);
   // A status check resolves the same two routes as a turn. Expose only
   // availability, never the response object or the hub credentials.
   async function status(signal?: AbortSignal) {
@@ -168,29 +195,43 @@ export function registerPool(bb: BbPluginApi) {
     ];
   });
   for (const route of Object.values(routes)) {
+    const handle = async (request: Request, host: string | null) => {
+      if (request.headers.has("origin") || !proof.valid(host, request.headers))
+        return unavailable("Account Pooler requires a current Nanocode thread.", 403);
+      if (!(await settings.get()).accountPool)
+        return unavailable("Account Pooler is disabled for Nanocode.");
+      try {
+        return await forward(bb, request, route);
+      } catch {
+        return unavailable("Cannot reach BB’s Account Pooler. Check the plugin and retry.");
+      }
+    };
     bb.http.route(
       "POST",
       route.path,
-      async (context) => {
-        const request = context.req.raw;
+      (context) => {
         const caller = bb.http.experimental_caller(context);
-        const host =
+        return handle(
+          context.req.raw,
           caller.kind === "owner"
             ? caller.serverHostId
             : caller.kind === "machine"
               ? caller.hostId
-              : null;
-        if (request.headers.has("origin") || !proof.valid(host, request.headers))
-          return unavailable("Account Pooler requires a current Nanocode thread.", 403);
-        if (!(await settings.get()).accountPool)
-          return unavailable("Account Pooler is disabled for Nanocode.");
-        try {
-          return await forward(bb, request, route);
-        } catch {
-          return unavailable("Cannot reach BB’s Account Pooler. Check the plugin and retry.");
-        }
+              : null,
+        );
       },
       { auth: "local" },
+    );
+    // The same-machine BB_SERVER_URL has no machine proxy to sign requests.
+    // Authenticate this webhook with both a local signature and a thread grant.
+    bb.http.route(
+      "POST",
+      localPath + route.path,
+      (context) => {
+        const request = context.req.raw;
+        return handle(request, proof.localHost(route.path, request.headers));
+      },
+      { auth: "none" },
     );
   }
 }

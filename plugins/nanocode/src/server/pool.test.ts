@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { localPath, localSignature, signatureHeader } from "../shared/local-pool.ts";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { test, type TestContext } from "node:test";
 import { createFakePluginHost, type FakeSdkOverrides } from "@get-bb/plugin-sdk/testing";
@@ -20,7 +23,7 @@ function setup(t: TestContext, loopbackBaseUrl?: string, sdk?: FakeSdkOverrides)
   const { bb, harness } = createFakePluginHost({ pluginId: "nanocode", loopbackBaseUrl, sdk });
   t.after(() => harness.lifecycle.dispose());
   nanocode(bb);
-  return harness;
+  return { ...harness, files: () => bb.storage.experimental_directory() };
 }
 
 async function enabled(harness: ReturnType<typeof setup>) {
@@ -137,6 +140,41 @@ test("grants are bound to this host, thread and plugin load, and stop working wh
   assert.equal(off.status, 424);
   assert.match(await off.text(), /disabled/);
   assert.equal(harness.sdk.callsTo("plugins.callRpc").length, 0);
+});
+
+test("the same-machine webhook requires both the local signature and a current thread grant", async (t) => {
+  const harness = setup(t);
+  const headers = await enabled(harness);
+  const ticket = headers[ticketHeader];
+  const key = readFileSync(join(harness.files(), "pool-" + ticket.split(".")[0]));
+  const path = routes.claude.path;
+  const signed = {
+    ...headers,
+    [signatureHeader]: localSignature(key, path, ticket, context.threadId),
+  };
+  const post = (values: Record<string, string>, endpoint: string = path) =>
+    harness.behavior.fetchHttp("POST", localPath + endpoint, {
+      headers: values,
+      experimental_caller: { kind: "other" },
+    });
+  harness.sdk.stub("plugins.callRpc", () => ({ kind: "unavailable" }));
+  assert.equal((await post(headers)).status, 403);
+  assert.equal((await post(signed, routes.codex.path)).status, 403);
+  assert.equal((await post({ ...signed, origin: "http://localhost" })).status, 403);
+  const other = "thr_other";
+  assert.equal(
+    (
+      await post({
+        ...signed,
+        [threadHeader]: other,
+        [signatureHeader]: localSignature(key, path, ticket, other),
+      })
+    ).status,
+    403,
+  );
+  assert.equal(harness.sdk.callsTo("plugins.callRpc").length, 0);
+  assert.equal((await post(signed)).status, 424);
+  assert.equal(harness.sdk.callsTo("plugins.callRpc").length, 1);
 });
 
 test("route refusals, disabled accounts and non-local destinations fail without leaking details", async (t) => {
