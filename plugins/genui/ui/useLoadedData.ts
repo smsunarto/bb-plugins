@@ -35,7 +35,7 @@ function useLoaders(scope: FileScope): Loaders {
         threadId === null
           ? (path, raw) => rpc.call("gallery_data", { path, raw })
           : (path, raw) => rpc.call("load_data", { threadId, path, raw }),
-      image: (src, intent) => (/^https:\/\//i.test(src) ? rpc.call("web_image", { url: src, intent }) : file(src)),
+      image: (src, intent) => (/^https:\/\//i.test(src) ? rpc.call("web_image", intent ? { url: src, intent } : { url: src }) : file(src)),
     };
   }, [rpc, threadId]);
 }
@@ -99,18 +99,11 @@ export function useLoadedData(scope: FileScope, program: Program | null): Readon
   return data;
 }
 
-/**
- * Images already read in this page, by block and src, as the data URLs the
- * backend returned: a block BB's timeline remounts (scrolled back to, or its
- * thread opened again) shows them on its first frame instead of a
- * placeholder that grows when they arrive, and tabs and re-renders don't
- * refetch them. Per block, so a later reply showing a file rewritten at the
- * same path reads it afresh, while an old reply keeps what it showed.
- * Failures are not kept, so a file written later still loads, nor pictures
- * the browser couldn't decode (`forget`). Bounded by
- * the characters held (a data URL can be several MB), most recently used kept.
- */
-const IMAGES = new Map<string, { readonly pending: Promise<ImageUrl>; read: ImageUrl | null }>();
+/** Inline web images are shared by URL. Local files stay scoped to their block
+ * because a later reply may have rewritten the file. Keep successful reads
+ * in LRU order so remounts can render immediately. */
+interface ImageEntry { readonly pending: Promise<ImageUrl>; read: ImageUrl | null }
+const IMAGES = new Map<string, ImageEntry>();
 const MAX_IMAGE_CHARS = 64 * 1024 * 1024;
 let imageChars = 0;
 
@@ -127,22 +120,16 @@ function trimImages(): void {
 /** Natural sizes pictures decoded at, by block and src, kept across pages (reservedHeight.ts). */
 const imageSizes = persistedStore("bb.genui.image-sizes", 1000);
 
-/**
- * Reads images (thread or gallery files, https URLs) as data URLs, once per
- * page for the block `block` (its state key; the gallery shares one), and
- * remembers their natural sizes: with both, an Image remounted in this page
- * shows its picture at once, and one opened on a fresh page holds its final
- * size while the picture is read (see `ImageLoader`).
- */
+/** Keep measured sizes across pages for the first frame of a cold load. */
 export function useImageLoader(scope: FileScope, block: string | null = null, initialSizes?: Readonly<Record<string, ImageSize>>): ImageLoader {
   const loaders = useLoaders(scope);
   const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
   return useMemo(() => {
-    const imageKey = (src: string, intent?: "viewer-original") => `${intent ?? "inline"}|${scopeKey}|${src}`;
+    const imageKey = (src: string) => /^https:\/\//i.test(src) ? src : `${scopeKey}|${src}`;
     const load = (src: string, intent?: "viewer-original"): Promise<ImageUrl> => {
-      const key = imageKey(src, intent);
+      const key = imageKey(src);
       const cached = IMAGES.get(key);
-      if (cached !== undefined) {
+      if (cached && (!intent || cached.read)) {
         // Most recently used last, so the oldest unused image goes first.
         IMAGES.delete(key);
         IMAGES.set(key, cached);
@@ -152,14 +139,14 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
         (loaded): ImageUrl => (loaded.ok ? { ok: true, url: loaded.dataUrl } : loaded),
         (cause: unknown): ImageUrl => ({ ok: false, error: cause instanceof Error ? cause.message : String(cause) }),
       );
-      const entry: { readonly pending: Promise<ImageUrl>; read: ImageUrl | null } = { pending, read: null };
+      // Only inline-sized results belong in the page memo. The server shares
+      // original bytes by URL and applies each caller's limit on read.
+      if (intent) return pending;
+      const entry: ImageEntry = { pending, read: null };
       IMAGES.set(key, entry);
       void pending.then((image) => {
         if (IMAGES.get(key) !== entry) return;
-        if (!image.ok) {
-          IMAGES.delete(key);
-          return;
-        }
+        if (!image.ok) return void IMAGES.delete(key);
         entry.read = image;
         imageChars += image.url.length;
         trimImages();
@@ -167,7 +154,7 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
       return pending;
     };
     return Object.assign(load, {
-      peek: (src: string, intent?: "viewer-original") => IMAGES.get(imageKey(src, intent))?.read ?? null,
+      peek: (src: string) => IMAGES.get(imageKey(src))?.read ?? null,
       size: (src: string): ImageSize | null => {
         const entry = imageSizes.store().entry(`${scopeKey}|${src}`);
         if (entry !== null) return { width: entry[0], height: entry[1] };

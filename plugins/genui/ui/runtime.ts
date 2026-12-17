@@ -27,7 +27,7 @@ export interface ImageSize {
 export interface ImageLoader {
   (src: string, intent?: "viewer-original"): Promise<ImageUrl>;
   /** `src` as this page already read it; null when it hasn't (yet). */
-  peek(src: string, intent?: "viewer-original"): ImageUrl | null;
+  peek(src: string): ImageUrl | null;
   /** The natural size `src` last decoded at, in this page or an earlier one; null when it never did. */
   size(src: string): ImageSize | null;
   /** Remembers the natural size `src` decoded at, for `size`. */

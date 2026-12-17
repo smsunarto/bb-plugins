@@ -27,7 +27,7 @@ it.each(["upload.wikimedia.org", "example.com"])("inline 6 MiB %s", async (host)
   expect(viewer.ok).toBe(host === "upload.wikimedia.org");
   if (viewer.ok) {
     expect(WebCache.prototype.put).toHaveBeenCalledWith(
-      "original:" + url,
+      "img:" + url,
       expect.any(Buffer),
       expect.any(String),
       expect.any(Number),

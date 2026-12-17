@@ -160,23 +160,30 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
 
   async function image(input: string, intent?: "viewer-original"): Promise<WebImage> {
     if (!(await enabled())) return OFF;
-    let url: string;
-    try {
-      url = new URL(input).href;
-    } catch {
-      return { ok: false, error: "not a valid URL" };
+    const parsed = URL.parse(input);
+    if (!parsed) return { ok: false, error: "not a valid URL" };
+    let url = parsed.href;
+    if (intent && parsed.origin === "https://commons.wikimedia.org") {
+      const key = `metadata:${url}`;
+      const original = await once(key, async () => {
+        const hit = cached(key);
+        const saved = hit && metaOf(hit).originalUrl;
+        if (typeof saved === "string" && !hit?.expired) return saved;
+        const found = await legacyOriginal(parsed, (path) => api(() => safeGet(path, jsonRequest)));
+        if (found) store(() => cache.put(key, Buffer.alloc(0), JSON.stringify({ originalUrl: found }), FOUND_TTL_MS));
+        return found ?? (typeof saved === "string" ? saved : null);
+      });
+      if (!original) return { ok: false, error: "Original photo metadata unavailable" };
+      url = original;
     }
-    const key = intent ? `original:${url}` : `img:${url}`;
-    return once(key, async (): Promise<WebImage> => {
+    // Share stored bytes, but never await a fetch with a different limit.
+    const key = `img:${url}`;
+    const maxBytes = imageByteLimit(url, intent);
+    return once(`${maxBytes}:${key}`, async (): Promise<WebImage> => {
       const hit = cached(key);
-      const hitMime = hit === null || (!intent && hit.body.length > MAX_REMOTE_IMAGE_BYTES) ? null : metaOf(hit).mime;
-      if (hit !== null && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
-      if (intent && url.startsWith("https://commons.wikimedia.org/")) {
-        const original = await legacyOriginal(new URL(url), (path) => api(() => safeGet(path, jsonRequest)));
-        if (!original) return { ok: false, error: "Original photo metadata unavailable" };
-        url = original;
-      }
-      const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes: imageByteLimit(url, intent) }));
+      const hitMime = hit && hit.body.length <= maxBytes ? metaOf(hit).mime : null;
+      if (hit && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
+      const fetched = await images(() => safeGet(url, { ...imageRequest, maxBytes }));
       if (!fetched.ok) {
         // A stale copy beats an error when the origin is down.
         return hit !== null && typeof hitMime === "string" ? { ok: true, dataUrl: dataUrl(hitMime, hit.body) } : fetched;
