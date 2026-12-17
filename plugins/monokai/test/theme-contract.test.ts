@@ -58,6 +58,23 @@ describe("bb Monokai stylesheet guardrails", () => {
     expect(hovered).toBeCloseTo(alpha(roleValues["layer.active"]), 2);
   });
 
+  test("keeps assistant media in prose while allowing tables to use spare pane width", () => {
+    const rules = styleRules(theme);
+    const column = '.dark [data-message-column="assistant"]';
+    const block = (fit: string) =>
+      rules.find((rule) => rule.selector === `${column} [data-wide-block="${fit}"]`)?.body;
+    // WideBlock sets its measured limit inline, including after panel resizes.
+    expect(block("fill")).toContain("--md-wide-block-max: 100% !important");
+    expect(block("content")).toContain(
+      "max-inline-size: max(100%, var(--monokai-thread-width) - (100cqw - 100%) / 2)",
+    );
+    expect(
+      rules.find(
+        (rule) => rule.selector === ".dark [data-thread-window] [data-page-scroll-viewport]",
+      )?.body,
+    ).toContain("--monokai-thread-width: 100cqw");
+  });
+
   test("leaves bb's scroll floor container unpadded", () => {
     // bb sizes the timeline's scroll floor to its container's full height, so
     // block padding there adds scroll past the stream and lifts the composer.

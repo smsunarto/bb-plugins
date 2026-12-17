@@ -3665,6 +3665,31 @@ diffs-container {
   font-style: normal;
 }
 
+/* Fill blocks (inline-vis and GenUI apps) size their own media. Limit bb's
+ * inline width and matching negative end margin together, even when its
+ * inline measurement still reflects the previous panel size. */
+.dark [data-message-column="assistant"] [data-wide-block="fill"] {
+  --md-wide-block-max: 100% !important;
+}
+
+/* Tables can use the space to the right of the prose. Resolve the pane
+ * width before entering bb's narrower page container, which can reserve
+ * room for the project card. The centered prose starts halfway through
+ * the page's spare width. Keep bb's own limit when it's smaller. */
+@property --monokai-thread-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.dark [data-thread-window] [data-page-scroll-viewport] {
+  --monokai-thread-width: 100cqw;
+}
+
+.dark [data-message-column="assistant"] [data-wide-block="content"] {
+  max-inline-size: max(100%, var(--monokai-thread-width) - (100cqw - 100%) / 2);
+}
+
 /* A table's breakout wrapper takes the block gap. The start-offset variables
  * above put the table at the column edge: bb 0.51 marks the wrapper only by
  * its inline style; 0.52 renders it as a [data-wide-block]. */
