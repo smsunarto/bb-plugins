@@ -244,6 +244,7 @@ export async function dispatchRound(
       fail("Remote: none requires the Review checkout to run on the server host");
     return { ...old, hostId };
   }
+  if (old?.finalRound) refuseWith("final round cannot advance", "bb captain ask");
   const briefTarget = parseBriefTargetBranch(task.description);
   if (baseline && briefTarget && baseline !== briefTarget) fail("baseline disagrees with target");
   const { scope } = await resolveScope(
@@ -304,16 +305,52 @@ function hasReviewedHead(round: Round, report: ReturnType<Deps["store"]["latestR
   );
 }
 
+type Rescope = { reason: string; afterAsk: string | undefined };
+
+function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afterAsk }: Rescope) {
+  if (afterAsk === undefined) {
+    if (round.finalRound) refuseWith("final round cannot advance", "bb captain ask");
+    return reason;
+  }
+  if (!round.finalRound) fail("--after-ask requires a final round");
+  const ask = deps.store.ask(afterAsk);
+  if (
+    !ask ||
+    ask.captainId !== round.captainId ||
+    (ask.issueId ?? ask.taskKey) !== deps.store.taskRef(task) ||
+    ask.kind !== "decision" ||
+    ask.answeredBy !== "user" ||
+    ask.dismissedAt !== null ||
+    ask.answer !== "Fix & check" ||
+    ask.answeredAt === null ||
+    ask.answeredAt <= round.updatedAt
+  )
+    refuseWith(
+      "invalid final round approval",
+      "bb captain ask --task " + task.key + " with a fresh Fix & check decision",
+    );
+  return `After ${afterAsk}: ${reason}`;
+}
+
+function sameScope(round: Round, scope: Scope) {
+  return (
+    round.currentSha === scope.currentSha &&
+    round.baseRef === scope.baseRef &&
+    round.baseSha === scope.baseSha
+  );
+}
+
 /** Plan a recheck without committing it. A failed send leaves the last delivered scope intact. */
 export async function advanceRound(
   deps: Deps,
   captain: Captain,
   task: TasksTask,
   round: Round,
-  reason?: string,
+  rescope?: Rescope,
   final = false,
   reads = scopeReads(deps, captain),
 ): Promise<Round> {
+  const reason = rescope ? rescopeReason(deps, task, round, rescope) : null;
   if (isLocalReview(task)) await checkReviewerHost(deps, round);
   const { scope } = await resolveScope(
     deps,
@@ -328,14 +365,12 @@ export async function advanceRound(
   if (!reason) checkBase(round, scope, task.key);
   const report = deps.store.latestReviewReport(captain.threadId, task.id, round.reviewerThreadId);
   const reportFloor = report?.id ?? 0;
-  const same =
-    round.currentSha === scope.currentSha &&
-    round.baseRef === scope.baseRef &&
-    round.baseSha === scope.baseSha;
-  // An identical rescope or a delivery retry keeps the original delta.
-  if (same && (reason || reportFloor === round.reportFloor))
-    return final && !round.finalRound ? { ...round, finalRound: true } : round;
-  if (round.finalRound) refuseWith("final round cannot advance", "bb captain ask");
+  // An explicit approval starts a new review even if the head and base stayed put.
+  if (rescope?.afterAsk === undefined) {
+    if (sameScope(round, scope) && (reason || reportFloor === round.reportFloor))
+      return final && !round.finalRound ? { ...round, finalRound: true } : round;
+    if (round.finalRound) refuseWith("final round cannot advance", "bb captain ask");
+  }
   const reviewed = hasReviewedHead(round, report);
   return {
     ...round,
@@ -348,7 +383,7 @@ export async function advanceRound(
     sourceReportToken: null,
     sourceReportCommentId: null,
     reportFloor,
-    rescopeReason: reason ?? null,
+    rescopeReason: reason,
   };
 }
 

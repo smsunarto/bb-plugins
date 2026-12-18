@@ -92,6 +92,15 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
     positionals: [TASK_KEY_POSITIONAL],
     options: {
       issue: ISSUE_OPTION,
+      ...(action === "rescope"
+        ? {
+            "after-ask": {
+              type: "string" as const,
+              description:
+                "Task decision ID answered Fix & check by the user after the final round update",
+            },
+          }
+        : {}),
       reason: { type: "string", description: "Reason to rescope" },
       head: { type: "string", description: "Reviewed SHA for this update" },
       data: {
@@ -111,8 +120,10 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
           if (action === "rescope") {
             const reason = options.reason?.trim();
             if (!reason) refuseWith("missing rescope reason", "pass --reason");
-            const next = await advanceRound(deps, captain, t, r, reason);
-            r = next;
+            r = await advanceRound(deps, captain, t, r, {
+              reason,
+              afterAsk: options["after-ask"]?.toString(),
+            });
           } else if (action === "update") {
             if (options.head?.toLowerCase() !== r.currentSha)
               refuseWith("review head mismatch", "pass --head " + r.currentSha);

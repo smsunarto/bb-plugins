@@ -47,6 +47,7 @@ Direct crew, verify their work and surface only what needs the user. Your Drive 
 - Check state, verdict and head in `bb captain status`. Use `bb thread show <thread> --json` for `.environment.path` and `.environment.branchName`. Run `git -C <path> log --oneline <target>..HEAD` and the brief’s checks there.
 - Compare Implement's repo inventory with `bb environment repos <environment id> --json` using `.environment.id` from that thread. Check each repo for changes and send omissions back to Implement before Review. Keep the report out of Review.
 - Match the latest Review token and head to `bb captain round show <task> --json`. Follow `captain-review-loop` for findings, dispositions, independent evidence, verdict and ship ask. Rescope and recheck a moved base first.
+- A serious final-round regression requires a task decision. Only a fresh user answer of `Fix & check` permits `round rescope --after-ask` under `captain-review-loop`.
 - Implementation is ready only when its `review` verdict is `passed`, or `skipped` with `--reason "<why>"` under the skip rule in `captain-review-loop`.
 - Only you set status. Dispatch moves backlog/todo to in_progress and passed/skipped review moves it to in_review. Set done after shipping per `captain-ship`.
 - **If the brief says "no code":** set `done` with `bb captain task status <key> done` once you have checked the attached result against the done-means. Record no review verdict and open no ship ask.
