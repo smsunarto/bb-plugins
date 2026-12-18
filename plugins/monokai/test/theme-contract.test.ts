@@ -68,6 +68,18 @@ describe("bb Monokai stylesheet guardrails", () => {
     expect(overrides[0]?.body).toContain("--md-wide-block-max: 100% !important");
   });
 
+  /* workaround:monokai/lazy-work-image begin */
+  test("reserves space for lazy work previews without resizing other zoom images", () => {
+    const previews = styleRules(theme).filter(
+      ({ selector, body }) => selector.includes("img") && body.includes("aspect-ratio:"),
+    );
+    expect(previews.map(({ selector }) => selector)).toEqual([
+      '.dark button[aria-label^="Open image preview: "] > img[loading="lazy"]',
+    ]);
+    expect(previews[0]?.body).toContain("aspect-ratio: 3 / 2");
+  });
+  /* workaround:monokai/lazy-work-image end */
+
   test("leaves bb's scroll floor container unpadded", () => {
     // bb sizes the timeline's scroll floor to its container's full height, so
     // block padding there adds scroll past the stream and lifts the composer.

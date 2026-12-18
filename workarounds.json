@@ -2,6 +2,18 @@
   "$comment": "Plugin code that compensates for a bb defect. `bun scripts/workarounds.ts check` probes the installed bb; `remove <id>` deletes an entry's files and marked blocks. See AGENTS.md, bb workarounds.",
   "workarounds": [
     {
+      "id": "monokai/lazy-work-image",
+      "defect": "ImageWorkRowBody gives its lazy image no height before decode. WebKit can leave an expanded Viewed image row at zero height indefinitely.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run check && bun run test"],
+      "verify": "In WebKit at 390px and 1920px expand cold JPEG and PNG reads. Check that the images decode and that the next row stays put during loading."
+    },
+    {
       "id": "genui/lazy-markdown-height",
       "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI controls below a Text paragraph jump when that chunk arrives.",
       "verifiedOn": "0.52.0",
