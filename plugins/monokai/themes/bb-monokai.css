@@ -2025,6 +2025,15 @@
   vertical-align: middle;
 }
 
+/* workaround:monokai/lazy-work-image begin */
+/* ImageWorkRowBody has no intrinsic dimensions before decode. WebKit can
+ * leave a zero-height lazy image unloaded indefinitely. Reserve the same
+ * proportions as assistant attachments and let bb's object-contain fit it. */
+.dark button[aria-label^="Open image preview: "] > img[loading="lazy"] {
+  aspect-ratio: 3 / 2;
+}
+/* workaround:monokai/lazy-work-image end */
+
 /* Filled actions use shared ink layers without changing --primary,
  * which continues to own links and mention accents. */
 .dark button.bg-primary,
