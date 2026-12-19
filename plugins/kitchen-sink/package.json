@@ -37,6 +37,7 @@
       }
     },
     "server": "./src/server/server.ts",
+    "host": "./src/host/host.ts",
     "app": "./src/app/app.tsx",
     "skills": [
       "skills"
@@ -45,6 +46,8 @@
   "files": [
     "dist/server.js",
     "dist/server.meta.json",
+    "dist/host.js",
+    "dist/host.meta.json",
     "dist/app.js",
     "dist/app.meta.json",
     "dist/app.css",
@@ -52,6 +55,7 @@
     "README.md",
     "LICENSE",
     "src/server/",
+    "src/host/",
     "src/app/",
     "src/shared/",
     "skills/",

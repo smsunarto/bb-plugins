@@ -8,6 +8,7 @@ import {
   ShareThreadInfoRow,
   WorkspaceRows,
 } from "./thread-details/thread-details.tsx";
+import { DevServersInfoRow } from "./worktree-lifecycle/dev-servers-row.tsx";
 import "./rpiv-todo/style.css";
 import "./timeline-motion/timeline-motion.css";
 import { ThreadActivityProbe } from "./timeline-motion/thread-activity-probe.tsx";
@@ -48,6 +49,12 @@ export default definePluginApp((app) => {
     group: experimental_THREAD_INFO_ROW_GROUPS.environment,
     order: 30,
     component: ScriptsInfoRow,
+  });
+  app.slots.experimental_threadInfoRow({
+    id: "dev-servers",
+    group: experimental_THREAD_INFO_ROW_GROUPS.environment,
+    order: 35,
+    component: DevServersInfoRow,
   });
   app.slots.experimental_threadInfoRow({
     id: "share-thread",

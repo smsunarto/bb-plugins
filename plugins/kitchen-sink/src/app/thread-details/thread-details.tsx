@@ -41,6 +41,7 @@ import {
 } from "../rpc.ts";
 import { MenuItem, MenuLabel, MenuSeparator, RowMenu } from "./rows.tsx";
 import { ScriptDialog, type ScriptDraft } from "./script-dialog.tsx";
+import { DevServersCardRows } from "../worktree-lifecycle/dev-servers-row.tsx";
 
 type CardProps = ExperimentalThreadContextCardProps;
 
@@ -313,26 +314,29 @@ function WorkspaceCardRows({
     <>
       <MachineRow machine={machine} checkout={checkout} threadId={threadId} />
       {checkout ? (
-        <ScriptsRow
-          threadId={threadId}
-          scripts={scriptsState}
-          lastRunId={lastRunId}
-          menuRef={scriptsMenu}
-          checkout={checkout}
-          onRun={(scriptId) => {
-            lastRunByThread.set(threadId, scriptId);
-            setLastRunId(scriptId);
-          }}
-          onEdit={(script) =>
-            setEditorRequest({
-              threadId,
-              projectId,
-              projectName,
-              script,
-              returnFocus: returnFocusFor(threadId, scriptsMenu),
-            })
-          }
-        />
+        <>
+          <ScriptsRow
+            threadId={threadId}
+            scripts={scriptsState}
+            lastRunId={lastRunId}
+            menuRef={scriptsMenu}
+            checkout={checkout}
+            onRun={(scriptId) => {
+              lastRunByThread.set(threadId, scriptId);
+              setLastRunId(scriptId);
+            }}
+            onEdit={(script) =>
+              setEditorRequest({
+                threadId,
+                projectId,
+                projectName,
+                script,
+                returnFocus: returnFocusFor(threadId, scriptsMenu),
+              })
+            }
+          />
+          <DevServersCardRows threadId={threadId} environmentId={checkout.environmentId} />
+        </>
       ) : null}
     </>
   );
@@ -479,10 +483,11 @@ function subscribeLaunches(listener: () => void) {
  */
 function useThreadTerminal(threadId: string, checkout: Checkout | null) {
   const sdk = useSdk();
+  const rpc = useKitchenSinkRpc();
   const navigate = useBbNavigate();
   const pending = useSyncExternalStore(subscribeLaunches, () => launchingThreads.has(threadId));
   const open = async (
-    options: { title?: string; command?: string },
+    options: { title?: string; command?: string; script?: ProjectScript },
     failure: string,
   ): Promise<void> => {
     if (launchingThreads.has(threadId)) return;
@@ -499,7 +504,22 @@ function useThreadTerminal(threadId: string, checkout: Checkout | null) {
         ...(options.title ? { title: options.title } : {}),
         ...(options.command ? { start: { mode: "command", command: options.command } } : {}),
       });
-      if (await navigate.experimental_openTerminal({ terminalId: terminal.id })) return;
+      if (await navigate.experimental_openTerminal({ terminalId: terminal.id })) {
+        if (options.script?.stopOnSettle) {
+          void rpc
+            .call("recordScriptTerminal", {
+              threadId,
+              scriptId: options.script.id,
+              terminalId: terminal.id,
+              stopOnSettle: true,
+            })
+            .catch(() => undefined);
+        }
+        if (options.script?.autoOpenPreview && options.script.previewUrl) {
+          navigate.openUrl(options.script.previewUrl);
+        }
+        return;
+      }
       // A script nobody can see should not keep running.
       await sdk.terminals.close({ terminalId: terminal.id, mode: "force" }).catch(() => undefined);
       toast.error("This view has no terminal panel.", {
@@ -644,7 +664,7 @@ function ScriptsInfoRowBody({
     lastRunByThread.set(threadId, script.id);
     setLastRunId(script.id);
     void terminal.open(
-      { title: script.name, command: script.command },
+      { title: script.name, command: script.command, script },
       `Could not run ${script.name}`,
     );
   };
@@ -828,7 +848,7 @@ function ScriptsRow({
   const run = (script: ProjectScript) => {
     onRun(script.id);
     void terminal.open(
-      { title: script.name, command: script.command },
+      { title: script.name, command: script.command, script },
       `Could not run ${script.name}`,
     );
   };

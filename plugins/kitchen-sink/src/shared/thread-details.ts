@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { previewUrlSchema } from "./worktree-lifecycle.ts";
 
 /** The most scripts one project keeps; the card lists every one in its menu. */
 export const MAX_PROJECT_SCRIPTS = 20;
@@ -8,10 +9,26 @@ export const projectScriptSchema = z.strictObject({
   id: z.string().min(1).max(64),
   name: z.string().trim().min(1).max(80),
   command: z.string().trim().min(1).max(4000),
+  runOnWorktreeCreate: z.boolean().optional(),
+  async: z.boolean().optional(),
+  stopOnSettle: z.boolean().optional(),
+  runOnSettle: z.boolean().optional(),
+  previewUrl: previewUrlSchema.optional(),
+  autoOpenPreview: z.boolean().optional(),
+  /** Present on scripts inherited directly from repo-root `t3.json` without a saved override. */
+  source: z.literal("t3.json").optional(),
 });
 export type ProjectScript = z.output<typeof projectScriptSchema>;
 
-export const projectScriptsInputSchema = z.strictObject({ projectId: z.string().min(1).max(200) });
+/** `runOnWorktreeCreate` scripts default to async execution unless `async: false` is explicit. */
+export function isAsyncWorktreeCreate(script: Pick<ProjectScript, "async">): boolean {
+  return script.async ?? true;
+}
+
+export const projectScriptsInputSchema = z.strictObject({
+  projectId: z.string().min(1).max(200),
+  environmentId: z.string().min(1).max(200).optional(),
+});
 export const projectScriptsOutputSchema = z.strictObject({
   scripts: z.array(projectScriptSchema).max(MAX_PROJECT_SCRIPTS),
 });

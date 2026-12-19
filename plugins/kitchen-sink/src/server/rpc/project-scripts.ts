@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { readProjectScripts } from "../lib/project-scripts.ts";
+import { readResolvedProjectScripts } from "../lib/project-scripts.ts";
 import type { KitchenSinkContext } from "../lib/context.ts";
 import {
   projectScriptsInputSchema,
@@ -7,7 +7,8 @@ import {
 } from "../../shared/thread-details.ts";
 
 export const projectScriptsContract = {
-  experimental_description: "List the project scripts the thread details card runs.",
+  experimental_description:
+    "List the project scripts the thread details card runs, merging saved overrides over repo-root t3.json defaults.",
   input: projectScriptsInputSchema,
   output: projectScriptsOutputSchema,
 };
@@ -15,7 +16,7 @@ export const projectScriptsContract = {
 /** A project's scripts, shared by every client, as the thread details card lists them. */
 export async function projectScripts(
   { bb }: KitchenSinkContext,
-  { projectId }: z.output<typeof projectScriptsContract.input>,
+  { projectId, environmentId }: z.output<typeof projectScriptsContract.input>,
 ): Promise<z.input<typeof projectScriptsContract.output>> {
-  return { scripts: await readProjectScripts(bb, projectId) };
+  return { scripts: await readResolvedProjectScripts(bb, projectId, { environmentId }) };
 }

@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 
-import type { ProjectScript } from "../../shared/thread-details.ts";
+import { isAsyncWorktreeCreate, type ProjectScript } from "../../shared/thread-details.ts";
 import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,
@@ -15,8 +15,13 @@ import { Field, FieldLabel } from "@bb-plugins/ui/field";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Input } from "@bb-plugins/ui/input";
 import { Textarea } from "@bb-plugins/ui/textarea";
+import {
+  isPreviewUrlValidOrEmpty,
+  ScriptLifecycleFields,
+  type ScriptLifecycleDraftState,
+} from "../worktree-lifecycle/lifecycle-fields.tsx";
 
-export type ScriptDraft = Pick<ProjectScript, "name" | "command">;
+export type ScriptDraft = Omit<ProjectScript, "id" | "source">;
 
 type DiscardTrigger = "escape" | "outside";
 
@@ -38,11 +43,76 @@ function useDiscardGuard(dirty: boolean) {
 }
 
 /** The line above the buttons: how to discard once armed, else why Save is disabled. */
-function dialogHint(armedBy: DiscardTrigger | null, valid: boolean, isCoarse: boolean) {
+function dialogHint(
+  armedBy: DiscardTrigger | null,
+  hasNameAndCommand: boolean,
+  previewUrlValid: boolean,
+  isCoarse: boolean,
+) {
   if (armedBy === "escape") return "Press Esc again to discard your changes.";
   if (armedBy === "outside")
     return `${isCoarse ? "Tap" : "Click"} outside again to discard your changes.`;
-  return valid ? null : "Enter a name and a command to save.";
+  if (!hasNameAndCommand) return "Enter a name and a command to save.";
+  if (!previewUrlValid) return "Preview URL must start with http:// or https://.";
+  return null;
+}
+
+function initialLifecycle(script: ProjectScript | null): ScriptLifecycleDraftState {
+  return {
+    runOnWorktreeCreate: script?.runOnWorktreeCreate === true,
+    async: isAsyncWorktreeCreate({ async: script?.async }),
+    stopOnSettle: script?.stopOnSettle === true,
+    runOnSettle: script?.runOnSettle === true,
+    previewUrl: script?.previewUrl ?? "",
+    autoOpenPreview: script?.autoOpenPreview === true,
+  };
+}
+
+function buildDraft(
+  name: string,
+  command: string,
+  lifecycle: ScriptLifecycleDraftState,
+): ScriptDraft {
+  const draft: ScriptDraft = {
+    name: name.trim(),
+    command: command.trim(),
+  };
+  if (lifecycle.runOnWorktreeCreate) {
+    draft.runOnWorktreeCreate = true;
+    if (!lifecycle.async) draft.async = false;
+  }
+  if (lifecycle.stopOnSettle) draft.stopOnSettle = true;
+  if (lifecycle.runOnSettle) draft.runOnSettle = true;
+  const trimmedPreview = lifecycle.previewUrl.trim();
+  if (trimmedPreview.length > 0) {
+    draft.previewUrl = trimmedPreview;
+    if (lifecycle.autoOpenPreview) draft.autoOpenPreview = true;
+  }
+  return draft;
+}
+
+function isDraftDirty(
+  initial: { name: string; command: string; lifecycle: ScriptLifecycleDraftState },
+  name: string,
+  command: string,
+  lifecycle: ScriptLifecycleDraftState,
+): boolean {
+  return (
+    name !== initial.name ||
+    command !== initial.command ||
+    lifecycle.runOnWorktreeCreate !== initial.lifecycle.runOnWorktreeCreate ||
+    lifecycle.async !== initial.lifecycle.async ||
+    lifecycle.stopOnSettle !== initial.lifecycle.stopOnSettle ||
+    lifecycle.runOnSettle !== initial.lifecycle.runOnSettle ||
+    lifecycle.previewUrl !== initial.lifecycle.previewUrl ||
+    lifecycle.autoOpenPreview !== initial.lifecycle.autoOpenPreview
+  );
+}
+
+function dialogDescription(isT3Default: boolean, projectName: string | null): string {
+  if (isT3Default) return "Loaded from t3.json. Saving creates a project override.";
+  const scope = projectName ? `. Saved for every thread in ${projectName}.` : ".";
+  return `Runs in a terminal at the thread's checkout${scope}`;
 }
 
 /** Add or edit one project script. The parent owns saving; this form only collects the draft. */
@@ -67,19 +137,27 @@ export function ScriptDialog({
 }) {
   const id = useId();
   const isCoarse = usePointerCoarse();
-  const initial = { name: script?.name ?? "", command: script?.command ?? "" };
+  const initial = {
+    name: script?.name ?? "",
+    command: script?.command ?? "",
+    lifecycle: initialLifecycle(script),
+  };
   const [name, setName] = useState(initial.name);
   const [command, setCommand] = useState(initial.command);
-  const valid = name.trim().length > 0 && command.trim().length > 0;
-  const discard = useDiscardGuard(name !== initial.name || command !== initial.command);
+  const [lifecycle, setLifecycle] = useState<ScriptLifecycleDraftState>(initial.lifecycle);
+  const hasNameAndCommand = name.trim().length > 0 && command.trim().length > 0;
+  const previewUrlValid = isPreviewUrlValidOrEmpty(lifecycle.previewUrl);
+  const valid = hasNameAndCommand && previewUrlValid;
+  const discard = useDiscardGuard(isDraftDirty(initial, name, command, lifecycle));
   const submit = () => {
-    if (valid && !pending) onSave({ name: name.trim(), command: command.trim() });
+    if (valid && !pending) onSave(buildDraft(name, command, lifecycle));
   };
-  const hint = dialogHint(discard.armedBy, valid, isCoarse);
+  const hint = dialogHint(discard.armedBy, hasNameAndCommand, previewUrlValid, isCoarse);
   const edit = (apply: () => void) => {
     apply();
     discard.reset();
   };
+  const isT3Default = script?.source === "t3.json";
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent
@@ -88,14 +166,11 @@ export function ScriptDialog({
         onAfterCloseAutoFocus={() => returnFocus()?.focus()}
         onEscapeKeyDown={discard.guard("escape")}
         onPointerDownOutside={discard.guard("outside")}
-        className="w-full gap-3 p-4 md:w-[min(28rem,calc(100vw-2rem))]"
+        className="max-h-[min(90dvh,42rem)] w-full gap-3 overflow-y-auto p-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:w-[min(28rem,calc(100vw-2rem))]"
       >
         <DialogHeader>
           <DialogTitle>{script ? "Edit project script" : "Add project script"}</DialogTitle>
-          <DialogDescription>
-            Runs in a terminal at the thread's checkout
-            {projectName ? `. Saved for every thread in ${projectName}.` : "."}
-          </DialogDescription>
+          <DialogDescription>{dialogDescription(isT3Default, projectName)}</DialogDescription>
         </DialogHeader>
         <form
           className="flex flex-col gap-3"
@@ -128,6 +203,11 @@ export function ScriptDialog({
               }}
             />
           </Field>
+          <ScriptLifecycleFields
+            idPrefix={id}
+            state={lifecycle}
+            onChange={(patch) => edit(() => setLifecycle((prev) => ({ ...prev, ...patch })))}
+          />
           <p
             id={`${id}-hint`}
             aria-live="polite"
@@ -136,7 +216,7 @@ export function ScriptDialog({
             {hint}
           </p>
           <DialogFooter className="flex-wrap items-stretch sm:flex-row sm:items-center sm:justify-end">
-            {script ? (
+            {script && !isT3Default ? (
               <Button
                 type="button"
                 variant="destructive"
