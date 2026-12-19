@@ -25,11 +25,15 @@ test("ensureSideChatsTable is idempotent on repeated calls", () => {
   expect(listSideChatRows(db, "thr_parent")).toEqual([]);
 });
 
-test("permission mode caps full access to auto and preserves accept-edits", () => {
+test("permission mode caps full access to auto and falls back to accept-edits for ACP providers", () => {
   expect(capSideChatPermissionMode("full")).toBe("auto");
   expect(capSideChatPermissionMode("auto")).toBe("auto");
   expect(capSideChatPermissionMode("accept-edits")).toBe("accept-edits");
   expect(capSideChatPermissionMode(undefined)).toBe("auto");
+  // ACP providers only support accept-edits and full (never auto)
+  expect(capSideChatPermissionMode("full", ["accept-edits", "full"])).toBe("accept-edits");
+  expect(capSideChatPermissionMode(undefined, ["accept-edits", "full"])).toBe("accept-edits");
+  expect(capSideChatPermissionMode("full", ["full"])).toBe("full");
 });
 
 test("deriveSideChatTitle picks first non-empty line and bounds length", () => {

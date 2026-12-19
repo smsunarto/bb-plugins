@@ -213,14 +213,26 @@ export function formatPreview(text: string | null | undefined): string | null {
 }
 
 /**
- * Cap side-chat permissions so an ephemeral side question never runs unsandboxed
- * (`full`) and never widens permissions above the parent thread.
+ * Cap side-chat permissions so an ephemeral side question prefers a sandboxed
+ * mode (`auto` or `accept-edits`) supported by the provider and never widens
+ * permissions above the parent thread.
  */
 export function capSideChatPermissionMode(
   parentMode: "accept-edits" | "auto" | "full" | undefined,
-): "accept-edits" | "auto" {
-  if (parentMode === "accept-edits") return "accept-edits";
-  return "auto";
+  supportedModes?: readonly ("accept-edits" | "auto" | "full")[],
+): "accept-edits" | "auto" | "full" {
+  const preferred: readonly ("accept-edits" | "auto" | "full")[] =
+    parentMode === "accept-edits"
+      ? ["accept-edits", "auto", "full"]
+      : ["auto", "accept-edits", "full"];
+  if (!supportedModes || supportedModes.length === 0) {
+    return preferred[0]!;
+  }
+  const allowed = new Set(supportedModes);
+  const picked = preferred.find((mode) => allowed.has(mode));
+  if (picked) return picked;
+  if (parentMode && allowed.has(parentMode)) return parentMode;
+  return supportedModes[0]!;
 }
 
 function formatBlockquote(text: string): string {
@@ -416,7 +428,7 @@ export async function createSideChat(
     });
   }
 
-  const [defaults, timeline] = await Promise.all([
+  const [defaults, timeline, providers] = await Promise.all([
     Promise.resolve()
       .then(() => bb.sdk.threads.defaultExecutionOptions({ threadId: parent.id, signal }))
       .catch(() => null),
@@ -424,6 +436,9 @@ export async function createSideChat(
       .then(() =>
         bb.sdk.threads.timeline({ threadId: parent.id, includeNestedRows: "false", signal }),
       )
+      .catch(() => null),
+    Promise.resolve()
+      .then(() => bb.sdk.providers.list({ signal }))
       .catch(() => null),
   ]);
 
@@ -437,7 +452,9 @@ export async function createSideChat(
     quotedText: trimmedQuoted,
   });
   const visibleQuestion = buildVisibleQuestion(input.question, trimmedQuoted);
-  const permissionMode = capSideChatPermissionMode(defaults?.permissionMode);
+  const supportedModes = providers?.find((provider) => provider.id === parent.providerId)
+    ?.capabilities?.permissionModes;
+  const permissionMode = capSideChatPermissionMode(defaults?.permissionMode, supportedModes);
 
   const spawned = await bb.sdk.threads.spawn({
     projectId: parent.projectId,
