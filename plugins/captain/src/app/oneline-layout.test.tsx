@@ -301,9 +301,7 @@ test.each([
       name: `Needs you, ${count} ${count === 1 ? "item" : "items"}`,
     });
     if (count === 2) {
-      fireEvent.click(
-        s.getAllByRole("tab").find((t) => t.textContent?.includes(NOTE.slice(0, 15)))!,
-      );
+      fireEvent.click(s.getByRole("button", { name: "Next item" }));
       await shows("Open browser");
     }
   });

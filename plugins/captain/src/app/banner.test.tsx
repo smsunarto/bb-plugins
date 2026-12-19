@@ -301,20 +301,15 @@ test("on a thread that is not a Captain, the banner reads only the Captain list 
   expect(calls.map((c) => c.method)).toEqual(["captains"]);
 });
 
-test("two items show readable tabs in queue order and one answer panel", async () => {
+test("two items show a progress indicator in queue order and one answer panel", async () => {
   const { slot, of, inputsOf } = render(CAPTAIN, [decision, access]);
-  const tabs = await slot.findAllByRole("tab");
-  expect(tabs.map((t) => t.textContent)).toEqual([
-    "Grant the crew a deploy key40m",
-    "Pick the cache backend40m",
-  ]);
-  expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
-  U.hasText(slot.getByRole("tabpanel"), "PLUG-8");
+  const next = await slot.findByRole("button", { name: "Next item" });
+  expect(slot.getByText("1 / 2")).toBeDefined();
+  U.hasText(slot.container, "PLUG-8");
   expect(U.btn(slot, "Grant read-only Recommended")).toBeDefined();
   expect(of("crew")).toHaveLength(1);
-
-  fireEvent.click(tabs[1]!);
-  expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(next);
+  expect(slot.getByText("2 / 2")).toBeDefined();
   U.noBtns(slot, /Grant read-only/u);
   U.clickBtn(slot, "SQLite");
   await expectResolve(inputsOf, { askId: "a1", answer: "SQLite" });
@@ -322,8 +317,8 @@ test("two items show readable tabs in queue order and one answer panel", async (
 
 test("a lone item has no header unless something is snoozed, when header shows age and N later", async () => {
   const { slot, card } = await renderCard();
-  expect(slot.queryByRole("tablist")).toBeNull();
-  expect(slot.queryByRole("tab")).toBeNull();
+  expect(slot.queryByRole("button", { name: "Next item" })).toBeNull();
+  expect(slot.queryByRole("button", { name: "Previous item" })).toBeNull();
   expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
   U.noText(card, "waiting", "40m");
   // The panel is the banner's first row, with no divider above it.
@@ -335,7 +330,7 @@ test("a lone item has no header unless something is snoozed, when header shows a
     decision,
     { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 },
   ]);
-  expect(snoozed.slot.queryByRole("tablist")).toBeNull();
+  expect(snoozed.slot.queryByRole("button", { name: "Next item" })).toBeNull();
   expect(snoozed.slot.getByText("1 later")).toBeDefined();
   expect(snoozed.card.firstElementChild!.id).not.toMatch(/-panel$/u);
   expect(snoozed.card.firstElementChild!.textContent).toBe("40m1 later");
@@ -380,23 +375,22 @@ test("an item's task key sits on its title's line unless omitted or already in t
   expect(shipNoKey.slot.getAllByText("PLUG-8")).toHaveLength(1);
 });
 
-test("arrow keys choose among three or more asks and keep tab focus", async () => {
+test("arrow keys choose among three or more asks and keep banner focus", async () => {
   const { slot } = render(CAPTAIN, [
     decision,
     access,
     { ...decision, key: "ask:a3", id: "a3", text: "Third ask" },
     { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 },
   ]);
-  const tabs = await slot.findAllByRole("tab");
-  expect(tabs).toHaveLength(3);
+  const card = await U.findId(slot, "captain-needs-you");
   expect(slot.getByText("1 later")).toBeDefined();
-  act(() => tabs[0]!.focus());
-  U.key(tabs[0]!, "ArrowLeft");
-  U.focused(tabs[2]!);
-  expect(U.attr(tabs[2], "aria-selected")).toBe("true");
-  U.hasText(slot.getByRole("tabpanel"), "Third ask");
-  U.key(tabs[2]!, "ArrowRight");
-  U.focused(tabs[0]!);
+  act(() => card.focus());
+  U.key(card, "ArrowLeft");
+  U.focused(card);
+  U.hasText(card, "3 / 3", "Third ask");
+  U.key(card, "ArrowRight");
+  U.focused(card);
+  U.hasText(card, "1 / 3");
 });
 
 test("keys: a number answers, S skips, L hides it, Enter on the banner picks the recommended", async () => {
@@ -820,7 +814,7 @@ test("the next item starts collapsed, whatever the last one showed", async () =>
   const { slot, card } = await renderCard([decision, access]);
   U.hasText(card, "Grant the crew a deploy key");
   U.clickBtn(slot, "More");
-  fireEvent.click(slot.getByRole("tab", { name: /Pick the cache backend/u }));
+  fireEvent.click(slot.getByRole("button", { name: "Next item" }));
   await waitFor(() => U.hasText(card, "Pick the cache backend"));
   expect(U.expanded(U.btn(slot, "More"))).toBe("false");
 });
@@ -884,7 +878,7 @@ test("collapsed plan: Read plan opens detail; Tab opens and scrolls hidden link;
   const detail = Array.from({ length: 40 }, (_, i) => `Step ${i + 1}.`).join("\n\n");
   const kb = await renderCard([{ ...planDecision, detail }]);
   const read = U.btn(kb.slot, "Read plan");
-  expect(kb.slot.queryByRole("tablist")).toBeNull();
+  expect(kb.slot.queryByRole("button", { name: "Next item" })).toBeNull();
   expect(U.expanded(read)).toBe("false");
   const { link: anchor, scrollIntoView } = focusHiddenLink(
     kb.card,
@@ -1228,23 +1222,17 @@ test("two in-flight answers each have a selectable Sending panel until delivered
   });
   await U.clickFound(slot, "Grant read-write");
   await U.clickFound(slot, "SQLite");
-  const decisionTab = await slot.findByRole("tab", { name: /Pick the cache/u });
-  const accessTab = slot.getByRole("tab", { name: /Grant the crew/u });
-  fireEvent.click(decisionTab);
-  const panel = slot.getByRole("tabpanel");
-  U.hasText(panel, 'Answered "SQLite"');
-  expect(U.attr(panel, "aria-labelledby")).toBe(decisionTab.id);
-
-  act(() => decisionTab.focus());
-  U.key(decisionTab, "ArrowRight");
-  U.focused(accessTab);
-  expect(U.attr(accessTab, "aria-selected")).toBe("true");
-  expect(U.attr(panel, "aria-labelledby")).toBe(accessTab.id);
-  U.hasText(panel, 'Answered "Grant read-write"');
-
+  const next = await slot.findByRole("button", { name: "Next item" });
+  const card = U.byId(slot, "captain-needs-you");
+  if (!card.textContent?.includes("SQLite")) fireEvent.click(next);
+  U.hasText(card, 'Answered "SQLite"');
+  act(() => card.focus());
+  U.key(card, "ArrowRight");
+  U.focused(card);
+  U.hasText(card, 'Answered "Grant read-write"');
   await act(async () => release.get("a2")!());
   await inv(slot);
-  await waitFor(() => expect(slot.queryByRole("tablist")).toBeNull());
+  await waitFor(() => expect(slot.queryByRole("button", { name: "Next item" })).toBeNull());
   U.hasText(U.byId(slot, "captain-needs-you"), 'Answered "SQLite"');
   await act(async () => release.get("a1")!());
   await inv(slot);
@@ -1402,9 +1390,9 @@ test("refreshing the final ask away keeps focus on the banner through All clear"
 
 test("revisiting a typed answer blocks a second answer until the refreshed queue arrives", async () => {
   const { slot, of, response } = await startOtherSubmit([decision, access], "Read-only for a day");
-  fireEvent.click(slot.getByRole("tab", { name: /Pick the cache/u }));
+  fireEvent.click(slot.getByRole("button", { name: "Next item" }));
   expect(U.btn(slot, "SQLite")).toBeDefined();
-  fireEvent.click(slot.getByRole("tab", { name: /Grant the crew/u }));
+  fireEvent.click(slot.getByRole("button", { name: "Next item" }));
   U.noBtns(slot, /Grant read-only/u);
   await act(async () => response.resolve(ANSWERED));
   U.noBtns(slot, /Grant read-only/u);
@@ -1415,7 +1403,7 @@ test.each(["answered", "failed"] as const)(
   "Other on a second ask stays editable and focused when the first submit is %s",
   async (result) => {
     const { slot, response } = await startOtherSubmit([decision, access], "Read-only, for one day");
-    fireEvent.click(slot.getByRole("tab", { name: /Pick the cache/u }));
+    fireEvent.click(slot.getByRole("button", { name: "Next item" }));
     const second = await openOther(slot);
     U.change(second, "Use the shared cache");
     const [editable, cancelable] = [!second.readOnly, !U.btn(slot, "Cancel").disabled];
@@ -2064,7 +2052,7 @@ describe("Other… drafts", () => {
   });
 });
 
-test("an option's detail is in its tooltip, and each tab previews its whole line, task, kind and age", async () => {
+test("an option's detail is in its tooltip, and the header previews its whole line, task, kind and age", async () => {
   const { slot } = await renderCard([
     { ...decision, optionDetails: ["Shared by every builder", null, null] },
     {
@@ -2078,14 +2066,9 @@ test("an option's detail is in its tooltip, and each tab previews its whole line
   expect(U.btn(slot, /Redis/u).getAttribute("title")).toContain(
     "Redis — Shared by every builder (1)",
   );
-  const tab = slot.getAllByRole("tab")[1]!;
-  act(() => tab.focus());
-  fireEvent.pointerMove(tab);
-  fireEvent.focus(tab);
-  U.hasText(
-    await within(document.body).findByTestId("captain-tab-preview", undefined, { timeout: 2_000 }),
-    "Pick the queue backend for builds",
-    /PLUG-8 · decision ask · 5m ago/u,
+  U.clickBtn(slot, "Next item");
+  expect(slot.container.querySelector("[data-captain-title]")?.getAttribute("title")).toContain(
+    "Pick the queue backend for builds · PLUG-8 · decision ask · 5m ago",
   );
 });
 

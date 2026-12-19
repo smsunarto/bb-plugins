@@ -692,10 +692,10 @@ test("the selected item survives the pane remounting when a split opens", async 
     { ...plainAccess, key: "ask:a8", id: "a8", text: "Second ask" } as QueueItem,
   ];
   const first = await renderCard({ asks });
-  fireEvent.click(first.slot.getByRole("tab", { name: /Second ask/u }));
-  U.hasText(first.slot.getByRole("tab", { selected: true }), "Second ask");
+  fireEvent.click(first.slot.getByRole("button", { name: "Next item" }));
+  U.hasText(first.slot.getByRole("toolbar"), "Second ask");
   cleanup();
-  U.hasText((await renderCard({ asks })).slot.getByRole("tab", { selected: true }), "Second ask");
+  U.hasText((await renderCard({ asks })).slot.getByRole("toolbar"), "Second ask");
 });
 
 test.each([

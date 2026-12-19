@@ -199,7 +199,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     clickUndo(undo);
     const back = await U.findId(slot, "captain-needs-you");
     await waitFor(() => U.hasText(back, "Pick the cache backend"));
-    expect(within(back).getAllByRole("tab")).toHaveLength(2);
+    expect(within(back).getByText(/\d \/ 2/u)).toBeDefined();
     await passWindow();
     expect(of("dismiss")).toEqual([]);
   });

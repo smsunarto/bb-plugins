@@ -209,6 +209,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
             if (/^[1-9los]$/iu.test(event.key)) event.stopPropagation();
           }}
         >
+          <span hidden data-captain-lightbox="" />
           <ImageLightbox
             isOpen
             mediaType="image"

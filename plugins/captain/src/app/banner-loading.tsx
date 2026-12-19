@@ -16,7 +16,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { experimental_usePluginId as usePluginId } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { useCallback, useRef, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
 import { InProgressLoadingRow, useInProgressStoredSnapshot } from "./in-progress-tasks.tsx";
@@ -378,4 +378,28 @@ export function BannerLoadingPlaceholder(props: {
       )}
     </div>
   );
+}
+
+/** Freeze the last observed frame while stepping. Explicit expansion and editing
+ * may grow it, but a longer incoming card scrolls without moving the composer. */
+export function useTriageFrame(
+  root: HTMLElement | null,
+  key: string | undefined,
+  expanded: boolean,
+) {
+  const height = useRef(0);
+  const previous = useRef(key);
+  useLayoutEffect(() => {
+    if (!root || typeof ResizeObserver === "undefined") return;
+    return observeBlockHeight(root, (h) => {
+      height.current = h;
+    });
+  }, [root]);
+  useLayoutEffect(() => {
+    if (!root) return;
+    if (expanded || !key || !previous.current) root.style.removeProperty("height");
+    else if (key !== previous.current && height.current)
+      root.style.setProperty("height", height.current + "px");
+    previous.current = key;
+  }, [root, key, expanded]);
 }

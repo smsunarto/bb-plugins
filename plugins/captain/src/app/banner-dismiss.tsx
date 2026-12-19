@@ -114,6 +114,7 @@ export type DismissRefusal = { label: string; reason: string };
 
 type DismissState = {
   pending: readonly QueueItem[];
+  lastDismissal: number;
   sending: ReadonlySet<string>;
   refused: readonly DismissRefusal[];
 };
@@ -124,7 +125,12 @@ type DismissSend = {
   labelOf: (item: QueueItem) => string;
 };
 
-const EMPTY_DISMISS: DismissState = { pending: [], sending: new Set(), refused: [] };
+const EMPTY_DISMISS: DismissState = {
+  lastDismissal: 0,
+  pending: [],
+  sending: new Set(),
+  refused: [],
+};
 const dismissStore = createKeyedStore<DismissState>(EMPTY_DISMISS);
 const timers = new Map<string, number>();
 const refusalTimers = new Map<string, number>();
@@ -174,7 +180,11 @@ function dismissOne(captainId: string, item: QueueItem, how: DismissSend) {
     k,
     window.setTimeout(() => commitDismiss(captainId, item, how), DISMISS_UNDO_MS),
   );
-  dismissStore.update(captainId, (cur) => ({ ...cur, pending: [...cur.pending, item] }));
+  dismissStore.update(captainId, (cur) => ({
+    ...cur,
+    lastDismissal: performance.now(),
+    pending: [...cur.pending, item],
+  }));
 }
 
 function undoDismissals(captainId: string): readonly QueueItem[] {
@@ -306,6 +316,7 @@ export function useDismiss(
       }),
     undo: () => undoDismissals(captainId),
     dismissed,
+    lastDismissal: first ? state.lastDismissal : 0,
     refused: state.refused,
     shown,
     showing: dismissed !== null || state.refused.length > 0,
@@ -328,13 +339,15 @@ export function UndoBar({
   dismissed,
   refused,
   onUndo,
+  held,
 }: {
   /** Null once every window closed. */
   dismissed: Dismissed | null;
   refused: readonly DismissRefusal[];
   onUndo: () => void;
+  held?: { label: string; send: () => void } | undefined;
 }) {
-  if (dismissed === null && refused.length === 0) return null;
+  if (!held && dismissed === null && refused.length === 0) return null;
   // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
   // naming every item refused for it.
   const byReason = new Map<string, string[]>();
@@ -356,7 +369,7 @@ export function UndoBar({
           </output>
         );
       })}
-      {dismissed === null ? null : (
+      {!held && dismissed === null ? null : (
         <output
           data-captain-undo=""
           popover="manual"
@@ -373,9 +386,11 @@ export function UndoBar({
           )}
         >
           <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate" title={`Dismissed · ${dismissed.label}`}>
-            Dismissed
-            <span className="text-muted-foreground/80"> · {dismissed.label}</span>
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={held?.label ?? `Dismissed · ${dismissed?.label}`}
+          >
+            {held?.label ?? `Dismissed · ${dismissed?.label}`}
           </span>
           <BannerButton
             action
@@ -387,6 +402,15 @@ export function UndoBar({
             <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
             Undo
           </BannerButton>
+          {held ? (
+            <BannerButton
+              action
+              className="shrink-0 whitespace-nowrap text-foreground"
+              onClick={held.send}
+            >
+              Send now
+            </BannerButton>
+          ) : null}
         </output>
       )}
     </>
