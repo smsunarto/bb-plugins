@@ -125,7 +125,7 @@ import {
 import { usePromptStashShortcut } from "./prompt-stash/usePromptStashShortcut";
 import { useVoiceActionTransition } from "./useVoiceActionTransition";
 import { useComposerDispatch } from "./background-fire/useComposerDispatch";
-import { FanoutModelBar } from "./multi-model-fanout/FanoutModelBar";
+import { FanoutModelBarSlot } from "./multi-model-fanout/FanoutModelBarSlot";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
 const DEFAULT_MENTION_TRIGGER = "@";
@@ -2322,7 +2322,7 @@ export function PromptBoxInternal({
               />
             )}
           </ComposerPopupHost>
-          <FanoutModelBar surface={surface} />
+          <FanoutModelBarSlot surface={surface} />
           <PromptBoxActionRow
             formRef={formRef}
             surface={surface}

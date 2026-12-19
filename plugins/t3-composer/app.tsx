@@ -20,7 +20,6 @@ import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import { openPromptStashPicker } from "./src/prompt-stash/events";
 import { PromptStashOverlay } from "./src/prompt-stash/PromptStashOverlay";
-import { copyPromptLink } from "./src/prompt-links/copy";
 import { mountPromptLinkListener } from "./src/prompt-links/listener";
 import { PromptLinkOverlay } from "./src/prompt-links/PromptLinkOverlay";
 import "./src/composer.css";
@@ -77,6 +76,7 @@ export default definePluginApp((app) => {
     id: "copy-prompt-link",
     title: "Copy prompt link",
     run: async (ctx) => {
+      const { copyPromptLink } = await import("./src/prompt-links/copy");
       await copyPromptLink(ctx, { includeContext: false });
     },
   });
@@ -84,6 +84,7 @@ export default definePluginApp((app) => {
     id: "copy-prompt-link-with-context",
     title: "Copy prompt link with repo and model",
     run: async (ctx) => {
+      const { copyPromptLink } = await import("./src/prompt-links/copy");
       await copyPromptLink(ctx, { includeContext: true });
     },
   });

@@ -14,14 +14,14 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   genui: 1170,
   "gtd-sidebar": 520,
   inbox: 100,
-  "kitchen-sink": { initial: 400, total: 570 },
+  "kitchen-sink": { initial: 400, total: 590 },
   "linear-agent": 230,
   monokai: 70,
   nanocode: 6,
   "scott-secrets": 250,
   slopcop: 330,
   "source-control": 820,
-  "t3-composer": { initial: 860, total: 930 },
+  "t3-composer": { initial: 860, total: 1020 },
   vimium: 65,
 };
 

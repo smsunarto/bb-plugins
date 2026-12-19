@@ -13,7 +13,7 @@ import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefOb
 import { flushSync } from "react-dom";
 import { applySelection } from "../composer-settings/apply-selection";
 import type { PromptLinkSeed } from "../prompt-links/events";
-import { BackgroundFireToastHost } from "../background-fire/BackgroundFireToast";
+import { BackgroundFireToastSlot } from "../background-fire/BackgroundFireToastSlot";
 import { clearFanoutTargets } from "../multi-model-fanout/store";
 
 export const PopupSelection = createContext<((selection: ComposerSelection) => void) | null>(null);
@@ -151,7 +151,7 @@ export function NewThreadOverlay() {
       });
     }
   }, [request]);
-  if (!request) return <BackgroundFireToastHost />;
+  if (!request) return <BackgroundFireToastSlot />;
   const { Popup } = request;
   const seed: ComposerSelection = request.promptLink
     ? {
@@ -162,7 +162,7 @@ export function NewThreadOverlay() {
     : (selection ?? { projectId: request.projectId ?? undefined });
   return (
     <>
-      <BackgroundFireToastHost onNavigateThread={() => setRequest(null)} />
+      <BackgroundFireToastSlot onNavigateThread={() => setRequest(null)} />
       <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
         <PopupComposer.Provider value={composer}>
           {/* Keep Dialog from remounting the editor as a drawer on resize. */}
