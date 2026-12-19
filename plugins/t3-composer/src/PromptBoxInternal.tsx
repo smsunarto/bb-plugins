@@ -557,6 +557,21 @@ export function PromptBoxInternal({
   const effectivePlaceholder = offeredPromptSuggestion !== null ? "" : basePlaceholder;
   const composerLayout = "expanded" as const;
   const composerScopeKey = JSON.stringify(composer.scope);
+  const uploadDraft = useCallback(
+    () =>
+      JSON.stringify([composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges]),
+    [composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges],
+  );
+  const { queued, queue, cancel, track } = useUploadSend(attachmentConfig, uploadDraft, (blur) => {
+    // A dismissed popup remains mounted through its exit transition.
+    if (
+      !composerInputLocked &&
+      !formRef.current?.closest(
+        '[data-t3-new-thread][data-exiting="true"], [data-state="closed"] [data-t3-new-thread]',
+      )
+    )
+      submitNow(blur);
+  });
   const decorationSources = renderer.decorationSources;
   const decorationSourcesRef = useRef(decorationSources);
   decorationSourcesRef.current = decorationSources;
@@ -628,12 +643,13 @@ export function PromptBoxInternal({
       const entry = attachmentHistoryRef.current.get(id);
       if (!entry || entry.present === present || entry.draftKey !== attachmentDraftKeyRef.current)
         return;
+      cancel();
       entry.present = present;
       if (entry.attachments === null) return;
       if (present) restoreHistoryAttachments(entry, entry.attachments);
       else removeHistoryAttachments(entry, entry.attachments);
     },
-    [removeHistoryAttachments, restoreHistoryAttachments],
+    [cancel, removeHistoryAttachments, restoreHistoryAttachments],
   );
 
   const attachFilesWithHistory = useCallback(
@@ -653,19 +669,23 @@ export function PromptBoxInternal({
         if (recordHistory) recordHistory(id, currentEditor);
         else recordAttachmentHistory(currentEditor.view, id, true);
       }
-      void attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then((added) => {
-        entry.attachments = added;
-        if (!entry.present) removeHistoryAttachments(entry, added);
-        return undefined;
-      });
+      const operation = attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then(
+        (added) => {
+          entry.attachments = added;
+          if (!entry.present) removeHistoryAttachments(entry, added);
+          return added;
+        },
+      );
+      track(operation, files.length);
     },
-    [removeHistoryAttachments],
+    [removeHistoryAttachments, track],
   );
 
   const removeAttachment = useCallback(
     (path: string) => {
       const attachment = attachmentItemsRef.current.find((item) => item.path === path);
       if (!attachment) return;
+      cancel();
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: [attachment],
@@ -680,7 +700,7 @@ export function PromptBoxInternal({
         recordAttachmentHistory(currentEditor.view, id, false);
       }
     },
-    [removeHistoryAttachments],
+    [cancel, removeHistoryAttachments],
   );
 
   useEffect(() => {
@@ -1808,37 +1828,19 @@ export function PromptBoxInternal({
     };
   }, [composer, destination, surface]);
 
-  const submitNow = useCallback(() => {
-    const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
-    blurAfterPointerSubmitRef.current = false;
-    if (!canPrimarySubmit) return;
-    const restoreWhitespace = prepareHandoff();
-    dispatchSubmit();
-    restoreWhitespace?.();
-    if (shouldBlurAfterSubmit) {
-      blurPromptEditor(editorRef.current);
-    }
-  }, [canPrimarySubmit, dispatchSubmit, prepareHandoff]);
-
-  const uploadDraft = useCallback(
-    () =>
-      JSON.stringify([composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges]),
-    [composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges],
-  );
-  const { queued, queue, cancel } = useUploadSend({
-    draft: uploadDraft,
-    attachments: attachmentConfig,
-    ready: canPrimarySubmit && !composerInputLocked,
-    submit: () => {
-      // A dismissed popup remains mounted through its exit transition.
-      if (
-        !formRef.current?.closest(
-          '[data-t3-new-thread][data-exiting="true"], [data-state="closed"] [data-t3-new-thread]',
-        )
-      )
-        submitNow();
+  const submitNow = useCallback(
+    (shouldBlurAfterSubmit = false) => {
+      if (!canPrimarySubmit) return;
+      const restoreWhitespace = prepareHandoff();
+      dispatchSubmit();
+      restoreWhitespace?.();
+      if (shouldBlurAfterSubmit) {
+        blurPromptEditor(editorRef.current);
+      }
     },
-  });
+    [canPrimarySubmit, dispatchSubmit, prepareHandoff],
+  );
+
   const attachmentUploadTitle = "Uploading attachments...";
   const effectiveSubmitTitle = queued
     ? "Send queued until uploads finish. Cancel send"
@@ -1851,11 +1853,11 @@ export function PromptBoxInternal({
           : submitTitle;
 
   const submitPrompt = useCallback(() => {
-    if (queued) {
-      blurAfterPointerSubmitRef.current = false;
-      cancel();
-    } else if (canQueue) queue();
-    else submitNow();
+    const blur = blurAfterPointerSubmitRef.current;
+    blurAfterPointerSubmitRef.current = false;
+    if (queued) cancel();
+    else if (canQueue) queue(blur);
+    else submitNow(blur);
   }, [queued, cancel, canQueue, queue, submitNow]);
 
   useLayoutEffect(() => {
@@ -2163,14 +2165,7 @@ export function PromptBoxInternal({
               attachmentProjectId={attachmentProjectId}
               expandedImageIndex={expandedImageIndex}
               onExpandedImageIndexChange={setExpandedImageIndex}
-              onRemoveAttachment={
-                onUpdateAttachments
-                  ? (path) => {
-                      cancel();
-                      removeAttachment(path);
-                    }
-                  : undefined
-              }
+              onRemoveAttachment={onUpdateAttachments ? removeAttachment : undefined}
             />
             {attachmentError ? (
               <div className="mx-3 mb-1 mt-1 text-xs text-destructive">{attachmentError}</div>

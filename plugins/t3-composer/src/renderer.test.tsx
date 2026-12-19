@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
+  ComposerAttachment,
   ComposerDraftSnapshot,
   ComposerSelection,
   ExperimentalComposerEditor,
@@ -171,6 +172,64 @@ async function mountComposer(
 }
 
 describe("T3 composer SDK integration", () => {
+  it.each(["undo", "partial batch", "decoded name", "touch cancel"] as const)(
+    "handles %s while waiting to send",
+    async (mode) => {
+      if (mode === "touch cancel") stubMatchMedia(PHONE_MEDIA);
+      let complete!: (items: readonly ComposerAttachment[]) => void;
+      const upload = new Promise<readonly ComposerAttachment[]>((resolve) => {
+        complete = resolve;
+      });
+      const onUpdate = vi.fn();
+      const { slot, run, renderer, app } = await mountComposer(
+        { surface: "thread", attachments: { onAttachFiles: () => upload, onUpdate } },
+        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+      );
+      try {
+        const editor = slot.container.querySelector<HTMLElement>(".ProseMirror")!;
+        const Component = app.composers[0]!.component;
+        const update = (state: ExperimentalComposerInput["attachments"]) => {
+          Object.assign(renderer.input, {
+            attachments: { onAttachFiles: () => upload, onUpdate, ...state },
+          });
+          slot.rerender(<Component />);
+        };
+        const file = new File(["a"], "a%22b.txt");
+        const item: ComposerAttachment = { type: "localFile", path: "/stored", name: 'a"b.txt' };
+        const files = mode === "partial batch" ? [new File([], "first.txt"), file] : [file];
+        act(() => editor.focus());
+        fireEvent.change(slot.container.querySelector("input[type=file]")!, { target: { files } });
+        // The first file can already have failed before Enter.
+        update({ pendingUploads: [{ file, id: "last" }], isAttaching: true });
+        const blur = vi.spyOn(editor, "blur");
+        const enter = { key: "Enter", code: "Enter" };
+        if (mode === "touch cancel")
+          fireEvent.click(slot.container.querySelector("[data-t3-composer-submit-kind]")!, {
+            detail: 1,
+          });
+        else fireEvent.keyDown(editor, enter);
+        const queued = () => slot.container.querySelector('[data-t3-composer-submit-kind="Clock"]');
+        expect(queued()).toBeTruthy();
+        if (mode === "undo") fireEvent.keyDown(editor, { key: "z", code: "KeyZ", ctrlKey: true });
+        if (mode === "touch cancel") fireEvent.keyDown(editor, { key: "Escape" });
+        if (mode === "undo" || mode === "touch cancel") expect(queued()).toBeNull();
+        update({ items: [item] });
+        expect(run).not.toHaveBeenCalled();
+        await act(async () => complete([item]));
+        expect(run).toHaveBeenCalledTimes(mode === "decoded name" ? 1 : 0);
+        if (mode === "undo") expect(onUpdate).toHaveBeenCalledOnce();
+        if (mode === "touch cancel") {
+          blur.mockClear();
+          fireEvent.keyDown(editor, { ...enter, ctrlKey: true });
+          expect(run).toHaveBeenCalledOnce();
+          expect(blur).not.toHaveBeenCalled();
+        }
+      } finally {
+        slot.lifecycle.unmount();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("places Save draft beside Submit, outside the model controls", async () => {
     const { slot } = await mountComposer();
     try {

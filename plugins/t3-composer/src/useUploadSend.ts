@@ -1,54 +1,73 @@
-import { useCallback, useLayoutEffect, useState } from "react";
-import type { ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { ComposerAttachment, ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
 
-interface UploadSend {
-  draft: () => string;
-  attachments: NonNullable<ExperimentalComposerInput["attachments"]>;
-  ready: boolean;
-  submit: () => void;
-}
+type Batch = Promise<readonly ComposerAttachment[] | null>;
 
-export function useUploadSend({ draft, attachments, ready, submit }: UploadSend) {
+export function useUploadSend(
+  attachments: NonNullable<ExperimentalComposerInput["attachments"]>,
+  draft: () => string,
+  submit: (blur: boolean) => void,
+) {
   const { items = [], pendingUploads = [], error, isAttaching } = attachments;
+  const active = useRef(new Set<Batch>());
   const [intent, setIntent] = useState<{
     draft: string;
     paths: Set<string>;
-    uploads: Set<string>;
-    names: string[];
+    blur: boolean;
+    complete: boolean;
   } | null>(null);
-
-  const queue = useCallback(() => {
-    setIntent({
-      draft: draft(),
-      paths: new Set(items.map((item) => item.path)),
-      uploads: new Set(pendingUploads.map((upload) => upload.id)),
-      names: pendingUploads.map((upload) => upload.file.name).sort(),
-    });
-  }, [draft, items, pendingUploads]);
-
   const cancel = useCallback(() => setIntent(null), []);
+
+  // The host drains individual pending IDs before reporting a batch failure.
+  // Only the full attach result accounts for files that already disappeared.
+  const track = useCallback((operation: Promise<readonly ComposerAttachment[]>, count: number) => {
+    setIntent(null);
+    const batch = operation.then(
+      (added) => (added.length === count ? added : null),
+      () => null,
+    );
+    active.current.add(batch);
+    void batch.then(() => active.current.delete(batch));
+  }, []);
+
+  const queue = useCallback(
+    (blur: boolean) => {
+      const request = {
+        draft: draft(),
+        paths: new Set(items.map((item) => item.path)),
+        blur,
+        complete: false,
+      };
+      setIntent(request);
+      void Promise.all(active.current).then((results) => {
+        setIntent((current) => {
+          if (current !== request) return current;
+          if (!results.length) return null;
+          const paths = new Set(request.paths);
+          for (const batch of results) {
+            if (!batch) return null;
+            for (const item of batch) paths.add(item.path);
+          }
+          return { ...request, paths, complete: true };
+        });
+        return undefined;
+      });
+    },
+    [draft, items],
+  );
 
   useLayoutEffect(() => {
     if (!intent) return;
-    const invalid =
-      error ||
-      draft() !== intent.draft ||
-      pendingUploads.some((upload) => !intent.uploads.has(upload.id)) ||
-      !Array.from(intent.paths).every((path) => items.some((item) => item.path === path));
-    if (!invalid && (pendingUploads.length || isAttaching)) return;
-
-    // Both success and failure drain pendingUploads. Consume this intent before
-    // calling the current host action, even when its error hasn't arrived yet.
+    const invalid = error || draft() !== intent.draft;
+    if (!invalid && (!intent.complete || pendingUploads.length || isAttaching)) return;
     // oxlint-disable-next-line react/set-state-in-effect
     cancel();
-    if (invalid || !ready) return;
-    const added = items
-      .filter((item) => !intent.paths.has(item.path))
-      .map((item) => item.name)
-      .sort();
-    if (added.length === intent.names.length && added.every((name, i) => name === intent.names[i]))
-      submit();
+    if (
+      !invalid &&
+      items.length === intent.paths.size &&
+      items.every((item) => intent.paths.has(item.path))
+    )
+      submit(intent.blur);
   });
-
-  return { queued: intent !== null, queue, cancel };
+  return { queued: intent !== null, queue, cancel, track };
 }
