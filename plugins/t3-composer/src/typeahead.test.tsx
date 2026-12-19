@@ -150,6 +150,78 @@ afterEach(() => {
 });
 
 describe("@ mention menu", () => {
+  it.each(["window", "keyboard"])(
+    "positions New thread suggestions before and after a %s resize",
+    async (source) => {
+      const viewport = Object.assign(new EventTarget(), {
+        height: window.innerHeight,
+        offsetTop: 0,
+      });
+      vi.stubGlobal("visualViewport", viewport);
+      const deliveries = new Map<Element, () => void>();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class extends ResizeObserver {
+          constructor(private readonly deliver: ResizeObserverCallback) {
+            super(deliver);
+          }
+          override observe(target: Element) {
+            deliveries.set(target, () => this.deliver([{ target } as ResizeObserverEntry], this));
+          }
+        },
+      );
+      search.mention = searchState([]);
+      search.command = searchState([]);
+      const { slot, type, element } = await mountComposer();
+      const show = vi.fn();
+      const hide = vi.fn();
+      // jsdom has no top layer or layout.
+      const prototype = HTMLDivElement.prototype;
+      Object.assign(prototype, { showPopover: show, hidePopover: hide });
+      try {
+        slot.container.setAttribute("data-t3-new-thread", "");
+        const form = element.closest("form")!;
+        const rect = vi.spyOn(form, "getBoundingClientRect");
+        rect.mockReturnValue(new DOMRect(40, 20, 480, 100));
+        type("@nothing");
+        await waitFor(() => expect(show).toHaveBeenCalledOnce());
+        const menu = slot.container.querySelector<HTMLElement>("[data-promptbox-typeahead-menu]")!;
+        expect(menu.popover).toBe("manual");
+        act(() => deliveries.get(slot.container)!());
+        expect(menu.style.top).toBe("128px");
+        expect(menu.style.width).toBe("480px");
+        const popup = vi.spyOn(slot.container, "getBoundingClientRect");
+        const moveSheet = (height: number) => {
+          popup.mockReturnValue(new DOMRect(28, height - 170, 504, 170));
+          rect.mockReturnValue(new DOMRect(40, height - 120, 480, 100));
+        };
+        if (source === "window") {
+          moveSheet(window.innerHeight);
+          fireEvent.resize(window);
+          expect(menu.style.bottom).toBe("128px");
+          expect(menu.style.top).toBe("auto");
+        } else {
+          // The drawer applies the inset in a frame, without resizing the form.
+          viewport.height -= 300;
+          window.requestAnimationFrame(() => moveSheet(viewport.height));
+          viewport.dispatchEvent(new Event("resize"));
+          await waitFor(() => expect(menu.style.bottom).toBe("428px"));
+          viewport.height += 300;
+          window.requestAnimationFrame(() => moveSheet(viewport.height));
+          viewport.dispatchEvent(new Event("scroll"));
+          await waitFor(() => expect(menu.style.bottom).toBe("128px"));
+        }
+        fireEvent.keyDown(element, { key: "Escape" });
+        await waitFor(() => expect(hide).toHaveBeenCalledOnce());
+      } finally {
+        slot.lifecycle.unmount();
+        vi.unstubAllGlobals();
+        Reflect.deleteProperty(prototype, "showPopover");
+        Reflect.deleteProperty(prototype, "hidePopover");
+      }
+    },
+  );
+
   it("keeps a single-word query that matches nothing open", async () => {
     search.mention = searchState([]);
     search.command = searchState([]);
