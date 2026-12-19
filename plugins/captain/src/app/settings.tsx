@@ -309,7 +309,7 @@ export function TaskLinkSettings() {
           aria-label={label}
           checked={enabled}
           onCheckedChange={setLinearApp}
-          className="relative after:absolute after:-inset-x-2 after:-inset-y-3.5"
+          className="relative after:absolute after:-inset-x-2.5 after:-inset-y-4"
         />
       </span>
     </div>
