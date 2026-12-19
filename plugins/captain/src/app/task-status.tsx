@@ -448,8 +448,10 @@ export function TaskRow(props: {
           "max-md:min-h-11 min-w-0 flex-1 flex-nowrap items-center text-start no-underline",
         )}
       >
-        <TaskLink href={destination} title={taskTitle ?? tooltip}>
-          <TaskStatusGlyph status={task.status} ready={task.ready} />
+        <TaskLink href={destination} title={taskTitle ?? tooltip} aria-description={status}>
+          <span className="flex shrink-0" title={status}>
+            <TaskStatusGlyph status={task.status} ready={task.ready} />
+          </span>
           <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
             <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
             <span title={task.title} className="[unicode-bidi:plaintext]">

@@ -1,23 +1,47 @@
 import { isNativeShell } from "@bb-plugins/ui/lib/native-shell";
 import { UrlLink, useBbNavigate, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
+import { useEffect } from "react";
 import { linearUrl } from "../contract/task-url.ts";
 import { createValueStore } from "./collapsed-storage.ts";
 
-const key = "captain.linearApp.v1";
+const PREFERENCE_KEY = "captain.linearApp.v1";
 function readPreference() {
   try {
-    return localStorage.getItem(key) !== "false";
+    return localStorage.getItem(PREFERENCE_KEY) !== "false";
   } catch {
     return true;
   }
 }
 
 const preference = createValueStore(readPreference());
-export const useLinearApp = preference.use;
+let subscribers = 0;
+
+function syncPreference(event?: StorageEvent) {
+  if (!event || event.key === PREFERENCE_KEY || event.key === null) {
+    preference.set(readPreference());
+  }
+}
+
+function watchPreference() {
+  if (++subscribers === 1) {
+    window.addEventListener("storage", syncPreference);
+    // Another tab may have changed the setting while no links were mounted.
+    syncPreference();
+  }
+  return () => {
+    if (--subscribers === 0) window.removeEventListener("storage", syncPreference);
+  };
+}
+
+export function useLinearApp() {
+  useEffect(watchPreference, []);
+  return preference.use();
+}
+
 export function setLinearApp(enabled: boolean) {
   preference.set(enabled);
   try {
-    localStorage.setItem(key, String(enabled));
+    localStorage.setItem(PREFERENCE_KEY, String(enabled));
   } catch {
     // The choice still applies for this session when storage is unavailable.
   }
@@ -53,7 +77,7 @@ export function TaskUrlLink({ href, title, onClick, ...props }: UrlLinkProps) {
     <UrlLink
       {...props}
       href={href}
-      title={`${title} app (${webShortcut()} for web)`}
+      title={`${title || "Open in Linear"} app (${webShortcut()} for web)`}
       onClick={(event) => {
         onClick?.(event);
         if (
