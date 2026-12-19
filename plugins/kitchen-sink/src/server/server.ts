@@ -1,4 +1,5 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { registerLegacyUnityClaims } from "./lib/legacy-unity-claims.ts";
 import type { KitchenSinkContext } from "./lib/context.ts";
 
 import { migrateStorage } from "./lib/storage-migrations.ts";
@@ -45,6 +46,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
   );
 
+  registerLegacyUnityClaims(bb);
   registerRpivTodos(bb);
   registerWorkspaceSignals(bb);
   registerCompletionSound(bb);

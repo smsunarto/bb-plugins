@@ -9,7 +9,6 @@ import {
   deleteLocalAnnotation,
   isCurrentRouteRequest,
   recordPushAcknowledgement,
-  sharedRequest,
   shouldRequeueOperation,
   stableAnnotationSignature,
   toolbarTextFieldIsBusy,
@@ -270,36 +269,47 @@ test("refresh requests are serialized and coalesced", async () => {
   assert.equal(drains, 1);
 });
 
-test("coalesced requests and queues recover cleanly after a failure", async () => {
-  let queueAttempts = 0;
+test("createCoalescingQueue stops on failure even with a queued request and recovers on retry", async () => {
+  let runs = 0;
   let drains = 0;
+  let rejectFirst!: (reason: Error) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+
   const queue = createCoalescingQueue(
     async () => {
-      queueAttempts += 1;
-      if (queueAttempts === 1) throw new Error("boom");
+      runs += 1;
+      if (runs === 1) {
+        markStarted();
+        await new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
     },
     () => {
       drains += 1;
     },
   );
-  await assert.rejects(queue.request(), /boom/);
-  assert.equal(drains, 1);
-  await queue.request();
-  assert.equal(queueAttempts, 2);
-  assert.equal(drains, 2);
 
-  let sharedAttempts = 0;
-  await assert.rejects(
-    sharedRequest("recover-key", async () => {
-      sharedAttempts += 1;
-      throw new Error("temporary");
-    }),
-    /temporary/,
+  const first = queue.request();
+  await started;
+  const second = queue.request();
+  assert.strictEqual(second, first);
+
+  rejectFirst(new Error("boom"));
+  const results = await Promise.allSettled([first, second]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ["rejected", "rejected"],
   );
-  const ok = await sharedRequest("recover-key", async () => {
-    sharedAttempts += 1;
-    return "ok";
-  });
-  assert.equal(ok, "ok");
-  assert.equal(sharedAttempts, 2);
+  assert.equal(runs, 1);
+  assert.equal(drains, 1);
+
+  await queue.request();
+  assert.equal(runs, 2);
+  assert.equal(drains, 2);
 });

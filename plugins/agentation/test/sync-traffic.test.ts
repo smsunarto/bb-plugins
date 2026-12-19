@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
-import { sharedRequest } from "../lib/toolbar-sync.ts";
+import { sharedRequest } from "../lib/shared-request.ts";
 import plugin from "../server.ts";
 
 async function loaded() {
@@ -109,4 +109,39 @@ test("callers in one tick share a request, and a caller during it gets one follo
   assert.equal(started, 2);
   release();
   assert.deepEqual(await Promise.all(late), [2, 2]);
+});
+
+test("sharedRequest still runs a queued follow-up when the in-flight request fails", async () => {
+  let started = 0;
+  let failFirst!: (reason: Error) => void;
+  let resolveSecond!: (value: string) => void;
+  const load = () => {
+    started += 1;
+    if (started === 1) {
+      return new Promise<string>((_resolve, reject) => {
+        failFirst = reject;
+      });
+    }
+    return new Promise<string>((resolve) => {
+      resolveSecond = resolve;
+    });
+  };
+
+  const first = [sharedRequest("fail-probe", load), sharedRequest("fail-probe", load)];
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(started, 1);
+
+  const late = [sharedRequest("fail-probe", load), sharedRequest("fail-probe", load)];
+  failFirst(new Error("temporary"));
+  const firstResults = await Promise.allSettled(first);
+  assert.deepEqual(
+    firstResults.map((r) => r.status),
+    ["rejected", "rejected"],
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(started, 2);
+  resolveSecond("fresh");
+  assert.deepEqual(await Promise.all(late), ["fresh", "fresh"]);
 });

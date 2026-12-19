@@ -47,7 +47,7 @@ import {
   withoutAnnotationMentions,
   type AnnotationMentionLabelParts,
 } from "../lib/staging-display.ts";
-import { broadcastType, sharedRequest } from "../lib/toolbar-sync.ts";
+import { broadcastType, sharedRequest } from "../lib/shared-request.ts";
 import type { rpcContract } from "../server.ts";
 
 type Batch =

@@ -204,65 +204,6 @@ export function shouldRequeueOperation(
 }
 
 /**
- * Single-flight coalescer: calls arriving before a run starts share it; calls
- * arriving while one is in flight share at most one follow-up run after it.
- * `onDrained` fires once after the last queued run in a burst completes.
- */
-function createSingleFlight(onDrained?: () => void) {
-  let queued: Promise<unknown> | null = null;
-  let running: Promise<unknown> | null = null;
-  let latest: Promise<unknown> | null = null;
-  let drain: Promise<void> | null = null;
-
-  const enqueue = <T>(load: () => Promise<T>): Promise<T> => {
-    if (queued !== null) return queued as Promise<T>;
-    const next = (async () => {
-      // Let every caller in this tick join before the request goes out.
-      await Promise.resolve();
-      if (running !== null) await running.catch(() => undefined);
-      queued = null;
-      const active = load();
-      running = active;
-      try {
-        return await active;
-      } finally {
-        if (running === active) running = null;
-        if (queued === null && running === null) {
-          latest = null;
-          drain = null;
-          onDrained?.();
-        }
-      }
-    })();
-    queued = next;
-    latest = next;
-    return next;
-  };
-
-  return {
-    enqueue,
-    request(load: () => Promise<void>): Promise<void> {
-      const first = enqueue(load);
-      if (drain !== null) return drain;
-      drain = (async () => {
-        let current: Promise<unknown> | null = first;
-        while (current !== null) {
-          try {
-            await current;
-          } catch (error) {
-            if (latest !== null && latest !== current) void latest.catch(() => undefined);
-            drain = null;
-            throw error;
-          }
-          current = latest === current ? null : latest;
-        }
-      })();
-      return drain;
-    },
-  };
-}
-
-/**
  * Serialize refreshes and coalesce signals received while one is running.
  * One follow-up refresh observes every change that arrived during the active
  * request without allowing an older response to overwrite a newer one.
@@ -271,30 +212,27 @@ export function createCoalescingQueue(
   run: () => Promise<void>,
   onDrained: () => void,
 ): { request: () => Promise<void> } {
-  const flight = createSingleFlight(onDrained);
-  return { request: () => flight.request(run) };
-}
+  let requested = false;
+  let running: Promise<void> | null = null;
 
-// One request per key at a time, shared by every component that asks.
-const sharedFlights = new Map<string, ReturnType<typeof createSingleFlight>>();
+  const request = (): Promise<void> => {
+    requested = true;
+    if (running) return running;
 
-export function sharedRequest<T>(key: string, load: () => Promise<T>): Promise<T> {
-  let flight = sharedFlights.get(key);
-  if (flight === undefined) {
-    const created = createSingleFlight(() => {
-      if (sharedFlights.get(key) === created) sharedFlights.delete(key);
+    const drain = Promise.resolve().then(async () => {
+      while (requested) {
+        requested = false;
+        await run();
+      }
+      return undefined;
     });
-    sharedFlights.set(key, created);
-    flight = created;
-  }
-  return flight.enqueue(load);
-}
 
-/** The `type` an `annotations` broadcast names: `annotations`, `routing`, or
- *  `config`. Null when the payload does not say, which callers treat as
- *  anything. */
-export function broadcastType(payload: unknown): string | null {
-  if (typeof payload !== "object" || payload === null) return null;
-  const type = (payload as { type?: unknown }).type;
-  return typeof type === "string" ? type : null;
+    running = drain.finally(() => {
+      running = null;
+      return onDrained();
+    });
+    return running;
+  };
+
+  return { request };
 }
