@@ -150,6 +150,43 @@ afterEach(() => {
 });
 
 describe("@ mention menu", () => {
+  it("escapes the New thread scrollport and flips above a low composer", async () => {
+    search.mention = searchState([]);
+    search.command = searchState([]);
+    const { slot, type, element } = await mountComposer();
+    const show = vi.fn();
+    const hide = vi.fn();
+    // jsdom has no top layer or layout.
+    const prototype = HTMLDivElement.prototype;
+    Object.assign(prototype, { showPopover: show, hidePopover: hide });
+    try {
+      slot.container.setAttribute("data-t3-new-thread", "");
+      const form = element.closest("form")!;
+      const rect = vi.spyOn(form, "getBoundingClientRect");
+      rect.mockReturnValue(new DOMRect(40, 20, 480, 100));
+      type("@nothing");
+      await waitFor(() => expect(show).toHaveBeenCalledOnce());
+      const menu = slot.container.querySelector<HTMLElement>("[data-promptbox-typeahead-menu]")!;
+      expect(menu.popover).toBe("manual");
+      fireEvent.resize(window);
+      expect(menu.style.top).toBe("128px");
+      expect(menu.style.width).toBe("480px");
+      vi.spyOn(slot.container, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(28, window.innerHeight - 170, 504, 170),
+      );
+      rect.mockReturnValue(new DOMRect(40, window.innerHeight - 120, 480, 100));
+      fireEvent.resize(window);
+      expect(menu.style.bottom).toBe("128px");
+      expect(menu.style.top).toBe("auto");
+      fireEvent.keyDown(element, { key: "Escape" });
+      await waitFor(() => expect(hide).toHaveBeenCalledOnce());
+    } finally {
+      slot.lifecycle.unmount();
+      Reflect.deleteProperty(prototype, "showPopover");
+      Reflect.deleteProperty(prototype, "hidePopover");
+    }
+  });
+
   it("keeps a single-word query that matches nothing open", async () => {
     search.mention = searchState([]);
     search.command = searchState([]);

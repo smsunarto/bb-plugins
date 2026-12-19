@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode, type RefObject } from "react";
+import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
+import { useEffect, useLayoutEffect, type ReactNode, type RefObject } from "react";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { cn } from "@/lib/utils";
@@ -19,6 +20,71 @@ export function ComposerPopupHost(props: ComposerPopupHostProps) {
   const { open, label, interactive, popupRef, composerRef, onClose } = props;
   const compact = useIsCompactViewport();
   const drawer = interactive && compact;
+
+  // Keep suggestions inside the editor's DOM and focus scope, but paint them
+  // in the top layer outside the dialog or touch sheet's scrollport.
+  useLayoutEffect(() => {
+    const menu = popupRef.current;
+    const form = composerRef.current;
+    const popup = form?.closest("[data-t3-new-thread]");
+    if (!open || drawer || !menu || !form || !popup) return;
+    menu.popover = "manual";
+    menu.showPopover();
+
+    const viewport = window.visualViewport;
+    const read = () => {
+      const rect = form.getBoundingClientRect();
+      const top = viewport?.offsetTop ?? 0;
+      const bottom = top + (viewport?.height ?? window.innerHeight);
+      const above = rect.top - top;
+      const below = bottom - rect.bottom;
+      // Prefer opening below the form so the preset controls stay visible.
+      // On a low sheet or a very short window use the larger side.
+      const flip = above > below && (below < 96 || popup.getBoundingClientRect().top - top > below);
+      const gap = 8;
+      return {
+        left: rect.left,
+        width: rect.width,
+        top: flip ? "auto" : rect.bottom + gap + "px",
+        bottom: flip ? window.innerHeight - rect.top + gap + "px" : "auto",
+        height: Math.max(0, (flip ? above : below) - gap * 2),
+      };
+    };
+    const write = (box: ReturnType<typeof read>) => {
+      Object.assign(menu.style, {
+        position: "fixed",
+        margin: "0",
+        padding: "0",
+        border: "none",
+        background: "transparent",
+        color: "inherit",
+        scrollbarWidth: "none",
+        left: box.left + "px",
+        width: box.width + "px",
+        right: "auto",
+        top: box.top,
+        bottom: box.bottom,
+        maxHeight: box.height + "px",
+      });
+      menu.style.setProperty("--promptbox-typeahead-max-height", box.height + "px");
+    };
+    const update = () => write(read());
+    const stop = observeSharedResize([form, popup], { read, write });
+    popup.addEventListener("scroll", update);
+    window.addEventListener("resize", update);
+    viewport?.addEventListener("resize", update);
+    viewport?.addEventListener("scroll", update);
+    return () => {
+      stop();
+      popup.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      viewport?.removeEventListener("resize", update);
+      viewport?.removeEventListener("scroll", update);
+      menu.hidePopover();
+      menu.removeAttribute("popover");
+      menu.removeAttribute("style");
+    };
+  }, [composerRef, drawer, open, popupRef]);
 
   useEffect(() => {
     if (!open || drawer) return;
