@@ -4,13 +4,10 @@ import {
   type ExperimentalComposerCommandSuggestionGroup as Group,
 } from "@get-bb/plugin-sdk/app";
 
-// agy 1.6.1 available_commands_update in an empty workspace, before any user skills.
+// agy 1.6.1 available_commands_update in an empty workspace. Leave compact
+// entirely to bb: it suppresses the command on new threads and controls submission.
 const fallback: Command[] = [
   { name: "goal", description: "Run until the specified goal is completely finished." },
-  {
-    name: "compact",
-    description: "Compact the conversation now (summarize history to free up the context window).",
-  },
   {
     name: "schedule",
     description: "Run an instruction on a recurring schedule or as a one-time timer.",
@@ -62,40 +59,73 @@ const fallback: Command[] = [
 // non-host commands in the full (unfiltered) group indicate a session list.
 const hostCommands = new Set(["handoff", "clear", "compact"]);
 
+function withSessionFallback(
+  groups: readonly Group[],
+  commands: Group | undefined,
+): readonly Group[] {
+  if (commands?.suggestions.some((item) => !item.pluginId && !hostCommands.has(item.name)))
+    return groups;
+  const names = new Set(groups.flatMap((group) => group.suggestions.map((item) => item.name)));
+  const missing = fallback.filter((item) => !names.has(item.name));
+  if (!commands)
+    return [...groups, { key: "agent-command", label: "Commands", suggestions: missing }];
+  return groups.map((group) =>
+    group === commands ? { ...group, suggestions: [...missing, ...group.suggestions] } : group,
+  );
+}
+
+// The SDK exposes bb's fuzzy matcher but not orderCommandSuggestions. Use
+// its match tiers, preserving the original order within each tier. A skill
+// can also match by the part after its last namespace separator.
+function matchTier(item: Command, query: string, nameMatches: ReadonlySet<Command>) {
+  const name = item.name.toLowerCase();
+  const short = item.source === "skill" ? name.slice(name.lastIndexOf(":") + 1) : name;
+  if (name === query) return 0;
+  if (short === query) return 1;
+  if (name.startsWith(query) || short.startsWith(query)) return 2;
+  if (name.includes(query)) return 3;
+  if (nameMatches.has(item)) return 4;
+  return 5;
+}
+
 export function antigravityCommands(groups: readonly Group[], text: string): readonly Group[] {
   const commands = groups.find((group) => group.key === "agent-command");
-  const items = commands?.suggestions ?? [];
-  const hasSession = items.some((item) => !item.pluginId && !hostCommands.has(item.name));
-  const names = new Set(groups.flatMap((group) => group.suggestions.map((item) => item.name)));
-  const first = hasSession
-    ? items
-    : [...fallback.filter((item) => !names.has(item.name)), ...items];
-  const ordered: Group[] = [
-    { key: "agent-command", label: commands?.label ?? "Commands", suggestions: first },
-    ...groups.filter((group) => group !== commands),
-  ];
+  const catalog = withSessionFallback(groups, commands);
   const query = text.trim().toLowerCase();
-  if (!query) return ordered;
+  if (!query) {
+    const first = catalog.find((group) => group.key === "agent-command");
+    return first && first !== catalog[0]
+      ? [first, ...catalog.filter((group) => group !== first)]
+      : catalog;
+  }
 
-  // Keep a matching skill ahead of a command that only mentions it in prose.
-  const matches = ordered.flatMap((group) => {
-    const byName = searchPickerOptions({
-      options: group.suggestions,
+  return matchingGroups(catalog, query);
+}
+
+// A section appears at its best match. Preserve bb's section order on ties
+// and the order of equally ranked commands within each section.
+function matchingGroups(catalog: readonly Group[], query: string): Group[] {
+  const sections = Array.from({ length: 6 }, (): Group[] => []);
+  const nameMatches = new Set(
+    searchPickerOptions({
+      options: catalog.flatMap((group) => group.suggestions),
       query,
       getLabel: (item) => item.name,
-    });
-    const matched = new Set(byName);
-    const byDescription = group.suggestions.filter(
-      (item) =>
-        !matched.has(item) &&
-        (item.description?.toLowerCase().includes(query) ||
-          item.argumentHint?.toLowerCase().includes(query)),
-    );
-    const suggestions = [...byName, ...byDescription];
-    if (!suggestions.length) return [];
-    const name = byName[0]?.name.toLowerCase();
-    const rank = name === query ? 0 : name?.startsWith(query) ? 1 : name ? 2 : 3;
-    return [{ rank, group: { ...group, suggestions } }];
-  });
-  return matches.sort((a, b) => a.rank - b.rank).map((match) => match.group);
+    }),
+  );
+  for (const group of catalog) {
+    const tiers = sections.map((): Command[] => []);
+    for (const item of group.suggestions) {
+      if (
+        nameMatches.has(item) ||
+        item.description?.toLowerCase().includes(query) ||
+        item.argumentHint?.toLowerCase().includes(query)
+      ) {
+        tiers[matchTier(item, query, nameMatches)]!.push(item);
+      }
+    }
+    const best = tiers.findIndex((items) => items.length > 0);
+    if (best >= 0) sections[best]!.push({ ...group, suggestions: tiers.flat() });
+  }
+  return sections.flat();
 }

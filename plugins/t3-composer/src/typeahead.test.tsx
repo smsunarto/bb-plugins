@@ -599,19 +599,61 @@ describe("Antigravity slash commands", () => {
       }
     },
   );
+  it("leaves compact hidden when bb excludes it on a new thread", async () => {
+    search.mention = searchState([]);
+    search.command = searchState([]);
+    const { slot, type } = await mountComposer("new-thread", "acp-antigravity");
+    try {
+      type("/");
+      await waitFor(() => slot.getByText("goal"));
+      expect(slot.queryByText("compact")).toBeNull();
+      type("compact");
+      await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it.each(["fallback", "session"])(
+    "selects the exact unqualified skill before a %s command prefix",
+    async (source) => {
+      search.mention = searchState([]);
+      const skill = { ...skills, suggestions: [command("team:run", "project")] };
+      search.command = searchState([
+        skill,
+        source === "session"
+          ? { ...builtins, suggestions: [command("run-workflow", "builtin")] }
+          : builtins,
+      ]);
+      const { slot, type, element } = await mountComposer("thread", "acp-antigravity");
+      try {
+        type("/run");
+        await waitFor(() => slot.getByText("run-workflow"));
+        expect(slot.getAllByRole("option")[0]?.textContent).toContain("team:run");
+        fireEvent.keyDown(element, { key: "Enter" });
+        await waitFor(() => expect(slot.composer.draft.text).toBe("/team:run "));
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
   it("replaces the entire fallback with the session list even on a filtered query", async () => {
     search.mention = searchState([]);
-    search.command = searchState([skills, builtins]);
+    const lookup = vi.fn();
+    search.command = { ...searchState([skills, builtins]), search: lookup };
     const { slot, type, deleteBack } = await mountComposer("thread", "acp-antigravity");
     try {
       type("/sw");
       await waitFor(() => slot.getByText("swarm"));
-      search.command = searchState([
-        skills,
-        { ...builtins, suggestions: [command("live-only", "builtin")] },
-      ]);
+      expect(lookup).toHaveBeenLastCalledWith({ text: "", trigger: "/" });
+      search.command = {
+        ...searchState([skills, { ...builtins, suggestions: [command("live-only", "builtin")] }]),
+        search: lookup,
+      };
       type("a");
       await waitFor(() => expect(slot.queryByText("swarm")).toBeNull());
+      expect(lookup).toHaveBeenLastCalledWith({ text: "", trigger: "/" });
       deleteBack();
       deleteBack();
       deleteBack();
