@@ -101,6 +101,7 @@ import {
   COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY,
   ComposerEditorSlot,
 } from "./ComposerEditorSlot";
+import { useUploadSend } from "./useUploadSend";
 import { canRunAction } from "./composer-submit-gate";
 import {
   handlePromptEditorPaste,
@@ -556,6 +557,21 @@ export function PromptBoxInternal({
   const effectivePlaceholder = offeredPromptSuggestion !== null ? "" : basePlaceholder;
   const composerLayout = "expanded" as const;
   const composerScopeKey = JSON.stringify(composer.scope);
+  const uploadDraft = useCallback(
+    () =>
+      JSON.stringify([composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges]),
+    [composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges],
+  );
+  const { queued, queue, cancel } = useUploadSend(attachmentConfig, uploadDraft, (blur) => {
+    // A dismissed popup remains mounted through its exit transition.
+    if (
+      !composerInputLocked &&
+      !formRef.current?.closest(
+        '[data-t3-new-thread][data-exiting="true"], [data-state="closed"] [data-t3-new-thread]',
+      )
+    )
+      submitNow(blur);
+  });
   const decorationSources = renderer.decorationSources;
   const decorationSourcesRef = useRef(decorationSources);
   decorationSourcesRef.current = decorationSources;
@@ -627,12 +643,13 @@ export function PromptBoxInternal({
       const entry = attachmentHistoryRef.current.get(id);
       if (!entry || entry.present === present || entry.draftKey !== attachmentDraftKeyRef.current)
         return;
+      cancel();
       entry.present = present;
       if (entry.attachments === null) return;
       if (present) restoreHistoryAttachments(entry, entry.attachments);
       else removeHistoryAttachments(entry, entry.attachments);
     },
-    [removeHistoryAttachments, restoreHistoryAttachments],
+    [cancel, removeHistoryAttachments, restoreHistoryAttachments],
   );
 
   const attachFilesWithHistory = useCallback(
@@ -652,19 +669,21 @@ export function PromptBoxInternal({
         if (recordHistory) recordHistory(id, currentEditor);
         else recordAttachmentHistory(currentEditor.view, id, true);
       }
+      cancel();
       void attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then((added) => {
         entry.attachments = added;
         if (!entry.present) removeHistoryAttachments(entry, added);
         return undefined;
-      });
+      }, cancel);
     },
-    [removeHistoryAttachments],
+    [cancel, removeHistoryAttachments],
   );
 
   const removeAttachment = useCallback(
     (path: string) => {
       const attachment = attachmentItemsRef.current.find((item) => item.path === path);
       if (!attachment) return;
+      cancel();
       const id = nanoid();
       const entry: AttachmentHistoryEntry = {
         attachments: [attachment],
@@ -679,7 +698,7 @@ export function PromptBoxInternal({
         recordAttachmentHistory(currentEditor.view, id, false);
       }
     },
-    [removeHistoryAttachments],
+    [cancel, removeHistoryAttachments],
   );
 
   useEffect(() => {
@@ -1647,7 +1666,14 @@ export function PromptBoxInternal({
     disabled: submitDisabled,
   };
   const canPrimarySubmit = canRunAction(primarySubmitAction, submitContext);
-  const canSubmit = hasSubmittableInput && canPrimarySubmit;
+  const canQueue = Boolean(
+    pendingUploads?.length &&
+    !attachmentError &&
+    !isSubmitting &&
+    !showVoiceActionGroup &&
+    !composerInputLocked,
+  );
+  const canSubmit = canQueue || (hasSubmittableInput && canPrimarySubmit);
   const canSubmitVoiceTranscript =
     hasSubmittableInput && canRunAction(primarySubmitAction, submitContext, { allowVoice: true });
   const canModifierSubmit =
@@ -1737,13 +1763,6 @@ export function PromptBoxInternal({
     }
     void voice?.start();
   }, [isPointerCoarse, voice]);
-  const attachmentUploadTitle = "Uploading attachments...";
-  const effectiveSubmitTitle = isAttaching
-    ? attachmentUploadTitle
-    : !canSubmit && submitDisabledReason
-      ? submitDisabledReason
-      : submitTitle;
-
   const dispatchSubmit = useCallback(() => {
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
     onSubmit?.();
@@ -1807,17 +1826,37 @@ export function PromptBoxInternal({
     };
   }, [composer, destination, surface]);
 
+  const submitNow = useCallback(
+    (shouldBlurAfterSubmit = false) => {
+      if (!canPrimarySubmit) return;
+      const restoreWhitespace = prepareHandoff();
+      dispatchSubmit();
+      restoreWhitespace?.();
+      if (shouldBlurAfterSubmit) {
+        blurPromptEditor(editorRef.current);
+      }
+    },
+    [canPrimarySubmit, dispatchSubmit, prepareHandoff],
+  );
+
+  const attachmentUploadTitle = "Uploading attachments...";
+  const effectiveSubmitTitle = queued
+    ? "Send queued until uploads finish. Cancel send"
+    : canQueue
+      ? "Send when uploads finish"
+      : isAttaching
+        ? attachmentUploadTitle
+        : !canSubmit && submitDisabledReason
+          ? submitDisabledReason
+          : submitTitle;
+
   const submitPrompt = useCallback(() => {
-    const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
+    const blur = blurAfterPointerSubmitRef.current;
     blurAfterPointerSubmitRef.current = false;
-    if (!canPrimarySubmit) return;
-    const restoreWhitespace = prepareHandoff();
-    dispatchSubmit();
-    restoreWhitespace?.();
-    if (shouldBlurAfterSubmit) {
-      blurPromptEditor(editorRef.current);
-    }
-  }, [canPrimarySubmit, dispatchSubmit, prepareHandoff]);
+    if (queued) cancel();
+    else if (canQueue) queue(blur);
+    else submitNow(blur);
+  }, [queued, cancel, canQueue, queue, submitNow]);
 
   useLayoutEffect(() => {
     const baseline = voiceSubmitBaselineRef.current;
@@ -1865,8 +1904,8 @@ export function PromptBoxInternal({
   useEffect(() => {
     if (!pendingCommandSubmit) return;
     setPendingCommandSubmit(false);
-    submitPrompt();
-  }, [pendingCommandSubmit, submitPrompt]);
+    submitNow();
+  }, [pendingCommandSubmit, submitNow]);
 
   // BB marks the commands it runs on pick (/clear, /compact, /handoff) with `submitOnSelect`;
   // live provider commands like /goal only insert.
@@ -1898,6 +1937,7 @@ export function PromptBoxInternal({
         return;
       }
 
+      cancel();
       history.onSelectEntry(draft);
       requestAnimationFrame(() => {
         const currentEditor = editorRef.current;
@@ -1910,7 +1950,7 @@ export function PromptBoxInternal({
         scheduleRevealEditorSelection();
       });
     },
-    [history, scheduleRevealEditorSelection, syncTriggerState],
+    [cancel, history, scheduleRevealEditorSelection, syncTriggerState],
   );
 
   const acceptPromptSuggestion = useCallback(
@@ -2037,11 +2077,13 @@ export function PromptBoxInternal({
   const draftSaveAvailable = contributions.sendMenuItems.some(
     ({ pluginId, item }) => pluginId === "drafts" && item.id === "drafts",
   );
-  const submitDisabledTooltip = !canSubmit
-    ? isAttaching
-      ? attachmentUploadTitle
-      : submitDisabledReason
-    : undefined;
+  const submitDisabledTooltip = canQueue
+    ? effectiveSubmitTitle
+    : !canSubmit
+      ? isAttaching
+        ? attachmentUploadTitle
+        : submitDisabledReason
+      : undefined;
 
   return (
     // The form delegates keys and presses from the editor and controls inside it.
@@ -2052,6 +2094,13 @@ export function PromptBoxInternal({
       data-t3-composer=""
       data-promptbox-voice-active={showVoiceActionGroup ? "" : undefined}
       onSubmit={handleSubmit}
+      onKeyDownCapture={(event) => {
+        if (queued && isNonImeKey(event.nativeEvent, "Escape")) {
+          event.preventDefault();
+          event.stopPropagation();
+          cancel();
+        }
+      }}
       onKeyDown={(event) => handleComposerMenuKeyDown(event.nativeEvent)}
       onMouseDown={handlePromptBoxMouseDown}
       onDragOver={(event) => {
@@ -2203,10 +2252,10 @@ export function PromptBoxInternal({
             showStop={showStop}
             onStop={onStop}
             canSubmit={canSubmit}
-            submitIcon={submitIcon}
+            submitIcon={queued ? "Clock" : submitIcon}
             submitLabel={submitLabel}
             submitDisabledReason={submitDisabledTooltip}
-            isBusy={isSubmitting || isAttaching}
+            isBusy={isSubmitting || (isAttaching && !canQueue)}
             submitTitle={effectiveSubmitTitle}
             onSubmitPointerDown={handleSubmitPointerDown}
             onSubmitClick={handleSubmitClick}

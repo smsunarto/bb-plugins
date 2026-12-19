@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
+  ComposerAttachment,
   ComposerDraftSnapshot,
   ComposerSelection,
   ExperimentalComposerEditor,
@@ -171,6 +172,75 @@ async function mountComposer(
 }
 
 describe("T3 composer SDK integration", () => {
+  it.each(["undo", "partial batch", "decoded name", "touch cancel", "reject", "new upload"])(
+    "handles %s while waiting to send",
+    async (mode) => {
+      if (mode === "touch cancel") stubMatchMedia(PHONE_MEDIA);
+      let complete!: (items: readonly ComposerAttachment[]) => void;
+      let rejectUpload!: () => void;
+      const upload = new Promise<readonly ComposerAttachment[]>((resolve, reject) => {
+        rejectUpload = reject;
+        complete = resolve;
+      });
+      const onUpdate = vi.fn();
+      const onAttachFiles = () => upload;
+      const { slot, run, renderer, app } = await mountComposer(
+        { surface: "thread", attachments: { onAttachFiles, onUpdate } },
+        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+      );
+      try {
+        const editor = slot.container.querySelector<HTMLElement>(".ProseMirror")!;
+        const Component = app.composers[0]!.component;
+        const update = (state: ExperimentalComposerInput["attachments"]) => {
+          Object.assign(renderer.input, {
+            attachments: { onAttachFiles, onUpdate, ...state },
+          });
+          slot.rerender(<Component />);
+        };
+        const file = new File(["a"], "a%22b.txt");
+        const item: ComposerAttachment = { type: "localFile", path: "/stored", name: 'a"b.txt' };
+        const files = mode === "partial batch" ? [new File([], "first.txt"), file] : [file];
+        act(() => editor.focus());
+        fireEvent.change(slot.container.querySelector("input[type=file]")!, { target: { files } });
+        // The first file can already have failed before Enter.
+        update({ pendingUploads: [{ file, id: "last" }], isAttaching: true });
+        const blur = vi.spyOn(editor, "blur");
+        const enter = { key: "Enter", code: "Enter" };
+        if (mode === "touch cancel")
+          fireEvent.click(slot.container.querySelector("[data-t3-composer-submit-kind]")!, {
+            detail: 1,
+          });
+        else fireEvent.keyDown(editor, enter);
+        const queued = () => slot.container.querySelector('[data-t3-composer-submit-kind="Clock"]');
+        expect(queued()).toBeTruthy();
+        if (mode === "reject") await act(async () => rejectUpload());
+        if (mode === "new upload")
+          fireEvent.change(slot.container.querySelector("input[type=file]")!, {
+            target: { files: [new File([], "new.txt")] },
+          });
+        if (mode === "undo") fireEvent.keyDown(editor, { key: "z", code: "KeyZ", ctrlKey: true });
+        if (mode === "touch cancel") fireEvent.keyDown(editor, { key: "Escape" });
+        expect(Boolean(queued())).toBe(["partial batch", "decoded name"].includes(mode));
+        update({ items: [item] });
+        expect(run).not.toHaveBeenCalled();
+        // BB publishes the batch error after the final pending ID disappears.
+        if (mode === "partial batch")
+          update({ items: [item], error: "Failed to attach: first.txt" });
+        await act(async () => complete([item]));
+        expect(run).toHaveBeenCalledTimes(mode === "decoded name" ? 1 : 0);
+        if (mode === "undo") expect(onUpdate).toHaveBeenCalledOnce();
+        if (mode === "touch cancel") {
+          blur.mockClear();
+          fireEvent.keyDown(editor, { ...enter, ctrlKey: true });
+          expect(run).toHaveBeenCalledOnce();
+          expect(blur).not.toHaveBeenCalled();
+        }
+      } finally {
+        slot.lifecycle.unmount();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("places Save draft beside Submit, outside the model controls", async () => {
     const { slot } = await mountComposer();
     try {
@@ -299,6 +369,36 @@ describe("T3 composer SDK integration", () => {
       expect(fireEvent.mouseDown(discardButton)).toBe(false);
       fireEvent.click(discardButton);
       expect(discard).toHaveBeenCalledWith(recording);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("cancels queued sends on history recall and restore even with unchanged text", async () => {
+    const draft: ComposerDraftSnapshot = { text: "", mentions: [], attachments: [] };
+    const onSelectEntry = vi.fn();
+    const { slot, run } = await mountComposer(
+      {
+        history: { currentDraft: draft, entries: [draft], onSelectEntry },
+        attachments: {
+          pendingUploads: [{ file: new File([], "slow.txt"), id: "slow" }],
+          isAttaching: true,
+        },
+      },
+      undefined,
+      { text: "" },
+    );
+    try {
+      const editor = slot.container.querySelector<HTMLElement>(".ProseMirror")!;
+      act(() => editor.focus());
+      for (const key of ["ArrowUp", "ArrowDown"]) {
+        fireEvent.keyDown(editor, { key: "Enter" });
+        expect(slot.queryByRole("button", { name: /Send queued/ })).toBeTruthy();
+        fireEvent.keyDown(editor, { key });
+        expect(slot.queryByRole("button", { name: /Send queued/ })).toBeNull();
+      }
+      expect(onSelectEntry).toHaveBeenCalledTimes(2);
+      expect(run).not.toHaveBeenCalled();
     } finally {
       slot.lifecycle.unmount();
     }
