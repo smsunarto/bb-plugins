@@ -374,6 +374,36 @@ describe("T3 composer SDK integration", () => {
     }
   });
 
+  it("cancels queued sends on history recall and restore even with unchanged text", async () => {
+    const draft: ComposerDraftSnapshot = { text: "", mentions: [], attachments: [] };
+    const onSelectEntry = vi.fn();
+    const { slot, run } = await mountComposer(
+      {
+        history: { currentDraft: draft, entries: [draft], onSelectEntry },
+        attachments: {
+          pendingUploads: [{ file: new File([], "slow.txt"), id: "slow" }],
+          isAttaching: true,
+        },
+      },
+      undefined,
+      { text: "" },
+    );
+    try {
+      const editor = slot.container.querySelector<HTMLElement>(".ProseMirror")!;
+      act(() => editor.focus());
+      for (const key of ["ArrowUp", "ArrowDown"]) {
+        fireEvent.keyDown(editor, { key: "Enter" });
+        expect(slot.queryByRole("button", { name: /Send queued/ })).toBeTruthy();
+        fireEvent.keyDown(editor, { key });
+        expect(slot.queryByRole("button", { name: /Send queued/ })).toBeNull();
+      }
+      expect(onSelectEntry).toHaveBeenCalledTimes(2);
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("recalls the newest entry on ArrowUp and restores the original draft on ArrowDown past it", async () => {
     const draft = (text: string): ComposerDraftSnapshot => ({
       text,

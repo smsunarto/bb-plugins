@@ -1937,6 +1937,7 @@ export function PromptBoxInternal({
         return;
       }
 
+      cancel();
       history.onSelectEntry(draft);
       requestAnimationFrame(() => {
         const currentEditor = editorRef.current;
@@ -1949,7 +1950,7 @@ export function PromptBoxInternal({
         scheduleRevealEditorSelection();
       });
     },
-    [history, scheduleRevealEditorSelection, syncTriggerState],
+    [cancel, history, scheduleRevealEditorSelection, syncTriggerState],
   );
 
   const acceptPromptSuggestion = useCallback(

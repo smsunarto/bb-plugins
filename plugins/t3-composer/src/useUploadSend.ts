@@ -10,34 +10,38 @@ export function useUploadSend(
   const [intent, setIntent] = useState<{
     draft: string;
     count: number;
+    originalPaths: string[];
     blur: boolean;
     drained?: string;
   } | null>(null);
   const cancel = useCallback(() => setIntent(null), []);
   const count = items.length + pendingUploads.length;
   const queue = useCallback(
-    (blur: boolean) => setIntent({ draft: draft(), count, blur }),
-    [draft, count],
+    (blur: boolean) =>
+      setIntent({ draft: draft(), count, blur, originalPaths: items.map((item) => item.path) }),
+    [draft, count, items],
   );
 
   useLayoutEffect(() => {
     if (!intent) return;
     const pending = pendingUploads.length || isAttaching;
-    const valid = !error && draft() === intent.draft;
+    const paths = new Set(items.map((item) => item.path));
+    const valid =
+      !error && draft() === intent.draft && intent.originalPaths.every((path) => paths.has(path));
     if (valid && pending && !intent.drained) return;
 
-    const paths = JSON.stringify(items.map((item) => item.path));
+    const snapshot = JSON.stringify([...paths]);
     if (valid && !pending && !intent.drained) {
       // BB drains pending IDs before publishing the upload error. Recheck the
       // next host update with the latest draft and submit gate.
       queueMicrotask(() =>
-        setIntent((current) => (current === intent ? { ...intent, drained: paths } : current)),
+        setIntent((current) => (current === intent ? { ...intent, drained: snapshot } : current)),
       );
       return;
     }
     // oxlint-disable-next-line react/set-state-in-effect
     cancel();
-    if (valid && !pending && intent.count === items.length && intent.drained === paths)
+    if (valid && !pending && intent.count === items.length && intent.drained === snapshot)
       submit(intent.blur);
   });
   return { queued: intent !== null, queue, cancel };

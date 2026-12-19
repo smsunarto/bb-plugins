@@ -38,6 +38,15 @@ describe("send after upload", () => {
     expect(submit).toHaveBeenCalledOnce();
     expect(result.current.queued).toBe(false);
   });
+  it("cancels if an existing file is replaced before the upload drains, even with the same name", async () => {
+    const { update, result, submit } = setup(halfway);
+    const replacement = [{ ...items[0]!, path: "/replacement" }];
+    update({ ...halfway, items: replacement });
+    expect(result.current.queued).toBe(false);
+    update({ items: [...replacement, ...items.slice(1)] });
+    await act(async () => {});
+    expect(submit).not.toHaveBeenCalled();
+  });
   it("drops the old intent but accepts a fresh Enter after remount", async () => {
     const first = setup();
     first.unmount();
