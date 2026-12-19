@@ -32,6 +32,8 @@ export interface UseComposerDispatchArgs {
   canPrimarySubmit: boolean;
   canQueue: boolean;
   queued: boolean;
+  hasPendingSecrets?: boolean;
+  warnPendingSecrets?: () => void;
   submitPrompt: () => void;
   focusEditor: () => void;
 }
@@ -56,6 +58,8 @@ export function useComposerDispatch({
   canPrimarySubmit,
   canQueue,
   queued,
+  hasPendingSecrets = false,
+  warnPendingSecrets,
   submitPrompt,
   focusEditor,
 }: UseComposerDispatchArgs) {
@@ -163,6 +167,10 @@ export function useComposerDispatch({
       }
 
       event.preventDefault();
+      if (hasPendingSecrets) {
+        warnPendingSecrets?.();
+        return true;
+      }
       if (!canPrimarySubmit || queued || canQueue) {
         return true;
       }
@@ -198,6 +206,7 @@ export function useComposerDispatch({
       composer.scope,
       fireStandaloneNewThread,
       hasModifierSubmit,
+      hasPendingSecrets,
       isRunning,
       navigate,
       popupDispatch,
@@ -205,6 +214,7 @@ export function useComposerDispatch({
       queued,
       submitPrompt,
       surface,
+      warnPendingSecrets,
     ],
   );
 

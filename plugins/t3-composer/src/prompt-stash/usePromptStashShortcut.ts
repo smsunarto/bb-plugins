@@ -9,6 +9,8 @@ export interface UsePromptStashShortcutOptions {
   composer: PluginComposerApi;
   pendingUploads?: readonly ExperimentalComposerPendingUpload[];
   isAttaching?: boolean;
+  hasPendingSecrets?: boolean;
+  warnPendingSecrets?: () => void;
   showError: (message: string) => void;
 }
 
@@ -34,6 +36,8 @@ export function usePromptStashShortcut({
   composer,
   pendingUploads,
   isAttaching = false,
+  hasPendingSecrets = false,
+  warnPendingSecrets,
   showError,
 }: UsePromptStashShortcutOptions): void {
   const uploadsInFlight = Boolean(isAttaching || (pendingUploads && pendingUploads.length > 0));
@@ -47,6 +51,10 @@ export function usePromptStashShortcut({
     if (event.defaultPrevented || !isPromptStashShortcutEvent(event)) return;
     event.preventDefault();
     event.stopPropagation();
+    if (hasPendingSecrets) {
+      warnPendingSecrets?.();
+      return;
+    }
     runPromptStashShortcut({
       composer,
       uploadsInFlight,

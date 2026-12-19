@@ -448,13 +448,6 @@ export function PromptBoxInternal({
   const formRef = useRef<HTMLFormElement>(null);
   // The stylesheet finds BB's composer wrapper by this mark, not by an ancestor `:has()`.
   useLayoutEffect(() => markComposerHost(formRef.current, "data-t3-composer-host"), []);
-  usePromptStashShortcut({
-    formRef,
-    composer,
-    pendingUploads,
-    isAttaching,
-    showError: renderer.showError,
-  });
   const typeaheadMenuRef = useRef<HTMLDivElement>(null);
   const blurAfterPointerSubmitRef = useRef(false);
   useLayoutEffect(() => {
@@ -624,6 +617,15 @@ export function PromptBoxInternal({
   });
   const secretPasteRef = useRef(secretPaste);
   secretPasteRef.current = secretPaste;
+  usePromptStashShortcut({
+    formRef,
+    composer,
+    pendingUploads,
+    isAttaching,
+    hasPendingSecrets: secretPaste.hasPendingSecrets,
+    warnPendingSecrets: secretPaste.warnPendingSubmit,
+    showError: renderer.showError,
+  });
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -1939,6 +1941,8 @@ export function PromptBoxInternal({
     canPrimarySubmit,
     canQueue,
     queued,
+    hasPendingSecrets: secretPaste.hasPendingSecrets,
+    warnPendingSecrets: secretPaste.warnPendingSubmit,
     submitPrompt,
     focusEditor: focusEnd,
   });
