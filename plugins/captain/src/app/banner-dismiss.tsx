@@ -361,7 +361,8 @@ export function UndoBar(props: UndoProps) {
   return <UndoRows {...props} />;
 }
 function answerAlerts(answers: NonNullable<UndoProps["answers"]>) {
-  return [...answers.failures].map(([key, { reason, undelivered }]) => {
+  return [...answers.failures].map(([key, { reason, undelivered, dismissed }]) => {
+    if (dismissed) return null;
     const item = answers.items.find((entry) => entry.key === key);
     if (item?.kind !== "ask" || (!undelivered && item.answer !== null)) return null;
     const message = undelivered

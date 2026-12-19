@@ -782,3 +782,32 @@ test.each(["crew", "same", "desktop"])(
     }
   },
 );
+
+test("dismissing a warning preserves delivery status until the ask leaves the queue", async () => {
+  const { deck, dialog, slot, inputsOf } = await launch({
+    asks: [plan],
+    rpc: { resolveAsk: () => ({ state: "undelivered", warnings: ["Failed delivery"] }) },
+  });
+  swipe(deck, 160);
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Send now/u }));
+  await within(dialog).findByRole("alert");
+  const status = "Answer saved · Not delivered";
+  U.hasText(dialog, status);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss warning" }));
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  U.hasText(dialog, status);
+  U.noText(dialog, "Sending…");
+  expect(inputsOf("resolveAsk")).toHaveLength(1);
+  expect(inputsOf("dismiss")).toEqual([]);
+  slot.unmount();
+  const recorded = { ...plan, answer: "Approve" };
+  const again = A.renderCaptainBanner(banner, { asks: [recorded] });
+  U.hasText(await screen.findByRole("toolbar"), status);
+  expect(screen.queryByRole("alert")).toBeNull();
+  again.slot.unmount();
+  const cleared = A.renderCaptainBanner(banner, { asks: [second] });
+  await screen.findByRole("toolbar");
+  cleared.slot.unmount();
+  A.renderCaptainBanner(banner, { asks: [recorded] });
+  U.noText(await screen.findByRole("toolbar"), status);
+});

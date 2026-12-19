@@ -12,7 +12,7 @@ export function receiptLabel(entry: Hold, holds: readonly Hold[]) {
   return [shared && `#${id}`, task, label].filter(Boolean).join(" · ");
 }
 
-export type AnswerFailure = { undelivered: boolean; reason: string };
+export type AnswerFailure = { undelivered: boolean; reason: string; dismissed?: boolean };
 type State = { holds: Hold[]; failures: Map<string, AnswerFailure> };
 const empty: State = { holds: [], failures: new Map() };
 const store = createKeyedStore(empty);
@@ -98,7 +98,11 @@ export function useAnswerHolds(
   const latest = holds.at(-1);
   return {
     failures,
-    clearFailure: (key: string) => clearAnswerFailure(captainId, key),
+    dismissFailure(key: string) {
+      const failure = store.get(captainId).failures.get(key);
+      if (!failure?.undelivered) return clearAnswerFailure(captainId, key);
+      update(captainId, (s) => s.failures.set(key, { ...failure, dismissed: true }));
+    },
     hold,
     holds,
     latest: latest && latest.started >= lastDismissal ? latest : undefined,

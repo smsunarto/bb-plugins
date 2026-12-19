@@ -1066,7 +1066,7 @@ function useQueue(props: QueueProps) {
         items: dismissal.shown,
         onJump: (key, review) => {
           keepFocusIn(root);
-          held.clearFailure(key);
+          held.dismissFailure(key);
           if (review) setSelected(key);
         },
       }}
