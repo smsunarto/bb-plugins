@@ -380,13 +380,9 @@ export function BannerLoadingPlaceholder(props: {
   );
 }
 
-/** Freeze the last observed frame while stepping. Explicit expansion and editing
- * may grow it, but a longer incoming card scrolls without moving the composer. */
-export function useTriageFrame(
-  root: HTMLElement | null,
-  key: string | undefined,
-  expanded: boolean,
-) {
+/** Animate only between cards. WAAPI has no fill, so the frame stays intrinsic
+ * after completion, cancellation, or a subsequent disclosure resize. */
+export function useTriageFrame(root: HTMLElement | null, key: string | undefined) {
   const height = useRef(0);
   const previous = useRef(key);
   useLayoutEffect(() => {
@@ -396,10 +392,23 @@ export function useTriageFrame(
     });
   }, [root]);
   useLayoutEffect(() => {
-    if (!root) return;
-    if (expanded || !key || !previous.current) root.style.removeProperty("height");
-    else if (key !== previous.current && height.current)
-      root.style.setProperty("height", height.current + "px");
+    const changed = previous.current && key && previous.current !== key;
     previous.current = key;
-  }, [root, key, expanded]);
+    const from = height.current;
+    if (
+      !changed ||
+      !root ||
+      !from ||
+      !root.animate ||
+      matchesMedia("(prefers-reduced-motion: reduce)")
+    )
+      return;
+    const to = root.getBoundingClientRect().height;
+    if (!to || Math.abs(to - from) <= 1) return;
+    const animation = root.animate([{ height: from + "px" }, { height: to + "px" }], {
+      duration: BANNER_REVEAL_DURATION_MS,
+      easing: BANNER_REVEAL_EASING,
+    });
+    return () => animation.cancel();
+  }, [root, key]);
 }

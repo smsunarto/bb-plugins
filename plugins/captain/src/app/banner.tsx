@@ -771,6 +771,7 @@ function useAskCardModel(args: {
   root: HTMLElement | null;
   see: (item: QueueItem | undefined) => void;
   dismiss: () => void;
+  advance: () => void;
 }) {
   const { captainId, id, item, root, see, dismiss } = args;
   const itemKey = item?.key ?? null;
@@ -831,6 +832,10 @@ function useAskCardModel(args: {
   return {
     ...ui,
     ...commands,
+    later: (until?: number) => {
+      args.advance();
+      commands.later(until);
+    },
     sending,
     other,
     draft,
@@ -990,7 +995,7 @@ function Queue(props: {
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
   const { frameHandlers, onToggleGone, consumeShortcutEvent, leave } = useBannerFocusHandlers(root);
-  const { index, direction, advance, step, dismiss, undo } = useNavigation(
+  const { index, direction, advance, step, dismiss, undo, undoDismiss, undoHold } = useNavigation(
     queue,
     root,
     see,
@@ -1005,15 +1010,26 @@ function Queue(props: {
     root,
     see,
     dismiss,
+    advance,
   });
   const focusReturnRef = useQueueFocusReturn(root);
   const undoBar = (
     <UndoBar
-      held={held.latest}
+      answers={{
+        holds: held.holds,
+        onUndoHold: undoHold,
+        failures: held.failures,
+        items: prepared.items,
+        onJump: (key) => {
+          keepFocusIn(root);
+          held.clearFailure(key);
+          setSelected(key);
+        },
+      }}
       key="undo"
       dismissed={dismissal.dismissed}
       refused={dismissal.refused}
-      onUndo={undo}
+      onUndo={undoDismiss}
     />
   );
   const activeModel = activeCard(item, model);
@@ -1034,7 +1050,7 @@ function Queue(props: {
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
   const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
-  useTriageFrame(root, item?.key, model.other !== null || model.planOpen);
+  useTriageFrame(root, item?.key);
   const skip = () => {
     advance();
     if (item?.kind !== "note") model.skip();
@@ -1047,7 +1063,6 @@ function Queue(props: {
     skip,
     held,
     recordAnswer,
-    setSelected,
   });
   useAdvanceAnimation(item?.key, panel, direction);
 
@@ -1093,7 +1108,7 @@ function Queue(props: {
       role="toolbar"
       tabIndex={0}
       aria-label={`Needs you, ${queueLabel(queue.needsCount, queue.updatesCount)}`}
-      aria-keyshortcuts={queueShortcuts(activeModel.item, activeModel.kind)}
+      aria-keyshortcuts={queueShortcuts(activeModel)}
       data-testid="captain-needs-you"
       onKeyDown={onKeyDown}
       data-captain-review={captainId}
@@ -1127,7 +1142,7 @@ function Queue(props: {
           aria-hidden
           className={cn(
             "mt-px size-3.5 shrink-0",
-            multiple && "invisible",
+            multiple && "invisible max-sm:hidden",
             bannerIcon(activeModel.item).tone,
             isShip && "max-sm:hidden",
           )}
@@ -1244,15 +1259,23 @@ function queueLabel(needs: number, updates: number): string {
     : `${plural(needs, "item")}, ${plural(updates, "update")}`;
 }
 
-/** The banner's key shortcuts for the item on show; a note takes none. */
-const queueShortcuts = (item: QueueItem, kind: BannerKind): string | undefined =>
-  item.kind === "note"
-    ? undefined
-    : isPlanAsk(item)
-      ? "1 2 3 L"
-      : kind === "ship"
-        ? "1 2 L"
-        : "1 2 3 4 5 6 7 8 9 Enter L";
+function approvalLabel(label: string | undefined) {
+  return label?.trim().toLowerCase() === PLAN_APPROVE.toLowerCase() || isShipApproval(label);
+}
+function allowsEnter(kind: BannerKind | undefined, label: string | undefined) {
+  return kind !== "plan" && kind !== "ship" && !approvalLabel(label);
+}
+function implicitAction(item: QueueItem, kind: BannerKind | undefined, actions: Action[]) {
+  if (isStepsAsk(item) || !allowsEnter(kind, actions.find((a) => !a.direct)?.label))
+    return undefined;
+  return actions[0]?.run;
+}
+function queueShortcuts({ item, kind, actions }: AskCardModel) {
+  if (item.kind === "note") return undefined;
+  if (isPlanAsk(item)) return "1 2 3 L";
+  if (kind === "ship") return "1 2 L";
+  return implicitAction(item, kind, actions) ? "1 2 3 4 5 6 7 8 9 Enter L" : "1 2 3 4 5 6 7 8 9 L";
+}
 
 /** A first-class plan ask, with fixed answers; a decision named like a plan keeps its own. */
 export const isPlanAsk = (item: QueueItem | undefined): item is AskItem & { askKind: "plan" } =>
@@ -1730,10 +1753,12 @@ export function useItemCommands(
     askId: string,
     text?: string,
     feedback?: string,
-    background = false,
+    backgroundFailure?: (reason: string) => void,
   ): Promise<boolean> => {
-    if (!editInPlace && !background) keepFocusIn(root);
-    setError(null);
+    if (!backgroundFailure) {
+      if (!editInPlace) keepFocusIn(root);
+      setError(null);
+    }
     try {
       const result = await resolve.mutate(
         text === undefined
@@ -1743,7 +1768,8 @@ export function useItemCommands(
       if (result.state === "undelivered") setError(result.warnings.join("; "));
       return true;
     } catch (failure) {
-      fail(failure);
+      if (backgroundFailure) backgroundFailure((failure as Error).message);
+      else fail(failure);
       return false;
     }
   };
@@ -1813,6 +1839,7 @@ export function bannerKind(item: QueueItem): BannerKind {
   if (item.kind === "blocked" && item.plan) return "plan";
   if (item.kind !== "ask") return item.kind;
   return item.askKind === "decision" &&
+    approvalLabel(item.options[0]) &&
     /^(?:approve|review) (?:the |this )?plan\b/iu.test(item.text)
     ? "plan"
     : item.askKind;
@@ -1892,7 +1919,10 @@ function Heading({
       .filter(Boolean)
       .join(" · ");
     return (
-      <span className="truncate text-muted-foreground" title={meta}>
+      <span
+        className="truncate leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1"
+        title={meta}
+      >
         {meta}
       </span>
     );
@@ -2025,7 +2055,9 @@ export function ActionButton(props: {
       onKeyDown={(event) => {
         if (
           event.key === "Enter" &&
-          (action.label === PLAN_APPROVE || action.label === SHIP_ANSWER)
+          !allowsEnter(bannerKind, action.label) &&
+          !action.direct &&
+          !action.restoresFocus
         )
           event.preventDefault();
       }}
@@ -2533,6 +2565,9 @@ export function useNow(
   return now;
 }
 
+function reviseAction(item: QueueItem, actions: Action[]) {
+  return isPlanAsk(item) ? actions.find((a) => a.restoresFocus)?.run : undefined;
+}
 function triageHints(model: AskCardModel, multiple: boolean) {
   const { item } = model;
   const isShip = model.kind === "ship";
@@ -2540,7 +2575,7 @@ function triageHints(model: AskCardModel, multiple: boolean) {
   const hints = [
     multiple && "J/K next",
     count > 0 && `${count === 1 ? "1" : "1–" + count} answer`,
-    model.plan && "R revise",
+    reviseAction(item, model.actions) && "R revise",
     model.detail && "Space detail",
     model.actions.some((a) => a.direct) || isShip || item?.kind === "blocked" ? "O open" : null,
     item?.kind !== "note" && "H snooze · S skip",
@@ -2571,13 +2606,12 @@ function cardKeys(
   dismiss: () => void,
 ) {
   if (!item || model.disabled) return {};
-  const plan = isPlanAsk(item);
   return {
     ...disclosureKeys(root, model),
     ...(item.kind === "note" ? {} : { later: () => model.later(), skip }),
     dismiss,
-    revise: plan ? model.actions.find((a) => a.restoresFocus)?.run : undefined,
-    enter: plan || model.kind === "ship" || isStepsAsk(item) ? undefined : model.actions[0]?.run,
+    revise: reviseAction(item, model.actions),
+    enter: implicitAction(item, model.kind, model.actions),
     open:
       item.kind === "blocked"
         ? model.actions[0]?.run
@@ -2597,7 +2631,6 @@ function useCardSwipe({
   skip,
   held,
   recordAnswer,
-  setSelected,
 }: {
   model: ReturnType<typeof useAskCardModel>;
   item: QueueItem | undefined;
@@ -2606,7 +2639,6 @@ function useCardSwipe({
   skip: () => void;
   held: ReturnType<typeof useAnswerHolds>;
   recordAnswer: (id: string, answer: string) => void;
-  setSelected: (key: string) => void;
 }) {
   const left = item ? swipeIntent(item, false) : null;
   const right = item ? swipeIntent(item, true) : null;
@@ -2632,10 +2664,9 @@ function useCardSwipe({
           break;
         case "answer":
           advance();
-          held.hold(item.key, intent.receipt, () => {
-            void model.answer(intent.id, intent.answer, undefined, true).then((ok) => {
+          held.hold(item.key, intent.receipt, (fail) => {
+            void model.answer(intent.id, intent.answer, undefined, fail).then((ok) => {
               if (ok) recordAnswer(intent.id, intent.answer);
-              else setSelected(item.key);
               return ok;
             });
           });
@@ -2686,6 +2717,8 @@ function useNavigation(
   const step = (delta: number) => {
     const next = neighbor(delta);
     if (!next) return;
+    if (root?.querySelector("[data-captain-panel]")?.contains(document.activeElement))
+      root.focus({ preventScroll: true });
     direction.current = delta;
     see(next);
     setSelected(next.key);
@@ -2698,21 +2731,25 @@ function useNavigation(
     if (!item) return;
     const next =
       item.kind === "note" ? noteAfterDismiss(waiting, item.id) : (neighbor(1)?.key ?? null);
+    see(waiting.find((entry) => entry.key === next));
     setSelected(next);
     keepFocusIn(root);
     dismissal.dismiss(item);
   };
-  const undo = () => {
-    keepFocusIn(root);
-    if (held.latest && held.cancel(held.latest.key)) {
-      setSelected(held.latest.key);
-      return;
+  const undoHold = (key: string) => {
+    if (held.cancel(key)) {
+      keepFocusIn(root);
+      setSelected(key);
     }
+  };
+  const undoDismiss = () => {
+    keepFocusIn(root);
     const first = dismissal.undo()[0];
     if (!first) return;
     setSelected(first.key);
   };
-  return { index, direction, advance, step, dismiss, undo };
+  const undo = () => (held.latest ? undoHold(held.latest.key) : undoDismiss());
+  return { index, direction, advance, step, dismiss, undo, undoDismiss, undoHold };
 }
 function TriageHeader({
   current,

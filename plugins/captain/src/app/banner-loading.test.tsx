@@ -381,3 +381,27 @@ test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefe
   }
   expect(violations).toEqual([]);
 });
+
+test.each([
+  [120, 280],
+  [280, 120],
+])("triage animates %i to natural %i without a persistent height", async (from, to) => {
+  const calls = mockLayout(from);
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: [A.makeAsk(), A.makeAsk({ id: "a2", text: "Next" })],
+  });
+  const card = await U.findId(slot, "captain-needs-you");
+  vi.spyOn(card, "getBoundingClientRect").mockReturnValue(rect(to));
+  U.clickBtn(slot, "Next item");
+  expect(card.style.height).toBe("");
+  expect(
+    calls.some(
+      (c) => c.keyframes[0]?.height === from + "px" && c.keyframes[1]?.height === to + "px",
+    ),
+  ).toBe(true);
+  const meta = card.querySelector("[data-captain-panel] > span[title]")!;
+  expect(meta.className).toContain("max-sm:col-span-2");
+  expect(meta.className).toContain("leading-snug");
+  U.clickBtn(slot, "Previous item");
+  expect(card.style.height).toBe("");
+});

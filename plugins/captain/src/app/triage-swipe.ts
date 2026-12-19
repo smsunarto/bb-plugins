@@ -11,6 +11,7 @@ type Drag = {
   sampleTime: number;
   width: number;
   locked: boolean;
+  side?: "left" | "right";
   key: string;
 };
 type Pointer = PointerEvent<HTMLElement>;
@@ -114,6 +115,7 @@ export function useTriageSwipe(
           if (Math.abs(dx) <= 10 || Math.abs(dx) <= 1.2 * Math.abs(dy)) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           d.locked = true;
+          panel.current.style.transition = "none";
           panel.current.getAnimations?.().forEach((a) => a.cancel());
         }
         // Retain the preceding sample through pointerup, which often repeats
@@ -125,9 +127,11 @@ export function useTriageSwipe(
         d.sampleX = e.clientX;
         d.sampleTime = e.timeStamp;
         const style = panel.current.style;
-        style.transition = "none";
         style.transform = `translate3d(${dx}px,0,0)`;
         style.opacity = String(1 - Math.min(0.35, (Math.abs(dx) / d.width) * 0.6));
+        const side = dx > 0 ? "right" : "left";
+        if (d.side === side) return;
+        d.side = side;
         const label = pill.current;
         label.hidden = false;
         label.textContent = dx > 0 ? right : left;

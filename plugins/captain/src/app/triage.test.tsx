@@ -138,3 +138,145 @@ test.each(["timer", "send", "undo", "pagehide", "unmount"] as const)(
     );
   },
 );
+
+test.each(["Approve", "Ship", "Merge", " Ship "])(
+  "toolbar and button reject implicit %s",
+  async (label) => {
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+      asks: [
+        makeAsk({ text: "Approve the plan · Board drag reorder", options: [label, "Revise"] }),
+      ],
+    });
+    const card = await U.findId(slot, "captain-needs-you");
+    expect(card.getAttribute("aria-keyshortcuts")).not.toContain("Enter");
+    U.noText(card, "R revise");
+    act(() => card.focus());
+    U.key(card, "Enter");
+    const action = card.querySelector<HTMLButtonElement>("[data-captain-answers] button")!;
+    act(() => action.focus());
+    expect(fireEvent.keyDown(action, { key: "Enter" })).toBe(false);
+    expect(inputsOf("resolveAsk")).toEqual([]);
+    U.key(action, "1");
+    await waitFor(() => expect(inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: label }]));
+  },
+);
+
+test("crew plans have no revision shortcut", async () => {
+  const { slot } = A.renderCaptainBanner(banner, {
+    crew: [A.makeBlocked({ plan: "A crew plan" })],
+  });
+  U.noText(await U.findId(slot, "captain-needs-you"), "R revise");
+});
+
+test("a rejected background approval preserves the next draft and offers a jump back", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: [plan, { ...second, askKind: "plan", options: plan.options }],
+    rpc: {
+      resolveAsk: () => {
+        throw new Error("No answer saved");
+      },
+    },
+  });
+  const card = await U.findId(slot, "captain-needs-you");
+  act(() => card.focus());
+  swipe(card, 150);
+  U.key(card, "r");
+  const field = slot.getByRole("textbox");
+  fireEvent.change(field, { target: { value: "Keep this draft" } });
+  await U.tick(5100);
+  await waitFor(() => U.hasText(slot.getByRole("alert"), "Rollout", "No answer saved"));
+  U.focused(field);
+  expect((field as HTMLTextAreaElement).value).toBe("Keep this draft");
+  U.clickBtn(slot, "Review ask");
+  U.hasText(card, "Rollout");
+  expect(slot.queryByRole("alert")).toBeNull();
+  U.clickBtn(slot, "Next item");
+  U.clickBtn(slot, "Request changes");
+  expect((slot.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this draft");
+});
+
+test("navigation retains keyboard focus across changing action sets and persistent steppers", async () => {
+  const { card, slot } = await mount();
+  const approve = U.btn(slot, "Approve");
+  act(() => approve.focus());
+  U.key(approve, "j");
+  U.focused(card);
+  U.key(card, "k");
+  U.hasText(card, "Rollout");
+  const next = U.btn(slot, "Next item");
+  act(() => next.focus());
+  fireEvent.click(next);
+  U.focused(next);
+});
+
+test.each(["left", "right", "later"])(
+  "%s sees the next informing note without window focus",
+  async (action) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+      asks: action === "later" ? [second] : [],
+      notes: [
+        ...(action === "later" ? [] : [A.makeNote({ id: "n1", text: "First" })]),
+        A.makeNote({ id: "n2", text: "Second note" }),
+      ],
+    });
+    const card = await U.findId(slot, "captain-needs-you");
+    expect(inputsOf("seeNote")).toHaveLength(0);
+    swipe(card, action === "right" ? 150 : -150);
+    await waitFor(() =>
+      expect(inputsOf("seeNote")).toEqual([{ captainId: A.CAPTAIN, noteId: "n2" }]),
+    );
+  },
+);
+
+test("undo the earlier of two independent holds, then send the second", async () => {
+  const { card, slot, inputsOf } = await mount();
+  swipe(card, 150);
+  swipe(card, 150);
+  const undo = card.querySelectorAll("[data-captain-undo-button]");
+  expect(undo).toHaveLength(2);
+  expect(slot.getAllByRole("button", { name: "Send now" })).toHaveLength(2);
+  fireEvent.click(undo[0]!);
+  U.hasText(card, "Rollout", "Answered “Redis”");
+  U.clickBtn(slot, "Send now");
+  await waitFor(() => expect(inputsOf("resolveAsk")).toEqual([{ askId: "a2", answer: "Redis" }]));
+});
+
+test("keyboard undo cancels newest hold first", async () => {
+  const { card } = await mount();
+  swipe(card, 150);
+  swipe(card, 150);
+  U.key(card, "z");
+  U.hasText(card, "Second", "Approved");
+  U.key(card, "z");
+  U.hasText(card, "Rollout");
+});
+
+test("drag mutates intent only on a side change", async () => {
+  const { card } = await mount();
+  card.setPointerCapture = vi.fn();
+  const send = (type: string, clientX: number) =>
+    fireEvent(
+      card,
+      Object.assign(new Event(type, { bubbles: true }), {
+        pointerId: 1,
+        isPrimary: true,
+        pointerType: "touch",
+        button: 0,
+        clientX,
+        clientY: 80,
+      }),
+    );
+  send("pointerdown", 100);
+  send("pointermove", 135);
+  const pill = card.querySelector("[data-captain-intent]")!;
+  const obs = new MutationObserver(() => {});
+  obs.observe(pill, { childList: true, attributes: true });
+  send("pointermove", 155);
+  expect(obs.takeRecords()).toHaveLength(0);
+  send("pointermove", 60);
+  expect(pill.textContent).toBe("Snooze 1h");
+  obs.disconnect();
+  send("pointercancel", 60);
+});

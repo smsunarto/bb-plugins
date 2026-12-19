@@ -24,6 +24,7 @@ import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import type { Hold } from "./triage-hold.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
@@ -339,15 +340,23 @@ export function UndoBar({
   dismissed,
   refused,
   onUndo,
-  held,
+  answers,
 }: {
   /** Null once every window closed. */
   dismissed: Dismissed | null;
   refused: readonly DismissRefusal[];
   onUndo: () => void;
-  held?: { label: string; send: () => void } | undefined;
+  answers?: {
+    holds: readonly Hold[];
+    onUndoHold: (key: string) => void;
+    failures: ReadonlyMap<string, string>;
+    items: readonly QueueItem[];
+    onJump: (key: string) => void;
+  };
 }) {
-  if (!held && dismissed === null && refused.length === 0) return null;
+  const holds = answers?.holds ?? [];
+  if (!holds.length && !answers?.failures.size && dismissed === null && refused.length === 0)
+    return null;
   // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
   // naming every item refused for it.
   const byReason = new Map<string, string[]>();
@@ -369,50 +378,99 @@ export function UndoBar({
           </output>
         );
       })}
-      {!held && dismissed === null ? null : (
+      {answers &&
+        [...answers.failures].map(([key, reason]) => {
+          const item = answers.items.find((entry) => entry.key === key);
+          if (item?.kind !== "ask" || item.answer !== null) return null;
+          const message = `Couldn't send “${item.text}”: ${reason}`;
+          return (
+            <div
+              role="alert"
+              key={key}
+              className={cn(FOOT_BAR, surface.divider, "items-center py-1 text-destructive")}
+            >
+              <span className="min-w-0 flex-1 truncate" title={message}>
+                {message}
+              </span>
+              <BannerButton
+                action
+                onClick={() => answers.onJump(key)}
+                className="shrink-0 whitespace-nowrap text-foreground"
+              >
+                Review ask
+              </BannerButton>
+            </div>
+          );
+        })}
+      {!holds.length && dismissed === null ? null : (
         <output
           data-captain-undo=""
           popover="manual"
           ref={showUndo}
+          style={
+            {
+              "--undo-height": `${(holds.length + Number(!!dismissed)) * 56}px`,
+            } as React.CSSProperties
+          }
           className={cn(
             FOOT_BAR,
             surface.edge,
-            "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 items-center rounded-lg py-1 text-muted-foreground shadow-md",
-            // Name the anchor in each function. A default position-anchor
-            // also applies the card's scroll offset after clamping.
+            "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 flex-col rounded-lg py-1 text-muted-foreground shadow-md max-h-[35dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            // When a swipe advances to a tall card, the composer scrolls.
+            // Follow that offset so the stack stays above the new header.
+            holds.length > 0 && "[position-anchor:--captain-banner]",
             // A tall next ask can push the anchor offscreen. Leave room for
-            // the 54px touch pill and a gap below the safe area.
-            "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_4rem)] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
+            // the scrollable stack and a gap below the safe area.
+            "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_min(35dvh,var(--undo-height)))] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
           )}
         >
-          <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
-          <span
-            className="min-w-0 flex-1 truncate"
-            title={held?.label ?? `Dismissed · ${dismissed?.label}`}
-          >
-            {held?.label ?? `Dismissed · ${dismissed?.label}`}
-          </span>
-          <BannerButton
-            action
-            className="h-6 shrink-0 whitespace-nowrap px-2 font-medium text-foreground max-sm:min-h-11"
-            title="Undo — put it back on the banner"
-            data-captain-undo-button=""
-            onClick={onUndo}
-          >
-            <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
-            Undo
-          </BannerButton>
-          {held ? (
-            <BannerButton
-              action
-              className="shrink-0 whitespace-nowrap text-foreground"
-              onClick={held.send}
-            >
-              Send now
-            </BannerButton>
+          {dismissed ? (
+            <UndoEntry label={`Dismissed · ${dismissed.label}`} onUndo={onUndo} />
           ) : null}
+          {holds.map((hold) => (
+            <UndoEntry
+              key={hold.key}
+              label={hold.label}
+              send={hold.send}
+              onUndo={() => answers?.onUndoHold(hold.key)}
+            />
+          ))}
         </output>
       )}
     </>
+  );
+}
+
+function UndoEntry({
+  label,
+  onUndo,
+  send,
+}: {
+  label: string;
+  onUndo: () => void;
+  send?: () => void;
+}) {
+  return (
+    <span className="flex min-w-0 shrink-0 items-center gap-1.5">
+      <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate" title={label}>
+        {label}
+      </span>
+      <BannerButton
+        action
+        className="h-6 shrink-0 whitespace-nowrap px-2 font-medium text-foreground max-sm:min-h-11"
+        title="Undo — put it back on the banner"
+        data-captain-undo-button=""
+        onClick={onUndo}
+      >
+        <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
+        Undo
+      </BannerButton>
+      {send ? (
+        <BannerButton action className="shrink-0 whitespace-nowrap text-foreground" onClick={send}>
+          Send now
+        </BannerButton>
+      ) : null}
+    </span>
   );
 }
