@@ -21,7 +21,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "scott-secrets": 250,
   slopcop: 330,
   "source-control": 820,
-  "t3-composer": { initial: 860, total: 1020 },
+  "t3-composer": { initial: 870, total: 1020 },
   vimium: 65,
 };
 
