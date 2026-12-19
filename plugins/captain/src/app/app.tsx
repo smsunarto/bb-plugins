@@ -1,3 +1,4 @@
+import { TriageOverlay, openDeck } from "./triage-deck.tsx";
 import { definePluginApp, experimental_THREAD_ACTION_GROUPS } from "@get-bb/plugin-sdk/app";
 import { ADOPT_ICON, ADOPT_LABEL, AdoptOverlay, adoptItem, useAdoptData } from "./adopt.tsx";
 import { CAPTAIN_OVERVIEW_TAB, NeedsYouBanner } from "./banner.tsx";
@@ -19,6 +20,15 @@ import { CrewModelsSettings, TaskLinkSettings } from "./settings.tsx";
 export default definePluginApp((app) => {
   const review = (id: string | null) =>
     id ? document.querySelector<HTMLElement>(`[data-captain-review="${CSS.escape(id)}"]`) : null;
+  app.slots.experimental_appOverlay({ id: "triage", component: TriageOverlay });
+  app.commands.register({
+    id: "open-triage-deck",
+    title: "Captain: Open triage deck",
+    isAvailable: ({ threadId }) => !!review(threadId),
+    run: ({ threadId }) => {
+      if (threadId) openDeck(threadId, null, review(threadId));
+    },
+  });
   app.commands.register({
     id: "review-needs-you",
     title: "Captain: Review Needs you",

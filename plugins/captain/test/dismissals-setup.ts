@@ -1,6 +1,8 @@
-// The banner's pending Dismisses live at module level for the running client
-// (src/app/banner-dismiss.tsx); drop them between cases so none leaks into the next.
+// Both Undo queues outlive the pane. Drop pending timers between tests.
 import { afterEach } from "vitest";
 import { resetDismissals } from "../src/app/banner-dismiss.tsx";
-
-afterEach(() => resetDismissals());
+import { resetAnswerHolds } from "../src/app/triage-hold.ts";
+afterEach(() => {
+  resetDismissals();
+  resetAnswerHolds();
+});

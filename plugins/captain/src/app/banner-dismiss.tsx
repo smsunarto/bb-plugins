@@ -1,3 +1,4 @@
+import { useDeckOpen } from "./triage-deck.tsx";
 /**
  * Dismiss on every banner item, and the few seconds of Undo after it.
  *
@@ -24,7 +25,7 @@ import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import { receiptLabel, type Hold } from "./triage-hold.ts";
+import { receiptLabel, type AnswerFailure, type Hold } from "./triage-hold.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
@@ -336,12 +337,9 @@ function showUndo(node: HTMLOutputElement | null) {
  * with the frame as the anchor. Manual popovers survive outside
  * clicks while the user dismisses more items. Only the store owns expiry.
  */
-export function UndoBar({
-  dismissed,
-  refused,
-  onUndo,
-  answers,
-}: {
+const popoverProps = { popover: "manual" as const, ref: showUndo };
+type UndoProps = {
+  inline?: boolean;
   /** Null once every window closed. */
   dismissed: Dismissed | null;
   refused: readonly DismissRefusal[];
@@ -349,14 +347,50 @@ export function UndoBar({
   answers?: {
     holds: readonly Hold[];
     onUndoHold: (key: string) => void;
-    failures: ReadonlyMap<string, string>;
+    failures: ReadonlyMap<string, AnswerFailure>;
     items: readonly QueueItem[];
-    onJump: (key: string) => void;
+    onJump: (key: string, review: boolean) => void;
   };
-}) {
-  const holds = answers?.holds ?? [];
-  if (!holds.length && !answers?.failures.size && dismissed === null && refused.length === 0)
+};
+export function UndoBar(props: UndoProps) {
+  const open = useDeckOpen();
+  if (open && !props.inline) return null;
+  const { answers, dismissed, refused } = props;
+  if (!answers?.holds.length && !answers?.failures.size && dismissed === null && !refused.length)
     return null;
+  return <UndoRows {...props} />;
+}
+function answerAlerts(answers: NonNullable<UndoProps["answers"]>) {
+  return [...answers.failures].map(([key, { reason, undelivered, dismissed }]) => {
+    if (dismissed) return null;
+    const item = answers.items.find((entry) => entry.key === key);
+    if (item?.kind !== "ask" || (!undelivered && item.answer !== null)) return null;
+    const message = undelivered
+      ? `${reason} · Answer saved for “${item.text}”`
+      : `Couldn't send “${item.text}”: ${reason}`;
+    return (
+      <div
+        role="alert"
+        key={key}
+        className={cn(FOOT_BAR, surface.divider, "items-center py-1 text-destructive")}
+      >
+        <span className="min-w-0 flex-1 truncate" title={message}>
+          {message}
+        </span>
+        <BannerButton
+          action
+          onClick={() => answers.onJump(key, !undelivered)}
+          className="shrink-0 whitespace-nowrap text-foreground"
+        >
+          {undelivered ? "Dismiss warning" : "Review ask"}
+        </BannerButton>
+      </div>
+    );
+  });
+}
+
+function UndoRows({ inline = false, dismissed, refused, onUndo, answers }: UndoProps) {
+  const holds = answers?.holds ?? [];
   // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
   // naming every item refused for it.
   const byReason = new Map<string, string[]>();
@@ -378,51 +412,31 @@ export function UndoBar({
           </output>
         );
       })}
-      {answers &&
-        [...answers.failures].map(([key, reason]) => {
-          const item = answers.items.find((entry) => entry.key === key);
-          if (item?.kind !== "ask" || item.answer !== null) return null;
-          const message = `Couldn't send “${item.text}”: ${reason}`;
-          return (
-            <div
-              role="alert"
-              key={key}
-              className={cn(FOOT_BAR, surface.divider, "items-center py-1 text-destructive")}
-            >
-              <span className="min-w-0 flex-1 truncate" title={message}>
-                {message}
-              </span>
-              <BannerButton
-                action
-                onClick={() => answers.onJump(key)}
-                className="shrink-0 whitespace-nowrap text-foreground"
-              >
-                Review ask
-              </BannerButton>
-            </div>
-          );
-        })}
+      {answers && answerAlerts(answers)}
       {!holds.length && dismissed === null ? null : (
         <output
           data-captain-undo=""
-          popover="manual"
-          ref={showUndo}
+          {...(inline ? {} : popoverProps)}
           style={
             {
               "--undo-height": `${(holds.length + Number(!!dismissed)) * 56}px`,
             } as React.CSSProperties
           }
-          className={cn(
-            FOOT_BAR,
-            surface.edge,
-            "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 flex-col rounded-lg py-1 text-muted-foreground shadow-md max-h-[35dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-            // When a swipe advances to a tall card, the composer scrolls.
-            // Follow that offset so the stack stays above the new header.
-            holds.length > 0 && "[position-anchor:--captain-banner]",
-            // A tall next ask can push the anchor offscreen. Leave room for
-            // the scrollable stack and a gap below the safe area.
-            "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_min(35dvh,var(--undo-height)))] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
-          )}
+          className={
+            inline
+              ? cn(FOOT_BAR, surface.divider, "flex-col py-1 text-muted-foreground")
+              : cn(
+                  FOOT_BAR,
+                  surface.edge,
+                  "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 flex-col rounded-lg py-1 text-muted-foreground shadow-md max-h-[35dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+                  // When a swipe advances to a tall card, the composer scrolls.
+                  // Follow that offset so the stack stays above the new header.
+                  holds.length > 0 && "[position-anchor:--captain-banner]",
+                  // A tall next ask can push the anchor offscreen. Leave room for
+                  // the scrollable stack and a gap below the safe area.
+                  "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_min(35dvh,var(--undo-height)))] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
+                )
+          }
         >
           {dismissed ? (
             <UndoEntry label={`Dismissed · ${dismissed.label}`} onUndo={onUndo} />

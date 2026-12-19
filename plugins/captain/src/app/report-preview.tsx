@@ -1,3 +1,4 @@
+import { useDeckPreview } from "./triage-deck.tsx";
 import { useLayoutEffect, useRef, useState } from "react";
 import { StillSkeleton, TapButton } from "./banner-dismiss.tsx";
 import { experimental_ImageLightbox as ImageLightbox } from "@get-bb/plugin-sdk/app";
@@ -130,6 +131,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
   const loaded = tiles.flatMap((tile, i) => (tile.state === "ready" ? [i] : []));
   const pos = active === null ? -1 : loaded.indexOf(active);
   const current = active === null ? null : tiles[active];
+  useDeckPreview(current?.state === "ready");
   return (
     <div className="col-span-full flex w-full min-w-0 basis-full flex-col items-start gap-1.5">
       <TapButton

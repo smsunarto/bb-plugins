@@ -1835,6 +1835,25 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
+  test.each(['role="dialog"', 'aria-modal="true"', "data-captain-review"])(
+    "idle scroll keys yield inside %s",
+    (attr) => {
+      const controller = newController();
+      const dispose = mountLinkHints(contextWith(controller.signal));
+      const { scrolls } = installScroller();
+      const region = document.createElement("div");
+      region.innerHTML = `<section ${attr}><button>Next</button></section>`;
+      document.body.append(region);
+      const button = region.querySelector("button")!;
+      button.focus();
+      expect(tapKey("j", "KeyJ", button)).toBe(true);
+      expect(tapKey("k", "KeyK")).toBe(true);
+      expect(scrolls).toHaveLength(0);
+      void dispose();
+      controller.abort();
+    },
+  );
+
   test("j, k, and J scroll the conversation's scroller with wheel intent", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));

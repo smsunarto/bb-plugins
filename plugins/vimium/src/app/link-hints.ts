@@ -1208,6 +1208,14 @@ function consumeEscapeSequence(state: LinkHintsState, event: KeyboardEvent): boo
 function onIdleKeydown(state: LinkHintsState, event: KeyboardEvent): void {
   // Idle, Vimium's own keys are the scroll keys; bb dispatches the rest.
   if (!SCROLL_SHORTCUTS.has(event.key)) return;
+  const target = event.composedPath()[0];
+  const focused = target instanceof Element ? target : document.activeElement;
+  if (
+    focused?.closest(
+      '[data-captain-review],:is([role="dialog"],[aria-modal="true"]):not([hidden],[inert],[aria-hidden="true"],[data-state="closed"])',
+    )
+  )
+    return;
   const shortcut = directShortcutFor({
     key: event.key,
     ctrlKey: event.ctrlKey,

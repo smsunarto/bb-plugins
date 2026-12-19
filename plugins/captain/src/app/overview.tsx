@@ -1,3 +1,4 @@
+import { openDeck } from "./triage-deck.tsx";
 /**
  * The Overview tab beside a Captain thread: what needs you, its tasks, its
  * routines and the Drive, as stacked sections that collapse. Asks come from the banner's own
@@ -38,7 +39,14 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
-import { ErrorAlert, StillSkeleton, TapButton, useDismiss, UndoBar } from "./banner-dismiss.tsx";
+import {
+  BannerButton as DeckButton,
+  ErrorAlert,
+  StillSkeleton,
+  TapButton,
+  useDismiss,
+  UndoBar,
+} from "./banner-dismiss.tsx";
 import { ShipAskBody } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
@@ -178,6 +186,15 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
               />
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
             </ReadState>,
+            grouped.length ? (
+              <DeckButton
+                action
+                title="Open review deck"
+                onClick={(event) => openDeck(threadId, null, event.currentTarget)}
+              >
+                Review
+              </DeckButton>
+            ) : null,
           )}
           {section(
             "tasks",

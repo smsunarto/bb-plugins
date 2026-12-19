@@ -19,7 +19,7 @@ export function swipeBlocked(target: Element, root: HTMLElement) {
   if (
     !root.contains(target) ||
     target.closest(fields + ",[data-captain-steps],[data-captain-undo]") ||
-    modalOpen()
+    modalOpen(root)
   )
     return true;
   for (let el: Element | null = target; el && el !== root; el = el.parentElement) {
@@ -58,7 +58,7 @@ export function useTriageSwipe(
       !cancel &&
       d.key === key &&
       !!key &&
-      !modalOpen() &&
+      !modalOpen(e.currentTarget) &&
       (Math.abs(dx) >= d.width * 0.32 || Math.sign(dx) * velocity >= 0.5);
     if (panel.current) {
       const style = panel.current.style;
