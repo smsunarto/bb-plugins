@@ -68,7 +68,7 @@ function withSessionFallback(
   const names = new Set(groups.flatMap((group) => group.suggestions.map((item) => item.name)));
   const missing = fallback.filter((item) => !names.has(item.name));
   if (!commands)
-    return [...groups, { key: "agent-command", label: "Commands", suggestions: missing }];
+    return [{ key: "agent-command", label: "Commands", suggestions: missing }, ...groups];
   return groups.map((group) =>
     group === commands ? { ...group, suggestions: [...missing, ...group.suggestions] } : group,
   );

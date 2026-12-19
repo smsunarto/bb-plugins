@@ -614,6 +614,29 @@ describe("Antigravity slash commands", () => {
     }
   });
 
+  it.each([
+    ["sw", "swift", "swarm", "swarm"],
+    ["go", "google", "goal", "goal"],
+    ["go", "go", "goal", "go"],
+    ["run", "team:run", "run-workflow", "team:run"],
+  ])(
+    "ranks /%s with only skill %s and fallback %s, selecting %s",
+    async (query, skill, fallback, selected) => {
+      search.mention = searchState([]);
+      search.command = searchState([{ ...skills, suggestions: [command(skill, "user")] }]);
+      const { slot, type, element } = await mountComposer("new-thread", "acp-antigravity");
+      try {
+        type("/" + query);
+        await waitFor(() => slot.getByText(fallback));
+        expect(slot.getByText(skill)).toBeTruthy();
+        fireEvent.keyDown(element, { key: "Enter" });
+        await waitFor(() => expect(slot.composer.draft.text).toBe("/" + selected + " "));
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
   it.each(["fallback", "session"])(
     "selects the exact unqualified skill before a %s command prefix",
     async (source) => {
