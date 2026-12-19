@@ -18,6 +18,11 @@ import { mountPromptStackBannerStyle } from "./src/prompt-stack-banner-style";
 import { ComposerHandleProvider, useComposerHandle } from "./src/composer-handle";
 import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
+import { openPromptStashPicker } from "./src/prompt-stash/events";
+import { PromptStashOverlay } from "./src/prompt-stash/PromptStashOverlay";
+import { copyPromptLink } from "./src/prompt-links/copy";
+import { mountPromptLinkListener } from "./src/prompt-links/listener";
+import { PromptLinkOverlay } from "./src/prompt-links/PromptLinkOverlay";
 import "./src/composer.css";
 import "./app.css";
 // workaround:t3-composer/hide-prompt-stack-activity begin
@@ -63,7 +68,32 @@ export default definePluginApp((app) => {
     defaultShortcut: { mod: true, key: "n" },
     run: openNewThread,
   });
+  app.commands.register({
+    id: "prompt-stash",
+    title: "Open prompt stash",
+    run: ({ composer }) => openPromptStashPicker(composer),
+  });
+  app.commands.register({
+    id: "copy-prompt-link",
+    title: "Copy prompt link",
+    run: async (ctx) => {
+      await copyPromptLink(ctx, { includeContext: false });
+    },
+  });
+  app.commands.register({
+    id: "copy-prompt-link-with-context",
+    title: "Copy prompt link with repo and model",
+    run: async (ctx) => {
+      await copyPromptLink(ctx, { includeContext: true });
+    },
+  });
   app.slots.experimental_appOverlay({ id: "new-thread", component: NewThreadOverlay });
+  app.slots.experimental_appOverlay({ id: "prompt-stash", component: PromptStashOverlay });
+  app.slots.experimental_appOverlay({ id: "prompt-links", component: PromptLinkOverlay });
+  app.contentScripts.register({
+    id: "prompt-links",
+    mount: ({ signal }) => mountPromptLinkListener(window, signal),
+  });
   // BB's branch picker, styled like the machine selector beside it.
   app.contentScripts.register({
     id: "branch-picker-style",

@@ -122,6 +122,7 @@ import {
   PENDING_SECRETS_SUBMIT_BLOCKED_REASON,
   useSecretPaste,
 } from "./secret-paste/useSecretPaste";
+import { usePromptStashShortcut } from "./prompt-stash/usePromptStashShortcut";
 import { useVoiceActionTransition } from "./useVoiceActionTransition";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
@@ -445,6 +446,13 @@ export function PromptBoxInternal({
   const formRef = useRef<HTMLFormElement>(null);
   // The stylesheet finds BB's composer wrapper by this mark, not by an ancestor `:has()`.
   useLayoutEffect(() => markComposerHost(formRef.current, "data-t3-composer-host"), []);
+  usePromptStashShortcut({
+    formRef,
+    composer,
+    pendingUploads,
+    isAttaching,
+    showError: renderer.showError,
+  });
   const typeaheadMenuRef = useRef<HTMLDivElement>(null);
   const blurAfterPointerSubmitRef = useRef(false);
   useLayoutEffect(() => {

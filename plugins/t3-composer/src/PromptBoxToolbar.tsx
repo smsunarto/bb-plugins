@@ -27,6 +27,7 @@ import { NewThreadMachineSheet } from "./machine-picker/MachineSheet";
 import { ComposerModelControls } from "./model-picker/ComposerModelControls";
 import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
 import { PromptSuggestionAcceptButton } from "./prompt-suggestion/PromptSuggestionOverlay";
+import { PromptStashToolbarButton } from "./prompt-stash/PromptStashToolbarButton";
 import { SaveDraftAction } from "./SaveDraftAction";
 import type { VoiceActionTransition } from "./useVoiceActionTransition";
 
@@ -300,6 +301,9 @@ export function PromptBoxActionRow({
       >
         <span data-t3-composer-save-action="" className="contents">
           <SaveDraftAction available={draftSaveAvailable} />
+        </span>
+        <span data-t3-composer-stash-action="" className="contents">
+          <PromptStashToolbarButton />
         </span>
         {compactBeforeSend}
         <SecondaryVoiceButton

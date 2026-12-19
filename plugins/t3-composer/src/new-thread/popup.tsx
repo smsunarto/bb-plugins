@@ -33,6 +33,7 @@ export default function Popup({
   sheet,
   draftKey,
   seed,
+  initialPrompt,
   editorRef,
   closing,
   dismiss: beginExit,
@@ -41,6 +42,7 @@ export default function Popup({
   sheet: boolean;
   draftKey: string;
   seed: ComposerSelection;
+  initialPrompt?: string;
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
@@ -88,6 +90,7 @@ export default function Popup({
       <PopupSelection.Provider value={track}>
         <Composer
           draftKey={draftKey}
+          initialPrompt={initialPrompt}
           defaultProjectId={seed.projectId}
           defaultEnvironment={seed.environment}
           defaultProviderId={seed.providerId}

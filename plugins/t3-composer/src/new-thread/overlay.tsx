@@ -9,8 +9,10 @@ import type {
   PluginComposerApi,
   PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
-import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { applySelection } from "../composer-settings/apply-selection";
+import type { PromptLinkSeed } from "../prompt-links/events";
 
 export const PopupSelection = createContext<((selection: ComposerSelection) => void) | null>(null);
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
@@ -41,7 +43,9 @@ export function NewThreadOverlay() {
     Popup: PopupComponent;
     sheet: boolean;
     opener: HTMLElement | null;
+    promptLink?: PromptLinkSeed;
   } | null>(null);
+  const appliedPromptLinkRef = useRef<PromptLinkSeed | null>(null);
   useLayoutEffect(() => {
     const compact = () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
     let Popup: PopupComponent | undefined;
@@ -87,21 +91,22 @@ export function NewThreadOverlay() {
         return;
       }
       const sheet = getMediaQuerySnapshot(POINTER_COARSE_QUERY);
-      const { projectId, source } = event.detail;
+      const { projectId, source, promptLink } = event.detail;
       const opener = event.detail.opener ?? document.activeElement;
       function show(component: PopupComponent) {
         flushSync(() => {
           // A hardware keyboard can reopen a touch sheet mid-dismissal.
           setPhase(source === "command" || !sheet ? "focus" : "passive");
-          setRequest(
-            (current) =>
-              current ?? {
-                Popup: component,
-                sheet,
-                projectId,
-                opener: opener instanceof HTMLElement ? opener : null,
-              },
-          );
+          setRequest((current) => {
+            if (current && !promptLink) return current;
+            return {
+              Popup: component,
+              sheet,
+              projectId: projectId ?? current?.projectId ?? null,
+              opener: current?.opener ?? (opener instanceof HTMLElement ? opener : null),
+              promptLink,
+            };
+          });
         });
       }
       if (Popup) return show(Popup);
@@ -124,8 +129,35 @@ export function NewThreadOverlay() {
       window.removeEventListener(eventName, open);
     };
   }, []);
+  useEffect(() => {
+    const promptLink = request?.promptLink;
+    if (!promptLink || appliedPromptLinkRef.current === promptLink) return;
+    const handle = composer.current;
+    if (!handle) return;
+    appliedPromptLinkRef.current = promptLink;
+    if (typeof handle.replace === "function" && handle.draft?.text !== promptLink.text) {
+      handle.replace({ text: promptLink.text, mentions: [] });
+    }
+    const requested: ComposerSelection = {};
+    if (request.projectId) requested.projectId = request.projectId;
+    if (promptLink.providerId) requested.providerId = promptLink.providerId;
+    if (promptLink.model) requested.model = promptLink.model;
+    if (Object.keys(requested).length > 0 && typeof handle.setSelection === "function") {
+      void applySelection(handle, requested).then(({ applied, error }) => {
+        promptLink.onApplied?.(applied, error);
+        return undefined;
+      });
+    }
+  }, [request]);
   if (!request) return null;
   const { Popup } = request;
+  const seed: ComposerSelection = request.promptLink
+    ? {
+        projectId: request.projectId ?? undefined,
+        providerId: request.promptLink.providerId,
+        model: request.promptLink.model,
+      }
+    : (selection ?? { projectId: request.projectId ?? undefined });
   return (
     <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
       <PopupComposer.Provider value={composer}>
@@ -137,7 +169,8 @@ export function NewThreadOverlay() {
             editorRef={editorRef}
             closing={phase === "closing"}
             dismiss={() => setPhase("closing")}
-            seed={selection ?? { projectId: request.projectId ?? undefined }}
+            initialPrompt={request.promptLink?.text}
+            seed={seed}
             close={(restore) => {
               const current = composer.current;
               setSelection(restore && current && !current.isEmpty ? current.selection : null);

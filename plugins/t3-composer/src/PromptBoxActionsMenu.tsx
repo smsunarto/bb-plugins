@@ -18,6 +18,8 @@ import { Icon, type IconName } from "@bb-plugins/ui/icon";
 import { COARSE_POINTER_PROMPT_ICON_ACTION_BUTTON_CLASS } from "@bb-plugins/ui/coarse-pointer-sizing";
 import { CHROME_SUBTLE_ICON_BUTTON_FOREGROUND_CLASS } from "@bb-plugins/ui/chrome-style-tokens";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { usePickerComposer } from "./composer-handle";
+import { openPromptStashPicker } from "./prompt-stash/events";
 
 type PromptBoxActionKind = PromptBoxAction["kind"];
 
@@ -25,12 +27,20 @@ interface PromptBoxActionsMenuProps {
   actions?: readonly PromptBoxAction[];
   onAttach?: () => void;
   onAction: (action: PromptBoxAction) => void;
+  onOpenPromptStash?: () => void;
   plugins?: Pick<ExperimentalComposerContributions, "plusMenuItems" | "MenuEntry">;
 }
 
-export function ComposerPlusMenuSlot(props: Omit<PromptBoxActionsMenuProps, "plugins">) {
+export function ComposerPlusMenuSlot(
+  props: Omit<PromptBoxActionsMenuProps, "plugins" | "onOpenPromptStash">,
+) {
   const plugins = useComposerContributions();
-  return <PromptBoxActionsMenu {...props} plugins={plugins} />;
+  const composer = usePickerComposer();
+  const onOpenPromptStash =
+    composer.scope.kind === "queued-message" ? undefined : () => openPromptStashPicker(composer);
+  return (
+    <PromptBoxActionsMenu {...props} plugins={plugins} onOpenPromptStash={onOpenPromptStash} />
+  );
 }
 
 const PROMPT_ACTION_PRESENTATION = {
@@ -59,10 +69,29 @@ function orderedPromptActions(actions: readonly PromptBoxAction[]): PromptBoxAct
 
 const NO_PROMPT_ACTIONS: readonly PromptBoxAction[] = [];
 
+function PromptStashMenuItem({
+  showSeparator,
+  onSelect,
+}: {
+  showSeparator: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <>
+      {showSeparator ? <DropdownMenuSeparator /> : null}
+      <DropdownMenuItem onSelect={onSelect}>
+        <Icon name="Archive" className="size-4 text-muted-foreground" aria-hidden />
+        Prompt stash
+      </DropdownMenuItem>
+    </>
+  );
+}
+
 export function PromptBoxActionsMenu({
   actions = NO_PROMPT_ACTIONS,
   onAttach,
   onAction,
+  onOpenPromptStash,
   plugins,
 }: PromptBoxActionsMenuProps) {
   const pluginItems = plugins?.plusMenuItems ?? [];
@@ -95,7 +124,7 @@ export function PromptBoxActionsMenu({
     }
   }, []);
 
-  if (visibleActions.length === 0 && !onAttach && pluginItems.length === 0) {
+  if (visibleActions.length === 0 && !onAttach && !onOpenPromptStash && pluginItems.length === 0) {
     return null;
   }
 
@@ -196,6 +225,15 @@ export function PromptBoxActionsMenu({
             </DropdownMenuItem>
           );
         })}
+        {onOpenPromptStash ? (
+          <PromptStashMenuItem
+            showSeparator={Boolean(onAttach) || visibleActions.length > 0}
+            onSelect={() => {
+              selectedItemRef.current = true;
+              onOpenPromptStash();
+            }}
+          />
+        ) : null}
         {plugins?.plusMenuItems.map((contribution) => (
           <plugins.MenuEntry
             key={contribution.key}
