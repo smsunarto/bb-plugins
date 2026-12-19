@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { openDeck, closeDeck, useDeck } from "./triage-deck.tsx";
+import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
 /**
  * Needs you: the queue above a Captain's composer, answered with a
  * click or a key. bb mounts composer banners on every thread, so the banner
@@ -1020,7 +1020,7 @@ function useQueue(props: QueueProps) {
     labelOf: title,
     refetch: reads.refetch,
   });
-  const held = useAnswerHolds(dismissal.lastDismissal);
+  const held = useAnswerHolds(captainId, dismissal.lastDismissal);
   const visible = useMemo(
     () => dismissal.shown.filter((i) => !held.holds.some((h) => h.key === i.key)),
     [dismissal.shown, held.holds],
@@ -1101,7 +1101,6 @@ function useQueue(props: QueueProps) {
     advance,
     skip,
     held,
-    recordAnswer,
   });
   useAdvanceAnimation(item?.key, panel, direction);
 
@@ -1139,12 +1138,10 @@ function useQueue(props: QueueProps) {
         ? {
             enter: undefined,
             collapse: undefined,
-            detail: (event.target as Element).closest("a,button,[role=button]")
-              ? undefined
-              : () => {
-                  const body = root?.querySelector("[data-captain-body]");
-                  body?.scrollBy({ top: body.clientHeight * 0.85, behavior: "smooth" });
-                },
+            detail: () => {
+              const body = root?.querySelector("[data-captain-body]");
+              body?.scrollBy({ top: body.clientHeight * 0.85, behavior: "smooth" });
+            },
           }
         : { expand }),
     });
@@ -1206,7 +1203,7 @@ function Queue(props: QueueProps) {
       >
         <div className="flex flex-1 flex-col items-center justify-center gap-3">
           <output className="truncate text-base font-medium">
-            {reads.notesError ?? queueEmptyStatus(reads)?.label}
+            {reads.notesError ?? (emptyReady ? queueEmptyStatus(reads)?.label : "Checking queue…")}
           </output>
           <BannerButton action onClick={closeDeck}>
             Done
@@ -1280,7 +1277,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       role="toolbar"
       tabIndex={0}
       aria-label={`Needs you, ${queueLabel(queue.needsCount, queue.updatesCount)}`}
-      aria-keyshortcuts={queueShortcuts(activeModel)}
+      aria-keyshortcuts={queueShortcuts(card)}
       data-testid="captain-needs-you"
       onKeyDown={onKeyDown}
       data-captain-review={captainId}
@@ -1438,7 +1435,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:min-h-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           isShip && "max-sm:gap-y-0",
           deck &&
-            "[@media(max-height:640px)]:shrink-0 max-h-[55%] border-t border-border pt-3 max-sm:pt-2",
+            "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
         )}
       >
         <QueueAskFooter model={card} recordAnswer={recordAnswer} focusReturnRef={focusReturnRef} />
@@ -1543,7 +1540,16 @@ function implicitAction(item: QueueItem, kind: BannerKind | undefined, actions: 
     return undefined;
   return actions[0]?.run;
 }
-function queueShortcuts({ item, kind, actions }: AskCardModel) {
+function queueShortcuts({ item, kind, actions, full }: AskCardModel) {
+  if (full) {
+    const options = isStepsAsk(item) ? [] : actions.filter((a) => !a.direct).slice(0, 9);
+    const keys = options.flatMap((a, i) => (a.disabled ? [] : [String(i + 1)]));
+    if (item.kind !== "note") keys.push("H", "L", "S");
+    if (reviseAction(item, actions)) keys.push("R");
+    return [...keys, "J", "K", "ArrowLeft", "ArrowRight", "Space", "E", "Backspace", "Escape"].join(
+      " ",
+    );
+  }
   if (item.kind === "note") return undefined;
   if (isPlanAsk(item)) return "1 2 3 L";
   if (kind === "ship") return "1 2 L";
@@ -2024,16 +2030,9 @@ export function useItemCommands(
    * ask's Request changes carries `feedback`. Returns true once the server
    * holds the answer, even if sending it on failed.
    */
-  const answer = async (
-    askId: string,
-    text?: string,
-    feedback?: string,
-    backgroundFailure?: (reason: string) => void,
-  ): Promise<boolean> => {
-    if (!backgroundFailure) {
-      if (!editInPlace) keepFocusIn(root);
-      setError(null);
-    }
+  const answer = async (askId: string, text?: string, feedback?: string): Promise<boolean> => {
+    if (!editInPlace) keepFocusIn(root);
+    setError(null);
     try {
       const result = await resolve.mutate(
         text === undefined
@@ -2043,8 +2042,7 @@ export function useItemCommands(
       if (result.state === "undelivered") setError(result.warnings.join("; "));
       return true;
     } catch (failure) {
-      if (backgroundFailure) backgroundFailure((failure as Error).message);
-      else fail(failure);
+      fail(failure);
       return false;
     }
   };
@@ -2054,6 +2052,7 @@ export function useItemCommands(
     void op(key).catch(fail);
   };
   return {
+    sendHeldAnswer: resolve.mutate,
     retryWake: (obligationKind: "report" | "routine", obligationId: string) =>
       void retry.mutate({ captainId, obligationKind, obligationId }).catch(fail),
     answer,
@@ -2550,7 +2549,14 @@ function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: Action
     return [{ label: "Retry", primary: true, run: () => ctx.answer(action.askId) }];
   }
   return [
-    { label: "Open thread", primary: true, run: () => ctx.navigate.toThread(action.threadId) },
+    {
+      label: "Open thread",
+      primary: true,
+      run: () => {
+        leaveDeck();
+        ctx.navigate.toThread(action.threadId);
+      },
+    },
   ];
 }
 
@@ -2909,7 +2915,6 @@ function useCardSwipe({
   advance,
   skip,
   held,
-  recordAnswer,
 }: {
   model: ReturnType<typeof useAskCardModel>;
   item: QueueItem | undefined;
@@ -2917,8 +2922,8 @@ function useCardSwipe({
   advance: () => void;
   skip: () => void;
   held: ReturnType<typeof useAnswerHolds>;
-  recordAnswer: (id: string, answer: string) => void;
 }) {
+  const send = model.sendHeldAnswer;
   const left = item ? swipeIntent(item, false) : null;
   const right = item ? swipeIntent(item, true) : null;
   return useTriageSwipe(
@@ -2950,12 +2955,7 @@ function useCardSwipe({
               task: item.task,
               label: `${intent.receipt} · ${title(item)}`,
             },
-            (fail) => {
-              void model.answer(intent.id, intent.answer, undefined, fail).then((ok) => {
-                if (ok) recordAnswer(intent.id, intent.answer);
-                return ok;
-              });
-            },
+            () => send({ askId: intent.id, answer: intent.answer }),
           );
           break;
       }

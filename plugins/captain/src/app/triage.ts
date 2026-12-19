@@ -75,7 +75,11 @@ export function triageKey(
     e: ctx.dismiss,
     backspace: ctx.dismiss,
     r: ctx.revise,
-    " ": ctx.detail,
+    " ": (event.target as Element).closest(
+      "a,button,summary,[role=button],[role=link],[role=checkbox],[role=switch],[role=menuitem],[role=tab]",
+    )
+      ? undefined
+      : ctx.detail,
     escape: ctx.collapse ?? ctx.exit,
     enter: event.target === event.currentTarget ? ctx.enter : undefined,
     o: ctx.actions.find((a) => a.direct && !a.disabled)?.run ?? ctx.open,

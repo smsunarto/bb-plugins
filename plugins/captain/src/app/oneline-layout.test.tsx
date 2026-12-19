@@ -26,6 +26,7 @@ import { toShipPreview, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
+import { closeDeck } from "./triage-deck.tsx";
 import { shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
@@ -60,6 +61,7 @@ const {
   crewModels,
   captainIcons,
   adoptOverlay: overlay,
+  app,
 } = await A.loadCaptainSlots();
 
 const sdk = {
@@ -1320,6 +1322,71 @@ describe.each([
         expect(
           await page.locator("body > div").evaluate((el) => el.scrollWidth <= el.clientWidth),
         ).toBe(true);
+      },
+    );
+  });
+});
+
+describe("review deck with a pending dismissal", () => {
+  afterEach(() => act(() => closeDeck()));
+  test.each([844, 480])("390 × %i keeps Other and Undo reachable", async (height) => {
+    renderIn(
+      app.appOverlays.find((x) => x.id === "triage"),
+      {},
+      {},
+    );
+    const body = await capture(
+      renderBanner({ asks: [F.plan, { ...decision, options: ["Redis shared", "SQLite local"] }] }),
+      async (slot) => {
+        fireEvent.click(await slot.findByRole("button", { name: "Open review deck" }));
+        const deck = await waitFor(() => {
+          const el = document.querySelector<HTMLElement>("[data-captain-deck]");
+          expect(el).toBeTruthy();
+          return el!;
+        });
+        if (!deck.querySelector("[data-plan-preview]")) U.key(deck, "j");
+        U.key(deck, "e");
+        await shows("Undo");
+      },
+    );
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    await withRenderedPage(
+      { viewport: { width: 390, height }, touch: true, html: pageHtml(style, body, 390) },
+      async (page) => {
+        const root = page.locator("[data-captain-deck]");
+        const report = await page.evaluate<OnelineReport>(
+          onelineProbeScript('document.querySelector("[data-captain-deck]")'),
+        );
+        expect(report.clipped.length).toBeGreaterThan(0);
+        expect([
+          ...report.wrapped,
+          ...report.overflowing,
+          ...report.hardCut,
+          ...report.clipped.filter((c) => !c.reachable),
+        ]).toEqual([]);
+        const undo = root.locator("[data-captain-undo]");
+        const footer = root.locator("[data-captain-footer]");
+        const other = footer.getByRole("button", { name: /Other/u });
+        const box = await other.boundingBox();
+        expect(box).toBeTruthy();
+        const bottom = box!.y + box!.height;
+        expect(bottom).toBeLessThanOrEqual(
+          (await footer.boundingBox())!.y + (await footer.boundingBox())!.height + 1,
+        );
+        expect(bottom + 4).toBeLessThanOrEqual((await undo.boundingBox())!.y);
+        expect(
+          (await undo.boundingBox())!.y + (await undo.boundingBox())!.height,
+        ).toBeLessThanOrEqual(height);
+        expect(await root.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+        for (const control of await root.getByRole("button").all()) {
+          const rect = await control.boundingBox();
+          expect(
+            Math.min(rect!.width, rect!.height),
+            await control.innerText(),
+          ).toBeGreaterThanOrEqual(44);
+        }
+        await other.tap();
+        await undo.getByRole("button", { name: /Undo/u }).tap();
       },
     );
   });

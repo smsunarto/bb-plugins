@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createKeyedStore } from "./collapsed-storage.ts";
 import { DISMISS_UNDO_MS } from "../contract/queue.ts";
 
 type Receipt = { key: string; id: string; task: string | null; label: string };
@@ -11,53 +11,66 @@ export function receiptLabel(entry: Hold, holds: readonly Hold[]) {
   return [shared && `#${id}`, task, label].filter(Boolean).join(" · ");
 }
 
-/** Each answer owns its full undo window, even across rapid consecutive swipes. */
-export function useAnswerHolds(lastDismissal = 0) {
-  const [failures, setFailures] = useState<Map<string, string>>(() => new Map());
+type State = { holds: Hold[]; failures: Map<string, string> };
+const empty: State = { holds: [], failures: new Map() };
+const store = createKeyedStore(empty);
+const pending = new Set<Hold>();
+function flush() {
+  for (const entry of pending) entry.send();
+}
+
+export function resetAnswerHolds() {
+  for (const entry of pending) window.clearTimeout(entry.timer);
+  pending.clear();
+  if (typeof window !== "undefined") window.removeEventListener("pagehide", flush);
+  store.clear();
+}
+
+function update(captainId: string, change: (state: State) => void) {
+  store.update(captainId, (current) => {
+    const next = { holds: [...current.holds], failures: new Map(current.failures) };
+    change(next);
+    return next.holds.length || next.failures.size ? next : empty;
+  });
+}
+
+/** A pane can disappear during navigation. Only pagehide ends the undo window early. */
+export function useAnswerHolds(captainId: string, lastDismissal = 0) {
+  const { holds, failures } = store.use(captainId);
   function clearFailure(key: string) {
-    setFailures((current) => {
-      if (!current.has(key)) return current;
-      const next = new Map(current);
-      next.delete(key);
-      return next;
-    });
+    update(captainId, (s) => s.failures.delete(key));
   }
-  const pending = useRef(new Map<string, Hold>());
-  const [holds, setHolds] = useState<Hold[]>([]);
-  useEffect(() => {
-    const entries = pending.current;
-    const flush = () => {
-      for (const entry of entries.values()) entry.send();
-    };
-    window.addEventListener("pagehide", flush);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      flush();
-    };
-  }, []);
   function remove(key: string) {
-    const entry = pending.current.get(key);
-    if (!entry) return false;
+    const entry = store.get(captainId).holds.find((h) => h.key === key);
+    if (!entry || !pending.delete(entry)) return false;
+    if (!pending.size) window.removeEventListener("pagehide", flush);
     window.clearTimeout(entry.timer);
-    pending.current.delete(key);
-    setHolds([...pending.current.values()]);
+    update(captainId, (s) => {
+      s.holds = s.holds.filter((h) => h !== entry);
+    });
     return true;
   }
-  function hold(receipt: Receipt, commit: (fail: (reason: string) => void) => void) {
+  function hold(receipt: Receipt, commit: () => Promise<unknown>) {
     const { key } = receipt;
-    if (pending.current.has(key)) return;
+    if (store.get(captainId).holds.some((h) => h.key === key)) return;
     const send = () => {
-      if (remove(key))
-        commit((reason) => setFailures((current) => new Map(current).set(key, reason)));
+      if (!remove(key)) return;
+      void commit().catch((error: Error) =>
+        update(captainId, (s) => s.failures.set(key, error.message)),
+      );
     };
-    clearFailure(key);
-    pending.current.set(key, {
-      started: performance.now(),
+    const entry = {
       ...receipt,
+      started: performance.now(),
       send,
       timer: window.setTimeout(send, DISMISS_UNDO_MS),
+    };
+    if (!pending.size) window.addEventListener("pagehide", flush);
+    pending.add(entry);
+    update(captainId, (s) => {
+      s.failures.delete(key);
+      s.holds.push(entry);
     });
-    setHolds([...pending.current.values()]);
   }
   const latest = holds.at(-1);
   return {
