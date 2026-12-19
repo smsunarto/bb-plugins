@@ -169,7 +169,7 @@ test("native task links retain the pinned compare target and name Linear", async
   const link = await U.findId(slot, "ship-jump-to-review");
   expect([U.attr(link, "href"), U.attr(link, "title")]).toEqual([
     taskUrl,
-    "Open NEW-185 in Linear",
+    "Open NEW-185 in Linear app (Ctrl-click for web)",
   ]);
   expect(U.attr(await U.findId(slot, "ship-source-control-link"), "href")).toContain("/compare/");
 });

@@ -1,6 +1,7 @@
+import { TaskUrlLink } from "./task-url-link.tsx";
 import { openTitle, taskLink } from "../contract/task-url.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
 import { type CaptainTaskItem, type CrewState, isWaitingOnShip } from "../contract/rpc.ts";
 import {
@@ -102,11 +103,15 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
   return { label: "In progress", full: "In progress", tone: "muted" };
 }
 
+function taskOpenTitle(task: CaptainTaskItem, destination: string | null) {
+  return task.taskUrl && destination ? openTitle(task.key, destination) : null;
+}
+
 function TaskLink({
   href,
   ...props
-}: Omit<React.ComponentProps<typeof UrlLink>, "href"> & { href: string | null }) {
-  return href ? <UrlLink {...props} href={href} /> : <span {...props} />;
+}: Omit<React.ComponentProps<typeof TaskUrlLink>, "href"> & { href: string | null }) {
+  return href ? <TaskUrlLink {...props} href={href} /> : <span {...props} />;
 }
 
 /**
@@ -321,7 +326,9 @@ function BannerTaskRow(props: {
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
   const opens =
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
-  const tooltip = `${change === null && task.taskUrl && destination ? `${openTitle(task.key, destination)}\n` : ""}${task.key} ${task.title}\n${state.full}${waitingLine(task)}${opens}`;
+  const taskTitle = change === null ? taskOpenTitle(task, destination) : null;
+  const tooltip =
+    taskTitle ?? `${task.key} ${task.title}\n${state.full}${waitingLine(task)}${opens}`;
   const prs = waitingOnShip ? (task.pullRequests ?? []) : [];
   const firstPr = prs[0] ?? null;
   // A crew button and a PR link: the row that runs out of width first.
@@ -356,12 +363,15 @@ function BannerTaskRow(props: {
           className="flex min-w-0 flex-1 items-baseline gap-1.5 whitespace-nowrap"
         >
           <span
-            title={task.key}
+            title={taskTitle ? undefined : task.key}
             className="max-w-[24ch] shrink-0 truncate font-mono text-2xs text-muted-foreground tabular-nums"
           >
             {task.key}
           </span>
-          <span className="w-0 min-w-[10ch] flex-1 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext]">
+          <span
+            title={task.title}
+            className="w-0 min-w-[10ch] flex-1 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext]"
+          >
             {task.title}
           </span>
         </span>
@@ -426,7 +436,8 @@ export function TaskRow(props: {
   const crewStatus = onCaptain ? "waiting on Captain" : crew ? CREW_LABEL[crew.state] : "";
   const sub = crew === null ? status : `${status} · ${role} ${crewStatus}`;
   const destination = taskLink(task.key, task.taskUrl);
-  const tooltip = `${task.taskUrl && destination ? `${openTitle(task.key, destination)}\n` : ""}${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
+  const taskTitle = taskOpenTitle(task, destination);
+  const tooltip = `${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
   return (
     <li ref={rowRef} className="flex min-w-0 items-center">
       <Item
@@ -437,11 +448,15 @@ export function TaskRow(props: {
           "max-md:min-h-11 min-w-0 flex-1 flex-nowrap items-center text-start no-underline",
         )}
       >
-        <TaskLink href={destination} title={tooltip}>
-          <TaskStatusGlyph status={task.status} ready={task.ready} />
+        <TaskLink href={destination} title={taskTitle ?? tooltip} aria-description={status}>
+          <span className="flex shrink-0" title={status}>
+            <TaskStatusGlyph status={task.status} ready={task.ready} />
+          </span>
           <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
             <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
-            <span className="[unicode-bidi:plaintext]">{task.title}</span>
+            <span title={task.title} className="[unicode-bidi:plaintext]">
+              {task.title}
+            </span>
           </span>
         </TaskLink>
       </Item>
