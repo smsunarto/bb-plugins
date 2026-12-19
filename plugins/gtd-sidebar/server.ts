@@ -202,6 +202,14 @@ export default async function plugin(bb: BbPluginApi) {
          behavior = excluded.behavior,
          updated_at = excluded.updated_at`,
   );
+  const optOutAutoSettle = db.prepare(
+    `INSERT INTO thread_auto_settle (thread_id, behavior, updated_at)
+       VALUES (?, 'never', ?)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         behavior = 'never',
+         updated_at = excluded.updated_at
+       WHERE thread_auto_settle.behavior != 'never'`,
+  );
   const deleteAutoSettle = db.prepare(`DELETE FROM thread_auto_settle WHERE thread_id = ?`);
 
   const readAutoSettleMap = (): Map<string, AutoSettleBehavior> => {
@@ -578,6 +586,16 @@ export default async function plugin(bb: BbPluginApi) {
       insertGroupMemberIfAbsent.run(thread.id, parentMembership.group_id, Date.now()).changes > 0
     ) {
       bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+    }
+  });
+
+  // Manually un-settling (unarchiving) a thread opts it out of future
+  // auto-settle sweeps so the background sweep never re-settles it. Users can
+  // still opt back in per thread with Auto-settle → Default.
+  bb.events.on("thread.unarchived", ({ thread }) => {
+    if (thread.visibility === "hidden") return;
+    if (optOutAutoSettle.run(thread.id, Date.now()).changes > 0) {
+      bb.rpc.experimental_invalidate([GTD_TAGS.autoSettle]);
     }
   });
 

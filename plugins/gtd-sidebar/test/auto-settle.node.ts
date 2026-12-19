@@ -256,6 +256,178 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
     });
   });
 
+  it("opts a thread out of auto-settle when manually un-settled (thread.unarchived)", async () => {
+    const now = 50 * DAY_MS;
+    const oldTs = now - 10 * DAY_MS;
+    const archived: string[] = [];
+
+    await withGtdPlugin(
+      {
+        sdk: {
+          threads: {
+            sidebarPage: async () => ({
+              nextCursor: null,
+              threads: [
+                {
+                  ...makeThreadResponse({
+                    id: "thr_unsettled",
+                    title: "🚀 Landed PR",
+                    updatedAt: oldTs,
+                    latestAttentionAt: oldTs,
+                  }),
+                  activity: {
+                    activeBackgroundAgentCount: 0,
+                    activeBackgroundCommandCount: 0,
+                    activePlanModeCount: 0,
+                    activeWorkflowCount: 0,
+                  },
+                  hasPendingInteraction: false,
+                  queuedWork: "none",
+                  statusChangedAt: oldTs,
+                },
+              ],
+            }),
+            archive: async ({ threadId }: { threadId: string }) => {
+              archived.push(threadId);
+              return { ok: true, archivedThreadIds: [threadId] };
+            },
+          },
+        },
+      },
+      async ({ bb, harness }) => {
+        // Hidden threads unarchived by infrastructure are ignored.
+        await harness.behavior.emitThreadEvent("thread.unarchived", {
+          thread: makeThreadResponse({ id: "thr_hidden", visibility: "hidden" }),
+        });
+        assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
+
+        const invalidationsBefore = harness.inspection.experimental_rpcInvalidations.length;
+        await harness.behavior.emitThreadEvent("thread.unarchived", {
+          thread: makeThreadResponse({ id: "thr_unsettled", title: "🚀 Landed PR" }),
+        });
+        assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), {
+          overrides: { thr_unsettled: "never" },
+        });
+        const invalidationsAfterFirst = harness.inspection.experimental_rpcInvalidations.length;
+        assert.ok(invalidationsAfterFirst > invalidationsBefore);
+
+        // Repeating thread.unarchived is idempotent and does not redundantly invalidate.
+        await harness.behavior.emitThreadEvent("thread.unarchived", {
+          thread: makeThreadResponse({ id: "thr_unsettled", title: "🚀 Landed PR" }),
+        });
+        assert.equal(
+          harness.inspection.experimental_rpcInvalidations.length,
+          invalidationsAfterFirst,
+        );
+
+        // Subsequent sweeps never re-settle the un-settled thread (even idle + 🚀).
+        const overrides = (await harness.behavior.callRpc("listAutoSettle", {})) as {
+          overrides: Record<string, "default" | "never">;
+        };
+        const svc = createAutoSettleService({
+          bb,
+          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
+          readSnoozes: () => [],
+          readAutoSettleOverrides: () => new Map(Object.entries(overrides.overrides)),
+          now: () => now,
+        });
+        const firstSweep = await svc.sweep();
+        assert.deepEqual(firstSweep.settled, []);
+        assert.deepEqual(archived, []);
+
+        // User can still explicitly re-enable Auto-settle → Default.
+        await harness.behavior.callRpc("setAutoSettle", {
+          threadId: "thr_unsettled",
+          behavior: "default",
+        });
+        assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
+        const afterReset = (await harness.behavior.callRpc("listAutoSettle", {})) as {
+          overrides: Record<string, "default" | "never">;
+        };
+        const svcAfterReset = createAutoSettleService({
+          bb,
+          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
+          readSnoozes: () => [],
+          readAutoSettleOverrides: () => new Map(Object.entries(afterReset.overrides)),
+          now: () => now,
+        });
+        const secondSweep = await svcAfterReset.sweep();
+        assert.deepEqual(secondSweep.settled, [{ threadId: "thr_unsettled", reason: "pr-merged" }]);
+        assert.deepEqual(archived, ["thr_unsettled"]);
+      },
+    );
+  });
+
+  it("honors a mid-sweep opt-out that lands while Source Control RPCs are in flight", async () => {
+    const now = 50 * DAY_MS;
+    const oldTs = now - 10 * DAY_MS;
+    const archived: string[] = [];
+    const overrides = new Map<string, "default" | "never">();
+
+    await withGtdPlugin(
+      {
+        sdk: {
+          plugins: {
+            list: async () => ({
+              plugins: [{ id: "source-control", enabled: true, status: "running" }],
+            }),
+            callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
+              const keys = (input as { keys: string[] }).keys;
+              if (method === "prWatches") {
+                // Simulate the user un-settling / opting out thr_race during the RPC wait.
+                overrides.set("thr_race", "never");
+                return Object.fromEntries(keys.map((id) => [id, { watches: [] }]));
+              }
+              if (method === "statusForThread") {
+                return Object.fromEntries(keys.map((id) => [id, { state: "none" }]));
+              }
+              throw new Error(`Unexpected RPC ${method}`);
+            },
+          },
+          threads: {
+            sidebarPage: async () => ({
+              nextCursor: null,
+              threads: [
+                {
+                  ...makeThreadResponse({
+                    id: "thr_race",
+                    updatedAt: oldTs,
+                    latestAttentionAt: oldTs,
+                  }),
+                  activity: {
+                    activeBackgroundAgentCount: 0,
+                    activeBackgroundCommandCount: 0,
+                    activePlanModeCount: 0,
+                    activeWorkflowCount: 0,
+                  },
+                  hasPendingInteraction: false,
+                  queuedWork: "none",
+                  statusChangedAt: oldTs,
+                },
+              ],
+            }),
+            archive: async ({ threadId }: { threadId: string }) => {
+              archived.push(threadId);
+              return { ok: true, archivedThreadIds: [threadId] };
+            },
+          },
+        },
+      },
+      async ({ bb }) => {
+        const svc = createAutoSettleService({
+          bb,
+          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
+          readSnoozes: () => [],
+          readAutoSettleOverrides: () => new Map(overrides),
+          now: () => now,
+        });
+        const result = await svc.sweep();
+        assert.deepEqual(result.settled, []);
+        assert.deepEqual(archived, []);
+      },
+    );
+  });
+
   it("runs a bounded sweep against source-control RPCs and disposes cleanly on abort", async () => {
     const now = 50 * DAY_MS;
     const oldTs = now - 10 * DAY_MS;

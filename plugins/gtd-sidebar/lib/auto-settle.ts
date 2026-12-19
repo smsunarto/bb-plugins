@@ -565,10 +565,14 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
       return { settled: [], skippedDueToWatchReadFailure: false };
     }
 
+    // Re-read overrides after Source Control RPCs complete so a manual
+    // un-settle or opt-out during the RPC wait is honored for both the thread
+    // and its ancestor chain.
+    const latestOverrides = deps.readAutoSettleOverrides();
     const candidates = evaluateAutoSettleCandidates(threads, config, {
       now: currentNow,
       snoozeByThreadId,
-      autoSettleBehaviorByThreadId,
+      autoSettleBehaviorByThreadId: latestOverrides,
       watchingPrThreadIds: sc.watchingPrThreadIds,
       mergedPrThreadIds: sc.mergedPrThreadIds,
     }).slice(0, MAX_ARCHIVE_PER_SWEEP);
@@ -576,6 +580,7 @@ export function createAutoSettleService(deps: AutoSettleServiceDeps) {
     const settled: { threadId: string; reason: AutoSettleReason }[] = [];
     for (const candidate of candidates) {
       if (signal?.aborted || stopped) break;
+      if (deps.readAutoSettleOverrides().get(candidate.threadId) === "never") continue;
       try {
         await deps.bb.sdk.threads.archive({ threadId: candidate.threadId });
         settled.push(candidate);
