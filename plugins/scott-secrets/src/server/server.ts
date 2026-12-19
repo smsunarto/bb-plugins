@@ -8,7 +8,12 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { hostContract } from "../shared/host-contract.ts";
-import { variableNameSchema } from "../shared/schema.ts";
+import {
+  storeEphemeralSecretsInputSchema,
+  storeEphemeralSecretsOutputSchema,
+  variableNameSchema,
+} from "../shared/schema.ts";
+import { storeEphemeralSecrets } from "./ephemeral.ts";
 import {
   foldDescribePairs,
   parseRequest,
@@ -24,6 +29,7 @@ const CACHE_MINUTES_MAX = 24 * 60;
 /**
  * `request` for SDK callers (`plugins.callRpc({ pluginId: "scott-secrets", method: "request" })`),
  * the same masked form and dotenv write as `bb secret request`.
+ * `storeEphemeralSecrets` writes pasted secrets to private 0600 host files with a 24h TTL.
  */
 export const secretsRpcContract = defineRpcContract({
   request: {
@@ -37,6 +43,10 @@ export const secretsRpcContract = defineRpcContract({
       describe: z.record(variableNameSchema, z.string().min(1)).optional(),
     }),
     output: secretRequestResultSchema,
+  },
+  storeEphemeralSecrets: {
+    input: storeEphemeralSecretsInputSchema,
+    output: storeEphemeralSecretsOutputSchema,
   },
 });
 
@@ -119,6 +129,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         return await runRequest(ctx, request, {
           threadId: input.threadId,
           cwd: input.cwd,
+          signal: context.experimental_signal,
+        });
+      } catch (error) {
+        throw asRpcRefusal(error);
+      }
+    },
+    storeEphemeralSecrets: async (input, context) => {
+      try {
+        return await storeEphemeralSecrets(ctx, input, {
           signal: context.experimental_signal,
         });
       } catch (error) {

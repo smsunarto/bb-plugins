@@ -58,6 +58,44 @@ export const sudoRequestResponseSchema = z.object({
 /** Bound on each captured stream; a sudo command is not a file transfer. */
 export const SUDO_OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
 
+/** Default lifetime for ephemeral pasted-secret files on the host (24 hours). */
+export const EPHEMERAL_SECRET_TTL_MS = 24 * 60 * 60 * 1000;
+/** Maximum secrets accepted in one ephemeral storage batch. */
+export const EPHEMERAL_SECRETS_MAX_COUNT = 64;
+
+export const ephemeralSecretEntrySchema = z.strictObject({
+  name: variableNameSchema,
+  value: singleLineSecret,
+});
+export type EphemeralSecretEntry = z.infer<typeof ephemeralSecretEntrySchema>;
+
+export const storedEphemeralSecretSchema = z.strictObject({
+  name: variableNameSchema,
+  filePath: z.string().min(1),
+  expiresAt: z.number().int().positive(),
+});
+export type StoredEphemeralSecret = z.infer<typeof storedEphemeralSecretSchema>;
+
+export const storeEphemeralSecretsInputSchema = z.strictObject({
+  threadId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
+  hostId: z.string().min(1).optional(),
+  projectId: z.string().min(1).optional(),
+  secrets: z.array(ephemeralSecretEntrySchema).min(1).max(EPHEMERAL_SECRETS_MAX_COUNT),
+});
+export type StoreEphemeralSecretsInput = z.infer<typeof storeEphemeralSecretsInputSchema>;
+
+export const storeEphemeralSecretsOutputSchema = z.strictObject({
+  stored: z.array(storedEphemeralSecretSchema),
+});
+export type StoreEphemeralSecretsOutput = z.infer<typeof storeEphemeralSecretsOutputSchema>;
+
+export const hostStoreEphemeralSecretsInputSchema = z.strictObject({
+  secrets: z.array(ephemeralSecretEntrySchema).min(1).max(EPHEMERAL_SECRETS_MAX_COUNT),
+  ttlMs: z.number().int().positive().max(EPHEMERAL_SECRET_TTL_MS).optional(),
+});
+export type HostStoreEphemeralSecretsInput = z.infer<typeof hostStoreEphemeralSecretsInputSchema>;
+
 export const sudoRunResultSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ran"),

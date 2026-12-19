@@ -117,6 +117,11 @@ import {
   type DismissedTriggerRange,
 } from "./prompt-trigger-sync";
 import { PromptBoxActionRow } from "./PromptBoxToolbar";
+import { SecretPasteTraySlot } from "./secret-paste/SecretPasteTraySlot";
+import {
+  PENDING_SECRETS_SUBMIT_BLOCKED_REASON,
+  useSecretPaste,
+} from "./secret-paste/useSecretPaste";
 import { useVoiceActionTransition } from "./useVoiceActionTransition";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
@@ -601,6 +606,14 @@ export function PromptBoxInternal({
   decorationSourcesRef.current = decorationSources;
   const focusScopeKey = history?.resetKey;
   const onChangeRef = useRef(onChange);
+  const secretPaste = useSecretPaste({
+    composer,
+    editorRef,
+    lastSyncedEditorValueRef,
+    onChangeRef,
+  });
+  const secretPasteRef = useRef(secretPaste);
+  secretPasteRef.current = secretPaste;
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -976,8 +989,17 @@ export function PromptBoxInternal({
         handleKeyDown: (_view, event) => {
           return handleEditorKeyDownRef.current(event);
         },
-        handlePaste: (view, event, slice) =>
-          handlePromptEditorPaste(
+        handlePaste: (view, event, slice) => {
+          if (
+            secretPasteRef.current.handlePaste(event, {
+              skip: pasteWithoutFormattingRef.current,
+              readCopiedMessage: (html) => rendererRef.current.clipboard.readMessage(html),
+            })
+          ) {
+            pasteWithoutFormattingRef.current = false;
+            return true;
+          }
+          return handlePromptEditorPaste(
             {
               editorRef,
               pasteWithoutFormattingRef,
@@ -995,7 +1017,8 @@ export function PromptBoxInternal({
             view,
             event,
             slice,
-          ),
+          );
+        },
       },
       onCreate({ editor: createdEditor }) {
         editorRef.current = createdEditor;
@@ -1687,7 +1710,7 @@ export function PromptBoxInternal({
     isAttaching,
     isSubmitting,
     voiceActive: showVoiceActionGroup,
-    disabled: submitDisabled,
+    disabled: submitDisabled || secretPaste.hasPendingSecrets,
   };
   const canPrimarySubmit = canRunAction(primarySubmitAction, submitContext);
   const canQueue = Boolean(
@@ -1695,7 +1718,8 @@ export function PromptBoxInternal({
     !attachmentError &&
     !isSubmitting &&
     !showVoiceActionGroup &&
-    !composerInputLocked,
+    !composerInputLocked &&
+    !secretPaste.hasPendingSecrets,
   );
   const canSubmit = canQueue || (hasSubmittableInput && canPrimarySubmit);
   const canSubmitVoiceTranscript =
@@ -1863,6 +1887,9 @@ export function PromptBoxInternal({
     [canPrimarySubmit, dispatchSubmit, prepareHandoff],
   );
 
+  const effectiveSubmitDisabledReason = secretPaste.hasPendingSecrets
+    ? PENDING_SECRETS_SUBMIT_BLOCKED_REASON
+    : submitDisabledReason;
   const attachmentUploadTitle = "Uploading attachments...";
   const effectiveSubmitTitle = queued
     ? "Send queued until uploads finish. Cancel send"
@@ -1870,17 +1897,21 @@ export function PromptBoxInternal({
       ? "Send when uploads finish"
       : isAttaching
         ? attachmentUploadTitle
-        : !canSubmit && submitDisabledReason
-          ? submitDisabledReason
+        : !canSubmit && effectiveSubmitDisabledReason
+          ? effectiveSubmitDisabledReason
           : submitTitle;
 
   const submitPrompt = useCallback(() => {
+    if (secretPaste.hasPendingSecrets) {
+      secretPaste.warnPendingSubmit();
+      return;
+    }
     const blur = blurAfterPointerSubmitRef.current;
     blurAfterPointerSubmitRef.current = false;
     if (queued) cancel();
     else if (canQueue) queue(blur);
     else submitNow(blur);
-  }, [queued, cancel, canQueue, queue, submitNow]);
+  }, [secretPaste, queued, cancel, canQueue, queue, submitNow]);
 
   useLayoutEffect(() => {
     const baseline = voiceSubmitBaselineRef.current;
@@ -1948,12 +1979,16 @@ export function PromptBoxInternal({
   );
 
   const submitModifierPrompt = useCallback(() => {
+    if (secretPaste.hasPendingSecrets) {
+      secretPaste.warnPendingSubmit();
+      return;
+    }
     if (!canModifierSubmit || !onModifierSubmit) return;
     const restoreWhitespace = prepareHandoff();
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
     onModifierSubmit();
     restoreWhitespace?.();
-  }, [canModifierSubmit, onModifierSubmit, prepareHandoff]);
+  }, [secretPaste, canModifierSubmit, onModifierSubmit, prepareHandoff]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {
@@ -2106,7 +2141,7 @@ export function PromptBoxInternal({
     : !canSubmit
       ? isAttaching
         ? attachmentUploadTitle
-        : submitDisabledReason
+        : effectiveSubmitDisabledReason
       : undefined;
 
   return (
@@ -2182,6 +2217,7 @@ export function PromptBoxInternal({
           )}
         >
           <div data-promptbox-expanded-only="" inert={showVoiceActionGroup ? true : undefined}>
+            <SecretPasteTraySlot state={secretPaste} />
             <AttachmentPreview
               attachments={attachments}
               pendingUploads={pendingUploads}
