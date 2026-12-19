@@ -10,3 +10,12 @@
   color: var(--primary);
   font-weight: 600;
 }
+
+@container side-chats (min-width: 42rem) {
+  .ks-side-chat-rail {
+    border-bottom-width: 0;
+    border-right-width: var(--hairline-width, 1px);
+    border-right-style: solid;
+    border-right-color: var(--border-hairline);
+  }
+}

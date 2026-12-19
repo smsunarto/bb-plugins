@@ -213,7 +213,7 @@ function SideChatListRail({
   return (
     <nav
       aria-label="Side chats list"
-      className="flex max-h-32 shrink-0 flex-wrap gap-1.5 overflow-y-auto border-b border-border-hairline bg-surface-recessed px-3 py-2 ks-side-chat-scroll @2xl/side-chats:max-h-none @2xl/side-chats:w-56 @2xl/side-chats:flex-col @2xl/side-chats:flex-nowrap @2xl/side-chats:border-r @2xl/side-chats:border-b-0 @2xl/side-chats:p-2"
+      className="ks-side-chat-rail flex max-h-32 shrink-0 flex-wrap gap-1.5 overflow-y-auto border-b border-border-hairline bg-surface-recessed px-3 py-2 ks-side-chat-scroll @2xl/side-chats:max-h-none @2xl/side-chats:w-56 @2xl/side-chats:flex-col @2xl/side-chats:flex-nowrap @2xl/side-chats:p-2"
     >
       {sideChats.map((chat) => {
         const selected = !showingNewComposer && selectedId === chat.id;
