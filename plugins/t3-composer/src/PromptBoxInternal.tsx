@@ -51,6 +51,7 @@ import {
 } from "./mentions/typeahead-suggestions";
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
+import { antigravityCommands } from "./antigravity-commands";
 import { useComposerHandle } from "./composer-handle";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -500,6 +501,7 @@ export function PromptBoxInternal({
   const mentionSearch = useComposerMentionSearch();
   const commandSearch = useComposerCommandSearch();
   const inlinePromptNames = useInlinePromptNames();
+  const isAntigravity = composer.selection?.providerId === "acp-antigravity";
   const searchRef = useRef({
     mention: mentionSearch.search,
     command: commandSearch.search,
@@ -510,20 +512,42 @@ export function PromptBoxInternal({
       command: commandSearch.search,
     };
   });
-  const setComposerMenu = useCallback((next: ComposerMenuState) => {
-    composerMenuRef.current = next;
-    setComposerMenuState(next);
-    const trigger = next?.kind === "suggestions" ? next.trigger : null;
-    searchRef.current.mention(
-      trigger?.kind === "mention" ? { text: trigger.query, trigger: trigger.char } : null,
-    );
-    searchRef.current.command(
-      trigger?.kind === "command" ? { text: trigger.query, trigger: trigger.char } : null,
-    );
-  }, []);
+  const setComposerMenu = useCallback(
+    (next: ComposerMenuState) => {
+      composerMenuRef.current = next;
+      setComposerMenuState(next);
+      const trigger = next?.kind === "suggestions" ? next.trigger : null;
+      searchRef.current.mention(
+        trigger?.kind === "mention" ? { text: trigger.query, trigger: trigger.char } : null,
+      );
+      searchRef.current.command(
+        // Keep the entire session list available even if the query matches none of it.
+        trigger?.kind === "command"
+          ? {
+              text:
+                composer.selection?.providerId === "acp-antigravity" && trigger.char === "/"
+                  ? ""
+                  : trigger.query,
+              trigger: trigger.char,
+            }
+          : null,
+      );
+    },
+    [composer],
+  );
   const activeTrigger = composerMenu?.kind === "suggestions" ? composerMenu.trigger : null;
   const mentionGroups = mentionSearch.groups;
-  const commandGroups = commandSearch.groups;
+  const agyQuery =
+    isAntigravity && activeTrigger?.kind === "command" && activeTrigger.char === "/"
+      ? activeTrigger.query
+      : null;
+  const commandGroups = useMemo(
+    () =>
+      agyQuery === null
+        ? commandSearch.groups
+        : antigravityCommands(commandSearch.groups, agyQuery),
+    [agyQuery, commandSearch.groups],
+  );
   const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<string | null>(null);
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
@@ -1232,7 +1256,7 @@ export function PromptBoxInternal({
       mentionStatus: mentionSearch.status,
       mentionRefreshing: mentionSearch.refreshing,
       commandGroups,
-      commandStatus: commandSearch.status,
+      commandStatus: agyQuery !== null && commandGroups.length ? "ready" : commandSearch.status,
       commandRefreshing: commandSearch.refreshing,
       showVoiceActionGroup,
     });

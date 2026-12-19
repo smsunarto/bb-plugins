@@ -65,7 +65,10 @@ function command(
   };
 }
 
-async function mountComposer(surface: ExperimentalComposerInput["surface"] = "new-thread") {
+async function mountComposer(
+  surface: ExperimentalComposerInput["surface"] = "new-thread",
+  providerId?: string,
+) {
   const run = vi.fn();
   const input: ExperimentalComposerInput = {
     surface,
@@ -120,9 +123,11 @@ async function mountComposer(surface: ExperimentalComposerInput["surface"] = "ne
           surface === "thread"
             ? { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null }
             : { kind: "new-thread", projectId: "p1" },
+        ...(providerId ? { selection: { providerId, model: "test" } } : {}),
         text: "",
       },
       composerRenderer: renderer,
+      sdk: { subscribe: () => () => {} },
       rpc: { starredModels: () => ({ models: [] }), changeStarredModels: () => ({ models: [] }) },
     },
   );
@@ -560,6 +565,141 @@ describe("/ command menu", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(run).not.toHaveBeenCalled();
       expect(slot.composer.draft.text).toBe("/goal ");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+});
+
+describe("Antigravity slash commands", () => {
+  const skills = { key: "skill", label: "Skills", suggestions: [command("example", "user")] };
+  const builtins = {
+    key: "agent-command",
+    label: "Commands",
+    suggestions: [command("handoff", "builtin", true), command("compact", "builtin", true)],
+  };
+  it.each(["claude-code", "acp-omp", "acp-antigravity"])(
+    "orders Commands first and supplies the fallback only for Antigravity (%s)",
+    async (provider) => {
+      search.mention = searchState([]);
+      search.command = searchState([skills, builtins]);
+      const { slot, type } = await mountComposer("thread", provider);
+      try {
+        type("/");
+        await waitFor(() => slot.getByTitle("example"));
+        const names = slot.getAllByRole("option").map((option) => option.textContent);
+        if (provider === "acp-antigravity") {
+          expect(names[0]).toMatch(/^goal/);
+          expect(names.some((name) => name?.startsWith("swarm"))).toBe(true);
+          expect(names.filter((name) => name === "compact")).toHaveLength(1);
+          expect(names).toHaveLength(16);
+        } else expect(names).toEqual(["example", "handoff", "compact"]);
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+  it("leaves compact hidden when bb excludes it on a new thread", async () => {
+    search.mention = searchState([]);
+    search.command = searchState([]);
+    const { slot, type } = await mountComposer("new-thread", "acp-antigravity");
+    try {
+      type("/");
+      await waitFor(() => slot.getByText("goal"));
+      expect(slot.queryByText("compact")).toBeNull();
+      type("compact");
+      await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it.each([
+    ["sw", "swift", "swarm", "swarm"],
+    ["go", "google", "goal", "goal"],
+    ["go", "go", "goal", "go"],
+    ["run", "team:run", "run-workflow", "team:run"],
+  ])(
+    "ranks /%s with only skill %s and fallback %s, selecting %s",
+    async (query, skill, fallback, selected) => {
+      search.mention = searchState([]);
+      search.command = searchState([{ ...skills, suggestions: [command(skill, "user")] }]);
+      const { slot, type, element } = await mountComposer("new-thread", "acp-antigravity");
+      try {
+        type("/" + query);
+        await waitFor(() => slot.getByText(fallback));
+        expect(slot.getByText(skill)).toBeTruthy();
+        fireEvent.keyDown(element, { key: "Enter" });
+        await waitFor(() => expect(slot.composer.draft.text).toBe("/" + selected + " "));
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
+  it.each(["fallback", "session"])(
+    "selects the exact unqualified skill before a %s command prefix",
+    async (source) => {
+      search.mention = searchState([]);
+      const skill = { ...skills, suggestions: [command("team:run", "project")] };
+      search.command = searchState([
+        skill,
+        source === "session"
+          ? { ...builtins, suggestions: [command("run-workflow", "builtin")] }
+          : builtins,
+      ]);
+      const { slot, type, element } = await mountComposer("thread", "acp-antigravity");
+      try {
+        type("/run");
+        await waitFor(() => slot.getByText("run-workflow"));
+        expect(slot.getAllByRole("option")[0]?.textContent).toContain("team:run");
+        fireEvent.keyDown(element, { key: "Enter" });
+        await waitFor(() => expect(slot.composer.draft.text).toBe("/team:run "));
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
+
+  it("replaces the entire fallback with the session list even on a filtered query", async () => {
+    search.mention = searchState([]);
+    const lookup = vi.fn();
+    search.command = { ...searchState([skills, builtins]), search: lookup };
+    const { slot, type, deleteBack } = await mountComposer("thread", "acp-antigravity");
+    try {
+      type("/sw");
+      await waitFor(() => slot.getByText("swarm"));
+      expect(lookup).toHaveBeenLastCalledWith({ text: "", trigger: "/" });
+      search.command = {
+        ...searchState([skills, { ...builtins, suggestions: [command("live-only", "builtin")] }]),
+        search: lookup,
+      };
+      type("a");
+      await waitFor(() => expect(slot.queryByText("swarm")).toBeNull());
+      expect(lookup).toHaveBeenLastCalledWith({ text: "", trigger: "/" });
+      deleteBack();
+      deleteBack();
+      deleteBack();
+      await waitFor(() => slot.getByTitle("live-only"));
+      expect(slot.getAllByRole("option")[0]?.textContent).toContain("live-only");
+      expect(slot.queryByText("goal")).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+  it.each([
+    ["go", "goal"],
+    ["sw", "swarm"],
+  ])("inserts /%s as an editable command", async (prefix, name) => {
+    search.mention = searchState([]);
+    search.command = searchState([]);
+    const { slot, type, element, run } = await mountComposer("thread", "acp-antigravity");
+    try {
+      type("/" + prefix);
+      await waitFor(() => slot.getByText(name));
+      fireEvent.keyDown(element, { key: "Enter" });
+      await waitFor(() => expect(slot.composer.draft.text).toBe("/" + name + " "));
+      expect(run).not.toHaveBeenCalled();
     } finally {
       slot.lifecycle.unmount();
     }
