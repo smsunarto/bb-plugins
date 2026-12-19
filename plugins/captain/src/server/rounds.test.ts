@@ -258,3 +258,108 @@ test("review findings cannot be omitted and only the Captain can record disposit
   expect(s.task.status).toBe("in_progress");
   expect(s.store().asksOf(s.captainId)).toEqual([]);
 });
+
+test("only a fresh user decision reopens final Review on the original task", async () => {
+  const s = await setup();
+  await s.updateOk({ ...checks, finalRound: true, findings: [finding("F1")] });
+  const old = await s.report(s.rev, " serious F1", 1);
+  const before = s.round();
+  const rescope = ["round", "rescope", key, "--reason", "fix F1"];
+  const reopen = (id: string) => s.as([...rescope, "--after-ask", id]);
+  const again = ["dispatch", key, "--role", "Review", "--again"];
+  expect((await s.as(again)).stdout).toContain("final round cannot advance");
+  expect((await s.as(rescope)).stderr).toContain("final round cannot advance");
+  s.live.head = H2;
+  for (const result of [await s.as(rescope), await s.tell(), await s.as(again)]) {
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout + result.stderr).toContain("final round cannot advance");
+  }
+  const store = s.store();
+  const at = before.updatedAt + 1;
+  s.host.setNow(at);
+  function open(taskKey = key, captainId = s.captainId) {
+    return store.openAsk({
+      captainId,
+      taskKey,
+      issueId: taskKey === key ? s.task.id : "other",
+      kind: "decision",
+      text: "Reopen?",
+      detail: "Fix F1 and review again",
+      options: ["Fix & check", "Hold"],
+      askedAt: before.updatedAt,
+    }).id;
+  }
+  const pending = open(),
+    dismissed = open(),
+    agent = open(),
+    stale = open(),
+    hold = open(),
+    other = open("BBPLUGINS-2"),
+    foreign = open(key, "other-captain");
+  store.dismissAsk(dismissed, at);
+  store.answerAsk(agent, "Fix & check", "captain", at);
+  store.answerAsk(stale, "Fix & check", "user", before.updatedAt);
+  store.answerAsk(hold, "Hold", "user", at);
+  for (const id of [other, foreign]) store.answerAsk(id, "Fix & check", "user", at);
+  for (const id of ["a999", pending, dismissed, agent, stale, hold, other, foreign]) {
+    expect((await reopen(id)).stderr, id).toContain("invalid final round approval");
+    expect(s.round()).toEqual(before);
+  }
+  store.answerAsk(pending, "Fix & check", "user", at);
+  s.live.base = "d".repeat(40);
+  expectCliOk(await reopen(pending));
+  await s.host.reload();
+  const next = s.round();
+  expect(next).toMatchObject({
+    round: 2,
+    finalRound: false,
+    currentSha: H2,
+    baseSha: s.live.base,
+    rescopeReason: "After " + pending + ": fix F1",
+    checkEvidence: [],
+    findings: before.findings,
+  });
+  expect((await reopen(pending)).exitCode).toBe(1);
+  expect(s.round()).toEqual(next);
+  expectCliOk(await s.tell());
+  expect((await s.pass(old, true)).stderr).toContain("mismatched report");
+  await s.updateOk({ ...checks, dispositions: { F1: "fixed" } });
+  expectCliOk(await s.pass(await s.report(), true));
+  expect(s.store().asksOf(s.captainId)).toContainEqual(
+    expect.objectContaining({ kind: "ship", head: H2, taskKey: key }),
+  );
+});
+
+test("an approved same-head recheck requires a new report and cannot reuse approval", async () => {
+  const s = await setup();
+  await s.updateOk({ ...checks, finalRound: true });
+  const old = await s.report();
+  s.host.setNow(s.round().updatedAt + 1);
+  expectCliOk(
+    await s.as([
+      "ask",
+      "Fix and review again?",
+      "--task",
+      key,
+      "--kind",
+      "decision",
+      "--option",
+      "Fix & check",
+      "--option",
+      "Hold",
+      "--detail",
+      "Review found a regression.",
+    ]),
+  );
+  const id = s.store().asksOf(s.captainId)[0]!.id;
+  s.store().answerAsk(id, "Fix & check", "user", s.host.now());
+  const args = ["round", "rescope", key, "--after-ask", id];
+  expect((await s.as(args)).stderr).toContain("missing rescope reason");
+  const retry = () => s.as([...args, "--reason", "recheck"]);
+  expectCliOk(await retry());
+  expect(s.round()).toMatchObject({ round: 2, finalRound: false, checkEvidence: [] });
+  expect((await s.pass(old)).stderr).toContain("mismatched report");
+  await s.updateOk({ finalRound: true });
+  expect((await retry()).stderr).toContain("invalid final round approval");
+  expect(s.round()).toMatchObject({ round: 2, finalRound: true });
+});
