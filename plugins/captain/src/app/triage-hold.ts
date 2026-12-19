@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { DISMISS_UNDO_MS } from "../contract/queue.ts";
 
-export type Hold = { started: number; key: string; label: string; timer: number; send: () => void };
+type Receipt = { key: string; id: string; task: string | null; label: string };
+export type Hold = Receipt & { started: number; timer: number; send: () => void };
+
+/** A narrow receipt may show only its first few characters. */
+export function receiptLabel(entry: Hold, holds: readonly Hold[]) {
+  const { task, id, label } = entry;
+  const shared = !task || holds.some((other) => other.key !== entry.key && other.task === task);
+  return [shared && `#${id}`, task, label].filter(Boolean).join(" · ");
+}
+
 /** Each answer owns its full undo window, even across rapid consecutive swipes. */
 export function useAnswerHolds(lastDismissal = 0) {
   const [failures, setFailures] = useState<Map<string, string>>(() => new Map());
@@ -34,7 +43,8 @@ export function useAnswerHolds(lastDismissal = 0) {
     setHolds([...pending.current.values()]);
     return true;
   }
-  function hold(key: string, label: string, commit: (fail: (reason: string) => void) => void) {
+  function hold(receipt: Receipt, commit: (fail: (reason: string) => void) => void) {
+    const { key } = receipt;
     if (pending.current.has(key)) return;
     const send = () => {
       if (remove(key))
@@ -43,8 +53,7 @@ export function useAnswerHolds(lastDismissal = 0) {
     clearFailure(key);
     pending.current.set(key, {
       started: performance.now(),
-      key,
-      label,
+      ...receipt,
       send,
       timer: window.setTimeout(send, DISMISS_UNDO_MS),
     });

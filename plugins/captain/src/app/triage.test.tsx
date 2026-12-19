@@ -337,21 +337,62 @@ test.each([
   },
 );
 
-test("simultaneous plan receipts identify each ask visibly and to assistive technology", async () => {
-  const { slot } = A.renderCaptainBanner(banner, {
-    asks: [plan, { ...second, askKind: "plan", options: plan.options }],
-  });
-  const card = await U.findId(slot, "captain-needs-you");
-  swipe(card, 150);
-  swipe(card, 150);
-  for (const name of ["Rollout", "Second"]) {
-    const receipt = "Approved · " + name;
-    const undo = U.btn(slot, "Undo " + receipt);
-    U.hasText(undo.parentElement!, receipt);
-    expect(undo.parentElement?.querySelector("span[title]")?.getAttribute("title")).toBe(receipt);
-    expect(U.btn(slot, "Send now: " + receipt)).toBeDefined();
-  }
-});
+test.each([
+  {
+    scenario: "distinct titles",
+    tasks: ["BBP-12", "BBP-13"],
+    titles: ["Rollout", "Second"],
+    prefixes: ["BBP-12", "BBP-13"],
+  },
+  {
+    scenario: "identical titles across tasks",
+    tasks: ["BBP-12", "BBP-13"],
+    titles: ["Approve the plan", "Approve the plan"],
+    prefixes: ["BBP-12", "BBP-13"],
+  },
+  {
+    scenario: "same task and title",
+    tasks: ["BBP-12", "BBP-12"],
+    titles: ["Approve the plan", "Approve the plan"],
+    prefixes: ["#a1 · BBP-12", "#a2 · BBP-12"],
+  },
+  {
+    scenario: "taskless shared prefix",
+    tasks: [null, null],
+    titles: ["Approve the rollout plan for Android", "Approve the rollout plan for iOS"],
+    prefixes: ["#a1", "#a2"],
+  },
+  {
+    scenario: "taskless identical titles",
+    tasks: [null, null],
+    titles: ["Approve the plan", "Approve the plan"],
+    prefixes: ["#a1", "#a2"],
+  },
+])(
+  "simultaneous plan receipts lead with distinct identifiers for $scenario",
+  async ({ tasks, titles, prefixes }) => {
+    const asks = titles.map((text, i) => ({
+      ...plan,
+      id: "a" + (i + 1),
+      key: "ask:a" + (i + 1),
+      task: tasks[i] ?? null,
+      text,
+    }));
+    const { slot } = A.renderCaptainBanner(banner, { asks });
+    const card = await U.findId(slot, "captain-needs-you");
+    swipe(card, 150);
+    swipe(card, 150);
+    for (const [index, name] of titles.entries()) {
+      const receipt = prefixes[index] + " · Approved · " + name;
+      const undo = U.btn(slot, "Undo " + receipt);
+      const line = undo.parentElement?.querySelector("span[title]");
+      expect(line?.textContent).toBe(receipt);
+      expect(line?.getAttribute("title")).toBe(receipt);
+      expect(line?.className).toContain("truncate");
+      expect(U.btn(slot, "Send now: " + receipt)).toBeDefined();
+    }
+  },
+);
 
 test("plan expansion and editing release the fixed deck, stepping restores it", async () => {
   const { card } = await mount();

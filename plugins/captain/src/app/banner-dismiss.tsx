@@ -24,7 +24,7 @@ import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import type { Hold } from "./triage-hold.ts";
+import { receiptLabel, type Hold } from "./triage-hold.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
@@ -430,7 +430,7 @@ export function UndoBar({
           {holds.map((hold) => (
             <UndoEntry
               key={hold.key}
-              label={hold.label}
+              label={receiptLabel(hold, holds)}
               send={hold.send}
               onUndo={() => answers?.onUndoHold(hold.key)}
             />

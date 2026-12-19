@@ -391,7 +391,7 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
         id: "a2",
         text: "Next",
         detail: "Long detail ".repeat(30),
-        options: ["First", "Second", "Third"],
+        options: ["First", "Second", "Third", "Fourth"],
       }),
     ],
   });
@@ -401,11 +401,18 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
   const footer = card.querySelector("[data-captain-footer]")!;
   const next = U.btn(slot, "Next item");
   body.scrollTo = vi.fn();
+  const scrollFooter = vi.fn();
+  Object.assign(footer, { scrollTo: scrollFooter });
   const checkDeck = () => {
     expect(card.style.height).toBe("");
     expect(card.getAttribute("data-captain-fixed")).toBe("true");
     expect(body.className).toContain("overflow-y-auto");
+    expect(body.className).toContain("[@media(max-height:640px)]:min-h-[min(5.5rem,50%)]");
     expect(footer.className).toContain("shrink-0");
+    expect(footer.className).toContain("[@media(max-height:640px)]:shrink");
+    expect(footer.className).toContain("[@media(max-height:640px)]:min-h-0");
+    expect(footer.className).toContain("overflow-y-auto");
+    expect(footer.className).toContain("[scrollbar-width:none]");
     expect(body.nextElementSibling).toBe(footer);
     expect(U.btn(slot, "Next item")).toBe(next);
     expect(footer.contains(U.btn(slot, "Dismiss"))).toBe(true);
@@ -421,6 +428,7 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
   U.clickBtn(slot, "Previous item");
   checkDeck();
   expect(body.scrollTo).toHaveBeenCalledTimes(2);
+  expect(scrollFooter).toHaveBeenCalledTimes(2);
   expect(measure).not.toHaveBeenCalled();
   expect(calls.some((c) => c.keyframes.some((frame) => "height" in frame))).toBe(false);
 });

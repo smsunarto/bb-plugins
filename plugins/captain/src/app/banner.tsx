@@ -1129,7 +1129,7 @@ function Queue(props: {
       data-captain-fixed={fixed}
       className={cn(
         FRAME_CLASS_NAME,
-        "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[192px]",
+        "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[220px]",
       )}
       role="toolbar"
       tabIndex={0}
@@ -1168,7 +1168,9 @@ function Queue(props: {
           className={cn(
             CARD_GRID,
             SCROLL_BODY,
-            "flex-auto content-start",
+            // Reserve the question and disclosure when the keyboard shortens
+            // the viewport. The action list scrolls in the remaining space.
+            "flex-auto content-start [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
             isShip && "max-sm:gap-y-0",
           )}
         >
@@ -1195,7 +1197,7 @@ function Queue(props: {
           data-captain-footer=""
           className={cn(
             CARD_GRID,
-            "shrink-0 max-h-full overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:min-h-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
             isShip && "max-sm:gap-y-0",
           )}
         >
@@ -2710,12 +2712,20 @@ function useCardSwipe({
           break;
         case "answer":
           advance();
-          held.hold(item.key, `${intent.receipt} · ${title(item)}`, (fail) => {
-            void model.answer(intent.id, intent.answer, undefined, fail).then((ok) => {
-              if (ok) recordAnswer(intent.id, intent.answer);
-              return ok;
-            });
-          });
+          held.hold(
+            {
+              key: item.key,
+              id: intent.id,
+              task: item.task,
+              label: `${intent.receipt} · ${title(item)}`,
+            },
+            (fail) => {
+              void model.answer(intent.id, intent.answer, undefined, fail).then((ok) => {
+                if (ok) recordAnswer(intent.id, intent.answer);
+                return ok;
+              });
+            },
+          );
           break;
       }
     },
@@ -2733,6 +2743,7 @@ function useAdvanceAnimation(
     const node = panel.current;
     if (node) {
       node.querySelector<HTMLElement>("[data-captain-body]")?.scrollTo?.(0, 0);
+      node.querySelector<HTMLElement>("[data-captain-footer]")?.scrollTo?.(0, 0);
       if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
         node.animate?.(
           [
