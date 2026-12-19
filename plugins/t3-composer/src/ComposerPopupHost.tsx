@@ -72,14 +72,25 @@ export function ComposerPopupHost(props: ComposerPopupHostProps) {
     const stop = observeSharedResize([form, popup], { read, write });
     popup.addEventListener("scroll", update);
     window.addEventListener("resize", update);
-    viewport?.addEventListener("resize", update);
-    viewport?.addEventListener("scroll", update);
+    // The drawer schedules its keyboard inset on the next frame. Queue our
+    // measurement behind it, including when scroll and resize arrive together.
+    let frame: number | null = null;
+    const followDrawer = () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    viewport?.addEventListener("resize", followDrawer);
+    viewport?.addEventListener("scroll", followDrawer);
     return () => {
       stop();
       popup.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
-      viewport?.removeEventListener("resize", update);
-      viewport?.removeEventListener("scroll", update);
+      viewport?.removeEventListener("resize", followDrawer);
+      viewport?.removeEventListener("scroll", followDrawer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
       menu.hidePopover();
       menu.removeAttribute("popover");
       menu.removeAttribute("style");
