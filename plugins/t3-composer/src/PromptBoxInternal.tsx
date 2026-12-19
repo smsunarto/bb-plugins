@@ -562,7 +562,7 @@ export function PromptBoxInternal({
       JSON.stringify([composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges]),
     [composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges],
   );
-  const { queued, queue, cancel, track } = useUploadSend(attachmentConfig, uploadDraft, (blur) => {
+  const { queued, queue, cancel } = useUploadSend(attachmentConfig, uploadDraft, (blur) => {
     // A dismissed popup remains mounted through its exit transition.
     if (
       !composerInputLocked &&
@@ -669,16 +669,14 @@ export function PromptBoxInternal({
         if (recordHistory) recordHistory(id, currentEditor);
         else recordAttachmentHistory(currentEditor.view, id, true);
       }
-      const operation = attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then(
-        (added) => {
-          entry.attachments = added;
-          if (!entry.present) removeHistoryAttachments(entry, added);
-          return added;
-        },
-      );
-      track(operation, files.length);
+      cancel();
+      void attach(withUniqueAttachmentNames(files, attachmentNamesRef.current)).then((added) => {
+        entry.attachments = added;
+        if (!entry.present) removeHistoryAttachments(entry, added);
+        return undefined;
+      }, cancel);
     },
-    [removeHistoryAttachments, track],
+    [cancel, removeHistoryAttachments],
   );
 
   const removeAttachment = useCallback(

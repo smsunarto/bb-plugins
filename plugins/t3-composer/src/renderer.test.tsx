@@ -172,17 +172,20 @@ async function mountComposer(
 }
 
 describe("T3 composer SDK integration", () => {
-  it.each(["undo", "partial batch", "decoded name", "touch cancel"] as const)(
+  it.each(["undo", "partial batch", "decoded name", "touch cancel", "reject", "new upload"])(
     "handles %s while waiting to send",
     async (mode) => {
       if (mode === "touch cancel") stubMatchMedia(PHONE_MEDIA);
       let complete!: (items: readonly ComposerAttachment[]) => void;
-      const upload = new Promise<readonly ComposerAttachment[]>((resolve) => {
+      let rejectUpload!: () => void;
+      const upload = new Promise<readonly ComposerAttachment[]>((resolve, reject) => {
+        rejectUpload = reject;
         complete = resolve;
       });
       const onUpdate = vi.fn();
+      const onAttachFiles = () => upload;
       const { slot, run, renderer, app } = await mountComposer(
-        { surface: "thread", attachments: { onAttachFiles: () => upload, onUpdate } },
+        { surface: "thread", attachments: { onAttachFiles, onUpdate } },
         { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
       );
       try {
@@ -190,7 +193,7 @@ describe("T3 composer SDK integration", () => {
         const Component = app.composers[0]!.component;
         const update = (state: ExperimentalComposerInput["attachments"]) => {
           Object.assign(renderer.input, {
-            attachments: { onAttachFiles: () => upload, onUpdate, ...state },
+            attachments: { onAttachFiles, onUpdate, ...state },
           });
           slot.rerender(<Component />);
         };
@@ -210,11 +213,19 @@ describe("T3 composer SDK integration", () => {
         else fireEvent.keyDown(editor, enter);
         const queued = () => slot.container.querySelector('[data-t3-composer-submit-kind="Clock"]');
         expect(queued()).toBeTruthy();
+        if (mode === "reject") await act(async () => rejectUpload());
+        if (mode === "new upload")
+          fireEvent.change(slot.container.querySelector("input[type=file]")!, {
+            target: { files: [new File([], "new.txt")] },
+          });
         if (mode === "undo") fireEvent.keyDown(editor, { key: "z", code: "KeyZ", ctrlKey: true });
         if (mode === "touch cancel") fireEvent.keyDown(editor, { key: "Escape" });
-        if (mode === "undo" || mode === "touch cancel") expect(queued()).toBeNull();
+        expect(Boolean(queued())).toBe(["partial batch", "decoded name"].includes(mode));
         update({ items: [item] });
         expect(run).not.toHaveBeenCalled();
+        // BB publishes the batch error after the final pending ID disappears.
+        if (mode === "partial batch")
+          update({ items: [item], error: "Failed to attach: first.txt" });
         await act(async () => complete([item]));
         expect(run).toHaveBeenCalledTimes(mode === "decoded name" ? 1 : 0);
         if (mode === "undo") expect(onUpdate).toHaveBeenCalledOnce();

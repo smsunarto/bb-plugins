@@ -5,92 +5,86 @@ import { useUploadSend } from "./useUploadSend";
 
 const pending = ["one", "two"].map((id) => ({ id, file: new File([], id) }));
 const items = pending.map(({ id }) => ({ name: id, path: "/" + id, type: "localFile" as const }));
+type Attachments = Parameters<typeof useUploadSend>[0];
+const uploading: Attachments = { pendingUploads: pending, isAttaching: true };
+const halfway: Attachments = {
+  items: items.slice(0, 1),
+  pendingUploads: pending.slice(1),
+  isAttaching: true,
+};
 
-function setup(upload = Promise.resolve(items)) {
+function setup(attachments: Attachments = uploading) {
   const submit = vi.fn();
-  const draft = () => "thread 1, draft";
-  const attachments: Parameters<typeof useUploadSend>[0] = {
-    pendingUploads: pending,
-    isAttaching: true,
-  };
-  const hook = renderHook(
-    (props: { attachments: Parameters<typeof useUploadSend>[0]; draft: () => string }) =>
-      useUploadSend(props.attachments, props.draft, submit),
-    { initialProps: { draft, attachments }, reactStrictMode: true },
-  );
-  act(() => {
-    hook.result.current.track(upload, 2);
-    hook.result.current.queue(false);
+  const hook = renderHook(({ state, key }) => useUploadSend(state, () => key, submit), {
+    initialProps: { state: attachments, key: "thread 1, draft" },
+    reactStrictMode: true,
   });
-  const finish = () => hook.rerender({ draft, attachments: { items } });
-  return { ...hook, draft, attachments, finish, submit, upload };
+  const queue = () => act(() => hook.result.current.queue(false));
+  const update = (state: Attachments, key = "thread 1, draft") => hook.rerender({ state, key });
+  queue();
+  return { ...hook, queue, update, submit };
 }
 
 describe("send after upload", () => {
-  it("waits for the batch and its draft update, then consumes the intent once", async () => {
-    const { rerender, draft, finish, submit, result, upload } = setup();
-    rerender({
-      draft,
-      attachments: {
-        items: items.slice(0, 1),
-        pendingUploads: pending.slice(1),
-        isAttaching: true,
-      },
-    });
-    await act(async () => {
-      await upload.catch(() => undefined);
-    });
+  it("waits for the host to settle, then sends once", async () => {
+    const { update, submit, result } = setup();
+    update(halfway);
+    update({ items, isAttaching: true });
     expect(result.current.queued).toBe(true);
+    update({ items });
     expect(submit).not.toHaveBeenCalled();
-    finish();
-    finish();
+    await act(async () => {});
+    update({ items });
     expect(submit).toHaveBeenCalledOnce();
     expect(result.current.queued).toBe(false);
   });
-  it.each([
-    "error",
-    "missing file",
-    "edit",
-    "switch",
-    "new upload",
-    "reject",
-    "cancel",
-    "wrong path",
-  ] as const)("cancels on %s even if the draft recovers", async (reason) => {
-    const { rerender, draft, attachments, finish, submit, result, upload } = setup(
-      reason === "reject" ? Promise.reject(new Error("offline")) : Promise.resolve(items),
-    );
-    switch (reason) {
-      case "error":
-        rerender({ draft, attachments: { items, error: "Upload failed" } });
-        break;
-      case "missing file":
-        rerender({ draft, attachments: { items: items.slice(1) } });
-        break;
-      case "wrong path":
-        rerender({
-          draft,
-          attachments: { items: items.map((item) => ({ ...item, path: item.path + "-other" })) },
-        });
-        break;
-      case "edit":
-        rerender({ draft: () => "thread 1, edited", attachments });
-        break;
-      case "switch":
-        rerender({ draft: () => "thread 2, draft", attachments });
-        break;
-      case "new upload":
-        act(() => result.current.track(Promise.resolve(items), 2));
-        break;
-      case "cancel":
-        act(() => result.current.cancel());
-        break;
-    }
-    await act(async () => {
-      await upload.catch(() => undefined);
-    });
-    expect(result.current.queued).toBe(false);
-    finish();
-    expect(submit).not.toHaveBeenCalled();
+  it("drops the old intent but accepts a fresh Enter after remount", async () => {
+    const first = setup();
+    first.unmount();
+    const next = setup(halfway);
+    next.update({ items });
+    await act(async () => {});
+    expect(first.submit).not.toHaveBeenCalled();
+    expect(next.submit).toHaveBeenCalledOnce();
   });
+  it.each([true, false])(
+    "sends only the remaining file after removal when requeued=%s",
+    async (requeue) => {
+      const { update, result, queue, submit } = setup(halfway);
+      act(() => result.current.cancel());
+      update({ ...halfway, items: [] });
+      if (requeue) queue();
+      update({ items: items.slice(1) });
+      await act(async () => {});
+      expect(submit).toHaveBeenCalledTimes(requeue ? 1 : 0);
+    },
+  );
+  it.each(["error", "missing file", "edit", "switch", "cancel", "changed attachments"] as const)(
+    "cancels on %s even if the draft recovers",
+    async (reason) => {
+      const { update, result, submit } = setup();
+      update({ items: reason === "missing file" ? items.slice(1) : items });
+      switch (reason) {
+        case "error":
+          update({ items, error: "Upload failed" });
+          break;
+        case "changed attachments":
+          update({ items: items.map((item) => ({ ...item, path: item.path + "-other" })) });
+          break;
+        case "edit":
+          update({ items }, "thread 1, edited");
+          break;
+        case "switch":
+          update({ items }, "thread 2, draft");
+          break;
+        case "cancel":
+          act(() => result.current.cancel());
+          break;
+      }
+      await act(async () => {});
+      expect(result.current.queued).toBe(false);
+      update({ items });
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
 });
