@@ -8,7 +8,8 @@ import { CaptainIconSettings } from "./icon-settings.tsx";
 import { watchNewTabClicks } from "./overview-default.ts";
 // workaround:captain/panel-new-tab-intent end
 import { OverviewTab, useOverviewVisible } from "./overview.tsx";
-import { CrewModelsSettings } from "./settings.tsx";
+import { linearDesktop } from "./task-url-link.tsx";
+import { CrewModelsSettings, TaskLinkSettings } from "./settings.tsx";
 
 /**
  * Registers the Needs you banner, the Overview tab, the crew model ladders and
@@ -22,6 +23,12 @@ export default definePluginApp((app) => {
     mount: ({ signal }) => watchNewTabClicks(document, signal),
   });
   // workaround:captain/panel-new-tab-intent end
+  if (linearDesktop())
+    app.slots.settingsSection({
+      id: "task-links",
+      title: "Task links",
+      component: TaskLinkSettings,
+    });
   app.slots.settingsSection({
     id: "crew-models",
     title: "Crew models",

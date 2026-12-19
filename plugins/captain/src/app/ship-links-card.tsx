@@ -1,3 +1,4 @@
+import { TaskUrlLink } from "./task-url-link.tsx";
 import { openTitle } from "../contract/task-url.ts";
 /**
  * The ship ask's two links, a quiet group that trails the banner's answer
@@ -103,7 +104,7 @@ function ReviewAnchor(props: {
   const { review, testId, title, className, onClick, children } = props;
   const destination = reviewDestination(review);
   return (
-    <UrlLink
+    <TaskUrlLink
       href={destination.href}
       data-testid={testId}
       data-review-kind={review.kind}
@@ -113,7 +114,7 @@ function ReviewAnchor(props: {
     >
       <Icon name={destination.icon} aria-hidden className="size-3.5 shrink-0" />
       {children}
-    </UrlLink>
+    </TaskUrlLink>
   );
 }
 

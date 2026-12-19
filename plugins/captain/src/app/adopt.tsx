@@ -1,3 +1,4 @@
+import { TaskUrlLink } from "./task-url-link.tsx";
 import {
   Fragment,
   useEffect,
@@ -12,7 +13,6 @@ import {
   type PluginThreadActionDataInput,
   type PluginThreadActionItemInput,
   useBbNavigate,
-  UrlLink,
 } from "@get-bb/plugin-sdk/app";
 import {
   ADOPT_GOAL_MAX,
@@ -489,9 +489,9 @@ function Adopted({ submitted }: { submitted: Submitted }) {
       <DialogFooter>
         {href && (
           <Button variant="outline" className={`min-w-0 ${TOUCH}`} asChild>
-            <UrlLink href={href} title={openTitle(result.task, href)} onClick={closeAdopt}>
+            <TaskUrlLink href={href} title={openTitle(result.task, href)} onClick={closeAdopt}>
               <span className="truncate">Open {result.task}</span>
-            </UrlLink>
+            </TaskUrlLink>
           </Button>
         )}
         <Button

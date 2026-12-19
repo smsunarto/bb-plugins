@@ -1,3 +1,5 @@
+import { Switch } from "@bb-plugins/ui/switch";
+import { setLinearApp, useLinearApp, webShortcut } from "./task-url-link.tsx";
 /**
  * Crew models: each dispatched role's model ladder, in Captain's settings.
  * Each rung's provider, model and reasoning come from bb's own picker, so the
@@ -284,3 +286,32 @@ const fromPicker = (v: ExperimentalProviderModelPickerValue): Rung => ({
   reasoningLevel: v.reasoningLevel,
   ...(v.serviceTier && v.serviceTier !== "default" ? { serviceTier: v.serviceTier } : {}),
 });
+
+export function TaskLinkSettings() {
+  const enabled = useLinearApp();
+  const label = "Open tasks in the Linear app";
+  return (
+    <div
+      data-bb-plugin="captain"
+      data-bb-plugin-scope-captain=""
+      className="flex min-w-0 items-center gap-3"
+    >
+      <div className="min-w-0 flex-1 text-sm">
+        <div className="truncate font-medium" title={label}>
+          {label}
+        </div>
+        <p data-captain-prose="" className="text-muted-foreground">
+          {webShortcut()} for web, or turn this off to always use the browser on this device.
+        </p>
+      </div>
+      <span className="inline-flex size-11 shrink-0 items-center justify-center">
+        <Switch
+          aria-label={label}
+          checked={enabled}
+          onCheckedChange={setLinearApp}
+          className="relative after:absolute after:-inset-x-2 after:-inset-y-3.5"
+        />
+      </span>
+    </div>
+  );
+}
