@@ -16,7 +16,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { experimental_usePluginId as usePluginId } from "@get-bb/plugin-sdk/app";
-import { useCallback, useRef, useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
 import { InProgressLoadingRow, useInProgressStoredSnapshot } from "./in-progress-tasks.tsx";
@@ -378,37 +378,4 @@ export function BannerLoadingPlaceholder(props: {
       )}
     </div>
   );
-}
-
-/** Animate only between cards. WAAPI has no fill, so the frame stays intrinsic
- * after completion, cancellation, or a subsequent disclosure resize. */
-export function useTriageFrame(root: HTMLElement | null, key: string | undefined) {
-  const height = useRef(0);
-  const previous = useRef(key);
-  useLayoutEffect(() => {
-    if (!root || typeof ResizeObserver === "undefined") return;
-    return observeBlockHeight(root, (h) => {
-      height.current = h;
-    });
-  }, [root]);
-  useLayoutEffect(() => {
-    const changed = previous.current && key && previous.current !== key;
-    previous.current = key;
-    const from = height.current;
-    if (
-      !changed ||
-      !root ||
-      !from ||
-      !root.animate ||
-      matchesMedia("(prefers-reduced-motion: reduce)")
-    )
-      return;
-    const to = root.getBoundingClientRect().height;
-    if (!to || Math.abs(to - from) <= 1) return;
-    const animation = root.animate([{ height: from + "px" }, { height: to + "px" }], {
-      duration: BANNER_REVEAL_DURATION_MS,
-      easing: BANNER_REVEAL_EASING,
-    });
-    return () => animation.cancel();
-  }, [root, key]);
 }

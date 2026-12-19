@@ -460,6 +460,7 @@ function UndoEntry({
         action
         className="h-6 shrink-0 whitespace-nowrap px-2 font-medium text-foreground max-sm:min-h-11"
         title="Undo — put it back on the banner"
+        aria-label={send ? `Undo ${label}` : undefined}
         data-captain-undo-button=""
         onClick={onUndo}
       >
@@ -467,7 +468,12 @@ function UndoEntry({
         Undo
       </BannerButton>
       {send ? (
-        <BannerButton action className="shrink-0 whitespace-nowrap text-foreground" onClick={send}>
+        <BannerButton
+          action
+          aria-label={`Send now: ${label}`}
+          className="shrink-0 whitespace-nowrap text-foreground"
+          onClick={send}
+        >
           Send now
         </BannerButton>
       ) : null}

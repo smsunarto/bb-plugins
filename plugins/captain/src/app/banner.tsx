@@ -88,7 +88,6 @@ import {
   useBannerLayoutCache,
   useBannerRevealAnimation,
   useRecordBannerLayout,
-  useTriageFrame,
   type CachedBannerLayout,
   type PlaceholderHeightRecord,
 } from "./banner-loading.tsx";
@@ -135,6 +134,7 @@ const CLOSED_UI = {
   error: null as string | null,
   note: null as string | null,
   planOpen: false,
+  detailOpen: false,
 };
 type PlanControl = { id: string; open: boolean; toggle: () => void };
 type LayoutCache = {
@@ -648,6 +648,8 @@ function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone:
           ) : (
             <Detail
               key={item.key}
+              open={model.detailOpen}
+              setOpen={(detailOpen) => model.patchUi({ detailOpen })}
               content={model.detail}
               onToggleGone={onToggleGone}
               onExpand={() => model.see(item)}
@@ -967,6 +969,25 @@ export function RelatedNotes({
   );
 }
 
+/** A stable frame keeps the navigation targets still while the body changes.
+ * Editors, explicit disclosures and embedded flows need their natural height. */
+function fixedDeck(model: AskCardModel, multiple: boolean) {
+  return (
+    multiple &&
+    !model.planOpen &&
+    !model.detailOpen &&
+    !model.editing &&
+    !isStepsAsk(model.item) &&
+    !model.error &&
+    !model.note &&
+    !itemBrowser(model.item) &&
+    model.actions.length <= 4
+  );
+}
+const CARD_GRID = "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 max-sm:gap-y-1";
+const SCROLL_BODY =
+  "min-h-0 overflow-y-auto touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+
 function Queue(props: {
   captainId: string;
   prepared: ReturnType<typeof prepareQueue>;
@@ -1050,9 +1071,9 @@ function Queue(props: {
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
   const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
-  useTriageFrame(root, item?.key);
+
   const skip = () => {
-    advance();
+    if (multiple) advance();
     if (item?.kind !== "note") model.skip();
   };
   const { panel, pill, handlers } = useCardSwipe({
@@ -1100,11 +1121,16 @@ function Queue(props: {
   const isShip = activeModel.kind === "ship";
   const hints = triageHints(activeModel, multiple);
   const current = activeModel.item;
+  const fixed = fixedDeck(activeModel, multiple);
   return (
     <div
       ref={setRoot}
       {...frameHandlers}
-      className={FRAME_CLASS_NAME}
+      data-captain-fixed={fixed}
+      className={cn(
+        FRAME_CLASS_NAME,
+        "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[192px]",
+      )}
       role="toolbar"
       tabIndex={0}
       aria-label={`Needs you, ${queueLabel(queue.needsCount, queue.updatesCount)}`}
@@ -1133,28 +1159,52 @@ function Queue(props: {
         data-captain-panel=""
         className={cn(
           showHeader && surface.divider,
-          "grid min-h-0 min-w-0 flex-1 content-start touch-pan-y overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
-          isShip && "max-sm:gap-y-0",
+          "flex min-h-0 min-w-0 flex-auto flex-col gap-2 bg-popover px-3 py-2.5 max-sm:gap-1 max-sm:px-2.5 max-sm:py-1.5",
+          isShip && "max-sm:gap-0",
         )}
       >
-        <Icon
-          name={BANNER_ICONS[activeModel.kind]}
-          aria-hidden
+        <div
+          data-captain-body=""
           className={cn(
-            "mt-px size-3.5 shrink-0",
-            multiple && "invisible max-sm:hidden",
-            bannerIcon(activeModel.item).tone,
-            isShip && "max-sm:hidden",
+            CARD_GRID,
+            SCROLL_BODY,
+            "flex-auto content-start",
+            isShip && "max-sm:gap-y-0",
           )}
-        />
-        <Heading compact={multiple} model={activeModel} reads={reads} onToggleGone={onToggleGone} />
-        <RelatedNotes captainId={captainId} item={activeModel.item} dismiss={dismissal.dismiss} />
-        <QueueBody model={activeModel} onToggleGone={onToggleGone} />
-        <QueueAskFooter
-          model={activeModel}
-          recordAnswer={recordAnswer}
-          focusReturnRef={focusReturnRef}
-        />
+        >
+          <Icon
+            name={BANNER_ICONS[activeModel.kind]}
+            aria-hidden
+            className={cn(
+              "mt-px size-3.5 shrink-0",
+              multiple && "invisible max-sm:hidden",
+              bannerIcon(activeModel.item).tone,
+              isShip && "max-sm:hidden",
+            )}
+          />
+          <Heading
+            compact={multiple}
+            model={activeModel}
+            reads={reads}
+            onToggleGone={onToggleGone}
+          />
+          <RelatedNotes captainId={captainId} item={activeModel.item} dismiss={dismissal.dismiss} />
+          <QueueBody model={activeModel} onToggleGone={onToggleGone} />
+        </div>
+        <div
+          data-captain-footer=""
+          className={cn(
+            CARD_GRID,
+            "shrink-0 max-h-full overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            isShip && "max-sm:gap-y-0",
+          )}
+        >
+          <QueueAskFooter
+            model={activeModel}
+            recordAnswer={recordAnswer}
+            focusReturnRef={focusReturnRef}
+          />
+        </div>
       </div>
       <span
         hidden
@@ -2053,12 +2103,7 @@ export function ActionButton(props: {
       variant={action.primary ? "default" : "outline"}
       className={meta.classes}
       onKeyDown={(event) => {
-        if (
-          event.key === "Enter" &&
-          !allowsEnter(bannerKind, action.label) &&
-          !action.direct &&
-          !action.restoresFocus
-        )
+        if (event.key === "Enter" && !action.direct && approvalLabel(action.label))
           event.preventDefault();
       }}
       aria-keyshortcuts={shortcuts ? meta.keyShortcut : undefined}
@@ -2148,7 +2193,7 @@ const DETAIL_TEXT = "min-w-0 text-xs leading-snug text-muted-foreground";
  * SUMMARISED).
  */
 const PREVIEW =
-  "block max-h-[84px] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_li+li]:mt-1.5 [&_p+ul]:mt-1.5 [&_ul+p]:mt-1.5 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
+  "block max-h-[var(--captain-preview,84px)] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_li+li]:mt-1.5 [&_p+ul]:mt-1.5 [&_ul+p]:mt-1.5 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
 /**
  * Blocks the preview shows only in summary: a code block or diagram, found by
  * its frame's buttons (a diagram draws only once visible), a table, an image.
@@ -2157,13 +2202,14 @@ const SUMMARISED = "button, table, img";
 
 /** The fade stays inside the preview. The disclosure has a separate hit area. */
 function Detail(props: {
+  open: boolean;
+  setOpen: (open: boolean) => void;
   content: string;
   onToggleGone: () => void;
   /** The user opened the detail. */
   onExpand?: () => void;
 }) {
-  const { content, onToggleGone, onExpand } = props;
-  const [open, setOpen] = useState(false);
+  const { content, onToggleGone, onExpand, open, setOpen } = props;
   const box = useRef<HTMLDivElement>(null);
   const toggle = useDisclosureToggle(
     box,
@@ -2664,7 +2710,7 @@ function useCardSwipe({
           break;
         case "answer":
           advance();
-          held.hold(item.key, intent.receipt, (fail) => {
+          held.hold(item.key, `${intent.receipt} · ${title(item)}`, (fail) => {
             void model.answer(intent.id, intent.answer, undefined, fail).then((ok) => {
               if (ok) recordAnswer(intent.id, intent.answer);
               return ok;
@@ -2686,7 +2732,7 @@ function useAdvanceAnimation(
     prev.current = key;
     const node = panel.current;
     if (node) {
-      node.scrollTo?.(0, 0);
+      node.querySelector<HTMLElement>("[data-captain-body]")?.scrollTo?.(0, 0);
       if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
         node.animate?.(
           [
@@ -2707,6 +2753,14 @@ function useNavigation(
   held: ReturnType<typeof useAnswerHolds>,
 ) {
   const { cards, item, waiting } = queue;
+  // Resolve the destination after grouping: removing a parent ask can
+  // promote one of its related notes into a standalone card.
+  const pendingSeeFrom = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingSeeFrom.current === null || pendingSeeFrom.current === item?.key) return;
+    pendingSeeFrom.current = null;
+    see(item);
+  }, [item, see]);
   const index = item ? cards.indexOf(item) : 0;
   const direction = useRef(1);
   useEffect(() => {
@@ -2720,18 +2774,21 @@ function useNavigation(
     if (root?.querySelector("[data-captain-panel]")?.contains(document.activeElement))
       root.focus({ preventScroll: true });
     direction.current = delta;
-    see(next);
+    if (item && next.key !== item.key) pendingSeeFrom.current = item.key;
     setSelected(next.key);
   };
   const advance = () => {
     if (cards.length > 1) step(1);
-    else setSelected(null);
+    else {
+      pendingSeeFrom.current = item?.key ?? null;
+      setSelected(null);
+    }
   };
   const dismiss = () => {
     if (!item) return;
     const next =
       item.kind === "note" ? noteAfterDismiss(waiting, item.id) : (neighbor(1)?.key ?? null);
-    see(waiting.find((entry) => entry.key === next));
+    pendingSeeFrom.current = item.key;
     setSelected(next);
     keepFocusIn(root);
     dismissal.dismiss(item);

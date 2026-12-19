@@ -120,7 +120,7 @@ test.each(["timer", "send", "undo", "pagehide", "unmount"] as const)(
     U.hasText(card, "Approved", "Send now", "Second");
     await U.tick(2500);
     expect(inputsOf("resolveAsk")).toEqual([]);
-    if (mode === "send") U.clickBtn(slot, "Send now");
+    if (mode === "send") U.clickBtn(slot, /^Send now/u);
     if (mode === "undo") {
       U.key(card, "z");
       U.hasText(card, "Rollout");
@@ -236,10 +236,10 @@ test("undo the earlier of two independent holds, then send the second", async ()
   swipe(card, 150);
   const undo = card.querySelectorAll("[data-captain-undo-button]");
   expect(undo).toHaveLength(2);
-  expect(slot.getAllByRole("button", { name: "Send now" })).toHaveLength(2);
+  expect(slot.getAllByRole("button", { name: /^Send now/u })).toHaveLength(2);
   fireEvent.click(undo[0]!);
   U.hasText(card, "Rollout", "Answered “Redis”");
-  U.clickBtn(slot, "Send now");
+  U.clickBtn(slot, /^Send now/u);
   await waitFor(() => expect(inputsOf("resolveAsk")).toEqual([{ askId: "a2", answer: "Redis" }]));
 });
 
@@ -279,4 +279,89 @@ test("drag mutates intent only on a side change", async () => {
   expect(pill.textContent).toBe("Snooze 1h");
   obs.disconnect();
   send("pointercancel", 60);
+});
+
+test.each(["snooze", "hold", "dismiss"])(
+  "%s sees the note promoted from the current ask",
+  async (action) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const task = "BBP-12";
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+      asks: [{ ...second, task }],
+      notes: [A.makeNote({ task, noteKind: "result", text: "New result" })],
+    });
+    const card = await U.findId(slot, "captain-needs-you");
+    U.hasText(card, "related note");
+    expect(inputsOf("seeNote")).toEqual([]);
+    if (action === "dismiss") U.clickBtn(slot, "Dismiss");
+    else swipe(card, action === "hold" ? 150 : -150);
+    await waitFor(() => U.hasText(card, "New result"));
+    await waitFor(() =>
+      expect(inputsOf("seeNote")).toEqual([{ captainId: A.CAPTAIN, noteId: "n1" }]),
+    );
+  },
+);
+
+test.each([
+  { name: "Hold", asks: [plan], crew: [], safe: true },
+  { name: "Request changes", asks: [plan], crew: [], safe: true },
+  { name: "Approve", asks: [plan], crew: [], safe: false },
+  {
+    name: "Review in thread",
+    asks: [],
+    crew: [A.makeBlocked({ plan: "Proposed changes" })],
+    safe: true,
+  },
+  ...["Ship", "Don’t ship"].map((name) => ({
+    name,
+    asks: [
+      makeAsk({
+        askKind: "ship",
+        options: ["Ship", "Hold"],
+        head: "a".repeat(40),
+        verdict: "passed",
+      }),
+    ],
+    crew: [],
+    safe: name !== "Ship",
+  })),
+])(
+  "Enter on focused $name retains only safe native activation",
+  async ({ name, asks, crew, safe }) => {
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, { asks, crew });
+    await U.findId(slot, "captain-needs-you");
+    const button = U.btn(slot, new RegExp("^" + name, "u"));
+    act(() => button.focus());
+    expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(safe);
+    expect(inputsOf("resolveAsk")).toEqual([]);
+  },
+);
+
+test("simultaneous plan receipts identify each ask visibly and to assistive technology", async () => {
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: [plan, { ...second, askKind: "plan", options: plan.options }],
+  });
+  const card = await U.findId(slot, "captain-needs-you");
+  swipe(card, 150);
+  swipe(card, 150);
+  for (const name of ["Rollout", "Second"]) {
+    const receipt = "Approved · " + name;
+    const undo = U.btn(slot, "Undo " + receipt);
+    U.hasText(undo.parentElement!, receipt);
+    expect(undo.parentElement?.querySelector("span[title]")?.getAttribute("title")).toBe(receipt);
+    expect(U.btn(slot, "Send now: " + receipt)).toBeDefined();
+  }
+});
+
+test("plan expansion and editing release the fixed deck, stepping restores it", async () => {
+  const { card } = await mount();
+  const fixed = () => card.getAttribute("data-captain-fixed");
+  expect(fixed()).toBe("true");
+  U.key(card, " ");
+  expect(fixed()).toBe("false");
+  U.key(card, "j");
+  expect(fixed()).toBe("true");
+  U.key(card, "k");
+  U.key(card, "r");
+  expect(fixed()).toBe("false");
 });
