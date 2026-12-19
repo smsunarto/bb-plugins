@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { act, fireEvent, waitFor, screen, within } from "@testing-library/react";
+import { afterAll, afterEach, expect, test, vi } from "vitest";
 import * as A from "../../test/app-fixtures.ts";
 import { swipeIntent } from "./triage.ts";
 import { swipeBlocked } from "./triage-swipe.ts";
-const { banner } = await A.loadCaptainSlots();
+const { banner, app, overview } = await A.loadCaptainSlots();
 const { ui: U, makeAsk } = A;
 const plan = makeAsk({
   askKind: "plan",
@@ -405,4 +405,113 @@ test("plan expansion and editing release the fixed deck, stepping restores it", 
   U.key(card, "k");
   U.key(card, "r");
   expect(fixed()).toBe("false");
+});
+
+import { closeDeck } from "./triage-deck.tsx";
+afterEach(() => act(() => closeDeck()));
+afterAll(() => vi.unstubAllGlobals());
+function overlay() {
+  vi.stubGlobal("CSS", { ...globalThis.CSS, escape: (value: string) => value });
+  A.renderCaptainSlot(app.appOverlays.find((x) => x.id === "triage")!);
+}
+async function open() {
+  overlay();
+  const view = await mount();
+  U.key(view.card, "f");
+  const dialog = await screen.findByRole("dialog");
+  const deck = within(dialog).getByRole("toolbar");
+  U.focused(deck);
+  return { ...view, dialog, deck };
+}
+test("deck immediately owns keys, isolates feedback and restores the banner", async () => {
+  const { deck, dialog, inputsOf } = await open();
+  expect(deck.querySelector("[data-plan-preview]")).toBeTruthy();
+  expect(within(dialog).queryByText("Read plan")).toBeNull();
+  U.key(deck, "Enter");
+  U.key(deck, "j");
+  U.hasText(deck, "Second");
+  U.key(deck, "ArrowLeft");
+  U.key(deck, "r");
+  const field = within(dialog).getByRole("textbox");
+  U.key(field, "1");
+  U.key(field, "Escape");
+  expect(inputsOf("resolveAsk")).toEqual([]);
+  act(() => deck.focus());
+  U.key(deck, "e");
+  expect(deck.querySelector("[data-captain-undo]")?.hasAttribute("popover")).toBe(false);
+  U.key(deck, "z", { metaKey: true });
+  U.hasText(deck, "Rollout");
+  U.key(deck, "Escape");
+  await waitFor(() => U.focused(screen.getByTestId("captain-needs-you")));
+});
+test("a held swipe survives closing and can be undone from the banner", async () => {
+  const { deck, inputsOf } = await open();
+  swipe(deck, 160);
+  U.hasText(deck, "Approved", "Second");
+  expect(document.querySelectorAll("[data-captain-undo]")).toHaveLength(1);
+  U.key(deck, "Escape");
+  const bannerRoot = screen.getByTestId("captain-needs-you");
+  act(() => bannerRoot.focus());
+  U.key(bannerRoot, "z");
+  U.hasText(bannerRoot, "Rollout");
+  expect(inputsOf("resolveAsk")).toEqual([]);
+});
+test.each(["command", "overview", "button"])("open the registered deck via %s", async (source) => {
+  overlay();
+  const asks = [makeAsk({ optionDetails: ["Easy rollback", "Less storage"] })];
+  const { slot } = A.renderCaptainBanner(banner, { asks });
+  await U.findId(slot, "captain-needs-you");
+  if (source === "command") {
+    const command = app.commands.find((x) => x.title === "Captain: Open triage deck")!;
+    act(() => {
+      void command.run({ threadId: A.CAPTAIN } as never);
+    });
+  } else if (source === "overview") {
+    const tab = A.renderCaptainOverview(overview, { rpc: A.buildBannerRpc({ asks }) });
+    fireEvent.click(await tab.findByRole("button", { name: "Review" }));
+  } else U.clickBtn(slot, "Open review deck");
+  const deck = await screen.findByRole("dialog");
+  U.hasText(deck, "Easy rollback", "Less storage");
+});
+test("deck marks the regrouped note seen, keeps Undo at All clear and restores the note", async () => {
+  overlay();
+  const task = "OPS-1";
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [{ ...second, task }],
+    notes: [A.makeNote({ task, noteKind: "result", text: "New result" })],
+  });
+  await U.findId(slot, "captain-needs-you");
+  U.clickBtn(slot, "Open review deck");
+  const dialog = await screen.findByRole("dialog");
+  const deck = within(dialog).getByRole("toolbar");
+  expect(inputsOf("seeNote")).toEqual([]);
+  U.key(deck, "Backspace");
+  await waitFor(() => expect(inputsOf("seeNote")).toHaveLength(1));
+  U.key(deck, "e");
+  U.hasText(dialog, "All clear", "Done", "Undo");
+  U.key(within(dialog).getByRole("toolbar"), "z");
+  U.hasText(dialog, "Second", "1 related note");
+});
+test("deck sends feedback once with Ctrl+Enter and moves to the next ask", async () => {
+  const { deck, dialog, inputsOf } = await open();
+  U.key(deck, "r");
+  const editor = within(dialog).getByRole("textbox");
+  fireEvent.change(editor, { target: { value: "Include the rollback." } });
+  U.key(editor, "Enter", { ctrlKey: true });
+  await waitFor(() => U.hasText(deck, "Second"));
+  expect(inputsOf("resolveAsk")).toEqual([
+    expect.objectContaining({ askId: "a1", feedback: "Include the rollback." }),
+  ]);
+});
+test("guided steps own the gesture and do not expose numeric answers", async () => {
+  overlay();
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [makeAsk({ askKind: "access", steps: A.SAMPLE_STEPS })],
+  });
+  await U.findId(slot, "captain-needs-you");
+  U.clickBtn(slot, "Open review deck");
+  const deck = within(await screen.findByRole("dialog")).getByRole("toolbar");
+  expect(swipeBlocked(deck.querySelector("[data-captain-steps]")!, deck)).toBe(true);
+  U.key(deck, "1");
+  expect(inputsOf("resolveAsk")).toEqual([]);
 });

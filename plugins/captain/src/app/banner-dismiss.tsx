@@ -1,3 +1,4 @@
+import { useDeckOpen } from "./triage-deck.tsx";
 /**
  * Dismiss on every banner item, and the few seconds of Undo after it.
  *
@@ -336,12 +337,9 @@ function showUndo(node: HTMLOutputElement | null) {
  * with the frame as the anchor. Manual popovers survive outside
  * clicks while the user dismisses more items. Only the store owns expiry.
  */
-export function UndoBar({
-  dismissed,
-  refused,
-  onUndo,
-  answers,
-}: {
+const popoverProps = { popover: "manual" as const, ref: showUndo };
+type UndoProps = {
+  inline?: boolean;
   /** Null once every window closed. */
   dismissed: Dismissed | null;
   refused: readonly DismissRefusal[];
@@ -353,10 +351,17 @@ export function UndoBar({
     items: readonly QueueItem[];
     onJump: (key: string) => void;
   };
-}) {
-  const holds = answers?.holds ?? [];
-  if (!holds.length && !answers?.failures.size && dismissed === null && refused.length === 0)
+};
+export function UndoBar(props: UndoProps) {
+  const open = useDeckOpen();
+  if (open && !props.inline) return null;
+  const { answers, dismissed, refused } = props;
+  if (!answers?.holds.length && !answers?.failures.size && dismissed === null && !refused.length)
     return null;
+  return <UndoRows {...props} />;
+}
+function UndoRows({ inline = false, dismissed, refused, onUndo, answers }: UndoProps) {
+  const holds = answers?.holds ?? [];
   // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
   // naming every item refused for it.
   const byReason = new Map<string, string[]>();
@@ -405,24 +410,27 @@ export function UndoBar({
       {!holds.length && dismissed === null ? null : (
         <output
           data-captain-undo=""
-          popover="manual"
-          ref={showUndo}
+          {...(inline ? {} : popoverProps)}
           style={
             {
               "--undo-height": `${(holds.length + Number(!!dismissed)) * 56}px`,
             } as React.CSSProperties
           }
-          className={cn(
-            FOOT_BAR,
-            surface.edge,
-            "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 flex-col rounded-lg py-1 text-muted-foreground shadow-md max-h-[35dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-            // When a swipe advances to a tall card, the composer scrolls.
-            // Follow that offset so the stack stays above the new header.
-            holds.length > 0 && "[position-anchor:--captain-banner]",
-            // A tall next ask can push the anchor offscreen. Leave room for
-            // the scrollable stack and a gap below the safe area.
-            "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_min(35dvh,var(--undo-height)))] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
-          )}
+          className={
+            inline
+              ? cn(FOOT_BAR, surface.divider, "flex-col py-1 text-muted-foreground")
+              : cn(
+                  FOOT_BAR,
+                  surface.edge,
+                  "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 flex-col rounded-lg py-1 text-muted-foreground shadow-md max-h-[35dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+                  // When a swipe advances to a tall card, the composer scrolls.
+                  // Follow that offset so the stack stays above the new header.
+                  holds.length > 0 && "[position-anchor:--captain-banner]",
+                  // A tall next ask can push the anchor offscreen. Leave room for
+                  // the scrollable stack and a gap below the safe area.
+                  "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_min(35dvh,var(--undo-height)))] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
+                )
+          }
         >
           {dismissed ? (
             <UndoEntry label={`Dismissed · ${dismissed.label}`} onUndo={onUndo} />

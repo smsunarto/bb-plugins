@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { openDeck, closeDeck, useDeck } from "./triage-deck.tsx";
 /**
  * Needs you: the queue above a Captain's composer, answered with a
  * click or a key. bb mounts composer banners on every thread, so the banner
@@ -612,6 +614,35 @@ function renderSessionView(item: QueueItem, model: AskCardModel, isPhone: boolea
   );
 }
 
+function renderDetail(model: AskCardModel, content: string, onToggleGone: () => void) {
+  const { item } = model;
+  return model.full ? (
+    <div
+      data-plan-preview={model.plan ? "" : undefined}
+      data-captain-prose=""
+      className="min-w-0 text-sm leading-relaxed"
+    >
+      <Markdown content={content} />
+    </div>
+  ) : model.plan ? (
+    <PlanPreview
+      key={item.key}
+      id={model.plan.id}
+      content={content}
+      open={model.plan.open}
+      onOpen={() => model.patchUi({ planOpen: true })}
+    />
+  ) : (
+    <Detail
+      key={item.key}
+      open={model.detailOpen}
+      setOpen={(detailOpen) => model.patchUi({ detailOpen })}
+      content={content}
+      onToggleGone={onToggleGone}
+      onExpand={() => model.see(item)}
+    />
+  );
+}
 function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone: () => void }) {
   const { item } = model;
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
@@ -637,24 +668,7 @@ function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone:
     >
       {model.detail ? (
         <>
-          {model.plan ? (
-            <PlanPreview
-              key={item.key}
-              id={model.plan.id}
-              content={model.detail}
-              open={model.plan.open}
-              onOpen={() => model.patchUi({ planOpen: true })}
-            />
-          ) : (
-            <Detail
-              key={item.key}
-              open={model.detailOpen}
-              setOpen={(detailOpen) => model.patchUi({ detailOpen })}
-              content={model.detail}
-              onToggleGone={onToggleGone}
-              onExpand={() => model.see(item)}
-            />
-          )}
+          {renderDetail(model, model.detail, onToggleGone)}
           {item.kind === "blocked" && item.plan ? (
             <p data-captain-prose="" className="m-0 text-2xs leading-4 text-muted-foreground">
               Approve or revise it in the thread’s own plan form; Captain never answers it.
@@ -863,6 +877,7 @@ function useAskCardModel(args: {
 type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & {
   item: QueueItem;
   kind: BannerKind;
+  full?: boolean;
 };
 
 function useBannerFocusHandlers(root: HTMLElement | null) {
@@ -988,16 +1003,18 @@ const CARD_GRID = "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2
 const SCROLL_BODY =
   "min-h-0 overflow-y-auto touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
-function Queue(props: {
+type QueueProps = {
   captainId: string;
   prepared: ReturnType<typeof prepareQueue>;
   reads: QueueReads;
   layoutCache: LayoutCache;
   now: number;
-}) {
-  const { captainId, prepared, reads, layoutCache, now } = props;
+};
+function useQueue(props: QueueProps) {
+  const { captainId, prepared, reads, layoutCache } = props;
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
+  const deck = useDeck(captainId);
   const [selected, setSelected] = useSelectedKey(captainId);
   const dismissal = useDismiss(captainId, prepared.items, {
     labelOf: title,
@@ -1036,6 +1053,7 @@ function Queue(props: {
   const focusReturnRef = useQueueFocusReturn(root);
   const undoBar = (
     <UndoBar
+      inline={!!deck}
       answers={{
         holds: held.holds,
         onUndoHold: undoHold,
@@ -1056,7 +1074,7 @@ function Queue(props: {
   const activeModel = activeCard(item, model);
   const hasItem = activeModel !== null;
   const multiple = cards.length > 1;
-  const showHeader = multiple || reads.laterCount > 0;
+  const showHeader = !!deck || multiple || reads.laterCount > 0;
   const emptyReady = isQueueEmptyReady(reads);
   useRecordBannerLayout({
     root,
@@ -1067,7 +1085,7 @@ function Queue(props: {
     ...reads,
     ...layoutCache,
     // The Undo bar lasts seconds; a loading placeholder never reserves its row.
-    paused: dismissal.showing || !!held.latest,
+    paused: !!deck || dismissal.showing || !!held.latest,
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
   const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
@@ -1087,18 +1105,118 @@ function Queue(props: {
   });
   useAdvanceAnimation(item?.key, panel, direction);
 
+  useLayoutEffect(() => {
+    if (deck && root && deck.contains(root) && root.dataset.item === item?.key) {
+      if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+      root.querySelector("[data-captain-body]")?.scrollTo?.(0, 0);
+    }
+  }, [deck, root, item?.key]);
+  useEffect(() => {
+    if (deck) see(item);
+  }, [deck, see, item]);
+  const expand = () => openDeck(captainId, item?.key);
+  const opener = (
+    <BannerButton
+      action
+      title="Open review deck (F)"
+      aria-label="Open review deck"
+      onClick={expand}
+    >
+      <Icon name="Expand" aria-hidden />
+    </BannerButton>
+  );
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const verdict = consumeShortcutEvent(event);
+    const verdict = deck ? "run" : consumeShortcutEvent(event);
     if (verdict === "swallow") event.preventDefault();
     if (verdict !== "run" || model.other !== null) return;
     triageKey(event, {
       step,
       actions: isStepsAsk(item) ? [] : model.actions,
       undo: held.latest || dismissal.dismissed ? undo : undefined,
-      exit: leave,
+      exit: deck ? closeDeck : leave,
       ...cardKeys(root, model, item, skip, dismiss),
+      ...(deck
+        ? {
+            enter: undefined,
+            collapse: undefined,
+            detail: (event.target as Element).closest("a,button,[role=button]")
+              ? undefined
+              : () => {
+                  const body = root?.querySelector("[data-captain-body]");
+                  body?.scrollBy({ top: body.clientHeight * 0.85, behavior: "smooth" });
+                },
+          }
+        : { expand }),
     });
   };
+  return {
+    deck,
+    root,
+    setRoot,
+    frameHandlers,
+    activeModel,
+    emptyReady,
+    onKeyDown,
+    id,
+    undoBar,
+    focusReturnRef,
+    laterChip,
+    multiple,
+    showHeader,
+    queue,
+    index,
+    step,
+    opener,
+    handlers,
+    panel,
+    pill,
+    onToggleGone,
+    dismissal,
+    recordAnswer,
+  };
+}
+type QueueState = ReturnType<typeof useQueue>;
+function Queue(props: QueueProps) {
+  const state = useQueue(props);
+  const { reads, captainId, layoutCache } = props;
+  const {
+    deck,
+    root,
+    setRoot,
+    frameHandlers,
+    activeModel,
+    emptyReady,
+    onKeyDown,
+    id,
+    undoBar,
+    focusReturnRef,
+    laterChip,
+  } = state;
+  const hasItem = activeModel !== null;
+  if (deck && !hasItem) {
+    return createPortal(
+      <div
+        ref={setRoot}
+        {...frameHandlers}
+        role="toolbar"
+        aria-label="Review deck"
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className="flex min-h-0 flex-1 flex-col outline-none"
+      >
+        <div className="flex flex-1 flex-col items-center justify-center gap-3">
+          <output className="truncate text-base font-medium">
+            {reads.notesError ?? queueEmptyStatus(reads)?.label}
+          </output>
+          <BannerButton action onClick={closeDeck}>
+            Done
+          </BannerButton>
+        </div>
+        <div className={cn(SCROLL_BODY, "max-h-[28dvh]")}>{undoBar}</div>
+      </div>,
+      deck,
+    );
+  }
   if (!hasItem && !emptyReady && !root) {
     return renderLoading(id, captainId, layoutCache, reads.inProgress);
   }
@@ -1110,6 +1228,7 @@ function Queue(props: {
         role="toolbar"
         onKeyDown={onKeyDown}
         tabIndex={-1}
+        data-captain-empty={captainId}
         aria-describedby={emptyReady ? id : undefined}
         className={cn(FRAME_CLASS_NAME, "empty:hidden")}
       >
@@ -1118,18 +1237,45 @@ function Queue(props: {
       </div>
     );
   }
-  const isShip = activeModel.kind === "ship";
+  const content = renderCard(state, props, activeModel);
+  return deck ? createPortal(content, deck) : content;
+}
+function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardModel) {
+  const { captainId, now } = props;
+  const {
+    deck,
+    setRoot,
+    frameHandlers,
+    onKeyDown,
+    undoBar,
+    laterChip,
+    multiple,
+    showHeader,
+    queue,
+    index,
+    step,
+    opener,
+    handlers,
+    pill,
+  } = state;
+  const { cards } = queue;
+
   const hints = triageHints(activeModel, multiple);
   const current = activeModel.item;
+  const card = deck ? { ...activeModel, full: true } : activeModel;
   const fixed = fixedDeck(activeModel, multiple);
-  return (
+  const content = (
     <div
       ref={setRoot}
       {...frameHandlers}
-      data-captain-fixed={fixed}
+      data-captain-fixed={!deck && fixed}
+      data-item={current.key}
+      data-captain-deck={deck ? "" : undefined}
       className={cn(
         FRAME_CLASS_NAME,
-        "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[220px]",
+        deck
+          ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
+          : "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[220px]",
       )}
       role="toolbar"
       tabIndex={0}
@@ -1150,64 +1296,33 @@ function Queue(props: {
           index={index}
           now={now}
           step={step}
-          laterChip={laterChip}
+          laterChip={deck ? null : laterChip}
+          control={
+            deck ? (
+              <BannerButton
+                action
+                title="Close review deck (Esc)"
+                aria-label="Close review deck"
+                onClick={closeDeck}
+              >
+                <Icon name="X" aria-hidden />
+              </BannerButton>
+            ) : (
+              opener
+            )
+          }
+          full={!!deck}
         />
       ) : null}
-      <div
-        id={`${id}-panel`}
-        ref={panel}
-        data-captain-panel=""
-        className={cn(
-          showHeader && surface.divider,
-          "flex min-h-0 min-w-0 flex-auto flex-col gap-2 bg-popover px-3 py-2.5 max-sm:gap-1 max-sm:px-2.5 max-sm:py-1.5",
-          isShip && "max-sm:gap-0",
-        )}
-      >
-        <div
-          data-captain-body=""
-          className={cn(
-            CARD_GRID,
-            SCROLL_BODY,
-            // Reserve the question and disclosure when the keyboard shortens
-            // the viewport. The action list scrolls in the remaining space.
-            "flex-auto content-start [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
-            isShip && "max-sm:gap-y-0",
-          )}
-        >
-          <Icon
-            name={BANNER_ICONS[activeModel.kind]}
-            aria-hidden
-            className={cn(
-              "mt-px size-3.5 shrink-0",
-              multiple && "invisible max-sm:hidden",
-              bannerIcon(activeModel.item).tone,
-              isShip && "max-sm:hidden",
-            )}
-          />
-          <Heading
-            compact={multiple}
-            model={activeModel}
-            reads={reads}
-            onToggleGone={onToggleGone}
-          />
-          <RelatedNotes captainId={captainId} item={activeModel.item} dismiss={dismissal.dismiss} />
-          <QueueBody model={activeModel} onToggleGone={onToggleGone} />
-        </div>
-        <div
-          data-captain-footer=""
-          className={cn(
-            CARD_GRID,
-            "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:min-h-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-            isShip && "max-sm:gap-y-0",
-          )}
-        >
-          <QueueAskFooter
-            model={activeModel}
-            recordAnswer={recordAnswer}
-            focusReturnRef={focusReturnRef}
+      {deck && (
+        <div className="h-0.5 shrink-0 bg-muted">
+          <div
+            className="h-full origin-left bg-foreground opacity-60"
+            style={{ transform: `scaleX(${(index + 1) / cards.length})` }}
           />
         </div>
-      </div>
+      )}
+      {renderPanel(state, props, card)}
       <span
         hidden
         ref={pill}
@@ -1217,11 +1332,117 @@ function Queue(props: {
       <div
         data-captain-hints=""
         title={hints}
-        className="hidden shrink-0 truncate px-3 pb-2 text-2xs text-muted-foreground sm:pointer-fine:block"
+        className="hidden shrink-0 truncate px-3 pb-2 text-2xs text-muted-foreground sm:[@media(not_(pointer:coarse))]:block"
       >
         {hints}
       </div>
-      {undoBar}
+      {deck ? <div className={cn(SCROLL_BODY, "max-h-[20%] shrink-0")}>{undoBar}</div> : undoBar}
+    </div>
+  );
+  return content;
+}
+function renderOptions(card: AskCardModel) {
+  return (
+    card.actions.some((a) => a.detail) && (
+      <div className="col-start-2 flex min-w-0 flex-col gap-4 max-sm:col-span-full">
+        {card.actions
+          .filter((a) => !a.direct)
+          .map((a, i) => (
+            <div key={a.label} className="min-w-0">
+              <div className="truncate text-sm font-medium" title={a.label}>
+                {i + 1} · {a.label}
+              </div>
+              <p
+                data-captain-prose=""
+                className="text-sm leading-relaxed break-words text-muted-foreground"
+              >
+                {a.detail}
+              </p>
+            </div>
+          ))}
+      </div>
+    )
+  );
+}
+function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
+  const { captainId, reads } = props;
+  const {
+    deck,
+    showHeader,
+    multiple,
+    id,
+    panel,
+    opener,
+    onToggleGone,
+    dismissal,
+    recordAnswer,
+    focusReturnRef,
+  } = state;
+  const isShip = card.kind === "ship";
+  return (
+    <div
+      id={`${id}-panel`}
+      ref={panel}
+      data-captain-panel=""
+      className={cn(
+        state.showHeader && !deck && surface.divider,
+        "flex min-h-0 min-w-0 flex-auto flex-col gap-2 bg-popover px-3 py-2.5 max-sm:gap-1 max-sm:px-2.5 max-sm:py-1.5",
+        isShip && "max-sm:gap-0",
+        deck && "gap-4 px-6 py-4 max-sm:px-4 max-sm:py-2",
+      )}
+    >
+      <div
+        data-captain-body=""
+        className={cn(
+          CARD_GRID,
+          SCROLL_BODY,
+          deck && "gap-y-4 max-sm:gap-y-3",
+          // Reserve the question and disclosure when the keyboard shortens
+          // the viewport. The action list scrolls in the remaining space.
+          "flex-auto content-start [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
+          isShip && "max-sm:gap-y-0",
+        )}
+      >
+        <Icon
+          name={BANNER_ICONS[card.kind]}
+          aria-hidden
+          className={cn(
+            "mt-px size-3.5 shrink-0",
+            (multiple || deck) && "invisible max-sm:hidden",
+            bannerIcon(card.item).tone,
+            isShip && "max-sm:hidden",
+          )}
+        />
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-1",
+            (isShip || deck) && "max-sm:col-span-full",
+          )}
+        >
+          <Heading
+            compact={!deck && multiple}
+            model={card}
+            reads={reads}
+            onToggleGone={onToggleGone}
+          />
+          {!showHeader && opener}
+        </div>
+        <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
+        <QueueBody model={card} onToggleGone={onToggleGone} />
+        {deck && renderOptions(card)}
+      </div>
+      <div
+        data-captain-footer=""
+        className={cn(
+          CARD_GRID,
+          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:min-h-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          isShip && "max-sm:gap-y-0",
+          deck &&
+            "[@media(max-height:640px)]:shrink-0 max-h-[55%] border-t border-border pt-3 max-sm:pt-2",
+        )}
+      >
+        <QueueAskFooter model={card} recordAnswer={recordAnswer} focusReturnRef={focusReturnRef} />
+      </div>
     </div>
   );
 }
@@ -1482,6 +1703,7 @@ function PlanToggleButton(p: {
   );
 }
 
+const footerPlan = (model: AskCardModel) => (model.full ? null : model.plan);
 function QueueAskFooter({
   model,
   recordAnswer,
@@ -1534,7 +1756,7 @@ function QueueAskFooter({
           item={item}
           value={model.other ?? ""}
           pending={model.pending}
-          plan={model.plan}
+          plan={footerPlan(model)}
           onChange={model.setOther}
           onCancel={model.cancelOther}
           onRefused={model.setError}
@@ -1668,7 +1890,8 @@ const answersGrid = (
 };
 
 function AnswerRow({ model }: { model: AskCardModel }) {
-  const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending, plan } = model;
+  const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending } = model;
+  const plan = footerPlan(model);
   if (item.kind === "ask" && (item.answer !== null || pending)) {
     const status = sendingText(item.answer);
     return (
@@ -1951,6 +2174,21 @@ function LaterChip({ captainId, count }: { captainId: string; count: number }) {
   );
 }
 
+function renderHeadingText(text: string, taskKey: string | null, full?: boolean) {
+  return (
+    <p
+      dir="auto"
+      title={text}
+      className={cn(
+        "m-0 truncate text-xs leading-snug font-medium text-foreground",
+        taskKey !== null && "min-w-0",
+        full && "text-lg font-semibold",
+      )}
+    >
+      {text}
+    </p>
+  );
+}
 function Heading({
   compact,
   model,
@@ -1979,21 +2217,14 @@ function Heading({
       </span>
     );
   }
-  const headingText = compact ? null : (
-    <p
-      dir="auto"
-      title={text}
-      className={cn(
-        "m-0 truncate text-xs leading-snug font-medium text-foreground",
-        taskKey !== null && "min-w-0",
-      )}
-    >
-      {text}
-    </p>
-  );
+  const headingText = compact ? null : renderHeadingText(text, taskKey, model.full);
   return (
     <div
-      className={cn("flex min-w-0 flex-col gap-0.5 max-sm:gap-0", shipAsk && "max-sm:col-span-2")}
+      className={cn(
+        "flex min-w-0 flex-col gap-0.5 max-sm:gap-0",
+        shipAsk && "max-sm:col-span-2",
+        "flex-1",
+      )}
     >
       {shipAsk ? (
         // A ship ask's title is one line with More to read it whole (see `ShipTitle`).
@@ -2820,6 +3051,8 @@ function useNavigation(
   return { index, direction, advance, step, dismiss, undo, undoDismiss, undoHold };
 }
 function TriageHeader({
+  control,
+  full,
   current,
   count,
   index,
@@ -2833,13 +3066,15 @@ function TriageHeader({
   now: number;
   step: (delta: number) => void;
   laterChip: ReactNode;
+  control: ReactNode;
+  full: boolean;
 }) {
   return (
     <div
       data-captain-navigation=""
       className="flex min-h-8 min-w-0 shrink-0 items-center gap-1.5 px-3 py-1 max-sm:px-2.5"
     >
-      {count > 1 ? (
+      {count > 1 || full ? (
         <>
           <Icon
             name={BANNER_ICONS[bannerKind(current)]}
@@ -2851,7 +3086,7 @@ function TriageHeader({
             className="min-w-0 flex-1 truncate font-medium"
             title={title(current) + " · " + previewMeta(current, now)}
           >
-            {headerTitle(current)}
+            {full ? BANNER_KIND_LABEL[bannerKind(current)] : headerTitle(current)}
           </span>
           {laterChip}
           <span
@@ -2861,6 +3096,7 @@ function TriageHeader({
             {index + 1} / {count}
           </span>
           <BannerButton
+            disabled={count < 2}
             action
             aria-label="Previous item"
             title="Previous item (K)"
@@ -2868,7 +3104,13 @@ function TriageHeader({
           >
             <Icon aria-hidden name="ChevronLeft" />
           </BannerButton>
-          <BannerButton action aria-label="Next item" title="Next item (J)" onClick={() => step(1)}>
+          <BannerButton
+            disabled={count < 2}
+            action
+            aria-label="Next item"
+            title="Next item (J)"
+            onClick={() => step(1)}
+          >
             <Icon aria-hidden name="ChevronRight" />
           </BannerButton>
         </>
@@ -2878,6 +3120,7 @@ function TriageHeader({
           {laterChip}
         </>
       )}
+      {control}
     </div>
   );
 }

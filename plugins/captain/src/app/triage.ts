@@ -3,10 +3,14 @@ import type { QueueItem } from "../contract/queue.ts";
 import { PLAN_APPROVE } from "../contract/ask-answer.ts";
 
 export const fields = 'input,textarea,select,[contenteditable],[role="textbox"]';
-export const modalOpen = () =>
-  !!document.querySelector(
-    'dialog[open],:is([role="dialog"],[aria-modal="true"]):not([inert],[hidden],[aria-hidden="true"]),[data-captain-lightbox]',
-  );
+export const modalOpen = (root?: HTMLElement) => {
+  const owner = root?.closest('[role="dialog"]');
+  return Array.from(
+    document.querySelectorAll(
+      'dialog[open],:is([role="dialog"],[aria-modal="true"]):not([inert],[hidden],[aria-hidden="true"]),[data-captain-lightbox]',
+    ),
+  ).some((node) => node !== owner);
+};
 
 export function swipeIntent(item: QueueItem, right: boolean) {
   if (!right)
@@ -50,6 +54,7 @@ export function triageKey(
     detail?: Run | undefined;
     collapse?: Run | undefined;
     enter?: Run | undefined;
+    expand?: Run | undefined;
     open?: Run | undefined;
   },
 ) {
@@ -58,6 +63,7 @@ export function triageKey(
   const options = ctx.actions.filter((a) => !a.direct);
   const action = /^[1-9]$/u.test(key) ? options[Number(key) - 1] : undefined;
   const keys: Record<string, Run | undefined> = {
+    f: ctx.expand,
     j: () => ctx.step(1),
     arrowright: () => ctx.step(1),
     k: () => ctx.step(-1),
@@ -94,7 +100,7 @@ function canHandle(event: KeyboardEvent<HTMLElement>) {
     document.activeElement !== target ||
     !event.currentTarget.contains(target) ||
     target.closest(fields) ||
-    modalOpen()
+    modalOpen(event.currentTarget)
   )
     return false;
   return true;
