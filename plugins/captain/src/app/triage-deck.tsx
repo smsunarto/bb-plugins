@@ -1,3 +1,4 @@
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Dialog, DialogContent, DialogTitle } from "@bb-plugins/ui/dialog";
 import { useLayoutEffect, useState } from "react";
 import { createValueStore, createKeyedStore } from "./collapsed-storage.ts";
@@ -9,6 +10,7 @@ type Request = {
   initialKey: string | null;
   trigger: Element | null;
   restoreFocus: boolean;
+  resumeOnRemount: boolean;
 };
 const request = createValueStore<Request | null>(null);
 const mounted = createKeyedStore(0);
@@ -29,16 +31,33 @@ export function openDeck(
   initialKey: string | null = null,
   trigger: Element | null = document.activeElement,
 ) {
-  request.set({ captainId, threadId: captainId, initialKey, trigger, restoreFocus: true });
+  request.set({
+    captainId,
+    threadId: captainId,
+    initialKey,
+    trigger,
+    restoreFocus: true,
+    resumeOnRemount: false,
+  });
 }
 export function closeDeck() {
   request.set(null);
 }
 // Navigation owns focus. Release the modal first and let the exiting
 // portal finish closing before moving its queue back to the banner.
-export function leaveDeck() {
+export function leaveDeck(targetThreadId?: string) {
   const current = request.get();
   if (!current?.restoreFocus) return;
+  // Only a compact cross-thread jump replaces the Captain pane. Keep
+  // desktop splits and same-thread form focus outside the modal.
+  if (
+    targetThreadId &&
+    targetThreadId !== current.captainId &&
+    window.matchMedia?.(COMPACT_VIEWPORT_QUERY).matches
+  ) {
+    request.set({ ...current, restoreFocus: false, resumeOnRemount: true });
+    return;
+  }
   const leaving = { ...current, restoreFocus: false };
   request.set(leaving);
   queueMicrotask(() => {
@@ -57,11 +76,15 @@ export function useDeck(captainId: string) {
     mounted.update(captainId, (n) => n + 1);
     return () => {
       mounted.update(captainId, (n) => n - 1);
+      const leaving = request.get();
+      if (leaving?.resumeOnRemount && leaving.captainId === captainId && !mounted.get(captainId)) {
+        request.set({ ...leaving, restoreFocus: true, resumeOnRemount: false });
+      }
     };
   }, [captainId]);
   const current = request.use();
   const target = destination.use();
-  return current?.captainId === captainId ? target : null;
+  return current?.captainId === captainId && !current.resumeOnRemount ? target : null;
 }
 export function TriageOverlay() {
   const current = request.use();

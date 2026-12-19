@@ -102,7 +102,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { triageKey, swipeIntent } from "./triage.ts";
-import { useAnswerHolds } from "./triage-hold.ts";
+import { useAnswerHolds, clearAnswerFailure } from "./triage-hold.ts";
 import { useTriageSwipe } from "./triage-swipe.ts";
 import {
   activeTaskNoticeItems,
@@ -878,6 +878,7 @@ type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & {
   item: QueueItem;
   kind: BannerKind;
   full?: boolean;
+  undelivered?: boolean;
 };
 
 function useBannerFocusHandlers(root: HTMLElement | null) {
@@ -1020,7 +1021,11 @@ function useQueue(props: QueueProps) {
     labelOf: title,
     refetch: reads.refetch,
   });
-  const held = useAnswerHolds(captainId, dismissal.lastDismissal);
+  const held = useAnswerHolds(
+    captainId,
+    reads.asksError ? undefined : dismissal.shown,
+    dismissal.lastDismissal,
+  );
   const visible = useMemo(
     () => dismissal.shown.filter((i) => !held.holds.some((h) => h.key === i.key)),
     [dismissal.shown, held.holds],
@@ -1058,11 +1063,11 @@ function useQueue(props: QueueProps) {
         holds: held.holds,
         onUndoHold: undoHold,
         failures: held.failures,
-        items: prepared.items,
-        onJump: (key) => {
+        items: dismissal.shown,
+        onJump: (key, review) => {
           keepFocusIn(root);
           held.clearFailure(key);
-          setSelected(key);
+          if (review) setSelected(key);
         },
       }}
       key="undo"
@@ -1071,7 +1076,7 @@ function useQueue(props: QueueProps) {
       onUndo={undoDismiss}
     />
   );
-  const activeModel = activeCard(item, model);
+  const activeModel = activeCard(item, model, held.failures);
   const hasItem = activeModel !== null;
   const multiple = cards.length > 1;
   const showHeader = !!deck || multiple || reads.laterCount > 0;
@@ -1899,7 +1904,7 @@ function AnswerRow({ model }: { model: AskCardModel }) {
   const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending } = model;
   const plan = footerPlan(model);
   if (item.kind === "ask" && (item.answer !== null || pending)) {
-    const status = sendingText(item.answer);
+    const status = sendingText(item.answer, model.undelivered);
     return (
       <output className="col-start-2 block min-w-0 truncate text-muted-foreground" title={status}>
         {status}
@@ -2040,6 +2045,7 @@ export function useItemCommands(
           : { askId, answer: text, ...(feedback === undefined ? {} : { feedback }) },
       );
       if (result.state === "undelivered") setError(result.warnings.join("; "));
+      else clearAnswerFailure(captainId, `ask:${askId}`);
       return true;
     } catch (failure) {
       fail(failure);
@@ -2264,8 +2270,12 @@ function Heading({
 }
 
 /** An ask's status while its answer is on the way to the Captain. */
-export const sendingText = (answer: string | null): string =>
-  answer === null ? "Sending…" : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
+export function sendingText(answer: string | null, undelivered = false): string {
+  if (undelivered) return "Answer saved · Not delivered";
+  return answer === null
+    ? "Sending…"
+    : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
+}
 
 const PREFILL_HINT = "Alt- or Shift-click to add a note first";
 
@@ -2553,7 +2563,7 @@ function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: Action
       label: "Open thread",
       primary: true,
       run: () => {
-        leaveDeck();
+        leaveDeck(action.threadId);
         ctx.navigate.toThread(action.threadId);
       },
     },
@@ -3124,8 +3134,17 @@ function TriageHeader({
     </div>
   );
 }
-function activeCard(item: QueueItem | undefined, model: ReturnType<typeof useAskCardModel>) {
+function activeCard(
+  item: QueueItem | undefined,
+  model: ReturnType<typeof useAskCardModel>,
+  failures: ReturnType<typeof useAnswerHolds>["failures"],
+) {
   return item !== undefined && model.kind !== undefined
-    ? { ...model, item, kind: model.kind }
+    ? {
+        ...model,
+        item,
+        kind: model.kind,
+        undelivered: failures.get(item.key)?.undelivered === true,
+      }
     : null;
 }

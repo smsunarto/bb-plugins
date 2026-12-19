@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import { DISMISS_UNDO_MS } from "../contract/queue.ts";
+import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 
 type Receipt = { key: string; id: string; task: string | null; label: string };
 export type Hold = Receipt & { started: number; timer: number; send: () => void };
@@ -11,7 +12,8 @@ export function receiptLabel(entry: Hold, holds: readonly Hold[]) {
   return [shared && `#${id}`, task, label].filter(Boolean).join(" · ");
 }
 
-type State = { holds: Hold[]; failures: Map<string, string> };
+export type AnswerFailure = { undelivered: boolean; reason: string };
+type State = { holds: Hold[]; failures: Map<string, AnswerFailure> };
 const empty: State = { holds: [], failures: new Map() };
 const store = createKeyedStore(empty);
 const pending = new Set<Hold>();
@@ -34,12 +36,23 @@ function update(captainId: string, change: (state: State) => void) {
   });
 }
 
+export function clearAnswerFailure(captainId: string, key: string) {
+  if (store.get(captainId).failures.has(key)) update(captainId, (s) => s.failures.delete(key));
+}
+
 /** A pane can disappear during navigation. Only pagehide ends the undo window early. */
-export function useAnswerHolds(captainId: string, lastDismissal = 0) {
+export function useAnswerHolds(
+  captainId: string,
+  items: readonly QueueItem[] | undefined,
+  lastDismissal = 0,
+) {
   const { holds, failures } = store.use(captainId);
-  function clearFailure(key: string) {
-    update(captainId, (s) => s.failures.delete(key));
-  }
+  useEffect(() => {
+    if (!items) return;
+    for (const key of failures.keys()) {
+      if (!items.some((item) => item.key === key)) clearAnswerFailure(captainId, key);
+    }
+  }, [captainId, items, failures]);
   function remove(key: string) {
     const entry = store.get(captainId).holds.find((h) => h.key === key);
     if (!entry || !pending.delete(entry)) return false;
@@ -50,14 +63,24 @@ export function useAnswerHolds(captainId: string, lastDismissal = 0) {
     });
     return true;
   }
-  function hold(receipt: Receipt, commit: () => Promise<unknown>) {
+  function hold(
+    receipt: Receipt,
+    commit: () => Promise<{ state: "answered" | "undelivered"; warnings: readonly string[] }>,
+  ) {
     const { key } = receipt;
     if (store.get(captainId).holds.some((h) => h.key === key)) return;
-    const send = () => {
+    const send = async () => {
       if (!remove(key)) return;
-      void commit().catch((error: Error) =>
-        update(captainId, (s) => s.failures.set(key, error.message)),
-      );
+      try {
+        const result = await commit();
+        if (result.state === "undelivered") {
+          const reason = result.warnings.join("; ") || "Delivery failed";
+          update(captainId, (s) => s.failures.set(key, { undelivered: true, reason }));
+        } else clearAnswerFailure(captainId, key);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        update(captainId, (s) => s.failures.set(key, { undelivered: false, reason }));
+      }
     };
     const entry = {
       ...receipt,
@@ -75,7 +98,7 @@ export function useAnswerHolds(captainId: string, lastDismissal = 0) {
   const latest = holds.at(-1);
   return {
     failures,
-    clearFailure,
+    clearFailure: (key: string) => clearAnswerFailure(captainId, key),
     hold,
     holds,
     latest: latest && latest.started >= lastDismissal ? latest : undefined,

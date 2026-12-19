@@ -25,7 +25,7 @@ import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import { receiptLabel, type Hold } from "./triage-hold.ts";
+import { receiptLabel, type AnswerFailure, type Hold } from "./triage-hold.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
@@ -347,9 +347,9 @@ type UndoProps = {
   answers?: {
     holds: readonly Hold[];
     onUndoHold: (key: string) => void;
-    failures: ReadonlyMap<string, string>;
+    failures: ReadonlyMap<string, AnswerFailure>;
     items: readonly QueueItem[];
-    onJump: (key: string) => void;
+    onJump: (key: string, review: boolean) => void;
   };
 };
 export function UndoBar(props: UndoProps) {
@@ -360,6 +360,34 @@ export function UndoBar(props: UndoProps) {
     return null;
   return <UndoRows {...props} />;
 }
+function answerAlerts(answers: NonNullable<UndoProps["answers"]>) {
+  return [...answers.failures].map(([key, { reason, undelivered }]) => {
+    const item = answers.items.find((entry) => entry.key === key);
+    if (item?.kind !== "ask" || (!undelivered && item.answer !== null)) return null;
+    const message = undelivered
+      ? `${reason} · Answer saved for “${item.text}”`
+      : `Couldn't send “${item.text}”: ${reason}`;
+    return (
+      <div
+        role="alert"
+        key={key}
+        className={cn(FOOT_BAR, surface.divider, "items-center py-1 text-destructive")}
+      >
+        <span className="min-w-0 flex-1 truncate" title={message}>
+          {message}
+        </span>
+        <BannerButton
+          action
+          onClick={() => answers.onJump(key, !undelivered)}
+          className="shrink-0 whitespace-nowrap text-foreground"
+        >
+          {undelivered ? "Dismiss warning" : "Review ask"}
+        </BannerButton>
+      </div>
+    );
+  });
+}
+
 function UndoRows({ inline = false, dismissed, refused, onUndo, answers }: UndoProps) {
   const holds = answers?.holds ?? [];
   // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
@@ -383,30 +411,7 @@ function UndoRows({ inline = false, dismissed, refused, onUndo, answers }: UndoP
           </output>
         );
       })}
-      {answers &&
-        [...answers.failures].map(([key, reason]) => {
-          const item = answers.items.find((entry) => entry.key === key);
-          if (item?.kind !== "ask" || item.answer !== null) return null;
-          const message = `Couldn't send “${item.text}”: ${reason}`;
-          return (
-            <div
-              role="alert"
-              key={key}
-              className={cn(FOOT_BAR, surface.divider, "items-center py-1 text-destructive")}
-            >
-              <span className="min-w-0 flex-1 truncate" title={message}>
-                {message}
-              </span>
-              <BannerButton
-                action
-                onClick={() => answers.onJump(key)}
-                className="shrink-0 whitespace-nowrap text-foreground"
-              >
-                Review ask
-              </BannerButton>
-            </div>
-          );
-        })}
+      {answers && answerAlerts(answers)}
       {!holds.length && dismissed === null ? null : (
         <output
           data-captain-undo=""

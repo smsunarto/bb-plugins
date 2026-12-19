@@ -691,3 +691,94 @@ test("a failed background answer survives a pane gap and stays scoped to its Cap
   const again = A.renderCaptainBanner(banner, { asks: [plan, second] });
   U.hasText(await again.slot.findByRole("alert"), "Approval refused");
 });
+
+test("Send now shows the recorded answer's delivery warning even with a stale queue", async () => {
+  const { deck, dialog, inputsOf } = await launch({
+    asks: [plan],
+    rpc: {
+      resolveAsk: () => ({
+        state: "undelivered",
+        warnings: ["Failed delivery", "Retry scheduled"],
+      }),
+    },
+  });
+  swipe(deck, 160);
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Send now/u }));
+  U.hasText(await within(dialog).findByRole("alert"), "Failed delivery; Retry scheduled");
+  expect(inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Approve" }]);
+  U.noText(dialog, "Sending…");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss warning" }));
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  expect(inputsOf("dismiss")).toEqual([]);
+});
+
+test("delivery warnings survive pane replacement and clear when the recorded ask leaves", async () => {
+  const answer = { ...plan, answer: "Approve" };
+  const { deck, dialog, slot } = await launch({
+    asks: [plan, second],
+    rpc: { resolveAsk: () => ({ state: "undelivered", warnings: [] }) },
+  });
+  swipe(deck, 160);
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Send now/u }));
+  slot.unmount();
+  await act(() => U.settle());
+  const again = A.renderCaptainBanner(banner, { asks: [answer, second] });
+  U.hasText(await screen.findByRole("alert"), "Delivery failed", "Rollout");
+  U.hasText(screen.getByRole("toolbar"), "Second");
+  again.slot.unmount();
+  const cleared = A.renderCaptainBanner(banner, { asks: [second] });
+  await screen.findByRole("toolbar");
+  cleared.slot.unmount();
+  A.renderCaptainBanner(banner, { asks: [answer, second] });
+  await screen.findByRole("toolbar");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a late delivery warning leaves the next plan editor focused", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const { deck, dialog } = await launch({
+    asks: [plan, { ...second, askKind: "plan", options: plan.options }],
+    rpc: { resolveAsk: () => ({ state: "undelivered", warnings: ["Not delivered"] }) },
+  });
+  swipe(deck, 160);
+  U.key(deck, "r");
+  const editor = within(dialog).getByRole("textbox");
+  U.change(editor, "Keep my feedback");
+  await U.tick(5100);
+  U.hasText(await within(dialog).findByRole("alert"), "Not delivered");
+  U.focused(editor);
+  expect((editor as HTMLTextAreaElement).value).toBe("Keep my feedback");
+});
+
+test.each(["crew", "same", "desktop"])(
+  "only compact cross-thread navigation resumes the deck on return (%s)",
+  async (mode) => {
+    const restore = A.mockMatchMedia((media) => mode !== "desktop" && media.includes("767"));
+    try {
+      const crew = A.makeBlocked({
+        plan: "Crew approval",
+        threadId: mode === "same" ? A.CAPTAIN : "thr_crew",
+      });
+      const { slot, deck } = await launch({ crew: [crew] });
+      U.key(deck, "o");
+      U.toThread(slot, crew.threadId, { split: true });
+      await act(() => U.settle());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      slot.unmount();
+      const other = A.renderCaptainBanner(banner, {
+        threadId: "thr_other",
+        captains: ["thr_other"],
+        asks: [plan],
+      });
+      await U.findId(other.slot, "captain-needs-you");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      other.slot.unmount();
+      A.renderCaptainBanner(banner, { crew: [crew] });
+      await screen.findByTestId("captain-needs-you");
+      await act(() => U.settle());
+      expect(!!screen.queryByRole("dialog")).toBe(mode === "crew");
+    } finally {
+      restore();
+    }
+  },
+);
