@@ -151,8 +151,8 @@ const move = (at: number, index: number, outcome: Record<string, unknown>) => [
   { askId: "a7", at, mark: { index, outcome } },
 ];
 /** Select the steps ask's tab once the queue has rendered it. */
-const openAskTab = (slot: Slot) =>
-  fireEvent.click(slot.getByRole("tab", { name: /Set up the Convex/u }));
+const openAskCard = (slot: Slot) =>
+  fireEvent.click(slot.getByRole("button", { name: "Next item" }));
 
 async function fillAndSend(slot: Slot, focusSend = false) {
   U.change(await slot.findByLabelText(SECRET), VALUE);
@@ -284,8 +284,8 @@ test("the secret box shows destination, hands value only to bound request, and F
   expect(slot.container.querySelector("[data-captain-secret-destination]")?.textContent).toBe(
     "Goes to Dev PC · /home/u/game-studio/.env.local. Captain never sees it.",
   );
-  // The request's own row is folded into the step: no second tab for it.
-  expect(slot.queryByRole("tab")).toBeNull();
+  // The request's own row is folded into the step: no second card for it.
+  expect(slot.queryByRole("button", { name: "Previous item" })).toBeNull();
   // Typing shortcut letters in the box neither defers nor answers.
   act(() => box.focus());
   U.focused(box);
@@ -415,10 +415,10 @@ test.each([
   const { slot, responds } = hasBound
     ? renderSecret("pending", EMPTY_OUTCOMES, [otherRequest, secretRequest])
     : render(stepsAsk({ at: 3, outcomes: EMPTY_OUTCOMES }), [otherRequest]);
-  await slot.findAllByRole("tab");
-  // The request row sorts ahead of an access ask: pick the ask's tab.
-  openAskTab(slot);
-  expect(slot.getAllByRole("tab")).toHaveLength(2);
+  await slot.findByRole("button", { name: "Next item" });
+  // The request row sorts ahead of an access ask: pick the ask.
+  openAskCard(slot);
+  expect(slot.getByText(/\d \/ 2/u)).toBeDefined();
   if (!hasBound) {
     await slot.findByText(/Waiting for the request/u);
     expect(slot.queryByLabelText(SECRET)).toBeNull();

@@ -16,6 +16,15 @@ import { CrewModelsSettings } from "./settings.tsx";
  * Each Captain's own menu also gets Hide or Unhide for the sidebar's Shelved group.
  */
 export default definePluginApp((app) => {
+  const review = (id: string | null) =>
+    id ? document.querySelector<HTMLElement>(`[data-captain-review="${CSS.escape(id)}"]`) : null;
+  app.commands.register({
+    id: "review-needs-you",
+    title: "Captain: Review Needs you",
+    defaultShortcut: { mod: true, shift: true, key: "y" },
+    isAvailable: ({ threadId }) => !!review(threadId),
+    run: ({ threadId }) => review(threadId)?.focus({ preventScroll: true }),
+  });
   // workaround:captain/panel-new-tab-intent begin
   app.contentScripts.register({
     id: "new-tab-intent",

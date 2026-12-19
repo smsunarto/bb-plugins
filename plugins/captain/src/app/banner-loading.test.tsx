@@ -381,3 +381,54 @@ test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefe
   }
   expect(violations).toEqual([]);
 });
+
+test("stepping keeps a CSS deck with a scrollable body and pinned footer, without layout animation", async () => {
+  const calls = mockLayout(120);
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: [
+      A.makeAsk(),
+      A.makeAsk({
+        id: "a2",
+        text: "Next",
+        detail: "Long detail ".repeat(30),
+        options: ["First", "Second", "Third", "Fourth"],
+      }),
+    ],
+  });
+  const card = await U.findId(slot, "captain-needs-you");
+  const measure = vi.spyOn(card, "getBoundingClientRect").mockClear();
+  const body = card.querySelector<HTMLElement>("[data-captain-body]")!;
+  const footer = card.querySelector("[data-captain-footer]")!;
+  const next = U.btn(slot, "Next item");
+  body.scrollTo = vi.fn();
+  const scrollFooter = vi.fn();
+  Object.assign(footer, { scrollTo: scrollFooter });
+  const checkDeck = () => {
+    expect(card.style.height).toBe("");
+    expect(card.getAttribute("data-captain-fixed")).toBe("true");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(body.className).toContain("[@media(max-height:640px)]:min-h-[min(5.5rem,50%)]");
+    expect(footer.className).toContain("shrink-0");
+    expect(footer.className).toContain("[@media(max-height:640px)]:shrink");
+    expect(footer.className).toContain("[@media(max-height:640px)]:min-h-0");
+    expect(footer.className).toContain("overflow-y-auto");
+    expect(footer.className).toContain("[scrollbar-width:none]");
+    expect(body.nextElementSibling).toBe(footer);
+    expect(U.btn(slot, "Next item")).toBe(next);
+    expect(footer.contains(U.btn(slot, "Dismiss"))).toBe(true);
+    const meta = body.querySelector("span[title]")!;
+    expect(meta.className).toContain("max-sm:col-span-2");
+    expect(meta.className).toContain("leading-snug");
+  };
+  calls.length = 0;
+  checkDeck();
+  U.clickBtn(slot, "Next item");
+  checkDeck();
+  expect(footer.contains(U.btn(slot, "Third"))).toBe(true);
+  U.clickBtn(slot, "Previous item");
+  checkDeck();
+  expect(body.scrollTo).toHaveBeenCalledTimes(2);
+  expect(scrollFooter).toHaveBeenCalledTimes(2);
+  expect(measure).not.toHaveBeenCalled();
+  expect(calls.some((c) => c.keyframes.some((frame) => "height" in frame))).toBe(false);
+});

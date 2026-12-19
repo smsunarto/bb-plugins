@@ -320,7 +320,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       ask1,
       ask2,
     ]);
-    await captainAsk.findByRole("tab", { name: /Approve unified banner plan/ });
+    await captainAsk.findByRole("button", { name: "Next item" });
     // Un-hide the real More button (hidden in jsdom because jsdom has 0 layout height)
     // so Chromium can render and hover the real More button and pill.
     const moreBtn = [...captainAsk.container.querySelectorAll("button[aria-expanded]")].find((b) =>
@@ -969,7 +969,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     { name: "captain-overview", selector: '[data-card-kind="captain-idle"] button' },
     {
       name: "captain-inactive-tab",
-      selector: '[data-card-kind="captain-ask"] button[role="tab"][aria-selected="false"]',
+      selector: '[data-card-kind="captain-ask"] button[aria-label="Next item"]',
     },
     {
       name: "pr-watch-open-github",
@@ -1030,7 +1030,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
 
   // Active Captain ask tab must keep its selected fill on hover in every theme (never darken
   // or get replaced by the inactive hover fill).
-  const activeTabSel = '[data-card-kind="captain-ask"] button[role="tab"][aria-selected="true"]';
+  const activeTabSel = '[data-card-kind="captain-ask"] [data-captain-position]';
   const activeTabRest = await page.evaluate((sel) => {
     const el = document.querySelector(sel)!;
     const cs = getComputedStyle(el);
@@ -1445,9 +1445,7 @@ async function assertThemeBannerContract(
         case "captain-idle":
           return card.querySelector("[data-bb-plugin='captain'] span[id]");
         case "captain-ask":
-          return card.querySelector(
-            'button[role="tab"][aria-selected="true"] > span[data-tab-title]',
-          );
+          return card.querySelector("[data-captain-title]");
         case "core-plan":
           return card.querySelector("#plan-label");
         case "core-todo":
@@ -1544,7 +1542,7 @@ async function assertThemeBannerContract(
       const labelStyle = label ? textStyle(label) : null;
       const walkStart =
         kind === "captain-ask"
-          ? (card.querySelector('[role="tablist"]')?.parentElement ?? null)
+          ? (card.querySelector("[data-captain-navigation]")?.parentElement ?? null)
           : label;
       return {
         kind,
