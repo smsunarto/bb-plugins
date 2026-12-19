@@ -32,6 +32,24 @@ export function nextThreadIdAfterSettle<T extends { readonly id: string }>(
   return sectionThreads[settledIndex + 1]?.id ?? sectionThreads[settledIndex - 1]?.id ?? null;
 }
 
+/**
+ * Picks the next visible thread id in the Next Action shelf after
+ * `excludeThreadId`, or the first Next Action thread if `excludeThreadId` is
+ * omitted or absent from the list. When `excludeThreadId` is last in the list,
+ * falls back to the preceding thread so the caller advances away from it, or
+ * `null` when no other Next Action thread exists.
+ */
+export function pickNextActionThreadId(
+  orderedIds: readonly string[],
+  excludeThreadId?: string,
+): string | null {
+  if (orderedIds.length === 0) return null;
+  if (!excludeThreadId) return orderedIds[0] ?? null;
+  const index = orderedIds.indexOf(excludeThreadId);
+  if (index === -1) return orderedIds[0] ?? null;
+  return orderedIds[index + 1] ?? orderedIds[index - 1] ?? null;
+}
+
 export function effectiveParentThreadId(thread: PluginSidebarThread): string | null {
   return thread.originKind === "fork" ? null : thread.parentThreadId;
 }

@@ -2139,6 +2139,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         "Next Action",
       );
       fireEvent.pointerDown(rowButton(view.slot, "child", "Settle"));
+      fireEvent.pointerUp(window);
       assert.deepEqual(currentActions.archive.mock.calls, [["child"]]);
       // The grandchild makes bb confirm first; the advance follows the archive.
       assert.equal(currentActions.open.mock.calls.length, 0);
@@ -2492,12 +2493,14 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       view.setGrouping(false);
       assert.deepEqual(rowIds(view.slot), ["pinned", "a", "c", "e", "waiting"]);
       fireEvent.pointerDown(rowButton(view.slot, "c", "Settle"));
+      fireEvent.pointerUp(window);
       // The settle reads bb's confirmation setting before it draws.
       await act(async () => {});
       assert.equal(currentActions.open.mock.calls.length, 0);
       // c is plain and not open: bb's archive goes out directly.
       assert.equal(archiveRequest.mock.calls.length, 1);
       fireEvent.pointerDown(rowButton(view.slot, "a", "Settle"));
+      fireEvent.pointerUp(window);
       // c is already settling, so the advance passes over it.
       assert.deepEqual(currentActions.open.mock.calls, [["e"]]);
       // a is the open thread, so it goes through bb's own Archive.
@@ -2528,6 +2531,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       // c ends Next Action. The flat list's next row is "waiting", but that
       // is another shelf; the advance is the row above c.
       fireEvent.pointerDown(rowButton(view.slot, "c", "Settle"));
+      fireEvent.pointerUp(window);
       assert.deepEqual(currentActions.open.mock.calls, [["a"]]);
       assert.deepEqual(currentActions.archive.mock.calls, [["c"]]);
     });
@@ -2544,6 +2548,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       };
       const view = mount(host, { activeThreadId: "last" });
       fireEvent.pointerDown(rowButton(view.slot, "last", "Settle"));
+      fireEvent.pointerUp(window);
       assert.deepEqual(currentActions.open.mock.calls, [["first"]]);
       assert.deepEqual(currentActions.archive.mock.calls, [["last"]]);
     });
@@ -2561,6 +2566,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const view = mount(host, { activeThreadId: "root" });
       // bb asks before archiving a parent, so nothing moves until it answers.
       fireEvent.pointerDown(rowButton(view.slot, "root", "Settle"));
+      fireEvent.pointerUp(window);
       assert.deepEqual(currentActions.archive.mock.calls, [["root"]]);
       assert.equal(currentActions.open.mock.calls.length, 0);
       // Confirmed: bb leaves the archived thread, and the advance lands on the
@@ -2592,6 +2598,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       };
       const view = mount(host, { activeThreadId: "root" });
       fireEvent.pointerDown(rowButton(view.slot, "root", "Settle"));
+      fireEvent.pointerUp(window);
       // Cancelled: the route never leaves root. Moving on by hand drops the advance.
       view.updateInbox({ activeThreadId: "sibling" });
       view.updateInbox({ activeThreadId: null });
@@ -2610,6 +2617,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       };
       const view = mount(host, { activeThreadId: "root" });
       fireEvent.pointerDown(rowButton(view.slot, "root", "Settle"));
+      fireEvent.pointerUp(window);
       // Cancelled: root stays live. Opening the composer by hand is not the
       // archive landing, so the neighbour must not open over it.
       view.updateInbox({ activeThreadId: null });
@@ -2627,6 +2635,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const host = { ...hostState(threads), actions: currentActions };
         const view = mount(host, { activeThreadId: "root" });
         fireEvent.pointerDown(rowButton(view.slot, "root", "Settle"));
+        fireEvent.pointerUp(window);
         const archived = {
           ...host,
           sidebar: {
@@ -2695,6 +2704,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(rowBodyRender.mock.calls.length, 1);
       assert.deepEqual(rowIds(view.slot), ["a", "c", "b"]);
       fireEvent.pointerDown(rowButton(view.slot, "a", "Settle"));
+      fireEvent.pointerUp(window);
       assert.deepEqual(currentActions.open.mock.calls, [["c"]]);
     });
 
@@ -2781,7 +2791,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           await openMenu(row(view.slot, "a"), true);
           const menu = screen.getByRole("menu", { name: "Thread actions" });
           const items = within(menu).getAllByRole("menuitem");
-          assert.equal(items.length, 4);
+          assert.equal(items.length, 6);
           bridge.posted.length = 0;
           fireEvent.click(items[0]!);
           assert.deepEqual(
@@ -2815,6 +2825,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           [
             "Settle",
             "Snooze until tomorrow",
+            "Auto-settle",
+            "Group",
             ...desktopOnly("Open in split", "Copy link"),
             "Pin",
             ...desktopOnly("Mark unread", "Notifications", "Rename"),
@@ -3500,6 +3512,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     /** Presses a row's Settle and lets bb's fresh settings read answer. */
     async function settleRow(slot: RenderedSlot, id: string) {
       fireEvent.pointerDown(rowButton(slot, id, "Settle"));
+      fireEvent.pointerUp(window);
       await act(async () => {});
     }
     /** Un-settles a row from the expanded Settled shelf. */
@@ -3673,6 +3686,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             reply = resolve;
           });
         fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        fireEvent.pointerUp(window);
         await act(async () => {});
         assert.equal(settledCount(bb.view.slot), 0);
         assert.equal(waits(bb.view.slot, "a", "Settle"), true);
@@ -3693,6 +3707,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const header = settleData(["a"]);
         assert.deepEqual([...header.latest()], ["a"]);
         fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        fireEvent.pointerUp(window);
         await act(async () => {});
         assert.equal(waits(bb.view.slot, "a", "Settle"), true);
         // The roster has not changed; only the pending request has.
@@ -3770,6 +3785,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
               reply = resolve;
             });
           fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+          fireEvent.pointerUp(window);
           bb.view.slot.lifecycle.unmount();
           await act(async () => reply({ generalSettings: { confirmThreadArchive: true } }));
           assert.deepEqual(bb.requested(), []);
@@ -3788,6 +3804,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             reply = resolve;
           });
         fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        fireEvent.pointerUp(window);
         bb.view.slot.lifecycle.unmount();
         await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
         assert.deepEqual(bb.requested(), ["a"]);

@@ -1077,3 +1077,21 @@ button.gtd-nested-disclosure svg {
 .gtd-menu-dot[data-tone="critical"] {
   background: var(--destructive);
 }
+
+/* Desktop drag-to-settle / drag-to-wake / drag-to-unsettle selection highlight. */
+[data-gtd-batch-dragging="true"] {
+  user-select: none;
+  cursor: grabbing;
+}
+.gtd-thread-row[data-gtd-batch-selected],
+.gtd-parked-row[data-gtd-batch-selected] {
+  background: var(--surface-selected);
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+.gtd-custom-group-header:hover .gtd-custom-group-badges {
+  padding-right: 28px;
+}
+.gtd-project-group-header-touch .gtd-custom-group-badges {
+  padding-right: 4px;
+}

@@ -68,9 +68,29 @@ import {
   usePendingThreadActions,
   useSettles,
 } from "./pending-archives";
-import { nextThreadIdAfterSettle } from "../../lib/inbox";
+import { nextThreadIdAfterSettle, pickNextActionThreadId } from "../../lib/inbox";
 import { archiveAsksFirst, archiveCascade, isPlainThread } from "../../lib/optimistic-settles";
 import type { SettleOwner } from "../../lib/settle-owner";
+import { snoozeUntilTomorrow } from "../../lib/lifecycle";
+import type { DragBatchActionKind } from "../../lib/drag-batch-action";
+import { partitionCustomGroups, type ThreadGroupIconName } from "../../lib/thread-groups";
+import type { ThreadGroupRecord } from "../../lib/rpc-contract";
+import {
+  DragBatchContext,
+  useDragBatchController,
+  useDragBatchSummary,
+} from "../../hooks/use-drag-batch-action";
+import { useAutoSettle, type AutoSettleApi } from "../../hooks/use-auto-settle";
+import { useThreadGroups, type ThreadGroupsApi } from "../../hooks/use-thread-groups";
+import { ThreadGroupSection, type ThreadGroupActions } from "./thread-group-section";
+import { ThreadGroupDialog, type ThreadGroupDialogRequest } from "./thread-group-dialog";
+import type { ExtraMenuRow } from "./thread-menu-actions";
+
+declare global {
+  interface Window {
+    __bbGtdSidebarNextAction?: (excludeThreadId?: string) => string | null;
+  }
+}
 import {
   buildInboxTree,
   createShelfArrivals,
@@ -84,6 +104,7 @@ import {
 import {
   applyProjectMove,
   groupCollapseKey,
+  groupIdFromCollapseKey,
   groupRowsByProject,
   shelveHiddenFamilies,
   splitShelvedGroup,
@@ -242,6 +263,26 @@ function InboxList({
   // Optional enhancements stay off until the SDK confirms an explicit opt-in.
   const { values: settingValues, isLoading: settingsLoading } = useSettings();
   const repositoryGroupsEnabled = settingValues?.groupThreadsByProject !== false;
+  const threadGroupsEnabled = settingValues?.enableThreadGroups !== false;
+  const autoSettle = useAutoSettle();
+  const threadGroups = useThreadGroups(threadGroupsEnabled);
+  const [groupDialog, setGroupDialog] = useState<ThreadGroupDialogRequest | null>(null);
+  const groupDialogSeq = useRef(0);
+  const openCreateGroupDialog = useCommittedEvent((initialThreadIds?: readonly string[]) => {
+    groupDialogSeq.current += 1;
+    setGroupDialog({ seq: groupDialogSeq.current, mode: "create", initialThreadIds });
+  });
+  const openEditGroupDialog = useCommittedEvent((group: ThreadGroupRecord) => {
+    groupDialogSeq.current += 1;
+    setGroupDialog({
+      seq: groupDialogSeq.current,
+      mode: "edit",
+      groupId: group.id,
+      initialName: group.name,
+      initialIcon: group.icon,
+    });
+  });
+  const closeGroupDialog = useCommittedEvent(() => setGroupDialog(null));
 
   const { projectNameById, personalProjectIds, projectOrder } = useProjectMaps(projects);
   // Captain's shelf depends only on Captain-origin threads (unioned with
@@ -269,7 +310,34 @@ function InboxList({
   const shelvedTotal = shelvedCount(shelves);
   usePublishNextCount(shelves.nextAction.length);
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
-  const { isGroupCollapsed, toggleGroup } = useCollapsedGroups();
+  const { isGroupCollapsed: isProjectGroupCollapsed, toggleGroup: toggleProjectGroup } =
+    useCollapsedGroups();
+  const customGroupById = useMemo(
+    () => new Map(threadGroups.groups.map((group) => [group.id, group])),
+    [threadGroups.groups],
+  );
+  const isGroupCollapsed = useCallback(
+    (key: string) => {
+      const id = groupIdFromCollapseKey(key);
+      if (id !== null) {
+        const custom = customGroupById.get(id);
+        if (custom !== undefined) return custom.collapsed;
+      }
+      return isProjectGroupCollapsed(key);
+    },
+    [customGroupById, isProjectGroupCollapsed],
+  );
+  const toggleGroup = useCommittedEvent((key: string) => {
+    const id = groupIdFromCollapseKey(key);
+    if (id !== null) {
+      const custom = customGroupById.get(id);
+      if (custom !== undefined) {
+        void threadGroups.updateGroup({ groupId: custom.id, collapsed: !custom.collapsed });
+        return;
+      }
+    }
+    toggleProjectGroup(key);
+  });
   const { orderedProjectIds, onProjectDrop, moveProject } = useProjectReorder(projectOrder);
   const groupedShelves = useGroupedShelves(
     shelves,
@@ -277,10 +345,20 @@ function InboxList({
     personalProjectIds,
     captainProjectIds,
     shelvedIds,
+    threadGroups.groups,
   );
-  const { pinned, captains, nextAction, waiting, slopcop, automation } = groupedShelves;
-  const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen } =
-    useShelfWindow(groupedShelves, grouped, isGroupCollapsed);
+  const { pinned, captains, nextAction, waiting, slopcop, automation, snoozed, settled } =
+    groupedShelves;
+  const {
+    shelfViews,
+    windowLayout,
+    captainsOpen,
+    waitingOpen,
+    slopcopOpen,
+    automationOpen,
+    snoozedOpen,
+    settledOpen,
+  } = useShelfWindow(groupedShelves, grouped, isGroupCollapsed);
   const visibleActiveRows = useMemo(
     () =>
       collectVisibleActiveRows(
@@ -309,6 +387,16 @@ function InboxList({
       grouped,
       isGroupCollapsed,
     ],
+  );
+  const visibleSnoozedRows = useMemo(
+    () =>
+      snoozedOpen ? collectVisibleShelfRows("snoozed", snoozed, grouped, isGroupCollapsed) : [],
+    [snoozedOpen, snoozed, grouped, isGroupCollapsed],
+  );
+  const visibleSettledRows = useMemo(
+    () =>
+      settledOpen ? collectVisibleShelfRows("settled", settled, grouped, isGroupCollapsed) : [],
+    [settledOpen, settled, grouped, isGroupCollapsed],
   );
   const {
     onNewThread,
@@ -396,6 +484,39 @@ function InboxList({
           (row) => renderRow(shelf, row),
         );
   };
+  const renderCustomGroup = (shelf: InboxShelf, group: ProjectGroupRows) => {
+    const meta = group.customGroup!;
+    const key = groupCollapseKey(shelf, group.projectId);
+    const memberRows = group.rows.filter((row) => row.depth === 0);
+    const allPinned = memberRows.length > 0 && memberRows.every((row) => row.node.thread.isPinned);
+    const canSnoozeAny = memberRows.some(
+      (row) => !isLongLivedThread(row.node.thread) && canParkFamily(row.node, lifecycle),
+    );
+    const canSettleAny = memberRows.some(
+      (row) =>
+        !row.node.thread.isArchived &&
+        !isLongLivedThread(row.node.thread) &&
+        !settleOwner.isBusy(row.node.thread.id),
+    );
+    return (
+      <ThreadGroupSection
+        key={group.projectId}
+        meta={meta}
+        families={group.families}
+        expanded={!isGroupCollapsed(key)}
+        allPinned={allPinned}
+        canSnoozeAny={canSnoozeAny}
+        canSettleAny={canSettleAny}
+        isCompactViewport={isCompactViewport}
+        onToggle={() => toggleGroup(key)}
+        actions={customGroupActions}
+        measureRef={inboxWindow.measureRef}
+        measureIndex={windowLayout.headerIndex.get(key)}
+      >
+        {renderRows(shelf, key, group.rows)}
+      </ThreadGroupSection>
+    );
+  };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {
       isGroupCollapsed,
@@ -406,10 +527,13 @@ function InboxList({
       renderRows,
     };
     if (!grouped) {
-      const { flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
+      const { custom, flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
       return (
         <>
-          <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), flat)}</ul>
+          {custom.map((group) => renderCustomGroup(shelf, group))}
+          {flat.length > 0 || custom.length === 0 ? (
+            <ul className="flex flex-col">{renderRows(shelf, shelfKey(shelf), flat)}</ul>
+          ) : null}
           {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
         </>
       );
@@ -422,6 +546,7 @@ function InboxList({
       ? []
       : groupIds.filter((projectId) => orderedProjectIds.includes(projectId));
     const renderGroup = (group: ProjectGroupRows) => {
+      if (group.customGroup !== undefined) return renderCustomGroup(shelf, group);
       if (group.shelved === true) return renderShelvedGroup(shelf, group, shelvedContext);
       if (group.ungrouped) {
         return (
@@ -464,7 +589,7 @@ function InboxList({
   // moves itself through the sortable's transform instead.
   const dragSource = sidebarDrag.drag.source;
   const dragGhostTitle = dragSource?.kind === "thread" ? titleFor(dragSource.threadId) : null;
-  const command = useRowCommands({
+  const { command, settleBatch, canSettle } = useRowCommands({
     activeThreadId,
     onNavigate,
     lifecycle,
@@ -475,8 +600,124 @@ function InboxList({
     runAction: pendingActions.runAction,
     openNewCaptain: onNewCaptain,
   });
+
+  // Shared Next-Action advance contract (for t3-composer and external callers).
+  const getNextActionThreadId = useCommittedEvent((excludeThreadId?: string) => {
+    const ids = visibleActiveRows
+      .filter(
+        (entry) =>
+          entry.shelf === "nextAction" && !settleOwner.isSettling(entry.row.node.thread.id),
+      )
+      .map((entry) => entry.row.node.thread.id);
+    return pickNextActionThreadId(ids, excludeThreadId);
+  });
+  useLayoutEffect(() => {
+    window.__bbGtdSidebarNextAction = getNextActionThreadId;
+    return () => {
+      if (window.__bbGtdSidebarNextAction === getNextActionThreadId) {
+        delete window.__bbGtdSidebarNextAction;
+      }
+    };
+  }, [getNextActionThreadId]);
+
+  // Desktop drag-to-settle / drag-to-wake / drag-to-unsettle controller.
+  const getDragBatchCandidates = useCommittedEvent((kind: DragBatchActionKind) => {
+    if (kind === "settle") {
+      const orderedIds = visibleActiveRows.map((entry) => entry.row.node.thread.id);
+      const eligibleIds = new Set(orderedIds.filter((id) => canSettle(id)));
+      return { orderedIds, eligibleIds };
+    }
+    if (kind === "wake") {
+      const orderedIds = visibleSnoozedRows.map((row) => row.node.thread.id);
+      return { orderedIds, eligibleIds: new Set(orderedIds) };
+    }
+    const orderedIds = visibleSettledRows.map((row) => row.node.thread.id);
+    const eligibleIds = new Set(orderedIds.filter((id) => !settleOwner.isBusy(id)));
+    return { orderedIds, eligibleIds };
+  });
+  const onCommitDragBatch = useCommittedEvent(
+    (kind: DragBatchActionKind, threadIds: readonly string[]) => {
+      if (threadIds.length === 0) return;
+      if (kind === "settle") {
+        if (threadIds.length === 1) command({ kind: "settle", threadId: threadIds[0]! });
+        else settleBatch(threadIds);
+        return;
+      }
+      if (kind === "wake") {
+        handOffRowFocus(document, threadIds[0]!);
+        for (const id of threadIds) lifecycle.unsnooze(id);
+        return;
+      }
+      handOffRowFocus(document, threadIds[0]!);
+      for (const id of threadIds) unsettle(id);
+    },
+  );
+  const dragBatch = useDragBatchController({
+    enabled: !isCompactViewport,
+    getCandidates: getDragBatchCandidates,
+    onCommit: onCommitDragBatch,
+    onAnyDragEnd,
+  });
+
+  // Group-level header actions (rename, icon, pin, snooze, settle, ungroup).
+  const onRenameGroup = useCommittedEvent((groupId: string) => {
+    const group = customGroupById.get(groupId);
+    if (group !== undefined) openEditGroupDialog(group);
+  });
+  const onChangeGroupIcon = useCommittedEvent((groupId: string, icon: ThreadGroupIconName) => {
+    void threadGroups.updateGroup({ groupId, icon });
+  });
+  const onPinGroup = useCommittedEvent((groupId: string, pin: boolean) => {
+    const group = customGroupById.get(groupId);
+    if (group === undefined) return;
+    for (const threadId of group.threadIds) {
+      const thread = drawnThreads.find((entry) => entry.id === threadId && !entry.isArchived);
+      if (thread !== undefined && thread.isPinned !== pin) {
+        pendingActions.runAction({ id: thread.id }, PIN_ACTION_KEY);
+      }
+    }
+  });
+  const onSnoozeGroup = useCommittedEvent((groupId: string) => {
+    const group = customGroupById.get(groupId);
+    if (group === undefined) return;
+    const until = snoozeUntilTomorrow(new Date());
+    for (const threadId of group.threadIds) {
+      const thread = drawnThreads.find((entry) => entry.id === threadId && !entry.isArchived);
+      if (thread !== undefined && !isLongLivedThread(thread) && lifecycle.canPark(thread)) {
+        lifecycle.snooze(thread.id, until);
+      }
+    }
+  });
+  const onSettleGroup = useCommittedEvent((groupId: string) => {
+    const group = customGroupById.get(groupId);
+    if (group === undefined) return;
+    const eligible = group.threadIds.filter((id) => canSettle(id));
+    if (eligible.length === 1) command({ kind: "settle", threadId: eligible[0]! });
+    else if (eligible.length > 1) settleBatch(eligible);
+  });
+  const onUngroup = useCommittedEvent((groupId: string) => {
+    void threadGroups.deleteGroup(groupId);
+  });
+  const customGroupActions: ThreadGroupActions = {
+    onRename: onRenameGroup,
+    onChangeIcon: onChangeGroupIcon,
+    onPinGroup,
+    onSnoozeGroup,
+    onSettleGroup,
+    onUngroup,
+  };
+
   const resolveMenuTarget = (threadId: string) =>
-    menuTargetFor(shelves, threadId, lifecycle, command, settleOwner);
+    menuTargetFor(
+      shelves,
+      threadId,
+      lifecycle,
+      command,
+      settleOwner,
+      autoSettle,
+      threadGroups,
+      openCreateGroupDialog,
+    );
   const scrollRef = useRef<HTMLDivElement>(null);
   const isCoarsePointer = usePointerCoarse();
   const closeOpenSwipeRow = useCloseOpenSwipeRow();
@@ -499,89 +740,151 @@ function InboxList({
     >
       {pendingActions.runners}
       <SettleWaitsContext.Provider value={settleWaits}>
-        <DndContext {...sidebarDrag.contextProps}>
-          <div
-            data-gtd-sidebar-thread-list=""
-            style={
-              {
-                "--gtd-shelf-inset": `${isCompactViewport ? compactShelfInset : shelfInset}px`,
-                "--gtd-row-gap": `${grid}px`,
-                "--gtd-depth-step": `${depthStep}px`,
-              } as React.CSSProperties
-            }
-            className="relative flex min-h-0 flex-1 flex-col"
-            onClickCapture={onClickCapture}
-          >
-            <RowMenuArea
-              resolveTarget={resolveMenuTarget}
-              isCompactViewport={isCompactViewport}
-              ref={scrollRef}
-              data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
-              className={cn(
-                "relative min-h-0 flex-1 px-2",
-                !isCompactViewport && "overflow-y-auto pb-2",
-              )}
-              onFocus={focusedRow.onFocus}
-              onBlur={focusedRow.onBlur}
-              onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
+        <DragBatchContext.Provider value={dragBatch}>
+          <DndContext {...sidebarDrag.contextProps}>
+            <DragBatchListFrame
+              style={
+                {
+                  "--gtd-shelf-inset": `${isCompactViewport ? compactShelfInset : shelfInset}px`,
+                  "--gtd-row-gap": `${grid}px`,
+                  "--gtd-depth-step": `${depthStep}px`,
+                } as React.CSSProperties
+              }
+              onClickCapture={onClickCapture}
             >
-              <div data-gtd-thread-content="">
-                <InboxContent
-                  status={status}
-                  ready={isListReady(lifecycle, sidebar)}
-                  count={shelvedTotal}
-                  isCompactViewport={isCompactViewport}
-                  onRetry={onRetry}
-                >
-                  {shelfViews.map(({ shelf, label, fold }) =>
-                    groupedShelves[shelf].length > 0 ? (
-                      <Shelf
-                        key={label}
-                        label={label}
-                        count={shelves[shelf].length}
-                        attention={shelf === "captains" ? captainsAttention : 0}
-                        isCompactViewport={isCompactViewport}
-                        fold={fold}
-                        measureRef={inboxWindow.measureRef}
-                        measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
-                      >
-                        {renderGroups(shelf, groupedShelves[shelf])}
-                      </Shelf>
-                    ) : null,
-                  )}
-                </InboxContent>
-                {isCompactViewport ? (
-                  <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" aria-hidden />
-                ) : null}
-              </div>
-            </RowMenuArea>
-            {isCompactViewport ? (
-              <NewThreadFab onPress={onNewThreadFab} />
-            ) : (
-              <OverlayScrollbar scrollRef={scrollRef} />
-            )}
-          </div>
-          {captainAvailable ? (
-            <NewCaptainDialog
-              request={newCaptain}
-              repos={captainRepos}
-              onClose={closeNewCaptain}
-              onStarted={onCaptainStarted}
-            />
-          ) : null}
-          {/* The ghost rides the pointer from document.body, clear of the list's
+              <RowMenuArea
+                resolveTarget={resolveMenuTarget}
+                isCompactViewport={isCompactViewport}
+                ref={scrollRef}
+                data-gtd-thread-scroll={isCompactViewport ? "compact" : "desktop"}
+                className={cn(
+                  "relative min-h-0 flex-1 px-2",
+                  !isCompactViewport && "overflow-y-auto pb-2",
+                )}
+                onFocus={focusedRow.onFocus}
+                onBlur={focusedRow.onBlur}
+                onScroll={isCompactViewport ? closeOpenSwipeRow : undefined}
+              >
+                <div data-gtd-thread-content="">
+                  <InboxContent
+                    status={status}
+                    ready={isListReady(lifecycle, sidebar)}
+                    count={shelvedTotal}
+                    isCompactViewport={isCompactViewport}
+                    onRetry={onRetry}
+                  >
+                    {shelfViews.map(({ shelf, label, fold }) =>
+                      groupedShelves[shelf].length > 0 ? (
+                        <Shelf
+                          key={label}
+                          label={label}
+                          count={shelves[shelf].length}
+                          attention={shelf === "captains" ? captainsAttention : 0}
+                          isCompactViewport={isCompactViewport}
+                          fold={fold}
+                          measureRef={inboxWindow.measureRef}
+                          measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
+                        >
+                          {renderGroups(shelf, groupedShelves[shelf])}
+                        </Shelf>
+                      ) : null,
+                    )}
+                  </InboxContent>
+                  {isCompactViewport ? (
+                    <div ref={observeThreadScrollFade} data-gtd-thread-scroll-end="" aria-hidden />
+                  ) : null}
+                </div>
+              </RowMenuArea>
+              {isCompactViewport ? (
+                <NewThreadFab onPress={onNewThreadFab} />
+              ) : (
+                <>
+                  <DragBatchIndicator />
+                  <OverlayScrollbar scrollRef={scrollRef} />
+                </>
+              )}
+            </DragBatchListFrame>
+            {captainAvailable ? (
+              <NewCaptainDialog
+                request={newCaptain}
+                repos={captainRepos}
+                onClose={closeNewCaptain}
+                onStarted={onCaptainStarted}
+              />
+            ) : null}
+            {threadGroupsEnabled ? (
+              <ThreadGroupDialog
+                request={groupDialog}
+                onClose={closeGroupDialog}
+                onCreate={threadGroups.createGroup}
+                onUpdate={threadGroups.updateGroup}
+              />
+            ) : null}
+            {/* The ghost rides the pointer from document.body, clear of the list's
           scroll clip, so the rows themselves never shift under the drag. */}
-          {createPortal(
-            <div {...portalScope}>
-              <DragOverlay dropAnimation={null}>
-                {dragGhostTitle === null ? null : <NestDragGhost title={dragGhostTitle} />}
-              </DragOverlay>
-            </div>,
-            document.body,
-          )}
-        </DndContext>
+            {createPortal(
+              <div {...portalScope}>
+                <DragOverlay dropAnimation={null}>
+                  {dragGhostTitle === null ? null : <NestDragGhost title={dragGhostTitle} />}
+                </DragOverlay>
+              </div>,
+              document.body,
+            )}
+          </DndContext>
+        </DragBatchContext.Provider>
       </SettleWaitsContext.Provider>
     </MachineAppearanceProvider>
+  );
+}
+
+/**
+ * Marks the list root with `data-gtd-batch-dragging` only while a drag-batch
+ * gesture is active, isolated here so toggling it never re-renders InboxList.
+ */
+function DragBatchListFrame({
+  style,
+  onClickCapture,
+  children,
+}: {
+  style: React.CSSProperties;
+  onClickCapture: (event: React.MouseEvent) => void;
+  children: React.ReactNode;
+}) {
+  const { kind } = useDragBatchSummary();
+  return (
+    <div
+      data-gtd-sidebar-thread-list=""
+      data-gtd-batch-dragging={kind === null ? undefined : "true"}
+      style={style}
+      className="relative flex min-h-0 flex-1 flex-col"
+      onClickCapture={onClickCapture}
+    >
+      {children}
+    </div>
+  );
+}
+
+const DRAG_BATCH_VERB: Record<DragBatchActionKind, string> = {
+  settle: "Settle",
+  wake: "Wake",
+  unsettle: "Un-settle",
+};
+
+/** Non-layout-shifting pill shown when dragging across 2+ rows. */
+function DragBatchIndicator() {
+  const { kind, count } = useDragBatchSummary();
+  if (kind === null || count < 2) return null;
+  return (
+    <output
+      aria-live="polite"
+      data-gtd-batch-indicator=""
+      className="gtd-batch-indicator pointer-events-none absolute inset-x-3 bottom-2 z-10 flex items-center justify-between gap-2 rounded-md border border-border-hairline bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md"
+    >
+      <span className="truncate font-medium">
+        {DRAG_BATCH_VERB[kind]} {count} threads
+      </span>
+      <span className="shrink-0 text-2xs text-muted-foreground">Esc to cancel</span>
+    </output>
   );
 }
 
@@ -790,11 +1093,78 @@ function menuTargetFor(
   lifecycle: LifecycleApi,
   command: DispatchRowCommand,
   settleOwner: SettleOwner,
+  autoSettle: AutoSettleApi,
+  threadGroups: ThreadGroupsApi,
+  openCreateGroupDialog: (initialThreadIds?: readonly string[]) => void,
 ): RowMenuTarget | null {
   for (const shelf of Object.keys(shelves) as InboxShelf[]) {
     const row = shelves[shelf].find((entry) => entry.node.thread.id === threadId);
     if (row === undefined) continue;
     const parked = shelf === "snoozed" || shelf === "settled";
+    const extraRows: ExtraMenuRow[] = [];
+
+    const behavior = autoSettle.behaviorFor(threadId);
+    extraRows.push({
+      key: "gtd/auto-settle",
+      label: "Auto-settle",
+      detail: behavior === "never" ? "Never" : "Default",
+      icon: "Clock",
+      choices: {
+        heading: "Auto-settle",
+        items: [
+          { id: "default", label: "Default", selected: behavior === "default" },
+          { id: "never", label: "Never", selected: behavior === "never" },
+        ],
+      },
+      run: (value) => {
+        if (value === "default" || value === "never") {
+          autoSettle.setBehavior(threadId, value);
+        }
+      },
+    });
+
+    if (threadGroups.enabled) {
+      const currentGroup = threadGroups.groupForThread(threadId);
+      const groupItems: { id: string; label: string; selected: boolean }[] = [
+        { id: "__new__", label: "New group…", selected: false },
+        ...threadGroups.groups.map((group) => ({
+          id: `group:${group.id}`,
+          label: group.name,
+          selected: currentGroup?.id === group.id,
+        })),
+      ];
+      if (currentGroup !== undefined) {
+        groupItems.push(
+          { id: "__remove__", label: `Remove from ${currentGroup.name}`, selected: false },
+          { id: "__ungroup__", label: `Ungroup ${currentGroup.name}`, selected: false },
+        );
+      }
+      extraRows.push({
+        key: "gtd/group",
+        label: "Group",
+        ...(currentGroup === undefined ? {} : { detail: currentGroup.name }),
+        icon: "Layers",
+        choices: {
+          heading: currentGroup === undefined ? "Add to group" : `Group (${currentGroup.name})`,
+          items: groupItems,
+        },
+        run: (value) => {
+          if (value === "__new__") {
+            openCreateGroupDialog([threadId]);
+          } else if (value === "__remove__") {
+            void threadGroups.removeThreadsFromGroup([threadId]);
+          } else if (value === "__ungroup__" && currentGroup !== undefined) {
+            void threadGroups.deleteGroup(currentGroup.id);
+          } else if (value?.startsWith("group:")) {
+            const targetGroupId = value.slice("group:".length);
+            if (targetGroupId && targetGroupId !== currentGroup?.id) {
+              void threadGroups.addThreadsToGroup(targetGroupId, [threadId]);
+            }
+          }
+        },
+      });
+    }
+
     return {
       thread: row.node.thread,
       plan: rowActionPlan(
@@ -805,6 +1175,7 @@ function menuTargetFor(
         parked ? null : stayOpenReason(row.node.thread),
         settleOwner.isBusy(threadId) ? SETTLE_WAIT_REASON : null,
       ),
+      extraRows,
     };
   }
   return null;
@@ -908,7 +1279,16 @@ function useShelfWindow(
       isGroupCollapsed,
     ],
   );
-  return { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen };
+  return {
+    shelfViews,
+    windowLayout,
+    captainsOpen,
+    waitingOpen,
+    slopcopOpen,
+    automationOpen,
+    snoozedOpen,
+    settledOpen,
+  };
 }
 
 interface FamilyLayout {
@@ -1145,37 +1525,58 @@ function useGroupedShelves(
   personalProjectIds: ReadonlySet<string>,
   captainProjectIds: ReadonlySet<string>,
   shelvedIds: ReadonlySet<string>,
+  customGroups: readonly ThreadGroupRecord[],
 ) {
+  const { customGroupsByShelf, remainingShelves } = useMemo(
+    () => partitionCustomGroups(shelves, customGroups),
+    [shelves, customGroups],
+  );
   const groupsFor = useCallback(
-    (shelf: InboxShelf, rows: readonly VisibleInboxRow[]): ProjectGroupRows[] =>
-      groupRowsByProject(
+    (shelf: InboxShelf, rows: readonly VisibleInboxRow[]): ProjectGroupRows[] => [
+      ...customGroupsByShelf[shelf],
+      ...groupRowsByProject(
         rows,
         orderedProjectIds,
         (projectId) => personalProjectIds.has(projectId),
         (projectId) => shelf === "captains" || captainProjectIds.has(projectId),
       ),
-    [orderedProjectIds, personalProjectIds, captainProjectIds],
+    ],
+    [customGroupsByShelf, orderedProjectIds, personalProjectIds, captainProjectIds],
   );
   // Only the Captains shelf reads placement, so a shelved change regroups it alone.
   // `shelvedIds` holds hidden Captains with no Needs you item; one that raises a
   // hand has already risen to Next Action.
   const captains = useMemo(() => {
-    const { shown, shelved } = shelveHiddenFamilies(shelves.captains, shelvedIds);
+    const { shown, shelved } = shelveHiddenFamilies(remainingShelves.captains, shelvedIds);
     return [...groupsFor("captains", shown), ...(shelved === null ? [] : [shelved])];
-  }, [groupsFor, shelves.captains, shelvedIds]);
+  }, [groupsFor, remainingShelves.captains, shelvedIds]);
   const others = useMemo(
     () => ({
-      pinned: groupsFor("pinned", shelves.pinned),
-      nextAction: groupsFor("nextAction", shelves.nextAction),
-      waiting: groupsFor("waiting", shelves.waiting),
-      slopcop: groupsFor("slopcop", shelves.slopcop),
-      automation: groupsFor("automation", shelves.automation),
-      snoozed: groupsFor("snoozed", shelves.snoozed),
-      settled: groupsFor("settled", shelves.settled),
+      pinned: groupsFor("pinned", remainingShelves.pinned),
+      nextAction: groupsFor("nextAction", remainingShelves.nextAction),
+      waiting: groupsFor("waiting", remainingShelves.waiting),
+      slopcop: groupsFor("slopcop", remainingShelves.slopcop),
+      automation: groupsFor("automation", remainingShelves.automation),
+      snoozed: groupsFor("snoozed", remainingShelves.snoozed),
+      settled: groupsFor("settled", remainingShelves.settled),
     }),
-    [groupsFor, shelves],
+    [groupsFor, remainingShelves],
   );
   return useMemo(() => ({ ...others, captains }), [others, captains]);
+}
+
+function collectVisibleShelfRows(
+  shelf: InboxShelf,
+  groups: readonly ProjectGroupRows[],
+  grouped: boolean,
+  isGroupCollapsed: (key: string) => boolean,
+): VisibleInboxRow[] {
+  return groups.flatMap((group) =>
+    (group.shelved === true || group.customGroup !== undefined || (grouped && !group.ungrouped)) &&
+    isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
+      ? []
+      : group.rows,
+  );
 }
 
 /**
@@ -1189,12 +1590,10 @@ function collectVisibleActiveRows(
   isGroupCollapsed: (key: string) => boolean,
 ) {
   return entries.flatMap(([shelf, groups]) =>
-    groups.flatMap((group) =>
-      (group.shelved === true || (grouped && !group.ungrouped)) &&
-      isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
-        ? []
-        : group.rows.map((row) => ({ shelf, row })),
-    ),
+    collectVisibleShelfRows(shelf, groups, grouped, isGroupCollapsed).map((row) => ({
+      shelf,
+      row,
+    })),
   );
 }
 
@@ -1365,6 +1764,56 @@ function useRowCommands({
     settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
   });
 
+  const settleBatch = useCommittedEvent((threadIds: readonly string[]) => {
+    const batchSet = new Set(threadIds);
+    const eligibleThreads = threadIds
+      .map((id) => threads.find((entry) => entry.id === id))
+      .filter(
+        (thread): thread is PluginSidebarThread =>
+          thread !== undefined &&
+          !thread.isArchived &&
+          !isLongLivedThread(thread) &&
+          !settleOwner.isBusy(thread.id),
+      );
+    if (eligibleThreads.length === 0) return;
+
+    // If the currently open thread is part of the batch, advance once to the
+    // nearest visible row in its shelf that is NOT being settled by this batch.
+    if (activeThreadId !== null && batchSet.has(activeThreadId)) {
+      const activeEntry = visibleActiveRows.find(
+        (entry) => entry.row.node.thread.id === activeThreadId,
+      );
+      if (activeEntry !== undefined) {
+        const cascadeRemoved = new Set<string>(batchSet);
+        for (const t of eligibleThreads) {
+          for (const id of archiveCascade(threads, t.id)) cascadeRemoved.add(id);
+        }
+        const section = visibleActiveRows
+          .filter((entry) => entry.shelf === activeEntry.shelf)
+          .map((entry) => entry.row.node.thread)
+          .filter(
+            (candidate) =>
+              candidate.id === activeThreadId ||
+              (!cascadeRemoved.has(candidate.id) && !settleOwner.isSettling(candidate.id)),
+          );
+        const nextThreadId = nextThreadIdAfterSettle(section, activeThreadId, activeThreadId);
+        if (nextThreadId !== null) {
+          const awaitsArchive = archiveAsksFirst(threads, activeThreadId);
+          pendingAdvanceRef.current = {
+            settledThreadId: activeThreadId,
+            nextThreadId,
+            awaitsArchive,
+          };
+          if (!awaitsArchive) openThread(nextThreadId);
+        }
+      }
+    }
+
+    for (const thread of eligibleThreads) {
+      settleOwner.settle(thread, thread.id !== activeThreadId && isPlainThread(threads, thread.id));
+    }
+  });
+
   // The palette's settle row and navigation's New Captain action run through
   // this mounted list. Publish in a layout effect so navigation sees the
   // handler before first paint and avoids cold-load layout shift.
@@ -1432,7 +1881,7 @@ function useRowCommands({
     }
   });
 
-  return command;
+  return { command, settleBatch, canSettle };
 }
 
 function runActionIfPresent(

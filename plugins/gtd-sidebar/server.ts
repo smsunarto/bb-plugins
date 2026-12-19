@@ -5,6 +5,7 @@
 // Putting them on the thread would mean a schema change, a wire change, and a
 // HOST_DAEMON_PROTOCOL_VERSION bump for something only this sidebar
 // understands. Here, uninstalling the plugin removes this database with it.
+import { randomUUID } from "node:crypto";
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 // Relative, not the `@/` alias the frontend uses: bb loads this file directly
 // as a path source, so nothing rewrites tsconfig paths for it.
@@ -14,11 +15,23 @@ import { stayOpenReason } from "./lib/long-lived.ts";
 import { registerThreadNaming } from "./thread-naming-server.ts";
 import { RETIRED_PROJECT_MIGRATIONS } from "./lib/retired-project-migrations.ts";
 import { RETIRED_BOT_MIGRATIONS } from "./lib/retired-bot-migrations.ts";
-import { GTD_TAGS, gtdSidebarRpcContract } from "./lib/rpc-contract.ts";
+import {
+  GTD_TAGS,
+  gtdSidebarRpcContract,
+  type AutoSettleBehavior,
+  type ThreadGroupRecord,
+} from "./lib/rpc-contract.ts";
 import {
   createAutomationThreadsStore,
   createExpandedThreadsStore,
 } from "./lib/expanded-threads-store.ts";
+import {
+  createAutoSettleService,
+  fetchActiveSweepThreads,
+  parseAutoSettleIdleDays,
+  selectNextActionThread,
+} from "./lib/auto-settle.ts";
+import { normalizeGroupIcon } from "./lib/thread-groups.ts";
 
 // Append-only: bb applies these by position, so the retired `settled_at` and
 // `archived_thread_ids` columns stay declared and simply go unread.
@@ -33,11 +46,55 @@ const migrations = [
   `DELETE FROM thread_lifecycle WHERE snoozed_until IS NULL`,
 ];
 
+// Append-only migrations for auto-settle opt-outs and cross-project thread groups.
+// Always appended at the very end of `bb.storage.migrate`.
+const WORKFLOW_MIGRATIONS = [
+  `CREATE TABLE IF NOT EXISTS thread_auto_settle (
+     thread_id  TEXT PRIMARY KEY,
+     behavior   TEXT NOT NULL CHECK (behavior IN ('default', 'never')),
+     updated_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS thread_groups (
+     id         TEXT PRIMARY KEY,
+     name       TEXT NOT NULL,
+     icon       TEXT NOT NULL DEFAULT 'Folder',
+     collapsed  INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS thread_group_members (
+     thread_id  TEXT PRIMARY KEY,
+     group_id   TEXT NOT NULL REFERENCES thread_groups(id) ON DELETE CASCADE,
+     added_at   INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS thread_group_members_by_group
+     ON thread_group_members (group_id)`,
+];
+
 /** One row of the `readAll` SELECT, whose WHERE makes both times non-null. */
 interface LifecycleDbRow {
   thread_id: string;
   snoozed_until: number;
   snoozed_at: number;
+}
+
+interface AutoSettleDbRow {
+  thread_id: string;
+  behavior: AutoSettleBehavior;
+}
+
+interface ThreadGroupDbRow {
+  id: string;
+  name: string;
+  icon: string;
+  collapsed: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface ThreadGroupMemberDbRow {
+  thread_id: string;
+  group_id: string;
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -58,6 +115,27 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Group threads by project",
       description: "Organize each sidebar shelf into project groups.",
+      default: true,
+    },
+    enableThreadGroups: {
+      type: "boolean",
+      label: "Enable thread groups",
+      description:
+        "Group threads across projects and machines with collapsible group headers and batch actions.",
+      default: true,
+    },
+    autoSettleIdleDays: {
+      type: "string",
+      label: "Auto-settle idle threads (days)",
+      description:
+        "Automatically settle eligible idle threads after this many days of inactivity. Set to 0 to disable.",
+      default: "7",
+    },
+    autoSettleOnPrMerge: {
+      type: "boolean",
+      label: "Auto-settle on PR merge",
+      description:
+        "Automatically settle eligible threads once their pull request has merged or landed.",
       default: true,
     },
     automaticallyNameThreads: {
@@ -81,7 +159,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   const db = bb.storage.database();
   // One positional list for the whole database. New migrations go at the very end.
-  bb.storage.migrate(db, [...migrations, ...RETIRED_PROJECT_MIGRATIONS, ...RETIRED_BOT_MIGRATIONS]);
+  bb.storage.migrate(db, [
+    ...migrations,
+    ...RETIRED_PROJECT_MIGRATIONS,
+    ...RETIRED_BOT_MIGRATIONS,
+    ...WORKFLOW_MIGRATIONS,
+  ]);
 
   // The columns stay nullable because migrations are append-only, so the
   // read drops any row an older build left with one time missing.
@@ -108,9 +191,103 @@ export default async function plugin(bb: BbPluginApi) {
   );
   const deleteSnooze = db.prepare(`DELETE FROM thread_lifecycle WHERE thread_id = ?`);
 
+  // Per-thread auto-settle opt-outs (`default` removes the row; `never` persists).
+  const readAutoSettleRows = db.prepare(
+    `SELECT thread_id, behavior FROM thread_auto_settle WHERE behavior = 'never'`,
+  );
+  const writeAutoSettle = db.prepare(
+    `INSERT INTO thread_auto_settle (thread_id, behavior, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         behavior = excluded.behavior,
+         updated_at = excluded.updated_at`,
+  );
+  const deleteAutoSettle = db.prepare(`DELETE FROM thread_auto_settle WHERE thread_id = ?`);
+
+  const readAutoSettleMap = (): Map<string, AutoSettleBehavior> => {
+    const map = new Map<string, AutoSettleBehavior>();
+    for (const row of readAutoSettleRows.all() as AutoSettleDbRow[]) {
+      map.set(row.thread_id, row.behavior);
+    }
+    return map;
+  };
+  const readAutoSettleRecord = (): Record<string, AutoSettleBehavior> =>
+    Object.fromEntries(readAutoSettleMap());
+
+  // Cross-project thread groups and memberships.
+  const selectGroups = db.prepare(
+    `SELECT id, name, icon, collapsed, created_at, updated_at
+       FROM thread_groups
+       ORDER BY created_at ASC, id ASC`,
+  );
+  const selectGroupById = db.prepare(
+    `SELECT id, name, icon, collapsed, created_at, updated_at
+       FROM thread_groups
+       WHERE id = ?`,
+  );
+  const selectAllGroupMembers = db.prepare(
+    `SELECT thread_id, group_id
+       FROM thread_group_members
+       ORDER BY added_at ASC, thread_id ASC`,
+  );
+  const selectMemberGroup = db.prepare(
+    `SELECT group_id FROM thread_group_members WHERE thread_id = ?`,
+  );
+  const insertGroup = db.prepare(
+    `INSERT INTO thread_groups (id, name, icon, collapsed, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const updateGroupStmt = db.prepare(
+    `UPDATE thread_groups
+       SET name = ?, icon = ?, collapsed = ?, updated_at = ?
+       WHERE id = ?`,
+  );
+  const deleteGroupMembersByGroup = db.prepare(
+    `DELETE FROM thread_group_members WHERE group_id = ?`,
+  );
+  const deleteGroupStmt = db.prepare(`DELETE FROM thread_groups WHERE id = ?`);
+  const upsertGroupMember = db.prepare(
+    `INSERT INTO thread_group_members (thread_id, group_id, added_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         group_id = excluded.group_id,
+         added_at = excluded.added_at`,
+  );
+  const insertGroupMemberIfAbsent = db.prepare(
+    `INSERT OR IGNORE INTO thread_group_members (thread_id, group_id, added_at)
+       VALUES (?, ?, ?)`,
+  );
+  const deleteGroupMember = db.prepare(`DELETE FROM thread_group_members WHERE thread_id = ?`);
+
+  const readAllGroups = (): ThreadGroupRecord[] => {
+    const groups = selectGroups.all() as ThreadGroupDbRow[];
+    if (groups.length === 0) return [];
+    const membersByGroup = new Map<string, string[]>();
+    for (const member of selectAllGroupMembers.all() as ThreadGroupMemberDbRow[]) {
+      const list = membersByGroup.get(member.group_id);
+      if (list) list.push(member.thread_id);
+      else membersByGroup.set(member.group_id, [member.thread_id]);
+    }
+    return groups.map((row) => ({
+      id: row.id,
+      name: row.name,
+      icon: normalizeGroupIcon(row.icon),
+      collapsed: row.collapsed !== 0,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      threadIds: membersByGroup.get(row.id) ?? [],
+    }));
+  };
+
   const clear = (threadId: string): void => {
     if (deleteSnooze.run(threadId).changes > 0) {
       bb.rpc.experimental_invalidate([GTD_TAGS.lifecycle]);
+    }
+    if (deleteAutoSettle.run(threadId).changes > 0) {
+      bb.rpc.experimental_invalidate([GTD_TAGS.autoSettle]);
+    }
+    if (deleteGroupMember.run(threadId).changes > 0) {
+      bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
     }
   };
 
@@ -264,13 +441,145 @@ export default async function plugin(bb: BbPluginApi) {
           bb.rpc.experimental_invalidate([GTD_TAGS.lifecycle]);
           return { ok: true, rows: readAll() };
         }),
+      async listAutoSettle() {
+        return { overrides: readAutoSettleRecord() };
+      },
+      async setAutoSettle({ threadId, behavior }) {
+        if (behavior === "never") {
+          writeAutoSettle.run(threadId, behavior, Date.now());
+        } else {
+          deleteAutoSettle.run(threadId);
+        }
+        bb.rpc.experimental_invalidate([GTD_TAGS.autoSettle]);
+        return { ok: true as const, threadId, behavior };
+      },
+      async listGroups() {
+        return { groups: readAllGroups() };
+      },
+      async createGroup({ name, icon, threadIds }) {
+        const now = Date.now();
+        const id = `grp_${randomUUID().slice(0, 12)}`;
+        const resolvedIcon = normalizeGroupIcon(icon);
+        const uniqueThreads = [...new Set(threadIds ?? [])];
+        db.transaction(() => {
+          insertGroup.run(id, name, resolvedIcon, 0, now, now);
+          for (const threadId of uniqueThreads) {
+            upsertGroupMember.run(threadId, id, now);
+          }
+        })();
+        bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+        const groups = readAllGroups();
+        const group = groups.find((entry) => entry.id === id) ?? {
+          id,
+          name,
+          icon: resolvedIcon,
+          collapsed: false,
+          createdAt: now,
+          updatedAt: now,
+          threadIds: uniqueThreads,
+        };
+        return { group, groups };
+      },
+      async updateGroup({ groupId, name, icon, collapsed }) {
+        const existing = selectGroupById.get(groupId) as ThreadGroupDbRow | undefined;
+        if (existing === undefined) {
+          return { group: null, groups: readAllGroups() };
+        }
+        const now = Date.now();
+        const nextName = name ?? existing.name;
+        const nextIcon =
+          icon !== undefined ? normalizeGroupIcon(icon) : normalizeGroupIcon(existing.icon);
+        const nextCollapsed = collapsed !== undefined ? (collapsed ? 1 : 0) : existing.collapsed;
+        updateGroupStmt.run(nextName, nextIcon, nextCollapsed, now, groupId);
+        bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+        const groups = readAllGroups();
+        return {
+          group: groups.find((entry) => entry.id === groupId) ?? null,
+          groups,
+        };
+      },
+      async deleteGroup({ groupId }) {
+        const deleted = db.transaction(() => {
+          deleteGroupMembersByGroup.run(groupId);
+          return deleteGroupStmt.run(groupId).changes > 0;
+        })();
+        if (deleted) {
+          bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+        }
+        return { ok: deleted, groups: readAllGroups() };
+      },
+      async addThreadsToGroup({ groupId, threadIds }) {
+        const existing = selectGroupById.get(groupId) as ThreadGroupDbRow | undefined;
+        if (existing === undefined) {
+          return { ok: false, groups: readAllGroups() };
+        }
+        const now = Date.now();
+        const uniqueThreads = [...new Set(threadIds)];
+        db.transaction(() => {
+          for (const threadId of uniqueThreads) {
+            upsertGroupMember.run(threadId, groupId, now);
+          }
+          updateGroupStmt.run(
+            existing.name,
+            normalizeGroupIcon(existing.icon),
+            existing.collapsed,
+            now,
+            groupId,
+          );
+        })();
+        bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+        return { ok: true, groups: readAllGroups() };
+      },
+      async removeThreadsFromGroup({ threadIds }) {
+        const uniqueThreads = [...new Set(threadIds)];
+        const removed = db.transaction(() => {
+          let changes = 0;
+          for (const threadId of uniqueThreads) {
+            changes += deleteGroupMember.run(threadId).changes;
+          }
+          return changes > 0;
+        })();
+        if (removed) {
+          bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+        }
+        return { ok: removed, groups: readAllGroups() };
+      },
+      async nextActionThread({ excludeThreadId }) {
+        const [threads, automationIds] = await Promise.all([
+          fetchActiveSweepThreads(bb),
+          automationThreads.read(),
+        ]);
+        const snoozeByThreadId = new Map(readAll().map((row) => [row.threadId, row]));
+        const threadId = selectNextActionThread(threads, {
+          now: Date.now(),
+          snoozeByThreadId,
+          automationIds: new Set(automationIds),
+          ...(excludeThreadId === undefined ? {} : { excludeThreadId }),
+        });
+        return { threadId };
+      },
     },
     {
       experimental_discoverable: true,
       experimental_description:
-        "Snooze and label threads for the GTD Sidebar, an action-oriented sidebar that groups threads by who can act next.",
+        "Snooze, group, auto-settle, and label threads for the GTD Sidebar, an action-oriented sidebar that groups threads by who can act next.",
     },
   );
+
+  // Auto-group newly forked or child threads with their parent when enabled.
+  bb.events.on("thread.created", async ({ thread }) => {
+    const currentSettings = await settings.get();
+    if (!currentSettings.enableThreadGroups) return;
+    const parentId = thread.parentThreadId ?? thread.sourceThreadId;
+    if (!parentId || parentId === thread.id) return;
+    const parentMembership = selectMemberGroup.get(parentId) as { group_id: string } | undefined;
+    if (parentMembership === undefined) return;
+    if (
+      insertGroupMemberIfAbsent.run(thread.id, parentMembership.group_id, Date.now()).changes > 0
+    ) {
+      bb.rpc.experimental_invalidate([GTD_TAGS.groups]);
+    }
+  });
 
   // A deleted thread must not leave a row behind that would park a future
   // thread reusing the id, and stale rows accumulate otherwise.
@@ -282,6 +591,20 @@ export default async function plugin(bb: BbPluginApi) {
     }
     await setAutomation(thread.id, false);
   });
+
+  const autoSettle = createAutoSettleService({
+    bb,
+    readConfig: async () => {
+      const current = await settings.get();
+      return {
+        idleDays: parseAutoSettleIdleDays(current.autoSettleIdleDays),
+        onPrMerge: current.autoSettleOnPrMerge === true,
+      };
+    },
+    readSnoozes: readAll,
+    readAutoSettleOverrides: readAutoSettleMap,
+  });
+  bb.background.service("auto-settle", autoSettle.service);
 
   bb.cli.register(
     defineCli({

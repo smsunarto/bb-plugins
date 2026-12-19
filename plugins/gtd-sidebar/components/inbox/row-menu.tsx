@@ -14,12 +14,15 @@ import { useIosLongPress, type LongPress } from "../../hooks/use-ios-long-press"
 import { openRowContextMenu, RowContextMenu } from "./row-context-menu";
 import { captureSheetOrigin, ThreadActionSheet, type SheetOrigin } from "./thread-action-menu";
 import type { ThreadActionPlan } from "./thread-actions";
+import type { ExtraMenuRow } from "./thread-menu-actions";
 
 /** What the menu needs to act on a row, resolved by the list from a thread id. */
 export interface RowMenuTarget {
   thread: PluginSidebarThread;
   /** The row's GTD lifecycle moves, which lead the menu. */
   plan: ThreadActionPlan;
+  /** Additional GTD menu rows (auto-settle behavior, cross-project group actions). */
+  extraRows?: readonly ExtraMenuRow[];
 }
 
 /** How a row is involved with the menu, which the row draws as a fill. */

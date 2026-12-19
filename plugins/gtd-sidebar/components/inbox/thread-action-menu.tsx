@@ -150,6 +150,7 @@ export function ThreadActionSheet({
                 <ThreadSheetMenu
                   thread={target.thread}
                   plan={target.plan}
+                  extraRows={target.extraRows}
                   requestRename={() => rename.startEditingFromMenu(close)}
                   onClose={close}
                   nearestLast={side === "above"}

@@ -48,15 +48,22 @@ export function rowsKey(shelf: InboxShelf, projectId: string | null): string {
  */
 function drawnGroups(groups: readonly ProjectGroup[], grouped: boolean): readonly ProjectGroup[] {
   if (grouped) return groups;
-  const flat = groups.filter((group) => group.shelved !== true);
+  const custom = groups.filter((group) => group.customGroup !== undefined);
+  const flat = groups.filter((group) => group.shelved !== true && group.customGroup === undefined);
+  const flatRows = flat.flatMap((group) => group.rows);
   return [
-    {
-      projectId: "",
-      rows: flat.flatMap((group) => group.rows),
-      families: 0,
-      attention: 0,
-      ungrouped: true,
-    },
+    ...custom,
+    ...(flatRows.length > 0 || custom.length === 0
+      ? [
+          {
+            projectId: "",
+            rows: flatRows,
+            families: 0,
+            attention: 0,
+            ungrouped: true,
+          },
+        ]
+      : []),
     ...groups.filter((group) => group.shelved === true),
   ];
 }

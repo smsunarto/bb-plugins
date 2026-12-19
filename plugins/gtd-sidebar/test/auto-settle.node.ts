@@ -1,0 +1,519 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import {
+  createAutoSettleService,
+  evaluateAutoSettleCandidates,
+  hasLandedTitleMarker,
+  parseAutoSettleIdleDays,
+  type SweepThread,
+} from "../lib/auto-settle.ts";
+import { withGtdPlugin } from "./helpers.ts";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): SweepThread {
+  return {
+    id,
+    title: `Thread ${id}`,
+    parentThreadId: null,
+    originKind: null,
+    originPluginId: null,
+    pinnedAt: null,
+    archivedAt: null,
+    deletedAt: null,
+    visibility: "visible",
+    status: "idle",
+    runtimeDisplayStatus: "idle",
+    queuedWork: "none",
+    hasPendingInteraction: false,
+    isWorkingActivity: false,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    latestAttentionAt: 1_000,
+    statusChangedAt: 1_000,
+    ...overrides,
+  };
+}
+
+describe("auto-settle pure rules", () => {
+  it("parses idle days from strings and numbers, treating 0 or invalid as disabled", () => {
+    assert.equal(parseAutoSettleIdleDays("7"), 7);
+    assert.equal(parseAutoSettleIdleDays(14), 14);
+    assert.equal(parseAutoSettleIdleDays(" 3.5 "), 3.5);
+    assert.equal(parseAutoSettleIdleDays("0"), 0);
+    assert.equal(parseAutoSettleIdleDays("-2"), 0);
+    assert.equal(parseAutoSettleIdleDays(""), 0);
+    assert.equal(parseAutoSettleIdleDays("abc"), 0);
+    assert.equal(parseAutoSettleIdleDays(null), 0);
+  });
+
+  it("detects landed rocket title marker", () => {
+    assert.equal(hasLandedTitleMarker("🚀 Fix login bug"), true);
+    assert.equal(hasLandedTitleMarker("  🚀 Shipped"), true);
+    assert.equal(hasLandedTitleMarker("Fix login bug"), false);
+    assert.equal(hasLandedTitleMarker(null), false);
+  });
+
+  it("settles idle and PR-merged threads while respecting every safety guard", () => {
+    const now = 100 * DAY_MS;
+    const oldTs = now - 10 * DAY_MS;
+    const recentTs = now - 1 * DAY_MS;
+
+    const threads: SweepThread[] = [
+      // Eligible: idle > 7 days
+      makeSweepThread("thr_idle_old", {
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Eligible: recent but PR merged via source-control
+      makeSweepThread("thr_pr_merged", {
+        updatedAt: recentTs,
+        latestAttentionAt: recentTs,
+        statusChangedAt: recentTs,
+      }),
+      // Eligible: recent with 🚀 landed title marker
+      makeSweepThread("thr_rocket", {
+        title: "🚀 Landed PR",
+        updatedAt: recentTs,
+        latestAttentionAt: recentTs,
+        statusChangedAt: recentTs,
+      }),
+      // Ineligible: recent and not merged
+      makeSweepThread("thr_recent", {
+        updatedAt: recentTs,
+        latestAttentionAt: recentTs,
+        statusChangedAt: recentTs,
+      }),
+      // Guard: pinned
+      makeSweepThread("thr_pinned", {
+        pinnedAt: oldTs,
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: working status
+      makeSweepThread("thr_working", {
+        status: "active",
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: background workflow activity
+      makeSweepThread("thr_bg_work", {
+        isWorkingActivity: true,
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: pending user interaction / approval
+      makeSweepThread("thr_pending_input", {
+        hasPendingInteraction: true,
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: long-lived Captain root
+      makeSweepThread("thr_captain", {
+        originPluginId: "captain",
+        parentThreadId: null,
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: snoozed
+      makeSweepThread("thr_snoozed", {
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: watching a PR
+      makeSweepThread("thr_watching_pr", {
+        title: "🚀 Watching follow-up PR",
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: per-thread opt-out (never)
+      makeSweepThread("thr_opt_out", {
+        title: "🚀 Keep open",
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      // Guard: parent of an ineligible (working) child
+      makeSweepThread("thr_parent_blocked", {
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+      makeSweepThread("thr_child_working", {
+        parentThreadId: "thr_parent_blocked",
+        status: "active",
+        updatedAt: oldTs,
+        latestAttentionAt: oldTs,
+        statusChangedAt: oldTs,
+      }),
+    ];
+
+    const candidates = evaluateAutoSettleCandidates(
+      threads,
+      { idleDays: 7, onPrMerge: true },
+      {
+        now,
+        snoozeByThreadId: new Map([
+          [
+            "thr_snoozed",
+            { threadId: "thr_snoozed", snoozedAt: oldTs, snoozedUntil: now + DAY_MS },
+          ],
+        ]),
+        autoSettleBehaviorByThreadId: new Map([["thr_opt_out", "never"]]),
+        watchingPrThreadIds: new Set(["thr_watching_pr"]),
+        mergedPrThreadIds: new Set(["thr_pr_merged"]),
+      },
+    );
+
+    assert.deepEqual(candidates, [
+      { threadId: "thr_idle_old", reason: "idle" },
+      { threadId: "thr_pr_merged", reason: "pr-merged" },
+      { threadId: "thr_rocket", reason: "pr-merged" },
+    ]);
+  });
+
+  it("disables idle auto-settle when idleDays is 0 while still allowing PR merge", () => {
+    const now = 100 * DAY_MS;
+    const oldTs = now - 30 * DAY_MS;
+    const candidates = evaluateAutoSettleCandidates(
+      [
+        makeSweepThread("thr_idle", { updatedAt: oldTs, latestAttentionAt: oldTs }),
+        makeSweepThread("thr_merged", { updatedAt: now, latestAttentionAt: now }),
+      ],
+      { idleDays: 0, onPrMerge: true },
+      {
+        now,
+        snoozeByThreadId: new Map(),
+        autoSettleBehaviorByThreadId: new Map(),
+        watchingPrThreadIds: new Set(),
+        mergedPrThreadIds: new Set(["thr_merged"]),
+      },
+    );
+    assert.deepEqual(candidates, [{ threadId: "thr_merged", reason: "pr-merged" }]);
+  });
+});
+
+describe("auto-settle server RPCs, settings, sweep service, and nextActionThread", () => {
+  it("registers settings defaults and auto-settle background service", async () => {
+    await withGtdPlugin(async ({ harness }) => {
+      const descriptors = harness.inspection.registrations.settingsDescriptors;
+      assert.equal(descriptors.autoSettleIdleDays?.default, "7");
+      assert.equal(descriptors.autoSettleOnPrMerge?.default, true);
+      assert.equal(descriptors.enableThreadGroups?.default, true);
+      assert.equal(
+        harness.inspection.registrations.services.some((s) => s.name === "auto-settle"),
+        true,
+      );
+    });
+  });
+
+  it("persists per-thread autoSettleBehavior overrides, invalidates cache, and cleans up on delete", async () => {
+    await withGtdPlugin(async ({ harness }) => {
+      assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
+
+      const setNever = await harness.behavior.callRpc("setAutoSettle", {
+        threadId: "thr_a",
+        behavior: "never",
+      });
+      assert.deepEqual(setNever, { ok: true, threadId: "thr_a", behavior: "never" });
+      assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), {
+        overrides: { thr_a: "never" },
+      });
+
+      await harness.behavior.callRpc("setAutoSettle", {
+        threadId: "thr_b",
+        behavior: "never",
+      });
+
+      // Reset thr_a to default removes it.
+      await harness.behavior.callRpc("setAutoSettle", {
+        threadId: "thr_a",
+        behavior: "default",
+      });
+      assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), {
+        overrides: { thr_b: "never" },
+      });
+
+      // Deleting thr_b cleans up its row.
+      await harness.behavior.emitThreadEvent("thread.deleted", {
+        thread: makeThreadResponse({ id: "thr_b" }),
+      });
+      assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
+      assert.ok(
+        harness.inspection.experimental_rpcInvalidations.some(
+          (tags) => tags !== null && tags.includes("autoSettle"),
+        ),
+      );
+    });
+  });
+
+  it("runs a bounded sweep against source-control RPCs and disposes cleanly on abort", async () => {
+    const now = 50 * DAY_MS;
+    const oldTs = now - 10 * DAY_MS;
+    const recentTs = now - 60_000;
+    const archived: string[] = [];
+
+    await withGtdPlugin(
+      {
+        sdk: {
+          plugins: {
+            list: async () => ({
+              plugins: [{ id: "source-control", enabled: true, status: "running" }],
+            }),
+            callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
+              const keys = (input as { keys: string[] }).keys;
+              if (method === "prWatches") {
+                return Object.fromEntries(
+                  keys.map((id) => [
+                    id,
+                    { watches: id === "thr_watched" ? [{ ended: false }] : [] },
+                  ]),
+                );
+              }
+              if (method === "statusForThread") {
+                return Object.fromEntries(
+                  keys.map((id) => [
+                    id,
+                    id === "thr_merged"
+                      ? { state: "change", pullRequest: { state: "merged" } }
+                      : { state: "none" },
+                  ]),
+                );
+              }
+              throw new Error(`Unexpected RPC ${method}`);
+            },
+          },
+          threads: {
+            sidebarPage: async () => ({
+              nextCursor: null,
+              threads: [
+                {
+                  ...makeThreadResponse({
+                    id: "thr_idle",
+                    updatedAt: oldTs,
+                    latestAttentionAt: oldTs,
+                  }),
+                  activity: {
+                    activeBackgroundAgentCount: 0,
+                    activeBackgroundCommandCount: 0,
+                    activePlanModeCount: 0,
+                    activeWorkflowCount: 0,
+                  },
+                  hasPendingInteraction: false,
+                  queuedWork: "none",
+                  statusChangedAt: oldTs,
+                },
+                {
+                  ...makeThreadResponse({
+                    id: "thr_merged",
+                    updatedAt: recentTs,
+                    latestAttentionAt: recentTs,
+                  }),
+                  activity: {
+                    activeBackgroundAgentCount: 0,
+                    activeBackgroundCommandCount: 0,
+                    activePlanModeCount: 0,
+                    activeWorkflowCount: 0,
+                  },
+                  hasPendingInteraction: false,
+                  queuedWork: "none",
+                  statusChangedAt: recentTs,
+                },
+                {
+                  ...makeThreadResponse({
+                    id: "thr_watched",
+                    title: "🚀 Watched PR",
+                    updatedAt: oldTs,
+                    latestAttentionAt: oldTs,
+                  }),
+                  activity: {
+                    activeBackgroundAgentCount: 0,
+                    activeBackgroundCommandCount: 0,
+                    activePlanModeCount: 0,
+                    activeWorkflowCount: 0,
+                  },
+                  hasPendingInteraction: false,
+                  queuedWork: "none",
+                  statusChangedAt: oldTs,
+                },
+              ],
+            }),
+            archive: async ({ threadId }: { threadId: string }) => {
+              archived.push(threadId);
+              return { ok: true, archivedThreadIds: [threadId] };
+            },
+          },
+        },
+      },
+      async ({ bb }) => {
+        const svc = createAutoSettleService({
+          bb,
+          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
+          readSnoozes: () => [],
+          readAutoSettleOverrides: () => new Map(),
+          now: () => now,
+          initialDelayMs: 60_000,
+          intervalMs: 60_000,
+        });
+
+        const result = await svc.sweep();
+        assert.equal(result.skippedDueToWatchReadFailure, false);
+        assert.deepEqual(archived, ["thr_idle", "thr_merged"]);
+
+        // Background service starts and resolves cleanly on abort.
+        const controller = new AbortController();
+        const running = svc.service.start(controller.signal);
+        controller.abort();
+        await running;
+      },
+    );
+  });
+
+  it("fails closed when source-control is running but prWatches throws", async () => {
+    const now = 50 * DAY_MS;
+    const oldTs = now - 10 * DAY_MS;
+    const archived: string[] = [];
+
+    await withGtdPlugin(
+      {
+        sdk: {
+          plugins: {
+            list: async () => ({
+              plugins: [{ id: "source-control", enabled: true, status: "running" }],
+            }),
+            callRpc: async () => {
+              throw new Error("timeout");
+            },
+          },
+          threads: {
+            sidebarPage: async () => ({
+              nextCursor: null,
+              threads: [
+                {
+                  ...makeThreadResponse({
+                    id: "thr_old",
+                    updatedAt: oldTs,
+                    latestAttentionAt: oldTs,
+                  }),
+                  activity: {
+                    activeBackgroundAgentCount: 0,
+                    activeBackgroundCommandCount: 0,
+                    activePlanModeCount: 0,
+                    activeWorkflowCount: 0,
+                  },
+                  hasPendingInteraction: false,
+                  queuedWork: "none",
+                  statusChangedAt: oldTs,
+                },
+              ],
+            }),
+            archive: async ({ threadId }: { threadId: string }) => {
+              archived.push(threadId);
+              return { ok: true, archivedThreadIds: [threadId] };
+            },
+          },
+        },
+      },
+      async ({ bb }) => {
+        const svc = createAutoSettleService({
+          bb,
+          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
+          readSnoozes: () => [],
+          readAutoSettleOverrides: () => new Map(),
+          now: () => now,
+        });
+        const result = await svc.sweep();
+        assert.equal(result.skippedDueToWatchReadFailure, true);
+        assert.deepEqual(archived, []);
+      },
+    );
+  });
+
+  it("exposes nextActionThread RPC returning the next visible Next Action thread", async () => {
+    const base = {
+      activity: {
+        activeBackgroundAgentCount: 0,
+        activeBackgroundCommandCount: 0,
+        activePlanModeCount: 0,
+        activeWorkflowCount: 0,
+      },
+      hasPendingInteraction: false,
+      queuedWork: "none" as const,
+      statusChangedAt: 100,
+    };
+
+    await withGtdPlugin(
+      {
+        sdk: {
+          threads: {
+            sidebarPage: async () => ({
+              nextCursor: null,
+              threads: [
+                // Pinned: excluded from Next Action
+                {
+                  ...makeThreadResponse({ id: "thr_pinned", pinnedAt: 10, latestAttentionAt: 500 }),
+                  ...base,
+                },
+                // Working: in Waiting, not Next Action
+                {
+                  ...makeThreadResponse({
+                    id: "thr_working",
+                    status: "active",
+                    latestAttentionAt: 450,
+                  }),
+                  ...base,
+                },
+                // Next Action #1 (newest)
+                { ...makeThreadResponse({ id: "thr_na_1", latestAttentionAt: 400 }), ...base },
+                // Next Action #2
+                { ...makeThreadResponse({ id: "thr_na_2", latestAttentionAt: 300 }), ...base },
+                // Next Action #3 (working but awaiting user input -> Next Action!)
+                {
+                  ...makeThreadResponse({
+                    id: "thr_na_3",
+                    status: "active",
+                    latestAttentionAt: 200,
+                  }),
+                  ...base,
+                  hasPendingInteraction: true,
+                },
+              ],
+            }),
+          },
+        },
+      },
+      async ({ harness }) => {
+        assert.deepEqual(await harness.behavior.callRpc("nextActionThread", {}), {
+          threadId: "thr_na_1",
+        });
+        assert.deepEqual(
+          await harness.behavior.callRpc("nextActionThread", { excludeThreadId: "thr_na_1" }),
+          { threadId: "thr_na_2" },
+        );
+        assert.deepEqual(
+          await harness.behavior.callRpc("nextActionThread", { excludeThreadId: "thr_na_2" }),
+          { threadId: "thr_na_3" },
+        );
+        // Last item falls back to previous so caller leaves it.
+        assert.deepEqual(
+          await harness.behavior.callRpc("nextActionThread", { excludeThreadId: "thr_na_3" }),
+          { threadId: "thr_na_2" },
+        );
+        // Absent exclude returns the first Next Action thread.
+        assert.deepEqual(
+          await harness.behavior.callRpc("nextActionThread", { excludeThreadId: "thr_other" }),
+          { threadId: "thr_na_1" },
+        );
+      },
+    );
+  });
+});

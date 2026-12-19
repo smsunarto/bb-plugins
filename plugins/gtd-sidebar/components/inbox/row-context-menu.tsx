@@ -43,6 +43,7 @@ function RowContextMenuSurface({ target }: { target: RowMenuTarget }) {
       <ThreadContextMenuItems
         thread={target.thread}
         plan={target.plan}
+        extraRows={target.extraRows}
         requestRename={() => rename.startEditingFromMenu()}
       />
     </MenuSurface>

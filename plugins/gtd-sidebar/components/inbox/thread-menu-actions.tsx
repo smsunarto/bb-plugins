@@ -13,12 +13,24 @@ import {
   ContextMenuSub,
   ContextMenuSubTrigger,
 } from "@bb-plugins/ui/context-menu";
-import { Icon } from "../hugeicon";
+import { Icon, type IconName } from "../hugeicon";
 import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { ARCHIVE_ACTION_KEY, SHEET_HIDDEN_ACTION_KEYS } from "../../lib/thread-action-target";
 import type { ThreadActionPlan } from "./thread-actions";
 import { MenuSeparator, MenuSubSurface } from "./menu-surface";
+
+/** Extra GTD-owned menu rows (auto-settle opt-out, thread groups) rendered in both menus. */
+export interface ExtraMenuRow {
+  key: string;
+  label: string;
+  detail?: string;
+  icon: IconName;
+  destructive?: boolean;
+  disabled?: boolean;
+  choices?: PluginThreadActionChoices;
+  run(value?: string): void;
+}
 
 /** One menu row, from the GTD plan or from bb's thread action registry. */
 interface MenuRow {
@@ -46,18 +58,21 @@ interface MenuRow {
 function useThreadMenuGroups(
   thread: PluginSidebarThread,
   plan: ThreadActionPlan,
+  extraRows: readonly ExtraMenuRow[] | undefined,
   requestRename: () => void,
 ): MenuRow[][] {
   const entries = useThreadActions({ id: thread.id }, { requestRename });
-  return menuGroups(plan, entries);
+  return menuGroups(plan, extraRows, entries);
 }
 
 /**
- * The GTD moves as the first group, then the registry's entries in its menu
- * order, a new group wherever the registry's group changes.
+ * The GTD moves as the first group, optional GTD workflow rows next, then the
+ * registry's entries in its menu order, a new group wherever the registry's
+ * group changes.
  */
 function menuGroups(
   plan: ThreadActionPlan,
+  extraRows: readonly ExtraMenuRow[] | undefined,
   entries: readonly PluginThreadActionEntry[],
 ): MenuRow[][] {
   const groups: MenuRow[][] = [];
@@ -72,6 +87,20 @@ function menuGroups(
           ? {}
           : { disabled: true, detail: action.disabledReason }),
         run: action.execute,
+      })),
+    );
+  }
+  if (extraRows && extraRows.length > 0) {
+    groups.push(
+      extraRows.map((extra) => ({
+        key: extra.key,
+        label: extra.label,
+        ...(extra.detail === undefined ? {} : { detail: extra.detail }),
+        icon: <Icon name={extra.icon} className="size-full" />,
+        ...(extra.destructive === undefined ? {} : { destructive: extra.destructive }),
+        ...(extra.disabled === undefined ? {} : { disabled: extra.disabled }),
+        ...(extra.choices === undefined ? {} : { choices: extra.choices }),
+        run: extra.run,
       })),
     );
   }
@@ -141,13 +170,15 @@ const SUB_TRIGGER_DISABLED_CLASS = "data-[disabled]:pointer-events-none data-[di
 export function ThreadContextMenuItems({
   thread,
   plan,
+  extraRows,
   requestRename,
 }: {
   thread: PluginSidebarThread;
   plan: ThreadActionPlan;
+  extraRows?: readonly ExtraMenuRow[];
   requestRename: () => void;
 }) {
-  const groups = useThreadMenuGroups(thread, plan, requestRename);
+  const groups = useThreadMenuGroups(thread, plan, extraRows, requestRename);
   return groups.map((group, index) => (
     <Fragment key={group[0]!.key}>
       {index > 0 && <MenuSeparator />}
@@ -237,18 +268,20 @@ const SHEET_ICON_CLASS = "flex size-[20px] shrink-0 items-center justify-center"
 export function ThreadSheetMenu({
   thread,
   plan,
+  extraRows,
   requestRename,
   onClose,
   nearestLast = false,
 }: {
   thread: PluginSidebarThread;
   plan: ThreadActionPlan;
+  extraRows?: readonly ExtraMenuRow[];
   requestRename: () => void;
   nearestLast?: boolean;
   /** Closes the sheet once an action or a choice has run. */
   onClose: () => void;
 }) {
-  const rows = useThreadMenuGroups(thread, plan, requestRename)
+  const rows = useThreadMenuGroups(thread, plan, extraRows, requestRename)
     .flat()
     .filter((row) => !SHEET_HIDDEN_ACTION_KEYS.has(row.key));
   const ordered = nearestLast ? [...rows].reverse() : rows;

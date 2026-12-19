@@ -1,4 +1,4 @@
-import { memo, type PointerEvent, type ReactNode } from "react";
+import { memo, useRef, type PointerEvent, type ReactNode } from "react";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../hugeicon";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -13,7 +13,9 @@ import {
 import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
 import { FadingText, HostLead } from "./thread-details";
 import { snoozeWakeLabel } from "../../lib/lifecycle";
+import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
+import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import {
   ThreadRowFrame,
   threadRowBaseClass,
@@ -71,6 +73,7 @@ const SlimRowBody = memo(function SlimRowBody({
 }) {
   const baseRowState = useThreadRowState(thread, thread, isUnread);
   const settleWait = useSettleWait(thread.id);
+  const batchSelected = useDragBatchSelected(thread.id);
   const { title, rename, menuState, shortcut, statusId, unreadId } = baseRowState;
   // A snoozed row keeps its wake time in the slot even while unread, so the
   // title carries the unread signal and the link names both.
@@ -131,6 +134,9 @@ const SlimRowBody = memo(function SlimRowBody({
       className={rowClassName}
       anchorClassName={isCompactViewport ? undefined : "rounded-lg"}
       onSplitPointerDown={onSplitPointerDown}
+      containerProps={{
+        "data-gtd-batch-selected": batchSelected ?? undefined,
+      }}
     >
       <HostLead host={thread.host} isCaptain={isCaptain} />
       {rename.isEditing ? (
@@ -157,6 +163,8 @@ const SlimRowBody = memo(function SlimRowBody({
         </span>
       )}
       <SlimRowStatus
+        threadId={thread.id}
+        shelf={shelf}
         statusId={statusId}
         status={status}
         restoreAction={restoreAction}
@@ -187,17 +195,22 @@ function SlimRowStatusLabel({
 }
 
 function SlimRowStatus({
+  threadId,
+  shelf,
   statusId,
   status,
   restoreAction,
   isCompactViewport,
 }: {
+  threadId: string;
+  shelf: "snoozed" | "settled";
   /** The status's id, which the row's link names as its description. */
   statusId: string;
   status: ReactNode;
   restoreAction: ThreadAction | undefined;
   isCompactViewport: boolean;
 }) {
+  const dragKind: DragBatchActionKind = shelf === "snoozed" ? "wake" : "unsettle";
   return (
     <>
       <span
@@ -217,24 +230,40 @@ function SlimRowStatus({
           {status}
         </span>
         {!isCompactViewport && restoreAction !== undefined ? (
-          <RestoreButton action={restoreAction} isCompactViewport={false} />
+          <RestoreButton
+            threadId={threadId}
+            dragKind={dragKind}
+            action={restoreAction}
+            isCompactViewport={false}
+          />
         ) : null}
       </span>
       {isCompactViewport && restoreAction !== undefined ? (
-        <RestoreButton action={restoreAction} isCompactViewport />
+        <RestoreButton
+          threadId={threadId}
+          dragKind={dragKind}
+          action={restoreAction}
+          isCompactViewport
+        />
       ) : null}
     </>
   );
 }
 
 function RestoreButton({
+  threadId,
+  dragKind,
   action,
   isCompactViewport,
 }: {
+  threadId: string;
+  dragKind: DragBatchActionKind;
   action: ThreadAction;
   isCompactViewport: boolean;
 }) {
   const isCoarsePointer = usePointerCoarse();
+  const startDragBatch = useStartDragBatch();
+  const pointerHandled = useRef(false);
   const waiting = action.disabledReason !== undefined;
   // aria-disabled, not `disabled`: the button keeps its focus and tooltip,
   // which says why it waits.
@@ -243,10 +272,20 @@ function RestoreButton({
       type="button"
       aria-label={action.label}
       aria-disabled={waiting || undefined}
-      onPointerDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        if (isCompactViewport || waiting || event.button > 0) return;
+        if (startDragBatch?.(dragKind, threadId, event)) {
+          pointerHandled.current = true;
+        }
+      }}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (pointerHandled.current) {
+          pointerHandled.current = false;
+          return;
+        }
         if (!waiting) action.execute();
       }}
       className={cn(

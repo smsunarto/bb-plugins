@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useMemo,
+  useRef,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -26,7 +27,9 @@ import {
 import { STATUS_SLOT_CLASS, StatusOrTime } from "./status-slot";
 import { FadingText, HostLead } from "./thread-details";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
+import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
+import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
   ThreadRowFrame,
@@ -150,6 +153,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
 }) {
   const rowState = useThreadRowState(thread, statusThread, isUnread);
   const settleWait = useSettleWait(thread.id);
+  const batchSelected = useDragBatchSelected(thread.id);
   const { title: titleText, rename, menuState, shortcut, statusId } = rowState;
   // A Captain stays open (lib/long-lived), so its row offers no Snooze or
   // Settle at all; the right-click menu still lists them, disabled with why.
@@ -242,6 +246,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
           isFocusedInSplit === undefined ? undefined : String(isFocusedInSplit),
         "data-dragging": nestIsDragging ? "true" : undefined,
         "data-drop-target": nestIsOver ? "true" : undefined,
+        "data-gtd-batch-selected": batchSelected ?? undefined,
       }}
       treeNav={{
         parentId,
@@ -272,6 +277,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
           />
         ) : (
           <DesktopThreadSummary
+            threadId={thread.id}
             title={title}
             metadata={metadata}
             thread={statusThread}
@@ -399,6 +405,7 @@ function MobileThreadSummary({
 }
 
 function DesktopThreadSummary({
+  threadId,
   title,
   metadata,
   thread,
@@ -411,6 +418,7 @@ function DesktopThreadSummary({
   needsYou,
   statusId,
 }: {
+  threadId: string;
   title: ReactNode;
   /** Other plugins' row badges, drawn after the title. */
   metadata: ReactNode;
@@ -454,6 +462,7 @@ function DesktopThreadSummary({
               disabled={settleAction.disabledReason !== undefined}
               disabledHint={settleAction.disabledReason}
               onActivate={settleAction.execute}
+              dragBatch={{ kind: "settle", threadId }}
             />
           ) : null}
         </span>
@@ -475,6 +484,7 @@ function ParkButton({
   onActivate,
   disabled = false,
   disabledHint,
+  dragBatch,
 }: {
   label: string;
   icon: IconName;
@@ -482,7 +492,11 @@ function ParkButton({
   disabled?: boolean;
   /** The tooltip while disabled: why the move is unavailable. */
   disabledHint?: string;
+  /** When set, pressing starts a contiguous drag-select gesture and commits on release. */
+  dragBatch?: { kind: DragBatchActionKind; threadId: string };
 }) {
+  const startDragBatch = useStartDragBatch();
+  const pointerHandled = useRef(false);
   // aria-disabled, not `disabled`: a disabled button takes no pointer or
   // focus, so its hint could never say why it is unavailable.
   return (
@@ -496,12 +510,22 @@ function ParkButton({
             if (event.button > 0) return;
             event.preventDefault();
             event.stopPropagation();
-            if (!disabled) onActivate();
+            if (disabled) return;
+            if (dragBatch && startDragBatch?.(dragBatch.kind, dragBatch.threadId, event)) {
+              pointerHandled.current = true;
+              return;
+            }
+            pointerHandled.current = true;
+            onActivate();
           }}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (!disabled && event.detail === 0) onActivate();
+            if (pointerHandled.current) {
+              pointerHandled.current = false;
+              return;
+            }
+            if (!disabled) onActivate();
           }}
           className="flex size-6 items-center justify-center rounded text-muted-foreground hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >

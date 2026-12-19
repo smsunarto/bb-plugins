@@ -2,6 +2,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { arrayMove } from "@dnd-kit/sortable";
 import type { InboxShelf, InboxThreadNode, VisibleInboxRow } from "./inbox-tree.ts";
 import { isLongLivedThread } from "./long-lived.ts";
+import type { CustomGroupMeta } from "./thread-groups.ts";
 
 export interface ProjectGroup {
   projectId: string;
@@ -17,28 +18,33 @@ export interface ProjectGroup {
    * under their own header whether or not the list groups by project.
    */
   shelved?: boolean;
+  /** Present for a user-created cross-project thread group. */
+  customGroup?: CustomGroupMeta;
 }
 
 /** The Shelved group's id in its shelf; never a bb project id, which starts `proj_`. */
 export const SHELVED_GROUP_ID = "shelved";
 
-/** True for a group under a project's own header: neither drawn flat nor the Shelved group. */
+/** True for a group under a project's own header: neither drawn flat, custom, nor Shelved. */
 export function isProjectGroup(group: ProjectGroup): boolean {
-  return group.ungrouped !== true && group.shelved !== true;
+  return group.ungrouped !== true && group.shelved !== true && group.customGroup === undefined;
 }
 
-/** A shelf's groups drawn flat: every row but the Shelved group's, and that group. */
+/** A shelf's groups drawn flat: custom groups keep their headers, remaining rows flatten ahead of Shelved. */
 export function splitShelvedGroup(groups: readonly ProjectGroup[]): {
+  custom: ProjectGroup[];
   flat: VisibleInboxRow[];
   shelved: ProjectGroup | undefined;
 } {
+  const custom: ProjectGroup[] = [];
   const flat: VisibleInboxRow[] = [];
   let shelved: ProjectGroup | undefined;
   for (const group of groups) {
-    if (group.shelved === true) shelved = group;
+    if (group.customGroup !== undefined) custom.push(group);
+    else if (group.shelved === true) shelved = group;
     else flat.push(...group.rows);
   }
-  return { flat, shelved };
+  return { custom, flat, shelved };
 }
 
 /**
@@ -339,7 +345,13 @@ export function settleProjectOrderDrop(
 }
 
 export function groupCollapseKey(shelf: InboxShelf, projectId: string): string {
-  return `${shelf} ${projectId}`;
+  return `${shelf}\0${projectId}`;
+}
+
+/** Extracts the project or custom group id from a `groupCollapseKey`. */
+export function groupIdFromCollapseKey(key: string): string | null {
+  const sep = key.indexOf("\0");
+  return sep === -1 ? null : key.slice(sep + 1);
 }
 
 /**
