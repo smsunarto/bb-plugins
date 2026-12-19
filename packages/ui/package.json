@@ -19,18 +19,15 @@
     "./banner-hover": "./src/banner-hover.ts",
     "./breadcrumb": "./src/breadcrumb.tsx",
     "./button": "./src/button.tsx",
-    "./button-group": "./src/button-group.tsx",
     "./card": "./src/card.tsx",
     "./checkbox": "./src/checkbox.tsx",
     "./chrome-style-tokens": "./src/chrome-style-tokens.ts",
     "./coarse-pointer-sizing": "./src/coarse-pointer-sizing.ts",
     "./collapsible": "./src/collapsible.tsx",
-    "./command": "./src/command.tsx",
     "./compact-long-press-menu": "./src/compact-long-press-menu.tsx",
     "./context-menu": "./src/context-menu.tsx",
     "./delayed-loading": "./src/delayed-loading.tsx",
     "./dialog": "./src/dialog.tsx",
-    "./drawer": "./src/drawer.tsx",
     "./dropdown-menu": "./src/dropdown-menu.tsx",
     "./empty": "./src/empty.tsx",
     "./empty-state": "./src/empty-state.tsx",
@@ -48,15 +45,12 @@
     "./lib/native-shell": "./src/lib/native-shell.ts",
     "./lib/portal-scope": "./src/lib/portal-scope.ts",
     "./lib/shared-resize-observer": "./src/lib/shared-resize-observer.ts",
-    "./menu-item-hover": "./src/menu-item-hover.tsx",
-    "./motion": "./src/motion.ts",
     "./overlay-anchor": "./src/overlay-anchor.ts",
     "./overlay-trigger": "./src/overlay-trigger.ts",
     "./pill": "./src/pill.tsx",
     "./popover": "./src/popover.tsx",
     "./progress": "./src/progress.tsx",
     "./radio-group": "./src/radio-group.tsx",
-    "./resource/toolbar": "./src/resource/toolbar.tsx",
     "./responsive-overlay": "./src/responsive-overlay.tsx",
     "./select": "./src/select.tsx",
     "./separator": "./src/separator.tsx",
@@ -104,10 +98,8 @@
     "@radix-ui/react-toggle": ">=1",
     "@radix-ui/react-toggle-group": ">=1",
     "@radix-ui/react-tooltip": ">=1",
-    "cmdk": ">=1",
     "react": ">=19",
-    "react-dom": ">=19",
-    "vaul": ">=1"
+    "react-dom": ">=19"
   },
   "peerDependenciesMeta": {
     "@get-bb/plugin-sdk": {
@@ -164,13 +156,7 @@
     "@radix-ui/react-tooltip": {
       "optional": true
     },
-    "cmdk": {
-      "optional": true
-    },
     "react-dom": {
-      "optional": true
-    },
-    "vaul": {
       "optional": true
     }
   },

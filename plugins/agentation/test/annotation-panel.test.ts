@@ -1,21 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { installDom } from "@bb-plugins/testing";
 import type { AnnotationRouting, StoredAnnotation } from "../lib/afs.ts";
+import { installAgentationDom, makeStoredAnnotation } from "./fixtures.ts";
 
-installDom();
-const jsdomWindow = window as unknown as { Event: typeof Event; CustomEvent: typeof CustomEvent };
-Object.assign(globalThis, { Event: jsdomWindow.Event, CustomEvent: jsdomWindow.CustomEvent });
-window.matchMedia ??= (query: string) =>
-  ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener() {},
-    removeEventListener() {},
-    addListener() {},
-    removeListener() {},
-    dispatchEvent: () => false,
-  }) as MediaQueryList;
+installAgentationDom();
 
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
@@ -25,19 +12,10 @@ const { AnnotationPanel, AnnotationPanelHeader } =
 afterEach(cleanup);
 
 function annotation(overrides: Partial<StoredAnnotation> = {}): StoredAnnotation {
-  return {
-    id: "ann_1",
-    comment: "The Dismissed filter label is clipped",
+  return makeStoredAnnotation({
     element: '<RovingFocusGroupCollectionItemSlot.Slot> <Primitive.span> button "Dismissed"',
     elementPath: "main > div > button:nth-child(3)",
     reactComponents: "<RovingFocusGroupCollectionItemSlot.Slot> <Primitive.span>",
-    timestamp: 1,
-    x: 10,
-    y: 20,
-    sessionId: "ses_1",
-    status: "pending",
-    kind: "feedback",
-    thread: [],
     bb: {
       route: "/projects/proj_1/threads/thr_src",
       routeLabel: "thread thr_src",
@@ -46,12 +24,8 @@ function annotation(overrides: Partial<StoredAnnotation> = {}): StoredAnnotation
       pluginId: "agentation",
       surface: "navPanel",
     },
-    createdAt: "2026-10-23T00:00:00.000Z",
-    updatedAt: "2026-10-23T00:00:00.000Z",
-    resolution: null,
-    seq: 1,
     ...overrides,
-  } as StoredAnnotation;
+  });
 }
 
 function render(rpc: Record<string, (input: unknown) => unknown>) {

@@ -9,6 +9,7 @@ import {
   deleteLocalAnnotation,
   isCurrentRouteRequest,
   recordPushAcknowledgement,
+  sharedRequest,
   shouldRequeueOperation,
   stableAnnotationSignature,
   toolbarTextFieldIsBusy,
@@ -267,4 +268,38 @@ test("refresh requests are serialized and coalesced", async () => {
 
   assert.equal(runs, 2);
   assert.equal(drains, 1);
+});
+
+test("coalesced requests and queues recover cleanly after a failure", async () => {
+  let queueAttempts = 0;
+  let drains = 0;
+  const queue = createCoalescingQueue(
+    async () => {
+      queueAttempts += 1;
+      if (queueAttempts === 1) throw new Error("boom");
+    },
+    () => {
+      drains += 1;
+    },
+  );
+  await assert.rejects(queue.request(), /boom/);
+  assert.equal(drains, 1);
+  await queue.request();
+  assert.equal(queueAttempts, 2);
+  assert.equal(drains, 2);
+
+  let sharedAttempts = 0;
+  await assert.rejects(
+    sharedRequest("recover-key", async () => {
+      sharedAttempts += 1;
+      throw new Error("temporary");
+    }),
+    /temporary/,
+  );
+  const ok = await sharedRequest("recover-key", async () => {
+    sharedAttempts += 1;
+    return "ok";
+  });
+  assert.equal(ok, "ok");
+  assert.equal(sharedAttempts, 2);
 });

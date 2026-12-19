@@ -1,18 +1,14 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { runIsolatedChildTest } from "./fixtures.ts";
 
 // Isolate module mocks in a child process so they never leak to other test files.
-if (!process.env.BB_AGENTATION_STAGED_PERF_CHILD) {
-  test("staged annotations empty-batch draft isolation and narrow observer", () => {
-    const child = spawnSync(process.execPath, ["test", fileURLToPath(import.meta.url)], {
-      env: { ...process.env, BB_AGENTATION_STAGED_PERF_CHILD: "1" },
-      encoding: "utf8",
-      timeout: 20_000,
-    });
-    expect(child.status, child.stderr).toBe(0);
-  });
-} else {
+if (
+  !runIsolatedChildTest(
+    "BB_AGENTATION_STAGED_PERF_CHILD",
+    import.meta.url,
+    "staged annotations empty-batch draft isolation and narrow observer",
+  )
+) {
   const { installDom } = await import("@bb-plugins/testing");
   installDom();
   const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/app");

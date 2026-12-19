@@ -1,20 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Annotation } from "../lib/afs.ts";
 import { usableSourceFile, withoutBundleSource } from "../lib/annotation-hygiene.ts";
+import { makeAnnotation } from "./fixtures.ts";
 
-function annotation(sourceFile?: string): Annotation {
-  return {
-    id: "ann_1",
+function annotation(sourceFile?: string) {
+  return makeAnnotation({
     comment: "…",
     elementPath: "body > button",
     timestamp: 1,
     x: 0,
     y: 0,
-    element: "button",
     ...(sourceFile === undefined ? {} : { sourceFile }),
-  } as Annotation;
+  });
 }
 
 test("a served bundle path is not a source location", () => {

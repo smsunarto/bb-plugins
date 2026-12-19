@@ -1,25 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { installDom } from "@bb-plugins/testing";
 import type { ComposerMention } from "@get-bb/plugin-sdk/app";
 import { createElement, Fragment } from "react";
+import { installAgentationDom, makeStoredAnnotation } from "./fixtures.ts";
 
-installDom();
-// installDom keeps node's Event classes; Radix dispatches its custom events on
-// jsdom nodes, which accept only jsdom's own.
-const jsdomWindow = window as unknown as { Event: typeof Event; CustomEvent: typeof CustomEvent };
-Object.assign(globalThis, { Event: jsdomWindow.Event, CustomEvent: jsdomWindow.CustomEvent });
-// jsdom has no matchMedia; the vendored Popover reads it to pick its layout.
-window.matchMedia ??= (query: string) =>
-  ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener() {},
-    removeEventListener() {},
-    addListener() {},
-    removeListener() {},
-    dispatchEvent: () => false,
-  }) as MediaQueryList;
+installAgentationDom();
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { useComposer } = await import("@get-bb/plugin-sdk/app");
 const { act, cleanup, fireEvent, screen, waitFor } = await import("@testing-library/react");
@@ -44,22 +28,12 @@ const PLUGIN_ID = "agentation";
 const THREAD_ID = "thr_review";
 
 function staged(id: string, comment: string) {
-  return {
+  return makeStoredAnnotation({
     id,
     comment,
     element: "button.save",
     elementPath: "main > button.save",
-    timestamp: 1,
-    sessionId: "ses_1",
-    status: "pending",
-    kind: "feedback",
-    thread: [],
-    bb: { route: "/settings", routeLabel: "Settings", threadId: null, pluginId: null },
-    createdAt: "2026-10-23T00:00:00.000Z",
-    updatedAt: "2026-10-23T00:00:00.000Z",
-    resolution: null,
-    seq: 1,
-  };
+  });
 }
 
 function annotationPill(

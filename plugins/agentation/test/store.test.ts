@@ -3,6 +3,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 
 import type { Annotation, BbContext } from "../lib/afs.ts";
+import { makeAnnotation as annotation } from "./fixtures.ts";
 import {
   appendThreadMessage,
   clearSession,
@@ -36,19 +37,6 @@ function bbContext(overrides: Partial<BbContext> = {}): BbContext {
     routeLabel: "thread thr_abc",
     ...overrides,
   };
-}
-
-function annotation(overrides: Partial<Annotation> = {}): Annotation {
-  return {
-    id: "ann_1",
-    comment: "The label wraps at 320px",
-    elementPath: "body > main > button.cta",
-    timestamp: 1_760_000_000_000,
-    x: 40,
-    y: 200,
-    element: "button",
-    ...overrides,
-  } as Annotation;
 }
 
 function seed(db: Database.Database) {

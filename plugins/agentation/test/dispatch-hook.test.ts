@@ -9,16 +9,8 @@ import {
   makeMessageDispatchHookContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import BetterSqlite from "better-sqlite3";
 
 import plugin from "../server.ts";
-
-// The fake host's `storage.database()` sets a pragma through better-sqlite3's
-// API, which the shared bun:sqlite stand-in does not provide.
-const sqlite = BetterSqlite.prototype as { pragma?: (source: string) => unknown };
-sqlite.pragma ??= function (this: { query(sql: string): { all(): unknown } }, source: string) {
-  return this.query(`PRAGMA ${source}`).all();
-};
 
 async function withStagedAnnotation(
   run: (host: Awaited<ReturnType<typeof loaded>>) => Promise<void>,

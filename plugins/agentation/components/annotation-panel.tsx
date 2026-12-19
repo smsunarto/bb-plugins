@@ -27,9 +27,9 @@ import {
 import { Separator } from "@bb-plugins/ui/separator";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
-import { cn } from "../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import { toggleFeedbackMode } from "../lib/feedback-toggle.ts";
-import { broadcastType, sharedRequest } from "../lib/shared-request.ts";
+import { broadcastType, sharedRequest } from "../lib/toolbar-sync.ts";
 import { annotationPlaceLabel, annotationTargetLabel } from "../lib/staging-display.ts";
 import type { rpcContract } from "../server.ts";
 import type {
