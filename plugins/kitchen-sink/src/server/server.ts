@@ -9,6 +9,7 @@ import { registerRpivTodos } from "./lib/rpiv-todos.ts";
 import { mentionProviders } from "./mentions.ts";
 import { projectScripts, projectScriptsContract } from "./rpc/project-scripts.ts";
 import { saveProjectScript, saveProjectScriptContract } from "./rpc/save-project-script.ts";
+import { registerSideChats } from "./rpc/side-chats.ts";
 
 export const contract = defineRpcContract({
   projectScripts: projectScriptsContract,
@@ -37,4 +38,5 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   }
   registerWorkspaceSignals(bb);
   registerCompletionSound(bb);
+  registerSideChats(bb);
 }

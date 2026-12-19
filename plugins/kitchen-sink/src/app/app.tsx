@@ -17,6 +17,7 @@ import { canShareCommandThread, shareCommandThreadLink } from "./lib/share-threa
 import { AnnotatorOverlay } from "./image-annotator/Annotator.tsx";
 import { mountImageAnnotator } from "./image-annotator/mount.ts";
 import { PromptNavigator } from "./prompt-navigator/prompt-navigator.tsx";
+import { registerSideChatApp } from "./side-chats/register.ts";
 
 export default definePluginApp((app) => {
   // Previous/next prompt arrows under bb's thread outline.
@@ -88,4 +89,5 @@ export default definePluginApp((app) => {
     scopes: ["thread", "new-thread"],
     banners: [{ id: "send-haptic", chrome: "bare", component: SendHaptic }],
   });
+  registerSideChatApp(app);
 });

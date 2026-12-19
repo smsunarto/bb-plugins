@@ -1,0 +1,12 @@
+.ks-side-chat-scroll {
+  scrollbar-width: none;
+}
+
+.ks-side-chat-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.ks-side-chat-slash-token {
+  color: var(--primary);
+  font-weight: 600;
+}
