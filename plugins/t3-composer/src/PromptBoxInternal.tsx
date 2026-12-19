@@ -124,6 +124,8 @@ import {
 } from "./secret-paste/useSecretPaste";
 import { usePromptStashShortcut } from "./prompt-stash/usePromptStashShortcut";
 import { useVoiceActionTransition } from "./useVoiceActionTransition";
+import { useComposerDispatch } from "./background-fire/useComposerDispatch";
+import { FanoutModelBar } from "./multi-model-fanout/FanoutModelBar";
 
 const PROMPTBOX_MIN_HEIGHT = 68;
 const DEFAULT_MENTION_TRIGGER = "@";
@@ -1882,9 +1884,16 @@ export function PromptBoxInternal({
     };
   }, [composer, destination, surface]);
 
+  const submitFanoutIfActiveRef = useRef<() => boolean>(() => false);
   const submitNow = useCallback(
     (shouldBlurAfterSubmit = false) => {
       if (!canPrimarySubmit) return;
+      if (submitFanoutIfActiveRef.current()) {
+        if (shouldBlurAfterSubmit) {
+          blurPromptEditor(editorRef.current);
+        }
+        return;
+      }
       const restoreWhitespace = prepareHandoff();
       dispatchSubmit();
       restoreWhitespace?.();
@@ -1920,6 +1929,20 @@ export function PromptBoxInternal({
     else if (canQueue) queue(blur);
     else submitNow(blur);
   }, [secretPaste, queued, cancel, canQueue, queue, submitNow]);
+
+  const composerDispatch = useComposerDispatch({
+    surface,
+    composer,
+    isRunning,
+    hasModifierSubmit: Boolean(onModifierSubmit),
+    primaryShortcut: primarySubmitAction.shortcut,
+    canPrimarySubmit,
+    canQueue,
+    queued,
+    submitPrompt,
+    focusEditor: focusEnd,
+  });
+  submitFanoutIfActiveRef.current = composerDispatch.submitFanoutIfActive;
 
   useLayoutEffect(() => {
     const baseline = voiceSubmitBaselineRef.current;
@@ -2108,6 +2131,7 @@ export function PromptBoxInternal({
           setHistorySession,
           applyHistoryDraft,
           hasModifierSubmit: Boolean(onModifierSubmit),
+          onDispatchShortcut: composerDispatch.handleDispatchKeyDown,
           submitModifierPrompt,
           submitPrompt,
         },
@@ -2120,6 +2144,7 @@ export function PromptBoxInternal({
       applyHistoryDraft,
       applyTrigger,
       chooseSuggestion,
+      composerDispatch.handleDispatchKeyDown,
       dismissPromptSuggestion,
       dispatchAppCommandKey,
       handleComposerMenuKeyDown,
@@ -2293,6 +2318,7 @@ export function PromptBoxInternal({
               />
             )}
           </ComposerPopupHost>
+          <FanoutModelBar surface={surface} />
           <PromptBoxActionRow
             formRef={formRef}
             surface={surface}

@@ -44,6 +44,7 @@ export interface PromptKeyDownContext {
   setHistorySession: (session: PromptHistorySession | null) => void;
   applyHistoryDraft: (draft: ComposerDraftSnapshot) => void;
   hasModifierSubmit: boolean;
+  onDispatchShortcut?: (event: KeyboardEvent) => boolean;
   submitModifierPrompt: () => void;
   submitPrompt: () => void;
 }
@@ -203,6 +204,7 @@ export function handlePromptEditorKeyDown(
   if (handleEscapeKeyDown(ctx, event)) return true;
   if (handlePromptSuggestionTab(ctx, event)) return true;
   if (handleHistoryKeyDown(ctx, event, canNavigateHistory)) return true;
+  if (ctx.onDispatchShortcut?.(event)) return true;
   if (isModifierSubmitKeyEvent(event)) {
     event.preventDefault();
     if (ctx.hasModifierSubmit) ctx.submitModifierPrompt();

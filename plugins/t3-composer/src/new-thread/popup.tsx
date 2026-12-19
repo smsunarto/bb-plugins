@@ -1,12 +1,9 @@
 import { PopupSelection } from "./overlay";
 import { usePresetPicker } from "./preset-picker";
-import { type RefObject, useEffect, useId, useState } from "react";
+import { type RefObject, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
-  experimental_useRpcMutation as useRpcMutation,
-  useBbNavigate,
-  type NewThreadRequest,
   type ComposerSelection,
 } from "@get-bb/plugin-sdk/app";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
@@ -14,7 +11,8 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
-import { newThreadContract } from "./contract";
+import { NewThreadPopupDispatchContext } from "../background-fire/context";
+import { useNewThreadDispatch } from "../background-fire/useNewThreadDispatch";
 
 // The context rows, attachments and toolbar all change height independently.
 // Measure the natural content inside the scroll region, never the capped drawer.
@@ -49,26 +47,14 @@ export default function Popup({
   close: (restore: boolean) => void;
 }) {
   const titleId = useId();
-  const navigate = useBbNavigate();
-  const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
+  const { submit, error, sending, dispatchContextValue } = useNewThreadDispatch({
+    draftKey,
+    editorRef,
+    close,
+  });
   const { track, picker } = usePresetPicker(sending || closing);
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
-  async function submit(request: NewThreadRequest) {
-    setError(null);
-    setSending(true);
-    try {
-      const result = await start.mutate(request);
-      close(false);
-      navigate.toThread(result.threadId);
-    } catch (cause) {
-      setSending(false);
-      setError(cause instanceof Error ? cause.message : "Could not start the thread.");
-      throw cause;
-    }
-  }
   function dismiss(open: boolean) {
     if (open || sending || closing) return;
     if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
@@ -87,22 +73,24 @@ export default function Popup({
         </p>
       )}
 
-      <PopupSelection.Provider value={track}>
-        <Composer
-          draftKey={draftKey}
-          initialPrompt={initialPrompt}
-          defaultProjectId={seed.projectId}
-          defaultEnvironment={seed.environment}
-          defaultProviderId={seed.providerId}
-          defaultModel={seed.model}
-          defaultReasoningLevel={seed.reasoningLevel}
-          defaultPermissionMode={seed.permissionMode}
-          defaultServiceTier={seed.serviceTier}
-          layout="document"
-          focusRequest={1}
-          onSubmit={submit}
-        />
-      </PopupSelection.Provider>
+      <NewThreadPopupDispatchContext.Provider value={dispatchContextValue}>
+        <PopupSelection.Provider value={track}>
+          <Composer
+            draftKey={draftKey}
+            initialPrompt={initialPrompt}
+            defaultProjectId={seed.projectId}
+            defaultEnvironment={seed.environment}
+            defaultProviderId={seed.providerId}
+            defaultModel={seed.model}
+            defaultReasoningLevel={seed.reasoningLevel}
+            defaultPermissionMode={seed.permissionMode}
+            defaultServiceTier={seed.serviceTier}
+            layout="document"
+            focusRequest={1}
+            onSubmit={submit}
+          />
+        </PopupSelection.Provider>
+      </NewThreadPopupDispatchContext.Provider>
     </>
   );
   const icon = <Icon name="X" className="size-4" />;

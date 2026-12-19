@@ -13,6 +13,8 @@ import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefOb
 import { flushSync } from "react-dom";
 import { applySelection } from "../composer-settings/apply-selection";
 import type { PromptLinkSeed } from "../prompt-links/events";
+import { BackgroundFireToastHost } from "../background-fire/BackgroundFireToast";
+import { clearFanoutTargets } from "../multi-model-fanout/store";
 
 export const PopupSelection = createContext<((selection: ComposerSelection) => void) | null>(null);
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
@@ -149,7 +151,7 @@ export function NewThreadOverlay() {
       });
     }
   }, [request]);
-  if (!request) return null;
+  if (!request) return <BackgroundFireToastHost />;
   const { Popup } = request;
   const seed: ComposerSelection = request.promptLink
     ? {
@@ -159,27 +161,32 @@ export function NewThreadOverlay() {
       }
     : (selection ?? { projectId: request.projectId ?? undefined });
   return (
-    <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
-      <PopupComposer.Provider value={composer}>
-        {/* Keep Dialog from remounting the editor as a drawer on resize. */}
-        <CompactViewportOverrideProvider isCompactViewport={false}>
-          <Popup
-            sheet={request.sheet}
-            draftKey={draftKey}
-            editorRef={editorRef}
-            closing={phase === "closing"}
-            dismiss={() => setPhase("closing")}
-            initialPrompt={request.promptLink?.text}
-            seed={seed}
-            close={(restore) => {
-              const current = composer.current;
-              setSelection(restore && current && !current.isEmpty ? current.selection : null);
-              setRequest(null);
-              if (restore) request.opener?.focus({ preventScroll: true });
-            }}
-          />
-        </CompactViewportOverrideProvider>
-      </PopupComposer.Provider>
-    </PopupEditor.Provider>
+    <>
+      <BackgroundFireToastHost onNavigateThread={() => setRequest(null)} />
+      <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
+        <PopupComposer.Provider value={composer}>
+          {/* Keep Dialog from remounting the editor as a drawer on resize. */}
+          <CompactViewportOverrideProvider isCompactViewport={false}>
+            <Popup
+              sheet={request.sheet}
+              draftKey={draftKey}
+              editorRef={editorRef}
+              closing={phase === "closing"}
+              dismiss={() => setPhase("closing")}
+              initialPrompt={request.promptLink?.text}
+              seed={seed}
+              close={(restore) => {
+                const current = composer.current;
+                const keep = Boolean(restore && current && !current.isEmpty);
+                setSelection(keep ? current!.selection : null);
+                if (!keep) clearFanoutTargets(draftKey);
+                setRequest(null);
+                if (restore) request.opener?.focus({ preventScroll: true });
+              }}
+            />
+          </CompactViewportOverrideProvider>
+        </PopupComposer.Provider>
+      </PopupEditor.Provider>
+    </>
   );
 }

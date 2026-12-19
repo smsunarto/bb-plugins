@@ -35,6 +35,8 @@ import { modelLabel } from "./model-label";
 import { TooltipHint } from "../LongPressHint";
 import { starKey } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
+import { FanoutPickerToolbar } from "../multi-model-fanout/FanoutPickerToolbar";
+import type { ModelPickerFanoutProps } from "../multi-model-fanout/types";
 import { rankModelSearch } from "./model-search";
 
 type Tab = "favorites" | string;
@@ -123,6 +125,7 @@ export function ModelPicker(props: {
   providerId: string | undefined;
   model: string | undefined;
   disabled?: boolean;
+  fanout?: ModelPickerFanoutProps;
   onSelect(providerId: string, model: string): void;
 }) {
   const { catalog } = props;
@@ -145,13 +148,16 @@ export function ModelPicker(props: {
     ? findCatalogModel(catalog.catalogFor(props.providerId).models, props.model)
     : undefined;
   // A disabled provider lists no models, so its last listed name, or else the model's id.
-  const triggerLabel = modelLabel(
+  const baseTriggerLabel = modelLabel(
     props.providerId,
     activeModel?.displayName ??
       (props.model
         ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
         : "Choose model"),
   );
+  const fanoutCount = props.fanout?.targets.length ?? 0;
+  const triggerLabel =
+    fanoutCount >= 2 ? `${baseTriggerLabel} +${fanoutCount - 1}` : baseTriggerLabel;
   // Load while open, and again once a late routing or provider list arrives.
   const loadAll = useEffectEvent(() => catalog.loadAll());
   useEffect(() => {
@@ -190,6 +196,7 @@ export function ModelPicker(props: {
       providerId={props.providerId}
       model={activeModel?.model ?? props.model}
       sheet={isSheet}
+      fanout={props.fanout}
       onSelect={(providerId, model) => {
         props.onSelect(providerId, model);
         setOpen(false);
@@ -246,11 +253,13 @@ function ModelPickerContent(props: {
   model: string | undefined;
   /** The phone sheet: no search box or jump keys, taller rows, and a fixed height. */
   sheet: boolean;
+  fanout?: ModelPickerFanoutProps;
   onSelect(providerId: string, model: string): void;
 }) {
-  const { catalog, sheet } = props;
+  const { catalog, sheet, fanout } = props;
   const { keys: favorites, toggle, notice: starNotice } = useStarredModels();
   const [query, setQuery] = useState("");
+  const [multiMode, setMultiMode] = useState(false);
   const [chosenTab, setTab] = useState<Tab>(() =>
     favorites.size > 0 ? "favorites" : (props.providerId ?? "favorites"),
   );
@@ -327,10 +336,21 @@ function ModelPickerContent(props: {
   }, [highlightIndex]);
 
   const select = useCallback(
-    (item: PickerItem | undefined) => {
-      if (item && !item.disabled) onSelect(item.provider.id, item.model.model);
+    (item: PickerItem | undefined, options?: { shiftKey?: boolean }) => {
+      if (!item || item.disabled) return;
+      if (fanout && (options?.shiftKey || multiMode)) {
+        fanout.toggleModel({
+          providerId: item.provider.id,
+          model: item.model.model,
+          reasoningLevel: item.model.defaultReasoningEffort ?? "medium",
+          label: modelLabel(item.provider.id, item.model.displayName),
+        });
+        return;
+      }
+      fanout?.clear();
+      onSelect(item.provider.id, item.model.model);
     },
-    [onSelect],
+    [fanout, multiMode, onSelect],
   );
 
   // Capture gives the jump shortcuts priority over the composer underneath.
@@ -377,7 +397,7 @@ function ModelPickerContent(props: {
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      select(visibleItems[highlightIndex]);
+      select(visibleItems[highlightIndex], { shiftKey: event.shiftKey });
       return;
     }
     if (!isSearching && isRailKey(event, query.length === 0) && focusRail(event.currentTarget)) {
@@ -478,7 +498,10 @@ function ModelPickerContent(props: {
                   item={item}
                   // Touch has no keyboard highlight to show; a press shows instead.
                   highlighted={!sheet && index === highlightIndex}
-                  selected={item.key === activeKey}
+                  selected={
+                    item.key === activeKey ||
+                    Boolean(fanout?.isSelected(item.provider.id, item.model.model))
+                  }
                   tabStop={index === tabStopIndex}
                   showProvider={rowsMixProviders}
                   large={sheet}
@@ -491,6 +514,18 @@ function ModelPickerContent(props: {
               ))}
             </div>
           </div>
+          {fanout ? (
+            <FanoutPickerToolbar
+              multiMode={multiMode}
+              selectedCount={fanout.targets.length}
+              sheet={sheet}
+              onToggleMultiMode={() => setMultiMode((current) => !current)}
+              onClear={() => {
+                setMultiMode(false);
+                fanout.clear();
+              }}
+            />
+          ) : null}
           {starNotice ? (
             <output className="block shrink-0 border-t border-border px-3 py-2 text-xs leading-snug text-muted-foreground">
               {starNotice}
@@ -585,7 +620,7 @@ interface ModelRowProps {
   tabStop: boolean;
   jumpLabel: string | null;
   onHighlight?(key: string): void;
-  onSelect(item: PickerItem): void;
+  onSelect(item: PickerItem, options?: { shiftKey?: boolean }): void;
   onToggleFavorite(providerId: string, model: string): void;
 }
 
@@ -621,7 +656,7 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
       data-highlighted={props.highlighted ? "" : undefined}
       onPointerMove={onHighlight && (() => onHighlight(item.key))}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => props.onSelect(item)}
+      onClick={(event) => props.onSelect(item, { shiftKey: event.shiftKey })}
       onKeyDown={(event) => {
         // Reached in the sheet, or if an assistive tool focuses the option itself.
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -637,7 +672,7 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
         }
         if (!isNonImeKey(event, "Enter") && event.key !== " ") return;
         event.preventDefault();
-        props.onSelect(item);
+        props.onSelect(item, { shiftKey: event.shiftKey });
       }}
       className={modelRowClass(props)}
     >

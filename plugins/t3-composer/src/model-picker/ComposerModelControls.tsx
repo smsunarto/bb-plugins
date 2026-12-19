@@ -34,6 +34,7 @@ import {
   useKeybindings,
 } from "./model-shortcuts";
 import { buildTraits } from "./traits";
+import { useFanoutPickerBinding } from "../multi-model-fanout/useFanoutPickerBinding";
 import "./model-picker.css";
 
 /**
@@ -158,6 +159,7 @@ function ModelControls(props: { hasFallback: boolean }) {
       return applied;
     });
   };
+  const { fanout, syncReasoningLevel } = useFanoutPickerBinding({ composer, catalog, apply });
 
   // BB's own picker handles its cycle shortcuts; where these pickers replace it, they do.
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -234,6 +236,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           providerId={selection.providerId}
           model={selection.model}
           disabled={borrowed}
+          fanout={fanout}
           onSelect={(providerId, nextModel) => void apply({ providerId, model: nextModel })}
         />
         <TraitsPicker
@@ -243,7 +246,10 @@ function ModelControls(props: { hasFallback: boolean }) {
           bbPicker={traits.daybreak && !traits.daybreak.fixed ? <HostControl /> : null}
           switchKey={`${composer.key}|${selection.providerId}|${selection.model ?? ""}`}
           disabled={borrowed}
-          onEffortChange={(reasoningLevel) => apply({ reasoningLevel })}
+          onEffortChange={(reasoningLevel) => {
+            syncReasoningLevel(reasoningLevel);
+            return apply({ reasoningLevel });
+          }}
           onSpeedChange={(serviceTier) => void apply({ serviceTier })}
           onError={setError}
         />
