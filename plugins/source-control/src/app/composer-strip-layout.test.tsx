@@ -23,7 +23,7 @@ import {
 } from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { STRIP_LINK_CSS } from "./pr-links.ts";
+import { mountPullRequestLinks } from "./pr-links.ts";
 import { StripAction, StripSummary } from "./composer-strip.tsx";
 
 const toasts = vi.hoisted(() => [] as string[]);
@@ -46,7 +46,7 @@ function row(threadId: string): ThreadChange {
   return makeCheckoutChange({
     pullRequest:
       threadId === "open"
-        ? makePullRequest({ isDraft: false })
+        ? makePullRequest({ isDraft: false, url: "https://github.com/acme/api/pull/482" })
         : threadId === "merged"
           ? makePullRequest({ state: "merged", isDraft: false })
           : null,
@@ -376,33 +376,58 @@ test("a merged summary lightens on hover and keeps the same paint on press", asy
   }
 });
 
-test("only the row with a replacement PR link hides bb's summary, leaving Merge visible", async () => {
-  const slot = renderSlot(
-    { component: StripAction as unknown as ComponentType<Props> },
-    { ...props, threadId: "open", segments: SEGMENTS },
+test("the strip hides only a matching PR in its own row and leaves Merge visible", async () => {
+  const stop = new AbortController();
+  mountPullRequestLinks(document, stop.signal);
+  const open = { ...props, threadId: "open", segments: SEGMENTS };
+  const summary = renderSlot(
+    { component: StripSummary as unknown as ComponentType<Props> },
+    open,
     options,
   );
-  const page = await browser.newPage();
+  const action = renderSlot(
+    { component: StripAction as unknown as ComponentType<Props> },
+    open,
+    options,
+  );
+  const page = await browser.newPage({ viewport: { width: 390, height: 400 } });
   try {
+    await summary.findByTestId("sc-strip");
+    await action.findByRole("link", { name: "Open #482 on GitHub" });
+    const style = document.head.querySelector("[data-sc-strip-style]")!;
+    const row = hostRow(summary.container.innerHTML, action.container.innerHTML);
     await page.setContent(
-      `<style>${css}${STRIP_LINK_CSS}</style>${hostRow(markup.knownSummary, markup.knownPr)}${hostRow("", "")}`,
+      `<style>${css}${await compileCss(row)}${style.textContent}</style>${row}${hostRow(markup.knownSummary, markup.knownPr)}`,
     );
     const links = page.locator('[data-bb-plugin="bb--github-pr-status"] a');
     expect(await links.count()).toBe(2);
-    expect(await links.first().isVisible()).toBe(true);
-    const action = page.locator('[data-bb-plugin-root][data-bb-plugin="source-control"]').first();
-    await slot.findByRole("link", { name: "Open #482 on GitHub" });
-    await action.evaluate((el, html) => {
-      el.innerHTML = html;
-    }, slot.container.innerHTML);
-    expect(await links.first().isVisible()).toBe(false);
+    const host = links.first();
+    expect(await host.isVisible()).toBe(false);
     expect(await links.last().isVisible()).toBe(true);
     expect(await page.getByText("View PR").isVisible()).toBe(true);
     expect(await page.locator("#merge-group").first().isVisible()).toBe(true);
-    await action.evaluate((el) => el.replaceChildren());
-    expect(await links.first().isVisible()).toBe(true);
+    expect(
+      await page
+        .locator("#row")
+        .first()
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0);
+
+    for (const url of [
+      "https://github.com/acme/api/pull/483",
+      "https://github.com/acme/web/pull/482",
+    ]) {
+      await host.evaluate((el, href) => el.setAttribute("href", href), url);
+      expect(await host.isVisible()).toBe(true);
+    }
+    await host.evaluate((el) => el.setAttribute("href", "https://github.com/acme/api/pull/482"));
+    expect(await host.isVisible()).toBe(false);
+    await page.getByText("View PR").evaluate((el) => el.remove());
+    expect(await host.isVisible()).toBe(true);
+    action.unmount();
+    expect(style.textContent).toBe("");
   } finally {
-    slot.unmount();
+    stop.abort();
     cleanup();
     await page.close();
   }
