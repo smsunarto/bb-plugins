@@ -66,6 +66,7 @@ import {
   isPlainObject,
   listOf as list,
   parseUrl as webUrl,
+  stepStatus,
 } from "./fields";
 import { domainOf } from "./references-model";
 import { evaluate, initialState } from "./evaluate";
@@ -662,7 +663,7 @@ const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
       .map((item, index) => {
         const step = fields(item, "title");
         const detail = inline(step.detail, ctx);
-        const marker = lookup(STEP_MARKERS, inline(step.status, ctx));
+        const marker = lookup(STEP_MARKERS, stepStatus(inline(step.status, ctx)));
         return `${index + 1}. ${marker}${inline(step.title, ctx)}${detail === "" ? "" : ` — ${detail}`}`;
       })
       .join("\n"),

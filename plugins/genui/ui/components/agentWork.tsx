@@ -122,10 +122,16 @@ function Row({ children }: { children: ReactNode }) {
 const TRY_MARK: Record<TryStatus, Mark> = {
   done: "done",
   partial: "partial",
+  in_progress: "running",
   failed: "failed",
   skipped: "skipped",
 };
-const HANDOFF_TONE = { done: "good", partial: "warn", blocked: "bad" } as const;
+const HANDOFF_TONE = {
+  done: "good",
+  partial: "warn",
+  blocked: "bad",
+  in_progress: "info",
+} as const;
 
 export function Handoff({ props }: { props: Props }) {
   const read = useMemo(() => readHandoff(props), [props]);

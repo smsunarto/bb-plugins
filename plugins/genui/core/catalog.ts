@@ -226,7 +226,7 @@ export const COMPONENTS = {
     group: "Data",
     proseStreaming: true,
     params: [{ name: "items", kind: "list" }],
-    summary: "{title,detail?,status?:done|current|blocked}",
+    summary: "{title,detail?,status?:done|current|blocked|todo}",
   },
   Timeline: {
     group: "Data",
@@ -727,13 +727,13 @@ export const COMPONENTS = {
     proseStreaming: true,
     params: [
       { name: "asked", kind: "text" },
-      { name: "status", kind: "enum", optional: true, values: ["done", "partial", "blocked"] },
+      { name: "status", kind: "enum", optional: true, values: ["done", "partial", "blocked", "in_progress", "running", "passed"] },
       { name: "tried", kind: "list", optional: true },
       { name: "stopped", kind: "text", optional: true },
       { name: "questions", kind: "list", optional: true },
       { name: "actions", kind: "nodes", optional: true },
     ],
-    summary: "tried [{text, status?: done|partial|failed|skipped, note?}], actions [Button]",
+    summary: "tried [{text, status?: done|partial|failed|skipped|in_progress|running|passed, note?}], actions [Button]",
   },
   Waiting: {
     group: "Agent",

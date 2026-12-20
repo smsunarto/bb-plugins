@@ -98,9 +98,9 @@ const plural = (n: number, one: string, many = `${one}s`) =>
 // ---------------------------------------------------------------------------
 // Handoff: what was asked, what was tried, where it stopped, what is open.
 
-export const HANDOFF_STATUS = ["done", "partial", "blocked"] as const;
+export const HANDOFF_STATUS = ["done", "partial", "blocked", "in_progress"] as const;
 export type HandoffStatus = (typeof HANDOFF_STATUS)[number];
-export const TRY_STATUS = ["done", "partial", "failed", "skipped"] as const;
+export const TRY_STATUS = ["done", "partial", "failed", "skipped", "in_progress"] as const;
 export type TryStatus = (typeof TRY_STATUS)[number];
 
 export interface Handoff {
@@ -118,20 +118,27 @@ export interface Handoff {
 
 export const HANDOFF_LABEL: Record<HandoffStatus, string> = {
   done: "Done",
+  in_progress: "In progress",
   partial: "Partly done",
   blocked: "Blocked",
 };
 export const TRY_LABEL: Record<TryStatus, string> = {
   done: "Done",
+  in_progress: "In progress",
   partial: "Partly",
   failed: "Failed",
   skipped: "Skipped",
 };
 
+function workStatus(value: Value | undefined) {
+  if (value === "running") return "in_progress";
+  return value === "passed" ? "done" : value;
+}
+
 export function readHandoff(props: Readonly<Record<string, Value>>): Read<Handoff> {
   const asked = text(props.asked);
   if (asked === null) return fail("Handoff needs `asked`: the request, in a line");
-  const status = oneOf(props.status, HANDOFF_STATUS, "done", "Handoff `status`");
+  const status = oneOf(workStatus(props.status), HANDOFF_STATUS, "done", "Handoff `status`");
   if (!status.ok) return status;
   const tried: { text: string; status: TryStatus; note: string | null }[] = [];
   for (const [index, item] of list(props.tried).entries()) {
@@ -143,7 +150,12 @@ export function readHandoff(props: Readonly<Record<string, Value>>): Read<Handof
     const row = record(item);
     const title = row === null ? null : text(row.text ?? row.title);
     if (row === null || title === null) continue;
-    const mark = oneOf(row.status, TRY_STATUS, "done", `Handoff \`tried[${index}].status\``);
+    const mark = oneOf(
+      workStatus(row.status),
+      TRY_STATUS,
+      "done",
+      `Handoff \`tried[${index}].status\``,
+    );
     if (!mark.ok) return mark;
     tried.push({ text: title, status: mark.value, note: text(row.note) });
   }
@@ -163,6 +175,7 @@ export function readHandoff(props: Readonly<Record<string, Value>>): Read<Handof
 }
 
 const TRY_MARK: Record<TryStatus, string> = {
+  in_progress: "▶️",
   done: "✅",
   failed: "❌",
   partial: "🟡",
@@ -228,7 +241,12 @@ function readAgent(value: Value, key: string, depth: number, path: string): Read
   const row: Readonly<Record<string, Value>> | null = name === null ? record(value) : {};
   const title = name ?? (row === null ? null : text(row.name ?? row.title));
   if (row === null || title === null) return ok(null);
-  const status = oneOf(row.status, AGENT_STATUS, "done", `Agents \`${path}.status\``);
+  const status = oneOf(
+    row.status === "in_progress" ? "running" : row.status === "passed" ? "done" : row.status,
+    AGENT_STATUS,
+    "done",
+    `Agents \`${path}.status\``,
+  );
   if (!status.ok) return status;
   // An owner the data doesn't give stays unknown: never the user by default.
   const on =
@@ -366,7 +384,7 @@ export function readRetries(props: Readonly<Record<string, Value>>): Read<Retrie
     const row = record(item);
     if (row === null) continue;
     const status = oneOf(
-      row.status,
+      row.status === "in_progress" ? "running" : row.status,
       ATTEMPT_STATUS,
       "failed",
       `Retries \`attempts[${index}].status\``,

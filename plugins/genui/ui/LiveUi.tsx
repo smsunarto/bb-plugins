@@ -20,7 +20,7 @@ import {
   type SourceFile,
   type SourceLanguage,
 } from "./FrameFooter";
-import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
+import { Alert } from "@bb-plugins/ui/alert";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -459,31 +459,24 @@ export function RenderFailure({
 }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
+  const reason = diagnostics.find((item) => item.severity === "error")?.message ?? diagnostics[0]?.message ?? "This part of the reply didn't render";
+  const summary = reason.replace(/^`(\w+)` (.+?) must be one of (.+); got (.+)$/, "$1 $2 received $4. Expected $3.");
   return (
     <Frame source={source} diagnostics={diagnostics} gallery={gallery}>
-      <Alert variant="destructive" className="text-xs">
-        <AlertTitle className="mb-1">This part of the reply didn't render</AlertTitle>
-        <AlertDescription className="text-xs">
-          <p className="m-0">The UI the agent wrote here has an error.</p>
-          {/* The compiler's diagnostics are for whoever fixes it: behind a disclosure, not in the person's way. */}
-          <Collapsible open={open} onOpenChange={setOpen}>
-            <CollapsibleTrigger asChild>
-              <CompactButton
-                variant="plain"
-                size="xs"
-                aria-controls={detailsId}
-                className="-ml-1 mt-1 gap-1 px-1 text-xs text-current hover:text-foreground [@media(pointer:coarse)]:min-h-11"
-              >
-                <Icon name="ChevronRight" aria-hidden className={cn("size-3.5 transition-transform duration-150", open && "rotate-90")} />
-                {open ? "Hide details" : "Show details"}
-              </CompactButton>
-            </CollapsibleTrigger>
-            {/* Local (bb-plugins): bounded so a long failure scrolls inside the card instead of filling a phone screen. */}
-            <CollapsibleContent id={detailsId} className="mt-1 max-h-48 overflow-y-auto">
-              <DiagnosticList diagnostics={diagnostics} />
-            </CollapsibleContent>
-          </Collapsible>
-        </AlertDescription>
+      <Alert variant="destructive" className="grid-cols-1 p-0 text-xs">
+        <Collapsible open={open} onOpenChange={setOpen} className="min-w-0">
+          <CollapsibleTrigger asChild>
+            <button type="button" aria-describedby={`${detailsId}-reason`} aria-label={open ? "Hide details" : "Show details"} aria-controls={detailsId}
+              title={reason} className="flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 pointer-coarse:min-h-11">
+              <Icon name="AlertCircle" aria-hidden className="size-4 shrink-0" />
+              <span id={`${detailsId}-reason`} className="flex-1 truncate font-medium">{summary}</span>
+              <Icon name="ChevronRight" aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-150", open && "rotate-90")} />
+            </button>
+          </CollapsibleTrigger>
+          <CollapsibleContent id={detailsId} className="max-h-48 overflow-y-auto px-3 pb-2 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <DiagnosticList diagnostics={diagnostics} />
+          </CollapsibleContent>
+        </Collapsible>
       </Alert>
     </Frame>
   );

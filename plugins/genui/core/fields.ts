@@ -2,6 +2,12 @@
 // Pure: no React, no DOM.
 import type { Action, Binding, Scalar, UiNode, Value } from "./types";
 
+export function stepStatus(value: unknown) {
+  if (value === "running" || value === "in_progress") return "current";
+  if (value === "passed") return "done";
+  return value === "done" || value === "current" || value === "blocked" ? value : "todo";
+}
+
 /** A plain data object (as opposed to interpreter nodes, actions, bindings and functions). */
 export type PlainObject = { readonly [key: string]: Value };
 

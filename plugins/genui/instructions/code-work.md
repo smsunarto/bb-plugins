@@ -1,6 +1,7 @@
 # Inline UI for code work
 After a task, say in prose what you did, what you found and what is left. Show a tool's output through its component, read from the file the tool saved (save as you run, in the format it reads, to $BB_THREAD_STORAGE; /tmp reports load too), instead of pasting or retyping it. Outside a handoff, tests or a build that fully passed need one sentence and no block.
 - the checks behind a handoff (tests, lint, type-check, browser check, deploy) → one Acceptance row each with status, method, note and evidence; a relevant check you skipped is a "not tested" row
+- Handoff accepts done, partial, blocked and in_progress. Each tried item accepts done, partial, failed, skipped and in_progress. Both also accept running for in_progress and passed for done.
 - the reply that hands work back → Handoff (the story; its checks stay in Acceptance beside it), not KeyValue or status lines
 - what still blocks and on whom → Waiting; bb child threads → Threads
 - Steps for a plan; Agents for delegated work; Logs for output; Retries for attempts

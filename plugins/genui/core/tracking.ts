@@ -201,6 +201,9 @@ const WORKFLOW_ORDER: Readonly<Record<string, number>> = Object.fromEntries(WORK
 const NO_STATUS = "no_status";
 
 const STATUS_ALIASES: Readonly<Record<string, string>> = {
+  running: "in_progress",
+  pending: "todo",
+  passed: "done",
   to_do: "todo",
   not_started: "todo",
   doing: "in_progress",
@@ -492,6 +495,9 @@ const ROADMAP_STATUS: Readonly<Record<string, RoadmapStatus>> = {
   completed: "done",
   shipped: "done",
   active: "active",
+  running: "active",
+  pending: "planned",
+  passed: "done",
   in_progress: "active",
   doing: "active",
   started: "active",
@@ -753,6 +759,9 @@ const HEALTH_ALIASES: Readonly<Record<string, Health>> = {
   good: "on-track",
   healthy: "on-track",
   active: "on-track",
+  running: "on-track",
+  pending: "not-started",
+  passed: "done",
   in_progress: "on-track",
   at_risk: "at-risk",
   atrisk: "at-risk",

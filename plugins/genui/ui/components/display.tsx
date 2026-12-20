@@ -1,3 +1,4 @@
+import { stepStatus } from "../../core/fields";
 import { useContext } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
@@ -194,6 +195,7 @@ export function CheckMark({ className }: { className?: string }) {
   );
 }
 
+
 type StepStatus = "done" | "current" | "todo" | "blocked";
 
 const STEP_MARKER: Record<StepStatus, string> = {
@@ -257,14 +259,14 @@ export function Steps({ props }: { props: Props }) {
       {items.map((item, index) => {
         // A bare string is a step with only a title.
         const fields: Readonly<Record<string, unknown>> = isObject(item) ? item : { title: item };
-        const status = fields.status;
+        const status = stepStatus(fields.status);
         return (
           <Step
             key={index}
             index={index}
             title={text(fields.title)}
             detail={optionalText(fields.detail)}
-            status={status === "done" || status === "current" || status === "blocked" ? status : "todo"}
+            status={status}
             last={index === items.length - 1}
           />
         );
