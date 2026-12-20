@@ -140,7 +140,7 @@ function panelPage(
     <div data-split-resize-grid-root="" data-panel-group="" data-panel-group-direction="horizontal"
       style="height: calc(100% - ${header}px)">
       ${host.column}
-      <div id="${host.handle}" data-resize-handle="" style="${handleStyle}"></div>
+      <div id="${host.handle}" data-resize-handle="" data-panel-resize-handle-enabled="${panelWidth > 0 && panelWidth < INSET_WIDTH}" style="${handleStyle}"></div>
       ${host.panel.replace('data-panel=""', `data-panel="" style="flex-basis: ${panelWidth}px"`)}
     </div>`;
   return framedWindow(`<div style="height: ${header}px"></div>${group}`, scheme, root);
@@ -149,10 +149,14 @@ function panelPage(
 type Rgb = [number, number, number];
 
 /** Renders `html` and reads the colour of each pixel whose top-left corner is listed. */
-async function samplePixels(html: string, points: Record<string, [number, number]>) {
+async function samplePixels(
+  html: string,
+  points: Record<string, [number, number]>,
+  deviceScaleFactor = 1,
+) {
   const page = await browser.newPage({
     viewport: { width: 1000, height: HEIGHT },
-    deviceScaleFactor: 1,
+    deviceScaleFactor,
   });
   try {
     await page.setContent(html);
@@ -235,15 +239,20 @@ function cornerPoints(left: number, right: number, top = TITLE_BAR) {
 function expectRoundedOuterCorners(
   { colours, frame, ground }: Awaited<ReturnType<typeof samplePixels>>,
   points: Record<string, [number, number]>,
+  roundSeam = false,
 ) {
   for (const name of Object.keys(points)) {
-    const expected = !name.startsWith("seam") && name.endsWith("Corner") ? frame : ground;
+    const expected =
+      (roundSeam || !name.startsWith("seam")) && name.endsWith("Corner") ? frame : ground;
     expect({ name, matches: near(colours[name]!, expected) }).toEqual({ name, matches: true });
   }
 }
 
 /** Corners of the page left of the seam, and the seam's 1px border pixel. */
-async function expectSeamCorners(html: string, { seam = SEAM, top = TITLE_BAR } = {}) {
+async function expectSeamCorners(
+  html: string,
+  { seam = SEAM, top = TITLE_BAR, roundSeam = false } = {},
+) {
   const corners = {
     ...cornerPoints(INSET_LEFT, INSET_LEFT + INSET_WIDTH, TITLE_BAR),
     ...Object.fromEntries(
@@ -258,15 +267,30 @@ async function expectSeamCorners(html: string, { seam = SEAM, top = TITLE_BAR } 
   }
   const result = await samplePixels(html, { ...corners, seamBorder: [seam, HEIGHT / 2] });
   const { seamBorder, ...colours } = result.colours;
-  expectRoundedOuterCorners({ ...result, colours }, corners);
+  expectRoundedOuterCorners({ ...result, colours }, corners, roundSeam);
   expect(near(seamBorder!, result.frame)).toBe(true);
 }
 
 for (const [name, host] of Object.entries(HOSTS)) {
-  test(`keeps the page square at the right-panel seam: ${name}`, async () => {
-    await expectSeamCorners(panelPage(host));
+  const roundSeam = host === HOSTS["single thread"];
+  test(`keeps the page ${roundSeam ? "rounded" : "square"} at the right-panel seam: ${name}`, async () => {
+    await expectSeamCorners(panelPage(host), { roundSeam });
   });
 }
+
+test("leaves no vertical stripe at a half-pixel thread seam", async () => {
+  const seam = SEAM + 0.5;
+  const { colours, frame, ground } = await samplePixels(
+    panelPage(HOSTS["single thread"], { panelWidth: PANEL_WIDTH - 0.5 }),
+    {
+      inside: [(seam - RADIUS) * 2, HEIGHT],
+      corner: [seam * 2, TITLE_BAR * 2],
+    },
+    2,
+  );
+  expect(near(colours.inside!, ground)).toBe(true);
+  expect(near(colours.corner!, frame)).toBe(true);
+});
 
 test("keeps the seam square while bb fades the handle out mid Full Screen", async () => {
   const panelWidth = INSET_WIDTH - 60;

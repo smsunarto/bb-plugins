@@ -405,7 +405,25 @@
   );
 }
 
-/* Keep the page square at the right panel. Paint bb's reserved 1px
+/* The inset spans both panels. At the thread seam, keep only the part
+ * of the rounded box's shadow inside its rectangular bounds. This paints
+ * the two cutouts without moving the resize target or covering the title bar. */
+@media (min-width: 768px) {
+  .dark #thread-detail-timeline-panel + [data-panel-resize-handle-enabled="true"]::before {
+    content: "";
+    position: absolute;
+    inset: var(--monokai-page-top, 0px) 0 0 auto;
+    width: calc(2 * var(--bb-monokai-page-radius));
+    border-radius: 0 var(--bb-monokai-page-radius) var(--bb-monokai-page-radius) 0;
+    box-shadow: 0 0 0 var(--bb-monokai-page-radius) var(--sidebar);
+    /* At fractional widths the shadow and panel snap independently. Hide
+     * the left edge and cover the panel's reserved border pixel. */
+    clip-path: inset(0 -1px 0 50%);
+    pointer-events: none;
+  }
+}
+
+/* Paint bb's reserved 1px
  * border in the frame colour so the page ends at the seam. The id
  * selector outranks the unframed transparent rule. */
 .dark [data-framed] #thread-detail-secondary-panel > aside,
