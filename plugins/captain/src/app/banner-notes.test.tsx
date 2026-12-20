@@ -201,26 +201,6 @@ test("all updates stay reachable with a single pair of steppers through dismissa
   await slot.experimental_invalidateRpc([notesTag(CAPTAIN)]);
   await waitFor(() => U.hasText(card, "5 / 6"));
 });
-test.each([
-  ["l", "later"],
-  ["s", "skip"],
-] as const)(
-  "%s defers an ask (%s) but does nothing on a note: notes are dismissed, not deferred",
-  async (key, action) => {
-    const press = async (asks: QueueItem[], notes: NoteItem[]) => {
-      const { card, inputsOf } = await render(asks, notes);
-      fireEvent.focus(card);
-      card.focus();
-      U.key(card, key);
-      await U.settle(20);
-      const deferred = inputsOf("defer");
-      cleanup();
-      return deferred;
-    };
-    expect(await press([decision], [])).toEqual([{ captainId: CAPTAIN, key: "ask:a1", action }]);
-    expect(await press([], [answer, result])).toEqual([]);
-  },
-);
 
 test("an expired answer is not shown", async () => {
   const { slot } = await render(
@@ -391,7 +371,7 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   };
 });
 
-test("gallery limits requests, skips failed tiles, isolates keys and restores focus", async () => {
+test("gallery limits requests, skips failed tiles, and restores focus", async () => {
   const first = A.deferred<typeof A.previewImage>();
   const evidence = Array.from({ length: 5 }, (_, i) => ({ id: "file" + i, token: "token" + i }));
   const reportPreview = vi
@@ -418,12 +398,6 @@ test("gallery limits requests, skips failed tiles, isolates keys and restores fo
   const next = slot.getByRole("button", { name: "Next" });
   act(() => next.focus());
   expect(document.activeElement).toBe(next);
-  for (const key of ["1", "l", "s", "o", "ArrowRight", "Escape"]) {
-    const event = new KeyboardEvent("keydown", { key, bubbles: true });
-    const stop = vi.spyOn(event, "stopPropagation");
-    fireEvent(next, event);
-    expect(stop).toHaveBeenCalledTimes(key.length === 1 ? 1 : 0);
-  }
   await U.settle();
   expect(inputsOf("resolveAsk")).toEqual([]);
   expect(inputsOf("defer")).toEqual([]);
@@ -438,7 +412,7 @@ test("gallery limits requests, skips failed tiles, isolates keys and restores fo
   expect(reportPreview).toHaveBeenCalledTimes(6);
   expect(slot.getByLabelText("Open evidence 1 of 5")).toBe(opener);
   act(() => opener.focus());
-  U.key(opener, "1");
+  U.clickBtn(slot, /^Redis/u);
   await waitFor(() => expect(inputsOf("resolveAsk")).toMatchObject([{ answer: "Redis" }]));
 });
 

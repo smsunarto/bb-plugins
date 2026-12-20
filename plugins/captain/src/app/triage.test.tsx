@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, fireEvent, waitFor, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, waitFor, screen, within } from "@testing-library/react";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
 import * as A from "../../test/app-fixtures.ts";
 const { banner, app, overview } = await A.loadCaptainSlots();
+const { ActionButton, itemActions } = await import("./banner.tsx");
 const { ui: U, makeAsk } = A;
 const plan = makeAsk({
   askKind: "plan",
@@ -22,33 +23,92 @@ async function mount() {
   act(() => card.focus());
   return { ...view, card };
 }
-test("focused triage, editor isolation, escape, dismiss, undo and snooze", async () => {
-  const { card, slot, inputsOf } = await mount();
-  U.hasText(card, "J/K next", "R revise");
-  U.key(card, "j");
-  U.hasText(card, "Second");
-  U.key(card, "k");
-  U.key(card, " ");
-  expect(U.btn(slot, "Close plan")).toBeDefined();
-  U.key(card, "Escape");
-  expect(U.btn(slot, "Read plan")).toBeDefined();
-  U.key(card, "r");
-  const field = slot.getByRole("textbox");
-  U.focused(field);
-  U.key(field, "1");
-  U.key(field, "e");
-  U.key(field, "Escape");
-  expect(inputsOf("resolveAsk")).toEqual([]);
-  act(() => card.focus());
-  U.key(card, "e");
-  U.hasText(card, "Second", "Undo");
-  U.key(card, "z", { ctrlKey: true });
-  U.hasText(card, "Rollout");
-  U.key(card, "Backspace");
-  U.key(card, "z", { metaKey: true });
-  expect(inputsOf("dismiss")).toEqual([]);
-  U.key(card, "h");
-  await waitFor(() => expect(inputsOf("defer")).toHaveLength(1));
+function snooze(card: HTMLElement) {
+  const trigger = within(card).getByRole("button", { name: "Remind me later" });
+  act(() => trigger.focus());
+  U.key(trigger, "Enter");
+  fireEvent.click(
+    screen.getAllByRole("menuitem").find((item) => item.textContent?.startsWith("In 1 hour"))!,
+  );
+}
+function checkPlanTitles(root: HTMLElement) {
+  for (const button of within(root).getAllByRole("button"))
+    expect(button.title).not.toMatch(/ \([1-9]\)$/u);
+  expect(U.btn(root, "Hold").title).toBe("Hold — the plan waits; nothing starts");
+}
+
+test.each(["banner", "deck"])("%s plan buttons omit numeric key hints", async (surface) => {
+  const root = surface === "deck" ? (await open()).deck : (await mount()).card;
+  for (const name of ["Approve", "Request changes", "Hold"])
+    expect(U.btn(root, name).title).toContain(name);
+  checkPlanTitles(root);
+});
+
+// Both surfaces supply a revision handler. Exercise the shared buttons without one too.
+test("plan buttons omit numeric key hints when Request changes is unavailable", () => {
+  const actions = itemActions(plan, {
+    answer: vi.fn(),
+    fail: vi.fn(),
+    navigate: { openUrl: vi.fn() } as never,
+    sdk: {} as never,
+  });
+  const { container } = render(
+    <>
+      {actions.map((action) => (
+        <ActionButton key={action.label} action={action} bannerKind="plan" />
+      ))}
+    </>,
+  );
+  U.noBtns(container, "Request changes");
+  expect(U.btn(container, "Approve").title).toContain("Approve");
+  checkPlanTitles(container);
+});
+
+test.each(["banner", "deck"])("%s leaves Undo available after z", async (surface) => {
+  const root = surface === "deck" ? (await open()).deck : (await mount()).card;
+  U.clickBtn(root, "Dismiss");
+  U.hasText(root, "Second", "Undo");
+  act(() => root.focus());
+  U.focused(root);
+  expect(U.key(root, "z")).toBe(true);
+  U.hasText(root, "Second", "Undo");
+  U.clickBtn(root, "Undo");
+  U.hasText(root, "Rollout");
+  U.noBtns(root, "Undo");
+});
+
+test.each(["banner", "deck"])("%s ignores former triage keys", async (surface) => {
+  const view = surface === "deck" ? await open() : await mount();
+  const root = "deck" in view ? (view.deck as HTMLElement) : view.card;
+  U.focused(root);
+  expect(root.matches("[aria-keyshortcuts]")).toBe(false);
+  expect(root.querySelector("[data-captain-hints],[aria-keyshortcuts]")).toBeNull();
+  for (const key of [
+    "1",
+    "j",
+    "k",
+    "l",
+    "s",
+    "o",
+    "h",
+    "e",
+    "z",
+    "f",
+    "r",
+    " ",
+    "Enter",
+    "Backspace",
+    "ArrowLeft",
+    "ArrowRight",
+  ]) {
+    expect(U.key(root, key)).toBe(true);
+    U.focused(root);
+    U.hasText(root, "Rollout");
+  }
+  await U.settle();
+  for (const method of ["resolveAsk", "dismiss", "defer"])
+    expect(view.inputsOf(method)).toEqual([]);
+  expect(view.slot.inspection.navigateCalls).toEqual([]);
 });
 test.each(["Approve", "Ship", "Merge", " Ship "])(
   "toolbar and button reject implicit %s",
@@ -59,33 +119,24 @@ test.each(["Approve", "Ship", "Merge", " Ship "])(
       ],
     });
     const card = await U.findId(slot, "captain-needs-you");
-    expect(card.getAttribute("aria-keyshortcuts")).not.toContain("Enter");
-    U.noText(card, "R revise");
     act(() => card.focus());
     U.key(card, "Enter");
     const action = card.querySelector<HTMLButtonElement>("[data-captain-answers] button")!;
     act(() => action.focus());
     expect(fireEvent.keyDown(action, { key: "Enter" })).toBe(false);
     expect(inputsOf("resolveAsk")).toEqual([]);
-    U.key(action, "1");
+    fireEvent.click(action);
     await waitFor(() => expect(inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: label }]));
   },
 );
-
-test("crew plans have no revision shortcut", async () => {
-  const { slot } = A.renderCaptainBanner(banner, {
-    crew: [A.makeBlocked({ plan: "A crew plan" })],
-  });
-  U.noText(await U.findId(slot, "captain-needs-you"), "R revise");
-});
 
 test("navigation retains keyboard focus across changing action sets and persistent steppers", async () => {
   const { card, slot } = await mount();
   const approve = U.btn(slot, "Approve");
   act(() => approve.focus());
-  U.key(approve, "j");
+  U.clickBtn(card, "Next item");
   U.focused(card);
-  U.key(card, "k");
+  U.clickBtn(card, "Previous item");
   U.hasText(card, "Rollout");
   const next = U.btn(slot, "Next item");
   act(() => next.focus());
@@ -93,7 +144,7 @@ test("navigation retains keyboard focus across changing action sets and persiste
   U.focused(next);
 });
 
-test.each(["dismiss", "snooze", "skip"])(
+test.each(["dismiss", "snooze"])(
   "%s sees the next informing note without window focus",
   async (action) => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -108,7 +159,7 @@ test.each(["dismiss", "snooze", "skip"])(
     expect(inputsOf("seeNote")).toHaveLength(0);
     act(() => card.focus());
     if (action === "dismiss") U.clickBtn(slot, "Dismiss");
-    else U.key(card, action === "skip" ? "s" : "h");
+    else snooze(card);
     await waitFor(() =>
       expect(inputsOf("seeNote")).toEqual([{ captainId: A.CAPTAIN, noteId: "n2" }]),
     );
@@ -129,7 +180,7 @@ test.each(["snooze", "dismiss"])(
     expect(inputsOf("seeNote")).toEqual([]);
     act(() => card.focus());
     if (action === "dismiss") U.clickBtn(slot, "Dismiss");
-    else U.key(card, "h");
+    else snooze(card);
     await waitFor(() => U.hasText(card, "New result"));
     await waitFor(() =>
       expect(inputsOf("seeNote")).toEqual([{ captainId: A.CAPTAIN, noteId: "n1" }]),
@@ -176,12 +227,12 @@ test("plan expansion and editing release the fixed deck, stepping restores it", 
   const { card } = await mount();
   const fixed = () => card.getAttribute("data-captain-fixed");
   expect(fixed()).toBe("true");
-  U.key(card, " ");
+  U.clickBtn(card, "Read plan");
   expect(fixed()).toBe("false");
-  U.key(card, "j");
+  U.clickBtn(card, "Next item");
   expect(fixed()).toBe("true");
-  U.key(card, "k");
-  U.key(card, "r");
+  U.clickBtn(card, "Previous item");
+  U.clickBtn(card, "Request changes");
   expect(fixed()).toBe("false");
 });
 
@@ -195,33 +246,32 @@ function overlay() {
 async function open() {
   overlay();
   const view = await mount();
-  U.key(view.card, "f");
+  U.clickBtn(view.slot, "Open review deck");
   const dialog = await screen.findByRole("dialog");
   const deck = within(dialog).getByRole("toolbar");
   U.focused(deck);
   return { ...view, dialog, deck };
 }
-test("deck immediately owns keys, isolates feedback and restores the banner", async () => {
+test("deck steps through items, isolates feedback and restores the banner", async () => {
   const { deck, dialog, inputsOf } = await open();
   expect(deck.querySelector("[data-plan-preview]")).toBeTruthy();
   expect(within(dialog).queryByText("Read plan")).toBeNull();
-  U.key(deck, "Enter");
-  U.key(deck, "j");
+  U.clickBtn(deck, "Next item");
   U.hasText(deck, "Second");
-  U.key(deck, "ArrowLeft");
-  U.key(deck, "r");
+  U.clickBtn(deck, "Previous item");
+  U.clickBtn(deck, "Request changes");
   const field = within(dialog).getByRole("textbox");
   U.key(field, "1");
   U.key(field, "Escape");
   expect(inputsOf("resolveAsk")).toEqual([]);
   const revise = within(dialog).getByRole("button", { name: "Request changes" });
   U.focused(revise);
-  U.key(revise, "j");
+  U.clickBtn(deck, "Next item");
   U.hasText(deck, "Second");
-  U.key(deck, "k");
-  U.key(deck, "e");
+  U.clickBtn(deck, "Previous item");
+  U.clickBtn(deck, "Dismiss");
   expect(deck.querySelector("[data-captain-undo]")?.hasAttribute("popover")).toBe(false);
-  U.key(deck, "z", { metaKey: true });
+  U.clickBtn(deck, "Undo");
   U.hasText(deck, "Rollout");
   U.key(deck, "Escape");
   await waitFor(() => U.focused(screen.getByTestId("captain-needs-you")));
@@ -242,9 +292,6 @@ test.each(["command", "overview", "button"])("open the registered deck via %s", 
   } else U.clickBtn(slot, "Open review deck");
   const deck = await screen.findByRole("dialog");
   U.hasText(deck, "Easy rollback", "Less storage");
-  expect(deck.querySelector("[role=toolbar]")?.getAttribute("aria-keyshortcuts")).not.toContain(
-    "Enter",
-  );
 });
 test("deck marks the regrouped note seen, keeps Undo at All clear and restores the note", async () => {
   overlay();
@@ -258,16 +305,16 @@ test("deck marks the regrouped note seen, keeps Undo at All clear and restores t
   const dialog = await screen.findByRole("dialog");
   const deck = within(dialog).getByRole("toolbar");
   expect(inputsOf("seeNote")).toEqual([]);
-  U.key(deck, "Backspace");
+  U.clickBtn(deck, "Dismiss");
   await waitFor(() => expect(inputsOf("seeNote")).toHaveLength(1));
-  U.key(deck, "e");
+  U.clickBtn(deck, "Dismiss");
   U.hasText(dialog, "All clear", "Done", "Undo");
-  U.key(within(dialog).getByRole("toolbar"), "z");
+  U.clickBtn(dialog, "Undo");
   U.hasText(dialog, "Second", "1 related note");
 });
 test("deck sends feedback once with Ctrl+Enter and moves to the next ask", async () => {
   const { deck, dialog, inputsOf } = await open();
-  U.key(deck, "r");
+  U.clickBtn(deck, "Request changes");
   const editor = within(dialog).getByRole("textbox");
   fireEvent.change(editor, { target: { value: "Include the rollback." } });
   U.key(editor, "Enter", { ctrlKey: true });
@@ -276,18 +323,6 @@ test("deck sends feedback once with Ctrl+Enter and moves to the next ask", async
     expect.objectContaining({ askId: "a1", feedback: "Include the rollback." }),
   ]);
 });
-test("guided steps ignore numeric answers", async () => {
-  overlay();
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    asks: [makeAsk({ askKind: "access", steps: A.SAMPLE_STEPS })],
-  });
-  await U.findId(slot, "captain-needs-you");
-  U.clickBtn(slot, "Open review deck");
-  const deck = within(await screen.findByRole("dialog")).getByRole("toolbar");
-  U.key(deck, "1");
-  expect(inputsOf("resolveAsk")).toEqual([]);
-});
-
 async function launch(options: Parameters<typeof A.renderCaptainBanner>[1]) {
   overlay();
   const view = A.renderCaptainBanner(banner, options);
@@ -303,25 +338,11 @@ test.each(["crew", "notes", "activeTasks"])("checking queue until %s settles", a
     finish = () => resolve(method === "activeTasks" ? A.EMPTY_TASKS : { items: [] });
   });
   const { dialog, deck } = await launch({ asks: [plan], rpc: { [method]: () => pending } });
-  U.key(deck, "e");
+  U.clickBtn(deck, "Dismiss");
   U.noText(dialog, "All clear");
   U.hasText(dialog, "Checking queue");
   finish();
   await waitFor(() => U.hasText(dialog, "All clear"));
-});
-
-test("Space scrolls the deck but leaves a summary to its native disclosure", async () => {
-  const { deck } = await launch({
-    asks: [plan],
-    notes: [A.makeNote({ task: plan.task, noteKind: "result" })],
-  });
-  const body = deck.querySelector<HTMLElement>("[data-captain-body]")!;
-  body.scrollBy = vi.fn();
-  expect(U.key(deck, " ")).toBe(false);
-  const summary = deck.querySelector("summary")!;
-  act(() => summary.focus());
-  expect(U.key(summary, " ")).toBe(true);
-  expect(body.scrollBy).toHaveBeenCalledTimes(1);
 });
 
 test("compact close restores the banner toolbar", async () => {
@@ -340,23 +361,26 @@ function pressEnter(button: HTMLElement) {
   if (U.key(button, "Enter")) fireEvent.click(button);
 }
 
-test.each(["o", "Enter"])("crew plan navigation via %s releases the split pane", async (key) => {
-  const crew = A.makeBlocked({ plan: "Crew approval" });
-  const { deck, slot } = await launch({ crew: [crew] });
-  if (key === "o") U.key(deck, key);
-  else pressEnter(within(deck).getByRole("button", { name: "Review in thread" }));
-  U.toThread(slot, crew.threadId, { split: true });
-  expect(getComputedStyle(document.body).pointerEvents).not.toBe("none");
-  const field = document.body.appendChild(document.createElement("textarea"));
-  try {
-    act(() => field.focus());
-    await act(() => U.settle(40));
-    U.focused(field);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  } finally {
-    field.remove();
-  }
-});
+test.each(["click", "Enter"])(
+  "crew plan navigation via %s releases the split pane",
+  async (key) => {
+    const crew = A.makeBlocked({ plan: "Crew approval" });
+    const { deck, slot } = await launch({ crew: [crew] });
+    if (key === "click") U.clickBtn(deck, "Review in thread");
+    else pressEnter(within(deck).getByRole("button", { name: "Review in thread" }));
+    U.toThread(slot, crew.threadId, { split: true });
+    expect(getComputedStyle(document.body).pointerEvents).not.toBe("none");
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      act(() => field.focus());
+      await act(() => U.settle(40));
+      U.focused(field);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      field.remove();
+    }
+  },
+);
 
 test.each(["plan", "ship"])(
   "deck Enter protects approval and allows the safe %s option",
@@ -422,7 +446,7 @@ test.each(["crew", "same", "desktop"])(
         threadId: mode === "same" ? A.CAPTAIN : "thr_crew",
       });
       const { slot, deck } = await launch({ crew: [crew] });
-      U.key(deck, "o");
+      U.clickBtn(deck, "Review in thread");
       U.toThread(slot, crew.threadId, { split: true });
       await act(() => U.settle());
       expect(screen.queryByRole("dialog")).toBeNull();

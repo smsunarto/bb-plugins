@@ -29,13 +29,6 @@ export default definePluginApp((app) => {
       if (threadId) openDeck(threadId, null, review(threadId));
     },
   });
-  app.commands.register({
-    id: "review-needs-you",
-    title: "Captain: Review Needs you",
-    defaultShortcut: { mod: true, shift: true, key: "y" },
-    isAvailable: ({ threadId }) => !!review(threadId),
-    run: ({ threadId }) => review(threadId)?.focus({ preventScroll: true }),
-  });
   // workaround:captain/panel-new-tab-intent begin
   app.contentScripts.register({
     id: "new-tab-intent",

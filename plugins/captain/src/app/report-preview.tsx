@@ -204,13 +204,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
         )}
       </div>
       {active !== null && current?.state === "ready" && (
-        <div
-          role="presentation"
-          onKeyDown={(event) => {
-            // Leave Escape and arrows for the native lightbox document listeners.
-            if (/^[1-9los]$/iu.test(event.key)) event.stopPropagation();
-          }}
-        >
+        <div>
           <span hidden data-captain-lightbox="" />
           <ImageLightbox
             isOpen

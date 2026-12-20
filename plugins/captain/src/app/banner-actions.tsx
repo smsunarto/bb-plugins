@@ -32,7 +32,7 @@ type Navigate = ReturnType<typeof useBbNavigate>;
 type Sdk = ReturnType<typeof useSdk>;
 type SplitLayout = ReturnType<typeof useSidebarSplitLayout>;
 
-/** A direct action: it opens something, so it takes `O` rather than a number key. */
+/** Opens a resource without answering the ask. */
 export type DirectAction = {
   label: string;
   run: () => void;
@@ -441,8 +441,8 @@ function formAction(item: BlockedItem, ctx: DirectContext): DirectAction | null 
     label: kind === "secret" ? "Go to secret form" : "Go to sudo request",
     icon: kind === "secret" ? "Lock" : "ShieldCheck",
     tooltip: own
-      ? "Focus the secure form under this banner (O)"
-      : "Open the thread's secure form beside this one (O)",
+      ? "Focus the secure form under this banner"
+      : "Open the thread's secure form beside this one",
     run: () => {
       // The banner's own thread's composer holds the Captain's own pending forms;
       // null outside one, so the thread opens instead of looking elsewhere on the page.
@@ -503,7 +503,7 @@ function browserAction(
       icon: "RotateCcw",
       tooltip: asked
         ? "Its crew thread was asked to open a new session"
-        : "The browser session ended: ask its crew thread to open a new one (O)",
+        : "The browser session ended: ask its crew thread to open a new one",
       run: ctx.reopen,
     });
   }
@@ -514,8 +514,8 @@ function browserAction(
     icon: "AppWindow",
     tooltip:
       browser.backend === "desktop"
-        ? "Open the crew thread beside this one, on its Browser tab (O)"
-        : "Open the thread running this browser beside this one (O)",
+        ? "Open the crew thread beside this one, on its Browser tab"
+        : "Open the thread running this browser beside this one",
     run: () => void openBrowser(browser, ctx),
   });
 }
@@ -543,7 +543,7 @@ export function directActions(item: QueueItem, ctx: DirectContext): DirectAction
           label: link.label,
           host: check.host,
           icon: link.bbBrowser ? "Globe" : "ExternalLink",
-          tooltip: `Opens ${check.host}${link.bbBrowser ? " through bb" : ""} (O)`,
+          tooltip: `Opens ${check.host}${link.bbBrowser ? " through bb" : ""}`,
           run: () => void openLink(link, ctx.navigate),
         }),
       );

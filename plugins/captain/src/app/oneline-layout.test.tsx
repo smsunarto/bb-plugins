@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, within, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
@@ -1383,8 +1383,9 @@ describe("review deck with a pending dismissal", () => {
           expect(el).toBeTruthy();
           return el!;
         });
-        if (!deck.querySelector("[data-plan-preview]")) U.key(deck, "j");
-        U.key(deck, "e");
+        if (!deck.querySelector("[data-plan-preview]"))
+          fireEvent.click(within(deck).getByRole("button", { name: "Next item" }));
+        fireEvent.click(within(deck).getByRole("button", { name: "Dismiss" }));
         await shows("Undo");
       },
     );

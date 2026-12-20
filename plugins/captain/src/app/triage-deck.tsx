@@ -2,7 +2,6 @@ import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewpor
 import { Dialog, DialogContent, DialogTitle } from "@bb-plugins/ui/dialog";
 import { useLayoutEffect, useState } from "react";
 import { createValueStore, createKeyedStore } from "./collapsed-storage.ts";
-import { modalOpen } from "./triage.ts";
 
 type Request = {
   captainId: string;
@@ -184,3 +183,12 @@ function DeckDialog({
     </Dialog>
   );
 }
+
+const modalOpen = (root: HTMLElement) => {
+  const owner = root.closest('[role="dialog"]');
+  return Array.from(
+    document.querySelectorAll(
+      'dialog[open],:is([role="dialog"],[aria-modal="true"]):not([inert],[hidden],[aria-hidden="true"]),[data-captain-lightbox]',
+    ),
+  ).some((node) => node !== owner);
+};
