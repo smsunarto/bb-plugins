@@ -199,6 +199,7 @@ function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
   if (!s) return <p className="wrap-anywhere">Preview unavailable · {ask.head}</p>;
   const label = s.pr ? "#" + s.pr.number + " " + s.pr.title : "Direct to " + s.targetBranch;
   const c = s.checks;
+  const totals = `${c.passed} passed · ${c.pending} pending · ${c.failed} failed`;
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-3 wrap-anywhere">
       {s.pr ? (
@@ -223,11 +224,8 @@ function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
         Checks · {c.status}
         {s.checksStale ? " (stale)" : ""}
       </span>
-      <span
-        className="truncate text-muted-foreground"
-        title={c.passed + " passed · " + c.pending + " pending · " + c.failed + " failed"}
-      >
-        {c.passed} passed · {c.pending} pending · {c.failed} failed
+      <span className="truncate text-muted-foreground" title={totals}>
+        {totals}
       </span>
       {s.headMoved && <p>Head changed to {s.headMoved.currentHead}</p>}
       {warning && <p>{warning}</p>}
@@ -247,12 +245,16 @@ function AnswerForm({
   cancel: () => void;
 }) {
   const [text, setText] = useState("");
+  // Textarea values already normalize CR and CRLF to LF. Captain counts
+  // Unicode code points for answers, while plan feedback uses UTF-16 units.
+  const over = !plan && [...text].length > 4000;
+  const blocked = busy || over || (plan ? !text.trim() : !/[^\s\u0085]/u.test(text));
   return (
     <form
       className="flex flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (text.trim()) void (plan ? send("Request changes", text) : send(text));
+        if (!blocked) void (plan ? send("Request changes", text) : send(text));
       }}
     >
       <Textarea
@@ -260,12 +262,14 @@ function AnswerForm({
         placeholder={plan ? "What should change?" : "Your answer…"}
         value={text}
         onChange={(e) => setText(e.target.value)}
-        maxLength={4000}
+        maxLength={plan ? 4000 : undefined}
+        aria-invalid={over || undefined}
       />
       <div className="flex gap-2">
-        <Button type="submit" disabled={busy || !text.trim()}>
+        <Button type="submit" disabled={blocked}>
           {plan ? "Request changes" : "Send answer"}
         </Button>
+        {over && <p role="alert">Limit your answer to 4,000 characters.</p>}
         {plan && (
           <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>
             Cancel

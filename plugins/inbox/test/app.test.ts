@@ -298,6 +298,7 @@ test("Request changes needs feedback and sends the banner payload", async () => 
   key("Enter");
   key("2");
   expect(answers).toEqual([]);
+  expect(slot.getByRole("textbox").getAttribute("maxlength")).toBe("4000");
   fireEvent.change(slot.getByRole("textbox"), { target: { value: "  Split the release  " } });
   fireEvent.click(slot.getByText("Request changes"));
   await waitFor(() =>
@@ -384,6 +385,34 @@ test("unguided access without options sends a typed answer only after nonblank i
     expect(answers).toEqual([{ askId: "a1", answer: "Access granted to staging" }]),
   );
   expect(dismissals).toEqual([]);
+});
+test("typed answer preserves all 4,000 Unicode code points including a final Z", async () => {
+  const { slot, key, answers } = await decisions("access", { options: [], task: null });
+  key("Enter");
+  const box = slot.getByRole("textbox", { name: "Answer" });
+  expect(box.hasAttribute("maxlength")).toBe(false);
+  const answer = "😀" + "a".repeat(3998) + "Z";
+  fireEvent.change(box, { target: { value: answer } });
+  fireEvent.click(slot.getByRole("button", { name: "Send answer" }));
+  await waitFor(() => expect(answers).toEqual([{ askId: "a1", answer }]));
+});
+test("overlong answer stays editable and cannot submit until corrected", async () => {
+  const { slot, key, answers } = await decisions("access", { options: [], task: null });
+  key("Enter");
+  const box = slot.getByRole("textbox", { name: "Answer" }) as HTMLTextAreaElement;
+  const submit = slot.getByRole("button", { name: "Send answer" });
+  const draft = "a".repeat(4000) + "Z";
+  fireEvent.change(box, { target: { value: draft } });
+  expect(box.value).toBe(draft);
+  expect(slot.getByRole("alert").textContent).toContain("4,000");
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.submit(box.form!);
+  expect(answers).toEqual([]);
+  const answer = draft.slice(1);
+  fireEvent.change(box, { target: { value: answer } });
+  expect(slot.queryByRole("alert")).toBeNull();
+  fireEvent.click(submit);
+  await waitFor(() => expect(answers).toEqual([{ askId: "a1", answer }]));
 });
 test("P on Captain rows cannot leave an invisible priority menu blocking navigation or answers", async () => {
   const { slot, key, answers } = await decisions();
