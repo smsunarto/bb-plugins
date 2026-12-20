@@ -1034,7 +1034,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
           : actionable(current)
             ? "max-h-[min(460px,55dvh)]"
-            : "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[220px]",
+            : "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-auto sm:pointer-fine:data-[captain-fixed=true]:max-h-[min(220px,55dvh)]",
       )}
       role="toolbar"
       tabIndex={0}
@@ -1091,6 +1091,22 @@ const shortFooter = (item: QueueItem) =>
   item.kind === "note"
     ? "[@media(max-height:640px)]:min-h-11"
     : "[@media(max-height:640px)]:min-h-0";
+
+function footerLayout(item: QueueItem, deck: boolean) {
+  const roomy = actionable(item);
+  return cn(
+    CARD_GRID,
+    "shrink-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+    roomy || deck
+      ? "overflow-y-auto"
+      : "[@media(max-height:640px)]:max-h-full [@media(max-height:640px)]:overflow-y-auto",
+    shortFooter(item),
+    roomy &&
+      "flex max-h-[min(258px,30dvh)] flex-col gap-2 [@media(max-height:640px)]:shrink-0 [&>*]:shrink-0",
+    deck &&
+      "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
+  );
+}
 
 function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
   const { captainId, reads } = props;
@@ -1163,18 +1179,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           <ReportPreview captainId={captainId} evidence={card.item.evidence} />
         )}
       </div>
-      <div
-        data-captain-footer=""
-        className={cn(
-          CARD_GRID,
-          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-          shortFooter(card.item),
-          roomy &&
-            "flex max-h-[min(258px,30dvh)] flex-col gap-2 [@media(max-height:640px)]:shrink-0 [&>*]:shrink-0",
-          deck &&
-            "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
-        )}
-      >
+      <div data-captain-footer="" className={footerLayout(card.item, deck)}>
         <QueueAskFooter model={card} recordAnswer={recordAnswer} focusReturnRef={focusReturnRef} />
       </div>
     </div>
@@ -1527,7 +1532,7 @@ function QueueAskFooter({
   );
 }
 
-const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
+const ANSWERS_BASE = "flex items-center gap-1.5";
 const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:justify-center";
 const renderSnoozeTrigger = (ship: boolean) => (
   <BannerButton

@@ -413,7 +413,19 @@ const SURFACES: Surface[] = [
   crewSurf("sudo approval", F.sudo, /Implement needs sudo/u, "Implement needs sudo"),
   crewSurf("crew plan", F.planRequest, /waits for your review/u),
   crewSurf("crew form", F.form, /Implement needs you/u, "Implement needs you"),
-  bSurf("health", { asks: [health] }, health.title, [health.title]),
+  bSurf(
+    "health",
+    {
+      asks: [
+        {
+          ...health,
+          action: { kind: "retry-obligation", obligationKind: "report", obligationId: "r1" },
+        },
+      ],
+    },
+    health.title,
+    [health.title],
+  ),
   ...(["answer", "result", "blocker"] as const).map((k, i) =>
     bSurf(`${k} note`, { notes: [F.note(`n${i + 1}`, k)] }, NOTE, [NOTE]),
   ),
@@ -809,6 +821,21 @@ test.each([
           });
           expect(metrics.height).toBeLessThanOrEqual(Math.ceil(height * 0.55));
           expect(metrics.body, name).toBeGreaterThan(0);
+          if (!touch && !roomy) {
+            const footer = frame.locator("[data-captain-footer]");
+            if (name === "health")
+              expect(await footer.getByRole("button", { name: "Retry wake" }).count()).toBe(1);
+            expect(
+              await footer.evaluate((el) => {
+                el.scrollTop = 10;
+                return [
+                  getComputedStyle(el).overflowY,
+                  el.scrollTop,
+                  el.scrollHeight - el.clientHeight,
+                ];
+              }),
+            ).toEqual(["visible", 0, 0]);
+          }
           if (roomy)
             expect(metrics.footer, name).toBeLessThanOrEqual(
               Math.min(258, Math.ceil(height * 0.3)),
