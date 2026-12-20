@@ -1764,10 +1764,14 @@ test("a row with several candidate PRs links the first and lists every one behin
 test("loading, failed, and incomplete activeTasks states never falsely report All clear", async () => {
   const fromListing = (tasksListing: NonNullable<RenderOpts["tasksListing"]>) =>
     render(CAPTAIN, [], { tasksListing }).slot;
-  // Loading state reserves the row with aria-busy and never shows All clear.
   const pendingTasks = A.deferred<ActiveTasksListing>();
-  const loadingSlot = fromListing(() => pendingTasks.promise);
-  expect(U.attr(await U.findId(loadingSlot, "captain-tasks-loading"), "aria-busy")).toBe("true");
+  const read = vi.fn(() => pendingTasks.promise);
+  const loadingSlot = fromListing(read);
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await U.settle();
+  expect(
+    loadingSlot.container.querySelector(":scope > :not([data-captain-overview-anchor])"),
+  ).toBeNull();
   expect(loadingSlot.queryByText("All clear")).toBeNull();
   pendingTasks.resolve(activeListing());
   await loadingSlot.findByText("All clear");
@@ -1871,30 +1875,18 @@ test("collapsed list header surfaces degraded cues and Retry, and unmounting a f
   U.focused(bannerFrame);
 });
 
-test("loading placeholder reserves rows using saved collapse state and last known count", async () => {
-  const pending = () => new Promise<ActiveTasksListing>(() => undefined);
-  // First load records 3 active tasks; collapse then expand preserves lastCount=3.
-  const toggle = await U.findBtn(renderTasks(activeTasksFixture).slot, /Captain 3/u);
-  fireEvent.click(toggle);
-  expect(U.expanded(toggle)).toBe("false");
-  fireEvent.click(toggle);
-  expect(U.expanded(toggle)).toBe("true");
-  cleanup();
-
-  // Next mount while loading reserves 3 shimmer rows (matching expanded state).
-  const exp = await U.findId(
-    render(CAPTAIN, [], { tasksListing: pending }).slot,
-    "captain-tasks-loading-rows",
-  );
-  expect(exp.querySelectorAll("li")).toHaveLength(3);
-  cleanup();
-
-  // Collapsing saves open=false; next mount while loading reserves only the header row.
-  await U.clickFound(renderTasks(activeTasksFixture).slot, /Captain 3/u);
-  cleanup();
-  const loadingCollapsed = render(CAPTAIN, [], { tasksListing: pending }).slot;
-  await U.findId(loadingCollapsed, "captain-tasks-loading");
-  expect(U.queryId(loadingCollapsed, "captain-tasks-loading-rows")).toBeNull();
+test("guided steps mount without a starting style", async () => {
+  const { slot } = render(CAPTAIN, [
+    A.makeAsk({
+      askKind: "access",
+      options: [],
+      steps: [{ title: "Confirm setup", action: { kind: "confirm" } }],
+    }),
+  ]);
+  const title = await slot.findByText("Confirm setup");
+  const step = title.closest("[data-step-direction]");
+  expect(step).not.toBeNull();
+  expect(step?.className).not.toContain("starting:");
 });
 
 test("in-progress collapse state persists per Captain thread across count changes and remounts", async () => {

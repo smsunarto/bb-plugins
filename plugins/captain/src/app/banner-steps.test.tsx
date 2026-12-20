@@ -177,6 +177,9 @@ test("one step at a time: Next unlocks once done, Done focuses Next, and Back re
   fireEvent.click(next);
   await slot.findByText("Step 2 of 4");
   expect(slot.getByText("Create a project named game-studio")).toBeDefined();
+  expect(slot.container.querySelector("[data-step-direction]")?.className).toContain(
+    "starting:translate-x-2",
+  );
   // Focus moves to the new step's title, so a screen reader hears it.
   await waitFor(() =>
     expect(document.activeElement?.textContent).toBe("Create a project named game-studio"),

@@ -198,7 +198,7 @@ export function GuidedSteps(props: {
   const finish = useCaptainMutation("finishSteps");
   const [busy, setBusy] = useState<"move" | "finish" | null>(null);
   // Which way the last move went, so the step slides in from where it came.
-  const [direction, setDirection] = useState<"forward" | "back">("forward");
+  const [direction, setDirection] = useState<"forward" | "back">();
   // A move by Back or Next takes focus to the new step's title; a first render does not.
   const moved = useRef(false);
   const focusTitle = (node: HTMLHeadingElement | null) => {
@@ -320,11 +320,14 @@ export function GuidedSteps(props: {
       </div>
       <div
         key={at}
-        data-step-direction={direction}
+        data-step-direction={direction ?? "forward"}
         className={cn(
           // Reserved height: short steps keep the card still as you move through.
-          "flex min-h-16 min-w-0 flex-col gap-1.5 transition-[opacity,translate] duration-200 ease-out starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-x-0",
-          direction === "forward" ? "starting:translate-x-2" : "starting:-translate-x-2",
+          "flex min-h-16 min-w-0 flex-col gap-1.5",
+          direction &&
+            "transition-[opacity,translate] duration-200 ease-out starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-x-0",
+          direction &&
+            (direction === "forward" ? "starting:translate-x-2" : "starting:-translate-x-2"),
         )}
       >
         <h3

@@ -83,15 +83,6 @@ import {
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
-import {
-  BannerLoadingPlaceholder,
-  PreConfirmationPlaceholder,
-  useBannerLayoutCache,
-  useBannerRevealAnimation,
-  useRecordBannerLayout,
-  type CachedBannerLayout,
-  type PlaceholderHeightRecord,
-} from "./banner-loading.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, TAP, useDisclosureToggle } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
@@ -105,11 +96,9 @@ import {
   BannerRetryButton,
   CAPTAIN_OVERVIEW_TAB,
   InProgressBanner,
-  InProgressLoadingRow,
   OverviewButton,
   useInProgressBannerState,
   type ActiveTasksNotices,
-  type InProgressBannerState,
 } from "./in-progress-tasks.tsx";
 export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
@@ -135,11 +124,6 @@ const CLOSED_UI = {
   detailOpen: false,
 };
 type PlanControl = { id: string; open: boolean; toggle: () => void };
-type LayoutCache = {
-  layout: CachedBannerLayout | null;
-  save: (next: CachedBannerLayout) => void;
-  heightRef: RefObject<PlaceholderHeightRecord>;
-};
 type QueueReads = ReturnType<typeof useBannerReads>["reads"];
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 
@@ -160,22 +144,6 @@ const realRpcError = (error: { code: string; message: string } | null | undefine
 const keepFocusIn = (root: HTMLElement | null): void => {
   if (root?.contains(document.activeElement)) root.focus();
 };
-
-const renderLoading = (
-  id: string,
-  threadId: string,
-  cache: LayoutCache,
-  inProgress: InProgressBannerState,
-) => (
-  <BannerLoadingPlaceholder
-    id={id}
-    threadId={threadId}
-    layout={cache.layout}
-    inProgress={inProgress}
-    className={FRAME_CLASS_NAME}
-    heightRef={cache.heightRef}
-  />
-);
 
 export function NeedsYouBanner() {
   const { scope } = useComposer();
@@ -294,32 +262,12 @@ function DecisionControls({
 }
 function CaptainGate({ threadId }: { threadId: string }) {
   const captains = useCaptainQuery("captains", NO_INPUT);
-  const captainsLoading = captains.data === undefined && captains.error === null;
   const isCaptain = captains.data === undefined ? null : captains.data.ids.includes(threadId);
-  const { layout, save, clear } = useBannerLayoutCache(threadId, isCaptain !== false);
-  const heightRef = useRef<PlaceholderHeightRecord>(null);
-  const loadingId = useId();
-  useEffect(() => {
-    if (heightRef.current?.threadId !== threadId) heightRef.current = null;
-  }, [threadId]);
-  useEffect(() => {
-    if (isCaptain === false && layout !== null) clear();
-  }, [clear, isCaptain, layout]);
   return (
     <>
       {isCaptain && captains.data?.maintenance && <MaintenanceBanner />}
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
-      {isCaptain === true ? (
-        <Banner key={threadId} captainId={threadId} layoutCache={{ layout, save, heightRef }} />
-      ) : captainsLoading && layout !== null ? (
-        <PreConfirmationPlaceholder
-          threadId={threadId}
-          id={loadingId}
-          layout={layout}
-          className={FRAME_CLASS_NAME}
-          heightRef={heightRef}
-        />
-      ) : null}
+      {isCaptain && <Banner key={threadId} captainId={threadId} />}
     </>
   );
 }
@@ -373,7 +321,7 @@ function useBannerReads(captainId: string) {
   const stepRequests = useStepRequests(crew, asks);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const hasTasks = tasks.data !== undefined;
-  const inProgress = useInProgressBannerState(captainId, hasTasks ? activeTasks.length : null);
+  const inProgress = useInProgressBannerState(captainId);
   const tasksUnmocked = isUnmockedRpc(tasks.error);
   const errMsg = realRpcError(tasks.error) ?? null;
   const notices: ActiveTasksNotices | undefined =
@@ -411,20 +359,12 @@ function useBannerReads(captainId: string) {
   };
 }
 
-function Banner({ captainId, layoutCache }: { captainId: string; layoutCache: LayoutCache }) {
-  const loadingId = useId();
+function Banner({ captainId }: { captainId: string }) {
   const { loading, prepared, now, stepRequests, reads } = useBannerReads(captainId);
-  if (loading) return renderLoading(loadingId, captainId, layoutCache, reads.inProgress);
+  if (loading) return null;
   return (
     <StepRequestsProvider value={stepRequests}>
-      <Queue
-        key={captainId}
-        captainId={captainId}
-        prepared={prepared}
-        reads={reads}
-        layoutCache={layoutCache}
-        now={now}
-      />
+      <Queue key={captainId} captainId={captainId} prepared={prepared} reads={reads} now={now} />
     </StepRequestsProvider>
   );
 }
@@ -728,12 +668,7 @@ function renderQueueEmpty(
     crewError,
   } = reads;
   if (asksError === undefined && crewError === undefined) {
-    if (!crewReady || !notesReady) return null;
-    if (tasksLoading) {
-      return (
-        <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />
-      );
-    }
+    if (!crewReady || !notesReady || tasksLoading) return null;
     if (tasks.length > 0 && tasksError === null) {
       return (
         <InProgressBanner
@@ -971,11 +906,10 @@ type QueueProps = {
   captainId: string;
   prepared: ReturnType<typeof prepareQueue>;
   reads: QueueReads;
-  layoutCache: LayoutCache;
   now: number;
 };
 function useQueue(props: QueueProps) {
-  const { captainId, prepared, reads, layoutCache } = props;
+  const { captainId, prepared, reads } = props;
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const deck = useDeck(captainId);
@@ -989,7 +923,7 @@ function useQueue(props: QueueProps) {
     useMemo(() => prepared.group(visible), [prepared, visible]),
     selected,
   );
-  const { recordAnswer, waiting, cards, item } = queue;
+  const { recordAnswer, cards, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
   const { frameHandlers, onToggleGone } = useBannerFocusHandlers(root);
@@ -1020,22 +954,9 @@ function useQueue(props: QueueProps) {
     />
   );
   const activeModel = activeCard(item, model);
-  const hasItem = activeModel !== null;
   const multiple = cards.length > 1;
   const showHeader = !!deck || multiple || reads.laterCount > 0;
   const emptyReady = isQueueEmptyReady(reads);
-  useRecordBannerLayout({
-    root,
-    hasItem,
-    waitingCount: waiting.length,
-    showHeader,
-    inProgressOpen: reads.inProgress.open,
-    ...reads,
-    ...layoutCache,
-    // The Undo bar lasts seconds; a loading placeholder never reserves its row.
-    paused: !!deck || dismissal.showing,
-  });
-  useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
   const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
 
   const panel = useRef<HTMLDivElement>(null);
@@ -1082,7 +1003,7 @@ function useQueue(props: QueueProps) {
 type QueueState = ReturnType<typeof useQueue>;
 function Queue(props: QueueProps) {
   const state = useQueue(props);
-  const { reads, captainId, layoutCache } = props;
+  const { reads, captainId } = props;
   const {
     deck,
     root,
@@ -1120,7 +1041,7 @@ function Queue(props: QueueProps) {
     );
   }
   if (!hasItem && !emptyReady && !root) {
-    return renderLoading(id, captainId, layoutCache, reads.inProgress);
+    return null;
   }
   if (!hasItem) {
     return (
@@ -2707,8 +2628,9 @@ function useAdvanceAnimation(
 ) {
   const prev = useRef(key);
   useLayoutEffect(() => {
-    if (prev.current === key) return;
+    const previous = prev.current;
     prev.current = key;
+    if (previous === undefined || key === undefined || previous === key) return;
     const node = panel.current;
     if (node) {
       node.querySelector<HTMLElement>("[data-captain-body]")?.scrollTo?.(0, 0);
