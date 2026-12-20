@@ -42,7 +42,7 @@ git remote`),
 }
 
 /**
- * Before an agent publishes a branch (Create PR, Ship it, Ship all), the
+ * Before an agent publishes a branch (Create PR, Ship to main, Ship all), the
  * checkout's host points an upstream naming another branch at the branch's
  * own name on its push remote, so the `git push` the agent
  * runs never publishes it onto another branch's name. It writes only

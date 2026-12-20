@@ -136,7 +136,7 @@ describe("Git pushes a branch cut from main", () => {
   });
 });
 
-/** Create PR and Ship it: `track`, then the push an agent runs itself (BBP-198). */
+/** Create PR and Ship to main: `track`, then the push an agent runs itself (BBP-198). */
 describe("Git tracks a branch cut from main for an agent", () => {
   let own: Repos;
   beforeAll(async () => {
@@ -160,7 +160,7 @@ describe("Git tracks a branch cut from main for an agent", () => {
     expect(ref(own.origin, `refs/heads/${BRANCH}`)).toBe(own.unpushed);
   });
 
-  test("Ship it on the default branch is let through: main tracks main", async () => {
+  test("Ship to main on the default branch is let through: main tracks main", async () => {
     expect(await track("main")).toEqual({ status: "upToDate" });
     expect(git(path(), "config", "--get", "branch.main.merge").trim()).toBe("refs/heads/main");
   });

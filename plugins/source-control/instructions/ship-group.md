@@ -1,4 +1,4 @@
-ship it
+ship all
 
 This came from Ship all on a Source Control card. Ship each change below, using its exact repository, branch and pull request:
 

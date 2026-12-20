@@ -194,7 +194,7 @@ type Host = {
   /** Other paths on the host a card may name: a checkout's workspace, or null for no repository. */
   checkouts?: Record<string, WorkspaceValue | null>;
   ghAccounts: string[];
-  action?: VcsResult;
+  action?: VcsResult | Promise<VcsResult>;
 };
 
 type World = {
@@ -825,6 +825,13 @@ async function start(
   };
   return { bb, harness, read, checkout, hostCalls, invalidations, restart };
 }
+
+const routeTarget = {
+  hostId: "host-a",
+  path: "/Users/scott/bb-plugins",
+  branch: "scott/route-gh",
+  head: "c0ffee",
+};
 
 function twoHosts(): World {
   return {
@@ -3796,25 +3803,58 @@ describe("grouped share", () => {
       }),
     ).toEqual({ ok: true });
     const [text] = world.messages!["thread-a"]!;
-    expect(text).toContain("ship it\n\nThis came from Ship all");
+    expect(text).toContain("ship all\n\nThis came from Ship all");
     expect(text).toContain('"branch": "scott/second"');
     expect(text).toContain('"head": "beef01"');
     expect(text).toContain("source_control_share_change");
   });
 
-  test("Ship it sends the thread its checkout, branch and uncommitted count, and asks for the card back", async () => {
+  test("Ship to main and Create PR send the thread its checkout, branch and uncommitted count with mode-specific instructions", async () => {
     const { world, harness } = await twoBranches();
-    expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
+    expect(
+      await harness.behavior.callRpc("shipThread", {
+        expected: routeTarget,
+        threadId: "thread-a",
+        mode: "ship-to-main",
+      }),
+    ).toEqual({
       ok: true,
     });
-    const [text] = world.messages!["thread-a"]!;
-    expect(text).toContain("ship it\n\nThis came from the Ship it button");
-    expect(text).toContain('"checkout": "/Users/scott/bb-plugins"');
-    expect(text).toContain('"branch": "scott/route-gh"');
-    expect(text).toContain('"uncommittedFiles": 1');
-    expect(text).toContain("`::source-control` on its own line");
+    expect(
+      await harness.behavior.callRpc("shipThread", {
+        expected: routeTarget,
+        threadId: "thread-a",
+        mode: "create-pr",
+      }),
+    ).toEqual({
+      ok: true,
+    });
+    const [shipMainText, createPrText] = world.messages!["thread-a"]!;
+    expect(shipMainText).toContain("ship to main\n\nThis came from the Ship to main button");
+    expect(shipMainText).toContain('"checkout": "/Users/scott/bb-plugins"');
+    expect(shipMainText).toContain('"branch": "scott/route-gh"');
+    expect(shipMainText).toContain('"uncommittedFiles": 1');
+    for (const prompt of [shipMainText, createPrText]) {
+      expect(prompt).toContain("Stop and report any mismatch");
+      expect(prompt).toContain('"head": "c0ffee"');
+      expect(prompt).toContain('"hostId": "host-a"');
+    }
+    expect(shipMainText).toContain("repository's default branch");
+    expect(shipMainText).toContain("Settle only after the work has merged");
+    expect(shipMainText).toContain("`::source-control`");
+    expect(createPrText).toContain("create pr\n\nThis came from the Create PR button");
+    expect(createPrText).toContain('"branch": "scott/route-gh"');
+    expect(createPrText).toContain("Do not merge the pull request");
+    expect(createPrText).toContain("do not archive or settle");
+    expect(createPrText).toContain("Open or update a pull request");
+    expect(createPrText).toContain("`::source-control` on its own line");
     // A thread bb has no checkout for is told so, and nothing is sent.
-    expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-none" })).toEqual({
+    expect(
+      await harness.behavior.callRpc("shipThread", {
+        expected: routeTarget,
+        threadId: "thread-none",
+      }),
+    ).toEqual({
       ok: false,
       message: "This thread has no checkout to ship from.",
     });
@@ -3962,7 +4002,9 @@ describe("work a card names by checkout", () => {
         placement: { hostId: "host-a", hostName: "studio-mac", path: DOTFILES },
       },
     });
-    expect(invalidations()).toContain(checkoutWorkTag(key));
+    // Placement and local work arrive first, then GitHub confirms Create PR is available.
+    expect((await read()).row.forge.read?.value).toBeNull();
+    expect(invalidations().filter((tag) => tag === checkoutWorkTag(key))).toHaveLength(3);
     // Only the thread's host was asked, and only for the named path.
     expect(hostCalls("workspace").map((call) => [call.hostId, (call.input as any).path])).toEqual([
       ["host-a", DOTFILES],
@@ -4368,21 +4410,29 @@ describe("work a card names by checkout", () => {
     expect(world.spawned ?? []).toEqual([]);
   });
 
-  test("Ship it from the card names that checkout and hands its card line back", async () => {
+  test("Ship to main from the card names that checkout and hands its card line back", async () => {
     const world = elsewhere();
     const key = at(DOTFILES);
     const { harness, stop } = await shown(world, key);
-    const sent = harness.behavior.callRpc("shipThread", { threadId: "thread-a", at: key });
+    const sent = harness.behavior.callRpc("shipThread", {
+      expected: { ...routeTarget, path: DOTFILES, branch: "scott/zsh", head: "abc123" },
+      threadId: "thread-a",
+      at: key,
+    });
     await vi.advanceTimersByTimeAsync(10);
     expect(await sent).toEqual({ ok: true });
     const [text] = world.messages!["thread-a"]!;
     expect(text).toContain(`"checkout": "${DOTFILES}"`);
     expect(text).toContain('"branch": "scott/zsh"');
-    expect(text).toContain(`\`::source-control{path="${DOTFILES}"}\` on its own line`);
+    expect(text).toContain(`\`::source-control{path="${DOTFILES}"}\``);
     // A card ships only through the thread it names.
-    expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-b", at: key })).toEqual(
-      { ok: false, message: "This card names no checkout of this thread's." },
-    );
+    expect(
+      await harness.behavior.callRpc("shipThread", {
+        expected: routeTarget,
+        threadId: "thread-b",
+        at: key,
+      }),
+    ).toEqual({ ok: false, message: "This card names no checkout of this thread's." });
     stop();
   });
 
@@ -7344,7 +7394,143 @@ test("a card naming a branch cut from main shows that branch, never main's pull 
   stop();
 });
 
-test("Ship it first has the host point the branch at its own name, and a refusal sends nothing (BBP-198)", async () => {
+test.each([
+  ["feature", "contributor", "feature", true],
+  ["main", "contributor", "main", true],
+  ["main", "Upstream", "main", false],
+  ["other", "contributor", "feature", false],
+] as const)(
+  "Create PR from %s owned by %s with %s displayed",
+  async (name, headOwner, displayed, allowed) => {
+    const { canCreatePr, canShip, primaryAction, summarize } = await import("../core/status.ts");
+    const world = twoHosts();
+    const source = branch({ name, remote: { ref: "origin/" + name, name } });
+    world.hosts["host-a"]!.workspace = workspace(routeTarget.path, {
+      checkedOut: name,
+      github: { repo: { owner: "upstream", name: "repo" }, headOwner },
+      target: { ref: "upstream/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
+      stacks: [{ key: name, branches: [source] }],
+      uncommitted: [],
+    });
+    const { harness, checkout, hostCalls } = await start(world);
+    const threadId = "thread-a";
+    await refresh(harness, threadId);
+    const row = await checkout(threadId);
+    const summary = summarize(row)!;
+    const fork = headOwner === "contributor";
+    expect(canCreatePr(summary)).toBe(fork);
+    expect(canShip(summary)).toBe(fork);
+    expect(primaryAction(summary)).toEqual(fork ? { kind: "ship", label: "Create PR" } : null);
+    if (fork) expect(row.forge.read?.value).toBeNull();
+    else {
+      // Even a cached no-PR answer cannot make upstream's own main eligible.
+      const cached = { ...summary, pullRequest: null };
+      expect(canCreatePr(cached)).toBe(false);
+      expect(primaryAction(cached)).toBeNull();
+    }
+    const result = await harness.behavior.callRpc("shipThread", {
+      threadId,
+      mode: "create-pr",
+      expected: { ...routeTarget, branch: displayed },
+    });
+    expect(result).toMatchObject({ ok: allowed });
+    expect(tracked(hostCalls("vcsAction"))).toEqual(
+      allowed ? [{ path: routeTarget.path, branch: name }] : [],
+    );
+    const messages = world.messages?.[threadId] ?? [];
+    expect(messages).toHaveLength(allowed ? 1 : 0);
+    if (allowed) expect(messages[0]).toContain("Push only to the fork in that case");
+  },
+);
+
+test("stale thread and path-only requests never track or queue a replacement branch, even main", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  const threadId = "thread-a";
+  await refresh(harness, threadId);
+  for (const name of ["scott/other", "main", routeTarget.branch]) {
+    const current = branch({
+      name,
+      head: "beef01",
+      status: "ahead",
+      push: "push",
+      ahead: 1,
+      remote: { ref: "origin/" + name, name },
+    });
+    world.hosts["host-a"]!.workspace = workspace(routeTarget.path, {
+      checkedOut: name,
+      stacks: [{ key: name, branches: [current] }],
+    });
+    await refresh(harness, threadId);
+    for (const key of [undefined, at(routeTarget.path)]) {
+      for (const mode of ["create-pr", "ship-to-main"] as const) {
+        for (const expected of [
+          routeTarget,
+          { ...routeTarget, head: "beef01", branch: "scott/old" },
+          { ...routeTarget, head: "beef01", branch: name, path: "/old" },
+          { ...routeTarget, head: "beef01", branch: name, hostId: "host-b" },
+        ]) {
+          expect(
+            await harness.behavior.callRpc("shipThread", { threadId, at: key, mode, expected }),
+          ).toMatchObject({ ok: false });
+        }
+      }
+    }
+  }
+  expect(tracked(hostCalls("vcsAction"))).toEqual([]);
+  expect(world.messages?.[threadId] ?? []).toEqual([]);
+});
+
+test("a new head while tracking cancels the queued message and permits a fresh retry", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  const threadId = "thread-a";
+  const host = world.hosts["host-a"]!;
+  await refresh(harness, threadId);
+  const track = deferred<VcsResult>();
+  host.action = track.promise;
+  const pending = harness.behavior.callRpc("shipThread", {
+    threadId,
+    mode: "create-pr",
+    expected: routeTarget,
+  });
+  await vi.waitFor(() => expect(tracked(hostCalls("vcsAction"))).toHaveLength(1));
+  const next = branch({ head: "beef01" });
+  host.workspace = workspace(routeTarget.path, { stacks: [{ key: next.name, branches: [next] }] });
+  await refresh(harness, threadId);
+  track.resolve({ status: "upToDate" });
+  expect(await pending).toMatchObject({ ok: false });
+  expect(world.messages?.[threadId] ?? []).toEqual([]);
+  expect(
+    await harness.behavior.callRpc("shipThread", {
+      threadId,
+      mode: "create-pr",
+      expected: { ...routeTarget, head: "beef01" },
+    }),
+  ).toEqual({ ok: true });
+  expect(world.messages?.[threadId]).toHaveLength(1);
+  expect(world.messages?.[threadId]?.[0]).toContain('"head": "beef01"');
+});
+
+test("a newly opened PR invalidates publication of the same pushed head", async () => {
+  const world = twoHosts();
+  const { harness, hostCalls } = await start(world);
+  await refresh(harness, "thread-a");
+  world.pullRequests[routeTarget.branch] = [PR];
+  await refresh(harness, "thread-a");
+  for (const mode of ["create-pr", "ship-to-main"] as const)
+    expect(
+      await harness.behavior.callRpc("shipThread", {
+        threadId: "thread-a",
+        mode,
+        expected: routeTarget,
+      }),
+    ).toMatchObject({ ok: false });
+  expect(tracked(hostCalls("vcsAction"))).toEqual([]);
+  expect(world.messages?.["thread-a"] ?? []).toEqual([]);
+});
+
+test("Ship to main first has the host point the branch at its own name, and a refusal sends nothing (BBP-198)", async () => {
   const world = twoHosts();
   const { harness, hostCalls } = await start(world);
   await refresh(harness, "thread-a");
@@ -7356,11 +7542,16 @@ test("Ship it first has the host point the branch at its own name, and a refusal
       detail: "This branch has no configured push remote.",
     },
   };
-  const refused = await harness.behavior.callRpc("shipThread", { threadId: "thread-a" });
+  const refused = await harness.behavior.callRpc("shipThread", {
+    expected: routeTarget,
+    threadId: "thread-a",
+  });
   expect(refused).toMatchObject({ ok: false });
   expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
   world.hosts["host-a"]!.action = { status: "upToDate" };
-  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
+  expect(
+    await harness.behavior.callRpc("shipThread", { expected: routeTarget, threadId: "thread-a" }),
+  ).toEqual({
     ok: true,
   });
   expect(world.messages!["thread-a"]).toHaveLength(1);
@@ -7405,7 +7596,7 @@ test("Ship all first has each checkout's branch point at its own name, and one r
   expect(new Set(branches)).toEqual(new Set(["scott/route-gh", "scott/second"]));
 });
 
-test("Ship it from a card naming another checkout tracks the branch in that checkout (BBP-198)", async () => {
+test("Ship to main from a card naming another checkout tracks the branch in that checkout (BBP-198)", async () => {
   const path = "/Users/scott/git/monorepo-simplify";
   const cut = branch({
     name: "simplify/audit",
@@ -7420,7 +7611,13 @@ test("Ship it from a card naming another checkout tracks the branch in that chec
   const { harness, hostCalls, stop } = await shown(world, key);
   // The card has read its checkout; the host call runs on real time.
   vi.useRealTimers();
-  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a", at: key })).toEqual({
+  expect(
+    await harness.behavior.callRpc("shipThread", {
+      expected: { ...routeTarget, path, branch: cut.name, head: cut.head! },
+      threadId: "thread-a",
+      at: key,
+    }),
+  ).toEqual({
     ok: true,
   });
   expect(tracked(hostCalls("vcsAction"))).toEqual([{ path, branch: "simplify/audit" }]);
@@ -7551,7 +7748,7 @@ test("Ship all refuses a branch only another thread's checkout on the same host 
     await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes }),
   ).toMatchObject({
     ok: false,
-    message: expect.stringContaining("Ship it from the thread that works on it"),
+    message: expect.stringContaining("Publish from the thread that works on it"),
   });
   expect(tracked(hostCalls("vcsAction"))).toEqual([]);
   expect(world.messages?.["thread-a"] ?? []).toHaveLength(0);
@@ -7585,11 +7782,11 @@ test("Ship all tracks the branch only on the receiving thread's host: another ho
       threadId: "thread-a",
       changes: [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/b-only", revision: null }],
     }),
-  ).toMatchObject({ ok: false, message: expect.stringContaining("Ship it from the thread") });
+  ).toMatchObject({ ok: false, message: expect.stringContaining("Publish from the thread") });
   expect(world.messages!["thread-a"]).toHaveLength(sent);
 });
 
-test("Ship it on the repository's default branch is sent: main publishes as main (BBP-198)", async () => {
+test("Ship to main on the repository's default branch is sent: main publishes as main (BBP-198)", async () => {
   const world = twoHosts();
   const main = branch({
     name: "main",
@@ -7605,7 +7802,12 @@ test("Ship it on the repository's default branch is sent: main publishes as main
   world.hosts["host-a"]!.action = { status: "upToDate" };
   const { harness, hostCalls } = await start(world);
   await refresh(harness, "thread-a");
-  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
+  expect(
+    await harness.behavior.callRpc("shipThread", {
+      expected: { ...routeTarget, branch: "main" },
+      threadId: "thread-a",
+    }),
+  ).toEqual({
     ok: true,
   });
   expect(tracked(hostCalls("vcsAction"))).toContainEqual({

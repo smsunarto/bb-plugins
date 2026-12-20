@@ -213,6 +213,17 @@ export function isDefaultBranch(workspace: WorkspaceValue, name: string): boolea
   return name === target.slice(slash + 1);
 }
 
+/** Only the target repository's own default branch is excluded as a PR head.
+ * The same branch name on a contributor's fork can target upstream. */
+export function isOwnDefaultBranch(workspace: WorkspaceValue, name: string): boolean {
+  const home = workspace.github;
+  return (
+    home !== null &&
+    home.headOwner.toLowerCase() === home.repo.owner.toLowerCase() &&
+    isDefaultBranch(workspace, name)
+  );
+}
+
 /**
  * The Change a branch of a checkout is, keyed by the local branch's own
  * name: Source Control publishes a branch only under that name, so an
@@ -227,14 +238,9 @@ export function changeKeyForBranch(
   workspace: WorkspaceValue,
   branch: Branch,
 ): ChangeKey {
-  const home = workspace.github;
-  const ownDefault =
-    home !== null &&
-    home.headOwner.toLowerCase() === home.repo.owner.toLowerCase() &&
-    isDefaultBranch(workspace, branch.name);
   return changeKeyOf(
     { hostId, commonDir: workspace.commonDir, branch: branch.name },
-    ownDefault ? null : home,
+    isOwnDefaultBranch(workspace, branch.name) ? null : workspace.github,
   );
 }
 
@@ -343,7 +349,7 @@ export const vcsActionSchema = z.discriminatedUnion("kind", [
   /**
    * Points the branch, and any branch a push takes along with it, at the
    * branch of its own name on its push remote, before an agent publishes it
-   * (Create PR, Ship it). A fork's default branch keeps its upstream and
+   * (Create PR, Ship to main). A fork's default branch keeps its upstream and
    * gets `branch.<b>.pushRemote` instead.
    */
   z.object({ kind: z.literal("track"), branch: branchNameSchema }).strict(),

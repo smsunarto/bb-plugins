@@ -9,12 +9,12 @@ import { experimental_useRpcKeyedQuery as useRpcKeyedQuery } from "@get-bb/plugi
 import { useMemo, useRef, type ReactNode } from "react";
 import { describeProblem, type Placement } from "../core/change.ts";
 import { checkoutWorkKey, pathChangeKey } from "../core/checkout-work.ts";
-import { canShip, changeState, hasWork, type ChangeSummary } from "../core/status.ts";
+import { canCreatePr, canShip, changeState, hasWork, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { BranchGlyph, CARD, statusChip, useSeen } from "./chat-card.tsx";
 import { plural } from "./format.ts";
 import { OpenReviewButton } from "./open-review-button.tsx";
-import { Quiet, ShipButton, useShipThread, WorkCardShell } from "./thread-card.tsx";
+import { Quiet, ShipActions, useShipThread, WorkCardShell } from "./thread-card.tsx";
 import { StateBadge } from "./page/rail.tsx";
 
 /** The last segment of a checkout's path. */
@@ -22,7 +22,7 @@ const leaf = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || pat
 
 /**
  * A branch with commits that no listed checkout or pull request has: what it
- * is, where, Open review, and Ship it. The review reads this checkout, which
+ * is, where, Open review, and Ship to main. The review reads this checkout, which
  * the server remembers once the card has read it.
  */
 function BranchCard({
@@ -79,7 +79,7 @@ function BranchCard({
       </div>
       <div className="flex min-w-0 flex-wrap gap-2 px-3 pb-3">
         <OpenReviewButton threadId={threadId} changeKey={reviewKey} />
-        {canShip(summary) ? <ShipButton ship={ship} /> : null}
+        {canShip(summary) ? <ShipActions ship={ship} createPr={canCreatePr(summary)} /> : null}
       </div>
       {ship.sent ? (
         <output className="px-3 pb-3 text-xs leading-4 text-muted-foreground">{ship.sent}</output>
@@ -154,7 +154,7 @@ export function CheckoutCard({
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId, key);
+  const ship = useShipThread(threadId, query.data?.[key]?.row, () => void query.refetch(), key);
   const work = query.data?.[key];
   return (
     <WorkCardShell

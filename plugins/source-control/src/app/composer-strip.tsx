@@ -1,6 +1,6 @@
 /**
  * The composer strip (board B): the thread's Change in one line above the
- * composer, with Ship it once its branch is pushed without a pull request
+ * composer, with Create PR and Ship to main once its branch is pushed without a pull request
  * and Mark ready while it is a draft. A thread context segment,
  * so it mounts only for threads that have a Change.
  */
@@ -22,10 +22,13 @@ import {
   conflictsWithBase,
   readyToMerge,
   primaryAction,
+  shipTarget,
+  type ShipTarget,
   summarize,
   unpushed,
   type ChangeState,
   type ChangeSummary,
+  type ShipMode,
 } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
@@ -55,13 +58,22 @@ function useThreadChange(threadId: string, enabled: boolean) {
   });
   const row = query.data?.[threadId];
   // A cached pending row reserves space only until a read fails. Keep usable checkouts on refresh errors.
-  return { row, failedWithoutData: query.error !== null && !stripSummary(row) };
+  return {
+    row,
+    refetch: query.refetch,
+    failedWithoutData: query.error !== null && !stripSummary(row),
+  };
 }
 
 /** A Change the strip can speak for: a read checkout with a branch of the thread's own. */
-function stripSummary(row: ThreadChange | undefined): ChangeSummary | null {
+function stripSummary(row: ThreadChange | undefined, hostHasPR = false): ChangeSummary | null {
   const summary = summarize(row);
-  return summary?.branch ? summary : null;
+  if (!summary?.branch) return null;
+  // The host can learn of a PR before the forge read catches up. Don't claim
+  // there is no PR or offer actions that require a confirmed absence.
+  return hostHasPR && summary.pullRequest === null
+    ? { ...summary, pullRequest: undefined }
+    : summary;
 }
 
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
@@ -258,7 +270,7 @@ const STRIP_BUTTON =
  */
 const STRIP_ACTIONS = cx(
   // Under a finger the row grows to 44px so bb's card, which clips, keeps the hit boxes whole.
-  "ml-auto flex shrink-0 items-center pr-2 max-md:pointer-coarse:min-h-9",
+  "ml-auto flex shrink-0 items-center gap-1.5 pr-2 max-md:pointer-coarse:min-h-9",
   // workaround:source-control/strip-action-margin begin
   "sc-strip-actions",
   // workaround:source-control/strip-action-margin end
@@ -293,7 +305,8 @@ export function StripSummary({
 }: ExperimentalThreadContextSegmentProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { row, failedWithoutData } = useThreadChange(threadId, environment !== null);
-  const summary = stripSummary(row);
+  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  const summary = stripSummary(row, hostHasPR);
   const pr = summary?.pullRequest;
   const merge = useMergePhase(
     summary?.key && pr ? { repo: repoOfKey(summary.key), number: pr.number } : null,
@@ -334,17 +347,20 @@ export function StripSummary({
               : "transition-[filter] pointer-fine:hover:brightness-110",
           )}
         >
+          {/* Beside both actions on a phone, keep the current step readable. */}
           {steps.map((step, index) => (
             <span
               key={step.label}
               aria-hidden="true"
               className={cx(
                 "flex items-center",
-                step === current ? "min-w-0 font-medium" : "min-w-0 @max-[28rem]/track:shrink-0",
+                step === current
+                  ? "min-w-0 font-medium"
+                  : "min-w-0 @max-[28rem]/track:shrink-0 @max-[10rem]/track:hidden",
               )}
             >
               {index > 0 && (
-                <span className="mx-1 h-px w-2 shrink-0 bg-border text-muted-foreground @min-[28rem]/track:mx-2 @min-[28rem]/track:w-5" />
+                <span className="mx-1 h-px w-2 shrink-0 bg-border text-muted-foreground @max-[10rem]/track:hidden @min-[28rem]/track:mx-2 @min-[28rem]/track:w-5" />
               )}
               <Icon name={step.icon} className={cx("size-3.5 shrink-0", step.tone)} />
               <span
@@ -374,18 +390,24 @@ export function StripAction({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
-  const { row } = useThreadChange(threadId, environment !== null);
-  const summary = stripSummary(row);
+  const { row, refetch } = useThreadChange(threadId, environment !== null);
+  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  const summary = stripSummary(row, hostHasPR);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
-  if (kind === "ship")
+  const expected = shipTarget(row);
+  if (kind === "ship" && expected)
     return (
       <SourceControlTooltips>
-        <StripShip key={threadId} threadId={threadId} branch={summary.branch?.name ?? null} />
+        <StripShip
+          key={threadId}
+          threadId={threadId}
+          expected={expected}
+          refresh={() => void refetch()}
+        />
       </SourceControlTooltips>
     );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
-  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   if (kind === "markReady" && !hostHasPR)
     return (
       <SourceControlTooltips>
@@ -409,55 +431,86 @@ export function StripAction({
 }
 
 /**
- * The `shipThread` call behind the strip's Ship it. What it came to is a
- * toast with a short title; the branch and the reason go in its description,
- * which wraps, so it reads in full on a phone and still makes sense after the
- * reader has moved to another thread. One id per thread: a retry replaces it.
+ * The `shipThread` call behind the strip's Create PR and Ship to main buttons.
+ * What it came to is a toast with a short title; the branch and the reason go
+ * in its description, which wraps, so it reads in full on a phone and still
+ * makes sense after the reader has moved to another thread. One id per thread:
+ * a retry replaces it.
  */
-function useStripShip(threadId: string, branch: string | null) {
+function useStripShip(threadId: string, expected: ShipTarget, refresh: () => void) {
+  const { branch } = expected;
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
+  const [pendingMode, setPendingMode] = useState<ShipMode | null>(null);
   const inFlight = useRef(false);
-  const send = async () => {
+  const send = async (mode: ShipMode) => {
     if (inFlight.current) return;
     inFlight.current = true;
+    setPendingMode(mode);
     const id = `sc-strip-ship:${threadId}`;
+    const errorTitle = mode === "create-pr" ? "Couldn't create PR" : "Couldn't ship to main";
+    const successTitle =
+      mode === "create-pr" ? "Asked the agent to create a PR." : "Asked the agent to ship to main.";
     const failed = (reason: string) =>
-      toast.error("Couldn't ship", { id, description: branch ? `${branch}: ${reason}` : reason });
+      toast.error(errorTitle, { id, description: branch ? `${branch}: ${reason}` : reason });
     try {
-      const result = await ship.mutate({ threadId });
-      if (result.ok)
-        toast.success("Asked the agent to ship it.", { id, description: branch ?? undefined });
-      else failed(result.message);
+      const result = await ship.mutate({ threadId, mode, expected });
+      if (result.ok) toast.success(successTitle, { id, description: branch ?? undefined });
+      else {
+        failed(result.message);
+        refresh();
+      }
     } catch (error) {
       failed(error instanceof Error ? error.message : "The request failed.");
     } finally {
       inFlight.current = false;
+      setPendingMode(null);
     }
   };
-  return { send, pending: ship.isPending };
+  return { send, pending: ship.isPending || pendingMode !== null, pendingMode };
 }
 
 /**
- * Ship it: one message asking the thread's agent to commit and publish its
- * work with the repository's workflow and settle the thread once merged if
- * nothing is left, as the thread card's Ship it does.
+ * Create PR and Ship to main: one message asking the thread's agent to open a
+ * pull request or land on the default branch and settle once merged, as the
+ * thread card's buttons do.
  */
-function StripShip({ threadId, branch }: { threadId: string; branch: string | null }) {
-  const ship = useStripShip(threadId, branch);
+function StripShip({
+  threadId,
+  expected,
+  refresh,
+}: {
+  threadId: string;
+  expected: ShipTarget;
+  refresh: () => void;
+}) {
+  const ship = useStripShip(threadId, expected, refresh);
   return (
     <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button
         type="button"
         size="xs"
         variant="outline"
-        data-testid="sc-strip-ship"
+        data-testid="sc-strip-create-pr"
         {...KEEP_COMPOSER_FOCUS}
-        onClick={() => void ship.send()}
+        onClick={() => void ship.send("create-pr")}
         disabled={ship.pending}
-        className={STRIP_BUTTON}
+        className={cx(STRIP_BUTTON, "whitespace-nowrap")}
       >
-        <Pending pending={ship.pending} icon="Sent" />
-        Ship it
+        <Pending pending={ship.pendingMode === "create-pr"} icon="GitPullRequest" />
+        Create PR
+      </Button>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        data-testid="sc-strip-ship-to-main"
+        {...KEEP_COMPOSER_FOCUS}
+        onClick={() => void ship.send("ship-to-main")}
+        disabled={ship.pending}
+        className={cx(STRIP_BUTTON, "whitespace-nowrap")}
+      >
+        <Pending pending={ship.pendingMode === "ship-to-main"} icon="Sent" />
+        Ship to main
       </Button>
     </span>
   );
@@ -467,7 +520,7 @@ function StripMarkReady({ threadId, summary }: { threadId: string; summary: Chan
   const draft = usePullRequestActions(threadId, summary.pullRequest ?? null);
   const toggle = draft.toggle;
   if (!toggle) return null;
-  // What a press came to is a toast, as Ship it's is, under one id per thread,
+  // Feedback appears in a toast, under one id per thread,
   // so a successful retry replaces an earlier failure. It is sent when the
   // press settles, with the thread and number the press began with: GitHub's
   // ready state can reach the strip first and unmount this button.

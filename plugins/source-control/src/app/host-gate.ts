@@ -21,7 +21,7 @@ export const HOST_BOUND = {
   delete: "delete",
   createPullRequest: "Create PR",
 } as const satisfies Record<Exclude<VcsAction["kind"], ServerOnly> | "createPullRequest", string>;
-/** Writes only the server sends, as part of Create PR and Ship it; no control sends them. */
+/** Writes only the server sends, as part of Create PR and Ship to main; no control sends them. */
 type ServerOnly = "track";
 export type HostBound = keyof typeof HOST_BOUND;
 

@@ -315,7 +315,7 @@ test("a fork's main, as GitHub says, pushes to the fork and keeps pulling from u
   expect(ref(upstream, "main")).toBe(base);
 });
 
-test("Ship it on a fork's main: the agent's own `git push` publishes to the fork, never upstream (BBP-215)", async () => {
+test("Ship to main on a fork's main: the agent's own `git push` publishes to the fork, never upstream (BBP-215)", async () => {
   const upstream = githubRemotes("me/app", "upstream", "project/app");
   git(main, "branch", "--quiet", "--set-upstream-to=upstream/main", "main");
   const one = await commit(main, "one.txt", "one\n", "feat: one");

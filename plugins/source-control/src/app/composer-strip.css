@@ -3,7 +3,7 @@
  * bb lays the composer strip's actions out in one flex row without grouping
  * them, and each action pushes itself right with its own auto margin. With
  * bb's pull request action (Merge, Mark ready) before ours, the two margins
- * split the free space and Merge floats mid-row, away from Ship it. When bb's
+ * split the free space and Merge floats mid-row, away from Ship to main. When bb's
  * action wrapper (marked data-promptbox-hide-tiny) precedes ours, ours drops
  * its margin and sits beside it. At 22rem and below bb hides that wrapper, so
  * ours keeps its margin there.

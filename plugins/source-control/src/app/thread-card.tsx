@@ -2,8 +2,8 @@
  * The card for `::source-control` with no key: this thread's work as it is
  * now. An agent writes it by hand, with no tool call, so it has no Change or
  * head of its own; the card takes both from the thread's row. A thread whose
- * branch has commits or a pull request shows that Change's card, with Ship
- * it while the branch has work to ship. One with no commits of its own and
+ * branch has commits or a pull request shows that Change's card, with publication
+ * actions while the branch has work to ship. One with no commits of its own and
  * only uncommitted files shows nothing: there is no Change to review yet.
  */
 import {
@@ -14,7 +14,15 @@ import {
 import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { describeProblem, type ThreadChange } from "../core/change.ts";
-import { canShip, hasWork, summarize, type ChangeSummary } from "../core/status.ts";
+import {
+  shipTarget,
+  canCreatePr,
+  canShip,
+  hasWork,
+  summarize,
+  type ChangeSummary,
+  type ShipMode,
+} from "../core/status.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { CardNote, CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
@@ -24,51 +32,95 @@ import { CARD_ACTION_CLASS, COARSE_TARGET_CLASS, Pending } from "./ui.tsx";
 import { AlertDescription } from "@bb-plugins/ui/alert";
 
 /**
- * Ship it: one message asking the thread's agent to commit and publish its
- * work, then settle the thread once merged if nothing is left. `at` is the card's `workAtCheckout` key when it names a checkout or
- * branch other than the thread's own.
+ * Create PR or Ship to main: one message asking the thread's agent to open a
+ * pull request (`create-pr`) or land on the default branch and settle once
+ * merged (`ship-to-main`). `at` is the card's `workAtCheckout` key when it
+ * names a checkout or branch other than the thread's own.
  */
-export function useShipThread(threadId: string, at?: string) {
+export function useShipThread(
+  threadId: string,
+  row: ThreadChange | undefined,
+  refresh: () => void,
+  at?: string,
+) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
+  const [pendingMode, setPendingMode] = useState<ShipMode | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const inFlight = useRef(false);
-  const send = async () => {
-    if (inFlight.current) return;
+  const expected = shipTarget(row);
+  const send = async (mode: ShipMode) => {
+    if (!expected || inFlight.current) return;
     inFlight.current = true;
+    setPendingMode(mode);
     setSent(null);
     try {
-      const result = await ship.mutate(at === undefined ? { threadId } : { threadId, at });
-      setSent(result.ok ? "Asked the agent to ship it." : result.message);
+      const result = await ship.mutate({
+        threadId,
+        ...(at === undefined ? {} : { at }),
+        mode,
+        expected,
+      });
+      if (!result.ok) refresh();
+      setSent(
+        result.ok
+          ? mode === "create-pr"
+            ? "Asked the agent to create a PR."
+            : "Asked the agent to ship to main."
+          : result.message,
+      );
     } catch (error) {
       setSent(error instanceof Error ? error.message : "The request failed.");
     } finally {
       inFlight.current = false;
+      setPendingMode(null);
     }
   };
-  return { send, pending: ship.isPending, sent };
+  return { send, pending: ship.isPending || pendingMode !== null, pendingMode, sent };
 }
 
-/** What a thread's card adds to its Change's: Ship it, while its branch has work to ship. */
+/** What a thread's card adds to its Change's: Create PR and Ship to main, while work remains. */
 export type ThreadShip = {
   /** Null when nothing is left to ship. */
   button: ReactNode;
-  /** What the last Ship it came to. */
+  /** What the last Create PR or Ship to main action came to. */
   sent: string | null;
 };
 
-export function ShipButton({ ship }: { ship: ReturnType<typeof useShipThread> }) {
+export function ShipActions({
+  ship,
+  createPr,
+}: {
+  ship: ReturnType<typeof useShipThread>;
+  /** Show Create PR when on GitHub and no pull request exists yet. */
+  createPr: boolean;
+}) {
   return (
-    <CompactButton
-      size="sm"
-      variant="default"
-      data-testid="sc-card-ship"
-      disabled={ship.pending}
-      onClick={() => void ship.send()}
-      className={cx(CARD_ACTION_CLASS, "gap-2")}
-    >
-      <Pending pending={ship.pending} icon="Sent" />
-      Ship it
-    </CompactButton>
+    <>
+      {createPr ? (
+        <CompactButton
+          size="sm"
+          variant="default"
+          data-testid="sc-card-create-pr"
+          disabled={ship.pending}
+          onClick={() => void ship.send("create-pr")}
+          className={cx(CARD_ACTION_CLASS, "gap-2 whitespace-nowrap")}
+        >
+          <Pending pending={ship.pendingMode === "create-pr"} icon="GitPullRequest" />
+          Create PR
+        </CompactButton>
+      ) : null}
+      <CompactButton
+        size="sm"
+        variant="default"
+        data-testid="sc-card-ship-to-main"
+        disabled={ship.pending}
+        onClick={() => void ship.send("ship-to-main")}
+        className={cx(CARD_ACTION_CLASS, "gap-2 whitespace-nowrap")}
+      >
+        <Pending pending={ship.pendingMode === "ship-to-main"} icon="Sent" />
+        Ship to main
+      </CompactButton>
+    </>
   );
 }
 
@@ -81,20 +133,20 @@ export function Quiet({ children, testId }: { children: string; testId: string }
   );
 }
 
-/** The ship slot for the thread's own Change: Ship it while its branch has work left. */
+/** The ship slot for the thread's own Change: Create PR and Ship to main while work remains. */
 export function threadShip(
   summary: NonNullable<ReturnType<typeof summarize>>,
   ship: ReturnType<typeof useShipThread>,
 ): ThreadShip {
   return {
-    button: canShip(summary) ? <ShipButton ship={ship} /> : null,
+    button: canShip(summary) ? <ShipActions ship={ship} createPr={canCreatePr(summary)} /> : null,
     sent: ship.sent,
   };
 }
 
 /**
  * A keyed card (`::source-control{key}`, from the share tool) gets the same
- * Ship it as the hand-written one when its Change is still this thread's own
+ * actions as the hand-written one when its Change is still this thread's own
  * branch. The thread read is the composer strip's, so it costs no new read.
  */
 export function OwnChangeCard({
@@ -115,7 +167,7 @@ export function OwnChangeCard({
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId);
+  const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
   const summary = summarize(query.data?.[threadId]);
   const own = summary !== null && summary.key === changeKey;
   return (
@@ -264,7 +316,7 @@ export function ThreadCard({ threadId }: { threadId: string }) {
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId);
+  const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
   return (
     <WorkCardShell
       root={root}
