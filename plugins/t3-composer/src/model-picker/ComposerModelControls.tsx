@@ -13,6 +13,7 @@ import { usePickerComposer } from "../composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
+import { rememberEffort, requestEffort, usePopupEffort } from "../new-thread/effort";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   listedModelName,
@@ -137,11 +138,15 @@ function ModelControls(props: { hasFallback: boolean }) {
   const entry = providerId ? catalog.catalogFor(providerId) : undefined;
   const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
+  const popup = usePopupEffort(composer, entry?.status === "ready" ? model : undefined);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
   const keybindings = useKeybindings(ownPickers);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
-  const apply = (requested: ComposerSelection): Promise<unknown> => {
+  const apply = (
+    requested: ComposerSelection,
+    source: "effort" | "picker" = "picker",
+  ): Promise<unknown> => {
     const pick = ++latestPick.current;
     // BB disables its own picker while the agent waits on a question or approval and hides the
     // composer to show it; the SDK has no flag for that, so a hidden composer takes no picks.
@@ -151,8 +156,17 @@ function ModelControls(props: { hasFallback: boolean }) {
     }
     setPending(true);
     setError(null);
-    return applySelection(composer, requested).then(({ applied, error }) => {
+    const target =
+      popup && requested.providerId && requested.model
+        ? findCatalogModel(catalog.pickable(requested.providerId), requested.model)
+        : undefined;
+    const resolved =
+      popup && (requested.providerId || requested.reasoningLevel)
+        ? requestEffort(popup, requested, target)
+        : requested;
+    return applySelection(composer, resolved).then(({ applied, error }) => {
       if (pick === latestPick.current) {
+        if (popup && source === "effort" && applied && !error) rememberEffort(applied);
         setError(error);
         setPending(false);
       }
@@ -194,7 +208,7 @@ function ModelControls(props: { hasFallback: boolean }) {
         effort.current ?? model.defaultReasoningEffort,
         backward,
       );
-      if (next) void apply({ reasoningLevel: next });
+      if (next) void apply({ reasoningLevel: next }, "effort");
     }
   });
   useEffect(() => {
@@ -237,7 +251,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           model={selection.model}
           disabled={borrowed}
           fanout={fanout}
-          onSelect={(providerId, nextModel) => void apply({ providerId, model: nextModel })}
+          onSelect={(providerId, model) => void apply({ providerId, model })}
         />
         <TraitsPicker
           effort={traits.effort}
@@ -248,7 +262,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           disabled={borrowed}
           onEffortChange={(reasoningLevel) => {
             syncReasoningLevel(reasoningLevel);
-            return apply({ reasoningLevel });
+            return apply({ reasoningLevel }, "effort");
           }}
           onSpeedChange={(serviceTier) => void apply({ serviceTier })}
           onError={setError}

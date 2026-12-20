@@ -3,6 +3,7 @@ import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
 import { refusedSettingMessage, applySelection } from "../composer-settings/apply-selection";
+import { requestEffort, type EffortRequest } from "./effort";
 import { PopupComposer } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
 import {
@@ -14,7 +15,7 @@ import {
 } from "./presets";
 
 type ActivePreset = { id: string; selection: ComposerSelection };
-export function usePresetPicker(disabled: boolean) {
+export function usePresetPicker(disabled: boolean, request: EffortRequest) {
   const { projects, hosts } = useCurrentPlaces();
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
@@ -38,8 +39,20 @@ export function usePresetPicker(disabled: boolean) {
   async function choose(item: Preset) {
     const handle = composer?.current;
     if (!handle || !projects || !hosts || pending || disabled) return;
-    const selection = presetSelection(item, handle.selection ?? {}, { projects, hosts });
+    const current = handle.selection ?? {};
+    const selection = presetSelection(item, current, { projects, hosts });
     if (!Object.keys(selection).length) return;
+    // A destination-only preset inherits the provisional effort. Don't send
+    // it back to bb or cancel the saved choice while the model resolves.
+    if (
+      item.reasoningLevel ||
+      selection.providerId !== current.providerId ||
+      selection.model !== current.model
+    ) {
+      requestEffort(request, selection);
+    } else if (request.current) {
+      delete selection.reasoningLevel;
+    }
     setError(null);
     setPending(true);
     const { applied, error: refusal } = await applySelection(handle, selection);

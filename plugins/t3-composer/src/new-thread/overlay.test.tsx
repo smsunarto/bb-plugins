@@ -15,6 +15,7 @@ import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
+import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
@@ -48,7 +49,45 @@ vi.mock("../machine-picker/machine-data", () => ({
   },
 }));
 const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
-vi.mock("../PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
+let withPicker = false;
+let loadingCatalog = false;
+let stockCode = false;
+vi.mock("../PromptBoxInternal", () => ({
+  PromptBoxInternal: () => (withPicker ? <ComposerModelControls fallback={<span />} /> : null),
+}));
+vi.mock("../model-picker/catalog", async (original) => ({
+  ...(await original<typeof import("../model-picker/catalog")>()),
+  useModelCatalog: () => ({
+    describe: () => ({
+      id: "codex",
+      reasoningLevels: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+    }),
+    catalogFor: () =>
+      loadingCatalog
+        ? { status: "loading", models: [] }
+        : {
+            status: "ready",
+            models: [
+              {
+                model: "chosen",
+                displayName: "Chosen",
+                defaultReasoningEffort: "low",
+                supportedReasoningEfforts: [
+                  { reasoningEffort: "low" },
+                  { reasoningEffort: "high" },
+                ],
+              },
+            ],
+          },
+  }),
+}));
+vi.mock("../model-picker/model-shortcuts", async (original) => ({
+  ...(await original<typeof import("../model-picker/model-shortcuts")>()),
+  useKeybindings: () => [],
+}));
 vi.mock("../composer-settings/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 
@@ -63,6 +102,7 @@ function TestComposer(props: NewThreadComposerProps) {
     permissionMode: props.defaultPermissionMode ?? "full",
     serviceTier: props.defaultServiceTier,
     environment: props.defaultEnvironment,
+    ...(withPicker ? { ...options, reasoningLevel: "low" } : {}),
   }));
   const editorRef = useContext(PopupEditor);
   const key = props.draftKey;
@@ -77,8 +117,20 @@ function TestComposer(props: NewThreadComposerProps) {
     return () => window.removeEventListener("storage", sync);
   }, [key]);
   const handle = useMemo(
-    () => ({ selection, setSelection: apply, isEmpty: !text }),
-    [selection, text],
+    () => ({
+      selection,
+      scope: { kind: "new-thread" },
+      key,
+      setSelection: withPicker
+        ? async (change: ComposerSelection) => {
+            const next = { ...selection, ...change };
+            setSelection(next);
+            return next;
+          }
+        : apply,
+      isEmpty: !text,
+    }),
+    [selection, text, key],
   );
   const handleSubmit = async () => {
     if (!selection.environment) throw new Error("Missing environment");
@@ -140,7 +192,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   useSettings: () => ({
     values: {
       newThreadPresets: JSON.stringify([
-        { ...code, reasoningLevel: "high" },
+        stockCode ? code : { ...code, reasoningLevel: "high" },
         { ...chat, permissionMode: "full", reasoningLevel: "high" },
         defaults[2],
       ]),
@@ -156,6 +208,9 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 }));
 afterEach(() => {
   ready = true;
+  withPicker = false;
+  loadingCatalog = false;
+  stockCode = false;
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -597,5 +652,51 @@ it.each(["high", "low", "machine", "environment"])(
         result === "low" ? "effort" : result,
       );
     await screen.findByRole("radio", { name: "Code", checked: result === "high" });
+  },
+);
+
+it("submits a real effort pick and restores it after the submitted popup unmounts", async () => {
+  withPicker = true;
+  mutate.mockResolvedValueOnce({ threadId: "thr_effort" });
+  const open = await mount();
+  await open();
+  const trigger = await screen.findByRole("button", { name: "Effort: Low" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  const slider = await screen.findByRole("slider", { name: "Effort" });
+  fireEvent.keyDown(slider, { key: "End" });
+  await screen.findByText("auto/high");
+  fireEvent.keyDown(slider, { key: "Escape" });
+  fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+  fireEvent.click(screen.getByText("Send"));
+  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_effort"));
+  expect(mutate).toHaveBeenCalledWith(
+    "startThread",
+    expect.objectContaining({ reasoningLevel: "high" }),
+  );
+  expect(trigger.isConnected).toBe(false);
+  await open();
+  await screen.findByRole("button", { name: "Effort: High" });
+});
+
+it.each(["early", "late", "untouched"])(
+  "keeps a saved effort across a destination-only preset (%s)",
+  async (timing) => {
+    withPicker = true;
+    stockCode = true;
+    loadingCatalog = timing !== "late";
+    const key = 't3-composer:popup-effort:["codex","chosen"]';
+    localStorage.setItem(key, "high");
+    const open = await mount();
+    await open();
+    await screen.findByText(loadingCatalog ? "auto/low" : "auto/high");
+    if (timing !== "untouched") {
+      fireEvent.click(screen.getByText("Code"));
+      await screen.findByText(code.projectId!);
+    }
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    await screen.findByRole("button", { name: "Effort: High" });
+    expect(screen.getByText("auto/high")).toBeTruthy();
+    expect(localStorage.getItem(key)).toBe("high");
   },
 );
