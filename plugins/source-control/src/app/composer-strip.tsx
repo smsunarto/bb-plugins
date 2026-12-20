@@ -354,13 +354,14 @@ export function StripSummary({
               aria-hidden="true"
               className={cx(
                 "flex items-center",
+                index > 0 && "grow",
                 step === current
                   ? "min-w-0 font-medium"
                   : "min-w-0 @max-[28rem]/track:shrink-0 @max-[10rem]/track:hidden",
               )}
             >
               {index > 0 && (
-                <span className="mx-1 h-px w-2 shrink-0 bg-border text-muted-foreground @max-[10rem]/track:hidden @min-[28rem]/track:mx-2 @min-[28rem]/track:w-5" />
+                <span className="mx-1 h-px w-2 grow shrink-0 bg-border text-muted-foreground @max-[10rem]/track:hidden @min-[28rem]/track:mx-2 @min-[28rem]/track:w-5" />
               )}
               <Icon name={step.icon} className={cx("size-3.5 shrink-0", step.tone)} />
               <span

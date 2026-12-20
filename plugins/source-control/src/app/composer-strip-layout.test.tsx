@@ -309,6 +309,27 @@ for (const [name, width, touch] of [
     }
   });
 
+test("the Steps track spans the free space up to Merge through a resize", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<style>${css}</style>${hostRow(markup.knownSummary, markup.knownPr)}`);
+    const strip = page.getByTestId("sc-strip");
+    for (const width of [960, 390, 728, 960]) {
+      await page.setViewportSize({ width, height: 400 });
+      const remaining = await strip.evaluate((button) => {
+        const track = button.getBoundingClientRect();
+        const last = Array.from(button.lastElementChild!.children)
+          .map((child) => child.getBoundingClientRect())
+          .findLast((rect) => rect.width > 0)!;
+        return track.right - last.right - parseFloat(getComputedStyle(button).paddingRight);
+      });
+      expect(Math.abs(remaining)).toBeLessThan(1);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test("a merged summary lightens on hover and keeps the same paint on press", async () => {
   const slot = renderSlot(
     { component: StripSummary as unknown as ComponentType<Props> },
