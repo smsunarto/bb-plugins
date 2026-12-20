@@ -1,4 +1,4 @@
-import { pendingThread } from "./pending";
+import { pendingThread, skipPreview } from "./pending";
 import { popupModel } from "./model";
 import {
   COMPACT_VIEWPORT_QUERY,
@@ -129,10 +129,12 @@ export function NewThreadOverlay() {
         },
       );
     }
+    window.addEventListener("popstate", skipPreview);
     window.addEventListener(eventName, open);
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
       invalidatePending();
+      window.removeEventListener("popstate", skipPreview);
       window.removeEventListener(eventName, open);
     };
   }, []);

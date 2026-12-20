@@ -595,7 +595,6 @@ it.each([
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(toPluginPanel).toHaveBeenCalledWith("starting", {
       subPath: expect.any(String),
-      replace: true,
     });
     expect(screen.getByText("First draft")).toBeTruthy();
     expect(screen.getByDisplayValue("")).toBe(editor);
@@ -879,7 +878,7 @@ it("keeps the previous history entry when a cached thread opens synchronously", 
   let unmount: () => void;
   toPluginPanel.mockImplementationOnce(
     (path: string, { subPath, replace }: { subPath: string; replace: boolean }) => {
-      expect(replace).toBe(true);
+      expect(replace).toBeFalsy();
       history.replaceState(
         { key: "temporary" },
         "",
@@ -903,6 +902,88 @@ it("keeps the previous history entry when a cached thread opens synchronously", 
     expect(screen.queryByText("Cached preview")).toBeNull();
     expect(screen.queryByText("Starting thread")).toBeNull();
   } finally {
+    history.replaceState(original.state, "", original.href);
+  }
+});
+
+it.each([
+  ["/", "Escape"],
+  ["/", "Close"],
+  ["/projects/proj_a/threads/thr_prior?pane=2#msg", "Escape"],
+  ["/projects/proj_a/threads/thr_prior?pane=2#msg", "Close"],
+] as const)(
+  "restores the rendered route at %s and preserves the draft after rejection and %s",
+  async (path, dismiss) => {
+    const open = await mount();
+    const original = { href: location.href, state: history.state };
+    const state = { idx: 7, key: "origin" };
+    history.replaceState(state, "", path);
+    const before = location.href;
+    const app = await loadPluginApp(() => import("../../app"));
+    const Panel = app.navPanels.find((p) => p.path === "starting")!.component;
+    const restored = vi.fn();
+    const route = () => {
+      restored(location.href, history.state);
+      panel?.unmount();
+    };
+    let panel: ReturnType<typeof render> | undefined;
+    window.addEventListener("popstate", route);
+    toPluginPanel.mockImplementationOnce((path, { subPath }) => {
+      history.pushState(
+        { idx: 8, key: "temporary" },
+        "",
+        "/plugins/t3-composer/" + path + "/" + subPath,
+      );
+      panel = render(<Panel subPath={subPath} />);
+    });
+    try {
+      await open();
+      fireEvent.click(await screen.findByText("proj_a"));
+      fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Failed preview" } });
+      mutate.mockRejectedValueOnce(new Error("Machine offline"));
+      fireEvent.click(screen.getByText("Send"));
+      await screen.findByText(/Machine offline/);
+      expect(screen.getByDisplayValue("Failed preview")).toBeTruthy();
+      if (dismiss === "Close") fireEvent.click(screen.getByLabelText("Close"));
+      else fireEvent.keyDown(screen.getByLabelText("Prompt"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(restored).toHaveBeenCalledWith(before, state));
+      expect(location.href).toBe(before);
+      expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
+      await open();
+      expect(await screen.findByDisplayValue("Failed preview")).toBeTruthy();
+    } finally {
+      window.removeEventListener("popstate", route);
+      history.replaceState(original.state, "", original.href);
+    }
+  },
+);
+
+it("crosses the completed preview on Back and Forward without skipping unrelated routes", async () => {
+  const open = await mount();
+  const original = { href: location.href, state: history.state };
+  const go = vi.spyOn(history, "go").mockImplementation(() => {});
+  history.replaceState({ idx: 3 }, "", "/projects/proj_a/threads/origin");
+  toPluginPanel.mockImplementationOnce((path, { subPath }) => {
+    history.replaceState({ idx: 4 }, "", "/plugins/t3-composer/" + path + "/" + subPath);
+  });
+  try {
+    await open();
+    fireEvent.click(await screen.findByText("proj_a"));
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Preview" } });
+    mutate.mockResolvedValueOnce({ threadId: "thr_new" });
+    fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_new"));
+    expect(go).not.toHaveBeenCalled();
+    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    expect(go).toHaveBeenLastCalledWith(-1);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    expect(go).toHaveBeenLastCalledWith(1);
+    history.replaceState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(go).toHaveBeenCalledTimes(2);
+  } finally {
+    go.mockRestore();
     history.replaceState(original.state, "", original.href);
   }
 });
