@@ -26,6 +26,7 @@ import { toShipPreview, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
+import { observeBannerOverflow } from "./banner.tsx";
 import { shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
@@ -660,12 +661,20 @@ async function withRenderedPage<T>(
   o: {
     viewport: { width: number; height: number };
     touch: boolean;
+    noPointer?: boolean;
     deviceScaleFactor?: number;
     html: string;
   },
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
-  const context = await browser.newContext({
+  // Chromium defaults to a mouse. Override its primary pointer for the
+  // no-input case, and assert the effective media query in the test.
+  const pointerless = o.noPointer
+    ? await chromium.launch({
+        args: ["--blink-settings=primaryPointerType=1,availablePointerTypes=1"],
+      })
+    : null;
+  const context = await (pointerless ?? browser).newContext({
     viewport: o.viewport,
     ...(o.touch && {
       hasTouch: true,
@@ -676,10 +685,23 @@ async function withRenderedPage<T>(
   try {
     const page = await context.newPage();
     await page.setContent(o.html);
+    // The fixture is static SDK markup. Attach the production refs in Chromium.
+    if (o.html.includes("data-captain-body")) {
+      await page.evaluate(
+        `document.querySelectorAll("[data-captain-body],[data-captain-footer]").forEach(${String(observeBannerOverflow)})`,
+      );
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    }
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
     return await use(page);
   } finally {
     await context.close();
+    await pointerless?.close();
   }
 }
 
@@ -779,6 +801,10 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
   );
 });
 
+test("banner CSS avoids universal shrink selectors", () => {
+  expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
+});
+
 test.each([
   [1280, 900],
   [390, 844],
@@ -801,9 +827,21 @@ test.each([
           const metrics = await frame.evaluate((el) => {
             const content = el.querySelector<HTMLElement>("[data-captain-body]")!;
             const footer = el.querySelector<HTMLElement>("[data-captain-footer]")!;
+            const option = footer.querySelector<HTMLButtonElement>("[data-captain-answers] button");
+            option?.focus();
+            const outline = option && getComputedStyle(option);
             const top = footer.getBoundingClientRect().top;
             content.scrollTop = content.scrollHeight;
             return {
+              ring: outline && [
+                outline.outlineStyle,
+                parseFloat(outline.outlineWidth),
+                parseFloat(outline.outlineOffset),
+              ],
+              scrollModes: [content, footer].map((node) => [
+                getComputedStyle(node).overflowY,
+                node.scrollHeight > node.clientHeight ? "auto" : "visible",
+              ]),
               pinned: footer.getBoundingClientRect().top === top,
               height: el.clientHeight,
               body: content.clientHeight,
@@ -814,6 +852,12 @@ test.each([
                 .map((b) => b.textContent),
             };
           });
+          for (const [actual, expected] of metrics.scrollModes) expect(actual, name).toBe(expected);
+          if (roomy) {
+            expect(metrics.ring?.[0], name).toBe("solid");
+            expect(Number(metrics.ring?.[1])).toBeGreaterThanOrEqual(2);
+            expect(Number(metrics.ring?.[1]) + Number(metrics.ring?.[2])).toBeLessThanOrEqual(0);
+          }
           expect(metrics, name).toMatchObject({
             overflow: false,
             pinned: true,
@@ -1555,3 +1599,62 @@ test("mixed report chips stay on one line at desktop and short and tall phone si
     );
   }
 });
+
+test.each([390, 1280])(
+  "multi-item result fits the content at %i",
+  async (width) => {
+    sessionStorage.removeItem(`captain.banner.selected.${F.CAPTAIN}`);
+    const note = F.note("n52", "result", {
+      task: "BBP-321",
+      text: "Build complete",
+      detail: "All checks passed.",
+    });
+    const body = await capture(renderBanner({ asks: [decision], notes: [note] }), async (slot) => {
+      await shows(ASK);
+      fireEvent.click(slot.getByRole("button", { name: "Next item" }));
+      await shows(note.detail);
+    });
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    await withRenderedPage(
+      {
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        touch: width === 390,
+        noPointer: width === 1280,
+        html: pageHtml(style, body, Math.min(width - 32, 720)),
+      },
+      async (page) => {
+        const frame = page.locator('[data-captain-fixed="true"]');
+        expect(await page.evaluate(() => matchMedia("(pointer:none)").matches)).toBe(
+          width === 1280,
+        );
+        expect(await frame.evaluate((el) => el.clientHeight)).toBeLessThan(200);
+        const region = frame.locator("[data-captain-body]");
+        expect(
+          await region.evaluate((el) => el.clientHeight - el.firstElementChild!.clientHeight),
+        ).toBeLessThanOrEqual(1);
+      },
+    );
+  },
+  30_000,
+);
+test("resizing a stacked footer restores visible overflow once it fits", async () => {
+  await withRenderedPage(
+    {
+      viewport: { width: 390, height: 480 },
+      touch: true,
+      html: pageHtml(css + TOUCH_TYPE, markup.get("banner: plan ask")!, 358),
+    },
+    async (page) => {
+      const footer = page.locator("[data-captain-footer]");
+      expect(await footer.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
+      await footer.evaluate((el) => (el.scrollTop = el.scrollHeight));
+      expect(await footer.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.querySelector("[data-captain-footer]")!).overflowY ===
+          "visible",
+      );
+    },
+  );
+}, 30_000);

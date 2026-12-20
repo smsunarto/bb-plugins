@@ -1034,7 +1034,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
           : actionable(current)
             ? "max-h-[min(460px,55dvh)]"
-            : "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-auto sm:pointer-fine:data-[captain-fixed=true]:max-h-[min(220px,55dvh)]",
+            : "max-h-[55dvh] data-[captain-fixed=true]:max-h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:max-h-[min(220px,55dvh)]",
       )}
       role="toolbar"
       tabIndex={0}
@@ -1092,17 +1092,29 @@ const shortFooter = (item: QueueItem) =>
     ? "[@media(max-height:640px)]:min-h-11"
     : "[@media(max-height:640px)]:min-h-0";
 
+// Observe both the available space and the natural content height. A preview
+// can finish loading without changing the capped viewport's size.
+export function observeBannerOverflow(viewport: HTMLElement | null) {
+  const content = viewport?.firstElementChild;
+  if (!viewport || !content || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => {
+    viewport.toggleAttribute("data-overflow", viewport.scrollHeight > viewport.clientHeight);
+  });
+  observer.observe(viewport);
+  observer.observe(content);
+  return () => observer.disconnect();
+}
+const PANEL_SCROLL =
+  "min-w-0 data-[overflow]:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+
 function footerLayout(item: QueueItem, deck: boolean) {
   const roomy = actionable(item);
   return cn(
-    CARD_GRID,
-    "shrink-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-    roomy || deck
-      ? "overflow-y-auto"
-      : "[@media(max-height:640px)]:max-h-full [@media(max-height:640px)]:overflow-y-auto",
+    PANEL_SCROLL,
+    "shrink-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:max-h-full",
     shortFooter(item),
     roomy &&
-      "flex max-h-[min(258px,30dvh)] flex-col gap-2 [@media(max-height:640px)]:shrink-0 [&>*]:shrink-0",
+      "max-h-[min(258px,30dvh)] [@media(max-height:640px)]:shrink-0 [@media(max-height:640px)]:max-h-[30dvh]",
     deck &&
       "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
   );
@@ -1138,49 +1150,64 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
     >
       <div
         data-captain-body=""
+        ref={observeBannerOverflow}
         className={cn(
-          CARD_GRID,
-          SCROLL_BODY,
-          deck && "gap-y-4 max-sm:gap-y-3",
+          PANEL_SCROLL,
           // Reserve the question and disclosure when the keyboard shortens
           // the viewport. The action list scrolls in the remaining space.
-          "flex-auto content-start [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
-          roomy && "flex flex-col gap-3 max-sm:gap-y-3 [&>*]:shrink-0",
+          "min-h-0 flex-auto [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
         )}
       >
-        <Icon
-          name={BANNER_ICONS[card.kind]}
-          aria-hidden
-          className={cn(
-            "mt-px size-3.5 shrink-0",
-            headerIcon && "invisible max-sm:hidden",
-            bannerIcon(card.item).tone,
-            roomy && "hidden",
-          )}
-        />
         <div
           className={cn(
-            "flex min-w-0 items-center gap-1",
-            (roomy || headerIcon) && "max-sm:col-span-full",
+            roomy ? "flex min-w-0 shrink-0 flex-col gap-3" : CARD_GRID,
+            deck && "gap-y-4 max-sm:gap-y-3",
           )}
         >
-          <Heading
-            now={props.now}
-            compact={!deck && multiple}
-            model={card}
-            reads={reads}
-            onToggleGone={onToggleGone}
+          <Icon
+            name={BANNER_ICONS[card.kind]}
+            aria-hidden
+            className={cn(
+              "mt-px size-3.5 shrink-0",
+              headerIcon && "invisible max-sm:hidden",
+              bannerIcon(card.item).tone,
+              roomy && "hidden",
+            )}
           />
-          {!showHeader && opener}
+          <div
+            className={cn(
+              "flex min-w-0 items-center gap-1",
+              (roomy || headerIcon) && "max-sm:col-span-full",
+            )}
+          >
+            <Heading
+              now={props.now}
+              compact={!deck && multiple}
+              model={card}
+              reads={reads}
+              onToggleGone={onToggleGone}
+            />
+            {!showHeader && opener}
+          </div>
+          <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
+          <QueueBody model={card} onToggleGone={onToggleGone} />
+          {card.item.kind === "note" && (
+            <ReportPreview captainId={captainId} evidence={card.item.evidence} />
+          )}
         </div>
-        <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
-        <QueueBody model={card} onToggleGone={onToggleGone} />
-        {card.item.kind === "note" && (
-          <ReportPreview captainId={captainId} evidence={card.item.evidence} />
-        )}
       </div>
-      <div data-captain-footer="" className={footerLayout(card.item, deck !== null)}>
-        <QueueAskFooter model={card} recordAnswer={recordAnswer} focusReturnRef={focusReturnRef} />
+      <div
+        ref={observeBannerOverflow}
+        data-captain-footer=""
+        className={footerLayout(card.item, deck !== null)}
+      >
+        <div className={roomy ? "flex min-w-0 shrink-0 flex-col gap-2" : CARD_GRID}>
+          <QueueAskFooter
+            model={card}
+            recordAnswer={recordAnswer}
+            focusReturnRef={focusReturnRef}
+          />
+        </div>
       </div>
     </div>
   );
@@ -1634,7 +1661,7 @@ function AnswerRow({ model }: { model: AskCardModel }) {
               controlRef={action.restoresFocus ? focusOther : undefined}
               className={
                 roomy
-                  ? "h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full"
+                  ? "focus-visible:-outline-offset-4! focus-visible:outline-current! focus-visible:outline-2 focus-visible:outline-solid h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full"
                   : undefined
               }
             />
@@ -1883,8 +1910,12 @@ function renderHeadingText(text: string, taskKey: string | null, full?: boolean)
   );
 }
 function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueReads; now: number }) {
+  const supplied = "taskUrl" in item ? item.taskUrl : undefined;
   const href = item.task
-    ? taskLink(item.task, reads.tasks.find((t) => t.key === item.task)?.taskUrl)
+    ? taskLink(
+        item.task,
+        supplied !== undefined ? supplied : reads.tasks.find((t) => t.key === item.task)?.taskUrl,
+      )
     : null;
   return (
     <div

@@ -2315,3 +2315,17 @@ test("maintenance polling pauses while hidden or disconnected and refreshes on r
     visibility.mockRestore();
   }
 });
+
+test.each([null, "https://linear.app/example/issue/BBP-321", undefined])(
+  "queue task destination %s without an active task",
+  async (taskUrl) => {
+    const { slot } = A.renderCaptainBanner(banner, {
+      asks: [A.makeAsk({ task: "BBP-321", ...(taskUrl === undefined ? {} : { taskUrl }) })],
+    });
+    const meta = await U.findId(slot, "captain-meta");
+    U.hasText(meta, "BBP-321");
+    expect(meta.querySelector("a")?.getAttribute("href") ?? null).toBe(
+      taskUrl === undefined ? taskHref("BBP-321") : taskUrl,
+    );
+  },
+);
