@@ -53,6 +53,7 @@ let withPicker = false;
 let loadingCatalog = false;
 let stockCode = false;
 let resolvingEnvironment = false;
+const restoreFailure = vi.fn<() => "refused" | "rejected" | undefined>();
 vi.mock("../PromptBoxInternal", () => ({
   PromptBoxInternal: () => (withPicker ? <ComposerModelControls fallback={<span />} /> : null),
 }));
@@ -129,6 +130,11 @@ function TestComposer(props: NewThreadComposerProps) {
         key,
         setSelection: withPicker
           ? async (change: ComposerSelection) => {
+              const failure = change.reasoningLevel === "high" && restoreFailure();
+              if (failure) {
+                if (failure === "rejected") throw new Error("Restore failed");
+                return selection;
+              }
               const next = { ...selection, ...change };
               setSelection(next);
               return next;
@@ -218,6 +224,7 @@ afterEach(() => {
   loadingCatalog = false;
   stockCode = false;
   resolvingEnvironment = false;
+  restoreFailure.mockReset();
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -720,5 +727,31 @@ it.each(["early", "late", "untouched"])(
     await screen.findByText("auto/low");
     await screen.findByRole("radio", { name: "Code", checked: false });
     expect(localStorage.getItem(key)).toBe("low");
+  },
+);
+
+it.each(["refused", "rejected"] as const)(
+  "unchecks Code when a manual pick retries a %s effort restore",
+  async (failure) => {
+    withPicker = true;
+    stockCode = true;
+    loadingCatalog = true;
+    localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
+    const open = await mount();
+    await open();
+    fireEvent.click(await screen.findByText("Code"));
+    await screen.findByRole("radio", { name: "Code", checked: true });
+
+    restoreFailure.mockReturnValueOnce(failure);
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    const effort = await screen.findByRole("button", { name: "Effort: Low" });
+    expect(restoreFailure).toHaveBeenCalledOnce();
+    expect(screen.getByRole("radio", { name: "Code", checked: true })).toBeTruthy();
+
+    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.keyDown(await screen.findByRole("slider", { name: "Effort" }), { key: "End" });
+    await screen.findByText("auto/high");
+    await screen.findByRole("radio", { name: "Code", checked: false });
   },
 );

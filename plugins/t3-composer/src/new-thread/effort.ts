@@ -13,7 +13,7 @@ import type { CatalogModel } from "../model-picker/catalog";
 export type EffortRequest = RefObject<ComposerSelection | null>;
 export const PopupSeed = createContext<{
   request?: EffortRequest;
-  onRestore?: (target: ComposerSelection, level: string) => void;
+  onRestore?: (target: ComposerSelection, level: string) => () => void;
 } | null>(null);
 
 function keyFor({ providerId, model }: ComposerSelection) {
@@ -72,7 +72,7 @@ export function usePopupEffort(composer: PluginComposerApi, model: CatalogModel 
   // A provider switch can briefly pair the new provider with the old model.
   // Only a model belonging to this provider identifies a resolved selection.
   const selectedModel = model?.model;
-  const onSelection = useEffectEvent(() => {
+  const onSelection = useEffectEvent(async () => {
     const target = request?.current;
     if (!request || !target || !providerId || !model) return;
     if (target.providerId && target.providerId !== providerId) return;
@@ -83,11 +83,12 @@ export function usePopupEffort(composer: PluginComposerApi, model: CatalogModel 
       model,
     );
     if (!reasoningLevel || reasoningLevel === composer.selection?.reasoningLevel) return;
-    seed?.onRestore?.(target, reasoningLevel);
-    void applySelection(composer, { reasoningLevel });
+    const cancelRestore = seed?.onRestore?.(target, reasoningLevel);
+    const { applied } = await applySelection(composer, { reasoningLevel });
+    if (applied?.reasoningLevel !== reasoningLevel) cancelRestore?.();
   });
   useEffect(() => {
-    if (providerId && selectedModel) onSelection();
+    if (providerId && selectedModel) void onSelection();
   }, [providerId, selectedModel]);
   return request;
 }

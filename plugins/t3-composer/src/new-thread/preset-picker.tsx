@@ -28,7 +28,11 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
   // Match only the automatic change for the request pending at click time.
   const restored = useRef<{ target: ComposerSelection; level: string } | null>(null);
   const onRestore = useCallback((target: ComposerSelection, level: string) => {
-    restored.current = { target, level };
+    const marker = { target, level };
+    restored.current = marker;
+    return () => {
+      if (restored.current === marker) restored.current = null;
+    };
   }, []);
   const track = useCallback((selection: ComposerSelection) => {
     const restore = restored.current;
