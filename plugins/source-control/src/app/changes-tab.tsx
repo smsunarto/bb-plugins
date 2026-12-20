@@ -960,6 +960,21 @@ function HeaderStatus({ row }: { row: CheckoutChange }) {
   );
 }
 
+function ChangeName({ pr, branch }: { pr: ForgeValue | undefined; branch: string | null }) {
+  return (
+    <>
+      <span
+        className="min-w-0 truncate text-[16px] leading-6 font-semibold text-foreground"
+        data-testid="sc-title"
+        title={pr?.title ?? branch ?? undefined}
+      >
+        {pr ? pr.title : branch ? <span translate="no">{branch}</span> : "No branch"}
+      </span>
+      {branch && !pr ? <CopyValue value={branch} kind="branch name" /> : null}
+    </>
+  );
+}
+
 /** The thread's own Change, as board B heads it: state, title, and Pull, then branch, number, commits and size. */
 function ThisThread({
   threadId,
@@ -999,15 +1014,7 @@ function ThisThread({
       <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-1.5 @2xl:grid-cols-[minmax(0,1fr)_auto]">
         <div className="flex min-w-0 items-center gap-2">
           <PullRequestChip forge={pr} onGitHub={onGitHub} draft={draft} />
-          <span
-            // One line, ending in an ellipsis; the title attribute holds the full name.
-            className="min-w-0 truncate text-[16px] leading-6 font-semibold text-foreground"
-            data-testid="sc-title"
-            title={pr ? pr.title : (name ?? undefined)}
-          >
-            {pr ? pr.title : name ? <span translate="no">{name}</span> : "No branch"}
-          </span>
-          {name && !pr ? <CopyValue value={name} kind="branch name" /> : null}
+          <ChangeName pr={pr} branch={name} />
           {/* The title can shorten while the snapshot is visible without moving the actions. */}
           {readState ? (
             <span

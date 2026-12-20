@@ -154,11 +154,12 @@ const LINE_TONE = {
 export function ChangeStatus({ row, className }: { row: NavRow; className?: string }) {
   const status = row.line || row.chips[0]?.label;
   if (!status && !className) return null;
-  const extra = row.chips.map((chip) => chip.label).filter((label) => !status?.includes(label));
+  const signals = new Set(status?.split(" · "));
+  for (const chip of row.chips) signals.add(chip.label);
   return (
     <span
       className={cx("min-w-0 truncate text-xs leading-4", LINE_TONE[lineTone(row)], className)}
-      title={[status, ...extra].join(" · ")}
+      title={[...signals].join(" · ")}
     >
       {status}
     </span>

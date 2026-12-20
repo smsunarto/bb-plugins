@@ -516,6 +516,21 @@ function CheckList({
   );
 }
 
+function CheckRevision({ value, head }: { value: ChecksValue; head: string | null }) {
+  if (!value || value.head === head) return null;
+  return (
+    <p className="m-0 px-2 pb-1 text-xs leading-4 text-warning" data-testid="sc-checks-other-head">
+      Checks ran on <code title={value.head}>{shortId(value.head)}</code>.
+      {head ? (
+        <>
+          {" "}
+          Viewing <code title={head}>{shortId(head)}</code>.
+        </>
+      ) : null}
+    </p>
+  );
+}
+
 function ChecksSection({
   changeKey,
   head,
@@ -575,20 +590,7 @@ function ChecksSection({
           </span>
         ) : null}
       </div>
-      {value && value.head !== head ? (
-        <p
-          className="m-0 px-2 pb-1 text-xs leading-4 text-warning"
-          data-testid="sc-checks-other-head"
-        >
-          Checks ran on <code title={value.head}>{shortId(value.head)}</code>.
-          {head ? (
-            <>
-              {" "}
-              Viewing <code title={head}>{shortId(head)}</code>.
-            </>
-          ) : null}
-        </p>
-      ) : null}
+      <CheckRevision value={value} head={head} />
       {value && !facet?.problem && query.error ? (
         <RailNote message="Checks couldn’t refresh. Showing the last results." />
       ) : null}

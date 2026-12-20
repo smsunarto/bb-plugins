@@ -98,7 +98,7 @@ export function useRevealComposer(ref: RefObject<HTMLElement | null>) {
     return () => {
       editor.removeEventListener("focusin", start);
       editor.removeEventListener("focusout", stop);
-      stop();
+      observer.disconnect();
     };
   }, [ref]);
 }

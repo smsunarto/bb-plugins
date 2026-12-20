@@ -387,6 +387,20 @@ function HandedOver({ listed, className }: { listed: ChangeKey | undefined; clas
   );
 }
 
+function DiffTotals({ additions, deletions }: Pick<Ready, "additions" | "deletions">) {
+  if (additions === null && deletions === null) return null;
+  return (
+    <span className="flex shrink-0 items-baseline gap-1.5 font-mono tabular-nums">
+      {additions === null ? null : (
+        <span className="text-success-foreground">+{additions.toLocaleString()}</span>
+      )}
+      {deletions === null ? null : (
+        <span className="text-destructive-text">−{deletions.toLocaleString()}</span>
+      )}
+    </span>
+  );
+}
+
 function BranchMetadata({ detail }: { detail: Ready }) {
   const { row } = detail;
   const page = useIsPage();
@@ -410,9 +424,9 @@ function BranchMetadata({ detail }: { detail: Ready }) {
           <span className="min-w-0 truncate font-mono text-foreground" title={row.branch}>
             {row.branch}
           </span>
+          <CopyValue value={row.branch} kind="branch name" />
         </>
       )}
-      {titleIsBranch ? null : <CopyValue value={row.branch} kind="branch name" />}
       {row.baseRef ? (
         <>
           {titleIsBranch ? <span className="shrink-0">into</span> : <ArrowRight />}
@@ -426,17 +440,43 @@ function BranchMetadata({ detail }: { detail: Ready }) {
           <StackIcon /> {stackMeta.position} of {stackMeta.size}
         </span>
       ) : null}
-      {detail.additions !== null || detail.deletions !== null ? (
-        <span className="flex shrink-0 items-baseline gap-1.5 font-mono tabular-nums">
-          {detail.additions === null ? null : (
-            <span className="text-success-foreground">+{detail.additions.toLocaleString()}</span>
-          )}
-          {detail.deletions === null ? null : (
-            <span className="text-destructive-text">−{detail.deletions.toLocaleString()}</span>
-          )}
-        </span>
-      ) : null}
+      <DiffTotals additions={detail.additions} deletions={detail.deletions} />
     </>
+  );
+}
+
+function HeaderActions({
+  detail,
+  phone,
+  draft,
+  controls,
+}: {
+  detail: Ready;
+  phone: boolean;
+  draft: ReturnType<typeof useStateActions>;
+  controls: ReactNode;
+}) {
+  const { row } = detail;
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      {!phone || row.number === null ? <HeaderGitHubLink row={row} compact={phone} /> : null}
+      <AskButton compact={phone} />
+      <PageMerge detail={detail} compact={phone} />
+      {!phone && row.state === "draft" && draft.toggle ? (
+        <Button
+          size="sm"
+          variant="outline"
+          data-testid="sc-mark-ready"
+          className="h-8 font-medium pointer-coarse:min-h-11"
+          disabled={draft.pending}
+          onClick={draft.toggle}
+        >
+          <Pending pending={draft.pending} />
+          Mark ready for review
+        </Button>
+      ) : null}
+      {phone ? null : controls}
+    </div>
   );
 }
 
@@ -495,25 +535,7 @@ function Header({
           ) : null}
           {phone ? null : <PrNumber number={row.number} />}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!phone || row.number === null ? <HeaderGitHubLink row={row} compact={phone} /> : null}
-          <AskButton compact={phone} />
-          <PageMerge detail={detail} compact={phone} />
-          {!phone && row.state === "draft" && draft.toggle ? (
-            <Button
-              size="sm"
-              variant="outline"
-              data-testid="sc-mark-ready"
-              className="h-8 font-medium pointer-coarse:min-h-11"
-              disabled={draft.pending}
-              onClick={draft.toggle}
-            >
-              <Pending pending={draft.pending} />
-              Mark ready for review
-            </Button>
-          ) : null}
-          {phone ? null : controls}
-        </div>
+        <HeaderActions detail={detail} phone={phone} draft={draft} controls={controls} />
       </div>
       <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
         <StatusMenu detail={detail} draft={draft} />
@@ -755,6 +777,37 @@ function Missing({
 
 type Here = ReviewLocation & { key: ChangeKey };
 
+function MissingRevision({
+  detail,
+  bar,
+  description,
+}: {
+  detail: Ready;
+  bar: ReactNode;
+  description: ReactNode;
+}) {
+  return (
+    <ReviewScroller
+      bar={bar}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      contentClassName="flex flex-col gap-4 px-4 pt-4 @3xl:px-6"
+    >
+      {description}
+      {/* EmptyState takes no testid: the wrapper carries it. */}
+      <div data-testid="sc-no-revision">
+        <EmptyState
+          messageClassName="m-0"
+          message={
+            detail.problem
+              ? `${describeProblem(detail.problem)} Files appear once bb can read them.`
+              : "Files appear once bb has read this change's head and base."
+          }
+        />
+      </div>
+    </ReviewScroller>
+  );
+}
+
 /** The tab's body: no files before a revision is known, else the tab's own view. */
 function TabBody({
   location,
@@ -796,17 +849,6 @@ function TabBody({
     tab === "overview" && detail.row.number !== null ? (
       <PullRequestDescription changeKey={key} />
     ) : null;
-  if (tab === "stack" && (hasStack || overviewPinned))
-    return (
-      <StackOverview
-        detail={detail}
-        summary={stackSummary}
-        targetTab={lastContentTab}
-        go={go}
-        selectable
-        bar={floatingBar}
-      />
-    );
   if (tab === "conversation")
     return (
       <ConversationView
@@ -815,38 +857,21 @@ function TabBody({
         bar={floatingBar}
       />
     );
-  if (!revision) {
-    if (hasStack)
-      return (
-        <StackOverview
-          detail={detail}
-          summary={stackSummary}
-          targetTab={lastContentTab}
-          go={go}
-          selectable={false}
-          bar={floatingBar}
-        />
-      );
+  const stackSelected = tab === "stack" && (hasStack || overviewPinned);
+  // Without a revision we can still show the stack, but only the Stack tab owns bulk actions.
+  if (stackSelected || (!revision && hasStack))
     return (
-      <ReviewScroller
+      <StackOverview
+        detail={detail}
+        summary={stackSummary}
+        targetTab={lastContentTab}
+        go={go}
+        selectable={stackSelected}
         bar={floatingBar}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        contentClassName="flex flex-col gap-4 px-4 pt-4 @3xl:px-6"
-      >
-        {description}
-        {/* EmptyState takes no testid: the wrapper carries it. */}
-        <div data-testid="sc-no-revision">
-          <EmptyState
-            messageClassName="m-0"
-            message={
-              detail.problem
-                ? `${describeProblem(detail.problem)} Files appear once bb can read them.`
-                : "Files appear once bb has read this change's head and base."
-            }
-          />
-        </div>
-      </ReviewScroller>
+      />
     );
+  if (!revision) {
+    return <MissingRevision detail={detail} bar={floatingBar} description={description} />;
   }
   if (tab === "overview")
     return (
@@ -1010,6 +1035,26 @@ function useReviewStack(detail: Ready, tab: ReviewTab, go: Go, onStack: StackHin
   return { hasStack, stackSummary, stackCount, lastContentTab, onOpenStackOverview };
 }
 
+function useReviewLayout(width: number) {
+  const inline = width < WIDE;
+  const [detailsOpen, setDetailsOpen] = useState<boolean | null>(null);
+  const showRail = detailsOpen ?? !inline;
+  const closeInline = useCallback(() => setDetailsOpen(false), []);
+  const showNav = width >= THREE_PANE;
+  const phone = width < PHONE;
+  // Estimate the diff column's width as the fallback before DiffColumn's own ResizeObserver reports.
+  const estimatedDiffWidth = width - (showRail && !inline ? 304 : 0) - (showNav ? 272 : 0);
+  return {
+    inline,
+    showNav,
+    phone,
+    showRail,
+    setDetailsOpen,
+    closeInline,
+    wrap: estimatedDiffWidth < DIFF_WRAP,
+  };
+}
+
 function ReviewReady({
   location,
   detail,
@@ -1027,16 +1072,10 @@ function ReviewReady({
 }) {
   const { key } = location;
   const go = useGo();
-  const inline = width < WIDE;
-  const [detailsOpen, setDetailsOpen] = useState<boolean | null>(null);
-  const showRail = detailsOpen ?? !inline;
-  const closeInline = useCallback(() => setDetailsOpen(false), []);
-  const showNav = width >= THREE_PANE;
-  const phone = width < PHONE;
+  const { inline, showNav, phone, showRail, setDetailsOpen, closeInline, wrap } =
+    useReviewLayout(width);
   const { hasStack, stackSummary, stackCount, lastContentTab, onOpenStackOverview } =
     useReviewStack(detail, location.tab, go, onStack);
-  // Estimate the diff column's width as the fallback before DiffColumn's own ResizeObserver reports.
-  const estimatedDiffWidth = width - (showRail && !inline ? 304 : 0) - (showNav ? 272 : 0);
   const onPath = useCallback(
     (path: string) =>
       go({ key, tab: location.tab, commit: location.commit, path }, { replace: true }),
@@ -1071,7 +1110,7 @@ function ReviewReady({
   );
   return (
     <FocusContext.Provider value={focus}>
-      <WrapContext.Provider value={estimatedDiffWidth < DIFF_WRAP}>
+      <WrapContext.Provider value={wrap}>
         {/* The stack's walk leads the page, above the Change it steps through, on every tab. */}
         {hasStack ? (
           <StackStepper
@@ -1101,7 +1140,7 @@ function ReviewReady({
         ) : null}
         <ReviewTabs location={location} files={detail.files} stackCount={stackCount} go={go}>
           {phone ? null : (
-            <TabControls location={location} detail={detail} send={send} compact={width < WIDE} />
+            <TabControls location={location} detail={detail} send={send} compact={inline} />
           )}
         </ReviewTabs>
         <div className={cx("flex min-h-0 min-w-0 flex-1", inline && "flex-col")}>

@@ -827,6 +827,47 @@ function FileSummary({
 /** Where a card's viewed box writes; one stable function for every card. */
 export type OnViewed = (file: ChangeFile, viewed: boolean) => void;
 
+function FileTools({
+  file,
+  store,
+  head,
+  commentKey,
+  viewed,
+  onViewed,
+}: {
+  file: ChangeFile;
+  store: PatchStore;
+  head: string;
+  commentKey: ChangeKey | null;
+  viewed: boolean | null;
+  onViewed: OnViewed | undefined;
+}) {
+  return (
+    <>
+      <CopyValue
+        value={file.path}
+        kind="file path"
+        className="pointer-fine:opacity-0 pointer-fine:group-hover/file:opacity-100 pointer-fine:focus-visible:opacity-100"
+      />
+      {commentKey ? (
+        <LinePicker key={head} changeKey={commentKey} path={file.path} head={head} store={store} />
+      ) : null}
+      {viewed !== null && onViewed ? (
+        <Checkbox
+          checked={viewed}
+          label={`Viewed ${file.path}`}
+          testId="sc-viewed-check"
+          // The label is the hit area: 44px under a finger, the box still 16px.
+          className="h-8 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground max-md:h-11 pointer-coarse:h-11"
+          onChange={(next) => onViewed(file, next)}
+        >
+          <span className="hidden @lg/file:inline">Viewed</span>
+        </Checkbox>
+      ) : null}
+    </>
+  );
+}
+
 export const FileCard = memo(function FileCard({
   changeKey = null,
   id: givenId,
@@ -865,9 +906,10 @@ export const FileCard = memo(function FileCard({
 }) {
   const id = givenId ?? file.path;
   const column = useContext(ColumnContext);
-  const [near, setNear] = useState(eager);
+  // Sorting or filtering can change the first screen before the observer reports.
+  const [near, setNear] = useState<boolean | null>(null);
   const hasDraft = useHasOpenComposer(changeKey, file.path);
-  const mounted = near || hasDraft;
+  const mounted = (near ?? eager) || hasDraft;
   const noPatch = hasNoPatchBody(file);
   const watchRef = useCallback(
     (element: HTMLElement | null) => column?.watch(id, element, setNear),
@@ -942,32 +984,14 @@ export const FileCard = memo(function FileCard({
             canComment={commentKey !== null}
           />
         </button>
-        <CopyValue
-          value={file.path}
-          kind="file path"
-          className="pointer-fine:opacity-0 pointer-fine:group-hover/file:opacity-100 pointer-fine:focus-visible:opacity-100"
+        <FileTools
+          file={file}
+          store={store}
+          head={head}
+          commentKey={commentKey}
+          viewed={viewed}
+          onViewed={onViewed}
         />
-        {commentKey ? (
-          <LinePicker
-            key={head}
-            changeKey={commentKey}
-            path={file.path}
-            head={head}
-            store={store}
-          />
-        ) : null}
-        {viewed !== null && onViewed ? (
-          <Checkbox
-            checked={viewed}
-            label={`Viewed ${file.path}`}
-            testId="sc-viewed-check"
-            // The label is the hit area: 44px under a finger, the box still 16px.
-            className="h-8 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground max-md:h-11 pointer-coarse:h-11"
-            onChange={(next) => onViewed(file, next)}
-          >
-            <span className="hidden @lg/file:inline">Viewed</span>
-          </Checkbox>
-        ) : null}
       </div>
       {open ? (
         <PatchBody
@@ -1303,12 +1327,18 @@ export function useRevealFile({
   // A new request shows the path again, even one already revealed and since scrolled away from.
   const request = useContext(RevealRequestContext);
   const revealed = useRef<{ path: string; request: number } | null>(null);
+  // Changes to the filter or viewed set must not re-open an old link.
+  const followLink = useEffectEvent(reveal);
   useEffect(() => {
-    if (!known || !path) return;
+    if (!path) {
+      revealed.current = null;
+      return;
+    }
+    if (!known) return;
     if (revealed.current?.path === path && revealed.current.request === request) return;
     revealed.current = { path, request };
-    reveal(path);
-  }, [known, path, request, reveal]);
+    followLink(path);
+  }, [known, path, request]);
   return useCallback(
     (file: string) => {
       revealed.current = { path: file, request };
