@@ -135,6 +135,17 @@ function stageAssigned(
   return ids.length;
 }
 
+export function listStagedFailures(db: Database) {
+  const rows = db
+    .prepare(`SELECT r.annotation_id, d.thread_id, d.error
+    FROM annotation_routing r JOIN annotation_dispatches d ON d.id = r.dispatch_id
+    WHERE r.state = 'staged' AND d.status = 'failed'`)
+    .all() as { annotation_id: string; thread_id: string; error: string }[];
+  return new Map(
+    rows.map((row) => [row.annotation_id, `Delivery to ${row.thread_id} failed: ${row.error}`]),
+  );
+}
+
 export function listStagedAnnotations(db: Database): StoredAnnotation[] {
   const rows = db
     .prepare(
@@ -485,12 +496,13 @@ export function recoverInterruptedTurnAssignments(
 }
 
 export function failDispatch(db: Database, dispatchId: string, error: string): number {
+  // Keep the failed dispatch reference for diagnostics until the next claim.
   return db.transaction(() => {
     const timestamp = nowIso();
     const result = db
       .prepare(
         `UPDATE annotation_routing
-         SET state = 'staged', assigned_thread_id = NULL, dispatch_id = NULL,
+         SET state = 'staged', assigned_thread_id = NULL,
              updated_at = ?
          WHERE dispatch_id = ? AND state = 'sending'
            AND annotation_id IN (

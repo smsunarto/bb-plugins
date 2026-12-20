@@ -11,7 +11,10 @@ by a plugin, the public SDK registration and item id when detectable, the DOM
 selector, and — for React trees — the component path. Your job is to turn that
 into a code change and close the loop.
 
-Annotations first enter a shared staging area. The human assigns a staged batch
+By default, annotations enter a shared staging area. When asked to route new
+feedback automatically, run `bb plugin config agentation set defaultThread <threadId>`.
+Use `bb plugin config agentation unset defaultThread` to restore manual delivery.
+Check `bb agentation staged` for failed deliveries. The human assigns a staged batch
 from the composer action button in the thread that should own it. The capture route is
 source context, not the delivery target.
 

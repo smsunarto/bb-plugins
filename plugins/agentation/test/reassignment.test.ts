@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 import {
   createFakePluginHost,
@@ -15,6 +16,7 @@ import type BetterSqlite from "better-sqlite3";
 import { claimStagedAnnotations, completeDispatch } from "../lib/staging.ts";
 import { ANNOTATION_MENTION_PROVIDER, annotationMentionItemId } from "../lib/staging-display.ts";
 import { setAnnotationStatus } from "../lib/store.ts";
+import { createSerialTaskQueue } from "../lib/toolbar-sync.ts";
 import plugin from "../server.ts";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
@@ -558,4 +560,165 @@ test("recovery does not re-stage an annotation sent while it read thread states"
   } finally {
     await next.harness.lifecycle.dispose();
   }
+});
+
+test("default thread sends only fresh feedback once and leaves existing staging for explicit sends", async () => {
+  const sent: { threadId: string; mode: string; input: { text: string }[] }[] = [];
+  await withHost(
+    async ({ harness, view, staged }) => {
+      assert.deepEqual(await staged(), ["ann_1"]);
+      assert.equal(sent.length, 0);
+      await harness.behavior.setSettings({ defaultThread: "thr_default", deliveryMode: "Steer" });
+      await seedAnnotations(harness, ["ann_1", "ann_2", "ann_3"]);
+      await seedAnnotations(harness, ["ann_2"]);
+      assert.deepEqual(await staged(), ["ann_1"]);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.threadId, "thr_default");
+      assert.equal(sent[0]!.mode, "steer-if-active");
+      const text = sent[0]!.input[0]!.text;
+      assert.match(text, /bb UI feedback from Agentation/);
+      assert.match(text, /Feedback ann_2/);
+      assert.match(text, /Feedback ann_3/);
+      assert.doesNotMatch(text, /Feedback ann_1/);
+      await harness.runCli(["send", "thr_other", "ann_1"]);
+      assert.equal((await view()).holder, "thr_other");
+      assert.equal((await view("ann_2")).holder, "thr_default");
+      assert.deepEqual(
+        sent.map((s) => s.threadId),
+        ["thr_default", "thr_other"],
+      );
+    },
+    {
+      threads: {
+        ...idleSdk("active").threads,
+        send: async (message: (typeof sent)[number]) => {
+          sent.push(message);
+        },
+      },
+    },
+  );
+});
+
+for (const reason of ["archived", "missing"]) {
+  test(`feedback with a ${reason} target stays staged with a reason and permits manual retry`, async () => {
+    const sent: string[] = [];
+    await withHost(
+      async ({ harness, staged, view }) => {
+        await harness.behavior.setSettings({ defaultThread: "thr_bad", deliveryMode: "Queue" });
+        await seedAnnotations(harness, ["ann_2"]);
+        await seedAnnotations(harness, ["ann_2"]);
+        assert.deepEqual(sent, []);
+        assert.deepEqual(await staged(), ["ann_1", "ann_2"]);
+        const result = await harness.runCli(["staged"]);
+        assert.match(result.stdout ?? "", new RegExp(`thr_bad.*${reason}`));
+        await harness.runCli(["send", "thr_other", "ann_2"]);
+        assert.deepEqual(sent, ["thr_other"]);
+        assert.equal((await view("ann_2")).holder, "thr_other");
+        assert.deepEqual(await staged(), ["ann_1"]);
+      },
+      {
+        threads: {
+          get: async ({ threadId }: { threadId: string }) => {
+            if (threadId === "thr_bad" && reason === "missing") throw new Error("missing thread");
+            return makeThreadResponse({
+              id: threadId,
+              archivedAt: threadId === "thr_bad" ? 1 : null,
+            });
+          },
+          send: async ({ threadId }: { threadId: string }) => {
+            sent.push(threadId);
+          },
+        },
+      },
+    );
+  });
+}
+
+test("a slow automatic send leaves the toolbar queue free and recovers on failure", async () => {
+  const queue = createSerialTaskQueue();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let sends = 0;
+  await withHost(
+    async ({ harness, view, staged }) => {
+      await harness.behavior.setSettings({ defaultThread: "thr_default", deliveryMode: "Queue" });
+      const first = queue.run(() => seedAnnotations(harness, ["ann_2"]));
+      const second = queue.run(() => seedAnnotations(harness, ["ann_3"]));
+      try {
+        await nextTurn();
+        assert.equal(sends, 1);
+        assert.equal((await view("ann_2")).holder, "sending");
+        assert.equal((await view("ann_3")).holder, "sending");
+        assert.deepEqual(await staged(), ["ann_1"]);
+      } finally {
+        release();
+        await Promise.all([first, second]);
+        await nextTurn();
+      }
+      assert.equal((await view("ann_3")).holder, "thr_default");
+      assert.deepEqual(await staged(), ["ann_1", "ann_2"]);
+      assert.match((await harness.runCli(["staged"])).stdout ?? "", /thr_default.*interrupted/);
+      await harness.runCli(["send", "thr_other", "ann_2"]);
+      assert.equal((await view("ann_2")).holder, "thr_other");
+      assert.equal(sends, 3);
+    },
+    {
+      threads: {
+        ...idleSdk().threads,
+        send: async () => {
+          if (++sends === 1) {
+            await gate;
+            throw new Error("interrupted");
+          }
+        },
+      },
+    },
+  );
+});
+
+test("overlapping pushes keep queued feedback assigned until its own turn ends", async () => {
+  const thread = makeThreadResponse({ id: "thr_T", status: "active" });
+  const reads: string[] = [];
+  let status: Thread["status"] = "idle";
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await withHost(
+    async ({ harness, view, staged }) => {
+      await harness.behavior.setSettings({ defaultThread: thread.id, deliveryMode: "Queue" });
+      const queue = createSerialTaskQueue();
+      try {
+        await Promise.all(
+          ["ann_2", "ann_3"].map((id) => queue.run(() => seedAnnotations(harness, [id]))),
+        );
+        await nextTurn();
+        assert.deepEqual(reads, ["idle"]);
+        assert.equal((await view("ann_3")).holder, "sending");
+        status = "active";
+        await harness.emitThreadEvent("thread.active", { thread });
+      } finally {
+        release();
+        await nextTurn();
+      }
+      assert.deepEqual(reads, ["idle", "active"]);
+      await harness.emitThreadEvent("thread.idle", idle(thread));
+      assert.deepEqual(await staged(), ["ann_1", "ann_2"]);
+      assert.equal((await view("ann_3")).holder, thread.id);
+      await harness.emitThreadEvent("thread.active", { thread });
+      await harness.emitThreadEvent("thread.idle", idle(thread));
+      assert.equal((await view("ann_3")).holder, "staged");
+    },
+    {
+      threads: {
+        get: async () => {
+          reads.push(status);
+          return { ...thread, status };
+        },
+        send: async () => gate,
+      },
+    },
+  );
 });
