@@ -6,15 +6,15 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import {
   definePluginApp,
   experimental_FilePreview as FilePreview,
+  experimental_WideBlock as WideBlock,
+  experimental_useExperiment as useExperiment,
   Markdown,
   useBbNavigate,
   useRpc,
   type ExperimentalCodeFenceRendererProps,
-  type ExperimentalLiveFileTarget,
   type PluginFileOpenerProps,
   type PluginFileOpenerSource,
   type PluginMessageDirectiveProps,
-  type MarkdownProps,
 } from "@get-bb/plugin-sdk/app";
 import {
   FRAME_HEIGHT_BEFORE_FIRST_REPORT,
@@ -27,15 +27,12 @@ import {
   readFrameContentHeight,
   readFrameLinkRequest,
 } from "./frame";
-import type { inlineVisRpcContract } from "./server.js";
+import type { inlineVisRpcContract, PreviewTarget } from "./server.js";
 import { appFontCss, useFrameTheme } from "./theme";
 
 type PreviewSource = "workspace" | "thread-storage";
 
-type PreviewTarget = Extract<
-  NonNullable<MarkdownProps["experimental_document"]>["target"],
-  { kind: PreviewSource }
->;
+const EMBED_ASSETS_EXPERIMENT = "inlineVisEmbedAssets";
 
 type LoadState =
   | { status: "missing-file" }
@@ -261,10 +258,50 @@ function MarkdownDocument({
   );
 }
 
-const FRAME_OPEN_ACTION_CLASS =
+const FENCE_SOURCE_ACTION_CLASS =
   "flex size-6 max-md:size-11 pointer-coarse:size-11 cursor-pointer items-center justify-center rounded-md border border-border bg-background/90 text-muted-foreground shadow-xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
-const rememberedFrameHeights = new Map<string, number>();
+const FRAME_HEIGHTS_STORAGE_KEY = "bb.inline-vis.frame-heights.v1";
+
+function isStoredFrameHeight(entry: unknown): entry is [string, number] {
+  return (
+    Array.isArray(entry) &&
+    entry.length === 2 &&
+    typeof entry[0] === "string" &&
+    typeof entry[1] === "number"
+  );
+}
+
+function readStoredFrameHeights(): Map<string, number> {
+  try {
+    const stored = window.localStorage.getItem(FRAME_HEIGHTS_STORAGE_KEY);
+    const parsed: unknown = stored === null ? [] : JSON.parse(stored);
+    return new Map(
+      Array.isArray(parsed)
+        ? parsed.filter(isStoredFrameHeight).slice(-MAX_REMEMBERED_FRAME_HEIGHTS)
+        : [],
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+const rememberedFrameHeights = readStoredFrameHeights();
+let newestFrameHeightKey: string | undefined = [...rememberedFrameHeights.keys()].at(-1);
+
+function rememberFrameHeight(key: string, height: number): void {
+  if (newestFrameHeightKey === key && rememberedFrameHeights.get(key) === height) {
+    return;
+  }
+  rememberBounded(rememberedFrameHeights, key, height, MAX_REMEMBERED_FRAME_HEIGHTS);
+  newestFrameHeightKey = key;
+  try {
+    window.localStorage.setItem(
+      FRAME_HEIGHTS_STORAGE_KEY,
+      JSON.stringify([...rememberedFrameHeights]),
+    );
+  } catch {}
+}
 
 function ThemedFrame({
   title,
@@ -369,31 +406,28 @@ function HtmlFrame({
   });
 
   return (
-    <div
-      data-inline-vis-frame=""
-      className={cn("my-2", action && "group/inline-vis relative")}
-      style={{ height }}
-    >
-      <ThemedFrame
-        title={title}
-        content={content}
-        baseHref={baseHref}
-        onContentHeight={(reported) => {
-          rememberBounded(
-            rememberedFrameHeights,
-            heightKey,
-            reported,
-            MAX_REMEMBERED_FRAME_HEIGHTS,
-          );
-          setContentHeight(reported);
-        }}
-      />
-      {action && (
-        <div className="absolute right-2 top-2 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/inline-vis:opacity-100 pointer-coarse:opacity-100">
-          {action}
-        </div>
-      )}
-    </div>
+    <WideBlock fit="fill" className="my-2">
+      <div
+        data-inline-vis-frame=""
+        className={action ? "group/inline-vis relative" : undefined}
+        style={{ height }}
+      >
+        <ThemedFrame
+          title={title}
+          content={content}
+          baseHref={baseHref}
+          onContentHeight={(reported) => {
+            rememberFrameHeight(heightKey, reported);
+            setContentHeight(reported);
+          }}
+        />
+        {action ? (
+          <div className="absolute right-2 top-2 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/inline-vis:opacity-100 pointer-coarse:opacity-100">
+            {action}
+          </div>
+        ) : null}
+      </div>
+    </WideBlock>
   );
 }
 
@@ -414,22 +448,27 @@ function InlineVisDirective({
     parsedHeight === "invalid"
       ? `inline-vis height must be a whole number from ${FRAME_MIN_HEIGHT} to ${FRAME_MAX_HEIGHT} pixels.`
       : null;
+  const embedAssets = useExperiment(EMBED_ASSETS_EXPERIMENT);
   const cacheKey = JSON.stringify([
     message.threadId,
     message.id,
     sourceAttr ?? "workspace",
     fileAttr,
   ]);
+  const previewKey = JSON.stringify([cacheKey, embedAssets]);
   const [state, setState] = useState<LoadState>(() =>
     heightError
       ? { status: "invalid-height", message: heightError }
       : fileAttr
-        ? (previewCache.get(cacheKey) ?? { status: "loading", file: fileAttr })
+        ? (previewCache.get(previewKey) ?? {
+            status: "loading",
+            file: fileAttr,
+          })
         : { status: "missing-file" },
   );
   useEffect(() => {
     if (heightError) {
-      // oxlint-disable-next-line react/set-state-in-effect -- Keep the built-in reset on directive changes before revalidation.
+      // oxlint-disable-next-line react/set-state-in-effect -- Reset the directive before revalidating its preview.
       setState({ status: "invalid-height", message: heightError });
       return;
     }
@@ -438,7 +477,7 @@ function InlineVisDirective({
       return;
     }
     let cancelled = false;
-    const cachedPreview = previewCache.get(cacheKey);
+    const cachedPreview = previewCache.get(previewKey);
     setState(cachedPreview ?? { status: "loading", file: fileAttr });
 
     void (async () => {
@@ -447,10 +486,11 @@ function InlineVisDirective({
           threadId: message.threadId,
           file: fileAttr,
           ...(sourceAttr === undefined ? {} : { source: sourceAttr }),
+          embedAssets,
         });
         if (cancelled) return;
         if (result.kind === "not-found") {
-          previewCache.delete(cacheKey);
+          previewCache.delete(previewKey);
           setState({
             status: "error",
             file: result.file,
@@ -459,7 +499,7 @@ function InlineVisDirective({
           return;
         }
         const preview: ReadyPreview = { status: "ready", ...result };
-        rememberBounded(previewCache, cacheKey, preview, MAX_CACHED_PREVIEWS);
+        rememberBounded(previewCache, previewKey, preview, MAX_CACHED_PREVIEWS);
         setState(preview);
       } catch (error) {
         if (cancelled || cachedPreview) return;
@@ -474,7 +514,16 @@ function InlineVisDirective({
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, fileAttr, heightError, message.threadId, previewCache, rpc, sourceAttr]);
+  }, [
+    embedAssets,
+    previewKey,
+    fileAttr,
+    heightError,
+    message.threadId,
+    previewCache,
+    rpc,
+    sourceAttr,
+  ]);
 
   if (state.status === "missing-file") {
     return (
@@ -624,7 +673,7 @@ function InlineVisFence({
             aria-pressed={sourceShown}
             aria-label={sourceLabel}
             title={sourceLabel}
-            className={FRAME_OPEN_ACTION_CLASS}
+            className={FENCE_SOURCE_ACTION_CLASS}
             onClick={() => setSourceShown(!sourceShown)}
           >
             <Icon name="Code" aria-hidden className="size-3" />
@@ -638,10 +687,7 @@ function InlineVisFence({
 
 const PAGE_OPENER_ID = "page";
 
-function pageTarget(
-  path: string,
-  source: PluginFileOpenerSource,
-): ExperimentalLiveFileTarget | null {
+function pageTarget(path: string, source: PluginFileOpenerSource): PreviewTarget | null {
   if (source.kind === "workspace" && source.environmentId !== null) {
     return { kind: "workspace", environmentId: source.environmentId, path };
   }
@@ -651,20 +697,68 @@ function pageTarget(
   return null;
 }
 
+function InlinedPageFrame({
+  title,
+  target,
+  content,
+  baseHref,
+}: {
+  title: string;
+  target: PreviewTarget;
+  content: string;
+  baseHref: string;
+}) {
+  const rpc = useRpc<typeof inlineVisRpcContract>();
+  const targetKey = JSON.stringify(target);
+  const latestTarget = useRef(target);
+  useLayoutEffect(() => {
+    latestTarget.current = target;
+  }, [target]);
+  const [inlined, setInlined] = useState<string | null>(null);
+  useEffect(() => {
+    const cleanup = new AbortController();
+    rpc.call("inlineAssets", { target: latestTarget.current, content }).then(
+      (result) => {
+        if (cleanup.signal.aborted) return;
+        return setInlined(result.content);
+      },
+      () => {
+        if (cleanup.signal.aborted) return;
+        return setInlined(content);
+      },
+    );
+    return () => cleanup.abort();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Re-embed when the target path changes even if the page text is identical.
+  }, [rpc, targetKey, content]);
+  if (inlined === null) return null;
+  return <ThemedFrame title={title} content={inlined} baseHref={baseHref} onContentHeight={null} />;
+}
+
 function InlineVisPageOpener({ path, source, Original }: PluginFileOpenerProps) {
+  const embedAssets = useExperiment(EMBED_ASSETS_EXPERIMENT);
   const target = pageTarget(path, source);
   if (target === null) return <Original />;
+  const title = `inline-vis: ${path}`;
   return (
     <FilePreview
       target={target}
-      renderPreview={(file) => (
-        <ThemedFrame
-          title={`inline-vis: ${path}`}
-          content={file.content}
-          baseHref={file.url}
-          onContentHeight={null}
-        />
-      )}
+      renderPreview={(file) =>
+        embedAssets ? (
+          <InlinedPageFrame
+            title={title}
+            target={target}
+            content={file.content}
+            baseHref={file.url}
+          />
+        ) : (
+          <ThemedFrame
+            title={title}
+            content={file.content}
+            baseHref={file.url}
+            onContentHeight={null}
+          />
+        )
+      }
     />
   );
 }

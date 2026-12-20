@@ -1,8 +1,6 @@
 # bb-plugin-t3-inline-vis
 
-Based on bb core `plugins/inline-vis` at `d021dc151b989201829ced6b8222fe1b4625acc9`. Disable the built-in `inline-vis` before enabling this fork. Both register the same directive, fence language and skill.
-
-Local fork of the built-in inline-vis plugin that shows HTML pages and Markdown documents inside assistant
+Fork of the bb 0.52.0 built-in that shows HTML pages and Markdown documents inside assistant
 messages. It fills two slots: the assistant **message directive** slot
 (`app.slots.messageDirective`) and the **code fence renderer** slot
 (`app.slots.experimental_codeFenceRenderer`).
@@ -26,7 +24,7 @@ stream. The component renders by fence status:
 - `unclosed`, or a fence whose body is empty: bb's normal code block.
 
 The page needs no file and no RPC. Its base URL is the app's root, so it
-cannot reference workspace files by relative path. A page that contains three
+cannot reference folder files by relative path. A page that contains three
 backticks needs a four-backtick fence.
 
 ## Directive
@@ -68,10 +66,15 @@ bb replaces the directive with this plugin's React component, which:
    message, source, and path. Remounts revalidate without discarding them on
    temporary read failures. A confirmed missing file clears its cached result
    and shows an error.
-4. Renders HTML files in the frame described below, with the served file's URL
-   as the base URL so relative sibling assets load. The registered `page` file
-   opener still renders the full-height themed page when explicitly selected.
-   Other HTML files keep bb's default preview.
+4. Renders HTML files in the frame described below, with the served file's
+   URL as the base URL so relative sibling assets load. The sandboxed frame's
+   opaque origin never sends bb's session cookie, so over bb connect those
+   requests are rejected. With the `inlineVisEmbedAssets` experiment on (on for
+   early adopters), the RPC's `embedAssets` input embeds relative sibling
+   assets (`src`, `srcset`, `poster`, SVG `<image href>`, stylesheet `<link>`,
+   and CSS `url()`/`@import`) as `data:` URLs, up to 16 MiB in total, with up to
+   six file reads in flight; references that are not embedded keep the base
+   URL.
 5. Renders Markdown files with bb's Markdown renderer inside a card. HTML is
    sanitized by the shared renderer. The card header shows the file name and
    folder, copies the Markdown source, and opens the file in the sidebar
@@ -83,8 +86,8 @@ bb replaces the directive with this plugin's React component, which:
    relative to the document's directory in the selected source. For
    `::inline-vis{source="thread-storage" file="reports/report.md"}`,
    `[Notes](notes.md)` and `![Chart](chart.svg)` refer to files under
-   `reports/` in that thread's storage. The same rule applies to workspace
-   reports.
+   `reports/` in that thread's storage. The same rule applies to reports in
+   the thread's folder.
 
 ## The HTML frame
 
@@ -106,9 +109,10 @@ in `app.tsx`):
   app's sans font. When the app's theme or light/dark mode changes, the host
   posts the new values and the bootstrap applies them without a reload.
 - The bootstrap reports the page's content height, and the frame follows it
-  from 80 to 2000 pixels. The last reported height is remembered per page
-  (by content hash for a file, by message and fence index for a fenced block)
-  so a remounted frame starts at the right size.
+  from 80 to 2000 pixels. The last reported height is remembered in the
+  browser per page (by content hash for a file, by message and fence index for
+  a fenced block, the 200 most recent), so a remounted frame, or one in a
+  reopened thread, starts at the right size.
 - A page cannot open windows. When the reader clicks an `http` or `https`
   link, the bootstrap asks the host, and the host opens it in a new tab only
   if the frame has focus and the click is a user activation. Anchor links
@@ -117,26 +121,41 @@ in `app.tsx`):
 ## Backend security
 
 `preparePreview` narrows `unknown` input immediately (rejects unknown keys and
-source values). Workspace previews load the thread with
+source values). Folder previews load the thread with
 `include: "environment"` and require its live `path` and `hostId`. Thread
 storage previews use `bb.sdk.threads.storageLocation` instead and do not resolve
-the workspace. Both sources confine the relative `.html`, `.htm`, `.md`, or
+the environment. Both sources confine the relative `.html`, `.htm`, `.md`, or
 `.markdown` path under the returned root and read it through `bb.sdk.files`
 (host-routed). Absolute paths, traversal, unsupported extensions, missing files,
 non-UTF-8 content, and files over 5 MiB are rejected. HTML previews render the
-validated content returned by the RPC and use bb's existing confined worktree
-or thread-storage route for relative assets. Markdown previews render the validated content returned by the
-RPC.
+validated content returned by the RPC. While the experiment is on, relative
+assets are read through the same confined `bb.sdk.files` path and embedded
+(`inlineAssets` does this for the expanded page from its live content); while
+it is off, they load from bb's confined worktree or thread-storage route, as
+does opening the page in a browser tab. Markdown previews render the validated
+content returned by the RPC.
 
-This fork keeps the built-in plugin ID. Install it from the repository root
-with `bb plugin install ./plugins/inline-vis` and verify that
-`bb plugin source inline-vis` points to this directory.
+## Switch from the built-in
+
+From the bb-plugins repository root, disable the built-in first. Both plugins
+register the same `inline-vis` skill, directive and fence language.
+
+```bash
+bb plugin disable inline-vis
+bb plugin install --yes "$PWD/plugins/t3-inline-vis"
+bb plugin source t3-inline-vis
+bb plugin list
+```
+
+Check that `t3-inline-vis` is running and `inline-vis` is disabled. If installation
+fails, re-enable the built-in. To undo a successful switch, run
+`bb plugin disable t3-inline-vis` followed by `bb plugin enable inline-vis`.
 
 ## Tests
 
 ```bash
-cd plugins/inline-vis
-bun run test
-bun run typecheck
-../../node_modules/.bin/oxlint .
+bun run --cwd plugins/t3-inline-vis test
+bun run --cwd plugins/t3-inline-vis typecheck
+node_modules/.bin/oxlint plugins/t3-inline-vis
+node_modules/.bin/oxfmt --check plugins/t3-inline-vis
 ```

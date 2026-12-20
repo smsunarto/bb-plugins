@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
+  experimental_BbHttpError,
   experimental_normalizeHostPath as normalizeHostPath,
   experimental_resolveHostPath as resolveHostPath,
   experimental_isHostPathWithin as isHostPathWithin,
   defineRpcContract,
   type BbPluginApi,
-  type MarkdownProps,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { inlineLocalAssets, type ReadLocalAsset } from "./assets.js";
 
 export const MAX_PREVIEW_BYTES = 5 * 1024 * 1024;
 
@@ -26,10 +27,6 @@ function requireNonEmptyString(value: unknown, field: string): string {
     throw new Error(`"${field}" must be a non-empty string`);
   }
   return value.trim();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function previewKind(file: string): PreviewKind {
@@ -74,14 +71,6 @@ export function resolveContainedPreviewPath(rootPath: string, relativeFile: stri
   return absolute;
 }
 
-function httpStatus(error: unknown): number | null {
-  if (!isRecord(error)) {
-    return null;
-  }
-  const status = error.status;
-  return typeof status === "number" ? status : null;
-}
-
 const previewTargetSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("workspace"),
@@ -95,7 +84,21 @@ const previewTargetSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+export type PreviewTarget = z.infer<typeof previewTargetSchema>;
+
+interface PreviewRoot {
+  rootPath: string;
+  hostId: string;
+}
+
 export const inlineVisRpcContract = defineRpcContract({
+  inlineAssets: {
+    input: z.strictObject({
+      target: previewTargetSchema,
+      content: z.string().max(MAX_PREVIEW_BYTES),
+    }),
+    output: z.strictObject({ content: z.string() }),
+  },
   preparePreview: {
     input: z.strictObject({
       threadId: z.string().trim().min(1),
@@ -105,6 +108,7 @@ export const inlineVisRpcContract = defineRpcContract({
         .trim()
         .pipe(z.enum(["workspace", "thread-storage"]))
         .default("workspace"),
+      embedAssets: z.boolean(),
     }),
     output: z.discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("not-found"), file: z.string() }),
@@ -130,16 +134,56 @@ export const inlineVisRpcContract = defineRpcContract({
 });
 
 export default async function plugin(bb: BbPluginApi) {
+  function assetReader(root: PreviewRoot): ReadLocalAsset {
+    return async (file) => {
+      const result = await bb.sdk.files.read({
+        path: resolveContainedPreviewPath(root.rootPath, file),
+        rootPath: root.rootPath,
+        hostId: root.hostId,
+      });
+      return {
+        bytes: Buffer.from(result.content, result.contentEncoding),
+        mimeType: result.mimeType ?? null,
+      };
+    };
+  }
+
+  async function threadStorageRoot(threadId: string): Promise<PreviewRoot> {
+    const storage = await bb.sdk.threads.storageLocation({ threadId });
+    return { rootPath: storage.storageRootPath, hostId: storage.hostId };
+  }
+
+  async function targetRoot(target: PreviewTarget): Promise<PreviewRoot> {
+    if (target.kind === "thread-storage") {
+      return threadStorageRoot(target.threadId);
+    }
+    const environment = await bb.sdk.environments.get({
+      environmentId: target.environmentId,
+    });
+    if (environment.path === null || environment.hostId === null) {
+      throw new Error("This environment has no folder path — inline-vis needs a live environment.");
+    }
+    return { rootPath: environment.path, hostId: environment.hostId };
+  }
+
   bb.rpc.register(inlineVisRpcContract, {
-    async preparePreview({ threadId, file, source }) {
+    async inlineAssets({ target, content }) {
+      const file = requireRelativePreviewFile(target.path);
+      const root = await targetRoot(target);
+      return {
+        content: await inlineLocalAssets(content, {
+          file,
+          read: assetReader(root),
+        }),
+      };
+    },
+    async preparePreview({ threadId, file, source, embedAssets }) {
       let rootPath: string;
       let hostId: string;
-      let target: NonNullable<MarkdownProps["experimental_document"]>["target"];
+      let target: PreviewTarget;
 
       if (source === "thread-storage") {
-        const storage = await bb.sdk.threads.storageLocation({ threadId });
-        rootPath = storage.storageRootPath;
-        hostId = storage.hostId;
+        ({ rootPath, hostId } = await threadStorageRoot(threadId));
         target = { kind: source, threadId, path: file };
       } else {
         const thread = await bb.sdk.threads.get({
@@ -156,13 +200,11 @@ export default async function plugin(bb: BbPluginApi) {
         const environment = thread.environment;
         const workspacePath = typeof environment?.path === "string" ? environment.path : null;
         if (!environment || !workspacePath) {
-          throw new Error(
-            "This thread has no workspace path — inline-vis needs a live environment.",
-          );
+          throw new Error("This thread has no folder path — inline-vis needs a live environment.");
         }
         const workspaceHostId = typeof environment?.hostId === "string" ? environment.hostId : null;
         if (!workspaceHostId) {
-          throw new Error("This thread's environment has no hostId — cannot read workspace files.");
+          throw new Error("This thread's environment has no hostId — cannot read its files.");
         }
         rootPath = workspacePath;
         hostId = workspaceHostId;
@@ -179,7 +221,7 @@ export default async function plugin(bb: BbPluginApi) {
           hostId,
         });
       } catch (error) {
-        if (httpStatus(error) === 404) {
+        if (error instanceof experimental_BbHttpError && error.status === 404) {
           return { kind: "not-found" as const, file };
         }
         throw error;
@@ -213,16 +255,14 @@ export default async function plugin(bb: BbPluginApi) {
         target.kind === "thread-storage"
           ? `/api/v1/threads/${encodeURIComponent(threadId)}/thread-storage/files/${encodedFile}`
           : `/api/v1/environments/${encodeURIComponent(target.environmentId)}/files/${encodedFile}`;
-      const sha256 = createHash("sha256").update(result.content, "utf8").digest("hex");
-      return {
-        kind,
-        file,
-        source,
-        target,
-        url,
-        content: result.content,
-        sha256,
-      };
+      const content = embedAssets
+        ? await inlineLocalAssets(result.content, {
+            file,
+            read: assetReader({ rootPath, hostId }),
+          })
+        : result.content;
+      const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
+      return { kind, file, source, target, url, content, sha256 };
     },
   });
 }

@@ -1,6 +1,6 @@
 ---
 name: inline-vis
-description: "Show an HTML chart, table, diagram, mockup, demo, or report inline in BB chat: write a small page directly in the reply as an inline-vis fenced block, or show a workspace or thread-storage HTML or Markdown file with the inline-vis directive."
+description: "Show an HTML chart, table, diagram, mockup, demo, or report inline in BB chat: write a small page directly in the reply as an inline-vis fenced block, or show a folder or thread-storage HTML or Markdown file with the inline-vis directive."
 ---
 
 # Inline previews
@@ -9,10 +9,10 @@ Use this when the user should see an HTML page or a Markdown document
 **inline in the assistant message**. There are two forms. Pick by where the
 page should live.
 
-| Form                               | Use it for                                                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| ` ```inline-vis ` fenced block     | A small, self-contained HTML page written directly in the reply. Nothing is written to disk.                                          |
-| `::inline-vis{file="…"}` directive | A page or Markdown document that lives in the workspace or thread storage: bigger pages, pages with sibling assets, anything to keep. |
+| Form                               | Use it for                                                                                                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| ` ```inline-vis ` fenced block     | A small, self-contained HTML page written directly in the reply. Nothing is written to disk.                                       |
+| `::inline-vis{file="…"}` directive | A page or Markdown document that lives in the folder or thread storage: bigger pages, pages with sibling assets, anything to keep. |
 
 The reader sees an HTML page as part of your reply: no card, no title bar, on
 the thread's own background, as tall as its content. Put the block or the
@@ -48,7 +48,11 @@ block is the HTML page itself, either a fragment or a full document:
   page. If the reply ends before the closing fence, or the block is empty,
   the reader sees an ordinary code block instead.
 
-## Directive: a file in the workspace or thread storage
+## Directive: a file in the folder or thread storage
+
+A bb harness thread has no folder or `$BB_THREAD_STORAGE` to back file
+directives. Use an inline HTML fence instead; do not emit a file directive
+from a hostless thread.
 
 Write (or update) a source-relative file, then emit this **message
 directive** as its own block. It must be outside any code fence:
@@ -58,8 +62,8 @@ directive** as its own block. It must be outside any code fence:
 ::inline-vis{file="notes.md"}
 ```
 
-Omitting `source` defaults to the workspace. Explicit `source="workspace"` is
-equivalent. For a read-only thread-storage artifact, write the document to
+Omitting `source` defaults to the thread's folder. Explicit `source="workspace"`
+is equivalent. For a read-only thread-storage artifact, write the document to
 `$BB_THREAD_STORAGE/reports/result.html`, then emit its storage-relative path:
 
 ```text
@@ -70,8 +74,8 @@ Rules:
 
 - `source` is optional and must be `workspace` or `thread-storage`.
 - `file` is relative to the selected source (e.g. `demo.html`,
-  `charts/out.html`, `notes.md`). Workspace paths are relative to the current
-  workspace; thread-storage paths are relative to `$BB_THREAD_STORAGE`. Never
+  `charts/out.html`, `notes.md`). `workspace` paths are relative to the thread's
+  folder; thread-storage paths are relative to `$BB_THREAD_STORAGE`. Never
   put an absolute path in the directive.
 - `.html`, `.htm`, `.md`, and `.markdown` files are accepted.
 - `height` is optional, a whole number of pixels from 80 through 2000.
@@ -82,21 +86,24 @@ Rules:
 - Keep files small (under the 5 MiB document limit).
 - Emit the directive only after the file exists on disk in the selected source.
 - Prefer `thread-storage` for read-only generated reports and other artifacts
-  that should not modify the workspace.
+  that should not modify the thread's folder.
 - Do **not** put the directive inside backticks or a Markdown code fence, or
   it stays literal text. In particular, do not put it inside an `inline-vis`
   fenced block: that block holds HTML, not a directive.
 - Incomplete streaming syntax stays literal until the closing `}` arrives, so
   emit a complete directive in one piece when possible.
 
-A Markdown file shows in a card with its file name, a copy button, and a
-button to open it in the sidebar. A long document shows a preview with a "Show more" control.
+A Markdown file appears in a card with its file name and buttons to copy the
+Markdown and open the file in the sidebar. A long document shows a preview
+with a "Show more" control.
 
 ## Laying out an HTML page
 
-This applies to both forms. The frame has no border and is as wide as the
-reply column (about 710px on desktop, about 360px on phones). Its left edge
-lines up with your reply text.
+This applies to both forms. The frame has no border. Like a wide table, it
+grows past the reply column when the window has room: up to 1100px, centred
+on the column. Where there is no room it is as wide as the reply column
+(about 710px on desktop, about 360px on phones). Design for any width from
+360px to 1100px.
 
 - Leave `html`, `body`, and the outermost element with no background colour.
   The page sits on the thread's background. This overrides general style
@@ -142,7 +149,12 @@ scrollbar. Your own CSS overrides it.
   media, fetches, and WebSockets are allowed subject to normal browser CORS,
   mixed-content, and remote-server policies.
 - Relative assets next to a file shown with the directive load from the same
-  source. A fenced block has no sibling files.
+  source. When bb is opened through bb connect, they show only if the
+  `inlineVisEmbedAssets` experiment is on (on for early adopters): images,
+  video, audio, `<script src>`, stylesheets and their `url()` and `@import`
+  references are then embedded into the page (up to 16 MiB in total). Files
+  the page fetches at runtime (`fetch`, dynamic `import()`) are never embedded
+  and do not load remotely; inline that data instead. A fenced block has no sibling files.
 - Scripts run in a sandboxed frame with an opaque origin and cannot access the
   bb page, cookies, or storage. Forms work; pop-ups and downloads do not.
 - A link to another site opens in a new browser tab when the reader clicks
