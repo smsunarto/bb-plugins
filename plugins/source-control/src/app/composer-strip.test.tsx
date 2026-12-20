@@ -4,6 +4,7 @@ import type { ComponentType } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import {
+  deferred,
   makePullRequest,
   makeBranch,
   makeCheckoutChange,
@@ -13,7 +14,14 @@ import {
 import type { ThreadChange } from "../core/change.ts";
 import { summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { StripAction, stripParts, stripVisible } from "./composer-strip.tsx";
+import type { ExperimentalEnvironment } from "@get-bb/plugin-sdk/app";
+import {
+  useStripVisible as useVisible,
+  StripSummary as Summary,
+  StripAction,
+  stripParts,
+  stripVisible,
+} from "./composer-strip.tsx";
 import { draftOutcomeText } from "./status.tsx";
 
 const toasts = vi.hoisted(() => [] as { message: string; id?: string; description?: string }[]);
@@ -188,4 +196,57 @@ test("a cold switch reserves the strip for a known feature checkout until its ow
   }
   expect(stripVisible(rowFor("new"), env)).toBe(true);
   expect(stripVisible({ state: "none", reason: "No checkout" }, env)).toBe(false);
+});
+
+test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
+  const input = { threadId: "new", projectId: "p", environment: { id: "env" } };
+  function Probe() {
+    const visible = useVisible(input);
+    if (!visible) return null;
+    return (
+      <Summary
+        {...input}
+        segments={[]}
+        isExpanded={false}
+        onToggle={() => {}}
+        toggleRef={() => {}}
+        collapseRef={() => {}}
+      />
+    );
+  }
+  const first = deferred<Record<string, ThreadChange>>();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ new: rowFor("new") })
+    .mockRejectedValueOnce(new Error("refresh failed"));
+  const slot = renderSlot(
+    { component: Probe },
+    {},
+    {
+      pluginId: "source-control",
+      environments: {
+        env: {
+          status: "ready",
+          environment: {
+            id: "env",
+            isGitRepo: true,
+            branchName: "scott/new",
+            defaultBranch: "main",
+          } as ExperimentalEnvironment,
+        },
+      },
+      experimental_rpcContract: sourceControlContract,
+      rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
+    },
+  );
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
+  first.reject(new Error("read failed"));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await slot.findByText("scott/new");
+  await act(async () => slot.experimental_invalidateRpc(null));
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(slot.getByText("scott/new")).toBeTruthy();
 });

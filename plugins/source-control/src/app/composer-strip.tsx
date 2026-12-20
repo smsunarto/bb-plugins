@@ -44,7 +44,7 @@ const CHANGED_FILES_SEGMENT = "bb--git/changed-files";
 const PULL_REQUEST_SEGMENT = "bb--github-pr-status/pull-request";
 
 /** The thread's Change from the same keyed read the tab uses, so both share one read. */
-function useThreadChange(threadId: string, enabled: boolean): ThreadChange | undefined {
+function useThreadChange(threadId: string, enabled: boolean) {
   const keys = useMemo(() => [threadId], [threadId]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
@@ -52,7 +52,9 @@ function useThreadChange(threadId: string, enabled: boolean): ThreadChange | und
     keys,
     enabled,
   });
-  return query.data?.[threadId];
+  const row = query.data?.[threadId];
+  // A refresh error retains the last successful row. Only a failed first read ends the reservation.
+  return { row, failedWithoutData: row === undefined && query.error !== null };
 }
 
 /** A Change the strip can speak for: a read checkout with a branch of the thread's own. */
@@ -64,9 +66,9 @@ function stripSummary(row: ThreadChange | undefined): ChangeSummary | null {
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
   // Lend the active pane through this existing visual surface; no routing-only slot.
   usePullRequestLinks(input);
-  const row = useThreadChange(input.threadId, input.environment !== null);
+  const { row, failedWithoutData } = useThreadChange(input.threadId, input.environment !== null);
   const { environment } = useEnvironment(input.environment?.id ?? "");
-  return input.environment !== null && stripVisible(row, environment);
+  return input.environment !== null && !failedWithoutData && stripVisible(row, environment);
 }
 
 export function stripVisible(
@@ -187,11 +189,13 @@ export function StripSummary({
   segments,
 }: ExperimentalThreadContextSegmentProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const summary = stripSummary(useThreadChange(threadId, environment !== null));
+  const { row, failedWithoutData } = useThreadChange(threadId, environment !== null);
+  const summary = stripSummary(row);
   const pr = summary?.pullRequest;
   const merge = useMergePhase(
     summary?.key && pr ? { repo: repoOfKey(summary.key), number: pr.number } : null,
   );
+  if (failedWithoutData) return null;
   if (!summary)
     return (
       <span
@@ -292,7 +296,7 @@ export function StripAction({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
-  const row = useThreadChange(threadId, environment !== null);
+  const { row } = useThreadChange(threadId, environment !== null);
   const summary = stripSummary(row);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
