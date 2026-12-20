@@ -3,11 +3,25 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../test/builders.ts";
+import {
+  deferred,
+  makePullRequest,
+  makeBranch,
+  makeCheckoutChange,
+  makeKey,
+  makeWorkspace,
+} from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
-import type { ChangeSummary } from "../core/status.ts";
+import { summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { StripAction, stripParts } from "./composer-strip.tsx";
+import type { ExperimentalEnvironment } from "@get-bb/plugin-sdk/app";
+import {
+  useStripVisible as useVisible,
+  StripSummary as Summary,
+  StripAction,
+  stripParts,
+  stripVisible,
+} from "./composer-strip.tsx";
 import { draftOutcomeText } from "./status.tsx";
 
 const toasts = vi.hoisted(() => [] as { message: string; id?: string; description?: string }[]);
@@ -156,4 +170,104 @@ test("draftOutcomeText uses describeProblem for structured forge failures", () =
       pr,
     ),
   ).toContain("rate-limiting github.com");
+});
+
+test("pruning a merged PR upstream only shows Unpushed after a new commit", () => {
+  const summary = summarize(rowFor("pruned"))!;
+  if (!summary.branch) throw new Error("fixture");
+  summary.branch = { ...summary.branch, remote: null, status: "unpushed" };
+  summary.pullRequest = makePullRequest({
+    state: "merged",
+    isDraft: false,
+    headRefOid: summary.branch.head!,
+  });
+  expect(stripParts(summary, true).map((p) => p.text)).toEqual(["Merged #482"]);
+  summary.branch.head = "b".repeat(40);
+  expect(stripParts(summary, true).map((p) => p.text)).toEqual(["Merged #482", "Unpushed"]);
+});
+
+test("a cold switch reserves the strip for a known feature checkout until its own answer arrives", () => {
+  const env = { isGitRepo: true, branchName: "scott/new", defaultBranch: "main" };
+  for (const pending of [undefined, { state: "pending" }] as const) {
+    expect(stripVisible(pending, env)).toBe(true);
+    expect(stripVisible(pending, null)).toBe(false);
+    expect(stripVisible(pending, { ...env, isGitRepo: false })).toBe(false);
+    expect(stripVisible(pending, { ...env, branchName: "main" })).toBe(false);
+  }
+  expect(stripVisible(rowFor("new"), env)).toBe(true);
+  expect(stripVisible({ state: "none", reason: "No checkout" }, env)).toBe(false);
+});
+
+function renderFeatureStrip(read: Handlers["changeForThread"]) {
+  const input = { threadId: "new", projectId: "p", environment: { id: "env" } };
+  function Probe() {
+    const visible = useVisible(input);
+    if (!visible) return null;
+    return (
+      <Summary
+        {...input}
+        segments={[]}
+        isExpanded={false}
+        onToggle={() => {}}
+        toggleRef={() => {}}
+        collapseRef={() => {}}
+      />
+    );
+  }
+  return renderSlot(
+    { component: Probe },
+    {},
+    {
+      pluginId: "source-control",
+      environments: {
+        env: {
+          status: "ready",
+          environment: {
+            id: "env",
+            isGitRepo: true,
+            branchName: "scott/new",
+            defaultBranch: "main",
+          } as ExperimentalEnvironment,
+        },
+      },
+      experimental_rpcContract: sourceControlContract,
+      rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
+    },
+  );
+}
+
+test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
+  const first = deferred<Record<string, ThreadChange>>();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ new: rowFor("new") })
+    .mockRejectedValueOnce(new Error("refresh failed"));
+  const slot = renderFeatureStrip(read);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
+  first.reject(new Error("read failed"));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await slot.findByText("scott/new");
+  await act(async () => slot.experimental_invalidateRpc(null));
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(slot.getByText("scott/new")).toBeTruthy();
+});
+
+test("a pending then error response clears the busy strip until a successful retry", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ new: { state: "pending" } })
+    .mockRejectedValueOnce(new Error("placement failed"))
+    .mockResolvedValueOnce({ new: rowFor("new") });
+  const slot = renderFeatureStrip(read);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  expect(slot.queryByTestId("sc-strip")).toBeNull();
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await slot.findByText("scott/new");
+  expect(read).toHaveBeenCalledTimes(3);
 });

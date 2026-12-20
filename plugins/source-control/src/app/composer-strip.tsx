@@ -6,27 +6,30 @@
  */
 import {
   experimental_Icon as Icon,
+  experimental_useEnvironment as useEnvironment,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
   attentionChips,
   changeState,
-  conflictsWithBase,
+  type ChipTone,
   primaryAction,
   summarize,
+  unpushed,
   type ChangeState,
   type ChangeSummary,
 } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
 import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
@@ -41,7 +44,7 @@ const CHANGED_FILES_SEGMENT = "bb--git/changed-files";
 const PULL_REQUEST_SEGMENT = "bb--github-pr-status/pull-request";
 
 /** The thread's Change from the same keyed read the tab uses, so both share one read. */
-function useThreadChange(threadId: string, enabled: boolean): ThreadChange | undefined {
+function useThreadChange(threadId: string, enabled: boolean) {
   const keys = useMemo(() => [threadId], [threadId]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
@@ -49,7 +52,9 @@ function useThreadChange(threadId: string, enabled: boolean): ThreadChange | und
     keys,
     enabled,
   });
-  return query.data?.[threadId];
+  const row = query.data?.[threadId];
+  // A cached pending row reserves space only until a read fails. Keep usable checkouts on refresh errors.
+  return { row, failedWithoutData: query.error !== null && !stripSummary(row) };
 }
 
 /** A Change the strip can speak for: a read checkout with a branch of the thread's own. */
@@ -61,7 +66,28 @@ function stripSummary(row: ThreadChange | undefined): ChangeSummary | null {
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
   // Lend the active pane through this existing visual surface; no routing-only slot.
   usePullRequestLinks(input);
-  return stripSummary(useThreadChange(input.threadId, input.environment !== null)) !== null;
+  const { row, failedWithoutData } = useThreadChange(input.threadId, input.environment !== null);
+  const { environment } = useEnvironment(input.environment?.id ?? "");
+  return input.environment !== null && !failedWithoutData && stripVisible(row, environment);
+}
+
+export function stripVisible(
+  row: ThreadChange | undefined,
+  environment: {
+    isGitRepo: boolean;
+    branchName: string | null;
+    defaultBranch: string | null;
+  } | null,
+): boolean {
+  // The checkout can be known before its keyed Change arrives on a cold switch.
+  // Reserve only the row, never a previous thread's status or actions.
+  if (!row || row.state === "pending")
+    return !!(
+      environment?.isGitRepo &&
+      environment.branchName &&
+      environment.branchName !== environment.defaultBranch
+    );
+  return stripSummary(row) !== null;
 }
 
 type Part = { text: string; tone: string; branch?: boolean };
@@ -83,57 +109,55 @@ export function lead(state: ChangeState): string {
     : state.label;
 }
 
-const checks = (count: number, verb: string) =>
-  `${count} ${count === 1 ? "check" : "checks"} ${verb}`;
+const DETAIL_TONE: Record<ChipTone, string> = {
+  neutral: "text-muted-foreground",
+  warning: "text-warning",
+  error: "text-destructive-text",
+  success: "text-success",
+  merged: "text-(--pr-merged)",
+};
 
-/**
- * "Draft #482 · 4 findings · 2 checks running · 3 uncommitted", as board B
- * words it, or "Pushed, no pull request · scott/branch" before a pull request;
- * a conflict with the base comes before any check, as in the chips.
- */
+function stripState(summary: ChangeSummary, phase: MergePhase): ChangeState {
+  const state = changeState(summary);
+  if (summary.pullRequest?.state !== "open" || phase === "idle") return state;
+  return { ...state, tone: "merged", label: phase === "merged" ? "Merged" : "Merging…" };
+}
+
 export function stripParts(
   summary: ChangeSummary,
   countUncommitted: boolean,
   merge: MergePhase = "idle",
 ): Part[] {
-  const pr = summary.pullRequest;
-  const counts = pr?.state === "open" ? pr.checks : null;
-  const parts: Part[] = [{ text: lead(changeState(summary)), tone: "font-medium text-foreground" }];
-  // A merge started from any surface, until the pull request's read catches up.
-  if (pr?.state === "open" && merge !== "idle")
-    parts.push(
-      merge === "merging"
-        ? { text: "Merging…", tone: "text-warning" }
-        : { text: "Merged", tone: "text-success" },
-    );
-  // Without a pull request number, the branch is what names the Change.
-  if (!pr && summary.branch)
+  const state = stripState(summary, merge);
+  const parts: Part[] = [{ text: lead(state), tone: "font-medium text-foreground" }];
+  if (!summary.pullRequest && summary.branch)
     parts.push({ text: summary.branch.name, tone: "text-muted-foreground", branch: true });
-  if (summary.findings > 0)
-    parts.push({ text: STATE_WORDS.findings(summary.findings), tone: "text-muted-foreground" });
-  if (pr && conflictsWithBase(pr))
-    parts.push({ text: `Conflicts with ${pr.baseRef}`, tone: "text-destructive-text" });
-  if (counts && counts.failed > 0)
-    parts.push({ text: checks(counts.failed, "failed"), tone: "text-destructive-text" });
-  if (counts && counts.pending > 0)
-    parts.push({ text: checks(counts.pending, "running"), tone: "text-warning" });
+
+  // Terminal and local chips repeat the lead. Readiness already includes passing checks.
+  const chips = attentionChips(summary);
+  const ready = chips.some((chip) => chip.id === "ready");
+  for (const chip of chips) {
+    if (chip.id === "local" || chip.id === "merged" || chip.id === "closed") continue;
+    if (chip.id === "passed" && ready) continue;
+    if (state.tone === "merged" && chip.id !== "findings") continue;
+    parts.push({ text: chip.label, tone: DETAIL_TONE[chip.tone] });
+  }
+  // Pruning a squash-merged branch loses its upstream, but the PR still records the published head.
+  const publishedHead = summary.pullRequest?.headRefOid;
+  if (
+    summary.pullRequest &&
+    unpushed(summary.branch) &&
+    (!publishedHead || summary.branch?.head !== publishedHead)
+  )
+    parts.push({ text: STATE_WORDS.unpushed, tone: "text-muted-foreground" });
   if (countUncommitted && summary.uncommitted > 0)
     parts.push({
-      text: `${summary.uncommitted} uncommitted`,
-      tone: "text-(--tertiary-foreground)",
+      text: STATE_WORDS.uncommitted(summary.uncommitted),
+      tone: "text-muted-foreground",
     });
   return parts;
 }
 
-/*
- * Below 34rem, where bb compacts the composer (its `promptbox-shell`
- * container), the strip stacks: the lead on one line and the rest under it,
- * so a branch name reads in full instead of truncating beside the lead.
- */
-const STACKED =
-  "@max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1";
-/** Under a finger on a phone, the lead reads at the composer's size. */
-const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
 /**
  * A strip button at the height of bb's own strip actions (its pull request
  * segment's Merge and Mark ready) on every pointer: one xs line, 2px block
@@ -164,67 +188,105 @@ export function StripSummary({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
-  const summary = stripSummary(useThreadChange(threadId, environment !== null));
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const { row, failedWithoutData } = useThreadChange(threadId, environment !== null);
+  const summary = stripSummary(row);
   const pr = summary?.pullRequest;
   const merge = useMergePhase(
     summary?.key && pr ? { repo: repoOfKey(summary.key), number: pr.number } : null,
   );
-  if (!summary) return null;
-  const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
-  const chips = attentionChips(summary);
-  const state = changeState(summary);
-  const leadIcon = LEAD_ICONS[state.tone];
-  const [first, ...rest] = stripParts(summary, countUncommitted, merge);
-  const hasBranch = rest.some((part) => part.branch);
-  const hasSiblings = segments.length > 1;
-  return (
-    <SourceControlTooltips>
+  if (failedWithoutData) return null;
+  if (!summary)
+    return (
       <span
         data-bb-plugin="source-control"
-        data-testid="sc-strip"
-        className={cx(
-          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
-          hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-          STACKED,
-        )}
-        title={chips.map((chip) => chip.label).join(" · ") || undefined}
+        data-testid="sc-strip-loading"
+        aria-busy="true"
+        className="flex min-h-6 min-w-0 flex-1 items-center px-2 pointer-coarse:min-h-11"
       >
-        {first && (
-          <span
-            className={cx(
-              "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
-              first.tone,
-              LEAD_TOUCH,
-            )}
-          >
-            <Icon
-              name={leadIcon.name}
-              className={cx("size-3.5 shrink-0", leadIcon.tone)}
-              aria-hidden
-            />
-            <span className="min-w-0 truncate" title={first.text}>
-              {first.text}
-            </span>
-          </span>
-        )}
-        {rest.length > 0 && (
-          <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
-            {rest.map((part) => (
-              <span
-                key={part.text}
-                // Beside a branch, a count keeps its width and the branch truncates.
-                className={cx(
-                  part.tone,
-                  part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
-                )}
-                title={part.text}
-              >
-                {part.text}
-              </span>
-            ))}
-          </span>
-        )}
+        <span className="h-3 w-24 rounded bg-muted" />
       </span>
+    );
+  const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
+  const state = stripState(summary, merge);
+  const leadIcon = LEAD_ICONS[state.tone];
+  const parts = stripParts(summary, countUncommitted, merge);
+  const [first, ...rest] = parts;
+  const branch = rest[0]?.branch ? rest.shift() : null;
+  // Ship it already tells a narrow composer there is no PR. The tooltip keeps the explicit status.
+  const canShip = primaryAction(summary)?.kind === "ship";
+  const fullLabel = parts.map((part) => part.text).join(" · ");
+  // With siblings the GitHub segment shows only its linked status icon.
+  const showIcon = !pr || !segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  return (
+    <SourceControlTooltips>
+      <Tooltip open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <TooltipTrigger
+          type="button"
+          aria-label={fullLabel}
+          onClick={(event) => {
+            // Radix ignores touch hover and normally dismisses on click.
+            event.preventDefault();
+            setDetailsOpen(true);
+          }}
+          data-bb-plugin="source-control"
+          data-testid="sc-strip"
+          className={cx(
+            "flex min-h-6 min-w-0 flex-1 items-center gap-2 overflow-hidden group rounded px-2 py-1 text-xs whitespace-nowrap focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11",
+            pr && "transition-colors duration-150 pointer-fine:hover:bg-state-hover",
+            segments.length > 1 && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+          )}
+        >
+          {first && (
+            <span
+              className={cx(
+                "flex min-w-0 shrink-0 items-center gap-1.5",
+                branch && rest.length ? "max-w-1/2" : "max-w-full",
+                first.tone,
+              )}
+            >
+              {showIcon && (
+                <Icon
+                  name={leadIcon.name}
+                  className={cx("size-3.5 shrink-0", leadIcon.tone)}
+                  aria-hidden
+                />
+              )}
+              <span className="min-w-0 truncate">
+                {canShip ? (
+                  <>
+                    {state.label}
+                    <span className="@max-[34rem]/promptbox-shell:hidden">
+                      {first.text.slice(state.label.length)}
+                    </span>
+                  </>
+                ) : (
+                  first.text
+                )}
+              </span>
+            </span>
+          )}
+          {branch && (
+            <span className="min-w-0 truncate">
+              <span className={cx(branch.tone, "transition-colors group-hover:text-foreground")}>
+                {branch.text}
+              </span>
+            </span>
+          )}
+          {rest.length > 0 && (
+            <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/2")}>
+              {rest.map((part) => (
+                <span key={part.text} className={cx("ml-2 first:ml-0", part.tone)}>
+                  {part.text}
+                </span>
+              ))}
+            </span>
+          )}
+        </TooltipTrigger>
+        <TooltipContent>
+          <span className="min-w-0 break-all">{fullLabel}</span>
+        </TooltipContent>
+      </Tooltip>
     </SourceControlTooltips>
   );
 }
@@ -234,7 +296,7 @@ export function StripAction({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
-  const row = useThreadChange(threadId, environment !== null);
+  const { row } = useThreadChange(threadId, environment !== null);
   const summary = stripSummary(row);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;

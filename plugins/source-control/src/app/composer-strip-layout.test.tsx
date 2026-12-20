@@ -20,7 +20,13 @@ import { compile as compileTailwind } from "tailwindcss";
 import type { ComponentType } from "react";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../test/builders.ts";
+import {
+  makePullRequest,
+  makeBranch,
+  makeCheckoutChange,
+  makeKey,
+  makeWorkspace,
+} from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { StripAction, StripSummary } from "./composer-strip.tsx";
@@ -41,8 +47,9 @@ const SEGMENTS = [
   { key: "source-control/change", pluginId: "source-control" },
 ];
 
-function row(): ThreadChange {
+function row(merged = false): ThreadChange {
   return makeCheckoutChange({
+    pullRequest: merged ? makePullRequest({ state: "merged", isDraft: false }) : null,
     placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env-1" },
     branch: BRANCH,
     key: makeKey(BRANCH, "acme/api", "scott"),
@@ -87,7 +94,7 @@ const options = {
   pluginId: "source-control",
   rpc: {
     changeForThread: ({ keys }: { keys: string[] }) =>
-      Object.fromEntries(keys.map((key) => [key, row()])),
+      Object.fromEntries(keys.map((key) => [key, row(key === "merged")])),
     shipThread: () => ({
       ok: false as const,
       message: "The thread is busy; try again when its turn ends.",
@@ -159,13 +166,16 @@ async function compileCss(html: string): Promise<string> {
   for (const match of html.matchAll(/class="([^"]+)"/gu))
     for (const token of match[1]!.split(/\s+/u)) if (token) tokens.add(token);
   const tailwindPath = require.resolve("tailwindcss/index.css");
-  const compiled = await compileTailwind(`@import "tailwindcss";`, {
-    loadStylesheet: async () => ({
-      path: tailwindPath,
-      base: ROOT,
-      content: readFileSync(tailwindPath, "utf8"),
-    }),
-  });
+  const compiled = await compileTailwind(
+    `@import "tailwindcss"; @theme inline { --color-state-hover: var(--state-hover); }`,
+    {
+      loadStylesheet: async () => ({
+        path: tailwindPath,
+        base: ROOT,
+        content: readFileSync(tailwindPath, "utf8"),
+      }),
+    },
+  );
   return compiled.build([...tokens]);
 }
 
@@ -269,3 +279,36 @@ for (const [name, width, touch] of [
       if (touch) expect(shipHit).toBeGreaterThanOrEqual(44);
     }
   });
+
+test("a merged summary lightens on hover and keeps the same paint on press", async () => {
+  const slot = renderSlot(
+    { component: StripSummary as unknown as ComponentType<Props> },
+    { ...props, threadId: "merged", segments: [] },
+    options,
+  );
+  const page = await browser.newPage();
+  try {
+    const summary = await slot.findByTestId("sc-strip");
+    expect(summary.textContent).toContain("Merged");
+    const html = summary.outerHTML;
+    await page.setContent(
+      `<style>${await compileCss(html)} :root{--state-hover: color-mix(in srgb, white 10%, transparent)}</style>${html}`,
+    );
+    const trigger = page.getByRole("button");
+    const fill = () => trigger.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const rest = await fill();
+    await trigger.hover();
+    await trigger.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((a) => a.finished));
+    });
+    const hover = await fill();
+    expect(hover).not.toBe(rest);
+    await page.mouse.down();
+    expect(await fill()).toBe(hover);
+    await page.mouse.up();
+  } finally {
+    await page.close();
+    slot.unmount();
+    cleanup();
+  }
+});
