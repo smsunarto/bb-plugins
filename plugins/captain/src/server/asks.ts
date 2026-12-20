@@ -1067,7 +1067,7 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
 }
 
 /**
- * The user's Dismiss on an ask, sent once the banner's Undo window passed:
+ * The user dismisses an ask directly from Needs you.
  * close it as "not now", which is never an answer and never Ship approval,
  * and wake its Captain at once. Posts nothing on the task. A failed wake
  * does not undo the Dismiss: it stays undelivered and the background check

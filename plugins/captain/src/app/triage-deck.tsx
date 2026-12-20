@@ -63,7 +63,7 @@ export function leaveDeck(targetThreadId?: string) {
     if (request.get() === leaving) closeDeck();
   });
 }
-export function useDeckOpen() {
+function useDeckOpen() {
   const current = request.use();
   return mounted.use(current?.threadId ?? "") > 0 && !!current?.restoreFocus;
 }

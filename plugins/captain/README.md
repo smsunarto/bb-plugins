@@ -104,7 +104,7 @@ Every banner item has a Dismiss button beside Remind me later. What it does depe
 - **A health row** is hidden by its key, which already names its condition. An answer that never reached the Captain can be dismissed only while its row shows, after the last retry failed.
 - **A note** is taken off the banner, as before.
 
-Undo lives in the banner. A Dismiss hides the item at once and shows `Dismissed · <item> · Undo` for 5 seconds; each dismissed item keeps its own 5 seconds, and Undo brings back every one still inside them. Nothing reaches the server until an item's 5 seconds pass; then the banner sends its Dismiss once. The 5 seconds keep running when you switch threads or pages: coming back inside them still offers Undo, and coming back later finds the item gone. Only closing or reloading the app drops a Dismiss not yet sent, and the item shows again. Once sent, a Dismiss is final.
+Dismiss hides the item and sends the request immediately. If the server refuses, the view shows the reason and refreshes the queue so any unresolved item returns.
 
 Sent, a dismissed ask is recorded and its Captain gets one wake line at once:
 

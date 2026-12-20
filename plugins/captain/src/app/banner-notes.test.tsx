@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
 import { act, configure, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import {
-  DISMISS_UNDO_MS,
-  type NoteItem,
-  type NoteKind,
-  type QueueItem,
-} from "../contract/queue.ts";
+import { type NoteItem, type NoteKind, type QueueItem } from "../contract/queue.ts";
 import { notesTag } from "../contract/rpc.ts";
 import * as A from "../../test/app-fixtures.ts";
 
@@ -121,7 +116,6 @@ test("Dismiss keeps its place before the link arrives: a reserved slot, then the
 });
 
 test("Dismiss selects the next note, or the one before when it was last,", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const { slot, card, inputsOf } = await render([decision], results(3));
   stepTo(slot, /Result 2/u);
   clickDismiss(slot);
@@ -132,9 +126,6 @@ test("Dismiss selects the next note, or the one before when it was last,", async
   clickDismiss(slot);
   await waitFor(() => expect(slot.queryByRole("button", { name: "Previous item" })).toBeNull());
   U.hasText(card, "Pick the cache backend");
-  // Each is sent once its own Undo window has passed.
-  expect(inputsOf("dismiss")).toEqual([]);
-  await U.tick(DISMISS_UNDO_MS + 10);
   expect(inputsOf("dismiss")).toEqual([
     { captainId: CAPTAIN, key: "note:n2" },
     { captainId: CAPTAIN, key: "note:n3" },
@@ -214,7 +205,6 @@ test("an expired answer is not shown", async () => {
 });
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const notes = [answer, blocker];
   const slot = A.renderCaptainOverview(overview, {
     rpc: A.buildBannerRpc({
@@ -234,7 +224,7 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   U.noText(section, "Tasks reads use one index");
   act(() => U.btn(slot, /Dev Mac is offline/u).click());
   clickDismiss(slot);
-  await U.tick(DISMISS_UNDO_MS + 10);
+  expect(U.undoNode()).toBeNull();
   await U.expectRpc(slot, "dismiss", [{ captainId: CAPTAIN, key: "note:n3" }]);
 });
 
@@ -565,31 +555,39 @@ test("only the last subscriber aborts downloads and releases slots for waiting g
   expect(signals.every((signal) => signal.aborted)).toBe(true);
   expect(waiting.inputsOf("reportPreview")).toHaveLength(3);
 });
-test.each([false, true])("adjacent undo with cached image %s", async (ready) => {
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    asks: [{ ...decision, task: "BBP-12" }],
-    notes: [{ ...answer, task: "BBP-12", evidence: [{ token: "pending", id: "file" }] }],
-    rpc: { ...A.previewRpc, reportPreview: () => (ready ? A.previewImage : new Promise(() => {})) },
-  });
-  const summary = await slot.findByText(/related note/u);
-  fireEvent.click(summary);
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
-  if (ready) fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
-  const dismiss = Array.from(summary.closest("details")!.querySelectorAll("button")).find(
-    (b) => b.textContent === "Dismiss",
-  )!;
-  fireEvent.click(dismiss);
-  await waitFor(() => expect(slot.queryByText(/related note/u)).toBeNull());
-  fireEvent.click(document.querySelector("[data-captain-undo-button]")!);
-  const restored = await slot.findByText(/related note/u);
-  await U.settle(40);
-  expect(restored.closest("details")!.open).toBe(false);
-  expect(inputsOf("reportPreview")).toHaveLength(1);
-  expect(restored.closest("details")!.querySelector("img")).toBeNull();
-  fireEvent.click(restored);
-  if (ready) await slot.findByAltText("Report evidence 1 of 1");
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(ready ? 1 : 2));
-});
+test.each([false, true])(
+  "related note returns closed after refusal with cached image %s",
+  async (ready) => {
+    const request = A.deferred<never>();
+    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+      asks: [{ ...decision, task: "BBP-12" }],
+      notes: [{ ...answer, task: "BBP-12", evidence: [{ token: "pending", id: "file" }] }],
+      rpc: {
+        dismiss: () => request.promise,
+        ...A.previewRpc,
+        reportPreview: () => (ready ? A.previewImage : new Promise(() => {})),
+      },
+    });
+    const summary = await slot.findByText(/related note/u);
+    fireEvent.click(summary);
+    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
+    if (ready) fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
+    const dismiss = Array.from(summary.closest("details")!.querySelectorAll("button")).find(
+      (b) => b.textContent === "Dismiss",
+    )!;
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(slot.queryByText(/related note/u)).toBeNull());
+    request.reject(new Error("Still open"));
+    const restored = await slot.findByText(/related note/u);
+    await U.settle(40);
+    expect(restored.closest("details")!.open).toBe(false);
+    expect(inputsOf("reportPreview")).toHaveLength(1);
+    expect(restored.closest("details")!.querySelector("img")).toBeNull();
+    fireEvent.click(restored);
+    if (ready) await slot.findByAltText("Report evidence 1 of 1");
+    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(ready ? 1 : 2));
+  },
+);
 test.each([true, false])("adjacent switch with initial settled %s", async (settled) => {
   const pending = A.deferred<typeof A.previewImage>();
   let outstanding = 0;

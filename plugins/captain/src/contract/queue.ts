@@ -21,13 +21,6 @@ export type { BrowserSessionRef, ItemLink };
 export const ASK_KINDS = ["decision", "ship", "access", "improve", "plan"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 
-/**
- * How long the banner holds a Dismiss before it sends it, offering Undo.
- * Undo inside the window sends nothing; the server hears of a Dismiss only
- * once the window has passed, and records it and wakes the Captain then.
- */
-export const DISMISS_UNDO_MS = 5_000;
-
 export const deferFields = {
   snoozedUntil: z.number().nullable(),
   skipOrder: z.number().nullable(),
@@ -236,7 +229,7 @@ export function withTaskSessions<T extends QueueItem>(
   });
 }
 
-/** Keep the ungrouped rows available for per-note dismissal, Undo and Later. */
+/** Keep the ungrouped rows available for per-note dismissal and Later. */
 export function prepareQueue(
   asks: { items: readonly QueueItem[] } | undefined,
   crew: { items: readonly QueueItem[]; sessions?: readonly TaskSession[] } | undefined,

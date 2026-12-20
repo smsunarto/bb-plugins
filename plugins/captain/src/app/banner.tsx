@@ -80,7 +80,7 @@ import {
   DisclosureToggle,
   DismissButton,
   TapButton,
-  UndoBar,
+  DismissRefusalBar,
   useDismiss,
   type ItemRead,
 } from "./banner-dismiss.tsx";
@@ -626,7 +626,7 @@ function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone:
  * until core's PluginComposerBanners wrapper adds overflow-hidden.
  */
 // A size container, so the counts row stacks by the banner's width (`@max-lg`).
-const FRAME_CLASS_NAME = `@container [anchor-name:--captain-banner] [anchor-scope:--captain-banner] flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground ${FOCUS_OUTLINE}`;
+const FRAME_CLASS_NAME = `@container flex min-w-0 flex-col overflow-hidden rounded-lg text-xs text-foreground ${FOCUS_OUTLINE}`;
 
 function queueEmptyStatus(reads: QueueReads) {
   const { notices, tasksError, tasksReady, asksError, crewError } = reads;
@@ -823,7 +823,7 @@ type RelatedNotesProps = {
 export function RelatedNotes(props: RelatedNotesProps) {
   const notes = props.item.related;
   if (!notes?.length) return null;
-  // The open state must live exactly as long as the native disclosure, including Dismiss/Undo.
+  // The open state must live exactly as long as the native disclosure, including removal and restoration.
   return <RelatedNotesDisclosure key={props.item.key} {...props} notes={notes} />;
 }
 
@@ -922,7 +922,7 @@ function useQueue(props: QueueProps) {
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
   const { frameHandlers, onToggleGone } = useBannerFocusHandlers(root);
-  const { index, direction, advance, step, dismiss, undoDismiss } = useNavigation(
+  const { index, direction, advance, step, dismiss } = useNavigation(
     queue,
     root,
     see,
@@ -939,15 +939,9 @@ function useQueue(props: QueueProps) {
     advance,
   });
   const focusReturnRef = useQueueFocusReturn(root);
-  const undoBar = (
-    <UndoBar
-      inline={!!deck}
-      key="undo"
-      dismissed={dismissal.dismissed}
-      refused={dismissal.refused}
-      onUndo={undoDismiss}
-    />
-  );
+  const refusalBar = dismissal.refused.length ? (
+    <DismissRefusalBar refused={dismissal.refused} />
+  ) : null;
   const activeModel = activeCard(item, model);
   const multiple = cards.length > 1;
   const showHeader = !!deck || multiple || reads.laterCount > 0;
@@ -980,7 +974,7 @@ function useQueue(props: QueueProps) {
     activeModel,
     emptyReady,
     id,
-    undoBar,
+    refusalBar,
     focusReturnRef,
     laterChip,
     multiple,
@@ -1007,7 +1001,7 @@ function Queue(props: QueueProps) {
     activeModel,
     emptyReady,
     id,
-    undoBar,
+    refusalBar,
     focusReturnRef,
     laterChip,
   } = state;
@@ -1030,7 +1024,7 @@ function Queue(props: QueueProps) {
             Done
           </BannerButton>
         </div>
-        <div className={cn(SCROLL_BODY, "max-h-[28dvh]")}>{undoBar}</div>
+        {refusalBar && <div className={cn(SCROLL_BODY, "max-h-[28dvh]")}>{refusalBar}</div>}
       </div>,
       deck,
     );
@@ -1050,7 +1044,7 @@ function Queue(props: QueueProps) {
         className={cn(FRAME_CLASS_NAME, "empty:hidden")}
       >
         {renderQueueEmpty(id, reads, focusReturnRef, laterChip)}
-        {undoBar}
+        {refusalBar}
       </div>
     );
   }
@@ -1063,7 +1057,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
     deck,
     setRoot,
     frameHandlers,
-    undoBar,
+    refusalBar,
     laterChip,
     multiple,
     showHeader,
@@ -1130,7 +1124,11 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
         </div>
       )}
       {renderPanel(state, props, card)}
-      {deck ? <div className={cn(SCROLL_BODY, "max-h-[20%] shrink-0")}>{undoBar}</div> : undoBar}
+      {deck && refusalBar ? (
+        <div className={cn(SCROLL_BODY, "max-h-[20%] shrink-0")}>{refusalBar}</div>
+      ) : (
+        refusalBar
+      )}
     </div>
   );
   return content;
@@ -2701,13 +2699,7 @@ function useNavigation(
     keepFocusIn(root);
     dismissal.dismiss(item);
   };
-  const undoDismiss = () => {
-    keepFocusIn(root);
-    const first = dismissal.undo()[0];
-    if (!first) return;
-    setSelected(first.key);
-  };
-  return { index, direction, advance, step, dismiss, undoDismiss };
+  return { index, direction, advance, step, dismiss };
 }
 function TriageHeader({
   control,

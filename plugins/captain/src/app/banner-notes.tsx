@@ -13,31 +13,6 @@ import { useCaptainMutation } from "./rpc-hooks.ts";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 
 /**
- * Dismiss, removing the note from the cached list before the server replies.
- * `onDismissed` runs first, so the banner can pick what shows next.
- */
-export function useDismissNote(
-  captainId: string,
-  root: HTMLElement | null,
-  setError: (value: string | null) => void,
-  onDismissed?: (noteId: string) => void,
-) {
-  const dismiss = useCaptainMutation("dismiss", ({ key }, cache) => {
-    cache.update("notes", { captainId }, (current) => ({
-      items: current.items.filter((item) => item.key !== key),
-    }));
-  });
-  return (noteId: string) => {
-    onDismissed?.(noteId);
-    if (root?.contains(document.activeElement)) root.focus();
-    setError(null);
-    void dismiss
-      .mutate({ captainId, key: `note:${noteId}` })
-      .catch((failure: unknown) => setError((failure as Error).message));
-  };
-}
-
-/**
  * Tell the server once that the user saw a note, which starts its seen
  * expiry. Call it only on a real interaction: selecting the note's tab,
  * opening its detail, following its link, or focus on the banner while its
