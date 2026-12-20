@@ -1,3 +1,4 @@
+import * as rungChecks from "./rung-checks.ts";
 import { expect, test, vi } from "vitest";
 import { V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
@@ -246,4 +247,63 @@ test("a pending legacy fallback with no project restarts in the bound checkout",
   expect(replacement).not.toBe(impl);
   expect(s.store.fallback(impl)).toMatchObject({ bbProjectId: null, newThreadId: replacement });
   expect(s.host.threads.get(replacement)?.projectId).toBe("proj_plugins");
+});
+
+test("Review rechecks an Implement that finished while preflight was checking rungs", async () => {
+  const s = await setup();
+  s.write();
+  const entered = deferred(),
+    release = deferred();
+  const create = rungChecks.createCheckReader;
+  const hook = vi.spyOn(rungChecks, "createCheckReader").mockImplementationOnce((...args) => {
+    const reader = create(...args);
+    return {
+      ...reader,
+      rungCheck: async (input) => {
+        entered.resolve();
+        await release.promise;
+        return reader.rungCheck(input);
+      },
+    };
+  });
+  const review = s.as("dispatch RAM-1 --role Review --repo RAM --base-branch feature".split(" "));
+  let impl;
+  try {
+    await entered.promise;
+    impl = await s.start();
+    expect(s.host.threads.get(impl)?.projectId).toBe(id);
+  } finally {
+    hook.mockRestore();
+    release.resolve();
+  }
+  const result = await review;
+  expect(result.exitCode, JSON.stringify(result)).not.toBe(0);
+  expect(result.stdout).toContain("must match Implement");
+  expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
+  expect(lastCrew(s.host)).toBe(impl);
+});
+
+test("the exhausted-pool override starts Implement in the selected backend", async () => {
+  const s = await setup();
+  s.host.pool.status = {
+    routing: { claude: true, codex: true },
+    accounts: ["claude", "codex"].map((provider) => ({
+      provider,
+      status: "exhausted",
+      enabled: true,
+    })),
+  };
+  const result = await s.fail("dispatch RAM-1 --role Implement --repo " + name);
+  const hint = "dispatch RAM-1 --role Implement --repo " + id + " --rung <n>";
+  expect(result.stdout).toContain(hint);
+  expect(s.store.threadsOnIssue(s.task.id)).toHaveLength(0);
+  await s.ok(hint.replace("<n>", "1"));
+  expect(s.host.threads.get(lastCrew(s.host))?.projectId).toBe(id);
+});
+
+test("standalone Review guidance keeps an explicitly requested checkout", async () => {
+  const s = await setup();
+  const result = await s.fail("dispatch RAM-1 --role Review --repo " + name);
+  expect(result.stdout).toContain("Implement --repo " + id + " first");
+  expect(result.stdout).toContain("Review --repo " + id + " --base-branch");
 });

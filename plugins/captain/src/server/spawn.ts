@@ -340,7 +340,22 @@ async function mapSpawnTargetError(
 }
 
 /** Per-task guard: runs on one task wait for each other; different tasks run in parallel. */
-export const createTaskGuard = () => createKeyedLock();
+export function createTaskGuard() {
+  const lock = createKeyedLock();
+  // A free lock can still have run work since dispatch read crew. Track completions
+  // even on failure (a lost spawn reply can leave a thread). One counter avoids
+  // retaining task IDs. Unrelated completions only cause an extra validation.
+  let revision = 0;
+  const guard: typeof lock = (key, work) =>
+    lock(key, async (waited) => {
+      try {
+        return await work(waited);
+      } finally {
+        revision++;
+      }
+    });
+  return Object.assign(guard, { revision: () => revision });
+}
 
 export type OwnedProjectResult =
   | { ok: true; project: TasksProject; linkedBbProjectId: string }
