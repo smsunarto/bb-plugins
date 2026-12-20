@@ -13,7 +13,7 @@ import { usePickerComposer } from "../composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
-import { rememberEffort, usePopupEffort } from "../new-thread/effort";
+import { rememberEffort, savedEffort, usePopupEffort } from "../new-thread/effort";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   listedModelName,
@@ -143,7 +143,10 @@ function ModelControls(props: { hasFallback: boolean }) {
   const borrowed = isBorrowed(catalog, providerId);
   const keybindings = useKeybindings(ownPickers);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
-  const apply = (requested: ComposerSelection): Promise<unknown> => {
+  const apply = (
+    requested: ComposerSelection,
+    source: "effort" | "picker" = "picker",
+  ): Promise<unknown> => {
     const pick = ++latestPick.current;
     // BB disables its own picker while the agent waits on a question or approval and hides the
     // composer to show it; the SDK has no flag for that, so a hidden composer takes no picks.
@@ -155,13 +158,18 @@ function ModelControls(props: { hasFallback: boolean }) {
     setError(null);
     return applySelection(composer, requested).then(({ applied, error }) => {
       if (pick === latestPick.current) {
-        if (popup && requested.reasoningLevel && applied && !error) rememberEffort(applied);
+        if (popup && source === "effort" && applied && !error) rememberEffort(applied);
         setError(error);
         setPending(false);
       }
       return applied;
     });
   };
+  function pickModel(providerId: string, model: string) {
+    const target = popup && findCatalogModel(catalog.pickable(providerId), model);
+    const reasoningLevel = target && savedEffort(providerId, target);
+    void apply({ providerId, model, ...(reasoningLevel ? { reasoningLevel } : {}) });
+  }
   const { fanout, syncReasoningLevel } = useFanoutPickerBinding({ composer, catalog, apply });
 
   // BB's own picker handles its cycle shortcuts; where these pickers replace it, they do.
@@ -185,10 +193,11 @@ function ModelControls(props: { hasFallback: boolean }) {
         model.model,
         backward,
       );
-      if (next) void apply({ providerId, model: next });
+      if (next) pickModel(providerId, next);
     } else if (command.startsWith("modelPicker.cycleProvider")) {
       const next = nextProvider(catalog, providerId, backward);
-      if (next) void apply(next);
+      if (next?.providerId && next.model) pickModel(next.providerId, next.model);
+      else if (next) void apply(next);
     } else {
       const effort = buildTraits(provider, model, selection).effort;
       if (!effort) return;
@@ -197,7 +206,7 @@ function ModelControls(props: { hasFallback: boolean }) {
         effort.current ?? model.defaultReasoningEffort,
         backward,
       );
-      if (next) void apply({ reasoningLevel: next });
+      if (next) void apply({ reasoningLevel: next }, "effort");
     }
   });
   useEffect(() => {
@@ -240,7 +249,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           model={selection.model}
           disabled={borrowed}
           fanout={fanout}
-          onSelect={(providerId, nextModel) => void apply({ providerId, model: nextModel })}
+          onSelect={pickModel}
         />
         <TraitsPicker
           effort={traits.effort}
@@ -251,7 +260,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           disabled={borrowed}
           onEffortChange={(reasoningLevel) => {
             syncReasoningLevel(reasoningLevel);
-            return apply({ reasoningLevel });
+            return apply({ reasoningLevel }, "effort");
           }}
           onSpeedChange={(serviceTier) => void apply({ serviceTier })}
           onError={setError}

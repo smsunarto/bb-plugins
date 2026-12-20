@@ -15,6 +15,7 @@ import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
+import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
 
 const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
@@ -48,7 +49,37 @@ vi.mock("../machine-picker/machine-data", () => ({
   },
 }));
 const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
-vi.mock("../PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
+let withPicker = false;
+vi.mock("../PromptBoxInternal", () => ({
+  PromptBoxInternal: () => (withPicker ? <ComposerModelControls fallback={<span />} /> : null),
+}));
+vi.mock("../model-picker/catalog", async (original) => ({
+  ...(await original<typeof import("../model-picker/catalog")>()),
+  useModelCatalog: () => ({
+    describe: () => ({
+      id: "codex",
+      reasoningLevels: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+    }),
+    catalogFor: () => ({
+      status: "ready",
+      models: [
+        {
+          model: "chosen",
+          displayName: "Chosen",
+          defaultReasoningEffort: "low",
+          supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+        },
+      ],
+    }),
+  }),
+}));
+vi.mock("../model-picker/model-shortcuts", async (original) => ({
+  ...(await original<typeof import("../model-picker/model-shortcuts")>()),
+  useKeybindings: () => [],
+}));
 vi.mock("../composer-settings/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 
@@ -63,6 +94,7 @@ function TestComposer(props: NewThreadComposerProps) {
     permissionMode: props.defaultPermissionMode ?? "full",
     serviceTier: props.defaultServiceTier,
     environment: props.defaultEnvironment,
+    ...(withPicker ? { ...options, reasoningLevel: "low" } : {}),
   }));
   const editorRef = useContext(PopupEditor);
   const key = props.draftKey;
@@ -77,8 +109,20 @@ function TestComposer(props: NewThreadComposerProps) {
     return () => window.removeEventListener("storage", sync);
   }, [key]);
   const handle = useMemo(
-    () => ({ selection, setSelection: apply, isEmpty: !text }),
-    [selection, text],
+    () => ({
+      selection,
+      scope: { kind: "new-thread" },
+      key,
+      setSelection: withPicker
+        ? async (change: ComposerSelection) => {
+            const next = { ...selection, ...change };
+            setSelection(next);
+            return next;
+          }
+        : apply,
+      isEmpty: !text,
+    }),
+    [selection, text, key],
   );
   const handleSubmit = async () => {
     if (!selection.environment) throw new Error("Missing environment");
@@ -156,6 +200,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 }));
 afterEach(() => {
   ready = true;
+  withPicker = false;
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -599,3 +644,26 @@ it.each(["high", "low", "machine", "environment"])(
     await screen.findByRole("radio", { name: "Code", checked: result === "high" });
   },
 );
+
+it("submits a real effort pick and restores it after the submitted popup unmounts", async () => {
+  withPicker = true;
+  mutate.mockResolvedValueOnce({ threadId: "thr_effort" });
+  const open = await mount();
+  await open();
+  const trigger = await screen.findByRole("button", { name: "Effort: Low" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  const slider = await screen.findByRole("slider", { name: "Effort" });
+  fireEvent.keyDown(slider, { key: "End" });
+  await screen.findByText("auto/high");
+  fireEvent.keyDown(slider, { key: "Escape" });
+  fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+  fireEvent.click(screen.getByText("Send"));
+  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_effort"));
+  expect(mutate).toHaveBeenCalledWith(
+    "startThread",
+    expect.objectContaining({ reasoningLevel: "high" }),
+  );
+  expect(trigger.isConnected).toBe(false);
+  await open();
+  await screen.findByRole("button", { name: "Effort: High" });
+});

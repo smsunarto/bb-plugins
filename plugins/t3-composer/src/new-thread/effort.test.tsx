@@ -3,7 +3,7 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import type { CatalogModel } from "../model-picker/catalog";
-import { PopupSeed, rememberEffort, usePopupEffort } from "./effort";
+import { PopupSeed, rememberEffort, savedEffort, usePopupEffort } from "./effort";
 
 const choice = { providerId: "codex", model: "one", reasoningLevel: "high" };
 const catalog = {
@@ -38,6 +38,8 @@ it("restores only the active popup provider/model once its catalog arrives, incl
   first.selection.providerId = "other";
   first.rerender(catalog);
   first.selection.providerId = "codex";
+  rememberEffort({ ...choice, model: "two", reasoningLevel: "high" });
+  // An explicit preset switches models and selects low in one request.
   first.selection.model = "two";
   first.rerender({ ...catalog, model: "two" });
   expect(first.setSelection).toHaveBeenCalledTimes(1);
@@ -55,15 +57,19 @@ it("uses the model default for an obsolete effort without replacing the saved pi
 });
 
 it("leaves previous preferences, explicit draft seeds and ordinary composers alone", () => {
-  localStorage.setItem("previous", "unchanged");
+  const storageKey = 't3-composer:popup-effort:["codex","one"]';
   const fresh = open();
   fresh.rerender(catalog);
   expect(fresh.setSelection).not.toHaveBeenCalled();
-  rememberEffort(choice);
+  expect(localStorage.getItem(storageKey)).toBeNull();
+  localStorage.setItem(storageKey, "high");
+  expect(savedEffort("codex", catalog)).toBe("high");
+  expect(savedEffort("other", catalog)).toBeUndefined();
+  expect(savedEffort("codex", { ...catalog, model: "two" })).toBeUndefined();
   for (const seed of [null, { ...choice, reasoningLevel: "low" }]) {
     const popup = open(seed);
     popup.rerender(catalog);
     expect(popup.setSelection).not.toHaveBeenCalled();
   }
-  expect(localStorage.getItem("previous")).toBe("unchanged");
+  expect(localStorage.getItem(storageKey)).toBe("high");
 });

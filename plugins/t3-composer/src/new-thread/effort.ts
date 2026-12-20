@@ -23,27 +23,35 @@ export function rememberEffort(selection: ComposerSelection) {
   }
 }
 
+export function savedEffort(providerId: string, model: CatalogModel) {
+  const key = keyFor({ providerId, model: model.model });
+  if (!key) return;
+  let saved;
+  try {
+    saved = localStorage.getItem(key);
+  } catch {
+    return;
+  }
+  if (!saved) return;
+  return model.supportedReasoningEfforts.some((e) => e.reasoningEffort === saved)
+    ? saved
+    : model.defaultReasoningEffort;
+}
+
+// Only initialize the popup here. Later model picks supply their own effort
+// in the same SDK request so we never undo an explicit preset or draft.
 export function usePopupEffort(composer: PluginComposerApi, model: CatalogModel | undefined) {
   const seed = useContext(PopupSeed);
   const selection = composer.selection;
-  const key = seed && selection && keyFor(selection);
-  const restored = useRef(seed?.reasoningLevel ? keyFor(seed) : null);
+  const providerId = selection?.providerId;
+  const initialized = useRef(Boolean(seed?.reasoningLevel));
   useEffect(() => {
-    if (!key || !model || restored.current === key) return;
-    restored.current = key;
-    let saved;
-    try {
-      saved = localStorage.getItem(key);
-    } catch {
-      return;
-    }
-    if (!saved) return;
-    const reasoningLevel = model.supportedReasoningEfforts.some((e) => e.reasoningEffort === saved)
-      ? saved
-      : model.defaultReasoningEffort;
+    if (!seed || !providerId || !model || initialized.current) return;
+    initialized.current = true;
+    const reasoningLevel = savedEffort(providerId, model);
     if (reasoningLevel && reasoningLevel !== selection?.reasoningLevel) {
       void applySelection(composer, { reasoningLevel });
     }
-  }, [composer, key, model, selection?.reasoningLevel]);
+  }, [composer, seed, providerId, model, selection?.reasoningLevel]);
   return seed !== null;
 }
