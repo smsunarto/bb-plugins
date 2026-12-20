@@ -434,7 +434,7 @@ describe("issue tables", () => {
     store.mirrorReport(reportRow({ state: "pending" }, 40), 41);
 
     const reopened = openStore(bb);
-    expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([binding]);
+    expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([{ ...binding, bbProjectId: null }]);
     expect(reopened.verdictsOf(["task_1"]).get("task_1")).toEqual([verdict]);
     expect(reopened.latestReports(["thr_crew"])).toMatchObject([
       {
@@ -534,7 +534,7 @@ test("56 preserves report high water, pending adoptions, fallback holds and lega
   const v1 = openStore(bb);
   expect(v1.pendingAdoption("thr_a", "thr_c")).toEqual({ taskId: null, taskKey: "A-1" });
   expect(v1.heldFallbacks(["thr_a"])).toMatchObject([
-    { heldSeq: 5, heldCheckedAt: 6, holdReleased: true },
+    { bbProjectId: null, heldSeq: 5, heldCheckedAt: 6, holdReleased: true },
   ]);
   expect(v1.reportsOfTask("old")).toMatchObject([{ id: 3 }]);
   const posted = v1.postReport({
