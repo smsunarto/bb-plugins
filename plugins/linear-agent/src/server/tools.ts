@@ -25,6 +25,8 @@ import type {
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
 import { z } from "zod";
+import { publicUrl } from "./settings.ts";
+import { formatLinear } from "./format-linear.ts";
 import { clip, LIMITS, redact } from "./activities.ts";
 import { redactInbound } from "./inbound-redact.ts";
 import { createActivity } from "./agent-api.ts";
@@ -356,7 +358,8 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
   const metadata: Metadata = (args) => bb.sdk.threads.getPluginMetadata(args);
   const targetOf = (threadId: string, requested: string | undefined) =>
     resolveTarget(store, metadata, threadId, requested);
-  const outbound = (text: string, max: number) => clip(redact(text, deps.secrets()), max);
+  const outbound = (text: string, max: number, session?: SessionRow | null) =>
+    clip(formatLinear(redact(text, deps.secrets()), publicUrl(session?.threadUrl ?? null)), max);
   /** What goes back to the thread: Linear text in it (names, messages) is redacted too. */
   const failure = (text: string) => failed(redactInbound(text, deps.secrets()));
   const reply = (text: string) => redactInbound(text, deps.secrets());
@@ -402,7 +405,8 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
       if (!target.ok) return failure(target.error);
       const issue = issueFor(input.issue, target.session);
       if (!issue.ok) return failure(issue.error);
-      const body = outbound(input.body, LIMITS.response);
+      const body = outbound(input.body, LIMITS.response, target.session);
+      if (!body) return failure("Write a message in plain Markdown for Linear.");
       const mode = input.as ?? "auto";
       const notSession = sessionChannel(target.session, issue.ref);
       if (mode === "session" && notSession !== null) {
@@ -417,6 +421,11 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
       }
       if (mode !== "comment" && notSession === null) {
         const session = target.session!;
+        // The tool context has no turn id. Anchor this note to the current
+        // event so a delayed mirror cannot credit it to an earlier turn.
+        const [latest] = await bb.sdk.threads.events
+          .list({ threadId: ctx.threadId, order: "desc", limit: 1 })
+          .catch(() => []);
         // A visible thought: it adds to the session without ending it, as a
         // response or error would, and never collides with the turn's reply.
         const posted = await run(
@@ -432,6 +441,8 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
           true,
         );
         if (!posted.ok) return failure(posted.error);
+        if (latest)
+          store.patchSession(session.sessionId, { noteSeq: Number(latest.seq) }, deps.now());
         store.recordActivity(session.sessionId, "thought", deps.now());
         deps.wake();
         return reply(
@@ -472,6 +483,14 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
       if (!target.ok) return failure(target.error);
       const issue = issueFor(input.issue, target.session);
       if (!issue.ok) return failure(issue.error);
+      const names = [
+        input.state,
+        input.assignee,
+        ...(input.addLabels ?? []),
+        ...(input.removeLabels ?? []),
+      ];
+      if (names.some((name) => name && outbound(name, name.length) !== name))
+        return failure("Use exact Linear names without local references or secrets.");
       const updated = await run(
         issues.update(target.install.organizationId, issue.ref, changes),
         true,
@@ -499,12 +518,15 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
         parent = parsed.ref;
       }
       const title = outbound(input.title, TITLE_MAX);
+      if (!title) return failure("Write a plain title for Linear.");
       const created = await run(
         issues.create(target.install.organizationId, {
           teamKey: input.team ?? null,
           parent,
           title,
-          description: input.description ? outbound(input.description, DESCRIPTION_MAX) : null,
+          description: input.description
+            ? outbound(input.description, DESCRIPTION_MAX, target.session)
+            : null,
           changes: {
             ...(input.state !== undefined ? { state: input.state } : {}),
             ...(input.labels?.length ? { addLabels: input.labels } : {}),

@@ -20,7 +20,8 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Option, Schema } from "effect";
-import { clip, sessionEndFinal } from "./activities.ts";
+import { formatLinear } from "./format-linear.ts";
+import { sessionSummary, clip, redact, sessionEndFinal } from "./activities.ts";
 import { redactInbound } from "./inbound-redact.ts";
 import { decodePrompted, stopReply } from "./conversation.ts";
 import {
@@ -104,6 +105,7 @@ const Created = Schema.Struct({
     id: Schema.String,
     url: Schema.optional(Schema.NullOr(Schema.String)),
     /** The user who started the session; none, or the app itself, when an app created it. */
+    commentId: Schema.optional(Schema.NullOr(Schema.String)),
     creatorId: Schema.optional(Schema.NullOr(Schema.String)),
     issueId: Schema.optional(Schema.NullOr(Schema.String)),
     issue: Schema.optional(
@@ -138,6 +140,7 @@ export interface SessionDeps {
   /** bb moved an issue: its linked-issue cards are stale (rpc.ts). */
   issueChanged?: (organizationId: string, issueId: string) => void;
   /** Shared with the mirror: the acknowledgement and a final never on the wire together. */
+  closeSelf?: (org: string, id: string) => void;
   openings?: OpeningGate;
 }
 
@@ -235,18 +238,29 @@ const setupOwed = (s: SessionRow) =>
  * its outcome is unknown (opening.ts): then finals keep waiting until the ack
  * lane posts it again.
  */
-const postAck = (store: Store, openings: OpeningGate, now: () => number, session: SessionRow) =>
+const postAck = (
+  store: Store,
+  openings: OpeningGate,
+  now: () => number,
+  session: SessionRow,
+  known: readonly string[],
+) =>
   Effect.gen(function* () {
     const what = session.issueIdentifier ? ` on ${session.issueIdentifier}` : "";
     const posted = yield* postActivity(session.organizationId, {
       sessionId: session.sessionId,
       key: "ack",
+      ephemeral: true,
       content: {
         type: "thought",
-        body:
-          session.origin === "bb"
-            ? `Following a bb thread working${what}: its progress, plan and replies show here.`
-            : `Starting a bb thread to work${what}.`,
+        body: formatLinear(
+          redact(
+            session.origin === "bb"
+              ? `Following a bb thread working${what}.`
+              : `Starting a bb thread${what}.`,
+            known,
+          ),
+        ),
       },
     }).pipe(
       Effect.result,
@@ -266,6 +280,15 @@ const postAck = (store: Store, openings: OpeningGate, now: () => number, session
 const stoppedBeforeStart = (stopActivityId: string, dropped: number) =>
   stopReply(stopActivityId, "before-start", dropped);
 
+function isSelfDelegation(
+  store: Store,
+  { organizationId, agentSession, actor }: Created,
+  appUserId: string,
+) {
+  const issueId = agentSession.issue?.id ?? agentSession.issueId;
+  if (agentSession.creatorId != null) return agentSession.creatorId === appUserId;
+  return actor?.id === appUserId || (issueId && store.selfDelegated(organizationId, issueId));
+}
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
   const openings = openingsOf(deps);
@@ -293,7 +316,7 @@ export function sessionWorker(deps: SessionDeps) {
   const staleBody = (age: number, session: SessionRow) =>
     session.error === null
       ? `bb received this request ${Math.round(age / 60_000)} minutes after it was sent, past Linear's 30-minute stale horizon (bb was offline or unreachable), so it did not start work. Mention bb again to start now.`
-      : `bb could not acknowledge this request within Linear's 30-minute stale horizon (${session.error}), so it did not start work. Mention bb again to start now.`;
+      : `bb could not acknowledge this request within Linear's 30-minute stale horizon, so it did not start work. Mention bb again to start now.`;
 
   /**
    * A stop that came for a session whose thread has not started: the session
@@ -322,6 +345,10 @@ export function sessionWorker(deps: SessionDeps) {
     }
     if (store.installation(prompted.organizationId) === null) {
       store.finishEvent(event.seq, "not-installed", now());
+      return;
+    }
+    if (store.ignoredSelf(prompted.organizationId, prompted.sessionId)) {
+      store.finishEvent(event.seq, "ignored-self", now());
       return;
     }
     // Redacted before it is stored, as the first prompt is: the author and the
@@ -371,27 +398,21 @@ export function sessionWorker(deps: SessionDeps) {
     if (Option.isNone(created)) {
       store.finishEvent(event.seq, "invalid", now());
     } else {
-      const { organizationId, agentSession, actor } = created.value;
+      const { organizationId, agentSession } = created.value;
       const install = store.installation(organizationId);
       if (!install) {
         store.finishEvent(event.seq, "not-installed", now());
         return true;
       }
       if (heldForCreate(store, created.value)) return false;
-      if (store.session(agentSession.id)) {
+      if (store.session(agentSession.id) || store.ignoredSelf(organizationId, agentSession.id)) {
         store.finishEvent(event.seq, "duplicate", now());
         return true;
       }
-      const issueId = agentSession.issue?.id ?? agentSession.issueId;
-      const byPerson =
-        agentSession.creatorId != null && agentSession.creatorId !== install.appUserId;
-      if (
-        !byPerson &&
-        (agentSession.creatorId === install.appUserId ||
-          actor?.id === install.appUserId ||
-          (issueId && store.selfDelegated(organizationId, issueId)))
-      ) {
+      if (isSelfDelegation(store, created.value, install.appUserId)) {
+        store.discardEarlyPrompts(organizationId, agentSession.id);
         store.finishEvent(event.seq, "ignored-self", now());
+        if (agentSession.commentId == null) deps.closeSelf?.(organizationId, agentSession.id);
         return true;
       }
       const inserted = store.insertSession(newSession(event, created.value, deps.secrets()), now());
@@ -432,7 +453,7 @@ export function sessionWorker(deps: SessionDeps) {
     return end(
       session,
       "failed",
-      `bb could not start a thread for ${identifierOf(session)}: ${error.message}`,
+      `bb could not start a thread for ${identifierOf(session)}. Check the project in bb and try again.`,
     );
   };
 
@@ -463,7 +484,7 @@ export function sessionWorker(deps: SessionDeps) {
         store.patchSession(session.sessionId, { ackDueAt: now() + FINAL_WAIT_MS }, now());
         return;
       }
-      yield* postAck(store, openings, now, current);
+      yield* postAck(store, openings, now, current, deps.secrets());
       const after = store.session(session.sessionId) ?? current;
       if (!ackOwed(after)) {
         // Settled one of unknown outcome that is no longer owed: nothing to
@@ -667,9 +688,12 @@ export function sessionWorker(deps: SessionDeps) {
         {
           sessionId: session.sessionId,
           key: "route",
+          ephemeral: true,
           content: {
             type: "thought",
-            body: `Working in the bb project ${name} (${routeText(rule, detail)}).`,
+            body: formatLinear(
+              redact(`Working in ${name} (${routeText(rule, detail)}).`, deps.secrets()),
+            ),
           },
         },
         { stream: true },
@@ -706,7 +730,7 @@ export function sessionWorker(deps: SessionDeps) {
       yield* end(
         session,
         "failed",
-        `bb has no project for Linear team ${session.teamKey ?? "(none)"}. Set defaultProject, or add the team to projectMap (\`TEAM=projectId\`, or \`workspace:TEAM=projectId\` when several Linear workspaces are installed) with \`bb plugin config linear-agent\`, then mention bb again.`,
+        `bb has no project for Linear team ${session.teamKey ?? "(none)"}. Choose a project in bb and mention bb again.`,
       );
       return null;
     }
@@ -726,11 +750,12 @@ export function sessionWorker(deps: SessionDeps) {
     Effect.gen(function* () {
       // A row recorded before base URLs were checked may hold credentials.
       const url = publicUrl(session.threadUrl);
-      if (url) {
-        yield* addSessionUrls(session.organizationId, session.sessionId, [
-          { label: "bb thread", url },
-        ]).pipe(Effect.mapError((error) => fromLinear(error, "linking the thread")));
-      }
+      yield* addSessionUrls(
+        session.organizationId,
+        session.sessionId,
+        url ? [{ label: "bb thread", url }] : [],
+        sessionSummary(session, deps.secrets()),
+      ).pipe(Effect.mapError((error) => fromLinear(error, "linking the thread")));
       store.patchSession(session.sessionId, { linksSet: true, startAttempts: 0 }, now());
       store.noteWritten(session.sessionId);
     });

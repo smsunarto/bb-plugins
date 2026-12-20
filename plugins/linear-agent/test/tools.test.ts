@@ -486,10 +486,11 @@ describe("linear_comment", () => {
     const linear = agentLinear();
     const started = await start({ linear });
     seedSession(started, "thr_session");
+    started.world.events.set("thr_session", [{ type: "turn/started", seq: 10, data: {} }]);
     const result = await call(
       started,
       "linear_comment",
-      { body: "Found the cause." },
+      { body: "Found the cause.\n::source-control" },
       "thr_session",
     );
     expect(text(result)).toMatch(/^Posted into the Linear session on ENG-42/);
@@ -498,6 +499,7 @@ describe("linear_comment", () => {
     ]);
     expect(linear.activities.at(-1)?.ephemeral).toBeUndefined();
     expect(linear.opsNamed("CommentCreate")).toHaveLength(0);
+    expect(started.loaded.store.session("sess-1")?.noteSeq).toBe(10);
     expect(started.loaded.store.session("sess-1")?.lastActivityType).toBe("thought");
     // `as: "comment"` makes it a comment on the issue all the same.
     const comment = await call(
@@ -551,6 +553,18 @@ describe("linear_comment", () => {
 });
 
 describe("linear_update_issue", () => {
+  test("unsafe labels cannot redirect a write", async () => {
+    const started = await start();
+    expect(
+      isError(
+        await call(started, "linear_update_issue", {
+          issue: "ENG-42",
+          addLabels: ["/home/me/git/r/Bug"],
+        }),
+      ),
+    ).toBe(true);
+    expect(started.linear.ops).toHaveLength(0);
+  });
   test("sets state, labels, assignee and priority by name in one update", async () => {
     const linear = agentLinear();
     const started = await start({ linear });
@@ -611,7 +625,7 @@ describe("linear_create_issue", () => {
     const result = await call(started, "linear_create_issue", {
       team: "ops",
       title: "Rotate the deploy key",
-      description: `Old key: AKIA${"A".repeat(16)}`,
+      description: `Old key: AKIA${"A".repeat(16)}\n::browser-preview{}`,
       labels: ["Feature"],
       priority: "low",
     });

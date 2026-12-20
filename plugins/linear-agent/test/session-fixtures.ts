@@ -1137,4 +1137,4 @@ export function expectNoSecret(text: string, secrets: readonly string[]) {
 
 /** Every activity but the routing thought, which each new session posts once after its acknowledgement. */
 export const notRouting = (activity: Activity) =>
-  !String(activity.content.body ?? "").startsWith("Working in the bb project");
+  !String(activity.content.body ?? "").startsWith("Working in");

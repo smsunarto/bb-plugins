@@ -482,7 +482,7 @@ test("a local refusal after token rotation leaves session acknowledgements avail
   );
   expect(ack).toMatchObject({
     agentSessionId: "session-1",
-    content: { type: "thought", body: "Starting a bb thread to work on ENG-42." },
+    content: { type: "thought", body: "Starting a bb thread on ENG-42." },
   });
 });
 

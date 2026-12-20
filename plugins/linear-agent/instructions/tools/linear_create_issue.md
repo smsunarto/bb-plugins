@@ -1,5 +1,7 @@
 Create a Linear issue, or a sub-issue under an existing one, as the installed bb app, in a team the workspace granted bb.
 
+Write concise GitHub-flavored Markdown for Linear. Give the answer directly and link to shared URLs. Omit handoff panels, fenced `ui` or `app` blocks, `::source-control*` and `::browser-preview` directives, raw `@thread:` mentions, `file://` links and local filesystem paths.
+
 USE WHEN
 
 - The user asks you to file an issue, or to split work into sub-issues of the issue you are working on.

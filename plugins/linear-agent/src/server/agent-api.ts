@@ -181,10 +181,14 @@ export const addSessionUrls = (
   organizationId: string,
   sessionId: string,
   urls: Array<{ label: string; url: string }>,
+  summary: string,
 ) =>
   mutate(organizationId, "agentSessionUpdate", {
     query: SESSION_UPDATE,
-    variables: { id: sessionId, input: { addedExternalUrls: urls } },
+    variables: {
+      id: sessionId,
+      input: { ...(urls.length ? { addedExternalUrls: urls } : {}), summary },
+    },
   });
 
 /** Reads the issue; `tokens: 2` admits the move that may follow with it (rate-gate.ts). */
@@ -263,10 +267,11 @@ export const setPlan = (
   organizationId: string,
   sessionId: string,
   plan: readonly PlanEntry[] | null,
+  summary: string,
 ) =>
   mutate(
     organizationId,
     "agentSessionUpdate",
-    { query: SESSION_UPDATE, variables: { id: sessionId, input: { plan } } },
+    { query: SESSION_UPDATE, variables: { id: sessionId, input: { plan, summary } } },
     { stream: true },
   );

@@ -110,6 +110,7 @@ export interface SessionRow {
   turnState: TurnState;
   /** The root turn's last agent message, already redacted. */
   turnMessage: string | null;
+  noteSeq: number | null;
   /** bb reported the thread failed; posted as an error if no turn says so. */
   failedText: string | null;
   /** bb archived or deleted the thread; the session ends once its events are drained. */
@@ -197,6 +198,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   pumpDoneGen: "pump_done_gen",
   turnId: "turn_id",
   turnState: "turn_state",
+  noteSeq: "note_seq",
   turnMessage: "turn_message",
   failedText: "failed_text",
   threadGone: "thread_gone",
@@ -225,6 +227,9 @@ const SELECT = `SELECT ${Object.entries(COLUMNS)
 /** The mirror rechecks these fields around each asynchronous post. Keep the
  * turn message and pending final (up to 50,000 characters each) out of those reads. */
 const MIRROR_FIELDS = [
+  "noteSeq",
+  "issueIdentifier",
+  "issueTitle",
   "sessionId",
   "organizationId",
   "threadId",
@@ -297,6 +302,7 @@ export interface PumpPage {
   turnMessage: string | null;
   /** The root turn's end, recorded with the cursor that reached it. */
   final: FinalActivity | null;
+  boundary?: number;
   /** bb's "thread failed" is answered (by `final`, or by a turn's error before it). */
   clearFailed: boolean;
 }
@@ -899,7 +905,8 @@ function mirrorQueries(db: () => Database) {
       db()
         .prepare(
           `UPDATE agent_sessions SET cursor_seq = MAX(cursor_seq, ?), turn_id = ?, turn_state = ?,
-            turn_message = ?, failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
+            turn_message = ?, note_seq=CASE WHEN note_seq < ? THEN NULL ELSE note_seq END,
+            failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
             final_key = CASE WHEN stop_at IS NULL THEN COALESCE(?, final_key) ELSE final_key END,
             final_body = CASE WHEN stop_at IS NULL THEN COALESCE(?, final_body) ELSE final_body END,
             final_due_at = CASE WHEN ? IS NULL OR stop_at IS NOT NULL THEN final_due_at ELSE ? END,
@@ -911,6 +918,7 @@ function mirrorQueries(db: () => Database) {
           page.turnId,
           page.turnState,
           page.turnMessage,
+          page.boundary ?? 0,
           page.clearFailed ? 1 : 0,
           page.final?.key ?? null,
           page.final?.body ?? null,

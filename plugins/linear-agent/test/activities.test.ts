@@ -57,10 +57,10 @@ describe("thread events to activities", () => {
     ];
     expect(body(readPage(turn("completed"), start, []))).toEqual({
       type: "response",
-      body: "bb finished this turn without a final message.",
+      body: "No further updates from bb.",
     });
     const failed = readPage(turn("failed", "boom"), start, []);
-    expect(body(failed)?.body).toMatch(/error: boom/);
+    expect(body(failed)?.body).toMatch(/hit an error/);
     expect(failed.turnState).toBe("failed");
     // A turn bb's "thread failed" already answered posts no second error.
     expect(
@@ -83,7 +83,7 @@ describe("thread events to activities", () => {
     expect(commandLabel("curl -u admin:hunter2 https://x")).toBe("curl");
     expect(commandLabel("mysql -pS3cret shop")).toBe("a command");
     expect(commandLabel("TOKEN=abc123 bun test --watch")).toBe("bun test");
-    expect(commandLabel("/bin/bash -lc 'cd app && PGPASSWORD=x psql -h db'")).toBe("cd, a command");
+    expect(commandLabel("/bin/bash -lc 'cd app && PGPASSWORD=x psql -h db'")).toBe("a command");
     expect(commandLabel("git hunter2-subcommand")).toBe("git");
     expect(commandLabel("ls; ls; cat a | grep b && rm c || echo d")).toBe("ls, cat, grep …");
     expect(commandLabel("   ")).toBe("a command");
@@ -119,7 +119,7 @@ describe("thread events to activities", () => {
         },
         true,
       ),
-    ).toEqual({ action: "Called", parameter: "linear.create_issue", result: "failed" });
+    ).toEqual({ action: "Called", parameter: "linear create issue", result: "failed" });
     expect(itemAction({ type: "webFetch", url: "https://x.dev/a?token=abc#f" }, true)).toEqual({
       action: "Fetched",
       parameter: "https://x.dev/a",

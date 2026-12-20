@@ -1,5 +1,7 @@
 Change a Linear issue's state, labels, assignee or priority as the installed bb app, in a team the workspace granted bb.
 
+Write concise GitHub-flavored Markdown for Linear. Give the answer directly and link to shared URLs. Omit handoff panels, fenced `ui` or `app` blocks, `::source-control*` and `::browser-preview` directives, raw `@thread:` mentions, `file://` links and local filesystem paths.
+
 USE WHEN
 
 - The user asks you to move, label, assign or reprioritize an issue, or the work you finished calls for it (such as moving it to In Review after opening a pull request, when the user's workflow says so).
