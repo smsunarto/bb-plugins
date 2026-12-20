@@ -21,6 +21,7 @@ const entry = z.custom<PromptStashEntry>((value) => {
 });
 const target = { id: z.string().min(1), revision: z.number().int().nonnegative() };
 export const changeSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("save"), entries: z.tuple([entry]) }),
   z.object({ type: z.literal("add"), entries: z.array(entry) }),
   z.object({ type: z.literal("edit"), ...target, title, text: z.string() }),
   z.object({ type: z.literal("delete"), ...target }),

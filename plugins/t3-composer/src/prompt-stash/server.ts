@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createHash } from "node:crypto";
 import type { z } from "zod";
@@ -12,7 +13,23 @@ export function templateLibrary(db: ReturnType<BbPluginApi["storage"]["database"
     "SELECT payload FROM prompt_templates WHERE id=? AND payload IS NOT NULL",
   );
   const write = db.prepare("UPDATE prompt_templates SET payload=? WHERE id=?");
+  // A save acknowledges a matching live row, not just a previously seen id.
+  // Batch imports and migration still skip all prior ids, including tombstones.
+  function saveDraft(input: PromptStashEntry) {
+    const draft = normalizeEntry(input)!;
+    if (insert.run(draft.id, JSON.stringify(draft)).changes) return 1;
+    const row = read.get(draft.id) as { payload: string } | undefined;
+    if (!row) return 0;
+    const stored = JSON.parse(row.payload) as PromptStashEntry;
+    return stored.title === draft.title &&
+      stored.text === draft.text &&
+      isDeepStrictEqual(stored.mentions, draft.mentions) &&
+      isDeepStrictEqual(stored.attachments, draft.attachments)
+      ? 1
+      : 0;
+  }
   const changeTemplates = db.transaction((change: z.infer<typeof changeSchema>) => {
+    if (change.type === "save") return saveDraft(change.entries[0]);
     if (change.type === "add") {
       let added = 0;
       for (const entry of [...change.entries].reverse()) {

@@ -142,8 +142,8 @@ export async function stashComposerDraft({
   pendingSaves.set(composer.key, { id, draft });
   saving.add(composer.key);
   try {
-    await mutate({
-      type: "add",
+    const confirmed = await mutate({
+      type: "save",
       entries: [
         {
           id,
@@ -157,6 +157,13 @@ export async function stashComposerDraft({
         },
       ],
     });
+    if (confirmed !== 1) {
+      reportWarning(
+        "Save conflict. The template was changed or deleted on another device. Your draft is still here. Edit it to save a new template.",
+        showError,
+      );
+      return false;
+    }
     pendingSaves.delete(composer.key);
     let cleared = false;
     composer.replace((current) => {

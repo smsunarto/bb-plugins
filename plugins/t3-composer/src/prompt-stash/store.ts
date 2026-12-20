@@ -1,4 +1,4 @@
-import { diffWordsWithSpace } from "diff";
+import { diffArrays } from "diff";
 import type { ComposerAttachment, ComposerMention } from "@get-bb/plugin-sdk/app";
 
 export const PROMPT_STASH_STORAGE_KEY = "t3-composer:prompt-stash:v1";
@@ -126,26 +126,74 @@ export async function migrateTemplates(add: (entries: PromptStashEntry[]) => Pro
     localStorage.removeItem(PROMPT_STASH_STORAGE_KEY);
 }
 
-// Compare each unchanged span separately. Composer offsets are UTF-16 positions,
-// so advance by the string length, not the diff's word count.
+// Tokenize whole mention labels before comparing text. In particular, the @
+// and extension of a newly typed path must never match parts of an old path.
+function mentionTokens(labels: string[]) {
+  const alternatives = labels
+    .sort((a, b) => b.length - a.length)
+    .map((label) => label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+  // A longer path such as @app.tsx.bak isn't the old @app.tsx. Allow sentence punctuation.
+  return new RegExp(
+    `(?:${alternatives.join("|")})(?![\\p{L}\\p{N}_/-]|\\.\\w)|\\s+|[\\p{L}\\p{N}_]+|.`,
+    "gsu",
+  );
+}
+
+function occurrences(tokens: string[]) {
+  const positions = new Map<string, number[]>();
+  let offset = 0;
+  for (const token of tokens) {
+    const offsets = positions.get(token) ?? [];
+    offsets.push(offset);
+    positions.set(token, offsets);
+    offset += token.length;
+  }
+  return positions;
+}
+
+// For repeated identical labels, use surrounding text to disambiguate an
+// insertion or deletion. Never attribute one mention to two occurrences.
+function alignedOffsets(before: string[], after: string[]) {
+  const changes = diffArrays(before, after, { maxEditLength: 1024 });
+  if (!changes)
+    throw new Error("Edit too large to preserve repeated mentions. Save smaller changes.");
+  const offsets = new Map<number, number>();
+  let from = 0,
+    to = 0;
+  for (const change of changes) {
+    for (const token of change.value) {
+      if (!change.added && !change.removed) offsets.set(from, to);
+      if (!change.added) from += token.length;
+      if (!change.removed) to += token.length;
+    }
+  }
+  return offsets;
+}
+
 export function editedMentions(entry: PromptStashEntry, text: string) {
   if (!entry.mentions.length || entry.text === text) return entry.mentions;
-  const changes = diffWordsWithSpace(entry.text, text, { maxEditLength: 1024 });
-  if (!changes) throw new Error("Edit too large to preserve mentions. Save smaller changes.");
-  let before = 0,
-    after = 0;
+  const labels = entry.mentions.map((m) => entry.text.slice(m.from, m.to));
+  const matcher = mentionTokens([...new Set(labels.filter(Boolean))]);
+  const before = entry.text.match(matcher) ?? [];
+  const after = text.match(matcher) ?? [];
+  const oldPositions = occurrences(before);
+  const newPositions = occurrences(after);
+  let aligned: Map<number, number> | undefined;
   const kept: ComposerMention[] = [];
-  for (const change of changes) {
-    const length = change.value.length;
-    if (!change.added && !change.removed) {
-      const shift = after - before;
-      for (const m of entry.mentions) {
-        if (m.from >= before && m.to <= before + length)
-          kept.push({ ...m, from: m.from + shift, to: m.to + shift });
-      }
-    }
-    if (!change.added) before += length;
-    if (!change.removed) after += length;
+  for (const [i, m] of entry.mentions.entries()) {
+    const label = labels[i]!;
+    const old = oldPositions.get(label);
+    const next = newPositions.get(label);
+    if (!old || !next || !label) continue;
+    const index = old.indexOf(m.from);
+    if (index < 0) continue;
+    // Equal counts preserve each occurrence in order, even when the surrounding
+    // paragraph was moved or rewritten entirely.
+    const from =
+      old.length === next.length
+        ? next[index]
+        : (aligned ??= alignedOffsets(before, after)).get(m.from);
+    if (from !== undefined) kept.push({ ...m, from, to: from + label.length });
   }
-  return kept;
+  return kept.sort((a, b) => a.from - b.from);
 }

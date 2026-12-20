@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { shiftMention } from "../editor/composer-mentions";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -415,5 +416,109 @@ describe("Prompt Stash workflow", () => {
     await click("Delete");
     expect(await screen.findByText("No prompt templates yet")).toBeTruthy();
     expect(library.templates()).toEqual([]);
+  });
+});
+
+describe("whole mention edits", () => {
+  const second: ComposerMention = {
+    ...mention,
+    path: "other.tsx",
+    label: "other.tsx",
+    from: 20,
+    to: 30,
+  };
+  it.each([
+    "Check @new.tsx and @app.tsx and @other.tsx now",
+    "Check @app.tsx and @new.tsx and @other.tsx now",
+    "Check @app.tsx and @other.tsx and @new.tsx now",
+    "🎮 @other.tsx, then (@app.tsx).",
+    "@app.tsx @other.tsx",
+    "Check @app.tsx.bak then @app.tsx and @other.tsx now",
+  ])("keeps original targets through two insertions of %s", async (text) => {
+    const { composer } = createMockComposer({
+      text: "Review @app.tsx and @other.tsx carefully",
+      mentions: [mention, second],
+    });
+    await stashComposerDraft({ composer, mutate });
+    const { id, revision, title } = library.templates()[0]!;
+    library.changeTemplates({ type: "edit", id, revision, title, text });
+    const saved = library.templates()[0]!;
+    const expected = [mention, second]
+      .map((m) => {
+        const from = text.lastIndexOf("@" + m.label);
+        return shiftMention(m, from - m.from);
+      })
+      .sort((a, b) => a.from - b.from);
+    expect(saved.mentions).toEqual(expected);
+    for (let i = 0; i < 2; i++) expect(restorePromptStash(composer, saved, vi.fn())).toBe(true);
+    expect(composer.draft.text).toBe(text + "\n" + text);
+    expect(composer.draft.mentions).toEqual([
+      ...expected,
+      ...expected.map((m) => shiftMention(m, text.length + 1)),
+    ]);
+    expect(library.templates()).toEqual([saved]);
+  });
+});
+
+describe("save acknowledgement conflicts", () => {
+  it.each(["edit", "rename", "delete"])(
+    "keeps the only draft after remote %s and repeated retries",
+    async (action) => {
+      const { composer, replace } = createMockComposer({ key: action, text: "game" });
+      const showError = vi.fn();
+      const options = { composer, mutate, showError };
+      mutate.mockImplementationOnce(async (change) => {
+        library.changeTemplates(change);
+        throw Error("lost reply");
+      });
+      expect(await stashComposerDraft(options)).toBe(false);
+      const { id, revision } = library.templates()[0]!;
+      library.changeTemplates(
+        action === "delete"
+          ? { type: "delete", id, revision }
+          : {
+              type: "edit",
+              id,
+              revision,
+              title: action === "rename" ? "renamed" : "game",
+              text: action === "edit" ? "other" : "game",
+            },
+      );
+      const remote = library.templates();
+      for (let i = 0; i < 2; i++) {
+        expect(await stashComposerDraft(options)).toBe(false);
+        expect(showError).toHaveBeenLastCalledWith(expect.stringContaining("Save conflict"));
+        expect(composer.draft.text).toBe("game");
+        expect(replace).not.toHaveBeenCalled();
+        expect(library.templates()).toEqual(remote);
+      }
+      composer.replace({ text: "new draft", mentions: [] });
+      expect(await stashComposerDraft(options)).toBe(true);
+      expect(library.templates().slice(1)).toEqual(remote);
+      expect(library.templates()[0]?.id).not.toBe(id);
+    },
+  );
+  it("requires matching mention and attachment metadata for the same text", async () => {
+    const { composer } = createMockComposer({ text: "Review @app.tsx", mentions: [mention] });
+    await stashComposerDraft({ composer, mutate });
+    const saved = library.templates()[0]!;
+    expect(library.changeTemplates({ type: "save", entries: [saved] })).toBe(1);
+    expect(library.changeTemplates({ type: "save", entries: [{ ...saved, mentions: [] }] })).toBe(
+      0,
+    );
+    expect(
+      library.changeTemplates({
+        type: "save",
+        entries: [
+          {
+            ...saved,
+            attachments: [
+              { type: "localFile", path: "/a", name: "a", sizeBytes: 1, mimeType: "text/plain" },
+            ],
+          },
+        ],
+      }),
+    ).toBe(0);
+    expect(library.templates()).toEqual([saved]);
   });
 });
