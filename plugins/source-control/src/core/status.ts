@@ -103,7 +103,7 @@ export function conflictsWithBase(pr: PullRequest | null | undefined): boolean {
 }
 
 /** Open, out of draft, approved, mergeable, every check passed: nothing stands between it and merging. */
-function readyToMerge(pr: PullRequest | null | undefined): boolean {
+export function readyToMerge(pr: PullRequest | null | undefined): boolean {
   if (!pr || pr.state !== "open" || pr.isDraft || pr.reviewDecision !== "approved") return false;
   if (pr.mergeable !== "mergeable") return false;
   const checks = checksOf(pr);

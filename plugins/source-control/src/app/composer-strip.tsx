@@ -6,6 +6,7 @@
  */
 import {
   experimental_Icon as Icon,
+  UrlLink,
   experimental_useEnvironment as useEnvironment,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
@@ -19,7 +20,8 @@ import {
   STATE_WORDS,
   attentionChips,
   changeState,
-  type ChipTone,
+  conflictsWithBase,
+  readyToMerge,
   primaryAction,
   summarize,
   unpushed,
@@ -90,16 +92,97 @@ export function stripVisible(
   return stripSummary(row) !== null;
 }
 
-type Part = { text: string; tone: string; branch?: boolean };
-
-const LEAD_ICONS: Record<ChangeState["tone"], { name: string; tone: string }> = {
-  local: { name: "GitBranch", tone: "text-foreground" },
-  pushed: { name: "GitBranch", tone: "text-foreground" },
-  draft: { name: "GitPullRequestDraft", tone: "text-muted-foreground" },
-  open: { name: "GitPullRequest", tone: "text-success" },
-  merged: { name: "GitMerge", tone: "text-(--pr-merged)" },
-  closed: { name: "GitPullRequestClosed", tone: "text-destructive-text" },
+type Step = {
+  label: string;
+  icon: string;
+  tone: string;
 };
+
+const done = (label: string): Step => ({ label, icon: "Check", tone: "text-success" });
+const waiting = (label: string): Step => ({ label, icon: "Circle", tone: "text-muted-foreground" });
+const blocked = (label: string): Step => ({
+  label,
+  icon: "CircleX",
+  tone: "text-destructive-text",
+});
+const pending = (label: string): Step => ({ label, icon: "Clock", tone: "text-warning" });
+
+function hasUnpublishedHead({ branch, pullRequest }: ChangeSummary) {
+  // An upstream can disappear after squash merge even when nothing new was committed.
+  return unpushed(branch) && (!pullRequest?.headRefOid || branch?.head !== pullRequest.headRefOid);
+}
+
+function requestStep(pr: ChangeSummary["pullRequest"], state: ChangeState, unpublished: boolean) {
+  let request = waiting("PR");
+  if (pr) {
+    const id = "#" + pr.number;
+    if (state.tone === "closed") request = blocked("Closed " + id);
+    else if (conflictsWithBase(pr) && state.tone !== "merged") request = blocked(id + " conflicts");
+    else if (state.tone === "draft")
+      request = { label: "Draft " + id, icon: "GitPullRequestDraft", tone: "text-warning" };
+    else request = done(id);
+  } else if (!unpublished && pr === null) {
+    request = { label: "No PR", icon: "GitPullRequest", tone: "text-warning" };
+  }
+
+  return request;
+}
+
+function mergeStep(summary: ChangeSummary, state: ChangeState, unpublished: boolean) {
+  const pr = summary.pullRequest;
+  let landing = waiting("Merge");
+  if (state.tone === "merged")
+    landing = { label: state.label, icon: "GitMerge", tone: "text-(--pr-merged)" };
+  else if (pr?.state === "open") {
+    if (pr.reviewDecision === "changes-requested") landing = blocked("Changes requested");
+    else if (pr.reviewDecision === "review-required") landing = pending("Review required");
+    else if (readyToMerge(pr) && !unpublished && !summary.conflicted)
+      landing = { label: "Ready", icon: "CircleCheck", tone: "text-success" };
+  }
+
+  return landing;
+}
+
+/** Each step reports its own evidence. Only the choice of compact label is sequential. */
+export function stripTrack(
+  summary: ChangeSummary,
+  countUncommitted: boolean,
+  merge: MergePhase = "idle",
+) {
+  const { pullRequest: pr } = summary;
+  const state = stripState(summary, merge);
+  const localOnly = !pr && !summary.onGitHub;
+  const unpublished = pr ? hasUnpublishedHead(summary) : state.tone === "local";
+  const dirty = countUncommitted && summary.uncommitted > 0;
+  let local = done("Local");
+  if (unpublished) local = { label: STATE_WORDS.unpushed, icon: "GitBranch", tone: "text-warning" };
+  else if (dirty) local = pending(STATE_WORDS.uncommitted(summary.uncommitted));
+  else if (localOnly) local = done(STATE_WORDS.pushed);
+  if (summary.conflicted) local = blocked("Local conflicts");
+  if (localOnly) return { steps: [local], current: local };
+
+  const request = requestStep(pr, state, unpublished);
+  const landing = mergeStep(summary, state, unpublished);
+  let checks = waiting("Checks");
+  const counts = pr?.checks;
+  if (counts?.failed) checks = blocked(STATE_WORDS.checksFailed(counts.failed));
+  else if (counts?.pending) checks = pending(STATE_WORDS.checksRunning(counts.pending));
+  else if (counts?.passed) checks = done("Checks");
+
+  function focusStep() {
+    if (state.tone === "merged") return landing;
+    if (state.tone === "closed") return request;
+    if (summary.conflicted) return local;
+    if (conflictsWithBase(pr)) return request;
+    if (counts?.failed) return checks;
+    if (pr?.reviewDecision === "changes-requested") return landing;
+    if (unpublished || dirty) return local;
+    if (!pr || pr.isDraft) return request;
+    if (counts?.pending) return checks;
+    return landing;
+  }
+  return { steps: [local, request, checks, landing], current: focusStep() };
+}
 
 /** "Draft #482", or how far a branch without a pull request got: the chat card's chip, in words. */
 export function lead(state: ChangeState): string {
@@ -108,14 +191,6 @@ export function lead(state: ChangeState): string {
     ? `${state.label}, no pull request`
     : state.label;
 }
-
-const DETAIL_TONE: Record<ChipTone, string> = {
-  neutral: "text-muted-foreground",
-  warning: "text-warning",
-  error: "text-destructive-text",
-  success: "text-success",
-  merged: "text-(--pr-merged)",
-};
 
 function stripState(summary: ChangeSummary, phase: MergePhase): ChangeState {
   const state = changeState(summary);
@@ -127,34 +202,21 @@ export function stripParts(
   summary: ChangeSummary,
   countUncommitted: boolean,
   merge: MergePhase = "idle",
-): Part[] {
+) {
   const state = stripState(summary, merge);
-  const parts: Part[] = [{ text: lead(state), tone: "font-medium text-foreground" }];
-  if (!summary.pullRequest && summary.branch)
-    parts.push({ text: summary.branch.name, tone: "text-muted-foreground", branch: true });
-
-  // Terminal and local chips repeat the lead. Readiness already includes passing checks.
+  const parts = [lead(state)];
+  if (!summary.pullRequest && summary.branch) parts.push(summary.branch.name);
   const chips = attentionChips(summary);
-  const ready = chips.some((chip) => chip.id === "ready");
   for (const chip of chips) {
-    if (chip.id === "local" || chip.id === "merged" || chip.id === "closed") continue;
-    if (chip.id === "passed" && ready) continue;
+    if (chip.id === "passed" || chip.id === "local" || chip.id === "merged" || chip.id === "closed")
+      continue;
     if (state.tone === "merged" && chip.id !== "findings") continue;
-    parts.push({ text: chip.label, tone: DETAIL_TONE[chip.tone] });
+    if (chip.id === "ready" && (summary.conflicted || hasUnpublishedHead(summary))) continue;
+    parts.push(chip.label);
   }
-  // Pruning a squash-merged branch loses its upstream, but the PR still records the published head.
-  const publishedHead = summary.pullRequest?.headRefOid;
-  if (
-    summary.pullRequest &&
-    unpushed(summary.branch) &&
-    (!publishedHead || summary.branch?.head !== publishedHead)
-  )
-    parts.push({ text: STATE_WORDS.unpushed, tone: "text-muted-foreground" });
+  if (summary.pullRequest && hasUnpublishedHead(summary)) parts.push(STATE_WORDS.unpushed);
   if (countUncommitted && summary.uncommitted > 0)
-    parts.push({
-      text: STATE_WORDS.uncommitted(summary.uncommitted),
-      tone: "text-muted-foreground",
-    });
+    parts.push(STATE_WORDS.uncommitted(summary.uncommitted));
   return parts;
 }
 
@@ -183,6 +245,24 @@ const STRIP_ACTIONS = cx(
   // workaround:source-control/strip-action-margin end
 );
 
+function stripDetails(summary: ChangeSummary, countUncommitted: boolean, merge: MergePhase) {
+  const parts = stripParts(summary, countUncommitted, merge);
+  const pr = summary.pullRequest;
+  if (pr) {
+    if (summary.branch) parts.push("Local branch " + summary.branch.name);
+    if (pr.reviewDecision === "review-required" && pr.state === "open")
+      parts.push("Review required");
+    if (pr.reviewDecision === "approved") parts.push("Approved");
+    if (pr.checks?.passed)
+      parts.push(pr.checks.passed + (pr.checks.passed === 1 ? " check passed" : " checks passed"));
+    else if (!pr.checks?.failed && !pr.checks?.pending) parts.push("No checks reported");
+  } else if (summary.onGitHub) {
+    if (pr === undefined) parts.push("PR status unknown");
+    else if (changeState(summary).tone !== "pushed") parts.push("No pull request");
+  }
+  return parts.join(" · ");
+}
+
 export function StripSummary({
   threadId,
   environment,
@@ -208,16 +288,8 @@ export function StripSummary({
       </span>
     );
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
-  const state = stripState(summary, merge);
-  const leadIcon = LEAD_ICONS[state.tone];
-  const parts = stripParts(summary, countUncommitted, merge);
-  const [first, ...rest] = parts;
-  const branch = rest[0]?.branch ? rest.shift() : null;
-  // Ship it already tells a narrow composer there is no PR. The tooltip keeps the explicit status.
-  const canShip = primaryAction(summary)?.kind === "ship";
-  const fullLabel = parts.map((part) => part.text).join(" · ");
-  // With siblings the GitHub segment shows only its linked status icon.
-  const showIcon = !pr || !segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  const { steps, current } = stripTrack(summary, countUncommitted, merge);
+  const fullLabel = stripDetails(summary, countUncommitted, merge);
   return (
     <SourceControlTooltips>
       <Tooltip open={detailsOpen} onOpenChange={setDetailsOpen}>
@@ -232,59 +304,41 @@ export function StripSummary({
           data-bb-plugin="source-control"
           data-testid="sc-strip"
           className={cx(
-            "flex min-h-6 min-w-0 flex-1 items-center gap-2 overflow-hidden group rounded px-2 py-1 text-xs whitespace-nowrap focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11",
-            pr && "transition-colors duration-150 pointer-fine:hover:bg-state-hover",
-            segments.length > 1 && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+            "@container/track flex min-h-6 min-w-0 flex-1 items-center overflow-hidden rounded px-2 py-1 text-xs whitespace-nowrap duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11",
+            pr
+              ? "transition-colors pointer-fine:hover:bg-state-hover"
+              : "transition-[filter] pointer-fine:hover:brightness-110",
           )}
         >
-          {first && (
+          {steps.map((step, index) => (
             <span
+              key={step.label}
+              aria-hidden="true"
               className={cx(
-                "flex min-w-0 shrink-0 items-center gap-1.5",
-                branch && rest.length ? "max-w-1/2" : "max-w-full",
-                first.tone,
+                "flex items-center",
+                step === current ? "min-w-0 font-medium" : "min-w-0 @max-[28rem]/track:shrink-0",
               )}
             >
-              {showIcon && (
-                <Icon
-                  name={leadIcon.name}
-                  className={cx("size-3.5 shrink-0", leadIcon.tone)}
-                  aria-hidden
-                />
+              {index > 0 && (
+                <span className="mx-1 h-px w-2 shrink-0 bg-border text-muted-foreground @min-[28rem]/track:mx-2 @min-[28rem]/track:w-5" />
               )}
-              <span className="min-w-0 truncate">
-                {canShip ? (
-                  <>
-                    {state.label}
-                    <span className="@max-[34rem]/promptbox-shell:hidden">
-                      {first.text.slice(state.label.length)}
-                    </span>
-                  </>
-                ) : (
-                  first.text
+              <Icon name={step.icon} className={cx("size-3.5 shrink-0", step.tone)} />
+              <span
+                className={cx(
+                  "ml-1.5 truncate",
+                  step.icon === "Check" || step.icon === "GitBranch"
+                    ? "text-foreground"
+                    : step.tone,
+                  step !== current && "@max-[28rem]/track:hidden",
                 )}
+              >
+                {step.label}
               </span>
             </span>
-          )}
-          {branch && (
-            <span className="min-w-0 truncate">
-              <span className={cx(branch.tone, "transition-colors group-hover:text-foreground")}>
-                {branch.text}
-              </span>
-            </span>
-          )}
-          {rest.length > 0 && (
-            <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/2")}>
-              {rest.map((part) => (
-                <span key={part.text} className={cx("ml-2 first:ml-0", part.tone)}>
-                  {part.text}
-                </span>
-              ))}
-            </span>
-          )}
+          ))}
         </TooltipTrigger>
         <TooltipContent>
-          <span className="min-w-0 break-all">{fullLabel}</span>
+          <span className="min-w-0 wrap-anywhere">{fullLabel}</span>
         </TooltipContent>
       </Tooltip>
     </SourceControlTooltips>
@@ -307,12 +361,25 @@ export function StripAction({
       </SourceControlTooltips>
     );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
-  const bbMarksReady = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
-  if (kind === "markReady" && !bbMarksReady)
+  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  if (kind === "markReady" && !hostHasPR)
     return (
       <SourceControlTooltips>
         <StripMarkReady key={threadId} threadId={threadId} summary={summary} />
       </SourceControlTooltips>
+    );
+  if (!hostHasPR && summary.pullRequest)
+    return (
+      <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
+        <Button asChild variant="ghost" size="xs" className={STRIP_BUTTON}>
+          <UrlLink
+            href={summary.pullRequest.url}
+            aria-label={`Open #${summary.pullRequest.number} on GitHub`}
+          >
+            View PR
+          </UrlLink>
+        </Button>
+      </span>
     );
   return null;
 }

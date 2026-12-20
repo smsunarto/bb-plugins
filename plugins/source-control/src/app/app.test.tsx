@@ -935,7 +935,7 @@ test("the composer strip shows a merge started from the tab, until it lands", as
     { key: "bb--git/changed-files", pluginId: "bb--git" },
   ]);
   const line = await strip.summary.findByTestId("sc-strip");
-  expect(line.textContent).not.toContain("Merg");
+  expect(line.textContent).not.toMatch(/Merging|Merged/);
   await confirmMerge(slot);
   expect(line.textContent).toContain("Merging…");
   expect(line.textContent).not.toContain("Open");
@@ -1344,7 +1344,7 @@ test("strip, tab header and the sidebar's row say the same for one Change", asyn
 
   // The strip: board B's words.
   expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(
-    "Draft #4822 checks running3 uncommitted",
+    "3 uncommittedDraft #4822 checks runningMerge",
   );
   expect(await strip.action.findByTestId("sc-strip-mark-ready")).toBeTruthy();
 
@@ -1446,7 +1446,7 @@ test("a pull request that conflicts with its base says so before its failed chec
   const { slot } = renderRow(row);
   const strip = renderStrip(row, [{ key: "bb--git/changed-files", pluginId: "bb--git" }]);
   expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(
-    "Open #156Conflicts with main4 checks failed",
+    "Local#156 conflicts4 checks failedMerge",
   );
   expect((await slot.findByTestId("sc-chips")).textContent).toBe(
     "Conflicts with main4 checks failed",
@@ -1457,7 +1457,7 @@ test("a pull request that conflicts with its base says so before its failed chec
 test("the strip leaves the uncommitted count to bb's own changed-files segment when it shows", async () => {
   const strip = renderStrip(boardB(), [{ key: "bb--git/changed-files", pluginId: "bb--git" }]);
   expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(
-    "Draft #4822 checks running",
+    "LocalDraft #4822 checks runningMerge",
   );
 });
 
@@ -1500,9 +1500,9 @@ test("the strip gives readiness precedence over passing checks and respects term
     });
     const strip = renderStrip(row, [{ key: "bb--git/changed-files", pluginId: "bb--git" }]);
     const line = await strip.summary.findByTestId("sc-strip");
-    expect(line.textContent).toContain(label);
+    expect(line.getAttribute("aria-label")).toContain(label);
     expect(line.textContent).not.toContain("Passed");
-    expect(line.textContent?.includes("Ready to merge")).toBe(state === "open");
+    expect(line.textContent?.includes("Ready")).toBe(state === "open");
     cleanup();
   }
 });
@@ -1512,7 +1512,7 @@ test("the strip leaves Mark ready to bb's own pull request segment when it shows
     { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
   ]);
   const summary = await strip.summary.findByTestId("sc-strip");
-  expect(summary.querySelector("svg")).toBeNull();
+  expect(strip.action.queryByRole("link")).toBeNull();
   expect(summary.textContent).toContain("Draft #482");
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
 });
@@ -1594,8 +1594,8 @@ test("Ship it on a pushed branch with no pull request asks the thread's agent to
   row.forge = { read: { value: null, at: Date.now() }, problem: null };
   const strip = renderStrip(row);
   // With no pull request number to name it, the strip names the branch.
-  expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(
-    "Pushed, no pull requestscott/forge-host3 uncommitted",
+  expect((await strip.summary.findByTestId("sc-strip")).getAttribute("aria-label")).toBe(
+    "Pushed, no pull request · scott/forge-host · 3 uncommitted",
   );
   const button = await strip.action.findByTestId("sc-strip-ship");
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
@@ -1704,7 +1704,9 @@ test("the chat card's chip and the composer strip say the same thing from one su
     if (row.state !== "checkout") throw new Error("fixture");
     const summary = summarize(row)!;
     const strip = renderStrip(row);
-    expect((await strip.summary.findByTestId("sc-strip")).firstChild?.textContent).toBe(lead);
+    expect(
+      (await strip.summary.findByTestId("sc-strip")).getAttribute("aria-label")?.startsWith(lead),
+    ).toBe(true);
     const detail = makeChangeDetail({
       row: makeChangeRow({
         key: row.key!,
@@ -2076,4 +2078,18 @@ test("a synthetic workspace shows files without offering branch writes", async (
   expect(slot.getByText("No commits on this branch.")).toBeTruthy();
   expect(slot.queryByTestId("sc-commit-open")).toBeNull();
   expect(slot.container.querySelector("[data-host-bound]")).toBeNull();
+});
+
+test("the strip links to the PR only when the host does not already link it", async () => {
+  const row = readyToMerge();
+  if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+  const own = renderStrip(row);
+  const link = await own.action.findByRole("link", { name: "Open #482 on GitHub" });
+  expect(link.getAttribute("href")).toBe(row.forge.read.value.url);
+  cleanup();
+  const host = renderStrip(row, [
+    { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
+  ]);
+  await host.summary.findByTestId("sc-strip");
+  expect(host.action.queryByRole("link")).toBeNull();
 });

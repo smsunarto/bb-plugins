@@ -20,6 +20,7 @@ import {
   StripSummary as Summary,
   StripAction,
   stripParts,
+  stripTrack,
   stripVisible,
 } from "./composer-strip.tsx";
 import { draftOutcomeText } from "./status.tsx";
@@ -96,7 +97,7 @@ test("stripParts uses singular '1 finding' rather than '1 findings'", () => {
     conflicted: false,
     findings: 1,
   };
-  expect(stripParts(summary, true).map((p) => p.text)).toContain("1 finding");
+  expect(stripParts(summary, true)).toContain("1 finding");
 });
 
 test("Ship it's failure is a short toast with the branch and reason below, never text in the strip", async () => {
@@ -181,9 +182,9 @@ test("pruning a merged PR upstream only shows Unpushed after a new commit", () =
     isDraft: false,
     headRefOid: summary.branch.head!,
   });
-  expect(stripParts(summary, true).map((p) => p.text)).toEqual(["Merged #482"]);
+  expect(stripParts(summary, true)).toEqual(["Merged #482"]);
   summary.branch.head = "b".repeat(40);
-  expect(stripParts(summary, true).map((p) => p.text)).toEqual(["Merged #482", "Unpushed"]);
+  expect(stripParts(summary, true)).toEqual(["Merged #482", "Unpushed"]);
 });
 
 test("a cold switch reserves the strip for a known feature checkout until its own answer arrives", () => {
@@ -249,10 +250,10 @@ test("a failed first read releases the strip reservation, then a retry survives 
   first.reject(new Error("read failed"));
   await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
   await act(async () => slot.experimental_invalidateRpc(null));
-  await slot.findByText("scott/new");
+  await slot.findByRole("button", { name: /scott\/new/ });
   await act(async () => slot.experimental_invalidateRpc(null));
   expect(read).toHaveBeenCalledTimes(3);
-  expect(slot.getByText("scott/new")).toBeTruthy();
+  expect(slot.getByRole("button", { name: /scott\/new/ })).toBeTruthy();
 });
 
 test("a pending then error response clears the busy strip until a successful retry", async () => {
@@ -268,6 +269,56 @@ test("a pending then error response clears the busy strip until a successful ret
   await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
   expect(slot.queryByTestId("sc-strip")).toBeNull();
   await act(async () => slot.experimental_invalidateRpc(null));
-  await slot.findByText("scott/new");
+  await slot.findByRole("button", { name: /scott\/new/ });
   expect(read).toHaveBeenCalledTimes(3);
+});
+
+test("steps preserve independent local, base, checks and review evidence on a narrow track", () => {
+  const summary = summarize(rowFor("feature"))!;
+  summary.branch = makeBranch({ status: "ahead" });
+  summary.pullRequest = makePullRequest({
+    isDraft: false,
+    mergeable: "conflicting",
+    reviewDecision: "changes-requested",
+  });
+  const track = stripTrack(summary, true);
+  expect(track.steps.map((s) => s.label)).toEqual([
+    "Unpushed",
+    "#482 conflicts",
+    "Checks",
+    "Changes requested",
+  ]);
+  expect(track.steps[2]?.icon).toBe("Check");
+  expect(track.current).toBe(track.steps[1]);
+  expect(stripParts(summary, true)).toContain("Conflicts with main");
+  summary.pullRequest.mergeable = "mergeable";
+  expect(stripTrack(summary, true).current.label).toBe("Changes requested");
+  summary.pullRequest.reviewDecision = "approved";
+  expect(stripTrack(summary, true).current.label).toBe("Unpushed");
+  expect(stripParts(summary, true)).not.toContain("Ready to merge");
+});
+
+test("only reported checks receive a tick and a review gate never looks ready", () => {
+  const summary = summarize(rowFor("feature"))!;
+  summary.pullRequest = makePullRequest({
+    isDraft: false,
+    reviewDecision: "review-required",
+    checks: { passed: 0, pending: 0, failed: 0 },
+  });
+  expect(stripTrack(summary, true).steps[2]?.icon).toBe("Circle");
+  expect(stripTrack(summary, true).current.label).toBe("Review required");
+  summary.pullRequest.checks = { passed: 5, pending: 2, failed: 0 };
+  expect(stripTrack(summary, true).current.label).toBe("2 checks running");
+  summary.pullRequest.checks = { passed: 5, pending: 2, failed: 1 };
+  expect(stripTrack(summary, true).current.label).toBe("1 check failed");
+  summary.pullRequest.checks = { passed: 8, pending: 0, failed: 0 };
+  summary.pullRequest.reviewDecision = "approved";
+  expect(stripTrack(summary, true).current.label).toBe("Ready");
+  expect(stripTrack(summary, true, "merged").current.label).toBe("Merged");
+});
+
+test("local-only work does not promise GitHub steps", () => {
+  const summary = summarize(rowFor("offline"))!;
+  summary.onGitHub = false;
+  expect(stripTrack(summary, true).steps).toHaveLength(1);
 });
