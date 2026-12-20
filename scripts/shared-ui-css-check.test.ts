@@ -104,10 +104,15 @@ test("reads only app.js from an unchunked build", () => {
   expect(checkSharedUiCss(missingCss)).toEqual([`kitchen-sink: missing ${TOKEN} in built CSS`]);
 });
 
-test.each(["monokai", "linear-agent"])(
+test.each(["monokai", "linear-agent", "t3-inline-vis"])(
   "exempts %s, which imports only non-control helpers",
   (id) => {
     const plugins = consumer(id, { "dist/app.js": "", "dist/app.css": "" });
     expect(checkSharedUiCss(plugins)).toEqual([]);
   },
 );
+
+test("checks t3-inline-vis styles if it starts using shared controls", () => {
+  const plugins = consumer("t3-inline-vis", { "dist/app.js": `"${TOKEN}"` });
+  expect(checkSharedUiCss(plugins)).toEqual([`t3-inline-vis: missing ${TOKEN} in built CSS`]);
+});
