@@ -1,4 +1,4 @@
-import { setup, key, H1, H2, finding, checks } from "../../test/review-round.ts";
+import { localReviewRepo, setup, key, H1, H2, finding, checks } from "../../test/review-round.ts";
 import { expect, test } from "vitest";
 import {
   captainSession,
@@ -81,6 +81,56 @@ test("final serious regression escalates without auto-looping", async () => {
   expect((await s.tell()).stderr).toContain("bb captain ask");
   expect(s.round().round).toBe(2);
 });
+async function localSession() {
+  const s = await captainSession({ tasks: [{ key, description: "Remote: none" }] });
+  const repo = localReviewRepo(s);
+  repo.git("update-ref", "refs/remotes/origin/main", repo.base);
+  repo.git("update-ref", "refs/remotes/main", repo.head);
+  repo.git("tag", "release", repo.base);
+  const projectId = s.host.server.registry.get(s.captainId)!.repos[0]!.bbProjectId;
+  s.host.projectBranches.set(projectId, "origin/main");
+  const round = () => s.host.server.store.reviewRound(s.captainId, s.host.tasks.tasks[0]!.id);
+  return { ...s, ...repo, round };
+}
+
+test("local Review follows the remote-tracking project default on dispatch and rescope", async () => {
+  const s = await localSession();
+  await s.dispatch(key, "Review", ["--base-branch", "feature"]);
+  expect(s.round()).toMatchObject({ baseRef: "origin/main", baseSha: s.base, currentSha: s.head });
+  s.git("update-ref", "refs/remotes/origin/main", s.head);
+  expectCliOk(await s.as(["round", "rescope", key, "--reason", "default advanced"]));
+  expect(s.round()).toMatchObject({ baseRef: "origin/main", baseSha: s.head });
+});
+
+test.each([
+  "origin/main",
+  "refs/remotes/origin/main",
+  "main",
+  "refs/heads/main",
+  "refs/tags/release",
+  "SHA",
+])("local Review pins explicit baseline %s", async (name) => {
+  const s = await localSession();
+  const baseRef = name === "SHA" ? s.base : name;
+  await s.dispatch(key, "Review", ["--base-branch", "feature", "--baseline", baseRef]);
+  expect(s.round()).toMatchObject({ baseRef, baseSha: s.base, currentSha: s.head });
+});
+
+test("missing local refs refuse without creating a round and allow retry", async () => {
+  const s = await localSession();
+  const args = ["--base-branch", "origin/main", "--baseline", "missing"];
+  for (const ref of ["missing", "origin/main"]) {
+    const result = await s.as(["dispatch", key, "--role", "Review", ...args]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("missing or unpushed " + ref);
+    expect(result.stdout).not.toContain("git rev-parse");
+    expect(s.round()).toBeFalsy();
+    s.git("branch", ref, s.base);
+  }
+  await s.dispatch(key, "Review", args);
+  expect(s.round()?.baseSha).toBe(s.base);
+});
+
 test("local commit needs neither PR nor push", async () => {
   const s = await setup("none");
   await s.updateOk(checks);

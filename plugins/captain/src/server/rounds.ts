@@ -77,25 +77,32 @@ async function localScope(
     (await deps.bb.sdk.projects.branches({ projectId, hostId: checkout.hostId }))
       .defaultWorktreeBaseBranch;
   if (!baseRef || !isSafeRef(baseRef)) return fail("missing local review baseline");
-  const rev = async (ref: string) =>
-    commit(
-      (
-        await promisify(execFile)(
-          "git",
-          ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
-          { cwd: checkout.path, timeout: 10000 },
-        )
-      ).stdout.trim(),
-      ref,
-    );
+  const rev = async (ref: string) => {
+    try {
+      const { stdout } = await promisify(execFile)(
+        "git",
+        ["rev-parse", "--quiet", "--verify", "--end-of-options", ref + "^{commit}"],
+        { cwd: checkout.path, timeout: 10000 },
+      );
+      return stdout.trim();
+    } catch (error) {
+      // --quiet returns 1 for an unresolved revision. Never fall back on operational errors.
+      if (error instanceof Error && "code" in error && error.code === 1) return null;
+      return fail("cannot resolve local review ref " + ref);
+    }
+  };
+  const base =
+    FULL_SHA_RE.test(baseRef) || /^refs\/(heads|remotes|tags)\//u.test(baseRef)
+      ? await rev(baseRef)
+      : ((await rev("refs/heads/" + baseRef)) ?? (await rev("refs/remotes/" + baseRef)));
   const { repo } = checkout;
   return {
     repo,
     targetRepo: repo,
     branch,
     baseRef,
-    baseSha: await rev(FULL_SHA_RE.test(baseRef) ? baseRef : "refs/heads/" + baseRef),
-    currentSha: await rev("refs/heads/" + branch),
+    baseSha: commit(base, baseRef),
+    currentSha: commit(await rev("refs/heads/" + branch), branch),
   };
 }
 // One cache per tell batch. Never reuse its observations for a verdict race check.
