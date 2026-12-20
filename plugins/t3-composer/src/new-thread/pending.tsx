@@ -6,7 +6,8 @@ export const pendingPath = "starting";
 type Pending = { id: string; prompt: string; model: string };
 let preview: Pending | null = null;
 let sending = false;
-let settleRoute: ((success: boolean) => void) | undefined;
+let rollback: (() => void) | undefined;
+let position: number | undefined;
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -26,6 +27,7 @@ function showPending(value: Pending | null) {
 // Replacing its URL silently leaves the router showing the pending panel.
 export function openPending(navigate: ReturnType<typeof useBbNavigate>, pending: Pending) {
   sending = true;
+  rollback = undefined;
   showPending(pending);
   const { href } = window.location;
   const state = window.history.state;
@@ -38,46 +40,50 @@ export function openPending(navigate: ReturnType<typeof useBbNavigate>, pending:
   if (typeof index === "number" && nextIndex !== index + 1) {
     // A host that replaced rather than pushed has no entry to traverse.
     window.history.replaceState(state, "", href);
-    settleRoute = (success) => {
-      if (!success && window.location.href === href)
+    rollback = () => {
+      if (window.location.href === href)
         window.dispatchEvent(new PopStateEvent("popstate", { state }));
     };
     return;
   }
-  settleRoute = (success) => {
-    if (window.location.href !== route) return;
-    window.history.replaceState(
-      { ...window.history.state, t3Preview: pending.id, t3Step: success ? -1 : 0 },
-      "",
-    );
-    if (!success) window.history.back();
+  // A → preview → [side trip] → [created thread]. Mark the push now:
+  // once the user leaves, replaceState would overwrite the side trip.
+  position = nextIndex;
+  window.history.replaceState(
+    { ...window.history.state, t3Preview: pending.id, t3Length: window.history.length },
+    "",
+  );
+  rollback = () => {
+    if (window.location.href === route && window.history.state?.t3Preview === pending.id)
+      window.history.back();
   };
 }
 
 export function finishPending(success: boolean) {
   sending = false;
-  settleRoute?.(success);
-  settleRoute = undefined;
-  if (!success) showPending(null);
+  const restore = rollback;
+  rollback = undefined;
+  if (success) return;
+  restore?.();
+  showPending(null);
 }
 
-// A completed preview is transient. Back crosses it to the source and
-// Forward crosses it in the other direction. Direct links have no marker.
+// Record every traversal, including jumps over the preview. A push from
+// below it would truncate it, so the first return after a push is Back.
 export function skipPreview() {
-  const state = window.history.state;
+  const { state } = window.history;
+  const from = position;
+  position = state?.idx;
   if (
     !state?.t3Preview ||
     !window.location.pathname.endsWith("/" + pendingPath + "/" + state.t3Preview)
   )
     return;
-  // A rejected preview has no destination beyond it.
-  if (state.t3Step === 0) {
-    window.history.back();
-    return;
-  }
-  const step = state.t3Step === 1 ? 1 : -1;
-  window.history.replaceState({ ...state, t3Step: -step }, "");
-  window.history.go(step);
+  // A failed, terminal preview has no destination in front of it. Prefer
+  // the browser's answer where available (history length can be capped).
+  const hasNext = window.navigation?.canGoForward ?? window.history.length > state.t3Length;
+  const forward = typeof from === "number" && typeof position === "number" && position > from;
+  window.history.go(forward && hasNext ? 1 : -1);
 }
 
 // The RPC can finish before the panel even mounts, and toThread returns

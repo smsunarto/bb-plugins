@@ -959,31 +959,123 @@ it.each([
   },
 );
 
-it("crosses the completed preview on Back and Forward without skipping unrelated routes", async () => {
-  const open = await mount();
-  const original = { href: location.href, state: history.state };
-  const go = vi.spyOn(history, "go").mockImplementation(() => {});
-  history.replaceState({ idx: 3 }, "", "/projects/proj_a/threads/origin");
-  toPluginPanel.mockImplementationOnce((path, { subPath }) => {
-    history.replaceState({ idx: 4 }, "", "/plugins/t3-composer/" + path + "/" + subPath);
+// Resolve on the first real destination, after any intermediate preview.
+// This catches an extra skip even when both ends have the same pathname.
+function destination() {
+  return new Promise<number>((resolve) => {
+    function visited() {
+      if (history.state?.t3Preview) return;
+      window.removeEventListener("popstate", visited);
+      resolve(history.state.idx);
+    }
+    window.addEventListener("popstate", visited);
   });
-  try {
-    await open();
-    fireEvent.click(await screen.findByText("proj_a"));
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Preview" } });
-    mutate.mockResolvedValueOnce({ threadId: "thr_new" });
-    fireEvent.click(screen.getByText("Send"));
-    await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_new"));
-    expect(go).not.toHaveBeenCalled();
-    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-    expect(go).toHaveBeenLastCalledWith(-1);
-    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-    expect(go).toHaveBeenLastCalledWith(1);
-    history.replaceState(null, "", "/");
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    expect(go).toHaveBeenCalledTimes(2);
-  } finally {
-    go.mockRestore();
-    history.replaceState(original.state, "", original.href);
+}
+async function traverse(delta: number, expected: number) {
+  const landed = destination();
+  history.go(delta);
+  expect(await landed).toBe(expected);
+  expect(location.pathname).not.toContain("/starting/");
+}
+
+async function dismissFailure(
+  rollback: Promise<number> | null,
+  outcome: string,
+  stayed: boolean,
+  expectedPath: string,
+) {
+  if (rollback) expect(await rollback).toBe(1);
+  expect(screen.getByDisplayValue("History draft")).toBeTruthy();
+  if (outcome === "Escape") fireEvent.keyDown(screen.getByLabelText("Prompt"), { key: "Escape" });
+  else fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(history.state.idx).toBe(stayed ? 1 : 3);
+  expect(location.pathname).toBe(expectedPath);
+}
+
+// Physical slots: 0 before, 1 origin, 2 preview, 3 side trip or new thread,
+// 4 new thread after a side trip. Check both jumps over and jumps onto 2.
+async function checkTraversal(success: boolean, stayed: boolean) {
+  if (success && !stayed) await traverse(-1, 3);
+  if (success || !stayed) await traverse(-1, 1);
+  await traverse(-1, 0);
+  await traverse(1, 1);
+  if (!success && stayed) {
+    await traverse(1, 1);
+    await traverse(-1, 0);
+    await traverse(2, 1);
+    return;
   }
-});
+  await traverse(1, 3);
+  await traverse(-2, 1);
+  await traverse(1, 3);
+  await traverse(-2, 1);
+  await traverse(2, 3);
+  if (success && !stayed) {
+    await traverse(1, 4);
+    await traverse(-2, 1);
+    await traverse(1, 3);
+  }
+}
+const paths = ["/", "/threads/a"];
+const scenarios = paths.flatMap((origin) =>
+  ["stay", "/threads/b", "/"].flatMap((side) =>
+    ["cached", "cold", "Escape", "Close"].map((outcome) => ({ origin, side, outcome })),
+  ),
+);
+it.each(scenarios)(
+  "preview history from $origin via $side on $outcome",
+  async ({ origin, side, outcome }) => {
+    const open = await mount();
+    const original = { href: location.href, state: history.state };
+    history.replaceState({ idx: 0 }, "", "/before");
+    history.pushState({ idx: 1 }, "", origin);
+    const app = await loadPluginApp(() => import("../../app"));
+    const Panel = app.navPanels.find((p) => p.path === "starting")!.component;
+    let panel: ReturnType<typeof render>;
+    toPluginPanel.mockImplementationOnce((path, { subPath }) => {
+      history.pushState({ idx: 2 }, "", "/plugins/t3-composer/" + path + "/" + subPath);
+      panel = render(<Panel subPath={subPath} />);
+    });
+    const stayed = side === "stay";
+    const success = outcome === "cached" || outcome === "cold";
+    const last = stayed ? 3 : 4;
+    function land() {
+      history.pushState({ idx: last }, "", "/threads/new");
+      if (stayed) panel.unmount();
+    }
+    try {
+      await open();
+      fireEvent.click(await screen.findByText("proj_a"));
+      fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "History draft" } });
+      let settle!: () => void;
+      mutate.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          settle = () =>
+            success ? resolve({ threadId: "thr_new" }) : reject(new Error("offline"));
+        }),
+      );
+      fireEvent.click(screen.getByText("Send"));
+      expect(history.state.t3Preview).toBeTruthy();
+      if (!stayed) {
+        history.pushState({ idx: 3 }, "", side);
+        panel!.unmount();
+      }
+      if (outcome === "cached") toThread.mockImplementationOnce(land);
+      const rollback = stayed && !success ? destination() : null;
+      await act(async () => settle());
+      if (success) {
+        expect(toThread).toHaveBeenCalledWith("thr_new");
+        if (outcome === "cold") {
+          if (stayed) expect(screen.getByText("History draft")).toBeTruthy();
+          land();
+        }
+      } else {
+        await dismissFailure(rollback, outcome, stayed, stayed ? origin : side);
+      }
+      await checkTraversal(success, stayed);
+    } finally {
+      history.replaceState(original.state, "", original.href);
+    }
+  },
+);
