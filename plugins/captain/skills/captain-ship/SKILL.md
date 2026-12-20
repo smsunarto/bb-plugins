@@ -83,7 +83,9 @@ The ship is done when all of these hold:
 - The task is `done`.
 - Its crew threads are archived.
 
-Report the ship in the user's banner: `bb captain post "<task> shipped" --kind result --task <key> --detail-file <path>`, with the landing, CI and go-live results in the detail. The thread gets one line that points at the banner and no Landed card: write no `::source-control-landed` and call no `source_control_share_landed`. Archive crew threads only; the Captain thread stays open.
+Finish clean ships, PR merges and landings silently. Post no banner result note or thread reply. Never write `::source-control-landed` or call `source_control_share_landed`. Keep the Captain thread open.
+
+Notify the user only if shipping or going live fails or needs user action. Post a blocker for a failure or open an ask for a decision.
 
 ## Several approved changes
 
