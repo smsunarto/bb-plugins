@@ -161,17 +161,15 @@ export function InProgressLoadingRow({
   id,
   open,
   lastCount,
-  showOverview = true,
 }: {
   id: string;
   open: boolean;
   lastCount: number;
-  showOverview?: boolean;
 }) {
   const rows = open ? Math.min(lastCount, MAX_LOADING_ROWS) : 0;
   return (
     <div aria-busy="true" data-testid="captain-tasks-loading" className="flex min-w-0 flex-col">
-      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground pointer-coarse:min-h-11 pointer-coarse:py-0 max-sm:px-2.5">
+      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground max-md:min-h-11 pointer-coarse:min-h-11 pointer-coarse:py-0 max-sm:px-2.5">
         <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
         <span id={id} className="sr-only">
           Loading active tasks
@@ -179,13 +177,6 @@ export function InProgressLoadingRow({
         <span aria-hidden className="flex min-w-0 flex-1 items-center">
           <StillSkeleton className="h-3 w-24 rounded" />
         </span>
-        {showOverview ? (
-          <OverviewButton className="-mr-1.5" />
-        ) : (
-          <span aria-hidden className="flex h-5 items-center pointer-coarse:min-h-11">
-            <StillSkeleton className="h-3.5 w-14 shrink-0 rounded" />
-          </span>
-        )}
       </div>
       {rows > 0 ? (
         <ul
@@ -198,7 +189,7 @@ export function InProgressLoadingRow({
               key={index}
               className={cn(
                 TAP,
-                "min-h-11 flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
+                "flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
                 index > 0 && surface.divider,
               )}
             >
@@ -229,7 +220,7 @@ export function InProgressBanner(props: {
   onToggleOpen: () => void;
   notices?: ActiveTasksNotices;
   focusReturnRef?: RefCallback<HTMLElement>;
-  /** A control beside Overview, such as the banner's `N later`. */
+  /** A trailing control, such as the banner's `N later`. */
   extra?: ReactNode;
 }) {
   const { id, tasks, open, onToggleOpen, notices, focusReturnRef, extra } = props;
@@ -287,7 +278,6 @@ export function InProgressBanner(props: {
           />
         </button>
         {extra}
-        <OverviewButton className="me-1.5" />
       </div>
       {open ? (
         <InProgressTaskList

@@ -1550,7 +1550,7 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   U.clickBtn(slot, /open BBP-162's Implement thread/u);
   U.toThread(slot, "thr_impl_162");
 
-  // Header collapses and re-expands the list; Overview still opens the Overview tab.
+  // Header collapses and re-expands the list.
   const toggle = U.btn(slot, /Captain 3/u);
   expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
@@ -1558,8 +1558,9 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   expect(U.queryId(slot, "captain-in-progress-list")).toBeNull();
   fireEvent.click(toggle);
   expect(U.byId(slot, "captain-in-progress-list")).toBeDefined();
-  U.clickBtn(slot, "Overview");
-  expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
+  expect(
+    within(U.byId(slot, "captain-in-progress")).queryByRole("button", { name: "Overview" }),
+  ).toBeNull();
 });
 
 const PR_CHANGE_HREF =
