@@ -60,36 +60,10 @@ export async function setup(remote = "yes") {
     "Repo: " + (remote === "direct ship" ? "smsunarto/a" : "org/a"),
   );
   if (remote === "none") {
-    const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: host.storageRoot, encoding: "utf8" }).trim();
-    git("init", "-b", "main");
-    git(
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "base",
-    );
-    git("switch", "-c", branch);
-    git(
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "feature",
-    );
-    live.base = git("rev-parse", "main");
-    live.head = git("rev-parse", "HEAD");
+    const repo = localReviewRepo(s);
+    live.base = repo.base;
+    live.head = repo.head;
     live.pr = live.pushed = false;
-    host.projectSources.set(host.server.registry.get(captainId)!.repos[0]!.bbProjectId, [
-      { hostId: SERVER_HOST, isDefault: true, path: host.storageRoot },
-    ]);
   }
   const impl = await dispatch(key);
   host.updateThread(impl, { environmentBranchName: branch });
@@ -142,4 +116,36 @@ export async function setup(remote = "yes") {
     untouched,
     store,
   };
+}
+
+export function localReviewRepo({ host, captainId }: Awaited<ReturnType<typeof captainSession>>) {
+  const branch = "feature";
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: host.storageRoot, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  git(
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "base",
+  );
+  git("switch", "-c", branch);
+  git(
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "feature",
+  );
+  host.projectSources.set(host.server.registry.get(captainId)!.repos[0]!.bbProjectId, [
+    { hostId: SERVER_HOST, isDefault: true, path: host.storageRoot },
+  ]);
+  return { git, base: git("rev-parse", "main"), head: git("rev-parse", "HEAD") };
 }
