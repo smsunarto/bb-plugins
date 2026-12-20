@@ -1,3 +1,4 @@
+import { diffWordsWithSpace } from "diff";
 import type { ComposerAttachment, ComposerMention } from "@get-bb/plugin-sdk/app";
 
 export const PROMPT_STASH_STORAGE_KEY = "t3-composer:prompt-stash:v1";
@@ -125,23 +126,26 @@ export async function migrateTemplates(add: (entries: PromptStashEntry[]) => Pro
     localStorage.removeItem(PROMPT_STASH_STORAGE_KEY);
 }
 
-// Retain mention metadata outside the edited span, shifting the unchanged suffix.
+// Compare each unchanged span separately. Composer offsets are UTF-16 positions,
+// so advance by the string length, not the diff's word count.
 export function editedMentions(entry: PromptStashEntry, text: string) {
-  const old = entry.text;
-  let start = 0,
-    end = 0;
-  while (start < old.length && old[start] === text[start]) start++;
-  while (
-    end < Math.min(old.length, text.length) - start &&
-    old[old.length - end - 1] === text[text.length - end - 1]
-  )
-    end++;
-  const delta = text.length - old.length;
-  return entry.mentions.flatMap((m) =>
-    m.to <= start
-      ? [m]
-      : m.from >= old.length - end
-        ? [{ ...m, from: m.from + delta, to: m.to + delta }]
-        : [],
-  );
+  if (!entry.mentions.length || entry.text === text) return entry.mentions;
+  const changes = diffWordsWithSpace(entry.text, text, { maxEditLength: 1024 });
+  if (!changes) throw new Error("Edit too large to preserve mentions. Save smaller changes.");
+  let before = 0,
+    after = 0;
+  const kept: ComposerMention[] = [];
+  for (const change of changes) {
+    const length = change.value.length;
+    if (!change.added && !change.removed) {
+      const shift = after - before;
+      for (const m of entry.mentions) {
+        if (m.from >= before && m.to <= before + length)
+          kept.push({ ...m, from: m.from + shift, to: m.to + shift });
+      }
+    }
+    if (!change.added) before += length;
+    if (!change.removed) after += length;
+  }
+  return kept;
 }

@@ -15,22 +15,23 @@ import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { ComposerHandleProvider } from "../composer-handle";
 import { isDraftEmpty } from "../composer-draft";
 import { resetUploadsInFlightForTest, restorePromptStash, stashComposerDraft } from "./events";
-import type { PromptStashEntry } from "./store";
-const entries: PromptStashEntry[] = [];
-const mutate = vi.fn(async (change: { type: string; entries: PromptStashEntry[] }) => {
-  if (change.type === "add") entries.push(...change.entries);
-  return 1;
-});
+import Database from "better-sqlite3";
+import { templateLibrary } from "./server";
 import { PromptStashToolbarButton } from "./PromptStashToolbarButton";
 import { usePromptStashShortcut } from "./usePromptStashShortcut";
 
+const db = new Database(":memory:");
+const library = templateLibrary(db);
+const mutate = vi.fn(async (change: Parameters<typeof library.changeTemplates>[0]) =>
+  library.changeTemplates(change),
+);
 const mockActiveComposer = vi.hoisted(() => ({ current: null as PluginComposerApi | null }));
 const mockShowErrorToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
   experimental_useRpcMutation: () => ({ mutate }),
-  experimental_useRpcQuery: () => ({ data: entries }),
+  experimental_useRpcQuery: () => ({ data: library.templates() }),
   useComposer: () => mockActiveComposer.current,
   experimental_useActiveComposer: () => mockActiveComposer.current,
   experimental_showErrorToast: mockShowErrorToast,
@@ -159,24 +160,25 @@ function stubPlatform(platform: string) {
 afterEach(() => {
   cleanup();
   localStorage.clear();
-  entries.length = 0;
+  db.exec("DELETE FROM prompt_templates");
   resetUploadsInFlightForTest();
   mockActiveComposer.current = null;
   vi.clearAllMocks();
 });
 
+const mention: ComposerMention = {
+  kind: "path",
+  from: 7,
+  to: 15,
+  label: "app.tsx",
+  path: "app.tsx",
+  source: "workspace",
+  entryKind: "file",
+};
+
 describe("Prompt Stash workflow", () => {
   it("stashes draft on Cmd+S (macOS) and clears the composer, then inserts repeatedly", async () => {
     stubPlatform("MacIntel");
-    const mention: ComposerMention = {
-      kind: "path",
-      from: 7,
-      to: 15,
-      label: "app.tsx",
-      path: "app.tsx",
-      source: "workspace",
-      entryKind: "file",
-    };
     const attachment: ComposerAttachment = {
       type: "localImage",
       path: "/uploads/shot.png",
@@ -197,7 +199,7 @@ describe("Prompt Stash workflow", () => {
 
     // Ctrl+S on macOS does not trigger stash.
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
-    expect(entries).toHaveLength(0);
+    expect(library.templates()).toHaveLength(0);
 
     // Cmd+S stashes and clears.
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
@@ -205,18 +207,18 @@ describe("Prompt Stash workflow", () => {
     await waitFor(() =>
       expect(composer.draft).toEqual({ text: "", mentions: [], attachments: [] }),
     );
-    const stashes = entries;
+    const stashes = library.templates();
     expect(stashes).toHaveLength(1);
     expect(stashes[0]!.text).toBe("Review @app.tsx carefully");
     expect(stashes[0]!.mentions).toEqual([mention]);
     expect(stashes[0]!.attachments).toEqual([attachment]);
 
-    restorePromptStash(composer, entries[0]!, showError);
-    restorePromptStash(composer, entries[0]!, showError);
+    restorePromptStash(composer, library.templates()[0]!, showError);
+    restorePromptStash(composer, library.templates()[0]!, showError);
     expect(composer.draft.text).toBe("Review @app.tsx carefully\nReview @app.tsx carefully");
     expect(composer.draft.mentions[1]?.from).toBe(33);
     expect(composer.draft.attachments).toEqual([attachment, attachment]);
-    expect(entries).toHaveLength(1);
+    expect(library.templates()).toHaveLength(1);
     expect(focus).toHaveBeenCalledTimes(2);
   });
 
@@ -229,7 +231,7 @@ describe("Prompt Stash workflow", () => {
 
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
     await waitFor(() => expect(composer.draft.text).toBe(""));
-    expect(entries[0]?.text).toBe("Linux draft");
+    expect(library.templates()[0]?.text).toBe("Linux draft");
   });
 
   it("warns and preserves draft when uploads are still in flight", () => {
@@ -248,7 +250,7 @@ describe("Prompt Stash workflow", () => {
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
     expect(showError).toHaveBeenCalledWith("Wait for file uploads to finish before saving.");
     expect(composer.draft.text).toBe("Waiting on upload");
-    expect(entries).toHaveLength(0);
+    expect(library.templates()).toHaveLength(0);
   });
 
   it("preserves typing while saving and on failure", async () => {
@@ -269,7 +271,41 @@ describe("Prompt Stash workflow", () => {
     expect(composer.draft.text).toBe("Updated");
     expect(showError).toHaveBeenCalledWith("offline");
   });
-  it("exposes command palette prompt-stash, toolbar button, and plus menu items for touch/mouse users", async () => {
+  it("retries Ctrl+S with the same ID after the server commits but its reply is lost", async () => {
+    stubPlatform("Linux");
+    const { composer } = createMockComposer({ text: "game" });
+    const showError = vi.fn();
+    mutate.mockImplementationOnce(async (change) => {
+      library.changeTemplates(change);
+      throw Error("lost reply");
+    });
+    render(<ShortcutHarness composer={composer} showError={showError} />);
+    const save = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", ctrlKey: true });
+    save();
+    await waitFor(() => expect(showError).toHaveBeenCalledWith("lost reply"));
+    expect(composer.draft.text).toBe("game");
+    const stored = library.templates();
+    expect(stored).toHaveLength(1);
+    save();
+    await waitFor(() => expect(composer.draft.text).toBe(""));
+    expect(library.templates()).toEqual(stored);
+    composer.replace({ text: "game", mentions: [] });
+    save();
+    await waitFor(() => expect(library.templates()).toHaveLength(2));
+  });
+  it("allocates a fresh ID when the failed draft changes", async () => {
+    const { composer } = createMockComposer({ text: "original" });
+    mutate.mockImplementationOnce(async (change) => {
+      library.changeTemplates(change);
+      throw Error("lost reply");
+    });
+    const options = { composer, mutate, showError: vi.fn() };
+    expect(await stashComposerDraft(options)).toBe(false);
+    composer.replace({ text: "changed", mentions: [] });
+    expect(await stashComposerDraft(options)).toBe(true);
+    expect(library.templates().map((e) => e.text)).toEqual(["changed", "original"]);
+  });
+  it("saves from the toolbar and searches through the command palette", async () => {
     const app = await loadPluginApp(() => import("../../app"));
     const command = app.commands.find((entry) => entry.id === "prompt-stash");
     expect(command?.title).toBe("Open prompt templates");
@@ -295,7 +331,7 @@ describe("Prompt Stash workflow", () => {
 
     await waitFor(() => {
       expect(composer.draft.text).toBe("");
-      expect(entries).toHaveLength(1);
+      expect(library.templates()).toHaveLength(1);
     });
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -305,5 +341,79 @@ describe("Prompt Stash workflow", () => {
     expect(await screen.findByText("Touch user draft")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search templates"), { target: { value: "absent" } });
     expect(screen.getByText("No matching templates")).toBeTruthy();
+  });
+
+  it("drops a replaced mention without losing the next untouched one", async () => {
+    const { composer } = createMockComposer({
+      text: "Review @app.tsx and @app.tsx carefully",
+      mentions: [mention, { ...mention, from: 20, to: 28 }],
+    });
+    await stashComposerDraft({ composer, mutate });
+    const [saved] = library.templates();
+    library.changeTemplates({
+      type: "edit",
+      id: saved!.id,
+      revision: 0,
+      title: "Updated",
+      text: "Check @new.tsx and @app.tsx now",
+    });
+    expect(library.templates()[0]?.mentions).toEqual([{ ...mention, from: 19, to: 27 }]);
+  });
+  it("persists dialog edits, inserts the updated mention twice and deletes only after confirmation", async () => {
+    const app = await loadPluginApp(() => import("../../app"));
+    const mounted = renderSlot(
+      app.appOverlays.find((slot) => slot.id === "prompt-stash")!,
+      {},
+    );
+    onTestFinished(() => mounted.unmount());
+    const { composer } = createMockComposer({
+      text: "Review @app.tsx carefully",
+      mentions: [mention],
+    });
+    mockActiveComposer.current = composer;
+    await stashComposerDraft({ composer, mutate });
+    const open = async () =>
+      act(async () => {
+        await app.commands
+          .find((c) => c.id === "prompt-stash")!
+          .run({ composer } as unknown as PluginCommandContext);
+      });
+    const click = async (name: string) =>
+      fireEvent.click(await screen.findByRole("button", { name }));
+    await open();
+    await click("Edit Review @app.tsx carefully");
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Check file" } });
+    fireEvent.change(screen.getByLabelText("Prompt text"), {
+      target: { value: "Check @app.tsx now" },
+    });
+    await click("Save");
+    expect(await screen.findByText("Check file")).toBeTruthy();
+    expect(screen.queryByText("Review @app.tsx carefully")).toBeNull();
+    const saved = library.templates();
+    expect(saved[0]).toMatchObject({
+      title: "Check file",
+      text: "Check @app.tsx now",
+      mentions: [{ ...mention, from: 6, to: 14 }],
+    });
+    for (let i = 0; i < 2; i++) {
+      await click("Check file");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await open();
+    }
+    expect(composer.draft.text).toBe("Check @app.tsx now\nCheck @app.tsx now");
+    expect(composer.draft.mentions).toEqual([
+      { ...mention, from: 6, to: 14 },
+      { ...mention, from: 25, to: 33 },
+    ]);
+    await click("Edit Check file");
+    await click("Delete");
+    expect(screen.getByText("Delete template?")).toBeTruthy();
+    await click("Cancel");
+    expect(screen.queryByText("Delete template?")).toBeNull();
+    expect(library.templates()).toEqual(saved);
+    await click("Delete");
+    await click("Delete");
+    expect(await screen.findByText("No prompt templates yet")).toBeTruthy();
+    expect(library.templates()).toEqual([]);
   });
 });

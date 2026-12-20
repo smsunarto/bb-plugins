@@ -3,6 +3,7 @@ import type { useTemplateChange } from "./useTemplateChange";
 import {
   experimental_showErrorToast as showErrorToast,
   type PluginComposerApi,
+  type ComposerDraftSnapshot,
 } from "@get-bb/plugin-sdk/app";
 import { isDraftEmpty } from "../composer-draft";
 import { currentPlaces } from "../machine-picker/machine-data";
@@ -109,6 +110,21 @@ export interface StashDraftOptions {
 }
 
 const saving = new Set<string>();
+// A failed response may follow a committed INSERT. Keep that operation's ID
+// until acknowledgement or a change to this composer's draft.
+const pendingSaves = new Map<string, { id: string; draft: ComposerDraftSnapshot }>();
+function sameDraft(a: ComposerDraftSnapshot, b: ComposerDraftSnapshot) {
+  return (
+    a.text === b.text &&
+    JSON.stringify(a.mentions) === JSON.stringify(b.mentions) &&
+    JSON.stringify(a.attachments) === JSON.stringify(b.attachments)
+  );
+}
+export function discardChangedSave(key: string, draft: ComposerDraftSnapshot) {
+  const pending = pendingSaves.get(key);
+  if (pending && !sameDraft(pending.draft, draft)) pendingSaves.delete(key);
+}
+
 export async function stashComposerDraft({
   composer,
   uploadsInFlight,
@@ -120,14 +136,17 @@ export async function stashComposerDraft({
     return false;
   }
   const draft = composer.draft;
+  discardChangedSave(composer.key, draft);
   if (isDraftEmpty(draft) || saving.has(composer.key)) return false;
+  const id = pendingSaves.get(composer.key)?.id ?? nanoid();
+  pendingSaves.set(composer.key, { id, draft });
   saving.add(composer.key);
   try {
     await mutate({
       type: "add",
       entries: [
         {
-          id: nanoid(),
+          id,
           createdAt: Date.now(),
           revision: 0,
           title: templateTitle(draft.text, draft.attachments),
@@ -138,15 +157,10 @@ export async function stashComposerDraft({
         },
       ],
     });
+    pendingSaves.delete(composer.key);
     let cleared = false;
     composer.replace((current) => {
-      if (
-        isComposerUploadsInFlight(composer.key) ||
-        current.text !== draft.text ||
-        JSON.stringify(current.mentions) !== JSON.stringify(draft.mentions) ||
-        JSON.stringify(current.attachments) !== JSON.stringify(draft.attachments)
-      )
-        return current;
+      if (isComposerUploadsInFlight(composer.key) || !sameDraft(current, draft)) return current;
       cleared = true;
       return { text: "", mentions: [], attachments: [] };
     });

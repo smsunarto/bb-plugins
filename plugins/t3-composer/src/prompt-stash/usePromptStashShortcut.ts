@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, type RefObject } from "react";
 import type { ExperimentalComposerPendingUpload, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { currentPlatform } from "../model-picker/model-shortcuts";
-import { runPromptStashShortcut, setComposerUploadsInFlight } from "./events";
+import { discardChangedSave, runPromptStashShortcut, setComposerUploadsInFlight } from "./events";
 
 export interface UsePromptStashShortcutOptions {
   formRef: RefObject<HTMLFormElement | null>;
@@ -49,6 +49,9 @@ export function usePromptStashShortcut({
     return () => setComposerUploadsInFlight(composer.key, false);
   }, [composer.key, uploadsInFlight]);
 
+  useEffect(() => {
+    discardChangedSave(composer.key, composer.draft);
+  }, [composer.key, composer.draft]);
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || !isPromptStashShortcutEvent(event)) return;
     event.preventDefault();
