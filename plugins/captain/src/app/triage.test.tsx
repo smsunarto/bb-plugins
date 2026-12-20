@@ -438,7 +438,6 @@ test("Ship evidence temporarily owns the modal and isolates its keys", async () 
   });
   await U.findId(slot, "captain-needs-you");
   U.clickBtn(slot, "Open review deck");
-  fireEvent.click(await screen.findByRole("button", { name: "Preview evidence (2)" }));
   fireEvent.load(await screen.findByAltText("Report evidence 1 of 2"));
   fireEvent.click(screen.getByRole("button", { name: "Open evidence 1 of 2" }));
   const close = await screen.findByRole("button", { name: "Close viewer" });
@@ -447,7 +446,7 @@ test("Ship evidence temporarily owns the modal and isolates its keys", async () 
   for (const key of ["1", "e", "j", "ArrowRight"]) U.key(close, key);
   fireEvent.click(close);
   const restored = await screen.findByRole("toolbar");
-  U.hasText(restored, "Hide preview");
+  expect(restored.querySelector("img")).toBeTruthy();
   expect(inputsOf("resolveAsk")).toEqual([]);
   expect(restored.querySelector("[data-captain-undo]")).toBeNull();
 });

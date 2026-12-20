@@ -1,5 +1,5 @@
 import { useDeckPreview } from "./triage-deck.tsx";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StillSkeleton, TapButton } from "./banner-dismiss.tsx";
 import { experimental_ImageLightbox as ImageLightbox } from "@get-bb/plugin-sdk/app";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
@@ -7,10 +7,10 @@ import { useCaptainMutation } from "./rpc-hooks.ts";
 import type { NoteItem } from "../contract/queue.ts";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
 
-async function localImage(id: string, mime: string, size: number) {
+async function localImage(id: string, mime: string, size: number, signal: AbortSignal) {
   const response = await fetch(
     "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=" + encodeURIComponent(id),
-    { signal: AbortSignal.timeout(15000), redirect: "error" },
+    { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), redirect: "error" },
   );
   if (
     !response.ok ||
@@ -33,8 +33,13 @@ async function localImage(id: string, mime: string, size: number) {
     await reader.cancel();
   }
   if (offset !== size) throw new Error();
+  signal.throwIfAborted();
   return new Promise<string>((resolve, reject) => {
     const file = new FileReader();
+    const abort = () => file.abort();
+    signal.addEventListener("abort", abort);
+    file.addEventListener("loadend", () => signal.removeEventListener("abort", abort));
+    file.addEventListener("abort", reject);
     file.addEventListener("load", () => resolve(String(file.result)));
     file.addEventListener("error", reject);
     file.readAsDataURL(new Blob([bytes], { type: mime }));
@@ -61,20 +66,36 @@ type FileRef = { token: string; id: string };
 type Tile =
   | { state: "idle" | "loading" | "error" }
   | { state: "decoding" | "ready"; attempt: symbol; src: string };
+// Up to twelve 2 MiB images (32 MiB encoded). Only retain decoded successes.
+const previews = new Map<string, string>();
+const cacheKey = (captainId: string, ref: FileRef) => `${captainId}:${ref.token}:${ref.id}`;
 const TILE = "size-16 shrink-0 overflow-hidden rounded-md border bg-muted";
 function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: FileRef[] }) {
-  const [open, setOpen] = useState(false);
   const [active, select] = useState<number | null>(null);
-  const [tiles, setTiles] = useState<Tile[]>(() => evidence.map(() => ({ state: "idle" })));
+  const [tiles, setTiles] = useState<Tile[]>(() =>
+    evidence.map((ref) => {
+      const src = previews.get(cacheKey(captainId, ref));
+      return src ? { state: "ready", src, attempt: Symbol() } : { state: "idle" };
+    }),
+  );
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const queue = useRef<number[]>([]);
   const running = useRef(0);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const task = new AbortController();
+    controller.current = task;
+    // Let StrictMode dispose its trial mount before starting any RPCs.
+    queueMicrotask(() => {
+      if (task.signal.aborted) return;
+      queue.current = tiles.flatMap((tile, i) => (tile.state === "idle" ? [i] : []));
+      pump();
+    });
     return () => {
-      mounted.current = false;
+      task.abort();
+      controller.current = null;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed by captain and evidence, seed once per mount
   }, []);
   const request = useCaptainMutation("reportPreview");
   const outcome = useCaptainMutation("reportPreviewResult");
@@ -84,8 +105,13 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
   // Each attempt can settle only once, even if a cached image fires another event.
   const attempts = useRef<Array<symbol | undefined>>([]);
   function finish(i: number, attempt: symbol, src?: string) {
-    if (!mounted.current || attempts.current[i] !== attempt) return;
+    if (!controller.current || attempts.current[i] !== attempt) return;
     attempts.current[i] = undefined;
+    const key = cacheKey(captainId, evidence[i]!);
+    if (src) {
+      previews.set(key, src);
+      if (previews.size > 12) previews.delete(previews.keys().next().value!);
+    }
     update(i, src ? { state: "ready", attempt, src } : { state: "error" });
     void outcome.mutate({ captainId, ...evidence[i]!, loaded: !!src }).catch(() => undefined);
   }
@@ -96,7 +122,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     update(i, { state: "loading" });
     try {
       const { size, mime, base64 } = await request.mutate({ captainId, ...ref });
-      if (!mounted.current) return;
+      if (!controller.current) return;
       if (
         !Number.isSafeInteger(size) ||
         size <= 0 ||
@@ -106,9 +132,9 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
         throw new Error();
       const src =
         base64 === null
-          ? await localImage(ref.id, mime, size)
+          ? await localImage(ref.id, mime, size, controller.current.signal)
           : "data:" + mime + ";base64," + base64;
-      if (mounted.current) update(i, { state: "decoding", attempt, src });
+      if (controller.current) update(i, { state: "decoding", attempt, src });
     } catch {
       finish(i, attempt);
     } finally {
@@ -117,92 +143,69 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     }
   }
   function pump() {
-    while (mounted.current && running.current < 3 && queue.current.length) {
+    while (controller.current && running.current < 3 && queue.current.length) {
       running.current++;
       void load(queue.current.shift()!);
     }
   }
   const count = evidence.length;
-  const label = open
-    ? "Hide preview"
-    : count === 1
-      ? "Preview evidence"
-      : `Preview evidence (${count})`;
   const loaded = tiles.flatMap((tile, i) => (tile.state === "ready" ? [i] : []));
   const pos = active === null ? -1 : loaded.indexOf(active);
   const current = active === null ? null : tiles[active];
   useDeckPreview(current?.state === "ready");
   return (
     <div className="col-span-full flex w-full min-w-0 basis-full flex-col items-start gap-1.5">
-      <TapButton
-        className="min-w-0 max-w-full"
-        aria-label={label}
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(!open);
-          select(null);
-          if (!open && tiles.every((t) => t.state === "idle")) {
-            queue.current = evidence.map((_, i) => i);
-            pump();
-          }
-        }}
-      >
-        <span className="min-w-0 truncate">{label}</span>
-      </TapButton>
-      <div hidden={!open} className="w-full min-w-0">
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          {tiles.map((tile, i) => {
-            if (!open && tile.state === "idle") return null;
-            const number = `${i + 1} of ${count}`;
-            const key = JSON.stringify(evidence[i]);
-            if (tile.state === "error")
-              return (
-                <TapButton
-                  key={key}
-                  className={TILE + " px-1 text-warning-text"}
-                  aria-label={"Retry evidence " + number}
-                  onClick={() => {
-                    update(i, { state: "idle" });
-                    queue.current.push(i);
-                    pump();
-                  }}
-                >
-                  <span className="min-w-0 truncate">Retry</span>
-                </TapButton>
-              );
-            if (!("src" in tile)) return <StillSkeleton key={key} className={TILE} />;
-            const { attempt } = tile;
+      <div className="flex min-w-0 flex-wrap gap-1.5">
+        {tiles.map((tile, i) => {
+          const number = `${i + 1} of ${count}`;
+          const key = JSON.stringify(evidence[i]);
+          if (tile.state === "error")
             return (
-              <button
-                type="button"
+              <TapButton
                 key={key}
-                ref={(node) => {
-                  buttons.current[i] = node;
+                className={TILE + " px-1 text-warning-text"}
+                aria-label={"Retry evidence " + number}
+                onClick={() => {
+                  update(i, { state: "idle" });
+                  queue.current.push(i);
+                  pump();
                 }}
-                disabled={tile.state !== "ready"}
-                className={TILE + " relative hover:opacity-90 active:opacity-75 " + FOCUS_OUTLINE}
-                aria-label={"Open evidence " + number}
-                onClick={() => select(i)}
               >
-                {tile.state === "decoding" && <StillSkeleton className="absolute inset-0" />}
-                <img
-                  className="size-full object-cover"
-                  src={tile.src}
-                  alt={"Report evidence " + number}
-                  onLoad={() => finish(i, attempt, tile.src)}
-                  onError={() => finish(i, attempt)}
-                />
-              </button>
+                <span className="min-w-0 truncate">Retry</span>
+              </TapButton>
             );
-          })}
-        </div>
-        {tiles.some((t) => t.state === "error") && (
-          <p role="alert" data-captain-prose="" className="mt-1 text-xs text-warning-text">
-            Preview unavailable. Check that the file exists and is a PNG, JPEG, GIF or WebP up to 2
-            MiB.
-          </p>
-        )}
+          if (!("src" in tile)) return <StillSkeleton key={key} className={TILE} />;
+          const { attempt } = tile;
+          return (
+            <button
+              type="button"
+              key={key}
+              ref={(node) => {
+                buttons.current[i] = node;
+              }}
+              disabled={tile.state !== "ready"}
+              className={TILE + " relative hover:opacity-90 " + FOCUS_OUTLINE}
+              aria-label={"Open evidence " + number}
+              onClick={() => select(i)}
+            >
+              {tile.state === "decoding" && <StillSkeleton className="absolute inset-0" />}
+              <img
+                className="size-full object-cover"
+                src={tile.src}
+                alt={"Report evidence " + number}
+                onLoad={() => finish(i, attempt, tile.src)}
+                onError={() => finish(i, attempt)}
+              />
+            </button>
+          );
+        })}
       </div>
+      {tiles.some((t) => t.state === "error") && (
+        <p role="alert" data-captain-prose="" className="mt-1 text-xs text-warning-text">
+          Preview unavailable. Check that the file exists and is a PNG, JPEG, GIF or WebP up to 2
+          MiB.
+        </p>
+      )}
       {active !== null && current?.state === "ready" && (
         <div>
           <span hidden data-captain-lightbox="" />

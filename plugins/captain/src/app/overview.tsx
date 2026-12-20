@@ -1,3 +1,4 @@
+import { ReportPreview } from "./report-preview.tsx";
 import { openDeck } from "./triage-deck.tsx";
 /**
  * The Overview tab beside a Captain thread: what needs you, its tasks, its
@@ -726,7 +727,10 @@ function StandardAnswer(p: {
         />
       ) : null}
       {item.kind === "note" ? (
-        <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
+        <>
+          <ReportPreview captainId={captainId} evidence={item.evidence} />
+          <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
+        </>
       ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
         {sendingLabel ? (

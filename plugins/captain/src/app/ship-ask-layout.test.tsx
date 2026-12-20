@@ -386,21 +386,18 @@ describe("ship ask layout, round 1", () => {
   });
 });
 
-test("ship evidence loads on demand and rejects an oversized preview", async () => {
+test("ship evidence loads automatically and rejects an oversized preview", async () => {
   const reportPreview = vi.fn(() => ({ mime: "image/png", size: 2097153, base64: "AA==" }));
   const { slot } = A.renderShipBanner(banner, {
     summary: summary(),
     ask: { evidence: [{ token: "one", id: "file" }] },
     rpc: { reportPreview },
   });
-  const button = await slot.findByRole("button", { name: "Preview evidence" });
-  expect(reportPreview).not.toHaveBeenCalled();
-  fireEvent.click(button);
   await slot.findByText(/Preview unavailable/u);
   expect(reportPreview).toHaveBeenCalledTimes(1);
 });
 
-test("ship previews open a gallery and reuse hidden images", async () => {
+test("ship previews open a gallery inline", async () => {
   await A.checkPreview(
     A.renderShipBanner(banner, {
       summary: summary(),

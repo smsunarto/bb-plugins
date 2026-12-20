@@ -1289,8 +1289,9 @@ describe.each([
           asks: related ? grouped.asks : [],
           notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const, evidence }],
         };
+    const reportPreview = vi.fn(A.previewRpc.reportPreview);
     const body = await capture(
-      (overview ? renderOverview : renderBanner)(queue, A.previewRpc),
+      (overview ? renderOverview : renderBanner)(queue, { ...A.previewRpc, reportPreview }),
       async (slot) => {
         if (related) await expandNotes();
         if (overview) {
@@ -1299,9 +1300,11 @@ describe.each([
             expect(region.querySelector("li button[aria-controls]")).toBeTruthy(),
           );
           const row = region.querySelector("li button[aria-controls]")!;
-          if (row.getAttribute("aria-expanded") !== "true") fireEvent.click(row);
+          if (row.getAttribute("aria-expanded") !== "true") {
+            expect(reportPreview).not.toHaveBeenCalled();
+            fireEvent.click(row);
+          }
         }
-        fireEvent.click(await slot.findByText(/^Preview evidence/u));
         await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count));
         slot
           .getAllByAltText(/^Report evidence/u)
@@ -1342,16 +1345,16 @@ describe.each([
           ).toBe(true);
         }
         const controls = page.getByRole("button", {
-          name: /^(Hide preview|(Retry|Open) evidence)/u,
+          name: /^(Retry|Open) evidence/u,
         });
-        expect(await controls.count()).toBe(count + 1);
+        expect(await controls.count()).toBe(count);
         expect(
           await controls.evaluateAll((nodes) =>
             nodes.every((node) => {
               const box = node.getBoundingClientRect();
               return (
-                box.height >= 44 &&
-                box.width >= 44 &&
+                box.height === 64 &&
+                box.width === 64 &&
                 box.left >= 0 &&
                 box.right <= 390 &&
                 node.scrollWidth <= node.clientWidth
@@ -1431,4 +1434,80 @@ describe("review deck with a pending dismissal", () => {
       },
     );
   });
+});
+
+test.each([
+  [1280, 900],
+  [390, 844],
+  [390, 480],
+] as const)("queued note keeps five tiles scrollable at %i × %i", async (width, height) => {
+  const evidence = Array.from({ length: 5 }, (_, i) => ({
+    token: `queued-${height}-${i}`,
+    id: "photo" + i,
+  }));
+  const reportPreview = vi.fn(A.previewRpc.reportPreview);
+  const body = await capture(
+    renderBanner(
+      {
+        notes: [
+          F.note("n71", "blocker", {
+            text: "Review the mobile layout",
+            detail: "Check the navigation and confirm the actions are reachable on a short screen.",
+            task: "BBP-119",
+            evidence,
+          }),
+          F.note("n72", "result", {
+            task: "BBP-118",
+            evidence: [{ token: "inactive", id: "inactive" }],
+          }),
+        ],
+      },
+      { ...A.previewRpc, reportPreview },
+    ),
+    async (slot) => {
+      await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(5));
+      slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
+    },
+  );
+
+  expect(reportPreview).toHaveBeenCalledTimes(5);
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  await withRenderedPage(
+    {
+      viewport: { width, height },
+      touch: width === 390,
+      html: pageHtml(style, body, Math.min(width - 32, 728)),
+    },
+    async (page) => {
+      const frame = page.locator('[data-captain-fixed="true"]');
+      const scroll = frame.locator("[data-captain-body]");
+      expect((await scroll.getByText("BBP-119 · Delivered").boundingBox())!.width).toBeGreaterThan(
+        80,
+      );
+      const footer = frame.locator("[data-captain-footer]");
+      const tiles = scroll.getByRole("button", { name: /Open evidence/u });
+      expect(await tiles.count()).toBe(5);
+      expect(
+        await tiles.evaluateAll((nodes) =>
+          nodes.map((n) => [n.getBoundingClientRect().width, n.getBoundingClientRect().height]),
+        ),
+      ).toEqual(Array.from({ length: 5 }, () => [64, 64]));
+      const pinned = await footer.boundingBox();
+      expect(await footer.getByRole("button", { name: "Dismiss" }).count()).toBe(1);
+      await tiles.last().scrollIntoViewIfNeeded();
+      expect(
+        await tiles.last().evaluate((el) => {
+          const tile = el.getBoundingClientRect();
+          const body = el.closest("[data-captain-body]")!.getBoundingClientRect();
+          return tile.top >= body.top - 1 && tile.bottom <= body.bottom + 1;
+        }),
+      ).toBe(true);
+      expect(await footer.boundingBox()).toEqual(pinned);
+      expect(
+        await frame.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1,
+        ),
+      ).toBe(true);
+    },
+  );
 });

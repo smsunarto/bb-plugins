@@ -1,3 +1,4 @@
+import { ReportPreview } from "./report-preview.tsx";
 import { createPortal } from "react-dom";
 import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
 /**
@@ -833,7 +834,7 @@ export function RelatedNotes({
         if (event.currentTarget.open) {
           setMountedKey(item.key);
           notes.forEach(see);
-        }
+        } else setMountedKey(null);
       }}
     >
       <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
@@ -858,6 +859,7 @@ export function RelatedNotes({
                   <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
                 </div>
               ) : null}
+              <ReportPreview captainId={captainId} evidence={note.evidence} />
               <NoteFooter
                 captainId={captainId}
                 item={note}
@@ -1165,6 +1167,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
     focusReturnRef,
   } = state;
   const isShip = card.kind === "ship";
+  const headerIcon = multiple || deck;
   return (
     <div
       id={`${id}-panel`}
@@ -1194,7 +1197,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           aria-hidden
           className={cn(
             "mt-px size-3.5 shrink-0",
-            (multiple || deck) && "invisible max-sm:hidden",
+            headerIcon && "invisible max-sm:hidden",
             bannerIcon(card.item).tone,
             isShip && "max-sm:hidden",
           )}
@@ -1202,7 +1205,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         <div
           className={cn(
             "flex min-w-0 items-center gap-1",
-            (isShip || deck) && "max-sm:col-span-full",
+            (isShip || headerIcon) && "max-sm:col-span-full",
           )}
         >
           <Heading
@@ -1215,6 +1218,9 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         </div>
         <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
         <QueueBody model={card} onToggleGone={onToggleGone} />
+        {card.item.kind === "note" && (
+          <ReportPreview captainId={captainId} evidence={card.item.evidence} />
+        )}
         {deck && renderOptions(card)}
       </div>
       <div
