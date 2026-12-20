@@ -31,7 +31,7 @@ export function useNewThreadDispatch({
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
   const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
   const backgroundArmedRef = useRef(false);
 
   const armBackgroundFire = useCallback(() => {
@@ -106,7 +106,8 @@ export function useNewThreadDispatch({
       }
 
       setError(null);
-      setSending(true);
+      const first = request.input.find((part) => part.type === "text");
+      setPending(first?.text.trim() || request.model || "New thread");
       try {
         if (isFanout) {
           const targetsSnapshot = [...fanoutTargets];
@@ -121,8 +122,6 @@ export function useNewThreadDispatch({
           const summary = summarizeBatchResult(result, targetsSnapshot);
           if (summary.launched.length === 0) {
             const message = summary.errorSummary ?? "Could not start threads.";
-            setSending(false);
-            setError(message);
             throw new Error(message);
           }
           reportBatchResultToast(summary, { background: false });
@@ -136,7 +135,7 @@ export function useNewThreadDispatch({
         close(false);
         navigate.toThread(result.threadId);
       } catch (cause) {
-        setSending(false);
+        setPending(null);
         setError(errorMessage(cause, "Could not start the thread."));
         throw cause;
       }
@@ -147,7 +146,8 @@ export function useNewThreadDispatch({
   return {
     submit,
     error,
-    sending,
+    pending,
+    sending: pending !== null,
     dispatchContextValue,
   };
 }

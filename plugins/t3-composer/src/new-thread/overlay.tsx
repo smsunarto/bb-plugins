@@ -1,3 +1,4 @@
+import { popupModel } from "./model";
 import {
   COMPACT_VIEWPORT_QUERY,
   CompactViewportOverrideProvider,
@@ -43,6 +44,7 @@ export function NewThreadOverlay() {
   const [request, setRequest] = useState<{
     projectId: string | null;
     Popup: PopupComponent;
+    modelSeed: ComposerSelection;
     sheet: boolean;
     opener: HTMLElement | null;
     promptLink?: PromptLinkSeed;
@@ -103,6 +105,7 @@ export function NewThreadOverlay() {
             if (current && !promptLink) return current;
             return {
               Popup: component,
+              modelSeed: popupModel(),
               sheet,
               projectId: projectId ?? current?.projectId ?? null,
               opener: current?.opener ?? (opener instanceof HTMLElement ? opener : null),
@@ -159,7 +162,7 @@ export function NewThreadOverlay() {
         providerId: request.promptLink.providerId,
         model: request.promptLink.model,
       }
-    : (selection ?? { projectId: request.projectId ?? undefined });
+    : (selection ?? { ...request.modelSeed, projectId: request.projectId ?? undefined });
   return (
     <>
       <BackgroundFireToastSlot onNavigateThread={() => setRequest(null)} />

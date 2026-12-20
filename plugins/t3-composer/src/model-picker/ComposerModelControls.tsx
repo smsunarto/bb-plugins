@@ -1,3 +1,4 @@
+import { rememberModel } from "../new-thread/model";
 import {
   createContext,
   useContext,
@@ -167,6 +168,7 @@ function ModelControls(props: { hasFallback: boolean }) {
     return applySelection(composer, resolved).then(({ applied, error }) => {
       if (pick === latestPick.current) {
         if (popup && source === "effort" && applied && !error) rememberEffort(applied);
+        if (popup && requested.model && applied && !error) rememberModel(applied);
         setError(error);
         setPending(false);
       }

@@ -1,15 +1,22 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { PopupSeed } from "../new-thread/effort";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   experimental_useComposerRenderer as useComposerRenderer,
   experimental_useProviders as useProviders,
   useSdk,
   type ComposerSelection,
+  type ComposerDraftSnapshot,
   type PluginBrowserBbSdk,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { hiddenProjectIds } from "../captain-projects/hidden-projects";
 import { useComposerHandle } from "../composer-handle";
-import { currentPlaces, useHeldPlaces, type PlaceLists } from "../machine-picker/machine-data";
+import {
+  currentPlaces,
+  useCurrentPlaces,
+  useHeldPlaces,
+  type PlaceLists,
+} from "../machine-picker/machine-data";
 import { pickableHosts } from "../machine-picker/machine-options";
 import { listedModelName, useListedProviders, type CatalogProvider } from "../model-picker/catalog";
 import type { StarredModel } from "../starred-models/contract";
@@ -27,6 +34,20 @@ import {
   type KeywordSources,
 } from "./setting-keywords";
 
+type PendingKeyword = { match: KeywordMatch; until: number };
+
+function intactKeywords(
+  unresolved: PendingKeyword[],
+  previous: string,
+  draft: ComposerDraftSnapshot,
+) {
+  const now = Date.now();
+  return unresolved.flatMap(({ match, until }) => {
+    const at = until > now && followEdit(match, previous, draft.text);
+    return at && at.to < draft.text.length && standsAt(draft, at) ? [{ match: at, until }] : [];
+  });
+}
+
 type Providers = readonly CatalogProvider[];
 
 /** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */
@@ -39,7 +60,7 @@ const STAR_RETRIES = 5;
  * which are read when the composer mounts and kept current. A model, reasoning or permission
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
- * current list claims stays as typed, for good.
+ * loaded list claims stays as typed. Only a newly opened popup waits briefly for missing lists.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
@@ -63,6 +84,9 @@ export function useSettingKeywords() {
   // every edit since it was decided, and null once an edit has touched it.
   const waiting = useRef(new Set<Waiting>());
   const text = composer.draft.text;
+  const popup = useContext(PopupSeed) !== null;
+  const { projects, hosts } = useCurrentPlaces(popup);
+  const unresolved = useRef<PendingKeyword[]>([]);
 
   // Read when a batch starts applying, so it starts from what the batch before it applied.
   const currentSelection = useEffectEvent(() => composer.selection ?? null);
@@ -79,10 +103,14 @@ export function useSettingKeywords() {
     const previous = seen.current;
     seen.current = text;
     // A draft the composer opens with was typed before it; its words are not decided again.
-    if (previous === null || previous === text) return;
+    if (previous === null || (previous === text && !unresolved.current.length)) return;
     for (const entry of waiting.current) {
       entry.at = entry.at && followEdit(entry.at, previous, text);
     }
+    // A cold popup can be the first composer mounted. Follow only new tokens
+    // through edits, never reinterpret old drafts or act on a late reconnect.
+    const pending = intactKeywords(unresolved.current, previous, composer.draft);
+    unresolved.current = pending;
     if (removal.current === text) {
       removal.current = null;
       return;
@@ -91,10 +119,17 @@ export function useSettingKeywords() {
     // word could set, so every word stays as typed.
     if (composer.selection === null) return;
     const finished = completedKeywords(previous, composer.draft);
-    if (finished.length === 0) return;
+    if (!finished.length && !pending.length) return;
     const known = sources();
-    const decided = finished.flatMap((match) => {
+    const loading = popup && (!known.starredModels || !known.projects || !known.machines);
+    unresolved.current = [];
+    const candidates = [
+      ...pending,
+      ...finished.map((match) => ({ match, until: Date.now() + 5000 })),
+    ];
+    const decided = candidates.flatMap(({ match, until }) => {
       const request = keywordSelection(match.word, known);
+      if (!request && loading) unresolved.current.push({ match, until });
       return request ? [{ match, request }] : [];
     });
     if (decided.length === 0) return;
@@ -122,9 +157,12 @@ export function useSettingKeywords() {
     queue.current = queue.current.then(() => applyRequests(context, currentSelection(), batch));
   });
 
-  // Scans per text change only: a list that loads later never decides a word already typed.
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- the text is the trigger; `scan` reads the lists as they are then.
-  useEffect(() => scan(), [text]);
+  // A list arriving can complete a decision for an intact new-thread token.
+  useEffect(
+    () => scan(),
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- scan reads the latest text and lists via useEffectEvent.
+    [text, directoryStatus, directory, offered, stars.current, stars.models, projects, hosts],
+  );
 
   // Until the server's stars are read, no project or machine word can be decided, so a failed
   // first read is retried a few times, besides on focus and a reconnect.

@@ -8,6 +8,7 @@ import {
   type ComposerSelection,
 } from "@get-bb/plugin-sdk/app";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
@@ -47,17 +48,36 @@ export default function Popup({
   dismiss: () => void;
   close: (restore: boolean) => void;
 }) {
+  const scope = usePortalScopeProps();
   const titleId = useId();
-  const { submit, error, sending, dispatchContextValue } = useNewThreadDispatch({
+  const { submit, error, pending, sending, dispatchContextValue } = useNewThreadDispatch({
     draftKey,
     editorRef,
     close,
   });
+  useEffect(() => {
+    if (error && !sending) editorRef.current?.focus({ preventScroll: true });
+  }, [error, sending, editorRef]);
+  const status =
+    pending &&
+    createPortal(
+      <output
+        {...scope}
+        className="pointer-events-none fixed bottom-12 left-2 z-50 flex max-w-[min(15rem,90vw)] items-center gap-2 rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md"
+      >
+        <Spinner className="size-3.5 shrink-0" />
+        <span className="sr-only">Starting thread</span>
+        <span className="truncate" title={pending}>
+          {pending}
+        </span>
+      </output>,
+      document.body,
+    );
   const request = useRef<ComposerSelection | null>(seed.reasoningLevel ? null : seed);
   const { track, picker, onRestore } = usePresetPicker(sending || closing, request);
   const effort = useMemo(() => ({ request, onRestore }), [onRestore]);
   const reduced = usePrefersReducedMotion();
-  const scope = usePortalScopeProps();
+
   function dismiss(open: boolean) {
     if (open || sending || closing) return;
     if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
@@ -103,45 +123,50 @@ export default function Popup({
     "flex items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground";
   if (sheet)
     return (
-      <PersistentResponsiveDrawerShell
-        initialFocusRef={editorRef}
-        open={!closing}
-        onOpenChange={dismiss}
-        motionDurationMs={reduced ? 0 : closing ? 100 : 150}
-        labelledBy={titleId}
-      >
-        <div
-          data-t3-new-thread=""
-
-          className="min-h-0 overflow-y-auto px-3 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      <>
+        {status}
+        <PersistentResponsiveDrawerShell
+          initialFocusRef={editorRef}
+          open={!closing && !sending}
+          onOpenChange={dismiss}
+          motionDurationMs={reduced ? 0 : closing ? 100 : 150}
+          labelledBy={titleId}
         >
-          <div ref={measureSheet} className="grid grid-cols-[minmax(0,1fr)] gap-1">
-            <div className="flex min-w-0 items-center justify-between pl-1">
-              <h2 id={titleId} className="truncate text-sm font-medium">
-                New thread
-              </h2>
-              <button
-                type="button"
-                disabled={sending}
-                aria-label="Close"
-                onClick={() => dismiss(false)}
-                className={control + " size-11 shrink-0"}
-              >
-                {icon}
-              </button>
+          <div
+            data-t3-new-thread=""
+
+            className="min-h-0 overflow-y-auto px-3 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            <div ref={measureSheet} className="grid grid-cols-[minmax(0,1fr)] gap-1">
+              <div className="flex min-w-0 items-center justify-between pl-1">
+                <h2 id={titleId} className="truncate text-sm font-medium">
+                  New thread
+                </h2>
+                <button
+                  type="button"
+                  disabled={sending}
+                  aria-label="Close"
+                  onClick={() => dismiss(false)}
+                  className={control + " size-11 shrink-0"}
+                >
+                  {icon}
+                </button>
+              </div>
+              {content}
             </div>
-            {content}
           </div>
-        </div>
-      </PersistentResponsiveDrawerShell>
+        </PersistentResponsiveDrawerShell>
+      </>
     );
   // A modal Radix root blocks bb's portaled pickers. Only dismiss on the scrim.
   return (
     <Dialog open modal={false} onOpenChange={dismiss}>
+      {status}
       {createPortal(
         <div
           {...scope}
           data-t3-scrim=""
+          hidden={sending}
           data-exiting={closing}
           aria-hidden
           className="fixed inset-0 z-50 bg-background/60"
@@ -154,8 +179,8 @@ export default function Popup({
         data-t3-new-thread=""
 
         data-exiting={closing}
-        inert={closing}
-        style={{ animation: "none" }}
+        inert={closing || sending}
+        style={{ animation: "none", display: sending ? "none" : undefined }}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {

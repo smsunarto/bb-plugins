@@ -13,6 +13,7 @@ import type {
 import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
+import { rememberModel } from "./model";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
@@ -186,6 +187,7 @@ function TestComposer(props: NewThreadComposerProps) {
           if (editorRef && editorRef !== "passive") editorRef.current = node;
         }}
         data-draft-key={key}
+        data-model={selection.providerId + "/" + selection.model}
         aria-label="Prompt"
         value={text}
         onChange={(e) => {
@@ -288,6 +290,24 @@ it("restores the typed draft and destination after unmount and forwards the requ
   await open();
   expect(await screen.findByText("proj_a")).toBeTruthy();
   expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
+});
+
+it("seeds a fresh popup with the explicit model, but preserves an unfinished draft's model", async () => {
+  const open = await mount();
+  rememberModel(options);
+  await open();
+  const editor = await screen.findByLabelText("Prompt");
+  expect(editor.getAttribute("data-model")).toBe("codex/chosen");
+  fireEvent.change(editor, { target: { value: "in progress" } });
+  fireEvent.click(screen.getByLabelText("Close"));
+  rememberModel({ providerId: "second", model: "other" });
+  await open();
+  const restored = await screen.findByDisplayValue("in progress");
+  expect(restored.getAttribute("data-model")).toBe("codex/chosen");
+  fireEvent.change(restored, { target: { value: "" } });
+  fireEvent.click(screen.getByLabelText("Close"));
+  await open();
+  expect((await screen.findByLabelText("Prompt")).getAttribute("data-model")).toBe("second/other");
 });
 
 it("retains an inherited project when reopening from another thread until the draft is emptied", async () => {
@@ -533,7 +553,7 @@ it.each([
     const editor = screen.getByLabelText("Prompt");
     const dialog = screen.getByRole("dialog");
     function sameEditor() {
-      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(screen.getByRole("dialog", { hidden: true })).toBe(dialog);
       expect(screen.getByLabelText("Prompt")).toBe(editor);
       expect(screen.getByText("proj_b")).toBeTruthy();
     }
@@ -548,6 +568,8 @@ it.each([
       }),
     );
     fireEvent.click(screen.getByText("Send"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("First draft");
     expect(screen.getByDisplayValue("")).toBe(editor);
     rotate(true);
     sameEditor();
@@ -565,7 +587,9 @@ it.each([
     await act(async () => {
       settle();
     });
+    expect(screen.queryByText("Starting thread")).toBeNull();
     if (outcome === "reject") {
+      expect(screen.getByRole("dialog")).toBe(dialog);
       sameEditor();
       expect(screen.getByRole("alert").textContent).toContain("Machine offline");
       expect(screen.getByDisplayValue("First draft")).toBe(editor);

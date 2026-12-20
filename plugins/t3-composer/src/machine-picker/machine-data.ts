@@ -254,9 +254,11 @@ function currentList<T>(key: string): T | undefined {
   return resource.value as T | undefined;
 }
 
+const ignoreChanges = () => () => {};
+
 /** Subscribe without starting another read. The embedded composer holds the lists. */
-export function useCurrentPlaces() {
-  useSyncExternalStore(subscribe, () => version);
+export function useCurrentPlaces(listen = true) {
+  useSyncExternalStore(listen ? subscribe : ignoreChanges, () => (listen ? version : 0));
   return currentPlaces();
 }
 
