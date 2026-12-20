@@ -192,6 +192,11 @@
   width: 6px;
   pointer-events: none;
 }
+/* Keep the thread list thumb in the outer half of its 8px row gutter. */
+[data-gtd-sidebar-thread-list] > .gtd-scrollbar {
+  right: 1px;
+  width: 3px;
+}
 .gtd-scrollbar-thumb {
   width: 100%;
   border-radius: 9999px;
