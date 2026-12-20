@@ -1,3 +1,6 @@
+import { join } from "node:path";
+import type { Drive } from "./drive.ts";
+import { repoKey } from "./store/captains.ts";
 import type { Blocker } from "./output.ts";
 import type { Repo } from "./store.ts";
 import { TASKS_PREFIX, type TasksClient, type TasksProject } from "./tasks-client.ts";
@@ -136,4 +139,16 @@ export async function applyLink(
 
 export function isBlocker(value: LinkPlan | Blocker): value is Blocker {
   return "reason" in value;
+}
+
+export function repoPolicy(drive: Drive, dir: string | null, repo: Repo, maxBytes?: number) {
+  const id = repo.bbProjectId;
+  if (!/^[a-zA-Z0-9_-]+$/u.test(id)) throw new Error("Invalid bb project id for Drive policy");
+  const read = (name: string) => {
+    const driveFile = `repos/${name}.md`;
+    return { driveFile, body: dir ? drive.read(join(dir, driveFile), maxBytes) : null };
+  };
+  const primary = read(id);
+  const key = repoKey(repo);
+  return primary.body === null && key && /^[A-Z0-9_-]+$/iu.test(key) ? read(key) : primary;
 }

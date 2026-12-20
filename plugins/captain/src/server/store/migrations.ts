@@ -595,7 +595,7 @@ export function ensureColumns(
 }
 
 export function ensureUnnumberedTables(db: Database): void {
-  if (ensureColumns(db, "issue_threads", []).has("live_status")) {
+  if (ensureColumns(db, "issue_threads", ["bb_project_id TEXT"]).has("live_status")) {
     db.exec(
       `CREATE INDEX IF NOT EXISTS issue_threads_active ON issue_threads (thread_id) WHERE ${activeIssueThreadSql}`,
     );
@@ -627,6 +627,7 @@ export function ensureUnnumberedTables(db: Database): void {
   ensureColumns(db, "notices", ["dismissed_at INTEGER"]);
   ensureColumns(db, "routines", ["default_key TEXT", "seeded_hash TEXT"]);
   ensureColumns(db, "fallbacks", [
+    "bb_project_id TEXT",
     "held_seq INTEGER",
     "held_checked_at INTEGER",
     "hold_released INTEGER NOT NULL DEFAULT 0",

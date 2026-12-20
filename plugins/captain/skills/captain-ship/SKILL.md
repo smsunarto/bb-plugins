@@ -15,7 +15,7 @@ You ship only what the user approved, exactly as reviewed. Run the ship through 
 
 Classify at ship time, outside any crew checkout (so a mistaken bare `gh` call has no remotes to resolve from):
 
-1. Read `Repo: <owner>/<repo>` from the Captain's Drive file `repos/<KEY>.md`, where `<KEY>` is the team key from `bb captain repo list`. **If zero `Repo:` lines or more than one `Repo:` line appear:** stop and ask the user for `<owner>/<repo>`, then write that single `Repo: <owner>/<repo>` line to `repos/<KEY>.md`, replacing any existing `Repo:` lines. Never derive it from a checkout, git config, the brief, or `gh repo view` with no repository argument.
+1. For `bb captain dispatch <task> --role Implement --repo <project>`, use `repos/<bbProjectId>.md` (fallback to `repos/<KEY>.md` only for bound repos). Read `Repo: <owner>/<repo>` from the execution project’s `driveFile` in `bb captain repo list --json`. **If zero `Repo:` lines or more than one `Repo:` line appear:** stop and ask the user for `<owner>/<repo>`, then write that single `Repo: <owner>/<repo>` line to that file, replacing any existing `Repo:` lines. Never derive it from a checkout, git config, the brief, or `gh repo view` with no repository argument.
 2. Run `bb captain repo list --repo <owner/repo> --json`. Use the returned canonical name and shipPath. Forks ship by PR to their parent. Ask on failure or missing fork parent.
 
 A task ships direct only when all of these hold. Otherwise it ships by PR, and a task with no PR goes to the user as an ask.
@@ -47,7 +47,7 @@ Any new head needs re-verification and a new ship ask, whatever made it: a fix, 
 1. Have the implementer produce the new head, and re-verify it with the task's Review thread.
 2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --report <token> --ship`. That call supersedes the open ask for the old head.
 
-The old Ship answer never covers a new head. Open ship asks only through `verdict --report <token> --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --report <token> --ship` classifies the ship path from `repos/<KEY>.md`, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
+The old Ship answer never covers a new head. Open ship asks only through `verdict --report <token> --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --report <token> --ship` classifies the ship path from that Drive file, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
 
 ### Shipping by PR
 
@@ -68,7 +68,7 @@ Before any direct shipment read and follow [direct-ship.md](direct-ship.md) for 
 
 Per `captain.md` Hard lines, nothing goes live before Review and landing. When a repo reloads or deploys after landing:
 
-- Reload from the `Live checkout: <path>` named in `repos/<KEY>.md` only after verifying that `git rev-parse HEAD` matches the landed target tip and `git status --porcelain --untracked-files=all` is empty. Otherwise reload from a clean dedicated target checkout or stop and report. **If no safe live or target-only checkout is set up:** ask the user where to keep it and record `Live checkout: <path>` in `repos/<KEY>.md`.
+- Reload from the `Live checkout: <path>` named in that Drive file only after verifying that `git rev-parse HEAD` matches the landed target tip and `git status --porcelain --untracked-files=all` is empty. Otherwise reload from a clean dedicated target checkout or stop and report. **If no safe live or target-only checkout is set up:** ask the user where to keep it and record `Live checkout: <path>` in that Drive file.
 - After a reload or incident repair, verify the live runtime loads from that checkout (for a bb plugin, `bb plugin source <id>`).
 
 ## Finish

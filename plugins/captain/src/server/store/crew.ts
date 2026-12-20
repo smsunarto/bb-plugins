@@ -22,6 +22,7 @@ export type CrewRoleInput = Omit<CrewRole, "rung" | "baseBranch" | "attachedAt">
 
 /** A rate-limited crew thread's restart, advanced one step per pass until the Captain is woken. */
 export type Fallback = {
+  bbProjectId?: string | null;
   failedThreadId: string;
   captainId: string;
   taskId: string;
@@ -266,7 +267,7 @@ function fallbackTables({ run, get, all }: Ops, native: boolean) {
     ${idColumn} AS taskId, ${keyColumn} AS taskKey, role, from_rung AS fromRung, from_label AS fromLabel,
     to_rung AS toRung, to_label AS toLabel, base_branch AS baseBranch, skipped,
     new_thread_id AS newThreadId, archived, woke_at AS wokeAt, created_at AS createdAt,
-    held_seq AS heldSeq, held_checked_at AS heldCheckedAt, hold_released AS holdReleased`;
+    bb_project_id AS bbProjectId,held_seq AS heldSeq, held_checked_at AS heldCheckedAt, hold_released AS holdReleased`;
   const from = `SELECT ${cols} FROM fallbacks WHERE ${idColumn} IS NOT NULL`;
   const whereRow = `WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ?`;
   const getFallback = (failedThreadId: string): Fallback | null => {
@@ -295,8 +296,8 @@ function fallbackTables({ run, get, all }: Ops, native: boolean) {
     ): boolean =>
       run(
         `INSERT INTO fallbacks (failed_thread_id, captain_id, ${idColumn}, ${keyColumn}, role,
-           from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
+           from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq,bb_project_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (failed_thread_id) DO NOTHING`,
         [
           f.failedThreadId,
           f.captainId,
@@ -311,6 +312,7 @@ function fallbackTables({ run, get, all }: Ops, native: boolean) {
           JSON.stringify(f.skipped),
           f.createdAt,
           f.heldSeq,
+          f.bbProjectId ?? null,
         ],
       ).changes > 0,
     heldFallbacks: (threadIds: readonly string[]): Fallback[] =>

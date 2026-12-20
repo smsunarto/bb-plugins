@@ -24,6 +24,7 @@ import {
   type CrewThread,
   recordDispatched,
 } from "../crew.ts";
+import { repoKey } from "../store/captains.ts";
 import { Refusal, refuse, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
@@ -55,6 +56,7 @@ import {
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
+  bbProjectId?: string;
   task: TasksTask;
   role: Role;
   choice: RungChoice | null;
@@ -70,6 +72,7 @@ type Plan = {
   listProjects: () => Promise<TasksProject[]>;
 };
 type Flags = {
+  bbProjectId?: string;
   baseline?: string;
   neutralAttachmentIds: readonly string[];
   issue?: string | undefined;
@@ -106,6 +109,12 @@ export function dispatchCommand(deps: CommandDeps) {
     ],
     options: {
       issue: ISSUE_OPTION,
+      repo: {
+        type: "string",
+        placeholder: "project",
+        description:
+          "Registered checkout project ID, name or bound team key. Review inherits Implement.",
+      },
       role: {
         type: "string",
         required: true,
@@ -162,6 +171,8 @@ export function dispatchCommand(deps: CommandDeps) {
         rung: parseRungFlag(options.rung),
       };
       const { captain } = await actingFor(deps, ctx, { captain: options.captain });
+      if (options.repo !== undefined)
+        flags.bbProjectId = await selectCheckout(deps, captain, options.repo.trim());
       if (flags.thread !== undefined) {
         const role = deps.store.crewRole(flags.thread);
         const owner = role && deps.registry.get(role.captainId);
@@ -258,7 +269,9 @@ async function planUnitRung(
 ) {
   const { role } = unit;
   const bbProjectId =
-    findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ?? null;
+    unit.bbProjectId ??
+    findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ??
+    null;
   const check = (rung: number, spec: Rung) =>
     reader.rungCheck({
       role,
@@ -330,12 +343,9 @@ async function validateDispatch(
   for (const task of tasks) {
     for (const role of roles) {
       const unit = requires(task, role, crew, flags.baseBranch);
+      const existing = checkCheckout(deps, captain, crew, unit, flags);
       // A live (or metadata-matched unhandled) thread on the task and role reports exists; only a start needs a rung.
-      if (
-        flags.again ||
-        !findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role)
-      )
-        await planUnitRung(rungCtx, unit);
+      if (!existing && !unit.blockers.length) await planUnitRung(rungCtx, unit);
       units.push(unit);
     }
   }
@@ -508,6 +518,7 @@ async function dispatchUnit(
   }
   try {
     const started = await spawnCrew(deps, captain, {
+      bbProjectId: unit.bbProjectId,
       taskId: unit.task.id,
       taskKey: unit.task.key,
       task: unit.task,
@@ -571,4 +582,60 @@ async function converge(
     [],
     existing === null,
   );
+}
+
+async function selectCheckout(deps: CommandDeps, captain: Captain, address: string) {
+  const direct = captain.repos.find((r) => r.bbProjectId === address);
+  if (direct) return direct.bbProjectId;
+
+  const projects = await deps.bb.sdk.projects.list();
+  const matches = captain.repos.filter(
+    (r) =>
+      repoKey(r) === address.toUpperCase() ||
+      projects.some(
+        (p) => p.id === r.bbProjectId && p.name.toLowerCase() === address.toLowerCase(),
+      ),
+  );
+  if (matches.length !== 1)
+    throw new Refusal([
+      {
+        reason: (matches.length ? "Ambiguous" : "Unregistered") + " checkout project " + address,
+        fix: "pass a project ID from bb captain repo list",
+      },
+    ]);
+  return matches[0]!.bbProjectId;
+}
+
+function checkCheckout(
+  deps: CommandDeps,
+  captain: Captain,
+  crew: readonly CrewThread[],
+  unit: Unit,
+  flags: Flags,
+) {
+  const { role, task } = unit;
+  const implementations = role === "review" ? crewOnTask(crew, task, "implement") : [];
+  unit.bbProjectId = flags.bbProjectId ?? implementations[0]?.thread.projectId;
+  if (implementations.some((m) => m.thread.projectId !== unit.bbProjectId))
+    unit.blockers.push({
+      reason: "Review checkout must match Implement for " + task.key,
+      fix: "use the Implement project and retire conflicting Implement threads",
+    });
+  if (
+    unit.bbProjectId !== undefined &&
+    !captain.repos.some((r) => r.bbProjectId === unit.bbProjectId)
+  )
+    unit.blockers.push({
+      reason: "Unregistered checkout project " + unit.bbProjectId,
+      fix: "bb captain repo list",
+    });
+  const existing = flags.again
+    ? undefined
+    : findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role);
+  if (existing && unit.bbProjectId && existing.thread.projectId !== unit.bbProjectId)
+    unit.blockers.push({
+      reason: "Existing " + role + " thread uses a different project",
+      fix: "check bb captain status",
+    });
+  return existing;
 }

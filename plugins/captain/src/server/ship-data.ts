@@ -30,7 +30,8 @@ import {
 } from "../contract/ship.ts";
 import { isNotFound } from "./audience.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
-import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
+import { repoPolicy } from "./repos.ts";
+import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
 import { errorMessage } from "./deadline.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
@@ -783,18 +784,14 @@ async function orRefuse<T>(
 const orClassify = <T>(run: () => Promise<T>, why: string, fix: string) =>
   orRefuse(run, (msg) => `cannot classify ship path: ${why} (${msg})`, fix);
 
-/**
- * Refuse when Tasks could not read the pull request of a thread that could own
- * the change. Reads the crew only when Tasks missed a thread, and hands it back
- * so the caller's crew read reuses it.
- */
 async function refuseUnreadOwners(
   deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
   captainId: string,
   task: Pick<TasksTask, "id" | "key">,
   unavailableThreadIds: readonly string[],
   signal: AbortSignal,
-): Promise<CrewThread[] | undefined> {
+  crew: CrewThread[],
+): Promise<void> {
   if (deps.store.native) {
     const links = await orClassify(
       () => deps.tasks.taskThreads(task.id),
@@ -802,27 +799,22 @@ async function refuseUnreadOwners(
       "retry when Tasks is reachable",
     );
     verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds);
-    return undefined;
+    return;
   }
-  if (unavailableThreadIds.length === 0) return undefined;
-  const crew = await orClassify(
-    () => readCrew(deps, captainId, signal),
-    `could not read crew threads for ${task.key}`,
-    "retry once Tasks and bb threads are reachable",
-  );
+  if (unavailableThreadIds.length === 0) return;
   const owners = await unreadOwners(deps, crew, task, unavailableThreadIds, signal);
   if (owners.length > 0) {
     throw new Refusal(
       owners.map(({ reason, fix }) => ({ reason: `cannot classify ship path: ${reason}`, fix })),
     );
   }
-  return crew;
 }
 
 async function resolveAttachedOpenPrs(
   provider: ShipDataProvider,
   attachedPrs: readonly { url: string; number: number; title: string; state: string }[],
   prRepo: string,
+  repoPath: string,
   taskKey: string,
   signal: AbortSignal,
 ): Promise<ShipPullRequest[]> {
@@ -837,7 +829,7 @@ async function resolveAttachedOpenPrs(
     if (parsed.repo.toLowerCase() !== prRepo.toLowerCase())
       refuseClassify(
         `${taskKey} PR #${attached.number} belongs to ${parsed.repo}, not ${prRepo}`,
-        `detach the mismatched PR or fix Repo: in repos/${taskPrefix(taskKey)}.md`,
+        `detach the mismatched PR or fix Repo: in ${repoPath}`,
       );
     const normalized = attached.state.trim().toLowerCase();
     if (normalized === "merged" || normalized === "closed") continue;
@@ -967,6 +959,50 @@ function setLru<V>(map: Map<string, V>, key: string, value: V): void {
 
 export type ShipService = ReturnType<typeof createShipService>;
 
+async function shipPolicy(
+  deps: ShipDeps,
+  captain: Pick<Captain, "threadId">,
+  task: TasksTask,
+  signal: AbortSignal,
+  bbProjectId?: string,
+) {
+  const owner = deps.registry.get(captain.threadId);
+  if (!owner) return refuseClassify("missing Captain", "check bb captain repo list");
+  const crew = await orClassify(
+    () => readCrew(deps, captain.threadId, signal),
+    "could not read crew threads for " + task.key,
+    "retry once Tasks and bb threads are reachable",
+  );
+  let id = bbProjectId ?? deps.store.reviewRound(captain.threadId, task.id)?.bbProjectId;
+  if (id == null) {
+    const ids = new Set<string>();
+    for (const row of deps.store.threadsOnIssue(task.id))
+      if (row.captainId === captain.threadId && row.bbProjectId) ids.add(row.bbProjectId);
+    for (const member of crewOnTask(crew, task, "implement")) ids.add(member.thread.projectId);
+    if (ids.size > 1)
+      return refuseClassify(
+        "multiple checkout projects for " + task.key,
+        "resolve conflicting attachments or dispatch Review",
+      );
+    id = [...ids][0];
+  }
+  const project =
+    id == null
+      ? findCaptainRepo(owner, task.key, task.projectId)
+      : owner.repos.find((r) => r.bbProjectId === id);
+  if (!project)
+    return refuseClassify(
+      "unregistered checkout project for " + task.key,
+      "check bb captain repo list",
+    );
+  const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
+  const { driveFile: repoPath, body: policy } = repoPolicy(
+    deps.drive,
+    storageRoot ? join(storageRoot, captain.threadId) : null,
+    project,
+  );
+  return { repoPath, policy, crew };
+}
 export function createShipService(provider: ShipDataProvider) {
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
   const lastLiveChecks = new Map<string, LastLiveChecks>();
@@ -996,14 +1032,9 @@ export function createShipService(provider: ShipDataProvider) {
     head: string,
     signal: AbortSignal,
     knownRepo?: ShipRepoInfo,
+    bbProjectId?: string,
   ): Promise<ClassifiedShip> {
-    const prefix = taskPrefix(task.key);
-    const repoPath = prefix === "" ? "repos/<KEY>.md" : `repos/${prefix}.md`;
-    const storageRoot = await ensureStorageRoot(deps as CommandDeps).catch(() => null);
-    const policy =
-      storageRoot && prefix
-        ? deps.drive.read(join(storageRoot, captain.threadId, "repos", `${prefix}.md`))
-        : null;
+    const { repoPath, policy, crew } = await shipPolicy(deps, captain, task, signal, bbProjectId);
     const lines = parseRepoLinesFromDrive(policy);
     if (lines.length === 0)
       refuseClassify(
@@ -1032,17 +1063,19 @@ export function createShipService(provider: ShipDataProvider) {
       `could not read pull requests for ${task.key}`,
       "retry once Tasks is reachable",
     );
-    const crew = await refuseUnreadOwners(
+    await refuseUnreadOwners(
       deps,
       captain.threadId,
       task,
       prResult.unavailableThreadIds,
       signal,
+      crew,
     );
     const openPrs = await resolveAttachedOpenPrs(
       provider,
       prResult.pullRequests,
       prRepo,
+      repoPath,
       task.key,
       signal,
     );
@@ -1200,6 +1233,7 @@ export function createShipService(provider: ShipDataProvider) {
       task: TasksTask,
       head: string,
       knownRepo?: ShipRepoInfo,
+      bbProjectId?: string,
     ) {
       const signal = AbortSignal.timeout(CAPTURE_DEADLINE_MS);
       return classifyShipPath(
@@ -1209,6 +1243,7 @@ export function createShipService(provider: ShipDataProvider) {
         head,
         signal,
         knownRepo,
+        bbProjectId,
       );
     },
 
@@ -1222,6 +1257,7 @@ export function createShipService(provider: ShipDataProvider) {
         verdict: ShipVerdict;
         reason: string | null;
         classified?: ClassifiedShip;
+        bbProjectId?: string;
       },
     ): Promise<ShipPrepared> {
       deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) };
@@ -1229,7 +1265,16 @@ export function createShipService(provider: ShipDataProvider) {
       const head = input.head.toLowerCase();
       try {
         const classified =
-          input.classified ?? (await classifyShipPath(deps, captain, input.task, head, signal));
+          input.classified ??
+          (await classifyShipPath(
+            deps,
+            captain,
+            input.task,
+            head,
+            signal,
+            undefined,
+            input.bbProjectId,
+          ));
         const pathLine =
           classified.path === "pr"
             ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
