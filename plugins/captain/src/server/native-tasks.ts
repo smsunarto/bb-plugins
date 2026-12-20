@@ -589,7 +589,8 @@ function readMethods(
           if (!old) return null;
         }
         const { task } = unwrap(result);
-        if (old && old.issueId !== task.id) pause("legacy key collision");
+        if (old && old.issueId !== task.id && !store.hasLiveTaskOwner(task.id))
+          pause("legacy key collision");
         return remember(scope, task);
       } catch (error) {
         if (old) pause(`${String(error)}; migrated to ${destination}`);
