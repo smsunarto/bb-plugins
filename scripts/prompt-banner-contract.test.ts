@@ -4,8 +4,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
 import { compile as compileTailwind } from "tailwindcss";
-import { chromium, type Page } from "playwright";
+import type { CDPSession, Page } from "playwright";
 import { installDom } from "@bb-plugins/testing";
+import {
+  CONTROLS_CSS,
+  MONOKAI_CSS,
+  buildBbDarkTokenCss,
+  buildBbLightTokenCss,
+  sendTouchEvent,
+  withBrowserPage,
+  withChromiumBrowser,
+  withTouchPage,
+} from "./chromium-press-harness";
 import { scanFile, scanSelectors, stripComments } from "./style-contract";
 import { CAPTAIN_EMPTY_HIDE_CSS } from "../plugins/captain/src/app/overview-default";
 import { FRAME_BORDER_CSS } from "../plugins/monokai/app/frame-border";
@@ -75,7 +85,7 @@ const HIDDEN_CORE_CARDS = new Map<string, RegExp>([
 // workaround:t3-composer/hide-prompt-stack-activity end
 
 /** Single-card prompt-banner selectors that must never appear in plugin or theme code/CSS. */
-const SINGLE_CARD_PATTERNS: readonly { name: string; pattern: RegExp; cssOnly?: boolean }[] = [
+const SINGLE_CARD_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
   {
     name: "per-card core prompt banner aria-label selector",
     pattern:
@@ -205,6 +215,10 @@ async function composerBanner(path: string, id: string) {
   return app.composerCustomizations.find((c) => c.id === id)!.banners![0]!;
 }
 
+const threadScope = (threadId: string) => ({
+  scope: { kind: "thread" as const, threadId, projectId: "proj_guard", environmentId: null },
+});
+
 function renderCaptainBanner(
   banner: unknown,
   contract: unknown,
@@ -213,7 +227,7 @@ function renderCaptainBanner(
 ) {
   return renderSlot(banner as never, {} as never, {
     experimental_rpcContract: contract as never,
-    composer: { scope: { kind: "thread", threadId, projectId: "proj_guard", environmentId: null } },
+    composer: threadScope(threadId),
     experimental_panel: { openTab: () => true },
     rpc: {
       captains: () => ({ ids: [threadId] }),
@@ -223,18 +237,20 @@ function renderCaptainBanner(
   });
 }
 
+function renderTodoBanner(TodoBanner: unknown, threadId: string, data: unknown) {
+  return renderSlot(
+    { component: TodoBanner as never },
+    {},
+    {
+      composer: threadScope(threadId),
+      sdk: { subscribe: () => () => {} },
+      rpc: { getRpivTodos: () => data },
+    },
+  );
+}
+
 /** Renders the real React plugin banners via the SDK test harness and returns their DOM HTML. */
 async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
-  const captainAppPath = resolve("plugins/captain/src/app/app.tsx");
-  const captainContractPath = resolve("plugins/captain/src/contract/rpc.ts");
-  const scStripPath = resolve("plugins/source-control/src/app/composer-strip.tsx");
-  const scContractPath = resolve("plugins/source-control/src/contract/rpc.ts");
-  const scIdsPath = resolve("plugins/source-control/src/core/ids.ts");
-  const scPrWatchPath = resolve("plugins/source-control/src/app/pr-watch-banner.tsx");
-  const rpivPath = resolve("plugins/kitchen-sink/src/app/rpiv-todo/banner.tsx");
-  const devinAppPath = resolve("plugins/devin/src/app/app.tsx");
-  const devinQueryPath = resolve("plugins/devin/src/app/query.ts");
-
   const [
     { captainContract },
     { StripSummary },
@@ -244,17 +260,23 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     { TodoBanner },
     { queryClient: devinQueryClient },
   ] = await Promise.all([
-    import(captainContractPath),
-    import(scStripPath),
-    import(scContractPath),
-    import(scIdsPath),
-    import(scPrWatchPath),
-    import(rpivPath),
-    import(devinQueryPath),
+    import(resolve("plugins/captain/src/contract/rpc.ts")),
+    import(resolve("plugins/source-control/src/app/composer-strip.tsx")),
+    import(resolve("plugins/source-control/src/contract/rpc.ts")),
+    import(resolve("plugins/source-control/src/core/ids.ts")),
+    import(resolve("plugins/source-control/src/app/pr-watch-banner.tsx")),
+    import(resolve("plugins/kitchen-sink/src/app/rpiv-todo/banner.tsx")),
+    import(resolve("plugins/devin/src/app/query.ts")),
   ]);
 
-  const captainBanner = await composerBanner(captainAppPath, "needs-you");
-  const devinBanner = await composerBanner(devinAppPath, "cloud-session");
+  const captainBanner = await composerBanner(
+    resolve("plugins/captain/src/app/app.tsx"),
+    "needs-you",
+  );
+  const devinBanner = await composerBanner(
+    resolve("plugins/devin/src/app/app.tsx"),
+    "cloud-session",
+  );
   try {
     const captainIdle = renderCaptainBanner(
       captainBanner,
@@ -431,14 +453,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       {
         pluginId: "source-control",
         experimental_rpcContract: sourceControlContract,
-        composer: {
-          scope: {
-            kind: "thread",
-            threadId: "thr_guard_pr",
-            projectId: "proj_guard",
-            environmentId: null,
-          },
-        },
+        composer: threadScope("thr_guard_pr"),
         rpc: {
           prWatches: () => ({
             thr_guard_pr: {
@@ -481,22 +496,10 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     cleanup();
 
     // 5. Real Kitchen Sink TodoBanner: empty truncated must render 0 DOM nodes; loaded renders card.
-    const rpivEmpty = renderSlot(
-      { component: TodoBanner },
-      {},
-      {
-        composer: {
-          scope: {
-            kind: "thread",
-            threadId: "thr_guard_rpiv_empty",
-            projectId: "proj_guard",
-            environmentId: null,
-          },
-        },
-        sdk: { subscribe: () => () => {} },
-        rpc: { getRpivTodos: () => ({ items: [], truncated: true }) },
-      },
-    );
+    const rpivEmpty = renderTodoBanner(TodoBanner, "thr_guard_rpiv_empty", {
+      items: [],
+      truncated: true,
+    });
     await waitFor(() => expect(rpivEmpty.inspection.rpcCalls.length).toBeGreaterThan(0));
     await act(async () => {});
     expect(rpivEmpty.container.childNodes.length).toBe(0);
@@ -504,31 +507,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     rpivEmpty.unmount();
     cleanup();
 
-    const rpivLoaded = renderSlot(
-      { component: TodoBanner },
-      {},
-      {
-        composer: {
-          scope: {
-            kind: "thread",
-            threadId: "thr_guard_rpiv_loaded",
-            projectId: "proj_guard",
-            environmentId: null,
-          },
-        },
-        sdk: { subscribe: () => () => {} },
-        rpc: {
-          getRpivTodos: () => ({
-            items: [
-              { id: "1", text: "Done task", status: "completed" },
-              { id: "2", text: "Fix banners", status: "in_progress" },
-              { id: "3", text: "Next task", status: "pending" },
-            ],
-            truncated: false,
-          }),
-        },
-      },
-    );
+    const rpivLoaded = renderTodoBanner(TodoBanner, "thr_guard_rpiv_loaded", {
+      items: [
+        { id: "1", text: "Done task", status: "completed" },
+        { id: "2", text: "Fix banners", status: "in_progress" },
+        { id: "3", text: "Next task", status: "pending" },
+      ],
+      truncated: false,
+    });
     await rpivLoaded.findByRole("button", { name: /To-do list/ });
     const rpivTodoHtml = rpivLoaded.container.innerHTML;
     rpivLoaded.unmount();
@@ -538,34 +524,17 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     const restoreCoarse = stubCoarseTruncation();
     let rpivTodoCoarseHtml: string;
     try {
-      const rpivCoarse = renderSlot(
-        { component: TodoBanner },
-        {},
-        {
-          composer: {
-            scope: {
-              kind: "thread",
-              threadId: "thr_guard_rpiv_coarse",
-              projectId: "proj_guard",
-              environmentId: null,
-            },
+      const rpivCoarse = renderTodoBanner(TodoBanner, "thr_guard_rpiv_coarse", {
+        items: [
+          {
+            id: "1",
+            text: "Fix the banner press so a long task title truncates on a phone",
+            status: "in_progress",
           },
-          sdk: { subscribe: () => () => {} },
-          rpc: {
-            getRpivTodos: () => ({
-              items: [
-                {
-                  id: "1",
-                  text: "Fix the banner press so a long task title truncates on a phone",
-                  status: "in_progress",
-                },
-                { id: "2", text: "Next task", status: "pending" },
-              ],
-              truncated: false,
-            }),
-          },
-        },
-      );
+          { id: "2", text: "Next task", status: "pending" },
+        ],
+        truncated: false,
+      });
       // The banner opens on entry by default; open it only if it did not.
       const toggle = await rpivCoarse.findByRole("button", { name: /To-do list/ });
       if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
@@ -588,14 +557,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       {},
       {
         pluginId: "devin",
-        composer: {
-          scope: {
-            kind: "thread",
-            threadId: "thr_guard_devin_starting",
-            projectId: "proj_guard",
-            environmentId: null,
-          },
-        },
+        composer: threadScope("thr_guard_devin_starting"),
         sdk: { subscribe: () => () => {} },
         rpc: { cloudSession: () => ({ state: "starting" }) },
       },
@@ -915,6 +877,42 @@ function buildBannerFixtureHtml(
     </html>`;
 }
 
+async function mountTagger(page: Page, taggerScript: string): Promise<void> {
+  await page.addScriptTag({ content: taggerScript });
+  await page.evaluate(() => {
+    const mount = (
+      window as unknown as {
+        __mountPromptStackBannerStyle: (d: Document, s: AbortSignal) => () => void;
+      }
+    ).__mountPromptStackBannerStyle;
+    mount(document, new AbortController().signal);
+  });
+}
+
+async function measureHoverSurface(page: Page, selector: string, baseSelector: string) {
+  await page.hover(selector);
+  return page.evaluate(
+    ({ sel, baseSel, toggleAttr }) => {
+      const compositeToLuma = (
+        window as unknown as { __compositeToLuma: (b: string, o?: string) => number }
+      ).__compositeToLuma;
+      const el = document.querySelector(sel)!;
+      const base = el.closest(baseSel)!;
+      const baseBg = getComputedStyle(base).backgroundColor;
+      const cs = getComputedStyle(el);
+      return {
+        hasToggleAttr: el.hasAttribute(toggleAttr),
+        btnBg: cs.backgroundColor,
+        btnShadow: cs.boxShadow,
+        hasVisibleBorder: cs.borderTopWidth !== "0px" && cs.borderTopColor !== "rgba(0, 0, 0, 0)",
+        restLuma: compositeToLuma(baseBg),
+        hoverLuma: compositeToLuma(baseBg, cs.backgroundColor),
+      };
+    },
+    { sel: selector, baseSel: baseSelector, toggleAttr: TOGGLE_ATTR },
+  );
+}
+
 async function assertHoverAndFocusContract(page: Page, themeName: string): Promise<void> {
   const interactiveHoverFills = new Set<string>();
   const interactiveSelectors = [
@@ -929,26 +927,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   ];
 
   for (const selector of interactiveSelectors) {
-    await page.hover(selector);
-    const hoverCheck = await page.evaluate(
-      ({ sel, toggleAttr, cardAttr }) => {
-        const compositeToLuma = (
-          window as unknown as { __compositeToLuma: (b: string, o?: string) => number }
-        ).__compositeToLuma;
-        const btn = document.querySelector(sel)!;
-        const card = btn.closest(`[${cardAttr}]`)!;
-        const cardBg = getComputedStyle(card).backgroundColor;
-        const btnBg = getComputedStyle(btn).backgroundColor;
-        return {
-          hasToggleAttr: btn.hasAttribute(toggleAttr),
-          btnBg,
-          btnShadow: getComputedStyle(btn).boxShadow,
-          restLuma: compositeToLuma(cardBg),
-          hoverLuma: compositeToLuma(cardBg, btnBg),
-        };
-      },
-      { sel: selector, toggleAttr: TOGGLE_ATTR, cardAttr: CARD_ATTR },
-    );
+    const hoverCheck = await measureHoverSurface(page, selector, `[${CARD_ATTR}]`);
     expect(hoverCheck.hasToggleAttr, `${themeName}:${selector} tagged`).toBe(true);
     interactiveHoverFills.add(hoverCheck.btnBg);
     expect(hoverCheck.hoverLuma, `${themeName}:${selector} must lighten on hover`).toBeGreaterThan(
@@ -986,25 +965,10 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     },
   ];
   for (const ctrl of smallControls) {
-    await page.hover(ctrl.selector);
-    const check = await page.evaluate(
-      ({ sel, cardAttr, onPopover }) => {
-        const compositeToLuma = (
-          window as unknown as { __compositeToLuma: (b: string, o?: string) => number }
-        ).__compositeToLuma;
-        const el = document.querySelector(sel)!;
-        const base = onPopover ? el.closest(".bg-popover")! : el.closest(`[${cardAttr}]`)!;
-        const baseBg = getComputedStyle(base).backgroundColor;
-        const cs = getComputedStyle(el);
-        return {
-          btnBg: cs.backgroundColor,
-          btnShadow: cs.boxShadow,
-          hasVisibleBorder: cs.borderTopWidth !== "0px" && cs.borderTopColor !== "rgba(0, 0, 0, 0)",
-          restLuma: compositeToLuma(baseBg),
-          hoverLuma: compositeToLuma(baseBg, cs.backgroundColor),
-        };
-      },
-      { sel: ctrl.selector, cardAttr: CARD_ATTR, onPopover: Boolean(ctrl.onPopover) },
+    const check = await measureHoverSurface(
+      page,
+      ctrl.selector,
+      ctrl.onPopover ? ".bg-popover" : `[${CARD_ATTR}]`,
     );
     expect(check.btnBg, `${themeName}:${ctrl.name} must use shared toggle hover fill`).toBe(
       sharedToggleHoverBg,
@@ -1031,17 +995,14 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   // Active Captain ask tab must keep its selected fill on hover in every theme (never darken
   // or get replaced by the inactive hover fill).
   const activeTabSel = '[data-card-kind="captain-ask"] [data-captain-position]';
-  const activeTabRest = await page.evaluate((sel) => {
-    const el = document.querySelector(sel)!;
-    const cs = getComputedStyle(el);
-    return { bg: cs.backgroundColor, shadow: cs.boxShadow };
-  }, activeTabSel);
+  const readActiveTab = () =>
+    page.evaluate((sel) => {
+      const cs = getComputedStyle(document.querySelector(sel)!);
+      return { bg: cs.backgroundColor, shadow: cs.boxShadow };
+    }, activeTabSel);
+  const activeTabRest = await readActiveTab();
   await page.hover(activeTabSel);
-  const activeTabHover = await page.evaluate((sel) => {
-    const el = document.querySelector(sel)!;
-    const cs = getComputedStyle(el);
-    return { bg: cs.backgroundColor, shadow: cs.boxShadow };
-  }, activeTabSel);
+  const activeTabHover = await readActiveTab();
   expect(activeTabHover.bg, `${themeName}:captain-active-tab keeps selected fill on hover`).toBe(
     activeTabRest.bg,
   );
@@ -1056,37 +1017,23 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
 }
 
 async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggleHoverBg: string) {
-  async function hoverMetrics(
-    locator: ReturnType<Page["locator"]>,
-    opts: { targetSpan?: boolean; onPopover?: boolean } = {},
-  ) {
+  async function hoverMetrics(locator: ReturnType<Page["locator"]>) {
     const read = () =>
-      locator.evaluate(
-        (el, { targetSpan, onPopover, cardAttr }) => {
-          const compositeToLuma = (
-            window as unknown as { __compositeToLuma: (b: string, o?: string) => number }
-          ).__compositeToLuma;
-          const target = targetSpan ? el.querySelector("span")! : el;
-          const base = onPopover ? el.closest(".bg-popover")! : el.closest(`[${cardAttr}]`)!;
-          const baseBg = getComputedStyle(base).backgroundColor;
-          const cs = getComputedStyle(target);
-          return {
-            wrapperBg: getComputedStyle(el).backgroundColor,
-            bg: cs.backgroundColor,
-            shadow: cs.boxShadow,
-            borderColor: cs.borderTopColor,
-            hasVisibleBorder:
-              cs.borderTopWidth !== "0px" && cs.borderTopColor !== "rgba(0, 0, 0, 0)",
-            fillLuma: compositeToLuma(baseBg, cs.backgroundColor),
-            borderLuma: compositeToLuma(baseBg, cs.borderTopColor),
-          };
-        },
-        {
-          targetSpan: Boolean(opts.targetSpan),
-          onPopover: Boolean(opts.onPopover),
-          cardAttr: CARD_ATTR,
-        },
-      );
+      locator.evaluate((el) => {
+        const compositeToLuma = (
+          window as unknown as { __compositeToLuma: (b: string, o?: string) => number }
+        ).__compositeToLuma;
+        const baseBg = getComputedStyle(el.closest(".bg-popover")!).backgroundColor;
+        const cs = getComputedStyle(el);
+        return {
+          bg: cs.backgroundColor,
+          shadow: cs.boxShadow,
+          borderColor: cs.borderTopColor,
+          hasVisibleBorder: cs.borderTopWidth !== "0px" && cs.borderTopColor !== "rgba(0, 0, 0, 0)",
+          fillLuma: compositeToLuma(baseBg, cs.backgroundColor),
+          borderLuma: compositeToLuma(baseBg, cs.borderTopColor),
+        };
+      });
     await page.mouse.move(0, 0);
     const before = await read();
     await locator.hover();
@@ -1103,8 +1050,6 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
     name: string;
     locator: ReturnType<Page["locator"]>;
     bordered: boolean;
-    targetSpan?: boolean;
-    expectTransparentWrapper?: boolean;
   }[] = [
     {
       name: "captain-more",
@@ -1147,15 +1092,7 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
       await ctrl.locator.getAttribute(TOGGLE_ATTR),
       `${themeName}:${ctrl.name} untagged`,
     ).toBeNull();
-    const { before, after } = await hoverMetrics(ctrl.locator, {
-      targetSpan: ctrl.targetSpan,
-      onPopover: true,
-    });
-    if (ctrl.expectTransparentWrapper) {
-      expect(after.wrapperBg, `${themeName}:${ctrl.name} wrapper transparent`).toBe(
-        "rgba(0, 0, 0, 0)",
-      );
-    }
+    const { before, after } = await hoverMetrics(ctrl.locator);
     expect(after.bg, `${themeName}:${ctrl.name} uses shared hover fill`).toBe(sharedToggleHoverBg);
     expect(after.fillLuma, `${themeName}:${ctrl.name} never darkens`).toBeGreaterThanOrEqual(
       before.fillLuma,
@@ -1205,7 +1142,7 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
     await captainApprove.getAttribute(TOGGLE_ATTR),
     `${themeName}:captain-approve untagged`,
   ).toBeNull();
-  const approve = await hoverMetrics(captainApprove, { onPopover: true });
+  const approve = await hoverMetrics(captainApprove);
   expect(approve.after.bg, `${themeName}:captain-approve changes fill on hover`).not.toBe(
     approve.before.bg,
   );
@@ -1369,22 +1306,11 @@ async function assertRealBannersWithoutT3(page: Page, theme: ThemeSpec): Promise
   ).toEqual([]);
 
   // 2. Real TodoBanner toggle lightens on hover in every theme (including Light) even without t3-composer.
-  const rpivBtnSel = '[data-card-kind="plugin-rpiv-todo"] button[aria-expanded]';
-  await page.hover(rpivBtnSel);
-  const rpivPreHover = await page.evaluate((sel) => {
-    const compositeToLuma = (
-      window as unknown as { __compositeToLuma: (b: string, o?: string) => number }
-    ).__compositeToLuma;
-    const btn = document.querySelector(sel)!;
-    const card = btn.closest("section")!;
-    const cardBg = getComputedStyle(card).backgroundColor;
-    const btnCs = getComputedStyle(btn);
-    return {
-      btnShadow: btnCs.boxShadow,
-      restLuma: compositeToLuma(cardBg),
-      hoverLuma: compositeToLuma(cardBg, btnCs.backgroundColor),
-    };
-  }, rpivBtnSel);
+  const rpivPreHover = await measureHoverSurface(
+    page,
+    '[data-card-kind="plugin-rpiv-todo"] button[aria-expanded]',
+    "section",
+  );
   expect(
     rpivPreHover.hoverLuma,
     `${theme.name}:real TodoBanner lightens on hover without t3-composer`,
@@ -1401,19 +1327,14 @@ async function assertRealBannersWithoutT3(page: Page, theme: ThemeSpec): Promise
 async function assertThemeBannerContract(
   page: Page,
   theme: ThemeSpec,
-  tailwindCss: string,
-  controlsCss: string,
-  pluginStylesheetsCss: string,
-  bodyMarkup: string,
+  renderFixture: (theme: ThemeSpec) => string,
   taggerScript: string,
 ): Promise<void> {
   // Exercise the OPPOSITE OS color scheme (bb Dark on light OS, bb Light on dark OS)
   // so any plugin class relying on Tailwind's `dark:` (@media prefers-color-scheme)
   // instead of bb's `.dark` class fails immediately.
   await page.emulateMedia({ colorScheme: theme.htmlClass === "dark" ? "light" : "dark" });
-  await page.setContent(
-    buildBannerFixtureHtml(theme, tailwindCss, controlsCss, pluginStylesheetsCss, bodyMarkup),
-  );
+  await page.setContent(renderFixture(theme));
 
   await assertRealBannersWithoutT3(page, theme);
   // Control: without t3-composer, bb's pulse and spin both run.
@@ -1423,15 +1344,7 @@ async function assertThemeBannerContract(
   });
 
   // Mount the REAL t3-composer prompt-stack tagger + stylesheet.
-  await page.addScriptTag({ content: taggerScript });
-  await page.evaluate(() => {
-    const mount = (
-      window as unknown as {
-        __mountPromptStackBannerStyle: (d: Document, s: AbortSignal) => () => void;
-      }
-    ).__mountPromptStackBannerStyle;
-    mount(document, new AbortController().signal);
-  });
+  await mountTagger(page, taggerScript);
 
   // t3-composer stops the banner pulse and leaves the spinner turning.
   expect(await readMotionControls(page), `${theme.name} motion controls with t3`).toEqual({
@@ -1675,6 +1588,58 @@ async function assertThemeBannerContract(
   await assertPressContract(page, theme.name);
 }
 
+/** Tags every non-zero-width, enabled button inside `cardSel` with `probeAttr` and returns their ids. */
+function markEnabledButtons(page: Page, cardSel: string, probeAttr: string): Promise<string[]> {
+  return page.evaluate(
+    ({ sel, attr }) => {
+      const out: string[] = [];
+      document.querySelectorAll(`${sel} button`).forEach((btn, i) => {
+        const box = btn.getBoundingClientRect();
+        if (box.width === 0 || (btn as HTMLButtonElement).disabled) return;
+        btn.setAttribute(attr, String(i));
+        out.push(String(i));
+      });
+      return out;
+    },
+    { sel: cardSel, attr: probeAttr },
+  );
+}
+
+/** Composites page ground, card ground, button background, and any press linear-gradient to Rec.709 luma. */
+function readButtonFill(page: Page, probeAttr: string, id: string, cardSel: string) {
+  return page.evaluate(
+    ({ attr, id, cardSel }) => {
+      const btn = document.querySelector(`[${attr}="${id}"]`)!;
+      const cs = getComputedStyle(btn);
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      for (const layer of [
+        getComputedStyle(document.body).backgroundColor,
+        getComputedStyle(btn.closest(cardSel)!).backgroundColor,
+        cs.backgroundColor,
+      ]) {
+        ctx.fillStyle = layer;
+        ctx.fillRect(0, 0, 1, 1);
+      }
+      const press = /^linear-gradient\((.+), \1\)$/.exec(cs.backgroundImage);
+      if (press) {
+        ctx.globalCompositeOperation =
+          cs.backgroundBlendMode === "normal"
+            ? "source-over"
+            : (cs.backgroundBlendMode as GlobalCompositeOperation);
+        ctx.fillStyle = press[1]!;
+        ctx.fillRect(0, 0, 1, 1);
+      }
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return {
+        luma: 0.2126 * r! + 0.7152 * g! + 0.0722 * b!,
+        active: btn.matches(":active"),
+        name: btn.getAttribute("aria-label") || btn.textContent?.trim().slice(0, 24),
+      };
+    },
+    { attr: probeAttr, id, cardSel },
+  );
+}
+
 /**
  * Presses every enabled button in a prompt-stack card with the mouse held
  * down, and compares the fill it paints (card ground, the button's colour,
@@ -1686,57 +1651,17 @@ async function assertPressContract(
   themeName: string,
   cardSel = `[${CARD_ATTR}]`,
 ): Promise<void> {
-  const ids = await page.evaluate((cardSel) => {
-    const out: string[] = [];
-    document.querySelectorAll(`${cardSel} button`).forEach((btn, i) => {
-      const box = btn.getBoundingClientRect();
-      if (box.width === 0 || (btn as HTMLButtonElement).disabled) return;
-      btn.setAttribute("data-press-probe", String(i));
-      out.push(String(i));
-    });
-    return out;
-  }, cardSel);
+  const probeAttr = "data-press-probe";
+  const ids = await markEnabledButtons(page, cardSel, probeAttr);
   expect(ids.length, `${themeName} card buttons to press`).toBeGreaterThan(5);
-  const fill = (id: string) =>
-    page.evaluate(
-      ({ id, cardSel }) => {
-        const btn = document.querySelector(`[data-press-probe="${id}"]`)!;
-        const layers = [
-          getComputedStyle(document.body).backgroundColor,
-          getComputedStyle(btn.closest(cardSel)!).backgroundColor,
-        ];
-        const cs = getComputedStyle(btn);
-        layers.push(cs.backgroundColor);
-        const press = /^linear-gradient\((.+), \1\)$/.exec(cs.backgroundImage);
-        const ctx = document.createElement("canvas").getContext("2d")!;
-        for (const layer of layers) {
-          ctx.fillStyle = layer;
-          ctx.fillRect(0, 0, 1, 1);
-        }
-        if (press) {
-          ctx.globalCompositeOperation =
-            cs.backgroundBlendMode === "normal"
-              ? "source-over"
-              : (cs.backgroundBlendMode as GlobalCompositeOperation);
-          ctx.fillStyle = press[1]!;
-          ctx.fillRect(0, 0, 1, 1);
-        }
-        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-        return {
-          luma: 0.2126 * r! + 0.7152 * g! + 0.0722 * b!,
-          name: btn.getAttribute("aria-label") || btn.textContent?.trim().slice(0, 24),
-        };
-      },
-      { id, cardSel },
-    );
   for (const id of ids) {
-    const target = page.locator(`[data-press-probe="${id}"]`);
+    const target = page.locator(`[${probeAttr}="${id}"]`);
     if (!(await target.isVisible())) continue;
     const box = (await target.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    const hover = await fill(id);
+    const hover = await readButtonFill(page, probeAttr, id, cardSel);
     await page.mouse.down();
-    const pressed = await fill(id);
+    const pressed = await readButtonFill(page, probeAttr, id, cardSel);
     await page.mouse.move(0, 0);
     await page.mouse.up();
     expect(
@@ -1757,59 +1682,17 @@ const PROMPT_STACK_SECTION = "[data-promptbox-shell] > div:first-child section";
  */
 async function assertTouchPressContract(
   page: Page,
+  cdp: CDPSession,
   themeName: string,
   cardSel: string,
 ): Promise<void> {
-  const cdp = await page.context().newCDPSession(page);
-  const ids = await page.evaluate((cardSel) => {
-    const out: string[] = [];
-    document.querySelectorAll(`${cardSel} button`).forEach((btn, i) => {
-      const box = btn.getBoundingClientRect();
-      if (box.width === 0 || (btn as HTMLButtonElement).disabled) return;
-      btn.setAttribute("data-touch-probe", String(i));
-      out.push(String(i));
-    });
-    return out;
-  }, cardSel);
+  const probeAttr = "data-touch-probe";
+  const ids = await markEnabledButtons(page, cardSel, probeAttr);
   expect(ids.length, `${themeName} card buttons to touch`).toBeGreaterThan(5);
-  const fill = (id: string) =>
-    page.evaluate(
-      ({ id, cardSel }) => {
-        const btn = document.querySelector(`[data-touch-probe="${id}"]`)!;
-        const cs = getComputedStyle(btn);
-        const ctx = document.createElement("canvas").getContext("2d")!;
-        for (const layer of [
-          getComputedStyle(document.body).backgroundColor,
-          getComputedStyle(btn.closest(cardSel)!).backgroundColor,
-          cs.backgroundColor,
-        ]) {
-          ctx.fillStyle = layer;
-          ctx.fillRect(0, 0, 1, 1);
-        }
-        const press = /^linear-gradient\((.+), \1\)$/.exec(cs.backgroundImage);
-        if (press) {
-          ctx.globalCompositeOperation =
-            cs.backgroundBlendMode === "normal"
-              ? "source-over"
-              : (cs.backgroundBlendMode as GlobalCompositeOperation);
-          ctx.fillStyle = press[1]!;
-          ctx.fillRect(0, 0, 1, 1);
-        }
-        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-        return {
-          luma: 0.2126 * r! + 0.7152 * g! + 0.0722 * b!,
-          active: btn.matches(":active"),
-          name: btn.getAttribute("aria-label") || btn.textContent?.trim().slice(0, 24),
-        };
-      },
-      { id, cardSel },
-    );
-  const send = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
-    cdp.send("Input.emulateTouchFromMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   let pressedCount = 0;
   const pressedNames: string[] = [];
   for (const id of ids) {
-    const target = page.locator(`[data-touch-probe="${id}"]`);
+    const target = page.locator(`[${probeAttr}="${id}"]`);
     await target.scrollIntoViewIfNeeded();
     if (!(await target.isVisible())) continue;
     const box = (await target.boundingBox())!;
@@ -1822,8 +1705,8 @@ async function assertTouchPressContract(
       { id, x, y },
     );
     if (!reachable) continue;
-    const rest = await fill(id);
-    await send("mousePressed", x, y);
+    const rest = await readButtonFill(page, probeAttr, id, cardSel);
+    await sendTouchEvent(cdp, "mousePressed", x, y);
     await page
       .waitForFunction(
         (id) => document.querySelector(`[data-touch-probe="${id}"]`)!.matches(":active"),
@@ -1831,9 +1714,9 @@ async function assertTouchPressContract(
         { timeout: 1000 },
       )
       .catch(() => {});
-    const pressed = await fill(id);
-    for (let step = 1; step <= 4; step++) await send("mouseMoved", x, y + step * 20);
-    await send("mouseReleased", x, y + 80);
+    const pressed = await readButtonFill(page, probeAttr, id, cardSel);
+    for (let step = 1; step <= 4; step++) await sendTouchEvent(cdp, "mouseMoved", x, y + step * 20);
+    await sendTouchEvent(cdp, "mouseReleased", x, y + 80);
     // A tap that the page holds back from :active leaves only Chrome's sticky
     // hover, which is the kit's hover, not a press.
     if (!pressed.active) continue;
@@ -1849,7 +1732,6 @@ async function assertTouchPressContract(
     pressedNames,
     `${themeName} pressed the phone To-do card's open truncated row`,
   ).toContainEqual(expect.stringMatching(/^#1 Fix the banner press/));
-  await cdp.detach();
 }
 
 describe("prompt-stack banner contract", () => {
@@ -1956,8 +1838,6 @@ describe("prompt-stack banner contract", () => {
             </section>
           </div>`;
     const tailwindCss = await compileRealTailwindCss(bodyMarkup + coarseTodoCard);
-    const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
-    const monokaiCss = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
     // Load every tracked runtime plugin stylesheet (including plugins/monokai/app/*.css)
     // AND every exported content-script bb-DOM CSS constant so any plugin stylesheet
     // styling bb's DOM is exercised against the rendered prompt stack.
@@ -1988,188 +1868,88 @@ describe("prompt-stack banner contract", () => {
       ...injectedBbDomStyles.map(([name, css]) => `/* ${name} */\n${css}`),
     ].join("\n");
     const taggerScript = await bundlePromptStackTagger();
+    const renderFixture = (theme: ThemeSpec) =>
+      buildBannerFixtureHtml(theme, tailwindCss, CONTROLS_CSS, pluginStylesheetsCss, bodyMarkup);
 
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage({ viewport: { width: 900, height: 1100 } });
-      const defaultDarkCss = `
-        .dark {
-          --canvas: oklch(0.195 0 0);
-          --ink: oklch(0.81 0 0);
-          --background: var(--canvas);
-          --foreground: var(--ink);
-          --muted: color-mix(in oklab, var(--ink) 8%, var(--canvas));
-          --muted-foreground: oklch(0.78 0 0);
-          --subtle-foreground: oklch(0.68 0 0);
-          --border: color-mix(in oklch, var(--ink) 19.4%, var(--canvas));
-          --input: color-mix(in oklch, var(--ink) 32.6%, var(--canvas));
-          --popover: var(--canvas);
-          --primary: oklch(0.82 0 0);
-          --primary-foreground: oklch(0.2178 0 0);
-          --ring: var(--primary);
-          --surface-recessed: color-mix(in oklab, var(--ink) 6%, transparent);
-          --surface-raised: color-mix(in oklab, var(--ink) 2.5%, transparent);
-          --surface-raised-solid: color-mix(in oklab, var(--ink) 2.5%, var(--canvas));
-          --surface-selected: color-mix(in oklab, var(--primary) 12%, transparent);
-          --state-hover: color-mix(in oklab, var(--ink) 13.8%, transparent);
-          --state-active: color-mix(in oklab, var(--ink) 22.5%, transparent);
-        }
-      `;
-      const defaultLightCss = `
-            :root {
-              --canvas: oklch(1 0 0);
-              --ink: oklch(0.3211 0 0);
-              --background: var(--canvas);
-              --foreground: var(--ink);
-              --muted: color-mix(in oklab, var(--ink) 6%, var(--canvas));
-              --muted-foreground: oklch(0.44 0 0);
-              --subtle-foreground: oklch(0.5 0 0);
-              --border: color-mix(in oklch, var(--ink) 14%, var(--canvas));
-              --input: color-mix(in oklch, var(--ink) 29.5%, var(--canvas));
-              --popover: var(--canvas);
-              --primary: oklch(0.27 0 0);
-              --primary-foreground: oklch(1 0 0);
-              --ring: var(--primary);
-              --surface-recessed: color-mix(in oklab, var(--ink) 6%, transparent);
-              --surface-raised: color-mix(in oklab, var(--ink) 2.5%, transparent);
-              --surface-raised-solid: color-mix(in oklab, var(--ink) 2.5%, var(--canvas));
-              --surface-selected: color-mix(in oklab, var(--primary) 16%, transparent);
-              --state-hover: color-mix(in oklab, var(--ink) 5.9%, transparent);
-              --state-active: color-mix(in oklab, var(--ink) 11.8%, transparent);
-            }
-          `;
-      const themes: readonly ThemeSpec[] = [
-        {
-          name: "bb-monokai-dark",
-          htmlClass: "dark",
-          themeCss: `${defaultDarkCss}\n${monokaiCss}`,
-        },
-        {
-          name: "default-dark",
-          htmlClass: "dark",
-          themeCss: defaultDarkCss,
-        },
-        {
-          name: "default-light",
-          htmlClass: "",
-          themeCss: defaultLightCss,
-        },
-        {
-          name: "bb-monokai-light",
-          htmlClass: "",
-          themeCss: `${defaultLightCss}\n${monokaiCss}`,
-        },
-      ];
+    const bannerSurfaceVars = `  --surface-recessed: color-mix(in oklab, var(--ink) 6%, transparent);
+  --surface-raised: color-mix(in oklab, var(--ink) 2.5%, transparent);
+  --surface-raised-solid: color-mix(in oklab, var(--ink) 2.5%, var(--canvas));`;
+    const defaultDarkCss =
+      buildBbDarkTokenCss(`  --muted: color-mix(in oklab, var(--ink) 8%, var(--canvas));
+  --subtle-foreground: oklch(0.68 0 0);
+  --border: color-mix(in oklch, var(--ink) 19.4%, var(--canvas));
+  --primary-foreground: oklch(0.2178 0 0);
+${bannerSurfaceVars}
+  --surface-selected: color-mix(in oklab, var(--primary) 12%, transparent);`);
+    const defaultLightCss =
+      buildBbLightTokenCss(`  --muted: color-mix(in oklab, var(--ink) 6%, var(--canvas));
+  --subtle-foreground: oklch(0.5 0 0);
+  --border: color-mix(in oklch, var(--ink) 14%, var(--canvas));
+  --primary-foreground: oklch(1 0 0);
+${bannerSurfaceVars}
+  --surface-selected: color-mix(in oklab, var(--primary) 16%, transparent);`);
+    const themes: readonly ThemeSpec[] = [
+      { name: "bb-monokai-dark", htmlClass: "dark", themeCss: `${defaultDarkCss}\n${MONOKAI_CSS}` },
+      { name: "default-dark", htmlClass: "dark", themeCss: defaultDarkCss },
+      { name: "default-light", htmlClass: "", themeCss: defaultLightCss },
+      { name: "bb-monokai-light", htmlClass: "", themeCss: `${defaultLightCss}\n${MONOKAI_CSS}` },
+    ];
 
-      for (const theme of themes) {
-        await assertThemeBannerContract(
-          page,
-          theme,
-          tailwindCss,
-          controlsCss,
-          pluginStylesheetsCss,
-          bodyMarkup,
-          taggerScript,
-        );
-      }
-
-      // Light Monokai banner presses paint nothing without t3-composer's card
-      // marker either, by mouse and by a finger that sets :active.
+    await withChromiumBrowser(async (browser) => {
       const monokaiLight = themes.find((theme) => theme.name === "bb-monokai-light")!;
-      await page.emulateMedia({ colorScheme: "dark" });
-      await page.setContent(
-        buildBannerFixtureHtml(
-          monokaiLight,
-          tailwindCss,
-          controlsCss,
-          pluginStylesheetsCss,
-          bodyMarkup,
-        ),
-      );
-      await assertPressContract(page, "bb-monokai-light unmarked", PROMPT_STACK_SECTION);
-      for (const tagged of [false, true]) {
-        const coarseCtx = await browser.newContext({
-          viewport: { width: 900, height: 1100 },
-          hasTouch: true,
-          isMobile: true,
-        });
-        const coarsePage = await coarseCtx.newPage();
-        await coarsePage.setContent(
-          buildBannerFixtureHtml(
-            monokaiLight,
-            tailwindCss,
-            controlsCss,
-            pluginStylesheetsCss,
-            bodyMarkup,
-          ),
-        );
-        // Without a viewport meta a mobile page lays out wider and scales, so touch points miss.
-        await coarsePage.evaluate(() =>
-          document.head.insertAdjacentHTML(
-            "afterbegin",
-            '<meta name="viewport" content="width=device-width, initial-scale=1" />',
-          ),
-        );
-        await coarsePage.evaluate((card) => {
-          document
-            .querySelector("[data-promptbox-shell] > div:first-child")!
-            .insertAdjacentHTML("beforeend", card);
-        }, coarseTodoCard);
-        if (tagged) {
-          await coarsePage.addScriptTag({ content: taggerScript });
-          await coarsePage.evaluate(() => {
-            const mount = (
-              window as unknown as {
-                __mountPromptStackBannerStyle: (d: Document, s: AbortSignal) => () => void;
-              }
-            ).__mountPromptStackBannerStyle;
-            mount(document, new AbortController().signal);
-          });
+      await withBrowserPage(browser, { viewport: { width: 900, height: 1100 } }, async (page) => {
+        for (const theme of themes) {
+          await assertThemeBannerContract(page, theme, renderFixture, taggerScript);
         }
-        await assertTouchPressContract(
-          coarsePage,
-          `bb-monokai-light touch${tagged ? "" : " unmarked"}`,
-          tagged ? `[${CARD_ATTR}]` : PROMPT_STACK_SECTION,
+
+        // Light Monokai banner presses paint nothing without t3-composer's card
+        // marker either, by mouse and by a finger that sets :active.
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.setContent(renderFixture(monokaiLight));
+        await assertPressContract(page, "bb-monokai-light unmarked", PROMPT_STACK_SECTION);
+      });
+      for (const tagged of [false, true]) {
+        await withTouchPage(
+          browser,
+          { viewport: { width: 900, height: 1100 } },
+          async (coarsePage, cdp) => {
+            await coarsePage.setContent(renderFixture(monokaiLight));
+            // Without a viewport meta a mobile page lays out wider and scales, so touch points miss.
+            await coarsePage.evaluate(() =>
+              document.head.insertAdjacentHTML(
+                "afterbegin",
+                '<meta name="viewport" content="width=device-width, initial-scale=1" />',
+              ),
+            );
+            await coarsePage.evaluate((card) => {
+              document
+                .querySelector("[data-promptbox-shell] > div:first-child")!
+                .insertAdjacentHTML("beforeend", card);
+            }, coarseTodoCard);
+            if (tagged) await mountTagger(coarsePage, taggerScript);
+            await assertTouchPressContract(
+              coarsePage,
+              cdp,
+              `bb-monokai-light touch${tagged ? "" : " unmarked"}`,
+              tagged ? `[${CARD_ATTR}]` : PROMPT_STACK_SECTION,
+            );
+          },
         );
-        await coarseCtx.close();
       }
 
       // Touch sticky-hover safety: under @media (hover: none), a tapped/sticky-hovered
       // core toggle must stay transparent (never re-exposing core's bg-background/70 wash).
-      const touchCtx = await browser.newContext({
-        viewport: { width: 420, height: 900 },
-        hasTouch: true,
-        isMobile: true,
+      await withTouchPage(browser, { viewport: { width: 420, height: 900 } }, async (touchPage) => {
+        await touchPage.setContent(renderFixture(themes[0]!));
+        await mountTagger(touchPage, taggerScript);
+        await touchPage.locator("#child-threads-toggle").tap();
+        const stickyBg = await touchPage.evaluate(
+          () => getComputedStyle(document.querySelector("#child-threads-toggle")!).backgroundColor,
+        );
+        expect(stickyBg, "touch sticky-hover must not re-expose core bg-background/70").toBe(
+          "rgba(0, 0, 0, 0)",
+        );
       });
-      const touchPage = await touchCtx.newPage();
-      await touchPage.setContent(
-        buildBannerFixtureHtml(
-          themes[0]!,
-          tailwindCss,
-          controlsCss,
-          pluginStylesheetsCss,
-          bodyMarkup,
-        ),
-      );
-      await touchPage.addScriptTag({ content: taggerScript });
-      await touchPage.evaluate(() => {
-        const mount = (
-          window as unknown as {
-            __mountPromptStackBannerStyle: (d: Document, s: AbortSignal) => () => void;
-          }
-        ).__mountPromptStackBannerStyle;
-        mount(document, new AbortController().signal);
-      });
-      await touchPage.locator("#child-threads-toggle").tap();
-      const stickyBg = await touchPage.evaluate(
-        () => getComputedStyle(document.querySelector("#child-threads-toggle")!).backgroundColor,
-      );
-      expect(stickyBg, "touch sticky-hover must not re-expose core bg-background/70").toBe(
-        "rgba(0, 0, 0, 0)",
-      );
-      await touchCtx.close();
-    } finally {
-      await browser.close();
-    }
+    });
   }, 120_000);
 });
