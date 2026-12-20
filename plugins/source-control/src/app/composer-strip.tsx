@@ -31,7 +31,7 @@ import {
   type ShipMode,
 } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { usePullRequestLinks } from "./pr-links.ts";
+import { usePullRequestLinks, useStripLink } from "./pr-links.ts";
 import { cx } from "./format.ts";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
 import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
@@ -394,6 +394,7 @@ export function StripAction({
   const { row, refetch } = useThreadChange(threadId, environment !== null);
   const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   const summary = stripSummary(row, hostHasPR);
+  useStripLink(summary?.pullRequest?.url);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
   const expected = shipTarget(row);
@@ -415,11 +416,12 @@ export function StripAction({
         <StripMarkReady key={threadId} threadId={threadId} summary={summary} />
       </SourceControlTooltips>
     );
-  if (!hostHasPR && summary.pullRequest)
+  if (summary.pullRequest)
     return (
       <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
         <Button asChild variant="ghost" size="xs" className={STRIP_BUTTON}>
           <UrlLink
+            data-sc-strip-pr=""
             href={summary.pullRequest.url}
             aria-label={`Open #${summary.pullRequest.number} on GitHub`}
           >

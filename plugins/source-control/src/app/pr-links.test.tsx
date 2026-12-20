@@ -430,3 +430,10 @@ test("split panes route plain clicks inside a pane to that pane's opener, and fa
   fireEvent.click(markdownLink(PR, containerB));
   expect(paneB.inspection.experimental_panelCalls).toHaveLength(2);
 });
+
+test("the strip style lasts only until the content script stops", () => {
+  const styles = () => document.head.querySelectorAll("style[data-sc-strip-style]");
+  expect(styles()).toHaveLength(1);
+  stop.abort();
+  expect(styles()).toHaveLength(0);
+});

@@ -1596,7 +1596,7 @@ test("the strip leaves Mark ready to bb's own pull request segment when it shows
     { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
   ]);
   const summary = await strip.summary.findByTestId("sc-strip");
-  expect(strip.action.queryByRole("link")).toBeNull();
+  expect(await strip.action.findByRole("link", { name: "Open #482 on GitHub" })).toBeTruthy();
   expect(summary.textContent).toContain("Draft #482");
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
 });
@@ -2232,7 +2232,7 @@ test("a synthetic workspace shows files without offering branch writes", async (
   expect(slot.container.querySelector("[data-host-bound]")).toBeNull();
 });
 
-test("the strip links to the PR only when the host does not already link it", async () => {
+test("the strip links to the PR with or without the host segment", async () => {
   const row = readyToMerge();
   if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
   const own = renderStrip(row);
@@ -2243,5 +2243,7 @@ test("the strip links to the PR only when the host does not already link it", as
     { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
   ]);
   await host.summary.findByTestId("sc-strip");
-  expect(host.action.queryByRole("link")).toBeNull();
+  expect(
+    (await host.action.findByRole("link", { name: "Open #482 on GitHub" })).getAttribute("href"),
+  ).toBe(row.forge.read.value.url);
 });

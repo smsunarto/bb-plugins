@@ -23,6 +23,7 @@ import {
 } from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { mountPullRequestLinks } from "./pr-links.ts";
 import { StripAction, StripSummary } from "./composer-strip.tsx";
 
 const toasts = vi.hoisted(() => [] as string[]);
@@ -41,9 +42,14 @@ const SEGMENTS = [
   { key: "source-control/change", pluginId: "source-control" },
 ];
 
-function row(merged = false): ThreadChange {
+function row(threadId: string): ThreadChange {
   return makeCheckoutChange({
-    pullRequest: merged ? makePullRequest({ state: "merged", isDraft: false }) : null,
+    pullRequest:
+      threadId === "open"
+        ? makePullRequest({ isDraft: false, url: "https://github.com/acme/api/pull/482" })
+        : threadId === "merged"
+          ? makePullRequest({ state: "merged", isDraft: false })
+          : null,
     placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env-1" },
     branch: BRANCH,
     key: makeKey(BRANCH, "acme/api", "scott"),
@@ -88,7 +94,7 @@ const options = {
   pluginId: "source-control",
   rpc: {
     changeForThread: ({ keys }: { keys: string[] }) =>
-      Object.fromEntries(keys.map((key) => [key, row(key === "merged")])),
+      Object.fromEntries(keys.map((key) => [key, row(key)])),
     shipThread: () => ({
       ok: false as const,
       message: "The thread is busy; try again when its turn ends.",
@@ -138,6 +144,8 @@ async function strip() {
 }
 
 /**
+ * Fixture from bb d021dc15, ThreadPromptContextBanner, PluginSlotMount,
+ * PluginThreadContextSegments and PullRequestContextSegment.
  * bb 0.52.0's composer strip row (thread-detail's context segment row) with
  * bb--github-pr-status's Merge action, as the app renders them: segment parts
  * in display:contents wrappers, summaries first, then actions, inside the
@@ -148,8 +156,8 @@ function hostRow(summary: string, action: string, hostPR = true): string {
   <div id="row" class="flex items-center gap-0.5 p-1 text-xs text-muted-foreground" style="min-height:32px">
 ${
   hostPR
-    ? `    <div class="contents"><span class="contents" role="group" aria-label="Pull request">
-      <a class="flex min-h-6 min-w-8 items-center gap-1.5 overflow-hidden rounded px-2 py-1 text-xs"><span class="h-4 w-9"></span></a>
+    ? `    <div data-bb-plugin-root data-bb-plugin="bb--github-pr-status" class="contents"><span class="contents" role="group" aria-label="Pull request">
+      <a href="https://github.com/acme/api/pull/482" class="flex min-h-6 min-w-8 items-center gap-1.5 overflow-hidden rounded px-2 py-1 text-xs"><span class="h-4 w-9"></span></a>
     </span></div>`
     : ""
 }
@@ -163,7 +171,7 @@ ${
     </div></div>`
     : ""
 }
-    <div class="contents">${action}</div>
+    <div data-bb-plugin-root data-bb-plugin="source-control" class="contents">${action}</div>
   </div>
 </div></div>`;
 }
@@ -316,14 +324,19 @@ test("the Steps track spans the free space up to Merge through a resize", async 
     const strip = page.getByTestId("sc-strip");
     for (const width of [960, 390, 728, 960]) {
       await page.setViewportSize({ width, height: 400 });
-      const remaining = await strip.evaluate((button) => {
+      const { remaining, gap, columnGap } = await strip.evaluate((button) => {
         const track = button.getBoundingClientRect();
         const last = Array.from(button.lastElementChild!.children)
           .map((child) => child.getBoundingClientRect())
           .findLast((rect) => rect.width > 0)!;
-        return track.right - last.right - parseFloat(getComputedStyle(button).paddingRight);
+        return {
+          remaining: track.right - last.right - parseFloat(getComputedStyle(button).paddingRight),
+          gap: document.getElementById("merge")!.getBoundingClientRect().left - track.right,
+          columnGap: parseFloat(getComputedStyle(document.getElementById("row")!).columnGap),
+        };
       });
       expect(Math.abs(remaining)).toBeLessThan(1);
+      expect(Math.abs(gap - columnGap)).toBeLessThan(1);
     }
   } finally {
     await page.close();
@@ -360,5 +373,62 @@ test("a merged summary lightens on hover and keeps the same paint on press", asy
     await page.close();
     slot.unmount();
     cleanup();
+  }
+});
+
+test("the strip hides only a matching PR in its own row and leaves Merge visible", async () => {
+  const stop = new AbortController();
+  mountPullRequestLinks(document, stop.signal);
+  const open = { ...props, threadId: "open", segments: SEGMENTS };
+  const summary = renderSlot(
+    { component: StripSummary as unknown as ComponentType<Props> },
+    open,
+    options,
+  );
+  const action = renderSlot(
+    { component: StripAction as unknown as ComponentType<Props> },
+    open,
+    options,
+  );
+  const page = await browser.newPage({ viewport: { width: 390, height: 400 } });
+  try {
+    await summary.findByTestId("sc-strip");
+    await action.findByRole("link", { name: "Open #482 on GitHub" });
+    const style = document.head.querySelector("[data-sc-strip-style]")!;
+    const row = hostRow(summary.container.innerHTML, action.container.innerHTML);
+    await page.setContent(
+      `<style>${css}${await compileCss(row)}${style.textContent}</style>${row}${hostRow(markup.knownSummary, markup.knownPr)}`,
+    );
+    const links = page.locator('[data-bb-plugin="bb--github-pr-status"] a');
+    expect(await links.count()).toBe(2);
+    const host = links.first();
+    expect(await host.isVisible()).toBe(false);
+    expect(await links.last().isVisible()).toBe(true);
+    expect(await page.getByText("View PR").isVisible()).toBe(true);
+    expect(await page.locator("#merge-group").first().isVisible()).toBe(true);
+    expect(
+      await page
+        .locator("#row")
+        .first()
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0);
+
+    for (const url of [
+      "https://github.com/acme/api/pull/483",
+      "https://github.com/acme/web/pull/482",
+    ]) {
+      await host.evaluate((el, href) => el.setAttribute("href", href), url);
+      expect(await host.isVisible()).toBe(true);
+    }
+    await host.evaluate((el) => el.setAttribute("href", "https://github.com/acme/api/pull/482"));
+    expect(await host.isVisible()).toBe(false);
+    await page.getByText("View PR").evaluate((el) => el.remove());
+    expect(await host.isVisible()).toBe(true);
+    action.unmount();
+    expect(style.textContent).toBe("");
+  } finally {
+    stop.abort();
+    cleanup();
+    await page.close();
   }
 });

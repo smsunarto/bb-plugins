@@ -30,7 +30,7 @@ import {
 } from "@bb-plugins/review-request";
 import { useBbContext, type ExperimentalThreadContextSegmentInput } from "@get-bb/plugin-sdk/app";
 import { useLayoutEffect } from "react";
-import { parsePrLink, prLookup } from "../core/watch.ts";
+import { parsePrLink, prLookup, prUrl } from "../core/watch.ts";
 import {
   knownPullRequest,
   onKnownPullRequestsChange,
@@ -156,8 +156,20 @@ function openerForAnchor(anchor: Element): Opener | null {
 export function mountPullRequestLinks(document: Document, signal: AbortSignal): () => void {
   const view = document.defaultView;
   if (!view || signal.aborted) return () => {};
+  // The segment API cannot suppress another plugin's summary. Hide only
+  // the duplicate link in a row where our own View PR is mounted.
+  const style = document.createElement("style");
+  style.setAttribute("data-sc-strip-style", "");
+  const updateStyle = () => {
+    style.textContent = [...new Set(stripLinks.values())].map(stripLinkCss).join("\n");
+  };
+  updateStyle();
+  refreshStripStyle = updateStyle;
+  document.head.append(style);
   const stop = new AbortController();
   const stopAll = () => {
+    if (refreshStripStyle === updateStyle) refreshStripStyle = null;
+    style.remove();
     const changed = availabilityChanged;
     availabilityChanged = null;
     stop.abort();
@@ -191,4 +203,37 @@ export function mountPullRequestLinks(document: Document, signal: AbortSignal): 
     signal.removeEventListener("abort", stopAll);
     stopAll();
   };
+}
+
+// Slots and the content script can mount in either order. Each mounted
+// action owns its entry, even when two panes have the same PR.
+const stripLinks = new Map<symbol, string>();
+let refreshStripStyle: (() => void) | null = null;
+
+export function useStripLink(url: string | undefined): void {
+  useLayoutEffect(() => {
+    // Interpolate only canonical GitHub URLs built from validated name
+    // segments and an integer. Other URLs leave bb's link untouched.
+    const ref = url && parsePrLink(url);
+    if (!ref || prUrl(ref) !== url) return;
+    const id = Symbol();
+    stripLinks.set(id, url);
+    refreshStripStyle?.();
+    return () => {
+      stripLinks.delete(id);
+      refreshStripStyle?.();
+    };
+  }, [url]);
+}
+
+// A reused branch may have a newer PR in bb. Require both anchors in
+// this row to match the same URL, even if another pane has the newer PR.
+function stripLinkCss(url: string): string {
+  const href = `[href="${url}"]`;
+  return `
+    div:has(> [data-bb-plugin="source-control"] [data-sc-strip-pr]${href})
+      > [data-bb-plugin="bb--github-pr-status"] > [role="group"] > a${href} {
+      display: none;
+    }
+  `;
 }
