@@ -39,6 +39,7 @@ import {
   useVcsActions,
 } from "./branch-actions.tsx";
 import { FindingsCard } from "./findings-card.tsx";
+import { PullRequestLink } from "./open-pull-request.tsx";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { cx, plural, shortRef } from "./format.ts";
@@ -758,7 +759,7 @@ function headerNote(
   const notes: string[] = [];
   if (forge.problem) notes.push(describeProblem(forge.problem));
   else if (pr === undefined && onGitHub) notes.push("Reading the pull request…");
-  else if (pr && branch && forgeIsBehind(branch, pr)) notes.push("GitHub has an older head.");
+  else if (pr && branch && forgeIsBehind(branch, pr)) notes.push("Older head on GitHub");
   if (branch?.remote && (branch.ahead > 0 || branch.behind > 0))
     notes.push(
       [
@@ -768,32 +769,37 @@ function headerNote(
         .filter(Boolean)
         .join(" · "),
     );
-  return notes.length > 0 ? notes.join(" ") : null;
+  return notes.length > 0 ? notes.join(" · ") : null;
 }
 
-/** Under the title: the branch (when the title is the pull request's), counts, size, and read state. */
+/** Under the title: the branch (when the title is the pull request's), counts and size. */
 function LocalLine({
+  threadId,
   name,
   pr,
   branch,
   uncommitted,
-  readState,
 }: {
+  threadId: string;
   name: string | null;
   pr: ForgeValue | undefined;
   branch: Branch | null;
   uncommitted: number;
-  readState: ReactNode;
 }) {
   return (
     <span
-      className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4"
+      className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs leading-4 @2xl:col-span-2"
       data-testid="sc-local-line"
     >
       {/* With no pull request the title is the branch: the line does not repeat it. */}
       {!name ? (
         <>
-          <span className="text-muted-foreground">This thread has no branch of its own here</span>
+          <span
+            title="This thread has no branch of its own here"
+            className="truncate text-muted-foreground"
+          >
+            This thread has no branch of its own here
+          </span>
           <span className="whitespace-nowrap text-muted-foreground">
             {headerCounts(pr, branch)}
           </span>
@@ -804,6 +810,15 @@ function LocalLine({
             {name}
           </span>
           <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+            ·{" "}
+            <PullRequestLink
+              threadId={threadId}
+              href={pr.url}
+              title={`Open review for #${pr.number}`}
+              className="hover:text-foreground pointer-coarse:inline-flex pointer-coarse:size-11 pointer-coarse:items-center pointer-coarse:justify-center"
+            >
+              #{pr.number}
+            </PullRequestLink>{" "}
             · {headerCounts(pr, branch)}
           </span>
         </span>
@@ -819,18 +834,13 @@ function LocalLine({
       {!pr && uncommitted > 0 ? (
         <span className="whitespace-nowrap text-muted-foreground">{uncommitted} uncommitted</span>
       ) : null}
-      {readState ? (
-        <span className="shrink-0 text-muted-foreground" data-testid="sc-read-state">
-          {readState}
-        </span>
-      ) : null}
     </span>
   );
 }
 
 function headerCounts(pr: ForgeValue | undefined, branch: Branch | null): string {
   const commits = pr ? pr.commits : branch ? branch.commits.length + branch.moreCommits : 0;
-  return [pr ? `#${pr.number}` : null, plural(commits, "commit")].filter(Boolean).join(" · ");
+  return plural(commits, "commit");
 }
 
 /** Target behind count and Pull action, placed beside the thread's branch. */
@@ -847,8 +857,14 @@ function TargetPull({
   return (
     <>
       {target.behind > 0 ? (
-        <span className="min-w-0 truncate text-xs leading-5 text-warning" data-testid="sc-behind">
-          {shortRef(target.ref)} has {plural(target.behind, "new commit")}
+        <span
+          title={`${shortRef(target.ref)} has ${plural(target.behind, "new commit")}`}
+          className="ms-auto min-w-0 truncate text-xs leading-5 text-warning"
+          data-testid="sc-behind"
+        >
+          {shortRef(target.ref)}{" "}
+          <span className="@max-sm:hidden">has {plural(target.behind, "new commit")}</span>
+          <span className="@sm:hidden">+{target.behind}</span>
         </span>
       ) : null}
       {readOnly ? null : (
@@ -888,7 +904,7 @@ function HeaderActions({
   const pulls = target !== null && (!row.readOnly || target.behind > 0);
   if (!pr && !reviewKey && !pulls) return null;
   return (
-    <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+    <div className="order-last flex min-w-0 items-center gap-1.5 @2xl:order-none @2xl:max-w-96">
       {reviewKey ? (
         <OpenReviewButton
           threadId={threadId}
@@ -904,6 +920,29 @@ function HeaderActions({
         />
       ) : null}
       <TargetPull target={target} readOnly={row.readOnly} vcs={vcs} />
+    </div>
+  );
+}
+
+function HeaderStatus({ row }: { row: CheckoutChange }) {
+  const chips = useMemo(() => {
+    const summary = summarize(row);
+    // The pull request chip and branch card already show unpushed/local state here.
+    return summary
+      ? attentionChips(summary).filter(
+          (chip) => chip.id !== "local" && chip.id !== "merged" && chip.id !== "closed",
+        )
+      : [];
+  }, [row]);
+  // An open PR can acquire its first check on any refresh.
+  if (!chips.length && row.forge.read?.value?.state !== "open") return null;
+  return (
+    <div
+      title={chips.map((chip) => chip.label).join(" · ")}
+      data-testid="sc-status-row"
+      className="min-h-5 min-w-0 [&>ul]:flex-nowrap"
+    >
+      <Chips chips={chips} />
     </div>
   );
 }
@@ -932,11 +971,6 @@ function ThisThread({
 }) {
   const pr = forge.read?.value;
   const name = branch?.name ?? branchName;
-  const chips = useMemo(() => {
-    const summary = summarize(row);
-    // The pull request chip and branch card already show unpushed/local state here.
-    return summary ? attentionChips(summary).filter((chip) => chip.id !== "local") : [];
-  }, [row]);
   // The repository's own default branch is a local Change: GitHub has no pull request to read for it.
   const onGitHub = workspace.github !== null && row.key?.startsWith("gh:") === true;
   const draft = usePullRequestActions(threadId, pr ?? null);
@@ -949,34 +983,41 @@ function ThisThread({
       className="flex min-w-0 flex-col gap-2"
       aria-label="This thread"
     >
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2">
-            <PullRequestChip forge={pr} onGitHub={onGitHub} draft={draft} />
+      <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-1.5 @2xl:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex min-w-0 items-center gap-2">
+          <PullRequestChip forge={pr} onGitHub={onGitHub} draft={draft} />
+          <span
+            // One line, ending in an ellipsis; the title attribute holds the full name.
+            className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
+            data-testid="sc-title"
+            title={pr ? pr.title : (name ?? undefined)}
+          >
+            {pr ? pr.title : name ? <span translate="no">{name}</span> : "No branch"}
+          </span>
+          {/* The title can shorten while the snapshot is visible without moving the actions. */}
+          {readState ? (
             <span
-              // One line, ending in an ellipsis; the title attribute holds the full name.
-              className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
-              data-testid="sc-title"
-              title={pr ? pr.title : (name ?? undefined)}
+              className="shrink-0 whitespace-nowrap text-xs leading-4 text-muted-foreground"
+              data-testid="sc-read-state"
             >
-              {pr ? pr.title : name ? <span translate="no">{name}</span> : "No branch"}
+              {readState}
             </span>
-          </div>
-          <HeaderActions
-            threadId={threadId}
-            row={row}
-            branch={branch}
-            pr={pr}
-            target={workspace.target}
-            vcs={vcs}
-          />
+          ) : null}
         </div>
+        <HeaderActions
+          threadId={threadId}
+          row={row}
+          branch={branch}
+          pr={pr}
+          target={workspace.target}
+          vcs={vcs}
+        />
         <LocalLine
+          threadId={threadId}
           name={name}
           pr={pr}
           branch={branch}
           uncommitted={uncommitted}
-          readState={readState}
         />
       </div>
       {draft.message ? (
@@ -988,10 +1029,11 @@ function ThisThread({
           {draft.message}
         </output>
       ) : null}
-      <Chips chips={chips} />
+      <HeaderStatus row={row} />
       {note ? (
         <span
-          className="text-xs leading-4 break-words text-muted-foreground"
+          title={note}
+          className="truncate text-xs leading-4 text-muted-foreground"
           data-testid="sc-forge-line"
         >
           {note}

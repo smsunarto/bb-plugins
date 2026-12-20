@@ -230,6 +230,9 @@ test("offline keeps the last read and says which host is not answering", async (
     "studio-mac is not answering",
   );
   expect(slot.getByText("Route gh through the checkout host")).toBeTruthy();
+  const metadata = slot.getByTestId("sc-local-line");
+  expect(metadata.querySelector("[title='scott/route-gh']")).toBeTruthy();
+  expect(metadata.contains(slot.getByTestId("sc-read-state"))).toBe(false);
   expect(slot.getByTestId("sc-read-state").textContent).toBe("Read 12 min ago");
 });
 
@@ -534,6 +537,29 @@ test("the tab's Open review opens the thread's Change when it has a pull request
   ]);
 });
 
+test("the tab shows checks and conflicts once, with branch actions still available", async () => {
+  const row = stacked();
+  if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+  row.forge.read.value = {
+    ...row.forge.read.value,
+    isDraft: false,
+    mergeable: "conflicting",
+    checks: { passed: 4, failed: 0, pending: 0 },
+  };
+  const { slot, of } = renderRow(row);
+  expect((await slot.findByTestId("sc-chips")).textContent).toBe("Conflicts with mainPassed");
+  expect(slot.getAllByText("Passed")).toHaveLength(1);
+  expect(slot.getAllByText("#482")).toHaveLength(1);
+  expect(slot.getByRole("button", { name: "Merge #482" })).toBeTruthy();
+  const menu = slot.getByRole("button", { name: "More actions for scott/forge-host" });
+  fireEvent.keyDown(menu, { key: "Enter" });
+  expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+  const remove = screen.getByRole("menuitem", { name: "Delete" });
+  fireEvent.keyDown(remove, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(of("vcsAction")).toHaveLength(0);
+});
+
 test("stack cards draw each branch and its commits", async () => {
   const { slot } = renderRow(stacked());
   const branches = await slot.findAllByTestId("sc-branch");
@@ -544,19 +570,45 @@ test("stack cards draw each branch and its commits", async () => {
   expect(slot.getByText("Stack · 2 branches")).toBeTruthy();
   expect(branches[0]!.textContent).toContain("Route server reads to the owning host");
   expect(branches[0]!.textContent).toContain("Share one pull request schema");
-  expect(branches[0]!.textContent).toContain("#482 Draft");
+  expect(branches[0]!.textContent).not.toMatch(/#482|Draft|Running/);
   expect(branches[1]!.textContent).toContain("Add the core schema");
   expect(branches[1]!.textContent).toContain("#481");
-  expect(slot.getByTestId("sc-behind").textContent).toBe("main has 2 new commits");
+  expect(slot.getByTestId("sc-behind").title).toBe("main has 2 new commits");
   expect(slot.queryByText(/Stack is based on/)).toBeNull();
 });
 
-test("the branch's pull request pill opens its review beside the thread, not GitHub", async () => {
+test("the header’s pull request number opens its review beside the thread, not GitHub", async () => {
   const { slot } = renderRow(stacked(), {}, { openTab: () => true });
-  fireEvent.click(await slot.findByRole("link", { name: "#482 Draft" }));
+  fireEvent.click(await slot.findByRole("link", { name: "#482" }));
   expect(slot.inspection.experimental_panelCalls).toMatchObject([
     { method: "openTab", options: { params: { pr: "smsunarto/bb-plugins#482" } } },
   ]);
+});
+
+test.each([0, 1])("open PR reserves the status row with %i checks pending", async (pending) => {
+  const row = stacked();
+  if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+  row.forge.read.value = {
+    ...row.forge.read.value,
+    isDraft: false,
+    mergeable: "mergeable",
+    reviewDecision: null,
+    checks: { failed: 0, passed: 0, pending },
+  };
+  const { slot } = renderRow(row);
+  const status = await slot.findByTestId("sc-status-row");
+  expect(status.textContent).toBe(pending ? "1 check running" : "");
+});
+
+test("Push exposes progress until the write settles", async () => {
+  const answer = deferred<{ status: "done" }>();
+  const { slot } = renderRow(stacked(), { vcsAction: () => answer.promise });
+  const push = await slot.findByRole("button", { name: "Push scott/forge-host" });
+  fireEvent.click(push);
+  await waitFor(() => expect(push.getAttribute("aria-busy")).toBe("true"));
+  expect(push.hasAttribute("disabled")).toBe(true);
+  await act(async () => answer.resolve({ status: "done" }));
+  await waitFor(() => expect(push.getAttribute("aria-busy")).toBe("false"));
 });
 
 test("Push names the head and target the reader saw", async () => {
@@ -615,9 +667,11 @@ test("Delete asks first, sends nothing until confirmed, then asks again about un
         ? { status: "confirm" as const, risk, loss: null }
         : { status: "done" as const },
   });
-  await act(async () =>
-    (await slot.findByRole("button", { name: "Delete scott/forge-host" })).click(),
+  fireEvent.keyDown(
+    await slot.findByRole("button", { name: "More actions for scott/forge-host" }),
+    { key: "Enter" },
   );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
   expect(await slot.findByText(/The remote branch and any PR stay/)).toBeTruthy();
   expect(of("vcsAction")).toHaveLength(0);
   await act(async () => slot.getByRole("button", { name: "Delete" }).click());
@@ -639,9 +693,11 @@ test("Rename asks for a valid new name, then renames pinned to the head the read
   const { slot, of } = renderRow(stacked(), {
     vcsAction: () => ({ status: "conflict" as const, detail: "scott/forge-host moved." }),
   });
-  await act(async () =>
-    (await slot.findByRole("button", { name: "Rename scott/forge-host" })).click(),
+  fireEvent.keyDown(
+    await slot.findByRole("button", { name: "More actions for scott/forge-host" }),
+    { key: "Enter" },
   );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
   const field = (await slot.findByRole("textbox", {
     name: "New name for scott/forge-host",
   })) as HTMLInputElement;
@@ -668,9 +724,11 @@ test("Rename asks for a valid new name, then renames pinned to the head the read
 
 test("Rename of a pushed plain-git branch says its remote branch and pull request keep the old name (BBP-198)", async () => {
   const { slot } = renderRow(plainGit());
-  await act(async () =>
-    (await slot.findByRole("button", { name: "Rename scott/forge-host" })).click(),
+  fireEvent.keyDown(
+    await slot.findByRole("button", { name: "More actions for scott/forge-host" }),
+    { key: "Enter" },
   );
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
   expect(
     await slot.findByText(
       /The remote branch and its pull request keep the old name: the next push publishes the new name as a branch of its own\./,
@@ -2054,7 +2112,7 @@ test("with the host offline, every host-bound control is off and says why", asyn
   await online.slot.findAllByTestId("sc-branch");
   const drawn = kinds(document);
   // Every host-bound control but Create PR, which the fixture's branches do not offer.
-  expect(new Set(drawn)).toEqual(new Set(["pull", "commit", "push", "rename", "delete"]));
+  expect(new Set(drawn)).toEqual(new Set(["pull", "commit", "push", "branch-menu"]));
   cleanup();
   const row = stacked();
   if (row.state !== "checkout") throw new Error("fixture");

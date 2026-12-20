@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { makeBranch, makePullRequest } from "../../test/builders.ts";
@@ -148,7 +148,10 @@ test("BranchActions refreshes Delete confirmation when head moves and keeps Conf
     },
   );
 
-  fireEvent.click(slot.getByRole("button", { name: "Delete scott/work" }));
+  fireEvent.keyDown(slot.getByRole("button", { name: "More actions for scott/work" }), {
+    key: "Enter",
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
   expect(slot.getByText(/Delete /)).toBeTruthy();
 
   // Branch head moves while Delete confirm is open -> prompts to review updated branch.
@@ -312,15 +315,18 @@ test("StackLane gates lower branches in a plain-git stack to Push/Force push onl
   expect(cards).toHaveLength(3);
 
   // Top checked-out branch keeps Rename/Delete, hides Land.
-  expect(within(cards[0]!).getByRole("button", { name: "Rename scott/review" })).toBeTruthy();
-  expect(within(cards[0]!).getByRole("button", { name: "Delete scott/review" })).toBeTruthy();
+  expect(
+    within(cards[0]!).getByRole("button", { name: "More actions for scott/review" }),
+  ).toBeTruthy();
+
   expect(within(cards[0]!).queryByRole("button", { name: "Land scott/review" })).toBeNull();
 
   // Lower ahead branch shows cached Draft PR chip + Push only (no Land/Rename/Delete/Create PR/Merge).
   expect(within(cards[1]!).getByText("#1243 Draft")).toBeTruthy();
   const pushMid = within(cards[1]!).getByRole("button", { name: "Push scott/mid" });
-  expect(within(cards[1]!).queryByRole("button", { name: "Rename scott/mid" })).toBeNull();
-  expect(within(cards[1]!).queryByRole("button", { name: "Delete scott/mid" })).toBeNull();
+  expect(
+    within(cards[1]!).queryByRole("button", { name: "More actions for scott/mid" }),
+  ).toBeNull();
   expect(within(cards[1]!).queryByRole("button", { name: "Land scott/mid" })).toBeNull();
   expect(within(cards[1]!).queryByRole("button", { name: /Create PR/ })).toBeNull();
   expect(within(cards[1]!).queryByRole("button", { name: /Merge/ })).toBeNull();
@@ -328,8 +334,7 @@ test("StackLane gates lower branches in a plain-git stack to Push/Force push onl
   // Lower pushed branch shows cached Open PR chip, hides Merge/Rename/Delete/Land/Push (no action buttons at all).
   expect(within(cards[2]!).getByText("#1242 Open")).toBeTruthy();
   expect(within(cards[2]!).queryByRole("button", { name: /Push/ })).toBeNull();
-  expect(within(cards[2]!).queryByRole("button", { name: /Rename/ })).toBeNull();
-  expect(within(cards[2]!).queryByRole("button", { name: /Delete/ })).toBeNull();
+  expect(within(cards[2]!).queryByRole("button", { name: /More actions/ })).toBeNull();
   expect(within(cards[2]!).queryByRole("button", { name: /Land/ })).toBeNull();
   expect(within(cards[2]!).queryByRole("button", { name: /Merge/ })).toBeNull();
 

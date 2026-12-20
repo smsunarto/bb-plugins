@@ -397,11 +397,11 @@ function ChangesCard({
       <section className={CARD} aria-label={title} data-testid={testId}>
         <header
           className={cx(
-            "flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2",
+            "flex min-h-10 min-w-0 items-center gap-2 px-3 py-2",
             attention && !empty && "bg-warning/12",
           )}
         >
-          <CollapsibleTrigger className="flex min-h-6 min-w-0 flex-[1_1_11rem] cursor-pointer max-md:pointer-coarse:min-h-11 items-center gap-2 rounded-sm text-start focus-visible:-outline-offset-2 disabled:cursor-default">
+          <CollapsibleTrigger className="flex min-h-6 min-w-0 flex-1 cursor-pointer max-md:pointer-coarse:min-h-11 items-center gap-2 rounded-sm text-start focus-visible:-outline-offset-2 disabled:cursor-default">
             <Icon
               name="ChevronDown"
               className={cx(
@@ -411,13 +411,19 @@ function ChangesCard({
               )}
               aria-hidden
             />
-            <span className="truncate text-[13px] leading-5 font-semibold text-foreground">
+            <span
+              title={empty ? `No ${title.toLowerCase()}` : title}
+              className="truncate text-[13px] leading-5 font-semibold text-foreground"
+            >
               {empty ? `No ${title.toLowerCase()}` : title}
             </span>
             {empty ? null : <Badge variant="count">{count}</Badge>}
           </CollapsibleTrigger>
           {conflicted > 0 ? (
-            <span className="shrink-0 text-[11px] leading-4 text-destructive">
+            <span
+              title={`${plural(conflicted, "file")} with conflict markers`}
+              className="max-w-1/2 truncate text-[11px] leading-4 text-destructive"
+            >
               {plural(conflicted, "file")} with conflict markers
             </span>
           ) : null}
@@ -552,8 +558,8 @@ function CardHeader({
   trailing: ReactNode;
 }) {
   return (
-    <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
-      <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-2">
+    <header className="flex min-w-0 items-center gap-2 px-3 py-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         {/* The square's centre sits on the commit rail's axis below it. */}
         <span
           className={cx(
@@ -675,11 +681,19 @@ function BranchCardActions({
   return <BranchActions branch={branch} prAction={prAction} pushOnly={pushOnly} {...props} />;
 }
 
+function showBranchStatus(status: BranchStatus, forge: ForgeValue | undefined, own: boolean) {
+  if (!BRANCH_LOOK[status].label) return false;
+  if (status !== "conflicted") return !forge;
+  // The header shows local conflicts except when a terminal PR takes precedence.
+  return !own || forge?.state === "merged" || forge?.state === "closed";
+}
+
 const BranchCard = memo(function BranchCard({
   threadId,
   reviewKey,
   branch,
   forge,
+  own,
   last,
   landable,
   pushOnly,
@@ -700,6 +714,7 @@ const BranchCard = memo(function BranchCard({
   branch: Branch;
   /** The pull request for this branch, from the thread's forge facet or cached stack forges. */
   forge: ForgeValue | undefined;
+  own: boolean;
   /** The bottom branch of its stack: its last segment runs on to the base. */
   last: boolean;
   /** Whether Land is offered on this branch card. */
@@ -721,7 +736,6 @@ const BranchCard = memo(function BranchCard({
 }) {
   const look = BRANCH_LOOK[branch.status];
   const upstream = branch.upstreamCommits;
-  const showStatusBadge = Boolean(look.label) && (!forge || branch.status === "conflicted");
   return (
     <article className={CARD} aria-label={`Branch ${branch.name}`} data-testid="sc-branch">
       <CardHeader
@@ -730,12 +744,14 @@ const BranchCard = memo(function BranchCard({
         name={branch.name}
         trailing={
           <>
-            {showStatusBadge ? (
+            {showBranchStatus(branch.status, forge, own) ? (
               <Badge variant={branch.status === "conflicted" ? "destructive" : "outline"}>
                 {look.label}
               </Badge>
             ) : null}
-            <ReviewChips threadId={threadId} branch={branch} forge={forge} />
+            {own && forge ? null : (
+              <ReviewChips threadId={threadId} branch={branch} forge={forge} />
+            )}
           </>
         }
       />
@@ -899,6 +915,7 @@ export const StackLane = memo(function StackLane({
                 threadId={threadId}
                 reviewKey={keyOf(branch)}
                 branch={branch}
+                own={branch.name === threadBranch}
                 forge={cardForge}
                 last={last}
                 landable={landable}

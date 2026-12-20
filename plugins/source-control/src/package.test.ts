@@ -41,8 +41,9 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
   const exempt: Record<string, readonly string[]> = {
     // Shared app test harness.
     "test/review-harness.ts": ["@get-bb/plugin-sdk/testing/app"],
-    // Root dev tools: lays the strip out in Chromium with compiled Tailwind.
+    // Root dev tools: measure layout in Chromium with compiled Tailwind.
     "src/app/composer-strip-layout.test.tsx": ["playwright", "tailwindcss"],
+    "src/app/changes-tab-layout.test.tsx": ["playwright", "tailwindcss"],
   };
   const violations = scan.violations.filter(
     (entry) =>
