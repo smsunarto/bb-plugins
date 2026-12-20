@@ -1179,7 +1179,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           <ReportPreview captainId={captainId} evidence={card.item.evidence} />
         )}
       </div>
-      <div data-captain-footer="" className={footerLayout(card.item, deck)}>
+      <div data-captain-footer="" className={footerLayout(card.item, deck !== null)}>
         <QueueAskFooter model={card} recordAnswer={recordAnswer} focusReturnRef={focusReturnRef} />
       </div>
     </div>
