@@ -2466,7 +2466,7 @@ function askActions(
       {
         label: PLAN_HOLD,
         run: () => ctx.answer(item.id, PLAN_HOLD),
-        tooltip: `Hold — the plan waits; nothing starts (${ctx.requestChanges ? 3 : 2})`,
+        tooltip: "Hold — the plan waits; nothing starts",
       },
     ];
   }

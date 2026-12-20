@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, fireEvent, waitFor, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, waitFor, screen, within } from "@testing-library/react";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
 import * as A from "../../test/app-fixtures.ts";
 const { banner, app, overview } = await A.loadCaptainSlots();
+const { ActionButton, itemActions } = await import("./banner.tsx");
 const { ui: U, makeAsk } = A;
 const plan = makeAsk({
   askKind: "plan",
@@ -22,9 +23,6 @@ async function mount() {
   act(() => card.focus());
   return { ...view, card };
 }
-function clickButton(root: HTMLElement, name: string) {
-  fireEvent.click(within(root).getByRole("button", { name }));
-}
 function snooze(card: HTMLElement) {
   const trigger = within(card).getByRole("button", { name: "Remind me later" });
   act(() => trigger.focus());
@@ -33,6 +31,52 @@ function snooze(card: HTMLElement) {
     screen.getAllByRole("menuitem").find((item) => item.textContent?.startsWith("In 1 hour"))!,
   );
 }
+function checkPlanTitles(root: HTMLElement) {
+  for (const button of within(root).getAllByRole("button"))
+    expect(button.title).not.toMatch(/ \([1-9]\)$/u);
+  expect(U.btn(root, "Hold").title).toBe("Hold — the plan waits; nothing starts");
+}
+
+test.each(["banner", "deck"])("%s plan buttons omit numeric key hints", async (surface) => {
+  const root = surface === "deck" ? (await open()).deck : (await mount()).card;
+  for (const name of ["Approve", "Request changes", "Hold"])
+    expect(U.btn(root, name).title).toContain(name);
+  checkPlanTitles(root);
+});
+
+// Both surfaces supply a revision handler. Exercise the shared buttons without one too.
+test("plan buttons omit numeric key hints when Request changes is unavailable", () => {
+  const actions = itemActions(plan, {
+    answer: vi.fn(),
+    fail: vi.fn(),
+    navigate: { openUrl: vi.fn() } as never,
+    sdk: {} as never,
+  });
+  const { container } = render(
+    <>
+      {actions.map((action) => (
+        <ActionButton key={action.label} action={action} bannerKind="plan" />
+      ))}
+    </>,
+  );
+  U.noBtns(container, "Request changes");
+  expect(U.btn(container, "Approve").title).toContain("Approve");
+  checkPlanTitles(container);
+});
+
+test.each(["banner", "deck"])("%s leaves Undo available after z", async (surface) => {
+  const root = surface === "deck" ? (await open()).deck : (await mount()).card;
+  U.clickBtn(root, "Dismiss");
+  U.hasText(root, "Second", "Undo");
+  act(() => root.focus());
+  U.focused(root);
+  expect(U.key(root, "z")).toBe(true);
+  U.hasText(root, "Second", "Undo");
+  U.clickBtn(root, "Undo");
+  U.hasText(root, "Rollout");
+  U.noBtns(root, "Undo");
+});
+
 test.each(["banner", "deck"])("%s ignores former triage keys", async (surface) => {
   const view = surface === "deck" ? await open() : await mount();
   const root = "deck" in view ? (view.deck as HTMLElement) : view.card;
@@ -90,9 +134,9 @@ test("navigation retains keyboard focus across changing action sets and persiste
   const { card, slot } = await mount();
   const approve = U.btn(slot, "Approve");
   act(() => approve.focus());
-  clickButton(card, "Next item");
+  U.clickBtn(card, "Next item");
   U.focused(card);
-  clickButton(card, "Previous item");
+  U.clickBtn(card, "Previous item");
   U.hasText(card, "Rollout");
   const next = U.btn(slot, "Next item");
   act(() => next.focus());
@@ -183,12 +227,12 @@ test("plan expansion and editing release the fixed deck, stepping restores it", 
   const { card } = await mount();
   const fixed = () => card.getAttribute("data-captain-fixed");
   expect(fixed()).toBe("true");
-  clickButton(card, "Read plan");
+  U.clickBtn(card, "Read plan");
   expect(fixed()).toBe("false");
-  clickButton(card, "Next item");
+  U.clickBtn(card, "Next item");
   expect(fixed()).toBe("true");
-  clickButton(card, "Previous item");
-  clickButton(card, "Request changes");
+  U.clickBtn(card, "Previous item");
+  U.clickBtn(card, "Request changes");
   expect(fixed()).toBe("false");
 });
 
@@ -212,22 +256,22 @@ test("deck steps through items, isolates feedback and restores the banner", asyn
   const { deck, dialog, inputsOf } = await open();
   expect(deck.querySelector("[data-plan-preview]")).toBeTruthy();
   expect(within(dialog).queryByText("Read plan")).toBeNull();
-  clickButton(deck, "Next item");
+  U.clickBtn(deck, "Next item");
   U.hasText(deck, "Second");
-  clickButton(deck, "Previous item");
-  clickButton(deck, "Request changes");
+  U.clickBtn(deck, "Previous item");
+  U.clickBtn(deck, "Request changes");
   const field = within(dialog).getByRole("textbox");
   U.key(field, "1");
   U.key(field, "Escape");
   expect(inputsOf("resolveAsk")).toEqual([]);
   const revise = within(dialog).getByRole("button", { name: "Request changes" });
   U.focused(revise);
-  clickButton(deck, "Next item");
+  U.clickBtn(deck, "Next item");
   U.hasText(deck, "Second");
-  clickButton(deck, "Previous item");
-  clickButton(deck, "Dismiss");
+  U.clickBtn(deck, "Previous item");
+  U.clickBtn(deck, "Dismiss");
   expect(deck.querySelector("[data-captain-undo]")?.hasAttribute("popover")).toBe(false);
-  clickButton(deck, "Undo");
+  U.clickBtn(deck, "Undo");
   U.hasText(deck, "Rollout");
   U.key(deck, "Escape");
   await waitFor(() => U.focused(screen.getByTestId("captain-needs-you")));
@@ -261,16 +305,16 @@ test("deck marks the regrouped note seen, keeps Undo at All clear and restores t
   const dialog = await screen.findByRole("dialog");
   const deck = within(dialog).getByRole("toolbar");
   expect(inputsOf("seeNote")).toEqual([]);
-  clickButton(deck, "Dismiss");
+  U.clickBtn(deck, "Dismiss");
   await waitFor(() => expect(inputsOf("seeNote")).toHaveLength(1));
-  clickButton(deck, "Dismiss");
+  U.clickBtn(deck, "Dismiss");
   U.hasText(dialog, "All clear", "Done", "Undo");
-  clickButton(dialog, "Undo");
+  U.clickBtn(dialog, "Undo");
   U.hasText(dialog, "Second", "1 related note");
 });
 test("deck sends feedback once with Ctrl+Enter and moves to the next ask", async () => {
   const { deck, dialog, inputsOf } = await open();
-  clickButton(deck, "Request changes");
+  U.clickBtn(deck, "Request changes");
   const editor = within(dialog).getByRole("textbox");
   fireEvent.change(editor, { target: { value: "Include the rollback." } });
   U.key(editor, "Enter", { ctrlKey: true });
@@ -294,7 +338,7 @@ test.each(["crew", "notes", "activeTasks"])("checking queue until %s settles", a
     finish = () => resolve(method === "activeTasks" ? A.EMPTY_TASKS : { items: [] });
   });
   const { dialog, deck } = await launch({ asks: [plan], rpc: { [method]: () => pending } });
-  clickButton(deck, "Dismiss");
+  U.clickBtn(deck, "Dismiss");
   U.noText(dialog, "All clear");
   U.hasText(dialog, "Checking queue");
   finish();
@@ -322,7 +366,7 @@ test.each(["click", "Enter"])(
   async (key) => {
     const crew = A.makeBlocked({ plan: "Crew approval" });
     const { deck, slot } = await launch({ crew: [crew] });
-    if (key === "click") clickButton(deck, "Review in thread");
+    if (key === "click") U.clickBtn(deck, "Review in thread");
     else pressEnter(within(deck).getByRole("button", { name: "Review in thread" }));
     U.toThread(slot, crew.threadId, { split: true });
     expect(getComputedStyle(document.body).pointerEvents).not.toBe("none");
@@ -402,7 +446,7 @@ test.each(["crew", "same", "desktop"])(
         threadId: mode === "same" ? A.CAPTAIN : "thr_crew",
       });
       const { slot, deck } = await launch({ crew: [crew] });
-      clickButton(deck, "Review in thread");
+      U.clickBtn(deck, "Review in thread");
       U.toThread(slot, crew.threadId, { split: true });
       await act(() => U.settle());
       expect(screen.queryByRole("dialog")).toBeNull();
