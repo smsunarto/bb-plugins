@@ -18,7 +18,6 @@ import { toast } from "sonner";
 import type { ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
-  attentionChips,
   changeState,
   conflictsWithBase,
   readyToMerge,
@@ -112,12 +111,17 @@ function hasUnpublishedHead({ branch, pullRequest }: ChangeSummary) {
   return unpushed(branch) && (!pullRequest?.headRefOid || branch?.head !== pullRequest.headRefOid);
 }
 
-function requestStep(pr: ChangeSummary["pullRequest"], state: ChangeState, unpublished: boolean) {
+type Evidence = ReturnType<typeof stripEvidence>;
+
+function requestStep(
+  pr: ChangeSummary["pullRequest"],
+  { state, unpublished, baseConflict }: Evidence,
+) {
   let request = waiting("PR");
   if (pr) {
     const id = "#" + pr.number;
     if (state.tone === "closed") request = blocked("Closed " + id);
-    else if (conflictsWithBase(pr) && state.tone !== "merged") request = blocked(id + " conflicts");
+    else if (baseConflict) request = blocked(id + " conflicts");
     else if (state.tone === "draft")
       request = { label: "Draft " + id, icon: "GitPullRequestDraft", tone: "text-warning" };
     else request = done(id);
@@ -128,19 +132,36 @@ function requestStep(pr: ChangeSummary["pullRequest"], state: ChangeState, unpub
   return request;
 }
 
-function mergeStep(summary: ChangeSummary, state: ChangeState, unpublished: boolean) {
-  const pr = summary.pullRequest;
+function mergeStep({ state, review, ready }: Evidence) {
   let landing = waiting("Merge");
   if (state.tone === "merged")
     landing = { label: state.label, icon: "GitMerge", tone: "text-(--pr-merged)" };
-  else if (pr?.state === "open") {
-    if (pr.reviewDecision === "changes-requested") landing = blocked("Changes requested");
-    else if (pr.reviewDecision === "review-required") landing = pending("Review required");
-    else if (readyToMerge(pr) && !unpublished && !summary.conflicted)
-      landing = { label: "Ready", icon: "CircleCheck", tone: "text-success" };
-  }
+  else if (review === "changes-requested") landing = blocked("Changes requested");
+  else if (review === "review-required") landing = pending("Review required");
+  else if (ready) landing = { label: "Ready", icon: "CircleCheck", tone: "text-success" };
 
   return landing;
+}
+
+// Terminal PRs stop generating attention chips, but their checks and the
+// checkout's conflicts remain evidence for both the icons and their detail.
+function stripEvidence(summary: ChangeSummary, merge: MergePhase) {
+  const state = stripState(summary, merge);
+  const pr = summary.pullRequest;
+  const counts = pr?.checks;
+  const unpublished = pr ? hasUnpublishedHead(summary) : state.tone === "local";
+  const open = pr?.state === "open" && state.tone !== "merged";
+  return {
+    state,
+    unpublished,
+    baseConflict: open && conflictsWithBase(pr) ? STATE_WORDS.conflictsWith(pr.baseRef) : null,
+    review: open ? pr.reviewDecision : null,
+    ready: open && readyToMerge(pr) && !unpublished && !summary.conflicted,
+    conflict: summary.conflicted ? STATE_WORDS.conflicted : null,
+    failed: counts?.failed ? STATE_WORDS.checksFailed(counts.failed) : null,
+    running: counts?.pending ? STATE_WORDS.checksRunning(counts.pending) : null,
+    passed: counts?.passed ?? 0,
+  };
 }
 
 /** Each step reports its own evidence. Only the choice of compact label is sequential. */
@@ -148,37 +169,36 @@ export function stripTrack(
   summary: ChangeSummary,
   countUncommitted: boolean,
   merge: MergePhase = "idle",
+  evidence = stripEvidence(summary, merge),
 ) {
   const { pullRequest: pr } = summary;
-  const state = stripState(summary, merge);
+  const { state, unpublished } = evidence;
   const localOnly = !pr && !summary.onGitHub;
-  const unpublished = pr ? hasUnpublishedHead(summary) : state.tone === "local";
   const dirty = countUncommitted && summary.uncommitted > 0;
   let local = done("Local");
   if (unpublished) local = { label: STATE_WORDS.unpushed, icon: "GitBranch", tone: "text-warning" };
   else if (dirty) local = pending(STATE_WORDS.uncommitted(summary.uncommitted));
   else if (localOnly) local = done(STATE_WORDS.pushed);
-  if (summary.conflicted) local = blocked("Local conflicts");
+  if (evidence.conflict) local = blocked("Local conflicts");
   if (localOnly) return { steps: [local], current: local };
 
-  const request = requestStep(pr, state, unpublished);
-  const landing = mergeStep(summary, state, unpublished);
+  const request = requestStep(pr, evidence);
+  const landing = mergeStep(evidence);
   let checks = waiting("Checks");
-  const counts = pr?.checks;
-  if (counts?.failed) checks = blocked(STATE_WORDS.checksFailed(counts.failed));
-  else if (counts?.pending) checks = pending(STATE_WORDS.checksRunning(counts.pending));
-  else if (counts?.passed) checks = done("Checks");
+  if (evidence.failed) checks = blocked(evidence.failed);
+  else if (evidence.running) checks = pending(evidence.running);
+  else if (evidence.passed) checks = done("Checks");
 
   function focusStep() {
     if (state.tone === "merged") return landing;
     if (state.tone === "closed") return request;
-    if (summary.conflicted) return local;
-    if (conflictsWithBase(pr)) return request;
-    if (counts?.failed) return checks;
-    if (pr?.reviewDecision === "changes-requested") return landing;
+    if (evidence.conflict) return local;
+    if (evidence.baseConflict) return request;
+    if (evidence.failed) return checks;
+    if (evidence.review === "changes-requested") return landing;
     if (unpublished || dirty) return local;
     if (!pr || pr.isDraft) return request;
-    if (counts?.pending) return checks;
+    if (evidence.running) return checks;
     return landing;
   }
   return { steps: [local, request, checks, landing], current: focusStep() };
@@ -202,19 +222,18 @@ export function stripParts(
   summary: ChangeSummary,
   countUncommitted: boolean,
   merge: MergePhase = "idle",
+  evidence = stripEvidence(summary, merge),
 ) {
-  const state = stripState(summary, merge);
-  const parts = [lead(state)];
+  const parts = [lead(evidence.state)];
   if (!summary.pullRequest && summary.branch) parts.push(summary.branch.name);
-  const chips = attentionChips(summary);
-  for (const chip of chips) {
-    if (chip.id === "passed" || chip.id === "local" || chip.id === "merged" || chip.id === "closed")
-      continue;
-    if (state.tone === "merged" && chip.id !== "findings") continue;
-    if (chip.id === "ready" && (summary.conflicted || hasUnpublishedHead(summary))) continue;
-    parts.push(chip.label);
-  }
-  if (summary.pullRequest && hasUnpublishedHead(summary)) parts.push(STATE_WORDS.unpushed);
+  if (summary.findings) parts.push(STATE_WORDS.findings(summary.findings));
+  if (evidence.conflict) parts.push(evidence.conflict);
+  if (evidence.baseConflict) parts.push(evidence.baseConflict);
+  if (evidence.failed) parts.push(evidence.failed);
+  if (evidence.running) parts.push(evidence.running);
+  if (evidence.review === "changes-requested") parts.push("Changes requested");
+  if (evidence.ready) parts.push("Ready to merge");
+  if (summary.pullRequest && evidence.unpublished) parts.push(STATE_WORDS.unpushed);
   if (countUncommitted && summary.uncommitted > 0)
     parts.push(STATE_WORDS.uncommitted(summary.uncommitted));
   return parts;
@@ -245,20 +264,24 @@ const STRIP_ACTIONS = cx(
   // workaround:source-control/strip-action-margin end
 );
 
-function stripDetails(summary: ChangeSummary, countUncommitted: boolean, merge: MergePhase) {
-  const parts = stripParts(summary, countUncommitted, merge);
+function stripDetails(
+  summary: ChangeSummary,
+  countUncommitted: boolean,
+  merge: MergePhase,
+  evidence = stripEvidence(summary, merge),
+) {
+  const parts = stripParts(summary, countUncommitted, merge, evidence);
   const pr = summary.pullRequest;
   if (pr) {
     if (summary.branch) parts.push("Local branch " + summary.branch.name);
-    if (pr.reviewDecision === "review-required" && pr.state === "open")
-      parts.push("Review required");
+    if (evidence.review === "review-required") parts.push("Review required");
     if (pr.reviewDecision === "approved") parts.push("Approved");
-    if (pr.checks?.passed)
-      parts.push(pr.checks.passed + (pr.checks.passed === 1 ? " check passed" : " checks passed"));
-    else if (!pr.checks?.failed && !pr.checks?.pending) parts.push("No checks reported");
+    if (evidence.passed)
+      parts.push(evidence.passed + (evidence.passed === 1 ? " check passed" : " checks passed"));
+    else if (!evidence.failed && !evidence.running) parts.push("No checks reported");
   } else if (summary.onGitHub) {
     if (pr === undefined) parts.push("PR status unknown");
-    else if (changeState(summary).tone !== "pushed") parts.push("No pull request");
+    else if (evidence.state.tone !== "pushed") parts.push("No pull request");
   }
   return parts.join(" · ");
 }
@@ -288,8 +311,9 @@ export function StripSummary({
       </span>
     );
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
-  const { steps, current } = stripTrack(summary, countUncommitted, merge);
-  const fullLabel = stripDetails(summary, countUncommitted, merge);
+  const evidence = stripEvidence(summary, merge);
+  const { steps, current } = stripTrack(summary, countUncommitted, merge, evidence);
+  const fullLabel = stripDetails(summary, countUncommitted, merge, evidence);
   return (
     <SourceControlTooltips>
       <Tooltip open={detailsOpen} onOpenChange={setDetailsOpen}>

@@ -1483,6 +1483,32 @@ test("the strip exposes truncated checks on activation and dismisses on Escape",
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
 });
 
+test.each(["closed", "merged"] as const)(
+  "the %s strip exposes local conflicts and every check result on activation",
+  async (state) => {
+    const row = boardB();
+    if (row.state !== "checkout" || !row.forge.read?.value || !row.local.read)
+      throw new Error("fixture");
+    row.local.read.value.conflicted = ["a.ts"];
+    Object.assign(row.forge.read.value, {
+      state,
+      isDraft: false,
+      checks: { passed: 3, failed: 2, pending: 4 },
+    });
+    const strip = renderStrip(row);
+    const button = await strip.summary.findByTestId("sc-strip");
+    expect(button.textContent).toContain("Local conflicts");
+    expect(button.textContent).toContain("2 checks failed");
+    const label = button.getAttribute("aria-label");
+    expect(label).toContain("Conflicted · 2 checks failed · 4 checks running");
+    expect(label).toContain("3 checks passed");
+    fireEvent.click(button);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(label);
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  },
+);
+
 test("the strip gives readiness precedence over passing checks and respects terminal states", async () => {
   for (const [state, label] of [
     ["open", "Open #482"],
