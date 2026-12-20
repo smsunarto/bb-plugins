@@ -17,8 +17,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useState, useMemo, useRef } from "react";
-import type { AskItem as Ask, TaskSession } from "../../captain/src/contract/queue";
-import type { ShipReviewResult } from "../../captain/src/contract/ship";
+import type { AskItem as Ask, TaskSession, ShipReviewResult } from "./captain-contract";
 import type { contract as inbox } from "./server";
 import type { Row } from "./model";
 

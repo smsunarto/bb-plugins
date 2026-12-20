@@ -1,4 +1,4 @@
-import type { AskItem } from "../../captain/src/contract/queue";
+import type { AskItem } from "./captain-contract";
 import type { Item } from "./server";
 export const sources = ["Agents", "GitHub", "Captain"] as const;
 export type Provider = (typeof sources)[number];
