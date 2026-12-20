@@ -110,6 +110,7 @@ export interface SessionRow {
   turnState: TurnState;
   /** The root turn's last agent message, already redacted. */
   turnMessage: string | null;
+  turnMessageSeq: number | null;
   /** bb reported the thread failed; posted as an error if no turn says so. */
   failedText: string | null;
   /** bb archived or deleted the thread; the session ends once its events are drained. */
@@ -198,6 +199,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   turnId: "turn_id",
   turnState: "turn_state",
   turnMessage: "turn_message",
+  turnMessageSeq: "turn_message_seq",
   failedText: "failed_text",
   threadGone: "thread_gone",
   finalKey: "final_key",
@@ -297,6 +299,7 @@ export interface PumpPage {
   turnId: string | null;
   turnState: TurnState;
   turnMessage: string | null;
+  turnMessageSeq?: number | null;
   /** The root turn's end, recorded with the cursor that reached it. */
   final: FinalActivity | null;
   boundary?: number;
@@ -924,7 +927,7 @@ function mirrorQueries(db: () => Database) {
         conn
           .prepare(
             `UPDATE agent_sessions SET cursor_seq = MAX(cursor_seq, ?), turn_id = ?, turn_state = ?,
-            turn_message = ?,
+            turn_message = ?, turn_message_seq = ?,
             failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
             final_key = CASE WHEN stop_at IS NULL THEN COALESCE(?, final_key) ELSE final_key END,
             final_body = CASE WHEN stop_at IS NULL THEN COALESCE(?, final_body) ELSE final_body END,
@@ -937,6 +940,7 @@ function mirrorQueries(db: () => Database) {
             page.turnId,
             page.turnState,
             page.turnMessage,
+            page.turnMessageSeq ?? null,
             page.clearFailed ? 1 : 0,
             page.final?.key ?? null,
             page.final?.body ?? null,

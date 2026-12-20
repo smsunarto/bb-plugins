@@ -283,6 +283,7 @@ export const MIGRATIONS = [
  ) WITHOUT ROWID`,
   // Earlier builds saved only a sequence. Those notes were already visible.
   `INSERT INTO session_notes SELECT session_id,note_seq,'Done.' FROM agent_sessions WHERE note_seq IS NOT NULL`,
+  `ALTER TABLE agent_sessions ADD COLUMN turn_message_seq INTEGER`,
 ];
 
 /** How long an authorize URL stays usable. */

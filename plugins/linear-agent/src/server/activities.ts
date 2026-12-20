@@ -337,6 +337,7 @@ export interface TurnRead {
   turnState: TurnState;
   /** The root turn's last agent message, redacted. */
   turnMessage: string | null;
+  turnMessageSeq?: number | null;
 }
 
 /** One entry of a session's plan, as Linear's `AgentSessionUpdateInput.plan` takes it. */
@@ -501,6 +502,7 @@ const rootMessage = (
 
 const withMessage = (
   turn: TurnRead,
+  seq: number,
   item: Record<string, unknown>,
   known: readonly string[],
   url?: string | null,
@@ -508,7 +510,11 @@ const withMessage = (
   const raw = str(item.text);
   if (!raw) return turn;
   const text = formatLinear(redact(raw, known), url);
-  return { ...turn, turnMessage: text ? clip(text, LIMITS.response) : null };
+  return {
+    ...turn,
+    turnMessageSeq: text ? seq : null,
+    turnMessage: text ? clip(text, LIMITS.response) : null,
+  };
 };
 
 /** The root turn's end: its response, or its error unless bb's "thread failed" answered it. */
@@ -522,13 +528,16 @@ function rootTurnEnd(
 ): { turn: TurnRead; final: FinalActivity | null } {
   const key = `turn:${event.seq}`;
   if (str(data.status) === "completed") {
-    const body = responseBody(turn.turnMessage?.trim() || note?.(start, event.seq) || null, known);
+    // A note is anchored to the last event already seen by its tool call,
+    // so it also follows a message at the same sequence.
+    const since = Math.max(start, turn.turnMessageSeq ?? 0);
+    const body = responseBody(note?.(since, event.seq) ?? turn.turnMessage, known);
     return {
-      turn: { ...turn, turnState: "done", turnMessage: null },
+      turn: { ...turn, turnState: "done", turnMessage: null, turnMessageSeq: null },
       final: final(key, { type: "response", body }),
     };
   }
-  const ended = { ...turn, turnState: "failed" as const, turnMessage: null };
+  const ended = { ...turn, turnState: "failed" as const, turnMessage: null, turnMessageSeq: null };
   // `failed` with no turn start since: this turn was answered already.
   if (turn.turnState === "failed") return { turn: ended, final: null };
   const text = str(data.status) === "interrupted" ? "the turn was interrupted" : turnError(data);
@@ -541,8 +550,8 @@ function rootTurnEnd(
  * it) never ends the turn nor supplies its message, and an event scoped to
  * another turn than the root's is not the root's. The read stops at the root
  * turn's end, so its response is recorded with the cursor that reached it and
- * nothing after it is read until it is posted. A completed turn without an
- * agent message promotes its latest session note or gives a brief acknowledgement.
+ * nothing after it is read until it is posted. The newest message or
+ * session note answers the turn, with a brief acknowledgement if neither exists.
  */
 export function readPage(
   events: readonly EventRow[],
@@ -553,6 +562,7 @@ export function readPage(
     turnId: from.turnId,
     turnState: from.turnState,
     turnMessage: from.turnMessage,
+    turnMessageSeq: from.turnMessageSeq,
   };
   let boundary = 0;
   let cursorSeq = from.cursorSeq;
@@ -567,7 +577,7 @@ export function readPage(
     if (event.type === "turn/started") {
       if (nestedMark(data)) continue;
       boundary = event.seq;
-      turn = { turnId: scoped, turnState: "open", turnMessage: null };
+      turn = { turnId: scoped, turnState: "open", turnMessage: null, turnMessageSeq: null };
     } else if (event.type === "turn/completed") {
       if (ofOtherTurn || nestedMark(data)) continue;
       const end = rootTurnEnd(event, data, turn, known, boundary, from.note);
@@ -581,7 +591,7 @@ export function readPage(
       const item = data.item;
       if (item.type !== "agentMessage") step = itemStep(event, item, known) ?? step;
       else if (rootMessage(event, data, item, ofOtherTurn))
-        turn = withMessage(turn, item, known, from.threadUrl);
+        turn = withMessage(turn, event.seq, item, known, from.threadUrl);
     }
   }
   return { ...turn, boundary, cursorSeq, final: null, step, plan };
