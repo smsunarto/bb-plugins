@@ -38,6 +38,13 @@ export default async function plugin(bb: BbPluginApi) {
       options: [...annotationDeliveryModes],
       default: "Default",
     },
+    defaultThread: {
+      type: "string",
+      label: "Default thread ID",
+      description:
+        "Send new feedback here automatically. Leave empty to stage it for manual delivery.",
+      default: "",
+    },
     retentionDays: {
       type: "string",
       label: "Days to keep resolved annotations",

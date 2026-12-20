@@ -20,10 +20,26 @@ function noAnnotation(id: string): PluginCliError {
   });
 }
 
-function renderAnnotationList(annotations: StoredAnnotation[], json: boolean, empty: string) {
-  if (json) return ok(JSON.stringify(annotations, null, 2));
+function renderAnnotationList(
+  annotations: StoredAnnotation[],
+  json: boolean,
+  empty: string,
+  failures?: Map<string, string>,
+) {
+  if (json)
+    return ok(
+      JSON.stringify(
+        annotations.map((a) => ({ ...a, deliveryError: failures?.get(a.id) })),
+        null,
+        2,
+      ),
+    );
   if (annotations.length === 0) return ok(empty);
-  return ok(annotations.map(renderAnnotationLine).join("\n"));
+  return ok(
+    annotations
+      .map((a) => [renderAnnotationLine(a), failures?.get(a.id)].filter(Boolean).join("\n  "))
+      .join("\n"),
+  );
 }
 
 function closeAnnotation(
@@ -72,6 +88,7 @@ export function registerCli(bb: BbPluginApi, service: AnnotationService): void {
               service.listStaged(),
               input.options.json,
               "No staged annotations.",
+              service.stagedFailures(),
             );
           },
         }),

@@ -559,3 +559,75 @@ test("recovery does not re-stage an annotation sent while it read thread states"
     await next.harness.lifecycle.dispose();
   }
 });
+
+test("default thread sends only fresh feedback once and leaves existing staging for explicit sends", async () => {
+  const sent: { threadId: string; mode: string; input: { text: string }[] }[] = [];
+  await withHost(
+    async ({ harness, view, staged }) => {
+      assert.deepEqual(await staged(), ["ann_1"]);
+      assert.equal(sent.length, 0);
+      await harness.behavior.setSettings({ defaultThread: "thr_default", deliveryMode: "Steer" });
+      await seedAnnotations(harness, ["ann_1", "ann_2", "ann_3"]);
+      await seedAnnotations(harness, ["ann_2"]);
+      assert.deepEqual(await staged(), ["ann_1"]);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.threadId, "thr_default");
+      assert.equal(sent[0]!.mode, "steer-if-active");
+      const text = sent[0]!.input[0]!.text;
+      assert.match(text, /bb UI feedback from Agentation/);
+      assert.match(text, /Feedback ann_2/);
+      assert.match(text, /Feedback ann_3/);
+      assert.doesNotMatch(text, /Feedback ann_1/);
+      await harness.runCli(["send", "thr_other", "ann_1"]);
+      assert.equal((await view()).holder, "thr_other");
+      assert.equal((await view("ann_2")).holder, "thr_default");
+      assert.deepEqual(
+        sent.map((s) => s.threadId),
+        ["thr_default", "thr_other"],
+      );
+    },
+    {
+      threads: {
+        ...idleSdk("active").threads,
+        send: async (message: (typeof sent)[number]) => {
+          sent.push(message);
+        },
+      },
+    },
+  );
+});
+
+for (const reason of ["archived", "missing"]) {
+  test(`feedback with a ${reason} target stays staged with a reason and permits manual retry`, async () => {
+    const sent: string[] = [];
+    await withHost(
+      async ({ harness, staged, view }) => {
+        await harness.behavior.setSettings({ defaultThread: "thr_bad", deliveryMode: "Queue" });
+        await seedAnnotations(harness, ["ann_2"]);
+        await seedAnnotations(harness, ["ann_2"]);
+        assert.deepEqual(sent, []);
+        assert.deepEqual(await staged(), ["ann_1", "ann_2"]);
+        const result = await harness.runCli(["staged"]);
+        assert.match(result.stdout ?? "", new RegExp(`thr_bad.*${reason}`));
+        await harness.runCli(["send", "thr_other", "ann_2"]);
+        assert.deepEqual(sent, ["thr_other"]);
+        assert.equal((await view("ann_2")).holder, "thr_other");
+        assert.deepEqual(await staged(), ["ann_1"]);
+      },
+      {
+        threads: {
+          get: async ({ threadId }: { threadId: string }) => {
+            if (threadId === "thr_bad" && reason === "missing") throw new Error("missing thread");
+            return makeThreadResponse({
+              id: threadId,
+              archivedAt: threadId === "thr_bad" ? 1 : null,
+            });
+          },
+          send: async ({ threadId }: { threadId: string }) => {
+            sent.push(threadId);
+          },
+        },
+      },
+    );
+  });
+}

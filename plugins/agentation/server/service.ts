@@ -23,6 +23,7 @@ import {
   getAnnotationRouting,
   listAnnotationRoutings,
   listStagedAnnotations,
+  listStagedFailures,
   restageAnnotation as restageStoredAnnotation,
 } from "../lib/staging.ts";
 import {
@@ -38,7 +39,7 @@ import {
   openSession,
   sessionCursor,
   setAnnotationStatus,
-  upsertAnnotation,
+  saveAnnotation,
 } from "../lib/store.ts";
 import type { AgentationDb, ChangeBus } from "./sse.ts";
 
@@ -53,6 +54,7 @@ export const OPEN_STATUSES: AnnotationStatus[] = ["pending", "acknowledged"];
 export interface SettingsReader {
   get(): Promise<{
     deliveryMode: string;
+    defaultThread?: string;
     retentionDays: string;
     localServer: boolean;
   }>;
@@ -178,6 +180,10 @@ export class AnnotationService {
     });
   }
 
+  stagedFailures() {
+    return listStagedFailures(this.db);
+  }
+
   listStaged(): StoredAnnotation[] {
     return listStagedAnnotations(this.db);
   }
@@ -237,15 +243,30 @@ export class AnnotationService {
     if (!getSession(this.db, input.sessionId)) {
       throw new Error(`unknown session ${input.sessionId}`);
     }
+    const created: string[] = [];
     for (const item of input.upserts) {
-      upsertAnnotation(this.db, {
+      const { annotation, inserted } = saveAnnotation(this.db, {
         sessionId: input.sessionId,
         annotation: item.annotation,
         bb: this.withPluginOrigin(item.bb),
       });
+      if (inserted && OPEN_STATUSES.includes(annotation.status)) created.push(annotation.id);
     }
     if (input.deletedIds.length > 0) {
       deleteAnnotations(this.db, input.deletedIds);
+    }
+    if (created.length) {
+      // Only first inserts qualify. Edits, sync retries and manual restaging never resend.
+      try {
+        const target = (await this.settings.get()).defaultThread?.trim();
+        if (target) {
+          const ids = created.filter((id) => getAnnotationRouting(this.db, id)?.state === "staged");
+          if (ids.length) await this.sendStagedToThread(ids, target);
+        }
+      } catch (error) {
+        // The toolbar write succeeded even if delivery failed. Keep the staged copy.
+        this.bb.log.warn(`Automatic delivery failed: ${String(error)}`);
+      }
     }
     if (input.upserts.length > 0 || input.deletedIds.length > 0) {
       this.bus.broadcast({ type: "annotations", sessionId: input.sessionId });
@@ -448,17 +469,18 @@ export class AnnotationService {
 
     this.bus.broadcast({ type: "annotations", sessionId: null });
 
-    const instruction = renderAnnotationAssignment(
-      claim.dispatch.annotations,
-      listSessions(this.db, {}),
-    );
-
     try {
+      const instruction = renderAnnotationAssignment(
+        claim.dispatch.annotations,
+        listSessions(this.db, {}),
+      );
       const values = await this.settings.get();
       const steerActiveThreadOnEnter = followsBbDeliveryDefault(values.deliveryMode)
         ? (await this.bb.sdk.system.config()).generalSettings.steerActiveThreadOnEnter
         : false;
       const thread = await this.bb.sdk.threads.get({ threadId });
+      if (!thread || thread.deletedAt != null) throw new Error(`Thread ${threadId} is missing`);
+      if (thread.archivedAt != null) throw new Error(`Thread ${threadId} is archived`);
       const mode = threadSendMode(values.deliveryMode, steerActiveThreadOnEnter);
       await this.bb.sdk.threads.send({
         threadId,

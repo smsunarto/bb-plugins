@@ -84,7 +84,14 @@ set up.
 any element, including a plugin's own surface. Select several to annotate them
 together, write what should change, and press **Add**.
 
-**2. Send it to a thread** — the annotation lands in a shared staging area, and
+To send each new batch automatically, run
+`bb plugin config agentation set defaultThread <threadId>`. This uses the same
+delivery mode as manual sends. Existing staged feedback stays put. If the thread
+is missing or archived, check `bb agentation staged` for the error and send the
+batch elsewhere. Run `bb plugin config agentation unset defaultThread` to stop
+automatic sends.
+
+**2. Send it to a thread (manual default)** — the annotation lands in a shared staging area, and
 every open thread shows the same batch above its composer. Send one annotation
 from its row, mention it in the composer, or press **Send all** to send the full
 batch. A mention removes that annotation from staging when the message is sent.

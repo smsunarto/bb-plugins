@@ -424,6 +424,10 @@ export interface UpsertAnnotationInput {
  * thread.
  */
 export function upsertAnnotation(db: Database, input: UpsertAnnotationInput): StoredAnnotation {
+  return saveAnnotation(db, input).annotation;
+}
+
+export function saveAnnotation(db: Database, input: UpsertAnnotationInput) {
   const existing = getAnnotation(db, input.annotation.id);
   const timestamp = nowIso();
   const incoming = sanitizeJson(input.annotation);
@@ -448,7 +452,7 @@ export function upsertAnnotation(db: Database, input: UpsertAnnotationInput): St
   };
 
   writeAnnotation(db, stored);
-  return stored;
+  return { annotation: stored, inserted: !existing };
 }
 
 export interface SetStatusInput {
