@@ -39,12 +39,23 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
   async function choose(item: Preset) {
     const handle = composer?.current;
     if (!handle || !projects || !hosts || pending || disabled) return;
-    const selection = presetSelection(item, handle.selection ?? {}, { projects, hosts });
+    const current = handle.selection ?? {};
+    const selection = presetSelection(item, current, { projects, hosts });
     if (!Object.keys(selection).length) return;
-    const resolved = requestEffort(request, selection);
+    // A destination-only preset inherits the provisional effort. Don't send
+    // it back to bb or cancel the saved choice while the model resolves.
+    if (
+      item.reasoningLevel ||
+      selection.providerId !== current.providerId ||
+      selection.model !== current.model
+    ) {
+      requestEffort(request, selection);
+    } else if (request.current) {
+      delete selection.reasoningLevel;
+    }
     setError(null);
     setPending(true);
-    const { applied, error: refusal } = await applySelection(handle, resolved);
+    const { applied, error: refusal } = await applySelection(handle, selection);
     if (composer?.current !== handle) return;
     const failure = refusal ?? (applied && destinationError(selection, applied));
     if (failure) {

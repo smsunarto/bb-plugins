@@ -50,6 +50,8 @@ vi.mock("../machine-picker/machine-data", () => ({
 }));
 const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
 let withPicker = false;
+let loadingCatalog = false;
+let stockCode = false;
 vi.mock("../PromptBoxInternal", () => ({
   PromptBoxInternal: () => (withPicker ? <ComposerModelControls fallback={<span />} /> : null),
 }));
@@ -63,17 +65,23 @@ vi.mock("../model-picker/catalog", async (original) => ({
         { id: "high", label: "High" },
       ],
     }),
-    catalogFor: () => ({
-      status: "ready",
-      models: [
-        {
-          model: "chosen",
-          displayName: "Chosen",
-          defaultReasoningEffort: "low",
-          supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
-        },
-      ],
-    }),
+    catalogFor: () =>
+      loadingCatalog
+        ? { status: "loading", models: [] }
+        : {
+            status: "ready",
+            models: [
+              {
+                model: "chosen",
+                displayName: "Chosen",
+                defaultReasoningEffort: "low",
+                supportedReasoningEfforts: [
+                  { reasoningEffort: "low" },
+                  { reasoningEffort: "high" },
+                ],
+              },
+            ],
+          },
   }),
 }));
 vi.mock("../model-picker/model-shortcuts", async (original) => ({
@@ -184,7 +192,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   useSettings: () => ({
     values: {
       newThreadPresets: JSON.stringify([
-        { ...code, reasoningLevel: "high" },
+        stockCode ? code : { ...code, reasoningLevel: "high" },
         { ...chat, permissionMode: "full", reasoningLevel: "high" },
         defaults[2],
       ]),
@@ -201,6 +209,8 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 afterEach(() => {
   ready = true;
   withPicker = false;
+  loadingCatalog = false;
+  stockCode = false;
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -667,3 +677,26 @@ it("submits a real effort pick and restores it after the submitted popup unmount
   await open();
   await screen.findByRole("button", { name: "Effort: High" });
 });
+
+it.each(["early", "late", "untouched"])(
+  "keeps a saved effort across a destination-only preset (%s)",
+  async (timing) => {
+    withPicker = true;
+    stockCode = true;
+    loadingCatalog = timing !== "late";
+    const key = 't3-composer:popup-effort:["codex","chosen"]';
+    localStorage.setItem(key, "high");
+    const open = await mount();
+    await open();
+    await screen.findByText(loadingCatalog ? "auto/low" : "auto/high");
+    if (timing !== "untouched") {
+      fireEvent.click(screen.getByText("Code"));
+      await screen.findByText(code.projectId!);
+    }
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    await screen.findByRole("button", { name: "Effort: High" });
+    expect(screen.getByText("auto/high")).toBeTruthy();
+    expect(localStorage.getItem(key)).toBe("high");
+  },
+);
