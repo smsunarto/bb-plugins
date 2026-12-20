@@ -44,7 +44,7 @@ describe("licensing", () => {
       }
       const root = readFileSync(join(ROOT, "LICENSE"), "utf8");
       const expected =
-        plugin.id === "t3-composer"
+        plugin.id === "t3-composer" || plugin.id === "t3-inline-vis"
           ? root.replace(/Copyright \(c\) [^\n]+/, "Copyright (c) 2026 Michael Yong")
           : plugin.id === "slopcop"
             ? root.replace(/Copyright \(c\) [^\n]+/, "Copyright (c) 2026 Sawyer Hood")

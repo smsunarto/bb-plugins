@@ -1,0 +1,63 @@
+{
+  "name": "@smsunarto/bb-plugin-t3-inline-vis",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "files": [
+    "dist/",
+    "skills/",
+    "*.ts",
+    "*.tsx",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "description": "Show HTML visualizations inline in assistant messages, written in the reply as a fenced block or read from a workspace or thread-storage file, and Markdown documents from a file.",
+  "engines": {
+    "bb": ">=0.52.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "T3 Inline Visualizations",
+    "description": "Show HTML visualizations inline in assistant messages, written in the reply as a fenced block or read from a workspace or thread-storage file, and Markdown documents from a file.",
+    "branding": {
+      "icon": "AppWindow"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "keywords": [
+    "bb-plugin"
+  ],
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-t3-inline-vis.tsbuildinfo",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@testing-library/react": "16.3.2",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "jsdom": "^27.4.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.11",
+    "@bb-plugins/ui": "workspace:*",
+    "@testing-library/dom": "^10.4.1"
+  }
+}

@@ -40,6 +40,10 @@
       "source": "./plugins/genui"
     },
     {
+      "name": "t3-inline-vis",
+      "source": "./plugins/t3-inline-vis"
+    },
+    {
       "name": "monokai",
       "source": "./plugins/monokai"
     },
