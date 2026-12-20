@@ -737,12 +737,10 @@ function StandardAnswer(p: {
             {sendingLabel}
           </output>
         ) : null}
-        {actions.map((action, index) => (
+        {actions.map((action) => (
           <ActionButton
             key={action.label}
             action={action}
-            index={index}
-            shortcuts={false}
             className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
             onPrefill={openOther}
           />

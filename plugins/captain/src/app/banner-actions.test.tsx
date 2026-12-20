@@ -244,25 +244,19 @@ const deskCard = (sdk: unknown) => renderCard({ asks: [localAsk("desktop")] }, {
 
 const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Remind me later", "Dismiss", "Other…"];
 
-test("an access ask's link is primary with host & O/Enter shortcuts; clicking opens without answering and numbers still answer", async () => {
+test("an access link opens without answering and Done still answers", async () => {
   const open = spyOpen();
   const { slot, card, of } = await renderCard({ asks: [signIn] });
   const link = U.btn(slot, "Sign in to Linear linear.app");
   expect(U.buttonNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
-  expect(U.attr(link, "aria-keyshortcuts")).toBe("O");
   expect(U.attr(link, "aria-description")).toBe("Opens linear.app");
-  expect(U.attr(U.btn(slot, "Done Recommended"), "aria-keyshortcuts")).toBe("1");
-  expect(U.attr(U.btn(slot, "Can't now"), "aria-keyshortcuts")).toBe("2");
 
   fireEvent.click(link);
   expectOpened(open, "https://linear.app/login");
   expect(slot.inspection.navigateCalls).toEqual([]);
-  act(() => card.focus());
-  U.key(card, "o");
-  U.key(card, "Enter");
-  expect(open).toHaveBeenCalledTimes(3);
+  expect(open).toHaveBeenCalledTimes(1);
   expect(of("resolveAsk")).toEqual([]);
-  U.key(card, "1");
+  U.clickBtn(slot, "Done Recommended");
   await U.rpcInputs(of, "resolveAsk", [{ askId: "a7", answer: "Done" }]);
 });
 
@@ -483,8 +477,7 @@ test("an ended session says so, drops Open browser, and asks its crew to reopen"
   const sent = await slot.findByText("Asked the crew thread to open a new browser session.");
   expect(sent.closest("[data-slot=alert]")?.getAttribute("data-variant")).toBe("default");
   expect(U.btn(slot, "Asked crew to reopen").disabled).toBe(true);
-  act(() => card.focus());
-  U.key(card, "o");
+  U.clickBtn(slot, "Asked crew to reopen");
   expect(of("reopenBrowser")).toHaveLength(1);
 });
 

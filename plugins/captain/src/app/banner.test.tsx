@@ -375,7 +375,7 @@ test("an item's task key sits on its title's line unless omitted or already in t
   expect(shipNoKey.slot.getAllByText("PLUG-8")).toHaveLength(1);
 });
 
-test("arrow keys choose among three or more asks and keep banner focus", async () => {
+test("steppers choose among three or more asks and keep banner focus", async () => {
   const { slot } = render(CAPTAIN, [
     decision,
     access,
@@ -385,70 +385,24 @@ test("arrow keys choose among three or more asks and keep banner focus", async (
   const card = await U.findId(slot, "captain-needs-you");
   expect(slot.getByText("1 later")).toBeDefined();
   act(() => card.focus());
-  U.key(card, "ArrowLeft");
+  U.clickBtn(slot, "Previous item");
   U.focused(card);
   U.hasText(card, "3 / 3", "Third ask");
-  U.key(card, "ArrowRight");
+  U.clickBtn(slot, "Next item");
   U.focused(card);
   U.hasText(card, "1 / 3");
 });
 
-test("keys: a number answers, S skips, L hides it, Enter on the banner picks the recommended", async () => {
-  const { inputsOf, card } = await renderCard();
-  act(() => card.focus());
-  U.key(card, "s");
-  U.key(card, "L");
-  await expectDefer(
-    inputsOf,
-    { key: "ask:a1", action: "skip" },
-    { key: "ask:a1", action: "later" },
-  );
-  // Later hid the only item, so a number has nothing left to answer.
-  U.key(card, "2");
-  expect(inputsOf("resolveAsk")).toEqual([]);
-  cleanup();
-  const again = await renderCard();
-  act(() => again.card.focus());
-  U.key(again.card, "2");
-  await expectResolve(again.inputsOf, { askId: "a1", answer: "SQLite" });
-});
-
-test("answer shortcuts use accessible attributes, with a labeled Remind me later and no visible Skip", async () => {
+test("answers and Remind me later use plain labels with no visible Skip", async () => {
   const { slot } = await renderCard();
-  ["Redis", "SQLite", "No cache"].forEach((name, i) => {
+  ["Redis", "SQLite", "No cache"].forEach((name) => {
     const button = U.btn(slot, new RegExp(name, "u"));
-    expect(button.getAttribute("aria-keyshortcuts")).toBe(String(i + 1));
-    expect(button.getAttribute("title")).toContain(`(${i + 1})`);
     expect(button.textContent).not.toMatch(/\d/u);
   });
   const later = U.btn(slot, "Remind me later");
-  expect(later.getAttribute("aria-keyshortcuts")).toBe("L");
-  expect(later.getAttribute("title")).toContain("(L: in 1 hour)");
+  expect(later.getAttribute("title")).toBe("Remind me later — pick when it comes back");
   expect(later.textContent).toBe("Remind me later");
   U.noBtns(slot, "Skip");
-});
-
-test("unfocused, pointer-focused, child-focused, and repeated Enter never fire shortcuts; banner Enter picks recommended", async () => {
-  const { slot, inputsOf, card } = await renderCard();
-  U.key(card, "1");
-  const later = U.btn(slot, "Remind me later");
-  fireEvent.pointerDown(later);
-  const matches = later.matches.bind(later);
-  const spy = vi
-    .spyOn(later, "matches")
-    .mockImplementation((s) => (s === ":focus-visible" ? false : matches(s)));
-  act(() => later.focus());
-  U.key(later, "L");
-  U.key(later, "2");
-  spy.mockRestore();
-  U.key(U.btn(slot, "Other…"), "Enter");
-  act(() => card.focus());
-  U.key(card, "Enter", { repeat: true });
-  await U.settle();
-  expect(inputsOf("resolveAsk")).toEqual([]);
-  expect(inputsOf("defer")).toEqual([]);
-  U.key(card, "Enter");
-  await expectResolve(inputsOf, { askId: "a1", answer: "Redis" });
 });
 
 test("Other… answers in words without firing shortcuts; Sending… hides answer buttons", async () => {
@@ -978,10 +932,6 @@ test("an empty queue opens Overview; failing crew never reports All clear and st
   const askFail = await renderCard([decision], { crewFails: true });
   await waitFor(() => U.hasText(askFail.card, "crew not read"));
   U.hasText(askFail.card, "Pick the cache backend");
-  act(() => askFail.card.focus());
-  U.key(askFail.card, "s");
-  await expectDefer(askFail.inputsOf, { key: "ask:a1", action: "skip" });
-  U.hasText(askFail.card, "Pick the cache backend");
 });
 
 test("health rows Retry an errored Captain turn or an undelivered answer by ask id", async () => {
@@ -1080,9 +1030,6 @@ test("a ship panel ignores implicit Enter, labels actions with tooltips, submits
   act(() => card.focus());
   U.key(card, "Enter");
   expect(inputsOf("resolveAsk")).toEqual([]);
-  expect(U.btn(slot, "Ship Recommended").getAttribute("title")).toContain("(1)");
-  expect(U.btn(slot, "Don’t ship").getAttribute("title")).toContain("(2)");
-  expect(U.btn(slot, "Remind me later").getAttribute("title")).toContain("(L: in 1 hour)");
   U.clickBtn(slot, "Don’t ship");
   await expectResolve(inputsOf, { askId: "a1", answer: "Hold" });
   cleanup();
@@ -1227,7 +1174,7 @@ test("two in-flight answers each have a selectable Sending panel until delivered
   if (!card.textContent?.includes("SQLite")) fireEvent.click(next);
   U.hasText(card, 'Answered "SQLite"');
   act(() => card.focus());
-  U.key(card, "ArrowRight");
+  U.clickBtn(slot, "Next item");
   U.focused(card);
   U.hasText(card, 'Answered "Grant read-write"');
   await act(async () => release.get("a2")!());
@@ -1418,7 +1365,7 @@ test.each(["answered", "failed"] as const)(
   },
 );
 
-test("refresh removing the submitting editor restores focus and arms the next ask's shortcuts", async () => {
+test("refresh removing the submitting editor restores focus on the next ask", async () => {
   const response = delayedAnswer();
   let recorded = false;
   const { slot, of } = render(CAPTAIN, () => [decision, ...(recorded ? [] : [access])], {
@@ -1432,7 +1379,7 @@ test("refresh removing the submitting editor restores focus and arms the next as
 
   const next = U.byId(slot, "captain-needs-you");
   U.focused(next);
-  U.key(next, "2");
+  U.clickBtn(slot, "SQLite");
   await waitFor(() =>
     expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer: "SQLite" }),
   );
@@ -2066,9 +2013,7 @@ test("an option's detail is in its tooltip, and the header previews its whole li
       since: NOW - 5 * 60_000,
     },
   ]);
-  expect(U.btn(slot, /Redis/u).getAttribute("title")).toContain(
-    "Redis — Shared by every builder (1)",
-  );
+  expect(U.btn(slot, /Redis/u).getAttribute("title")).toContain("Redis — Shared by every builder");
   U.clickBtn(slot, "Next item");
   expect(slot.container.querySelector("[data-captain-title]")?.getAttribute("title")).toContain(
     "Pick the queue backend for builds · PLUG-8 · decision ask · 5m ago",
@@ -2182,7 +2127,6 @@ describe("a plan ask", () => {
       expect(U.btn(slot, name)).toBeDefined();
     U.noBtns(slot, "Other…");
     expect(slot.queryByText("Recommended")).toBeNull();
-    expect(card.getAttribute("aria-keyshortcuts")).toBe("1 2 3 L");
   });
 
   test("Approve and Hold answer at once, and a refused send keeps the box and its text", async () => {
@@ -2253,19 +2197,19 @@ describe("a plan ask", () => {
     });
   });
 
-  test("keys: 2 opens the box, 1 approves, 3 holds; Enter on the banner never approves", async () => {
+  test("cancel a revision then hold the plan", async () => {
     const { slot, inputsOf, card } = await renderCard([planAsk]);
     act(() => card.focus());
     U.key(card, "Enter");
     expect(inputsOf("resolveAsk")).toEqual([]);
-    U.key(card, "2");
+    U.clickBtn(slot, "Request changes");
     const box = planBox(slot);
     U.focused(box);
     U.key(box, "1");
     expect(inputsOf("resolveAsk")).toEqual([]);
     U.key(box, "Escape");
     act(() => card.focus());
-    U.key(card, "3");
+    U.clickBtn(slot, "Hold");
     await expectResolve(inputsOf, { askId: "a9", answer: "Hold" });
   });
 });

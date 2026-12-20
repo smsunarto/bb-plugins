@@ -394,8 +394,7 @@ export function GuidedSteps(props: {
               tone="muted"
               icon="Clock"
               className={stepNavClass}
-              aria-keyshortcuts="L"
-              title="Remind me later — pick when it comes back (L: in 1 hour)"
+              title="Remind me later — pick when it comes back"
               data-captain-snooze=""
             >
               <span>Remind me later</span>

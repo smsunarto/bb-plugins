@@ -1133,7 +1133,7 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
     },
     {
       name: "captain-later",
-      locator: page.locator('[data-card-kind="captain-ask"] button[aria-keyshortcuts="L"]').first(),
+      locator: page.locator('[data-card-kind="captain-ask"] button[data-captain-snooze]').first(),
       bordered: true,
     },
     {

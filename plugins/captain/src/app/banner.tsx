@@ -1,8 +1,8 @@
 import { createPortal } from "react-dom";
 import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
 /**
- * Needs you: the queue above a Captain's composer, answered with a
- * click or a key. bb mounts composer banners on every thread, so the banner
+ * Needs you: the queue above a Captain's composer.
+ * bb mounts composer banners on every thread, so the banner
  * reads one shared, cached list of Captain ids and renders nothing on any
  * other thread, before any other read. bb hides the card while it is empty.
  */
@@ -22,7 +22,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefCallback,
@@ -101,7 +100,6 @@ import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { Textarea } from "@bb-plugins/ui/textarea";
-import { triageKey } from "./triage.ts";
 import {
   activeTaskNoticeItems,
   BannerRetryButton,
@@ -340,9 +338,9 @@ export type Action = {
   run: () => void;
   primary?: boolean;
   recommended?: boolean;
-  /** Hover tooltip describing what the action does and its shortcut when applicable. */
+  /** Hover tooltip describing what the action does. */
   tooltip?: string;
-  /** Opens the manual step (a link, a browser, a form) rather than answering: key `O`, not a number. */
+  /** Opens the manual step (a link, a browser, a form) rather than answering. */
   direct?: boolean;
   /** The host a direct link opens, shown on its button. */
   host?: string;
@@ -879,43 +877,12 @@ type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & {
 };
 
 function useBannerFocusHandlers(root: HTMLElement | null) {
-  const returnTo = useRef<HTMLElement | null>(null);
-  const focus = useRef({ toggleGone: false, keyboard: false });
   const frameHandlers = {
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
-    onFocus: (e: FocusEvent<HTMLElement>) => {
-      if (e.relatedTarget instanceof HTMLElement && !e.currentTarget.contains(e.relatedTarget))
-        returnTo.current = e.relatedTarget;
-      if (e.currentTarget.contains(e.target as Node))
-        focus.current.keyboard = e.target.matches(":focus-visible");
-    },
-    onPointerDownCapture: () => {
-      focus.current.keyboard = false;
-    },
-    onBlur: () => {
-      focus.current.keyboard = focus.current.toggleGone = false;
-    },
   };
-  const onToggleGone = useCallback(() => {
-    root?.focus();
-    focus.current.toggleGone = true;
-  }, [root]);
-  const consumeShortcutEvent = useCallback((e: KeyboardEvent<HTMLElement>) => {
-    if (
-      !e.currentTarget.contains(e.target as Node) ||
-      (!focus.current.keyboard && e.target !== e.currentTarget)
-    )
-      return "skip" as const;
-    const swallow = focus.current.toggleGone && e.key === "Enter";
-    focus.current.toggleGone = false;
-    return swallow ? ("swallow" as const) : ("run" as const);
-  }, []);
-  const leave = () => {
-    if (returnTo.current?.isConnected) returnTo.current.focus({ preventScroll: true });
-    else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-  };
-  return { frameHandlers, onToggleGone, consumeShortcutEvent, leave };
+  const onToggleGone = useCallback(() => root?.focus(), [root]);
+  return { frameHandlers, onToggleGone };
 }
 
 const isQueueEmptyReady = (r: QueueReads) =>
@@ -1025,7 +992,7 @@ function useQueue(props: QueueProps) {
   const { recordAnswer, waiting, cards, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
-  const { frameHandlers, onToggleGone, consumeShortcutEvent, leave } = useBannerFocusHandlers(root);
+  const { frameHandlers, onToggleGone } = useBannerFocusHandlers(root);
   const { index, direction, advance, step, dismiss, undoDismiss } = useNavigation(
     queue,
     root,
@@ -1071,10 +1038,6 @@ function useQueue(props: QueueProps) {
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
   const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
 
-  const skip = () => {
-    if (multiple) advance();
-    if (item?.kind !== "note") model.skip();
-  };
   const panel = useRef<HTMLDivElement>(null);
   useAdvanceAnimation(item?.key, panel, direction);
 
@@ -1089,37 +1052,10 @@ function useQueue(props: QueueProps) {
   }, [deck, see, item]);
   const expand = () => openDeck(captainId, item?.key);
   const opener = (
-    <BannerButton
-      action
-      title="Open review deck (F)"
-      aria-label="Open review deck"
-      onClick={expand}
-    >
+    <BannerButton action title="Open review deck" aria-label="Open review deck" onClick={expand}>
       <Icon name="Expand" aria-hidden />
     </BannerButton>
   );
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const verdict = deck ? "run" : consumeShortcutEvent(event);
-    if (verdict === "swallow") event.preventDefault();
-    if (verdict !== "run" || model.other !== null) return;
-    triageKey(event, {
-      step,
-      actions: isStepsAsk(item) ? [] : model.actions,
-      undo: dismissal.dismissed ? undoDismiss : undefined,
-      exit: deck ? closeDeck : leave,
-      ...cardKeys(root, model, item, skip, dismiss),
-      ...(deck
-        ? {
-            enter: undefined,
-            collapse: undefined,
-            detail: () => {
-              const body = root?.querySelector("[data-captain-body]");
-              body?.scrollBy({ top: body.clientHeight * 0.85, behavior: "smooth" });
-            },
-          }
-        : { expand }),
-    });
-  };
   return {
     deck,
     root,
@@ -1127,7 +1063,6 @@ function useQueue(props: QueueProps) {
     frameHandlers,
     activeModel,
     emptyReady,
-    onKeyDown,
     id,
     undoBar,
     focusReturnRef,
@@ -1155,7 +1090,6 @@ function Queue(props: QueueProps) {
     frameHandlers,
     activeModel,
     emptyReady,
-    onKeyDown,
     id,
     undoBar,
     focusReturnRef,
@@ -1170,7 +1104,6 @@ function Queue(props: QueueProps) {
         role="toolbar"
         aria-label="Review deck"
         tabIndex={-1}
-        onKeyDown={onKeyDown}
         className="flex min-h-0 flex-1 flex-col outline-none"
       >
         <div className="flex flex-1 flex-col items-center justify-center gap-3">
@@ -1195,7 +1128,6 @@ function Queue(props: QueueProps) {
         ref={setRoot}
         {...frameHandlers}
         role="toolbar"
-        onKeyDown={onKeyDown}
         tabIndex={-1}
         data-captain-empty={captainId}
         aria-describedby={emptyReady ? id : undefined}
@@ -1215,7 +1147,6 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
     deck,
     setRoot,
     frameHandlers,
-    onKeyDown,
     undoBar,
     laterChip,
     multiple,
@@ -1227,7 +1158,6 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
   } = state;
   const { cards } = queue;
 
-  const hints = triageHints(activeModel, multiple);
   const current = activeModel.item;
   const card = deck ? { ...activeModel, full: true } : activeModel;
   const fixed = fixedDeck(activeModel, multiple);
@@ -1247,9 +1177,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       role="toolbar"
       tabIndex={0}
       aria-label={`Needs you, ${queueLabel(queue.needsCount, queue.updatesCount)}`}
-      aria-keyshortcuts={queueShortcuts(card)}
       data-testid="captain-needs-you"
-      onKeyDown={onKeyDown}
       data-captain-review={captainId}
     >
       {showHeader ? (
@@ -1264,7 +1192,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
             deck ? (
               <BannerButton
                 action
-                title="Close review deck (Esc)"
+                title="Close review deck"
                 aria-label="Close review deck"
                 onClick={closeDeck}
               >
@@ -1286,13 +1214,6 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
         </div>
       )}
       {renderPanel(state, props, card)}
-      <div
-        data-captain-hints=""
-        title={hints}
-        className="hidden shrink-0 truncate px-3 pb-2 text-2xs text-muted-foreground sm:[@media(not_(pointer:coarse))]:block"
-      >
-        {hints}
-      </div>
       {deck ? <div className={cn(SCROLL_BODY, "max-h-[20%] shrink-0")}>{undoBar}</div> : undoBar}
     </div>
   );
@@ -1304,10 +1225,10 @@ function renderOptions(card: AskCardModel) {
       <div className="col-start-2 flex min-w-0 flex-col gap-4 max-sm:col-span-full">
         {card.actions
           .filter((a) => !a.direct)
-          .map((a, i) => (
+          .map((a) => (
             <div key={a.label} className="min-w-0">
               <div className="truncate text-sm font-medium" title={a.label}>
-                {i + 1} · {a.label}
+                {a.label}
               </div>
               <p
                 data-captain-prose=""
@@ -1492,29 +1413,6 @@ function queueLabel(needs: number, updates: number): string {
 function approvalLabel(label: string | undefined) {
   return label?.trim().toLowerCase() === PLAN_APPROVE.toLowerCase() || isShipApproval(label);
 }
-function allowsEnter(kind: BannerKind | undefined, label: string | undefined) {
-  return kind !== "plan" && kind !== "ship" && !approvalLabel(label);
-}
-function implicitAction(item: QueueItem, kind: BannerKind | undefined, actions: Action[]) {
-  if (isStepsAsk(item) || !allowsEnter(kind, actions.find((a) => !a.direct)?.label))
-    return undefined;
-  return actions[0]?.run;
-}
-function queueShortcuts({ item, kind, actions, full }: AskCardModel) {
-  if (full) {
-    const options = isStepsAsk(item) ? [] : actions.filter((a) => !a.direct).slice(0, 9);
-    const keys = options.flatMap((a, i) => (a.disabled ? [] : [String(i + 1)]));
-    if (item.kind !== "note") keys.push("H", "L", "S");
-    if (reviseAction(item, actions)) keys.push("R");
-    return [...keys, "J", "K", "ArrowLeft", "ArrowRight", "Space", "E", "Backspace", "Escape"].join(
-      " ",
-    );
-  }
-  if (item.kind === "note") return undefined;
-  if (isPlanAsk(item)) return "1 2 3 L";
-  if (kind === "ship") return "1 2 L";
-  return implicitAction(item, kind, actions) ? "1 2 3 4 5 6 7 8 9 Enter L" : "1 2 3 4 5 6 7 8 9 L";
-}
 
 /** A first-class plan ask, with fixed answers; a decision named like a plan keeps its own. */
 export const isPlanAsk = (item: QueueItem | undefined): item is AskItem & { askKind: "plan" } =>
@@ -1689,11 +1587,10 @@ function QueueAskFooter({
         item={item}
         onDismiss={() => model.dismiss()}
         onJump={() => model.see(item)}
-        leading={model.actions.map((action, index) => (
+        leading={model.actions.map((action) => (
           <ActionButton
             key={`${action.direct ? "direct" : "answer"}:${action.label}`}
             action={action}
-            index={index}
             bannerKind={model.kind}
             className={action.direct ? DIRECT_OWN_ROW : "max-sm:col-span-full"}
           />
@@ -1790,9 +1687,8 @@ const renderSnoozeTrigger = (ship: boolean) => (
       !ship && "max-sm:w-full max-sm:justify-center",
     )}
     aria-label={ship ? "Remind me later" : undefined}
-    aria-keyshortcuts="L"
-    aria-description="Hide without answering until a time you pick; L hides it for an hour"
-    title="Remind me later — pick when it comes back (L: in 1 hour)"
+    aria-description="Hide without answering until a time you pick"
+    title="Remind me later — pick when it comes back"
     data-captain-snooze=""
   >
     <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
@@ -1890,7 +1786,6 @@ function AnswerRow({ model }: { model: AskCardModel }) {
             <ActionButton
               key={`${action.direct ? "direct" : "answer"}:${action.label}`}
               action={action}
-              index={action.direct ? index : index - directCount}
               bannerKind={kind}
               onPrefill={openOther}
               controlRef={action.restoresFocus ? focusOther : undefined}
@@ -1964,7 +1859,7 @@ function useItemUi(key: string | null) {
 }
 
 /**
- * Answer, Later and Skip for the item on show. Each keeps keyboard focus on
+ * Answer and Later for the item on show. Each keeps keyboard focus on
  * the banner when the clicked button unmounts, and reports a failure inline.
  */
 export function useItemCommands(
@@ -2017,7 +1912,6 @@ export function useItemCommands(
     answer,
     /** Snooze the item on show until `until`; an hour when omitted. */
     later: (until?: number) => runDefer((itemKey) => defer.later(itemKey, until)),
-    skip: () => runDefer(defer.skip),
     fail,
     /** An answer is on its way to the server. */
     pending: resolve.pendingInputs.some(({ askId }) => key === `ask:${askId}`),
@@ -2231,10 +2125,9 @@ export function sendingText(answer: string | null): string {
 
 const PREFILL_HINT = "Alt- or Shift-click to add a note first";
 
-/** An answer button's classes (a banner's, or the Overview's plain ones) and tooltip/shortcut metadata. */
+/** An answer button's classes (a banner's, or the Overview's plain ones) and tooltip metadata. */
 function actionButtonMeta(
   action: Action,
-  index: number,
   bannerKind: BannerKind | undefined,
   prefill: string | undefined,
   className: string | undefined,
@@ -2256,7 +2149,6 @@ function actionButtonMeta(
       : cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start", className),
     title: bannerKind ? tooltip : undefined,
     labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
-    keyShortcut: action.direct ? "O" : index < 9 ? String(index + 1) : undefined,
     description:
       [action.host && `Opens ${action.host}`, action.detail, prefill !== undefined && PREFILL_HINT]
         .filter(Boolean)
@@ -2266,17 +2158,15 @@ function actionButtonMeta(
 
 export function ActionButton(props: {
   action: Action;
-  index: number;
-  shortcuts?: boolean;
   bannerKind?: BannerKind;
   className?: string;
   onPrefill?: (text: string) => void;
   controlRef?: (node: HTMLButtonElement | null) => void;
 }) {
-  const { action, index, shortcuts = true, bannerKind, className, onPrefill, controlRef } = props;
+  const { action, bannerKind, className, onPrefill, controlRef } = props;
   const Control = bannerKind ? CompactButton : Button;
   const prefill = onPrefill === undefined ? undefined : action.prefill;
-  const meta = actionButtonMeta(action, index, bannerKind, prefill, className);
+  const meta = actionButtonMeta(action, bannerKind, prefill, className);
   const showDetail = !bannerKind && action.detail !== undefined;
   const label = (
     <span
@@ -2300,7 +2190,6 @@ export function ActionButton(props: {
         if (event.key === "Enter" && !action.direct && approvalLabel(action.label))
           event.preventDefault();
       }}
-      aria-keyshortcuts={shortcuts ? meta.keyShortcut : undefined}
       title={meta.title}
       aria-description={meta.description}
       disabled={action.disabled}
@@ -2539,8 +2428,8 @@ export function itemActions(item: QueueItem, ctx: ActionContext): Action[] {
       label: item.plan ? "Review in thread" : "Open thread",
       primary: !leads,
       tooltip: item.plan
-        ? "Open the thread beside this one, at its plan form; approve or revise it there (1)"
-        : "Open the thread beside this one, at its waiting form (1)",
+        ? "Open the thread beside this one, at its plan form; approve or revise it there"
+        : "Open the thread beside this one, at its waiting form",
       run: () =>
         openThreadForm(item.threadId, formTarget(item), ctx.navigate, ctx.layout ?? (() => null)),
     },
@@ -2562,14 +2451,14 @@ function askActions(
         label: PLAN_APPROVE,
         run: () => ctx.answer(item.id, PLAN_APPROVE),
         primary: !leads,
-        tooltip: "Approve — the Captain goes ahead with this plan (1)",
+        tooltip: "Approve — the Captain goes ahead with this plan",
       },
       ...(ctx.requestChanges
         ? [
             {
               label: PLAN_CHANGES,
               run: ctx.requestChanges,
-              tooltip: "Request changes — say what should change (2)",
+              tooltip: "Request changes — say what should change",
               restoresFocus: true,
             },
           ]
@@ -2582,7 +2471,6 @@ function askActions(
     ];
   }
   return item.options.map((option, index) => {
-    const keyHint = index < 9 ? ` (${index + 1})` : "";
     const first = index === 0;
     const base = {
       run: () => ctx.answer(item.id, option),
@@ -2602,14 +2490,14 @@ function askActions(
         run: () => ctx.answer(item.id, SHIP_ANSWER),
         primary: first && !caution && !leads,
         recommended: first && !caution,
-        tooltip: `Ship — ${hint}${keyHint}`,
+        tooltip: `Ship — ${hint}`,
       };
     }
     if (item.askKind === "ship" && option === HOLD_ANSWER) {
       return {
         ...base,
         label: "Don’t ship",
-        tooltip: `Don’t ship — keep open without shipping${keyHint}`,
+        tooltip: `Don’t ship — keep open without shipping`,
         prefill: option,
       };
     }
@@ -2618,7 +2506,7 @@ function askActions(
     return {
       ...base,
       label: option,
-      tooltip: `${option}${detail ? ` — ${detail}` : ""}${keyHint}`,
+      tooltip: `${option}${detail ? ` — ${detail}` : ""}`,
       prefill: option,
       ...(detail ? { detail } : {}),
     };
@@ -2812,64 +2700,6 @@ export function useNow(
   return now;
 }
 
-function reviseAction(item: QueueItem, actions: Action[]) {
-  return isPlanAsk(item) ? actions.find((a) => a.restoresFocus)?.run : undefined;
-}
-function triageHints(model: AskCardModel, multiple: boolean) {
-  const { item } = model;
-  const isShip = model.kind === "ship";
-  const count = isStepsAsk(item) ? 0 : model.actions.filter((a) => !a.direct).length;
-  const hints = [
-    multiple && "J/K next",
-    count > 0 && `${count === 1 ? "1" : "1–" + count} answer`,
-    reviseAction(item, model.actions) && "R revise",
-    model.detail && "Space detail",
-    model.actions.some((a) => a.direct) || isShip || item?.kind === "blocked" ? "O open" : null,
-    item?.kind !== "note" && "H snooze · S skip",
-    "E dismiss",
-    "Z undo",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return hints;
-}
-
-function disclosureKeys(root: HTMLElement | null, model: ReturnType<typeof useAskCardModel>) {
-  const toggle = root?.querySelector<HTMLButtonElement>(
-    "button[aria-expanded]:not([hidden]):not([aria-haspopup])",
-  );
-  const detail = model.plan?.toggle ?? (toggle ? () => toggle.click() : undefined);
-  return {
-    detail,
-    collapse:
-      model.plan?.open || toggle?.getAttribute("aria-expanded") === "true" ? detail : undefined,
-  };
-}
-function cardKeys(
-  root: HTMLElement | null,
-  model: ReturnType<typeof useAskCardModel>,
-  item: QueueItem | undefined,
-  skip: () => void,
-  dismiss: () => void,
-) {
-  if (!item || model.disabled) return {};
-  return {
-    ...disclosureKeys(root, model),
-    ...(item.kind === "note" ? {} : { later: () => model.later(), skip }),
-    dismiss,
-    revise: reviseAction(item, model.actions),
-    enter: implicitAction(item, model.kind, model.actions),
-    open:
-      item.kind === "blocked"
-        ? model.actions[0]?.run
-        : () =>
-            (
-              root?.querySelector<HTMLElement>('[data-testid="ship-source-control-link"]') ??
-              root?.querySelector<HTMLElement>("a[href]")
-            )?.click(),
-  };
-}
-
 function useAdvanceAnimation(
   key: string | undefined,
   panel: RefObject<HTMLDivElement | null>,
@@ -2999,7 +2829,7 @@ function TriageHeader({
             disabled={count < 2}
             action
             aria-label="Previous item"
-            title="Previous item (K)"
+            title="Previous item"
             onClick={() => step(-1)}
           >
             <Icon aria-hidden name="ChevronLeft" />
@@ -3008,7 +2838,7 @@ function TriageHeader({
             disabled={count < 2}
             action
             aria-label="Next item"
-            title="Next item (J)"
+            title="Next item"
             onClick={() => step(1)}
           >
             <Icon aria-hidden name="ChevronRight" />
