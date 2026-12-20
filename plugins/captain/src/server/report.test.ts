@@ -1284,3 +1284,30 @@ test.each(["retry", "preview"])("v1 retention after pruning: %s", async (action)
     expect(s.store.reportByToken(s.captainId, token)!.evidenceError).toBeNull();
   }
 });
+test.each([false, true])("lost attachment reply eviction %s", async (evict) => {
+  const s = await reportHost();
+  const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
+  const post = () => s.report("Final: proof", ["--attach", path]);
+  s.tasks.onComment = () => {
+    throw Error("reply lost");
+  };
+  await fail(post());
+  s.tasks.onComment = undefined;
+  expect(s.tasks.comments).toHaveLength(1);
+  const { utimes, readdir } = await import("node:fs/promises");
+  const root = s.host.bb.storage.experimental_directory() + "/evidence";
+  const token = (await readdir(root))[0]!;
+  if (evict) {
+    await utimes(join(root, token), 0, 0);
+    await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
+    expect(await readdir(root)).toEqual([]);
+  }
+  await s.host.reload();
+  await ok(post());
+  const saved = s.host.server.store.reportByToken(s.captainId, token)!;
+  expect(saved.commentId).toBe(s.tasks.comments[0]!.id);
+  const [id] = JSON.parse(saved.declared!);
+  expect(s.tasks.comments[0]!.body).toContain("Attachments: " + id + " proof.txt");
+  expect(await readdir(join(root, token))).toContain(id + ".bin");
+  expect(s.tasks.comments).toHaveLength(1);
+});

@@ -738,3 +738,48 @@ test.each(["partial upload", "retry after prune"])("native retention: %s", async
     expect(calls).not.toHaveBeenCalled();
   }
 });
+test.each([false, true])("lost native reply eviction %s", async (evict) => {
+  let n = 80;
+  const calls = vi.fn((method: string) => ({
+    ok: true,
+    value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
+  }));
+  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
+  const thread = await dispatch("BBP-3");
+  const { bb } = host;
+  host.harness.inspection.sdk.stub("files.read", async () => ({
+    contentEncoding: "utf8",
+    content: "txt",
+  }));
+  const cmd = ["report", "BBP-3", "--body", "Final: done", "--attach", "/proof.txt"];
+  const before = v2.comments.length;
+  v2.loseReply = true;
+  v2.fail("v2GetComment", "warming");
+  await fail(cmd, thread);
+  expect(store.pendingIntents()).toHaveLength(1);
+  v2.loseReply = false;
+  v2.overrides.clear();
+  const { utimes, readdir } = await import("node:fs/promises");
+  const root = bb.storage.experimental_directory() + "/evidence";
+  const token = (await readdir(root))[0]!;
+  if (evict) {
+    await utimes(root + "/" + token, 0, 0);
+    const { prune } = await import("./evidence-store.ts");
+    // Normal cleanup protects the pending write. Force eviction to exercise journal recovery.
+    await prune(bb, "next", store);
+    expect(await readdir(root)).toContain(token);
+    await prune(bb, "next");
+    expect(await readdir(root)).toEqual([]);
+  }
+  calls.mockClear();
+  await ok(cmd, thread);
+  expect(store.pendingIntents()).toHaveLength(0);
+  expect(v2.comments).toHaveLength(before + 1);
+  expect(v2.comments[before]!.body).toContain("Attachments: " + uuid(81) + " proof.txt");
+  expect(store.reportsOfTask(uuid(3))).toMatchObject([
+    { token, commentId: v2.comments[before]!.id },
+  ]);
+  expect(await readdir(root + "/" + token)).toContain(uuid(81) + ".bin");
+  expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
+  expect(calls).not.toHaveBeenCalled();
+});

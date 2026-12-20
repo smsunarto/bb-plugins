@@ -139,9 +139,10 @@ export async function priorIds(bb: BB, token: string) {
   }
   return ids;
 }
-export async function prune(bb: BB, keep: string) {
+export async function prune(bb: BB, keep: string, store?: Store) {
   const dir = await root(bb);
   const reports = [];
+  const pending = store?.native ? store.pendingReportTokens() : new Set<string>();
   let total = 0;
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !safe(entry.name)) continue;
@@ -150,10 +151,17 @@ export async function prune(bb: BB, keep: string) {
     let size = 0;
     for (const file of await readdir(path)) size += (await stat(join(path, file))).size;
     total += size;
-    if (entry.name !== keep) reports.push({ path, mtimeMs, size });
+    if (entry.name !== keep)
+      reports.push({ path, mtimeMs, size, pending: pending.has(entry.name) });
   }
-  for (const report of reports.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
-    if (total <= 256 * 1024 * 1024 && Date.now() - report.mtimeMs <= 30 * 86400000) break;
+  // Protect pending mirrors from age eviction and evict them last under the hard byte cap.
+  reports.sort((a, b) => Number(a.pending) - Number(b.pending) || a.mtimeMs - b.mtimeMs);
+  for (const report of reports) {
+    if (
+      total <= 256 * 1024 * 1024 &&
+      (report.pending || Date.now() - report.mtimeMs <= 30 * 86400000)
+    )
+      break;
     await rm(report.path, { recursive: true, force: true });
     total -= report.size;
   }

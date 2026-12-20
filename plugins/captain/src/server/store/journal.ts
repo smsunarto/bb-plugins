@@ -86,6 +86,19 @@ export function journal(db: Database) {
       Boolean(active(`comment_${kind}:${id}`)),
     isPending: (id: string) =>
       Boolean(get("SELECT 1 FROM write_intents WHERE operation_id=? AND status='pending'", [id])),
+    // Retry by exact submission, independently of the bounded background recovery queue.
+    activeReportBody: (captainId: string, threadId: string, taskId: string, token: string) =>
+      get<{ body: string }>(
+        `SELECT json_extract(payload_json,'$.body') AS body FROM write_intents
+        WHERE captain_id=? AND sender_thread_id=? AND issue_id=? AND kind='comment_report'
+        AND status IN ('pending','quarantined') AND json_extract(payload_json,'$.evidence.token')=?`,
+        [captainId, threadId, taskId, token],
+      )?.body,
+    pendingReportTokens: () =>
+      new Set(
+        all<{ token: string }>(`SELECT json_extract(payload_json,'$.evidence.token') AS token
+      FROM write_intents WHERE status='pending' AND kind='comment_report'`).map((row) => row.token),
+      ),
     pendingIntents: () =>
       all<Intent & { updated_at: number }>(
         `SELECT *,row_number() OVER (PARTITION BY captain_id ORDER BY updated_at,rowid) AS turn

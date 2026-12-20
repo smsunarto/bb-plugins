@@ -36,7 +36,6 @@ async function readAttachments(deps: CommandDeps, ctx: PluginCliContext, paths: 
   return files;
 }
 async function upload(deps: CommandDeps, task: TasksTask, fileName: string, bytes: Buffer) {
-  if (!deps.store.native) return "cap_" + randomUUID();
   const { organizationId, teamId } = task;
   if (!organizationId || !teamId) throw new Error("Missing task scope");
   const scope = { organizationId, teamId };
@@ -72,26 +71,42 @@ async function upload(deps: CommandDeps, task: TasksTask, fileName: string, byte
 
 async function attachFiles(
   deps: CommandDeps,
-  task: TasksTask,
+  crew: { threadId: string; captain: Captain; task: TasksTask },
   token: string,
   body: string,
   files: Awaited<ReturnType<typeof readAttachments>>,
 ) {
+  const { captain, threadId, task } = crew;
+  // A lost reply can leave only the journal. Its body owns the remote IDs even after eviction.
+  const pending = deps.store.native
+    ? deps.store.activeReportBody(captain.threadId, threadId, task.id, token)
+    : undefined;
+  const recorded = pending === undefined ? undefined : declarations(pending).slice(-files.length);
   const ids = await priorIds(deps.bb, token);
   let wrote = false;
   try {
     for (const [i, { fileName, bytes }] of files.entries()) {
-      let id = ids[i];
+      let id = recorded ? recorded[i] : ids[i];
       if (!id) {
-        id = await upload(deps, task, fileName, bytes);
+        if (recorded) throw new Error("Missing attachment in pending report");
+        // The v1 reconciliation key includes the body, so IDs must survive mirror eviction.
+        id = deps.store.native
+          ? await upload(deps, task, fileName, bytes)
+          : "cap_" + digest(Buffer.from(token + ":" + i)).slice(0, 32);
+      }
+      if (ids[i] !== id) {
         wrote = true;
         await mirror(deps.bb, token, id, fileName, bytes, i);
       }
       body += "\nAttachments: " + id + " " + fileName;
     }
+    if (pending !== undefined && pending !== body) throw new Error("Pending report body mismatch");
     return body;
   } finally {
-    if (wrote) await prune(deps.bb, token).catch(() => deps.bb.log.warn("Evidence cleanup failed"));
+    if (wrote)
+      await prune(deps.bb, token, deps.store).catch(() =>
+        deps.bb.log.warn("Evidence cleanup failed"),
+      );
   }
 }
 
@@ -373,7 +388,7 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
                   report: deps.store.crewReport(saved.id)!,
                 };
               }
-              body = await attachFiles(deps, task, token, body, files);
+              body = await attachFiles(deps, crew, token, body, files);
             }
             const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
             return postAndRecord(deps, crew, body, wakeText, token, seq);
