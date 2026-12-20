@@ -208,7 +208,7 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
     if (after.current) return player.connect(after.current, before.current, loadVideo);
   }, [loadVideo, player]);
 
-  const clip = mode === "wipe" ? wipe : mode === "before" ? 100 : 0;
+  const beforePercent = { before: 100, after: 0, wipe }[mode];
   return (
     <div
       className={cn("flex min-w-0 flex-col gap-1", full && "flex-1")}
@@ -242,7 +242,7 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
             disablePictureInPicture
             aria-label={`${scene.name} – Before`}
             className="absolute inset-0 size-full bg-surface-recessed object-contain"
-            style={{ clipPath: `inset(0 ${100 - clip}% 0 0)` }}
+            style={{ clipPath: `inset(0 ${100 - beforePercent}% 0 0)` }}
           />
         )}
         {loading && (
