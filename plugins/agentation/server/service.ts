@@ -260,8 +260,15 @@ export class AnnotationService {
       try {
         const target = (await this.settings.get()).defaultThread?.trim();
         if (target) {
-          const ids = created.filter((id) => getAnnotationRouting(this.db, id)?.state === "staged");
-          if (ids.length) await this.sendStagedToThread(ids, target);
+          const routings = this.listRoutings(created);
+          const ids = created.filter((id) => routings[id]?.state === "staged");
+          if (ids.length) {
+            // The claim commits synchronously before the first await. Let the toolbar
+            // save again while delivery finishes or restores the claim to staging.
+            void this.sendStagedToThread(ids, target).catch((error) => {
+              this.bb.log.warn(`Automatic delivery failed: ${String(error)}`);
+            });
+          }
         }
       } catch (error) {
         // The toolbar write succeeded even if delivery failed. Keep the staged copy.

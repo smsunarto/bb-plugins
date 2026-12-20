@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 import {
   createFakePluginHost,
@@ -15,6 +16,7 @@ import type BetterSqlite from "better-sqlite3";
 import { claimStagedAnnotations, completeDispatch } from "../lib/staging.ts";
 import { ANNOTATION_MENTION_PROVIDER, annotationMentionItemId } from "../lib/staging-display.ts";
 import { setAnnotationStatus } from "../lib/store.ts";
+import { createSerialTaskQueue } from "../lib/toolbar-sync.ts";
 import plugin from "../server.ts";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
@@ -631,3 +633,46 @@ for (const reason of ["archived", "missing"]) {
     );
   });
 }
+
+test("a slow automatic send leaves the toolbar queue free and recovers on failure", async () => {
+  const queue = createSerialTaskQueue();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let sends = 0;
+  await withHost(
+    async ({ harness, view, staged }) => {
+      await harness.behavior.setSettings({ defaultThread: "thr_default", deliveryMode: "Queue" });
+      const first = queue.run(() => seedAnnotations(harness, ["ann_2"]));
+      const second = queue.run(() => seedAnnotations(harness, ["ann_3"]));
+      try {
+        await nextTurn();
+        assert.equal(sends, 2);
+        assert.equal((await view("ann_2")).holder, "sending");
+        assert.equal((await view("ann_3")).holder, "thr_default");
+        assert.deepEqual(await staged(), ["ann_1"]);
+      } finally {
+        release();
+        await Promise.all([first, second]);
+        await nextTurn();
+      }
+      assert.deepEqual(await staged(), ["ann_1", "ann_2"]);
+      assert.match((await harness.runCli(["staged"])).stdout ?? "", /thr_default.*interrupted/);
+      await harness.runCli(["send", "thr_other", "ann_2"]);
+      assert.equal((await view("ann_2")).holder, "thr_other");
+      assert.equal(sends, 3);
+    },
+    {
+      threads: {
+        ...idleSdk().threads,
+        send: async () => {
+          if (++sends === 1) {
+            await gate;
+            throw new Error("interrupted");
+          }
+        },
+      },
+    },
+  );
+});
