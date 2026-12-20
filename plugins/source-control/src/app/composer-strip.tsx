@@ -6,12 +6,13 @@
  */
 import {
   experimental_Icon as Icon,
+  experimental_useEnvironment as useEnvironment,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ThreadChange } from "../core/change.ts";
 import {
@@ -28,7 +29,8 @@ import {
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
-import { Hint, KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
+import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
@@ -62,7 +64,28 @@ function stripSummary(row: ThreadChange | undefined): ChangeSummary | null {
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
   // Lend the active pane through this existing visual surface; no routing-only slot.
   usePullRequestLinks(input);
-  return stripSummary(useThreadChange(input.threadId, input.environment !== null)) !== null;
+  const row = useThreadChange(input.threadId, input.environment !== null);
+  const { environment } = useEnvironment(input.environment?.id ?? "");
+  return input.environment !== null && stripVisible(row, environment);
+}
+
+export function stripVisible(
+  row: ThreadChange | undefined,
+  environment: {
+    isGitRepo: boolean;
+    branchName: string | null;
+    defaultBranch: string | null;
+  } | null,
+): boolean {
+  // The checkout can be known before its keyed Change arrives on a cold switch.
+  // Reserve only the row, never a previous thread's status or actions.
+  if (!row || row.state === "pending")
+    return !!(
+      environment?.isGitRepo &&
+      environment.branchName &&
+      environment.branchName !== environment.defaultBranch
+    );
+  return stripSummary(row) !== null;
 }
 
 type Part = { text: string; tone: string; branch?: boolean };
@@ -117,7 +140,13 @@ export function stripParts(
     if (state.tone === "merged" && chip.id !== "findings") continue;
     parts.push({ text: chip.label, tone: DETAIL_TONE[chip.tone] });
   }
-  if (summary.pullRequest && unpushed(summary.branch))
+  // Pruning a squash-merged branch loses its upstream, but the PR still records the published head.
+  const publishedHead = summary.pullRequest?.headRefOid;
+  if (
+    summary.pullRequest &&
+    unpushed(summary.branch) &&
+    (!publishedHead || summary.branch?.head !== publishedHead)
+  )
     parts.push({ text: STATE_WORDS.unpushed, tone: "text-muted-foreground" });
   if (countUncommitted && summary.uncommitted > 0)
     parts.push({
@@ -157,12 +186,23 @@ export function StripSummary({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const summary = stripSummary(useThreadChange(threadId, environment !== null));
   const pr = summary?.pullRequest;
   const merge = useMergePhase(
     summary?.key && pr ? { repo: repoOfKey(summary.key), number: pr.number } : null,
   );
-  if (!summary) return null;
+  if (!summary)
+    return (
+      <span
+        data-bb-plugin="source-control"
+        data-testid="sc-strip-loading"
+        aria-busy="true"
+        className="flex min-h-6 min-w-0 flex-1 items-center px-2 pointer-coarse:min-h-11"
+      >
+        <span className="h-3 w-24 rounded bg-muted" />
+      </span>
+    );
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
   const state = stripState(summary, merge);
   const leadIcon = LEAD_ICONS[state.tone];
@@ -175,62 +215,75 @@ export function StripSummary({
   // With siblings the GitHub segment shows only its linked status icon.
   const showIcon = !pr || !segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   return (
-    <Hint label={<span className="break-all">{fullLabel}</span>}>
-      <span
-        data-bb-plugin="source-control"
-        data-testid="sc-strip"
-        className={cx(
-          "flex min-h-6 min-w-0 items-center gap-2 overflow-hidden group px-2 py-1 text-xs whitespace-nowrap max-md:pointer-coarse:min-h-9",
-          segments.length > 1 && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-        )}
-      >
-        {first && (
-          <span
-            className={cx(
-              "flex min-w-0 shrink-0 items-center gap-1.5",
-              branch && rest.length ? "max-w-1/2" : "max-w-full",
-              first.tone,
-            )}
-          >
-            {showIcon && (
-              <Icon
-                name={leadIcon.name}
-                className={cx("size-3.5 shrink-0", leadIcon.tone)}
-                aria-hidden
-              />
-            )}
-            <span className="min-w-0 truncate">
-              {canShip ? (
-                <>
-                  {state.label}
-                  <span className="@max-[34rem]/promptbox-shell:hidden">
-                    {first.text.slice(state.label.length)}
-                  </span>
-                </>
-              ) : (
-                first.text
+    <SourceControlTooltips>
+      <Tooltip open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <TooltipTrigger
+          type="button"
+          aria-label={fullLabel}
+          onClick={(event) => {
+            // Radix ignores touch hover and normally dismisses on click.
+            event.preventDefault();
+            setDetailsOpen(true);
+          }}
+          data-bb-plugin="source-control"
+          data-testid="sc-strip"
+          className={cx(
+            "flex min-h-6 min-w-0 flex-1 items-center gap-2 overflow-hidden group rounded px-2 py-1 text-xs whitespace-nowrap focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11",
+            pr && "transition-colors duration-150 pointer-fine:hover:bg-state-hover",
+            segments.length > 1 && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+          )}
+        >
+          {first && (
+            <span
+              className={cx(
+                "flex min-w-0 shrink-0 items-center gap-1.5",
+                branch && rest.length ? "max-w-1/2" : "max-w-full",
+                first.tone,
               )}
-            </span>
-          </span>
-        )}
-        {branch && (
-          <span className="min-w-0 truncate">
-            <span className={cx(branch.tone, "transition-colors group-hover:text-foreground")}>
-              {branch.text}
-            </span>
-          </span>
-        )}
-        {rest.length > 0 && (
-          <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/2")}>
-            {rest.map((part) => (
-              <span key={part.text} className={cx("ml-2 first:ml-0", part.tone)}>
-                {part.text}
+            >
+              {showIcon && (
+                <Icon
+                  name={leadIcon.name}
+                  className={cx("size-3.5 shrink-0", leadIcon.tone)}
+                  aria-hidden
+                />
+              )}
+              <span className="min-w-0 truncate">
+                {canShip ? (
+                  <>
+                    {state.label}
+                    <span className="@max-[34rem]/promptbox-shell:hidden">
+                      {first.text.slice(state.label.length)}
+                    </span>
+                  </>
+                ) : (
+                  first.text
+                )}
               </span>
-            ))}
-          </span>
-        )}
-      </span>
-    </Hint>
+            </span>
+          )}
+          {branch && (
+            <span className="min-w-0 truncate">
+              <span className={cx(branch.tone, "transition-colors group-hover:text-foreground")}>
+                {branch.text}
+              </span>
+            </span>
+          )}
+          {rest.length > 0 && (
+            <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/2")}>
+              {rest.map((part) => (
+                <span key={part.text} className={cx("ml-2 first:ml-0", part.tone)}>
+                  {part.text}
+                </span>
+              ))}
+            </span>
+          )}
+        </TooltipTrigger>
+        <TooltipContent>
+          <span className="min-w-0 break-all">{fullLabel}</span>
+        </TooltipContent>
+      </Tooltip>
+    </SourceControlTooltips>
   );
 }
 

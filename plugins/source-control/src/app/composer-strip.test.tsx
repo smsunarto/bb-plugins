@@ -3,11 +3,17 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../test/builders.ts";
+import {
+  makePullRequest,
+  makeBranch,
+  makeCheckoutChange,
+  makeKey,
+  makeWorkspace,
+} from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
-import type { ChangeSummary } from "../core/status.ts";
+import { summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { StripAction, stripParts } from "./composer-strip.tsx";
+import { StripAction, stripParts, stripVisible } from "./composer-strip.tsx";
 import { draftOutcomeText } from "./status.tsx";
 
 const toasts = vi.hoisted(() => [] as { message: string; id?: string; description?: string }[]);
@@ -156,4 +162,30 @@ test("draftOutcomeText uses describeProblem for structured forge failures", () =
       pr,
     ),
   ).toContain("rate-limiting github.com");
+});
+
+test("pruning a merged PR upstream only shows Unpushed after a new commit", () => {
+  const summary = summarize(rowFor("pruned"))!;
+  if (!summary.branch) throw new Error("fixture");
+  summary.branch = { ...summary.branch, remote: null, status: "unpushed" };
+  summary.pullRequest = makePullRequest({
+    state: "merged",
+    isDraft: false,
+    headRefOid: summary.branch.head!,
+  });
+  expect(stripParts(summary, true).map((p) => p.text)).toEqual(["Merged #482"]);
+  summary.branch.head = "b".repeat(40);
+  expect(stripParts(summary, true).map((p) => p.text)).toEqual(["Merged #482", "Unpushed"]);
+});
+
+test("a cold switch reserves the strip for a known feature checkout until its own answer arrives", () => {
+  const env = { isGitRepo: true, branchName: "scott/new", defaultBranch: "main" };
+  for (const pending of [undefined, { state: "pending" }] as const) {
+    expect(stripVisible(pending, env)).toBe(true);
+    expect(stripVisible(pending, null)).toBe(false);
+    expect(stripVisible(pending, { ...env, isGitRepo: false })).toBe(false);
+    expect(stripVisible(pending, { ...env, branchName: "main" })).toBe(false);
+  }
+  expect(stripVisible(rowFor("new"), env)).toBe(true);
+  expect(stripVisible({ state: "none", reason: "No checkout" }, env)).toBe(false);
 });

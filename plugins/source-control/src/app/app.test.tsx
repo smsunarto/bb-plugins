@@ -1461,9 +1461,31 @@ test("the strip leaves the uncommitted count to bb's own changed-files segment w
   );
 });
 
+test("the strip exposes truncated checks on activation and dismisses on Escape", async () => {
+  const row = boardB();
+  if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+  Object.assign(row.forge.read.value, {
+    isDraft: false,
+    baseRef: "base/".repeat(24),
+    mergeable: "conflicting",
+    checks: { passed: 0, failed: 2, pending: 4 },
+  });
+  const strip = renderStrip(row);
+  const button = await strip.summary.findByRole("button", {
+    name: /Open #482.*2 checks failed.*4 checks running/,
+  });
+  expect(button.tabIndex).toBe(0);
+  fireEvent.click(button);
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    "2 checks failed · 4 checks running",
+  );
+  fireEvent.keyDown(document, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+});
+
 test("the strip gives readiness precedence over passing checks and respects terminal states", async () => {
   for (const [state, label] of [
-    ["open", "Open #482Ready to merge"],
+    ["open", "Open #482"],
     ["merged", "Merged #482"],
     ["closed", "Closed #482"],
   ] as const) {
@@ -1477,7 +1499,10 @@ test("the strip gives readiness precedence over passing checks and respects term
       checks: { passed: 3, failed: 0, pending: 0 },
     });
     const strip = renderStrip(row, [{ key: "bb--git/changed-files", pluginId: "bb--git" }]);
-    expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(label);
+    const line = await strip.summary.findByTestId("sc-strip");
+    expect(line.textContent).toContain(label);
+    expect(line.textContent).not.toContain("Passed");
+    expect(line.textContent?.includes("Ready to merge")).toBe(state === "open");
     cleanup();
   }
 });
