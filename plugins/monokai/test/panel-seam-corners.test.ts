@@ -23,10 +23,10 @@ afterAll(async () => {
 });
 
 /**
- * bb's right-panel hosts, as bb 0.51 renders them in a framed window. Each
+ * bb's right-panel hosts, as bb 0.52 renders them in a framed window. Each
  * lays the page column, a resize handle, and the panel out in one horizontal
  * panel group (`SecondaryPanelLayout.tsx`, `SplitWorkspaceSecondaryPanelHost.tsx`).
- * The ids are the ones bb gives each host; the theme must not depend on them.
+ * The ids are the ones bb gives each host; tabs share their host.
  */
 const HOSTS = {
   "single thread": {
@@ -140,7 +140,7 @@ function panelPage(
     <div data-split-resize-grid-root="" data-panel-group="" data-panel-group-direction="horizontal"
       style="height: calc(100% - ${header}px)">
       ${host.column}
-      <div id="${host.handle}" data-resize-handle="" data-panel-resize-handle-enabled="${panelWidth > 0 && panelWidth < INSET_WIDTH}" style="${handleStyle}"></div>
+      <div id="${host.handle}" data-resize-handle="" data-panel-resize-snap-handle="" data-panel-resize-handle-enabled="${panelWidth > 0 && panelWidth < INSET_WIDTH}" style="${handleStyle}"></div>
       ${host.panel.replace('data-panel=""', `data-panel="" style="flex-basis: ${panelWidth}px"`)}
     </div>`;
   return framedWindow(`<div style="height: ${header}px"></div>${group}`, scheme, root);
@@ -272,9 +272,8 @@ async function expectSeamCorners(
 }
 
 for (const [name, host] of Object.entries(HOSTS)) {
-  const roundSeam = host === HOSTS["single thread"];
-  test(`keeps the page ${roundSeam ? "rounded" : "square"} at the right-panel seam: ${name}`, async () => {
-    await expectSeamCorners(panelPage(host), { roundSeam });
+  test(`keeps the page rounded at the right-panel seam: ${name}`, async () => {
+    await expectSeamCorners(panelPage(host), { roundSeam: true });
   });
 }
 
@@ -342,7 +341,35 @@ test("leaves the inset's left edge whole when a Full Screen panel takes the page
 
 test("keeps the seam square below a page header above the panel group", async () => {
   const header = 60;
-  await expectSeamCorners(panelPage(HOSTS["plugin page"], { header }), { top: header });
+  const html = panelPage(HOSTS["plugin page"], { header }).replace(
+    "plugin-panel-main-pane-1",
+    "extensions-main-panel",
+  );
+  await expectSeamCorners(html, { top: header });
+});
+
+test("leaves unrelated enabled resize handles square", async () => {
+  await expectSeamCorners(
+    panelPage(HOSTS["single thread"]).replace('data-panel-resize-snap-handle=""', ""),
+  );
+});
+
+test("aligns framed tab content with the page below the title bar", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(
+      framedWindow(`
+      <style>[data-testid="thread-secondary-panel-top-chrome"] { height: ${TITLE_BAR}px; box-sizing: content-box; padding-bottom: 1px; }</style>
+      <div data-testid="thread-secondary-panel-top-chrome"></div>`),
+    );
+    expect(
+      await page
+        .getByTestId("thread-secondary-panel-top-chrome")
+        .evaluate((e) => e.getBoundingClientRect().height),
+    ).toBe(TITLE_BAR);
+  } finally {
+    await page.close();
+  }
 });
 
 test("keeps all four page corners rounded on a page without a right panel", async () => {
@@ -381,7 +408,7 @@ test("leaves the light framed window's seam alone", async () => {
   expect(colours.seamTopRight).toEqual(page.colours.page!);
 });
 
-test("keeps the New thread seam square with the home dither", async () => {
+test("keeps the home dither off the inset seam", async () => {
   const page = await browser.newPage({ viewport: { width: 1000, height: HEIGHT } });
   try {
     await page.setContent(panelPage(HOSTS["New thread"], { root: 'data-monokai-home=""' }));

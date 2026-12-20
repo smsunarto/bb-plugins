@@ -409,7 +409,9 @@
  * of the rounded box's shadow inside its rectangular bounds. This paints
  * the two cutouts without moving the resize target or covering the title bar. */
 @media (min-width: 768px) {
-  .dark #thread-detail-timeline-panel + [data-panel-resize-handle-enabled="true"]::before {
+  /* Every secondary host marks its snap handle. Extensions starts below
+   * a separate page header, so its divider isn't an outer page edge. */
+  .dark [data-panel]:not(#extensions-main-panel) + [data-panel-resize-snap-handle][data-panel-resize-handle-enabled="true"]::before {
     content: "";
     position: absolute;
     inset: var(--monokai-page-top, 0px) 0 0 auto;
@@ -421,6 +423,12 @@
     clip-path: inset(0 -1px 0 50%);
     pointer-events: none;
   }
+}
+
+/* The framed toolbar reserves another pixel below the title bar for
+ * bb's removed rim. Start the tab content level with the page cutout. */
+.dark [data-framed] [data-testid="thread-secondary-panel-top-chrome"] {
+  padding-bottom: 0;
 }
 
 /* Paint bb's reserved 1px
