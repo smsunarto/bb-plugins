@@ -1,3 +1,4 @@
+import { pendingThread } from "./pending";
 import { popupModel } from "./model";
 import {
   COMPACT_VIEWPORT_QUERY,
@@ -83,6 +84,7 @@ export function NewThreadOverlay() {
       const id = invalidatePending();
       if (compact()) return;
       event.preventDefault();
+      if (pendingThread()) return;
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
       const editor = page?.querySelector<HTMLElement>('[data-promptbox] [contenteditable="true"]');
@@ -165,7 +167,11 @@ export function NewThreadOverlay() {
     : (selection ?? { ...request.modelSeed, projectId: request.projectId ?? undefined });
   return (
     <>
-      <BackgroundFireToastSlot onNavigateThread={() => setRequest(null)} />
+      <BackgroundFireToastSlot
+        onNavigateThread={() => {
+          if (!pendingThread()) setRequest(null);
+        }}
+      />
       <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
         <PopupComposer.Provider value={composer}>
           {/* Keep Dialog from remounting the editor as a drawer on resize. */}

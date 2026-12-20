@@ -1,3 +1,4 @@
+import { pendingPath, showPending } from "../new-thread/pending";
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
@@ -31,7 +32,7 @@ export function useNewThreadDispatch({
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const backgroundArmedRef = useRef(false);
 
   const armBackgroundFire = useCallback(() => {
@@ -107,8 +108,11 @@ export function useNewThreadDispatch({
 
       setError(null);
       const first = request.input.find((part) => part.type === "text");
-      setPending(first?.text.trim() || request.model || "New thread");
+      setSending(true);
+      const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
       try {
+        showPending({ id, prompt: first?.text.trim() || "New thread", model: request.model });
+        navigate.toPluginPanel(pendingPath, { subPath: id });
         if (isFanout) {
           const targetsSnapshot = [...fanoutTargets];
           const result = await startThreads.mutate({
@@ -135,9 +139,11 @@ export function useNewThreadDispatch({
         close(false);
         navigate.toThread(result.threadId);
       } catch (cause) {
-        setPending(null);
+        setSending(false);
         setError(errorMessage(cause, "Could not start the thread."));
         throw cause;
+      } finally {
+        showPending(null);
       }
     },
     [close, draftKey, editorRef, navigate, start, startThreads],
@@ -146,8 +152,7 @@ export function useNewThreadDispatch({
   return {
     submit,
     error,
-    pending,
-    sending: pending !== null,
+    sending,
     dispatchContextValue,
   };
 }

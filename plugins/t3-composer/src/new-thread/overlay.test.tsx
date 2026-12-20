@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { pushDispatchToast } from "../background-fire/toast-store";
 import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { createContext, useContext, useEffect, useMemo, useState, type ComponentType } from "react";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, render } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type {
@@ -13,13 +14,17 @@ import type {
 import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
-import { rememberModel } from "./model";
+import { popupModel, rememberModel } from "./model";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
 import { measureSheet } from "./popup";
 
-const { mutate, toThread } = vi.hoisted(() => ({ mutate: vi.fn(), toThread: vi.fn() }));
+const { mutate, toThread, toPluginPanel } = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  toThread: vi.fn(),
+  toPluginPanel: vi.fn(),
+}));
 const options = {
   projectId: "proj_b",
   providerId: "codex",
@@ -49,14 +54,29 @@ vi.mock("../machine-picker/machine-data", () => ({
     return loaded ? places : {};
   },
 }));
-const TestHandle = createContext<{ selection: ComposerSelection; isEmpty: boolean } | null>(null);
+const TestHandle = createContext<{
+  selection: ComposerSelection;
+  isEmpty: boolean;
+  setSelection: (change: ComposerSelection) => Promise<ComposerSelection>;
+} | null>(null);
 let withPicker = false;
 let loadingCatalog = false;
 let stockCode = false;
 let resolvingEnvironment = false;
 const restoreFailure = vi.fn<() => "refused" | "rejected" | undefined>();
+function TestHostPicker() {
+  const handle = useContext(TestHandle);
+  return (
+    <button
+      onClick={() => void handle?.setSelection({ providerId: "codex", model: "host-choice" })}
+    >
+      Host model
+    </button>
+  );
+}
 vi.mock("../PromptBoxInternal", () => ({
-  PromptBoxInternal: () => (withPicker ? <ComposerModelControls fallback={<span />} /> : null),
+  PromptBoxInternal: () =>
+    withPicker ? <ComposerModelControls fallback={<TestHostPicker />} /> : null,
 }));
 vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
@@ -214,7 +234,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   }),
   useComposer: () => useContext(TestHandle),
   experimental_useComposerRenderer: () => ({ input: {} }),
-  useBbNavigate: () => ({ toThread }),
+  useBbNavigate: () => ({ toThread, toPluginPanel }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
   }),
@@ -236,6 +256,10 @@ afterEach(() => {
 async function mount(toCompose = vi.fn()) {
   const app = await loadPluginApp(() => import("../../app"));
   Renderer = app.composers[0]!.component;
+  const Pending = app.navPanels.find((p) => p.path === "starting")!.component;
+  toPluginPanel.mockImplementation((_path: string, { subPath }: { subPath: string }) => {
+    render(<Pending subPath={subPath} />);
+  });
   const command = app.commands.find((c) => c.id === "new-thread")!;
   expect(command.defaultShortcut).toMatchObject({ key: "n", mod: true });
   const slot = renderSlot(
@@ -569,7 +593,8 @@ it.each([
     );
     fireEvent.click(screen.getByText("Send"));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("First draft");
+    expect(toPluginPanel).toHaveBeenCalledWith("starting", { subPath: expect.any(String) });
+    expect(screen.getByText("First draft")).toBeTruthy();
     expect(screen.getByDisplayValue("")).toBe(editor);
     rotate(true);
     sameEditor();
@@ -779,3 +804,42 @@ it.each(["refused", "rejected"] as const)(
     await screen.findByRole("radio", { name: "Code", checked: false });
   },
 );
+it("restores failed foreground draft after opening prior success", async () => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  const editor = await screen.findByLabelText("Prompt");
+  fireEvent.change(editor, { target: { value: "First draft" } });
+  let fail!: () => void;
+  mutate.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = () => reject(new Error("Machine offline"));
+    }),
+  );
+  act(() => {
+    pushDispatchToast({ kind: "single-success", threadId: "thr_prior" });
+  });
+  const prior = await screen.findByText("Open");
+  fireEvent.click(screen.getByText("Send"));
+  expect(screen.getByText("Starting thread")).toBeTruthy();
+  fireEvent.click(prior);
+  await act(async () => fail());
+  expect(screen.queryByText(/Machine offline/)).toBeTruthy();
+  expect(screen.getByDisplayValue("First draft")).toBeTruthy();
+});
+
+it("remembers the fallback picker selection after it replaces the popup default", async () => {
+  withPicker = true;
+  loadingCatalog = true;
+  const open = await mount();
+  await open();
+  expect(popupModel()).toEqual({});
+  fireEvent.click(await screen.findByText("Host model"));
+  await waitFor(() => expect(popupModel()).toEqual({ providerId: "codex", model: "host-choice" }));
+  fireEvent.click(screen.getByLabelText("Close"));
+  withPicker = false;
+  await open();
+  expect((await screen.findByLabelText("Prompt")).getAttribute("data-model")).toBe(
+    "codex/host-choice",
+  );
+});

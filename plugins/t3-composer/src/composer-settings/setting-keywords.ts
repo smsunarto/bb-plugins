@@ -306,11 +306,19 @@ export function withoutRanges(
   draft: ComposerDraftSnapshot,
   ranges: readonly Pick<KeywordMatch, "from" | "to">[],
 ): ComposerDraftReplacement {
+  return cutKeywords(draft, ranges).next;
+}
+
+export function cutKeywords(
+  draft: ComposerDraftSnapshot,
+  ranges: readonly Pick<KeywordMatch, "from" | "to">[],
+) {
   const cuts = ranges
     .map(({ from, to }) => ({ from, to: draft.text[to] === " " ? to + 1 : to }))
     .sort((left, right) => left.from - right.from);
   const removed = (position: number) =>
     cuts.reduce((total, cut) => total + (cut.to <= position ? cut.to - cut.from : 0), 0);
+
   let text = "";
   let position = 0;
   for (const cut of cuts) {
@@ -324,5 +332,9 @@ export function withoutRanges(
       ? mention
       : { ...mention, from: mention.from - shift, to: mention.to - shift };
   });
-  return { text, mentions };
+  function move(match: KeywordMatch) {
+    const by = removed(match.from);
+    return { ...match, from: match.from - by, to: match.to - by };
+  }
+  return { next: { text, mentions }, move };
 }

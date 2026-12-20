@@ -7,6 +7,7 @@
  * desktop-v0.52.0). The SDK test harness gives its "queued-message" composer the same
  * shape, so it stands in for that scope here; SDK 0.6.216 has no "threads" scope yet.
  */
+import { popupModel, rememberModel } from "../new-thread/model";
 import { PopupSeed } from "../new-thread/effort";
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -176,6 +177,32 @@ it.each([false, true])(
     } finally {
       slot.lifecycle.unmount();
       providers.mockRestore();
+    }
+  },
+);
+it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#opus draft"])(
+  "delayed stars %s",
+  async (text) => {
+    resetStarredModelsForTest();
+    const spy = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(PROVIDERS as never);
+    rememberModel({ providerId: "codex", model: "one" });
+    let finish!: () => void;
+    const delayed = new Promise((resolve) => {
+      finish = () => resolve({ models: [{ providerId: "claude-code", model: "opus" }] });
+    });
+    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
+    try {
+      await slot.setComposerText(text);
+      await settle();
+      await act(async () => finish());
+      await settle();
+      expect(slot.composer.draft.text).toBe("draft");
+      expect(slot.composer.selections.some((s) => s.model === "opus")).toBe(true);
+      if (text === "#opus draft") expect(popupModel().model).toBe("opus");
+    } finally {
+      slot.lifecycle.unmount();
+      spy.mockRestore();
+      localStorage.clear();
     }
   },
 );

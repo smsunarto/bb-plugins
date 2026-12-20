@@ -1,3 +1,4 @@
+import { PendingThread, pendingPath } from "./src/new-thread/pending";
 import { useImperativeHandle, useContext, useLayoutEffect } from "react";
 import {
   PopupSelection,
@@ -61,6 +62,14 @@ function T3Composer() {
 }
 
 export default definePluginApp((app) => {
+  app.slots.navPanel({
+    id: pendingPath,
+    path: pendingPath,
+    title: "New thread",
+    icon: "MessageSquare",
+    component: PendingThread,
+    experimental_hideFromNavigation: true,
+  });
   app.commands.register({
     id: "new-thread",
     title: "New thread",
