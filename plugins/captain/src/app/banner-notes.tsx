@@ -88,14 +88,13 @@ export function NoteFooter({
       )}
     >
       {leading !== undefined && leading.length > 0 ? leading : null}
-      <DismissButton className="max-md:min-h-11" onDismiss={() => onDismiss(item.id)} />
+      <DismissButton note onDismiss={() => onDismiss(item.id)} />
       {link === null ? (
         // The link's height on a phone, where it gets its own cell.
         <span aria-hidden data-note-link-slot="" className="max-sm:h-8" />
       ) : (
         <ReviewLinkItem
           review={link}
-          className="max-md:min-h-11 max-sm:w-full max-sm:justify-center"
           label="Jump to message"
           testId={link.kind === "message" ? "note-jump-to-message" : "note-open-task"}
           title="Jump to the Captain’s message"

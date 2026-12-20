@@ -305,6 +305,9 @@ test("two items show a progress indicator in queue order and one answer panel", 
   const { slot, of, inputsOf } = render(CAPTAIN, [decision, access]);
   const next = await slot.findByRole("button", { name: "Next item" });
   expect(slot.getByText("1 / 2")).toBeDefined();
+  const heading = slot.container.querySelector<HTMLElement>("[data-captain-title]")!;
+  expect(heading.title).toContain(heading.textContent);
+  expect(heading.classList.contains("truncate")).toBe(true);
   U.hasText(slot.container, "PLUG-8");
   expect(U.btn(slot, "Grant read-only Recommended")).toBeDefined();
   expect(of("crew")).toHaveLength(1);

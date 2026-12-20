@@ -92,6 +92,9 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   const row = card.querySelector<HTMLElement>("[data-captain-answer-row]")!;
   expect(row.firstElementChild?.textContent).toBe("Dismiss");
   const jump = U.byId(row, "note-jump-to-message");
+  expect(new Set(jump.classList)).toEqual(
+    new Set([...row.firstElementChild!.classList, "no-underline"]),
+  );
   expect([jump.textContent, U.attr(jump, "href")]).toEqual([
     "Jump to message",
     "/projects/proj_cap/threads/thr_captain#msg=42",

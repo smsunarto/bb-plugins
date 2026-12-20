@@ -1030,11 +1030,12 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       data-captain-deck={deck ? "" : undefined}
       className={cn(
         FRAME_CLASS_NAME,
+        !deck && "h-auto",
         deck
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
           : actionable(current)
             ? "max-h-[min(460px,55dvh)]"
-            : "max-h-[55dvh] data-[captain-fixed=true]:max-h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:max-h-[min(220px,55dvh)]",
+            : "max-h-[55dvh] data-[captain-fixed=true]:max-h-[min(360px,52dvh)] sm:pointer-fine:data-[captain-fixed=true]:max-h-[min(220px,55dvh)]",
       )}
       role="toolbar"
       tabIndex={0}
@@ -2198,7 +2199,7 @@ const DETAIL_TEXT = "min-w-0 text-xs leading-snug text-muted-foreground";
  * SUMMARISED).
  */
 const PREVIEW =
-  "block max-h-[var(--captain-preview,84px)] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_li+li]:mt-1.5 [&_p+ul]:mt-1.5 [&_ul+p]:mt-1.5 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
+  "block max-h-[5lh] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
 /**
  * Blocks the preview shows only in summary: a code block or diagram, found by
  * its frame's buttons (a diagram draws only once visible), a table, an image.
@@ -2233,7 +2234,7 @@ function Detail(props: {
   const id = useId();
   return (
     <div className="flex min-w-0 flex-col">
-      <div className="relative min-w-0 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:hidden after:h-6 after:max-h-full after:bg-linear-to-b after:from-transparent after:to-popover data-[preview-fade]:after:block">
+      <div className="relative min-w-0 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:hidden after:h-4 after:max-h-full after:bg-linear-to-b after:from-transparent after:to-popover/70 data-[preview-fade]:after:block">
         <div
           ref={box}
           id={id}
@@ -2727,14 +2728,14 @@ function TriageHeader({
   return (
     <div
       data-captain-navigation=""
-      className="flex min-h-8 min-w-0 shrink-0 items-center gap-1.5 px-3 py-1 max-sm:px-2.5"
+      className="flex min-h-8 min-w-0 shrink-0 items-center gap-1.5 px-3 py-1 max-sm:gap-0 max-sm:pr-0 max-sm:pl-2.5 max-sm:[&>button:last-child]:justify-start"
     >
       {count > 1 || full ? (
         <>
           <Icon
             name={BANNER_ICONS[bannerKind(current)]}
             aria-hidden
-            className="size-3.5 shrink-0"
+            className="size-3.5 shrink-0 max-sm:hidden"
           />
           <span
             data-captain-title=""
@@ -2746,13 +2747,14 @@ function TriageHeader({
           {laterChip}
           <span
             data-captain-position=""
-            className="shrink-0 whitespace-nowrap rounded-full bg-(--surface-selected) px-2 py-0.5 text-2xs tabular-nums"
+            className="shrink-0 whitespace-nowrap rounded-full bg-(--surface-selected) px-2 py-0.5 text-2xs tabular-nums max-sm:ml-1 max-sm:px-1"
           >
             {index + 1} / {count}
           </span>
           <BannerButton
             disabled={count < 2}
             action
+            className="max-sm:justify-end"
             aria-label="Previous item"
             title="Previous item"
             onClick={() => step(-1)}

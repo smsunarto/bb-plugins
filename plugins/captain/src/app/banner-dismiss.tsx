@@ -1,5 +1,10 @@
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
+import {
+  BorderedButton,
+  Button,
+  CompactButton,
+  borderedButtonVariants,
+} from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
@@ -138,36 +143,46 @@ const readOf = (key: string): ItemRead =>
       ? "asks"
       : "crew";
 
-/**
- * The Dismiss button every banner item shows: the text action the note
- * footer has always had, so it looks and presses the same on each kind.
- */
+/** Keep note links and buttons on the same bordered profile. */
+const DISMISS_ACTION = cn(
+  BANNER_ACTION,
+  "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
+);
+const NOTE_ACTION = cn(DISMISS_ACTION, "min-w-0 max-w-full text-xs! max-sm:px-1!");
+export const NOTE_LINK = cn(
+  borderedButtonVariants({ variant: "outline", size: "sm" }),
+  NOTE_ACTION,
+  "no-underline",
+);
+
 export const DismissButton = ({
   onDismiss,
   quiet = false,
+  note = false,
   className,
 }: {
   onDismiss: () => void;
   /** Borderless, like the ship row's Later and links. */
   quiet?: boolean;
+  note?: boolean;
   className?: string;
-}) => (
-  <BannerButton
-    action
-    size="sm"
-    variant={quiet ? "ghost" : "outline"}
-    className={cn(
-      "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
-      className,
-    )}
-    title="Dismiss — take this off the banner"
-    data-captain-dismiss=""
-    onClick={onDismiss}
-  >
-    <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-    <span>Dismiss</span>
-  </BannerButton>
-);
+}) => {
+  const Control = note ? BorderedButton : CompactButton;
+  return (
+    <Control
+      type="button"
+      size="sm"
+      variant={quiet ? "ghost" : "outline"}
+      className={cn(note ? NOTE_ACTION : DISMISS_ACTION, className)}
+      title="Dismiss — take this off the banner"
+      data-captain-dismiss=""
+      onClick={onDismiss}
+    >
+      <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
+      <span>Dismiss</span>
+    </Control>
+  );
+};
 
 /** Hide in-flight items across every view, even if a read refreshes during the send. */
 export function useDismiss(

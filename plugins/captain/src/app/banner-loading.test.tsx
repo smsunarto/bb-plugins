@@ -205,6 +205,7 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
   Object.assign(footer, { scrollTo: scrollFooter });
   const checkDeck = () => {
     expect(card.style.height).toBe("");
+    expect(card.classList.contains("h-auto")).toBe(true);
     expect(card.getAttribute("data-captain-fixed")).toBe("true");
     expect(body.className).toContain("overflow-y-auto");
     expect(body.className).toContain("[@media(max-height:640px)]:min-h-[min(5.5rem,50%)]");

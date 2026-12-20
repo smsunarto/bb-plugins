@@ -1427,7 +1427,9 @@ describe.each([
             }),
           ).toEqual(["nowrap", "ellipsis", true]);
           expect(
-            await link.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientHeight >= 44),
+            await link.evaluate(
+              (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height >= 44,
+            ),
           ).toBe(true);
         }
         const controls = page.getByRole("button", {
@@ -1658,3 +1660,51 @@ test("resizing a stacked footer restores visible overflow once it fits", async (
     },
   );
 }, 30_000);
+
+test.each([1, 4])("Delivered 1/2 uses only complete preview lines (%i copies)", async (copies) => {
+  sessionStorage.removeItem(`captain.banner.selected.${F.CAPTAIN}`);
+  const text = "Feedback calibration verification";
+  const detail =
+    "26 active records including 17 notes. All nine highlights reviewed. Eight fit on the standard sheet and the...";
+  const body = await capture(
+    renderBanner({
+      notes: [
+        F.note("n81", "result", {
+          task: null,
+          text,
+          detail: detail.repeat(copies),
+          since: F.NOW - F.HOUR,
+        }),
+        F.note("n82", "result", { task: null, text: "Another result" }),
+      ],
+    }),
+    async (slot) => {
+      await slot.findByText(text);
+    },
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  await withRenderedPage(
+    { viewport: { width: 390, height: 844 }, touch: true, html: pageHtml(style, body, 358) },
+    async (page) => {
+      const frame = page.getByTestId("captain-needs-you");
+      expect(await frame.locator("[data-captain-position]").innerText()).toBe("1 / 2");
+      expect((await frame.locator("[data-captain-title]").boundingBox())!.width).toBeGreaterThan(
+        175,
+      );
+      const box = frame.locator("[data-detail-box]");
+      const sizes = await box.evaluate((el) => ({
+        lines: el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+        overflow: el.scrollHeight > el.clientHeight + 1,
+      }));
+      expect(sizes.overflow).toBe(copies > 1);
+      expect(sizes.lines).toBeCloseTo(copies > 1 ? 5 : Math.round(sizes.lines), 1);
+      const footer = frame.locator("[data-captain-footer]");
+      expect(
+        (await footer.boundingBox())!.y -
+          (await box.boundingBox())!.y -
+          (await box.boundingBox())!.height,
+      ).toBeLessThanOrEqual(5);
+      expect(await footer.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+    },
+  );
+});
