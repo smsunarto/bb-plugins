@@ -1152,6 +1152,13 @@ function renderOptions(card: AskCardModel) {
     )
   );
 }
+// Keep at least one complete action row visible when a short screen splits
+// the remaining height between a scrolling note and its footer.
+const shortFooter = (item: QueueItem) =>
+  item.kind === "note"
+    ? "[@media(max-height:640px)]:min-h-11"
+    : "[@media(max-height:640px)]:min-h-0";
+
 function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
   const { captainId, reads } = props;
   const {
@@ -1227,7 +1234,8 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         data-captain-footer=""
         className={cn(
           CARD_GRID,
-          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:min-h-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          shortFooter(card.item),
           isShip && "max-sm:gap-y-0",
           deck &&
             "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",

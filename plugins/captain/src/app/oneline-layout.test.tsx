@@ -1493,8 +1493,9 @@ test.each([
         ),
       ).toEqual(Array.from({ length: 5 }, () => [64, 64]));
       const pinned = await footer.boundingBox();
+      expect(await footer.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
       expect(await footer.getByRole("button", { name: "Dismiss" }).count()).toBe(1);
-      await tiles.last().scrollIntoViewIfNeeded();
+      await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
       expect(
         await tiles.last().evaluate((el) => {
           const tile = el.getBoundingClientRect();
