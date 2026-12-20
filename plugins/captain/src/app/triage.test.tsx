@@ -64,19 +64,6 @@ test("plan buttons omit numeric key hints when Request changes is unavailable", 
   checkPlanTitles(container);
 });
 
-test.each(["banner", "deck"])("%s leaves Undo available after z", async (surface) => {
-  const root = surface === "deck" ? (await open()).deck : (await mount()).card;
-  U.clickBtn(root, "Dismiss");
-  U.hasText(root, "Second", "Undo");
-  act(() => root.focus());
-  U.focused(root);
-  expect(U.key(root, "z")).toBe(true);
-  U.hasText(root, "Second", "Undo");
-  U.clickBtn(root, "Undo");
-  U.hasText(root, "Rollout");
-  U.noBtns(root, "Undo");
-});
-
 test.each(["banner", "deck"])("%s ignores former triage keys", async (surface) => {
   const view = surface === "deck" ? await open() : await mount();
   const root = "deck" in view ? (view.deck as HTMLElement) : view.card;
@@ -270,9 +257,8 @@ test("deck steps through items, isolates feedback and restores the banner", asyn
   U.hasText(deck, "Second");
   U.clickBtn(deck, "Previous item");
   U.clickBtn(deck, "Dismiss");
-  expect(deck.querySelector("[data-captain-undo]")?.hasAttribute("popover")).toBe(false);
-  U.clickBtn(deck, "Undo");
-  U.hasText(deck, "Rollout");
+  expect(U.undoNode()).toBeNull();
+  U.hasText(deck, "Second");
   U.key(deck, "Escape");
   await waitFor(() => U.focused(screen.getByTestId("captain-needs-you")));
 });
@@ -293,7 +279,7 @@ test.each(["command", "overview", "button"])("open the registered deck via %s", 
   const deck = await screen.findByRole("dialog");
   U.hasText(deck, "Easy rollback", "Less storage");
 });
-test("deck marks the regrouped note seen, keeps Undo at All clear and restores the note", async () => {
+test("deck marks the regrouped note seen and reaches All clear", async () => {
   overlay();
   const task = "OPS-1";
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
@@ -308,9 +294,8 @@ test("deck marks the regrouped note seen, keeps Undo at All clear and restores t
   U.clickBtn(deck, "Dismiss");
   await waitFor(() => expect(inputsOf("seeNote")).toHaveLength(1));
   U.clickBtn(deck, "Dismiss");
-  U.hasText(dialog, "All clear", "Done", "Undo");
-  U.clickBtn(dialog, "Undo");
-  U.hasText(dialog, "Second", "1 related note");
+  U.hasText(dialog, "All clear", "Done");
+  expect(U.undoNode()).toBeNull();
 });
 test("deck sends feedback once with Ctrl+Enter and moves to the next ask", async () => {
   const { deck, dialog, inputsOf } = await open();
@@ -448,7 +433,7 @@ test("Ship evidence temporarily owns the modal and isolates its keys", async () 
   const restored = await screen.findByRole("toolbar");
   expect(restored.querySelector("img")).toBeTruthy();
   expect(inputsOf("resolveAsk")).toEqual([]);
-  expect(restored.querySelector("[data-captain-undo]")).toBeNull();
+  expect(U.undoNode(restored)).toBeNull();
 });
 
 test.each(["crew", "same", "desktop"])(

@@ -537,6 +537,7 @@ const checkText = (node: Node, parts: Name[], want: boolean) => {
 };
 
 export const ui = {
+  undoNode: (root: ParentNode = document) => root.querySelector("[data-captain-undo]"),
   btn: (r: Root, name: Name) => qOf(r).getByRole("button", { name }) as HTMLButtonElement,
   findBtn: (r: Root, name: Name) =>
     qOf(r).findByRole("button", { name }) as Promise<HTMLButtonElement>,

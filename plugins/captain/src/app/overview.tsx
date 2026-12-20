@@ -46,7 +46,7 @@ import {
   StillSkeleton,
   TapButton,
   useDismiss,
-  UndoBar,
+  DismissRefusalBar,
 } from "./banner-dismiss.tsx";
 import { ShipAskBody } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
@@ -180,11 +180,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
                   />
                 </StepRequestsProvider>
               )}
-              <UndoBar
-                dismissed={dismissal.dismissed}
-                refused={dismissal.refused}
-                onUndo={() => dismissal.undo()}
-              />
+              <DismissRefusalBar refused={dismissal.refused} />
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
             </ReadState>,
             grouped.length ? (
