@@ -1,3 +1,5 @@
+import { taskLink } from "../contract/task-url.ts";
+import { TaskUrlLink } from "./task-url-link.tsx";
 import { ReportPreview } from "./report-preview.tsx";
 import { createPortal } from "react-dom";
 import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
@@ -379,12 +381,8 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
   return { review, caution: shipAskId !== null && isShipCaution(preview, errorReason) };
 }
 
-/** The collapsed plan's clamp, on its Markdown text. */
-const PLAN_CLAMP = "line-clamp-5";
-const PLAN_CLAMP_CLASS = `${PLAN_CLAMP} sm:line-clamp-6`;
-/** Lines the collapsed plan shows from the `sm` width, and the open plan's box before it scrolls. */
-const PLAN_CLAMP_LINES_SM = 6;
-const PLAN_OPEN_LINES = 12;
+const PLAN_PREVIEW_LINES = 12;
+const PLAN_OPEN_LINES = 24;
 /** The most of a plan the loading reserve reads: more than its box can show at any width. */
 const PLAN_RESERVE_CHARS = 4000;
 
@@ -396,7 +394,7 @@ type PlanReserveLine = { at: number; text: string; heading: boolean };
  * an empty `aria-busy` box first), so the banner does not shrink and grow back
  * as the plan arrives: the plan's first `lines` non-empty source lines. The
  * box sets them as bb's collapsed Markdown sets its blocks, one block per line
- * with headings keeping their margins, under the same clamp, so the browser
+ * with headings keeping their margins, inside the same scrollable box, so the browser
  * wraps them at the box's real width. It reads only that prefix, at most
  * `PLAN_RESERVE_CHARS`, however long the plan is.
  */
@@ -423,69 +421,25 @@ export function planReserve(content: string, lines: number): PlanReserveLine[] {
   return shown;
 }
 
-function PlanPreview({
-  id,
-  content,
-  open,
-  onOpen,
-}: {
-  id: string;
-  content: string;
-  open: boolean;
-  onOpen: () => void;
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  const revealing = useRef(false);
+function PlanPreview({ id, content, open }: { id: string; content: string; open: boolean }) {
   const reserve = useMemo(
-    () => planReserve(content, open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES_SM),
+    () => planReserve(content, open ? PLAN_OPEN_LINES : PLAN_PREVIEW_LINES),
     [content, open],
   );
-  // Opening moves the scroll from the clamped text to this box, which starts
-  // at its top: bring the link Tab revealed back into view once it lays out.
-  useLayoutEffect(() => {
-    if (!open || !revealing.current) return;
-    revealing.current = false;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && box.current?.contains(active))
-      active.scrollIntoView({ block: "nearest" });
-  }, [open]);
   return (
     <div
-      ref={box}
       id={id}
       data-plan-preview=""
       data-captain-prose=""
       className={cn(
-        DETAIL_BOX,
-        open
-          ? "max-h-[12lh] overflow-y-auto"
-          : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
+        "min-w-0 rounded-lg border border-border p-3 text-sm leading-relaxed wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        "overflow-y-auto",
+        open ? "max-h-[24lh]" : "max-h-[12lh]",
       )}
-      // The clamp sits on the Markdown text, not this box, and scroll does not
-      // bubble: catch its scroll on the way down. Only the clamp's own scroll
-      // means focus went past the shown lines; a wide table or code block
-      // scrolling sideways inside it does not.
-      onScrollCapture={(event) => {
-        const clamp = event.target;
-        if (!open && clamp instanceof HTMLElement && clamp.classList.contains(PLAN_CLAMP)) {
-          revealFocusedDetail(clamp, () => {
-            revealing.current = true;
-            onOpen();
-          });
-        }
-      }}
     >
-      <Markdown content={content} className={cn(DETAIL_TEXT, !open && PLAN_CLAMP_CLASS)} />
-      {/* Holds the plan's height only while bb's Markdown before it is still loading.
-          The clamp sets its own display, so the show/hide sits on this wrapper. */}
+      <Markdown content={content} className={READABLE} />
       <div aria-hidden data-plan-reserve="" className="invisible hidden [[aria-busy=true]+&]:block">
-        <div
-          className={cn(
-            DETAIL_TEXT,
-            "break-words whitespace-pre-wrap",
-            open ? "line-clamp-12" : PLAN_CLAMP_CLASS,
-          )}
-        >
+        <div className={cn(READABLE, "break-words whitespace-pre-wrap")}>
           {reserve.map((line) => (
             // bb's Markdown gives a heading these margins; other blocks have none collapsed.
             <div
@@ -510,7 +464,7 @@ function renderFormRequestBody(item: BlockedItem) {
   return (
     <div
       data-captain-prose=""
-      className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1"
+      className="col-start-2 flex min-w-0 flex-col gap-2 text-sm leading-relaxed text-foreground max-sm:col-span-2 max-sm:col-start-1"
     >
       {item.sudo ? (
         <p className="m-0 wrap-anywhere">
@@ -562,16 +516,11 @@ function renderDetail(model: AskCardModel, content: string, onToggleGone: () => 
       <Markdown content={content} />
     </div>
   ) : model.plan ? (
-    <PlanPreview
-      key={item.key}
-      id={model.plan.id}
-      content={content}
-      open={model.plan.open}
-      onOpen={() => model.patchUi({ planOpen: true })}
-    />
+    <PlanPreview key={item.key} id={model.plan.id} content={content} open={model.plan.open} />
   ) : (
     <Detail
       key={item.key}
+      roomy={actionable(item)}
       open={model.detailOpen}
       setOpen={(detailOpen) => model.patchUi({ detailOpen })}
       content={content}
@@ -881,6 +830,7 @@ function RelatedNotesDisclosure({
 
 /** A stable frame keeps the navigation targets still while the body changes.
  * Editors, explicit disclosures and embedded flows need their natural height. */
+const actionable = (item: QueueItem) => item.kind === "ask" || item.kind === "blocked";
 function fixedDeck(model: AskCardModel, multiple: boolean) {
   return (
     multiple &&
@@ -1082,7 +1032,9 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
         FRAME_CLASS_NAME,
         deck
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
-          : "max-h-[55dvh] data-[captain-fixed=true]:h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:h-[220px]",
+          : actionable(current)
+            ? "max-h-[min(460px,55dvh)]"
+            : "max-h-[55dvh] data-[captain-fixed=true]:max-h-[min(360px,52dvh)] max-sm:data-[captain-fixed=true]:[--captain-preview:2lh] sm:pointer-fine:data-[captain-fixed=true]:max-h-[min(220px,55dvh)]",
       )}
       role="toolbar"
       tabIndex={0}
@@ -1133,35 +1085,40 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
   );
   return content;
 }
-function renderOptions(card: AskCardModel) {
-  return (
-    card.actions.some((a) => a.detail) && (
-      <div className="col-start-2 flex min-w-0 flex-col gap-4 max-sm:col-span-full">
-        {card.actions
-          .filter((a) => !a.direct)
-          .map((a) => (
-            <div key={a.label} className="min-w-0">
-              <div className="truncate text-sm font-medium" title={a.label}>
-                {a.label}
-              </div>
-              <p
-                data-captain-prose=""
-                className="text-sm leading-relaxed break-words text-muted-foreground"
-              >
-                {a.detail}
-              </p>
-            </div>
-          ))}
-      </div>
-    )
-  );
-}
 // Keep at least one complete action row visible when a short screen splits
 // the remaining height between a scrolling note and its footer.
 const shortFooter = (item: QueueItem) =>
   item.kind === "note"
     ? "[@media(max-height:640px)]:min-h-11"
     : "[@media(max-height:640px)]:min-h-0";
+
+// Observe both the available space and the natural content height. A preview
+// can finish loading without changing the capped viewport's size.
+export function observeBannerOverflow(viewport: HTMLElement | null) {
+  const content = viewport?.firstElementChild;
+  if (!viewport || !content || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => {
+    viewport.toggleAttribute("data-overflow", viewport.scrollHeight > viewport.clientHeight);
+  });
+  observer.observe(viewport);
+  observer.observe(content);
+  return () => observer.disconnect();
+}
+const PANEL_SCROLL =
+  "min-w-0 data-[overflow]:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+
+function footerLayout(item: QueueItem, deck: boolean) {
+  const roomy = actionable(item);
+  return cn(
+    PANEL_SCROLL,
+    "shrink-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:max-h-full",
+    shortFooter(item),
+    roomy &&
+      "max-h-[min(258px,30dvh)] [@media(max-height:640px)]:shrink-0 [@media(max-height:640px)]:max-h-[30dvh]",
+    deck &&
+      "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
+  );
+}
 
 function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
   const { captainId, reads } = props;
@@ -1177,7 +1134,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
     recordAnswer,
     focusReturnRef,
   } = state;
-  const isShip = card.kind === "ship";
+  const roomy = actionable(card.item);
   const headerIcon = multiple || deck;
   return (
     <div
@@ -1187,65 +1144,70 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
       className={cn(
         state.showHeader && !deck && surface.divider,
         "flex min-h-0 min-w-0 flex-auto flex-col gap-2 bg-popover px-3 py-2.5 max-sm:gap-1 max-sm:px-2.5 max-sm:py-1.5",
-        isShip && "max-sm:gap-0",
+        roomy && "gap-3 px-4 py-3 max-sm:gap-2 max-sm:px-3 max-sm:py-2",
         deck && "gap-4 px-6 py-4 max-sm:px-4 max-sm:py-2",
       )}
     >
       <div
         data-captain-body=""
+        ref={observeBannerOverflow}
         className={cn(
-          CARD_GRID,
-          SCROLL_BODY,
-          deck && "gap-y-4 max-sm:gap-y-3",
+          PANEL_SCROLL,
           // Reserve the question and disclosure when the keyboard shortens
           // the viewport. The action list scrolls in the remaining space.
-          "flex-auto content-start [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
-          isShip && "max-sm:gap-y-0",
+          "min-h-0 flex-auto [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
         )}
       >
-        <Icon
-          name={BANNER_ICONS[card.kind]}
-          aria-hidden
-          className={cn(
-            "mt-px size-3.5 shrink-0",
-            headerIcon && "invisible max-sm:hidden",
-            bannerIcon(card.item).tone,
-            isShip && "max-sm:hidden",
-          )}
-        />
         <div
           className={cn(
-            "flex min-w-0 items-center gap-1",
-            (isShip || headerIcon) && "max-sm:col-span-full",
+            roomy ? "flex min-w-0 shrink-0 flex-col gap-3" : CARD_GRID,
+            deck && "gap-y-4 max-sm:gap-y-3",
           )}
         >
-          <Heading
-            compact={!deck && multiple}
-            model={card}
-            reads={reads}
-            onToggleGone={onToggleGone}
+          <Icon
+            name={BANNER_ICONS[card.kind]}
+            aria-hidden
+            className={cn(
+              "mt-px size-3.5 shrink-0",
+              headerIcon && "invisible max-sm:hidden",
+              bannerIcon(card.item).tone,
+              roomy && "hidden",
+            )}
           />
-          {!showHeader && opener}
+          <div
+            className={cn(
+              "flex min-w-0 items-center gap-1",
+              (roomy || headerIcon) && "max-sm:col-span-full",
+            )}
+          >
+            <Heading
+              now={props.now}
+              compact={!deck && multiple}
+              model={card}
+              reads={reads}
+              onToggleGone={onToggleGone}
+            />
+            {!showHeader && opener}
+          </div>
+          <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
+          <QueueBody model={card} onToggleGone={onToggleGone} />
+          {card.item.kind === "note" && (
+            <ReportPreview captainId={captainId} evidence={card.item.evidence} />
+          )}
         </div>
-        <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
-        <QueueBody model={card} onToggleGone={onToggleGone} />
-        {card.item.kind === "note" && (
-          <ReportPreview captainId={captainId} evidence={card.item.evidence} />
-        )}
-        {deck && renderOptions(card)}
       </div>
       <div
+        ref={observeBannerOverflow}
         data-captain-footer=""
-        className={cn(
-          CARD_GRID,
-          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-          shortFooter(card.item),
-          isShip && "max-sm:gap-y-0",
-          deck &&
-            "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
-        )}
+        className={footerLayout(card.item, deck !== null)}
       >
-        <QueueAskFooter model={card} recordAnswer={recordAnswer} focusReturnRef={focusReturnRef} />
+        <div className={roomy ? "flex min-w-0 shrink-0 flex-col gap-2" : CARD_GRID}>
+          <QueueAskFooter
+            model={card}
+            recordAnswer={recordAnswer}
+            focusReturnRef={focusReturnRef}
+          />
+        </div>
       </div>
     </div>
   );
@@ -1597,11 +1559,8 @@ function QueueAskFooter({
   );
 }
 
-const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
+const ANSWERS_BASE = "flex items-center gap-1.5";
 const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:justify-center";
-const ANSWERS_MOBILE_GRID =
-  "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
-
 const renderSnoozeTrigger = (ship: boolean) => (
   <BannerButton
     action
@@ -1610,7 +1569,7 @@ const renderSnoozeTrigger = (ship: boolean) => (
     tone={ship ? "muted" : undefined}
     className={cn(
       "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
-      !ship && "max-sm:w-full max-sm:justify-center",
+      !ship && "max-sm:justify-center",
     )}
     aria-label={ship ? "Remind me later" : undefined}
     aria-description="Hide without answering until a time you pick"
@@ -1634,7 +1593,7 @@ const renderOtherButton = (
     aria-label="Other…"
     aria-description={hasDraft ? "Your draft answer is kept" : undefined}
     data-captain-other-draft={hasDraft ? "" : undefined}
-    className="px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)"
+    className="px-2"
     onClick={onOpen}
   >
     <svg
@@ -1657,26 +1616,6 @@ const renderOtherButton = (
   </BannerButton>
 );
 
-const answersGrid = (
-  ship: boolean,
-  actions: readonly Action[],
-  hasPlan: boolean,
-  showOther: boolean,
-) => {
-  const directCount = actions.filter((each) => each.direct).length;
-  const single = !ship && !hasPlan && !showOther && actions.length === 1;
-  const wrap = ship
-    ? "max-sm:contents"
-    : single
-      ? "flex-wrap max-sm:contents"
-      : `flex-wrap ${ANSWERS_MOBILE_GRID}`;
-  return {
-    directCount,
-    oddLast: !ship && !hasPlan && !single && (actions.length - directCount) % 2 === 1,
-    gridClass: `${ANSWERS_BASE} min-w-0 ${wrap}`,
-  };
-};
-
 function AnswerRow({ model }: { model: AskCardModel }) {
   const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending } = model;
   const plan = footerPlan(model);
@@ -1689,26 +1628,31 @@ function AnswerRow({ model }: { model: AskCardModel }) {
     );
   }
   const openOther = (prefill?: string) => setOther(prefill ?? draft ?? "");
+  const roomy = actionable(item);
   const ship = kind === "ship";
   const showOther = item.kind === "ask" && !ship && !isPlanAsk(item);
-  const { directCount, oddLast, gridClass } = answersGrid(ship, actions, plan !== null, showOther);
   return (
     <div
       data-captain-answer-row=""
-      className={cn(
-        ANSWER_ROW,
-        ship
-          ? "flex-wrap items-center gap-y-1 max-sm:contents"
-          : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1",
-        directCount > 0 && "sm:@max-2xl:flex-wrap",
-      )}
+      className={
+        roomy
+          ? "flex w-full min-w-0 flex-col gap-2"
+          : cn(
+              ANSWER_ROW,
+              "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1",
+            )
+      }
     >
       {actions.length > 0 || plan ? (
         <div
           data-captain-answers=""
-          className={cn(gridClass, directCount > 0 && "sm:@max-2xl:basis-full")}
+          className={
+            roomy
+              ? "flex min-w-0 flex-col gap-2"
+              : cn(ANSWERS_BASE, "min-w-0 flex-wrap max-sm:contents")
+          }
         >
-          {actions.map((action, index) => (
+          {actions.map((action) => (
             <ActionButton
               key={`${action.direct ? "direct" : "answer"}:${action.label}`}
               action={action}
@@ -1716,11 +1660,9 @@ function AnswerRow({ model }: { model: AskCardModel }) {
               onPrefill={openOther}
               controlRef={action.restoresFocus ? focusOther : undefined}
               className={
-                action.direct
-                  ? DIRECT_OWN_ROW
-                  : oddLast && index === actions.length - 1
-                    ? "max-sm:col-span-full"
-                    : undefined
+                roomy
+                  ? "focus-visible:-outline-offset-4! focus-visible:outline-current! focus-visible:outline-2 focus-visible:outline-solid h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full"
+                  : undefined
               }
             />
           ))}
@@ -1730,16 +1672,16 @@ function AnswerRow({ model }: { model: AskCardModel }) {
       <div
         data-captain-secondary-actions=""
         className={
-          ship
-            ? "ml-auto flex shrink-0 items-center gap-1 max-sm:contents"
+          roomy
+            ? "flex min-w-0 flex-wrap items-center justify-between gap-2"
             : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
         }
       >
         <SnoozeMenu onSnooze={later} trigger={renderSnoozeTrigger(ship)} />
         <DismissButton
           onDismiss={() => dismiss()}
-          quiet={ship}
-          className={cn("max-sm:px-2", ship && "max-sm:w-auto")}
+          quiet={roomy}
+          className={cn("max-sm:px-2", roomy && "max-sm:w-auto")}
         />
         {showOther ? renderOtherButton(focusOther, draft !== null, () => openOther()) : null}
       </div>
@@ -1967,12 +1909,58 @@ function renderHeadingText(text: string, taskKey: string | null, full?: boolean)
     </p>
   );
 }
+function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueReads; now: number }) {
+  const supplied = "taskUrl" in item ? item.taskUrl : undefined;
+  const href = item.task
+    ? taskLink(
+        item.task,
+        supplied !== undefined ? supplied : reads.tasks.find((t) => t.key === item.task)?.taskUrl,
+      )
+    : null;
+  return (
+    <div
+      data-testid="captain-meta"
+      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+    >
+      <span className="truncate capitalize" title={previewKind(item)}>
+        {previewKind(item)}
+      </span>
+      {item.task && (
+        <>
+          {" "}
+          ·{" "}
+          {href ? (
+            <TaskUrlLink
+              href={href}
+              title={item.task}
+              className={cn(TAP, "inline-flex max-w-2/5 items-center hover:underline")}
+            >
+              <span data-testid="captain-task-key" title={item.task} className="truncate">
+                {item.task}
+              </span>
+            </TaskUrlLink>
+          ) : (
+            <span className="max-w-2/5 truncate" title={item.task}>
+              {item.task}
+            </span>
+          )}
+        </>
+      )}
+      {item.since !== null && <span className="shrink-0">· {age(now, item.since)} ago</span>}
+    </div>
+  );
+}
+function compactMetadata(item: QueueItem, compact: boolean, reads: QueueReads) {
+  return compact && !actionable(item) && !reads.asksError && !reads.crewError;
+}
 function Heading({
+  now,
   compact,
   model,
   reads,
   onToggleGone,
 }: {
+  now: number;
   compact: boolean;
   model: AskCardModel;
   reads: QueueReads;
@@ -1982,7 +1970,8 @@ function Heading({
   const text = title(item);
   const taskKey = item.task && !text.includes(item.task) ? item.task : null;
   const shipAsk = kind === "ship" && item.kind === "ask";
-  if (compact && !shipAsk && !reads.asksError && !reads.crewError) {
+  const roomy = actionable(item);
+  if (compactMetadata(item, compact, reads)) {
     const meta = [taskKey, !item.related?.length && deliveryLabel(item)]
       .filter(Boolean)
       .join(" · ");
@@ -1995,7 +1984,13 @@ function Heading({
       </span>
     );
   }
-  const headingText = compact ? null : renderHeadingText(text, taskKey, model.full);
+  const headingText = roomy ? (
+    <h3 title={text} className="m-0 truncate text-sm font-semibold tracking-tight sm:text-base">
+      {text}
+    </h3>
+  ) : compact ? null : (
+    renderHeadingText(text, taskKey, model.full)
+  );
   return (
     <div
       className={cn(
@@ -2016,15 +2011,15 @@ function Heading({
             reads.tasks.find((task) => task.key === item.task)?.title ?? item.ship?.taskTitle
           }
           onToggleGone={onToggleGone}
-          keyAfter={taskKey}
         />
-      ) : taskKey ? (
+      ) : taskKey && !roomy ? (
         // One line: the title truncates first, and the key after it keeps up to
         // 40% of the row before it truncates too. Each holds its full text in `title`.
         <TitleWithTaskKey taskKey={taskKey}>{headingText}</TitleWithTaskKey>
       ) : (
         headingText
       )}
+      {roomy && <ActionMetadata item={item} reads={reads} now={now} />}
       {!item.related?.length ? (
         <span className="truncate text-xs text-muted-foreground">{deliveryLabel(item)}</span>
       ) : null}
@@ -2093,7 +2088,7 @@ export function ActionButton(props: {
   const Control = bannerKind ? CompactButton : Button;
   const prefill = onPrefill === undefined ? undefined : action.prefill;
   const meta = actionButtonMeta(action, bannerKind, prefill, className);
-  const showDetail = !bannerKind && action.detail !== undefined;
+  const showDetail = action.detail !== undefined;
   const label = (
     <span
       title={meta.labelTitle}
@@ -2148,7 +2143,7 @@ export function ActionButton(props: {
           <span
             aria-hidden
             data-captain-prose=""
-            className="text-xs leading-4 font-normal whitespace-normal opacity-70"
+            className="text-xs leading-relaxed font-normal whitespace-normal wrap-anywhere opacity-80"
           >
             {action.detail}
           </span>
@@ -2189,6 +2184,7 @@ export function ActionButton(props: {
 const DETAIL_BOX =
   "min-w-0 text-xs leading-snug text-muted-foreground [--foreground:var(--muted-foreground)] [&_code]:text-muted-foreground! [&_[data-prompt-mention]]:py-0 [&_[data-prompt-mention]]:leading-3.5 [&_h1]:text-xs [&_h2]:text-xs [&_h3]:text-xs [&_h4]:text-xs [&_h5]:text-xs [&_blockquote:first-child]:mt-0";
 /** bb's renderer defaults to body size; the box's size and leading keep its lines the box's lines. */
+const READABLE = "min-w-0 text-sm leading-relaxed text-foreground wrap-anywhere";
 const DETAIL_TEXT = "min-w-0 text-xs leading-snug text-muted-foreground";
 /**
  * Collapsed Markdown fits in a short preview under the fade.
@@ -2211,6 +2207,7 @@ const SUMMARISED = "button, table, img";
 
 /** The fade stays inside the preview. The disclosure has a separate hit area. */
 function Detail(props: {
+  roomy: boolean;
   open: boolean;
   setOpen: (open: boolean) => void;
   content: string;
@@ -2242,7 +2239,11 @@ function Detail(props: {
           id={id}
           data-detail-box=""
           data-captain-prose=""
-          className={cn(DETAIL_BOX, open ? "max-h-[10lh] overflow-y-auto" : PREVIEW)}
+          className={
+            props.roomy
+              ? cn(READABLE, !open && PREVIEW, "max-h-none")
+              : cn(DETAIL_BOX, open ? "max-h-[10lh] overflow-y-auto" : PREVIEW)
+          }
           onScroll={(event) => {
             if (!open) revealFocusedDetail(event.currentTarget, () => setOpen(true));
           }}
@@ -2250,7 +2251,10 @@ function Detail(props: {
           {/* bb's Markdown fills in after mount: `min-h-lh` keeps a line so the reveal measures it. */}
           <Markdown
             content={content}
-            className={cn(DETAIL_TEXT, content.trim() !== "" && "min-h-lh")}
+            className={cn(
+              props.roomy ? READABLE : DETAIL_TEXT,
+              content.trim() !== "" && "min-h-lh",
+            )}
           />
         </div>
       </div>

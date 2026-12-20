@@ -320,7 +320,8 @@ test("a lone item has no header unless something is snoozed, when header shows a
   expect(slot.queryByRole("button", { name: "Next item" })).toBeNull();
   expect(slot.queryByRole("button", { name: "Previous item" })).toBeNull();
   expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
-  U.noText(card, "waiting", "40m");
+  U.noText(card, "waiting");
+  U.hasText(card, "40m ago");
   // The panel is the banner's first row, with no divider above it.
   expect(card.firstElementChild?.id).toMatch(/-panel$/u);
   expect(U.attr(card, "aria-label")).toBe("Needs you, 1 item");
@@ -336,43 +337,18 @@ test("a lone item has no header unless something is snoozed, when header shows a
   expect(snoozed.card.firstElementChild!.textContent).toBe("40m1 later");
 });
 
-test("an item's task key sits on its title's line unless omitted or already in the title", async () => {
-  const { slot } = await renderCard();
-  const [row, taskKey] = [U.byId(slot, "captain-title-row"), U.byId(slot, "captain-task-key")];
-  expect([...row.children].map((c) => c.textContent)).toEqual(["Pick the cache backend", "PLUG-8"]);
-  expect(row.lastElementChild).toBe(taskKey);
-  expect(U.attr(row.firstElementChild, "title")).toBe("Pick the cache backend");
-  expect(U.attr(taskKey, "title")).toBe("PLUG-8");
-  cleanup();
-
-  for (const item of [
-    { ...decision, task: null },
-    { ...decision, key: "ask:a2", id: "a2", text: "Merge PLUG-8 into main" },
-    {
-      ...decision,
-      askKind: "ship",
-      text: "Ship PLUG-8: Pick the cache backend",
-      options: ["Ship", "Hold"],
-    },
-  ] as QueueItem[]) {
-    const view = await renderCard([item]);
-    expect(U.queryId(view.slot, "captain-title-row")).toBeNull();
-    expect(U.queryId(view.slot, "captain-task-key")).toBeNull();
-    if (item.kind === "ask" && item.askKind !== "ship")
-      expect(U.attr(view.slot.getByText(item.text), "title")).toBe(item.text);
-    cleanup();
-  }
-
-  // A ship ask whose text omits its key shows the key after the title, on its line.
-  const shipNoKey = render(CAPTAIN, [
-    { ...decision, askKind: "ship", text: "Pick the cache backend", options: ["Ship", "Hold"] },
+test("actionable metadata follows the heading with a task link and age", async () => {
+  const { slot, card } = await renderCard([
+    { ...decision, optionDetails: ["Shared across workers", null, null] },
   ]);
-  const title = await U.findId(shipNoKey.slot, "ship-title");
-  const shipKey = U.byId(shipNoKey.slot, "captain-task-key");
-  expect([...U.byId(shipNoKey.slot, "captain-title-row").children]).toEqual([title, shipKey]);
-  expect([shipKey.textContent, U.attr(shipKey, "title")]).toEqual(["PLUG-8", "PLUG-8"]);
-  expect(U.attr(title, "id")).toBeTruthy();
-  expect(shipNoKey.slot.getAllByText("PLUG-8")).toHaveLength(1);
+  const meta = U.byId(slot, "captain-meta");
+  expect(meta.previousElementSibling?.textContent).toBe("Pick the cache backend");
+  U.hasText(meta, "decision ask", "PLUG-8", "40m ago");
+  expect(U.byId(slot, "captain-task-key").closest("a")).toBeTruthy();
+  const answers = card.querySelector("[data-captain-answers]")!;
+  expect(answers.className).toContain("flex-col");
+  expect(answers.querySelector("kbd")).toBeNull();
+  expect(answers.querySelector("button")?.textContent).toContain("Shared across workers");
 });
 
 test("steppers choose among three or more asks and keep banner focus", async () => {
@@ -785,7 +761,7 @@ function makeFocusableLink(text: string, href: string, how: "keyboard" | "pointe
 /**
  * A link past the shown lines of a collapsed detail, focused by `how`. `box`
  * is the clipped element the browser scrolls to show it: the detail box, or a
- * collapsed plan's line-clamped text.
+ * scrollable plan preview.
  */
 function focusHiddenLink(
   card: HTMLElement,
@@ -802,13 +778,6 @@ function focusHiddenLink(
   scroll.set(32);
   fireEvent.scroll(box);
   return { link: anchor, scrollTop: scroll.get, scrollIntoView };
-}
-
-/** The collapsed plan's line-clamped text, which scrolls apart from its wrapper. */
-function clampedPlan(card: HTMLElement) {
-  const clamp = card.querySelector<HTMLElement>("[data-plan-preview] [class*='line-clamp-']");
-  expect(clamp).not.toBeNull();
-  return clamp!;
 }
 
 test("collapsed detail: Tab onto hidden link opens it; pointer click acts and keeps it closed", async () => {
@@ -828,42 +797,24 @@ test("collapsed detail: Tab onto hidden link opens it; pointer click acts and ke
   expect(scrollTop()).toBe(0);
 });
 
-test("collapsed plan: Read plan opens detail; Tab opens and scrolls hidden link; sideways table and pointer keep closed", async () => {
-  const detail = Array.from({ length: 40 }, (_, i) => `Step ${i + 1}.`).join("\n\n");
-  const kb = await renderCard([{ ...planDecision, detail }]);
-  const read = U.btn(kb.slot, "Read plan");
-  expect(kb.slot.queryByRole("button", { name: "Next item" })).toBeNull();
-  expect(U.expanded(read)).toBe("false");
-  const { link: anchor, scrollIntoView } = focusHiddenLink(
-    kb.card,
-    "keyboard",
-    clampedPlan(kb.card),
-  );
+test("scrolling a plan keeps the reading position until the user expands it", async () => {
+  const { card, slot } = await renderCard([
+    { ...planDecision, detail: "Step by step.\n\n".repeat(50) },
+  ]);
+  const box = card.querySelector<HTMLElement>("[data-plan-preview]")!;
+  const read = U.btn(slot, "Read plan");
+  expect(box.className).toContain("overflow-y-auto");
+  for (const mode of ["keyboard", "pointer"] as const) {
+    const { link, scrollTop } = focusHiddenLink(card, mode, box);
+    expect(scrollTop()).toBe(32);
+    U.focused(link);
+    expect(U.expanded(read)).toBe("false");
+  }
+  fireEvent.click(read);
   expect(U.expanded(read)).toBe("true");
-  U.focused(anchor);
-  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
-  // The open plan scrolls in its own box, which now holds the link.
-  expect(document.getElementById(U.attr(read, "aria-controls")!)!.contains(anchor)).toBe(true);
-  expect(scrollIntoView.mock.contexts).toEqual([anchor]);
-  cleanup();
-
-  const { slot, card } = await renderCard([planDecision]);
-  const table = Object.assign(document.createElement("div"), { style: "overflow-x:auto" });
-  const cell = makeFocusableLink("cell", "#cell", "keyboard");
-  table.append(cell);
-  clampedPlan(card).prepend(table);
-  act(() => cell.focus());
-  table.scrollLeft = 40;
-  fireEvent.scroll(table);
-  expect(U.expanded(U.btn(slot, "Read plan"))).toBe("false");
-  const { scrollTop } = focusHiddenLink(card, "pointer", clampedPlan(card));
-  const readBtn = U.btn(slot, "Read plan");
-  expect([U.expanded(readBtn), scrollTop()]).toEqual(["false", 0]);
-  fireEvent.click(readBtn);
-  expect(U.expanded(readBtn)).toBe("true");
-  U.hasText(document.getElementById(U.attr(readBtn, "aria-controls")!)!, planDecision.detail);
+  expect(box.className).toContain("max-h-[24lh]");
+  expect(document.getElementById(U.attr(read, "aria-controls")!)).toBe(box);
 });
-
 test("Remind me later menu snoozes by preset or Pick a time…, and ignores arriving higher-rank items", async () => {
   const preset = await renderCard();
   const before = Date.now();
@@ -2106,8 +2057,10 @@ describe("a plan ask", () => {
     U.hasText(card, "Approve the plan for plan asks", "BBP-268");
     const preview = card.querySelector<HTMLElement>("[data-plan-preview]");
     U.hasText(preview!, "Add the kind.");
+    expect(preview?.className).toContain("rounded-lg border border-border p-3");
+    expect(preview?.querySelector("[class*=line-clamp-5]")).toBeNull();
     // While bb's Markdown loads, a hidden copy of the shown lines holds the box's
-    // height; the browser wraps it at the box's width under the same clamp.
+    // height; the browser wraps it at the box's width inside the preview.
     const reserve = preview?.querySelector("[data-plan-reserve]");
     expect(reserve?.getAttribute("aria-hidden")).toBe("true");
     expect([...(reserve?.firstElementChild?.children ?? [])].map((l) => l.textContent)).toEqual([
@@ -2362,3 +2315,17 @@ test("maintenance polling pauses while hidden or disconnected and refreshes on r
     visibility.mockRestore();
   }
 });
+
+test.each([null, "https://linear.app/example/issue/BBP-321", undefined])(
+  "queue task destination %s without an active task",
+  async (taskUrl) => {
+    const { slot } = A.renderCaptainBanner(banner, {
+      asks: [A.makeAsk({ task: "BBP-321", ...(taskUrl === undefined ? {} : { taskUrl }) })],
+    });
+    const meta = await U.findId(slot, "captain-meta");
+    U.hasText(meta, "BBP-321");
+    expect(meta.querySelector("a")?.getAttribute("href") ?? null).toBe(
+      taskUrl === undefined ? taskHref("BBP-321") : taskUrl,
+    );
+  },
+);

@@ -26,6 +26,7 @@ import { toShipPreview, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
+import { observeBannerOverflow } from "./banner.tsx";
 import { shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
@@ -368,7 +369,7 @@ const SURFACES: Surface[] = [
     }),
   }),
   askSurf("decision ask", decision),
-  // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
+  // The key sits beneath the title; a long one truncates too, its whole text in the tooltip.
   askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
   askSurf(
     "an older ask with long options",
@@ -383,7 +384,7 @@ const SURFACES: Surface[] = [
   stepSurf("a secret", 3),
   stepSurf("a confirm", 1, F.CONFIRM_LABEL),
   bSurf("ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
-  // A ship ask whose text omits its key: the key follows the title on its line.
+  // A ship ask whose text omits its key: the key follows the title in metadata.
   bSurf(
     "ship ask, key not in its text",
     { asks: [{ ...ship, text: SHIP_NO_KEY }] },
@@ -413,7 +414,19 @@ const SURFACES: Surface[] = [
   crewSurf("sudo approval", F.sudo, /Implement needs sudo/u, "Implement needs sudo"),
   crewSurf("crew plan", F.planRequest, /waits for your review/u),
   crewSurf("crew form", F.form, /Implement needs you/u, "Implement needs you"),
-  bSurf("health", { asks: [health] }, health.title, [health.title]),
+  bSurf(
+    "health",
+    {
+      asks: [
+        {
+          ...health,
+          action: { kind: "retry-obligation", obligationKind: "report", obligationId: "r1" },
+        },
+      ],
+    },
+    health.title,
+    [health.title],
+  ),
   ...(["answer", "result", "blocker"] as const).map((k, i) =>
     bSurf(`${k} note`, { notes: [F.note(`n${i + 1}`, k)] }, NOTE, [NOTE]),
   ),
@@ -648,12 +661,20 @@ async function withRenderedPage<T>(
   o: {
     viewport: { width: number; height: number };
     touch: boolean;
+    noPointer?: boolean;
     deviceScaleFactor?: number;
     html: string;
   },
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
-  const context = await browser.newContext({
+  // Chromium defaults to a mouse. Override its primary pointer for the
+  // no-input case, and assert the effective media query in the test.
+  const pointerless = o.noPointer
+    ? await chromium.launch({
+        args: ["--blink-settings=primaryPointerType=1,availablePointerTypes=1"],
+      })
+    : null;
+  const context = await (pointerless ?? browser).newContext({
     viewport: o.viewport,
     ...(o.touch && {
       hasTouch: true,
@@ -664,10 +685,23 @@ async function withRenderedPage<T>(
   try {
     const page = await context.newPage();
     await page.setContent(o.html);
+    // The fixture is static SDK markup. Attach the production refs in Chromium.
+    if (o.html.includes("data-captain-body")) {
+      await page.evaluate(
+        `document.querySelectorAll("[data-captain-body],[data-captain-footer]").forEach(${String(observeBannerOverflow)})`,
+      );
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    }
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
     return await use(page);
   } finally {
     await context.close();
+    await pointerless?.close();
   }
 }
 
@@ -767,57 +801,107 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
   );
 });
 
-describe("the task key on the title's line", () => {
-  /** The title and key boxes in the banner's title row, as a phone lays them out. */
-  const measure = (name: string) =>
-    onPhone(markup.get(name)!, BANNER, (page) =>
-      page.evaluate(() => {
-        const row = document.querySelector<HTMLElement>("[data-testid=captain-title-row]")!;
-        const box = (n: HTMLElement) => {
-          const { left, right, top, bottom, height } = n.getBoundingClientRect();
-          return { left, right, top, bottom, height, clipped: n.scrollWidth > n.clientWidth };
-        };
-        const key = row.querySelector<HTMLElement>("[data-testid=captain-task-key]")!;
-        return {
-          row: box(row),
-          title: box(row.querySelector<HTMLElement>("p")!),
-          key: { ...box(key), text: key.textContent, tooltip: key.title },
-        };
-      }),
-    );
-
-  test.each([
-    [
-      "a long title truncates and the key after it stays whole, on one line",
-      "banner: decision ask",
-    ],
-    [
-      "a ship ask's title without its key keeps the key whole after it, on one line",
-      "banner: ship ask, key not in its text",
-    ],
-  ])("%s", async (_label, surfaceName) => {
-    const { row, title, key } = await measure(surfaceName);
-    expect(title.clipped).toBe(true);
-    expect(key.clipped).toBe(false);
-    expect(key.text).toBe(F.KEY);
-    expect(key.left).toBeGreaterThan(title.right);
-    expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
-    // Inline, not a second line: the row is no taller than the title alone.
-    expect(key.top).toBeLessThan(title.bottom);
-    expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
-  });
-
-  test("a very long key truncates at two fifths of the row and keeps its text in the tooltip", async () => {
-    const { row, title, key } = await measure("banner: decision ask, long task key");
-    expect(key.clipped).toBe(true);
-    expect(key.tooltip).toBe(LONG_TASK_KEY);
-    expect(key.right - key.left).toBeLessThanOrEqual((row.right - row.left) * 0.4 + 0.5);
-    expect(title.right - title.left).toBeGreaterThan(
-      row.right - row.left - (key.right - key.left) - 16,
-    );
-  });
+test("banner CSS avoids universal shrink selectors", () => {
+  expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
 });
 
+test.each([
+  [1280, 900],
+  [390, 844],
+  [390, 480],
+] as const)(
+  "banner at %i × %i keeps actions reachable",
+  async (width, height) => {
+    for (const name of ["decision ask", "ship ask", "plan ask", "health", "answer note"]) {
+      const body = markup.get("banner: " + name)!;
+      const touch = width === 390;
+      await withRenderedPage(
+        {
+          viewport: { width, height },
+          touch,
+          html: pageHtml(css + TOUCH_TYPE, body, Math.min(width - 32, 720)),
+        },
+        async (page) => {
+          const frame = page.locator("[data-testid=captain-needs-you]");
+          const roomy = name.endsWith("ask");
+          const metrics = await frame.evaluate((el) => {
+            const content = el.querySelector<HTMLElement>("[data-captain-body]")!;
+            const footer = el.querySelector<HTMLElement>("[data-captain-footer]")!;
+            const option = footer.querySelector<HTMLButtonElement>("[data-captain-answers] button");
+            option?.focus();
+            const outline = option && getComputedStyle(option);
+            const top = footer.getBoundingClientRect().top;
+            content.scrollTop = content.scrollHeight;
+            return {
+              ring: outline && [
+                outline.outlineStyle,
+                parseFloat(outline.outlineWidth),
+                parseFloat(outline.outlineOffset),
+              ],
+              scrollModes: [content, footer].map((node) => [
+                getComputedStyle(node).overflowY,
+                node.scrollHeight > node.clientHeight ? "auto" : "visible",
+              ]),
+              pinned: footer.getBoundingClientRect().top === top,
+              height: el.clientHeight,
+              body: content.clientHeight,
+              footer: footer.clientHeight,
+              overflow: [el, content, footer].some((e) => e.scrollWidth > e.clientWidth),
+              small: [...footer.querySelectorAll("button")]
+                .filter((b) => b.offsetWidth && (b.offsetHeight < 44 || b.offsetWidth < 44))
+                .map((b) => b.textContent),
+            };
+          });
+          for (const [actual, expected] of metrics.scrollModes) expect(actual, name).toBe(expected);
+          if (roomy) {
+            expect(metrics.ring?.[0], name).toBe("solid");
+            expect(Number(metrics.ring?.[1])).toBeGreaterThanOrEqual(2);
+            expect(Number(metrics.ring?.[1]) + Number(metrics.ring?.[2])).toBeLessThanOrEqual(0);
+          }
+          expect(metrics, name).toMatchObject({
+            overflow: false,
+            pinned: true,
+            ...(touch ? { small: [] } : {}),
+          });
+          expect(metrics.height).toBeLessThanOrEqual(Math.ceil(height * 0.55));
+          expect(metrics.body, name).toBeGreaterThan(0);
+          if (!touch && !roomy) {
+            const footer = frame.locator("[data-captain-footer]");
+            if (name === "health")
+              expect(await footer.getByRole("button", { name: "Retry wake" }).count()).toBe(1);
+            expect(
+              await footer.evaluate((el) => {
+                el.scrollTop = 10;
+                return [
+                  getComputedStyle(el).overflowY,
+                  el.scrollTop,
+                  el.scrollHeight - el.clientHeight,
+                ];
+              }),
+            ).toEqual(["visible", 0, 0]);
+          }
+          if (roomy)
+            expect(metrics.footer, name).toBeLessThanOrEqual(
+              Math.min(258, Math.ceil(height * 0.3)),
+            );
+          expect(metrics.footer, name).toBeGreaterThanOrEqual(touch ? 44 : 20);
+          expect(await frame.locator("[data-testid=captain-meta]").count()).toBe(roomy ? 1 : 0);
+          if (roomy)
+            expect(await frame.locator("[data-testid=captain-task-key]").first().innerText()).toBe(
+              F.KEY,
+            );
+        },
+      );
+    }
+  },
+  60_000,
+);
+test("long task keys truncate below the title with a tooltip", async () =>
+  onPhone(markup.get("banner: decision ask, long task key")!, BANNER, async (page) => {
+    const key = page.locator("[data-testid=captain-task-key]");
+    expect(await key.getAttribute("title")).toBe(LONG_TASK_KEY);
+    expect(await key.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  }));
 describe("the probe and the ship title's More", () => {
   test("the probe reports a hard cut, and a title holding only the text's start", async () => {
     const start = "A".repeat(40);
@@ -1515,3 +1599,62 @@ test("mixed report chips stay on one line at desktop and short and tall phone si
     );
   }
 });
+
+test.each([390, 1280])(
+  "multi-item result fits the content at %i",
+  async (width) => {
+    sessionStorage.removeItem(`captain.banner.selected.${F.CAPTAIN}`);
+    const note = F.note("n52", "result", {
+      task: "BBP-321",
+      text: "Build complete",
+      detail: "All checks passed.",
+    });
+    const body = await capture(renderBanner({ asks: [decision], notes: [note] }), async (slot) => {
+      await shows(ASK);
+      fireEvent.click(slot.getByRole("button", { name: "Next item" }));
+      await shows(note.detail);
+    });
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    await withRenderedPage(
+      {
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        touch: width === 390,
+        noPointer: width === 1280,
+        html: pageHtml(style, body, Math.min(width - 32, 720)),
+      },
+      async (page) => {
+        const frame = page.locator('[data-captain-fixed="true"]');
+        expect(await page.evaluate(() => matchMedia("(pointer:none)").matches)).toBe(
+          width === 1280,
+        );
+        expect(await frame.evaluate((el) => el.clientHeight)).toBeLessThan(200);
+        const region = frame.locator("[data-captain-body]");
+        expect(
+          await region.evaluate((el) => el.clientHeight - el.firstElementChild!.clientHeight),
+        ).toBeLessThanOrEqual(1);
+      },
+    );
+  },
+  30_000,
+);
+test("resizing a stacked footer restores visible overflow once it fits", async () => {
+  await withRenderedPage(
+    {
+      viewport: { width: 390, height: 480 },
+      touch: true,
+      html: pageHtml(css + TOUCH_TYPE, markup.get("banner: plan ask")!, 358),
+    },
+    async (page) => {
+      const footer = page.locator("[data-captain-footer]");
+      expect(await footer.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
+      await footer.evaluate((el) => (el.scrollTop = el.scrollHeight));
+      expect(await footer.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.querySelector("[data-captain-footer]")!).overflowY ===
+          "visible",
+      );
+    },
+  );
+}, 30_000);

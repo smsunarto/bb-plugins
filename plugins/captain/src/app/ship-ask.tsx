@@ -90,13 +90,8 @@ export function ShipTitle(props: {
   /** The task's whole title from `activeTasks` or the stored ship snapshot, when known. */
   activeTitle: string | undefined;
   onToggleGone: () => void;
-  /**
-   * The task key, for a ship ask whose text omits it: it follows the title on
-   * its line, as an ordinary ask's key does, and keeps up to 40% of the row.
-   */
-  keyAfter?: string | null;
 }) {
-  const { captainId, askId, text, taskKey, activeTitle, onToggleGone, keyAfter = null } = props;
+  const { captainId, askId, text, taskKey, activeTitle, onToggleGone } = props;
   const fromKnown = shipAskTitle(text, taskKey, activeTitle);
   const needsRead = fromKnown === text && taskKey !== null && text.endsWith("…");
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
@@ -116,8 +111,8 @@ export function ShipTitle(props: {
       // More, below, shows the whole title.
       data-captain-disclosed=""
       className={cn(
-        "m-0 text-xs leading-snug font-medium text-foreground",
-        keyAfter === null ? "w-full max-sm:col-start-1 max-sm:row-start-1" : "min-w-0",
+        "m-0 text-sm sm:text-base tracking-tight leading-snug font-semibold text-foreground",
+        "w-full max-sm:col-start-1 max-sm:row-start-1",
         open ? "wrap-anywhere" : "truncate",
       )}
     >
@@ -132,16 +127,7 @@ export function ShipTitle(props: {
         !open && "max-sm:pointer-coarse:grid max-sm:pointer-coarse:grid-cols-1",
       )}
     >
-      {keyAfter === null ? (
-        titleNode
-      ) : (
-        <TitleWithTaskKey
-          taskKey={keyAfter}
-          className="w-full max-sm:col-start-1 max-sm:row-start-1"
-        >
-          {titleNode}
-        </TitleWithTaskKey>
-      )}
+      {titleNode}
       <DisclosureToggle
         ref={toggleRef}
         open={open}
@@ -334,7 +320,7 @@ export function ShipAskBody(props: {
 
   return (
     <div
-      className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1 max-sm:gap-1"
+      className="col-start-2 flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3 wrap-anywhere"
       data-testid="captain-ship-ask"
       data-ship-head={head ?? undefined}
     >

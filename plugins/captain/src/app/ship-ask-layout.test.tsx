@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
-/**
- * The ship ask's layout contract (BBP-282): the banner card is its one
- * surface, so nothing inside the ask draws a bordered box, badge or alert of
- * its own, in every ship path and loading state. Also the whole-title helper
- * and the ship row's quiet Later.
- */
+/** One preview surface for the path and evidence, separate from the controls. */
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
@@ -167,14 +162,15 @@ async function withMockTitleWidth(
 
 describe("ship ask layout", () => {
   test.each(LAYOUT_CASES)(
-    "%s: nothing inside the ask draws its own box",
+    "%s: one bordered preview groups the evidence",
     async (name, data, review) => {
       const slot = renderShip({ data, review });
       const ask = await U.findId(slot, "captain-ship-ask");
       await U.findId(slot, "ship-path-line");
       if (name === "review failed") await U.findId(slot, "ship-error-reason");
       if (name === "CI failing, head moved") await U.findId(slot, "ship-head-moved");
-      expect(nestedSurfaces(ask)).toEqual([]);
+      expect(ask.className).toContain("rounded-lg border border-border p-3");
+      expect(nestedSurfaces(ask)).toEqual(["div.border"]);
       // Where it goes, then the evidence, in reading order.
       const [where, evidence] = [
         ask.querySelector('[data-ship-group="where"]')!,
@@ -276,15 +272,16 @@ describe("shipAskTitle", () => {
 });
 
 describe("ship ask layout, round 1", () => {
-  test("a surface drawn on the ask's own wrapper fails the contract", async () => {
+  test("extra surfaces are detected", async () => {
     const slot = renderShip();
     const ask = await U.findId(slot, "captain-ship-ask");
     await U.findId(slot, "ship-work-summary");
-    expect(nestedSurfaces(ask)).toEqual([]);
+    expect(ask.className).toContain("rounded-lg border border-border p-3");
+    expect(nestedSurfaces(ask)).toEqual(["div.border"]);
     expect(EDGE.length).toBeGreaterThan(0);
     ask.classList.add(...EDGE);
     expect(nestedSurfaces(ask)).toEqual(["div.surface-edge"]);
-    ask.classList.remove(...EDGE);
+    ask.classList.remove(...EDGE, "border");
     // The title's and the action row's wrappers are covered too.
     U.byId(slot, "ship-title").parentElement!.classList.add("border");
     ask
