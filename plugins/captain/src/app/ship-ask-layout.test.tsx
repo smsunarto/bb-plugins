@@ -386,14 +386,19 @@ describe("ship ask layout, round 1", () => {
   });
 });
 
-test("ship evidence loads automatically and rejects an oversized preview", async () => {
-  const reportPreview = vi.fn(() => ({ mime: "image/png", size: 2097153, base64: "AA==" }));
+test("ship evidence loads automatically and links an oversized image", async () => {
+  const reportPreview = vi.fn(() => ({
+    ...A.previewImage,
+    kind: "file",
+    reason: "too-large",
+    size: 2097153,
+  }));
   const { slot } = A.renderShipBanner(banner, {
     summary: summary(),
     ask: { evidence: [{ token: "one", id: "file" }] },
     rpc: { reportPreview },
   });
-  await slot.findByText(/Preview unavailable/u);
+  await slot.findByRole("link", { name: /proof.png/u });
   expect(reportPreview).toHaveBeenCalledTimes(1);
 });
 

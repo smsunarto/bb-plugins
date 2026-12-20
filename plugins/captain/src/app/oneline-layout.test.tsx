@@ -1306,7 +1306,11 @@ describe.each([
         await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count));
         slot
           .getAllByAltText(/^Report evidence/u)
-          .forEach((img, i) => (i === 1 ? fireEvent.error(img) : fireEvent.load(img)));
+          .forEach((img) =>
+            img.getAttribute("alt") === `Report evidence 2 of ${count}`
+              ? fireEvent.error(img)
+              : fireEvent.load(img),
+          );
         if (count > 1) await slot.findByText("Retry");
       },
     );
@@ -1443,4 +1447,71 @@ test.each([
       ).toBe(true);
     },
   );
+});
+
+test("mixed report chips stay on one line at desktop and short and tall phone sizes", async () => {
+  const names = [
+    "world-18-evidence.txt",
+    "world-18-final-pr.json",
+    "proof.png",
+    "audit-" + "long".repeat(25) + ".json",
+  ];
+  const evidence = names.map((_, i) => ({ token: "mixed", id: String(i) }));
+  const body = await capture(
+    renderBanner(
+      {
+        asks: [],
+        notes: [
+          {
+            ...grouped.notes[0]!,
+            noteKind: "blocker" as const,
+            task: "WORLD-18",
+            text: "Report evidence",
+            detail: "Verification complete.",
+            evidence,
+          },
+        ],
+      },
+      {
+        ...A.previewRpc,
+        reportPreview: ({ id }: { id: string }) =>
+          id === "2"
+            ? A.previewImage
+            : {
+                kind: "file",
+                fileName: names[Number(id)],
+                mime: id === "0" ? "text/plain" : "application/json",
+                size: id === "0" ? null : 4096,
+                url: id === "0" ? null : "/api/v1/plugins/captain/http/evidence?id=" + id,
+                reason: id === "0" ? "unavailable" : "not-image",
+              },
+      },
+    ),
+    async (slot) => {
+      await slot.findByText(names[3]!);
+      fireEvent.load(await slot.findByAltText(/Report evidence/u));
+    },
+  );
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 844],
+    [390, 480],
+  ] as const) {
+    await withRenderedPage(
+      {
+        viewport: { width, height },
+        touch: width === 390,
+        html: pageHtml((await compileCss(body)) + CONTROLS_CSS, body, width - 32),
+      },
+      async (page) => {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+          width,
+        );
+        const label = page.getByText(names[3]!);
+        expect(await label.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
+        if (width === 390)
+          expect((await label.locator("..").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      },
+    );
+  }
 });

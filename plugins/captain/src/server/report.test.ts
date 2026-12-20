@@ -946,7 +946,7 @@ test("preview health invalidates crew only on a durable error transition", async
       .invalidations()
       .slice(start)
       .filter((tag) => tag === crewTag(s.captainId)).length;
-  expect(await preview()).toEqual({ size: 68, mime: file.mime, base64: null });
+  expect(await preview()).toMatchObject({ kind: "image", size: 68, mime: file.mime, base64: null });
   await outcome(true);
   expect(changes()).toBe(0);
   await outcome(false);
@@ -1159,7 +1159,12 @@ test("a missing attachment fails only its preview while report show still checks
   const health = () => JSON.parse(s.store.reportByToken(s.captainId, token)!.evidenceError ?? "{}");
   s.tasks.attachments.set(task, [a]);
   await expect(preview("b")).rejects.toThrow(/Missing/u);
-  await expect(preview("a")).resolves.toEqual({ size: 68, mime: "image/png", base64: null });
+  await expect(preview("a")).resolves.toMatchObject({
+    kind: "image",
+    size: 68,
+    mime: "image/png",
+    base64: null,
+  });
   await expect(preview("other")).rejects.toThrow(/not in this report/u);
   expect(health()).toEqual({ "metadata:b": expect.stringContaining("attachment: b") });
   await fail(s.as(["report", "show", token]), "expired");
@@ -1173,4 +1178,136 @@ test("a missing attachment fails only its preview while report show still checks
   expect(Object.keys(health())).toEqual(["metadata:a"]);
   await preview("a");
   expect(s.store.missingEvidence(s.captainId)).toEqual([]);
+});
+test("local report validates all files before posting and only serves verified declared bytes", async () => {
+  const s = await reportHost();
+  const { host } = s;
+  const path = writeDrive(host, "uploads", "a.json", "{}");
+  const empty = writeDrive(host, "uploads", "empty", "");
+  const html = writeDrive(host, "uploads", "x.html", "<script>");
+  const png = writeDrive(host, "uploads", "proof.png", "placeholder");
+  await fail(s.report("Final: done", ["--attach", path, "--file", empty]), "Empty");
+  await fail(
+    s.report("Final: done", Array.from({ length: 13 }, () => ["--attach", path]).flat()),
+    "12",
+  );
+  expect(s.reports()).toHaveLength(0);
+  const { readFileSync } = await import("node:fs");
+  host.harness.inspection.sdk.stub("files.read", async (a: { path: string }) =>
+    a.path === png
+      ? {
+          path: a.path,
+          sha256: "",
+          sizeBytes: 8,
+          contentEncoding: "base64",
+          content: "iVBORw0KGgo=",
+        }
+      : { contentEncoding: "utf8", content: readFileSync(a.path, "utf8") },
+  );
+  await ok(s.report("Final: done", ["--attach", path, "--attach", html, "--file", png]));
+  const token = s.reports()[0]!.token!;
+  await ok(s.as(["report", "show", token]));
+  const ids = JSON.parse(s.store.reportByToken(s.captainId, token)!.declared!) as string[];
+  const get = (id: string, t = token) =>
+    host
+      .currentHarness()
+      .behavior.fetchHttp(
+        "GET",
+        "/evidence?" + new URLSearchParams({ captainId: s.captainId, token: t, id }),
+      );
+  for (const id of ids) {
+    const result = await get(id);
+    expect(result.status).toBe(200);
+    expect(result.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(result.headers.get("Content-Disposition")).toMatch(
+      id === ids[2] ? /^inline/u : /^attachment; filename=/u,
+    );
+    if (id === ids[1]) expect(result.headers.get("Content-Type")).toBe("application/octet-stream");
+  }
+  expect((await get("../bad")).status).toBe(404);
+  expect((await get(ids[0]!, "other")).status).toBe(404);
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    join(host.bb.storage.experimental_directory(), "evidence", token, ids[0] + ".bin"),
+    "[]",
+  );
+  expect((await get(ids[0]!)).status).toBe(404);
+});
+
+test("pruning expires old reports and removes the oldest excess without evicting the current report", async () => {
+  const { host } = await reportHost();
+  const { mirror, prune } = await import("./evidence-store.ts");
+  const { utimes, truncate, readdir } = await import("node:fs/promises");
+  const root = join(host.bb.storage.experimental_directory(), "evidence");
+  for (const token of ["expired", "large", "current", "recent"]) {
+    await mirror(host.bb, token, "one", "proof.txt", Buffer.from("proof"), 0);
+  }
+  await utimes(join(root, "expired"), 0, 0);
+  await utimes(join(root, "current"), 0, 0);
+  await utimes(join(root, "large"), Date.now() / 1000 - 3600, Date.now() / 1000 - 3600);
+  await truncate(join(root, "large", "one.bin"), 256 * 1024 * 1024);
+  await prune(host.bb, "current");
+  expect((await readdir(root)).sort()).toEqual(["current", "recent"]);
+});
+test.each(["retry", "preview"])("v1 retention after pruning: %s", async (action) => {
+  const s = await reportHost();
+  const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
+  const post = () => s.report("Final: proof", ["--attach", path]);
+  await ok(post());
+  await ok(post());
+  expect(s.tasks.comments).toHaveLength(1);
+  const token = s.reports()[0]!.token!;
+  const id = JSON.parse(s.store.reportByToken(s.captainId, token)!.declared!)[0];
+  const preview = () => s.rpc("reportPreview", { captainId: s.captainId, token, id });
+  expect(await preview()).toMatchObject({ kind: "file", reason: "not-image" });
+  const { utimes, readdir } = await import("node:fs/promises");
+  await utimes(join(s.host.bb.storage.experimental_directory(), "evidence", token), 0, 0);
+  await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
+  if (action === "retry") {
+    await ok(post());
+    expect(s.reports()).toHaveLength(1);
+    expect(await readdir(join(s.host.bb.storage.experimental_directory(), "evidence"))).toEqual([]);
+    expect(s.tasks.comments).toHaveLength(1);
+  } else {
+    const row = s.store.reportByToken(s.captainId, token)!;
+    for (const key of ["metadata", "download", "preview"])
+      s.store.evidenceError(row.id, "stale", key + ":" + id);
+    expect(await preview()).toEqual({
+      kind: "file",
+      reason: "unavailable",
+      fileName: "proof.txt",
+      mime: "text/plain",
+      size: null,
+      url: null,
+    });
+    await s.rpc("reportPreviewResult", { captainId: s.captainId, token, id, loaded: false });
+    expect(s.store.reportByToken(s.captainId, token)!.evidenceError).toBeNull();
+  }
+});
+test.each([false, true])("lost attachment reply eviction %s", async (evict) => {
+  const s = await reportHost();
+  const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
+  const post = () => s.report("Final: proof", ["--attach", path]);
+  s.tasks.onComment = () => {
+    throw Error("reply lost");
+  };
+  await fail(post());
+  s.tasks.onComment = undefined;
+  expect(s.tasks.comments).toHaveLength(1);
+  const { utimes, readdir } = await import("node:fs/promises");
+  const root = s.host.bb.storage.experimental_directory() + "/evidence";
+  const token = (await readdir(root))[0]!;
+  if (evict) {
+    await utimes(join(root, token), 0, 0);
+    await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
+    expect(await readdir(root)).toEqual([]);
+  }
+  await s.host.reload();
+  await ok(post());
+  const saved = s.host.server.store.reportByToken(s.captainId, token)!;
+  expect(saved.commentId).toBe(s.tasks.comments[0]!.id);
+  const [id] = JSON.parse(saved.declared!);
+  expect(s.tasks.comments[0]!.body).toContain("Attachments: " + id + " proof.txt");
+  expect(await readdir(join(root, token))).toContain(id + ".bin");
+  expect(s.tasks.comments).toHaveLength(1);
 });

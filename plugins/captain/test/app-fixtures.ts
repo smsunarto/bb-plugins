@@ -601,6 +601,9 @@ export const previewRefs = [
   { token: "second", id: "file2" },
 ];
 export const previewImage = {
+  kind: "image",
+  fileName: "proof.png",
+  url: "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file1",
   mime: "image/png",
   size: 68,
   base64:

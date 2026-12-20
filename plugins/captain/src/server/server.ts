@@ -1,3 +1,4 @@
+import { healEvidence, registerEvidence } from "./evidence-store.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { homedir } from "node:os";
@@ -85,6 +86,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     bb,
     options.tasksMode === undefined ? undefined : options.tasksMode === "v2",
   );
+  if (store.native) await healEvidence(bb, store);
+  registerEvidence(bb, store);
   const tasksMode = store.native ? "v2" : "v1";
   const warn = (message: string) => bb.log.warn(message);
   // BB queues assignment notices even for muted children. Hold ordinary dispatch
