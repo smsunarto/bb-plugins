@@ -1,5 +1,6 @@
+import type { AskItem } from "./captain-contract";
 import type { Item } from "./server";
-export const sources = ["Agents", "GitHub"] as const;
+export const sources = ["Agents", "GitHub", "Captain"] as const;
 export type Provider = (typeof sources)[number];
 export const tabs = ["Needs you", "In progress", "Later", "Closed"] as const;
 export type Tab = (typeof tabs)[number];
@@ -13,18 +14,33 @@ export type Change = {
   automation?: string;
 };
 export type State = Record<string, Change>;
-export type Row = Item & { source: Provider; key: string; tab: Tab; priority: string } & Change;
-export function rows(source: Provider, items: Item[], state: State, now: number): Row[] {
+export type Row = Item & {
+  ask?: AskItem;
+  source: Provider;
+  key: string;
+  tab: Tab;
+  priority: string;
+} & Change;
+export function currentTab(change: Change | undefined, now: number) {
+  const expired = change?.tab === "Later" && now >= (change.moved ?? 0) + 86400000;
+  return expired ? "Needs you" : (change?.tab ?? "Needs you");
+}
+export function rows(
+  source: Provider,
+  items: (Item & { ask?: AskItem })[],
+  state: State,
+  now: number,
+): Row[] {
   return items.map((item) => {
     const key = source + ":" + item.id;
     const change = state[key];
-    const expired = change?.tab === "Later" && now >= (change.moved ?? 0) + 86400000;
+
     return {
       ...item,
       ...change,
       source,
       key,
-      tab: expired ? "Needs you" : (change?.tab ?? "Needs you"),
+      tab: currentTab(change, now),
       priority: change?.priority ?? "Medium",
     };
   });

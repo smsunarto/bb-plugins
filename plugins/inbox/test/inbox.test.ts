@@ -296,3 +296,33 @@ test("obsolete history work never starts while waiting for a slot", async () => 
   await Promise.all([first, skipped, last]);
   expect(order).toEqual(["first", "last"]);
 });
+
+test("badge reads only the specified Captain and returns open ask IDs", async () => {
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "inbox",
+    sdk: {
+      plugins: {
+        callRpc: async ({ pluginId, method, input, outputSchema }) => {
+          expect({ pluginId, method, input }).toEqual({
+            pluginId: "captain",
+            method: "asks",
+            input: { captainId: "thr_a" },
+          });
+          return outputSchema.parse({
+            items: [
+              { kind: "ask", id: "a1", answer: null, detail: "not needed" },
+              { kind: "ask", id: "a2", answer: "Hold" },
+              { kind: "health" },
+            ],
+          });
+        },
+      },
+    },
+  });
+  try {
+    plugin(bb);
+    expect(await harness.behavior.callRpc("openAskIds", { captainId: "thr_a" })).toEqual(["a1"]);
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
