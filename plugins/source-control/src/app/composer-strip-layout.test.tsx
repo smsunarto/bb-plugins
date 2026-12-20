@@ -324,14 +324,19 @@ test("the Steps track spans the free space up to Merge through a resize", async 
     const strip = page.getByTestId("sc-strip");
     for (const width of [960, 390, 728, 960]) {
       await page.setViewportSize({ width, height: 400 });
-      const remaining = await strip.evaluate((button) => {
+      const { remaining, gap, columnGap } = await strip.evaluate((button) => {
         const track = button.getBoundingClientRect();
         const last = Array.from(button.lastElementChild!.children)
           .map((child) => child.getBoundingClientRect())
           .findLast((rect) => rect.width > 0)!;
-        return track.right - last.right - parseFloat(getComputedStyle(button).paddingRight);
+        return {
+          remaining: track.right - last.right - parseFloat(getComputedStyle(button).paddingRight),
+          gap: document.getElementById("merge")!.getBoundingClientRect().left - track.right,
+          columnGap: parseFloat(getComputedStyle(document.getElementById("row")!).columnGap),
+        };
       });
       expect(Math.abs(remaining)).toBeLessThan(1);
+      expect(Math.abs(gap - columnGap)).toBeLessThan(1);
     }
   } finally {
     await page.close();
