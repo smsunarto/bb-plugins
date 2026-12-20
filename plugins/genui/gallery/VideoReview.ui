@@ -1,0 +1,8 @@
+Card("Orbit study", [
+  VideoReview([
+    {name: "Orbital path", before: "data/orbit-circle.mp4", after: "data/orbit-ellipse.mp4", fps: 30,
+     markers: [{frame: 0, label: "Launch"}, {frame: 45, label: "Quarter"}, {frame: 90, label: "Halfway"}, {frame: 135, label: "Return"}]},
+    {name: "Tracking pattern", after: "data/video-demo.webm", fps: 24,
+     markers: [{frame: 24, label: "1 second"}, {frame: 96, label: "4 seconds"}]}
+  ], mode: "wipe")
+])

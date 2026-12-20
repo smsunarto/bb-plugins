@@ -437,6 +437,14 @@ export const COMPONENTS = {
     ],
     summary: "play a workspace or $BB_THREAD_STORAGE video; prefer H.264 mp4; poster is an image path or https URL; controls, no autoplay. Download remote clips into $BB_THREAD_STORAGE first",
   },
+  VideoReview: {
+    group: "Media",
+    params: [
+      { name: "scenes", kind: "list" },
+      { name: "mode", kind: "enum", values: ["before", "after", "wipe"], optional: true },
+    ],
+    summary: "inspect motion, step frames or compare aligned clips: [{name, after, before?, fps, markers?: [{frame, label}]}]. Local video paths, same start and constant fps per pair, zero-based frames. Use Video for playback alone",
+  },
   Gallery: {
     group: "Media",
     params: [

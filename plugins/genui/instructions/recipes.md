@@ -11,7 +11,8 @@ Pick the component the content calls for:
 - a flow, lifecycle or architecture → Diagram, details on key nodes; steps to follow → Walkthrough or Steps; dated events → Timeline; a schedule → Calendar; phases → Roadmap
 - code → Snippet(path, from, to), never pasted; a change → Changes or Diff; a file tree → Tree; JSON → Json; fields → KeyValue
 - tool output → its component (see code work)
-- places or a route → Map; a recording or demo clip → Video; an image → Image, Hotspots on its parts, Compare for before/after; what no file shows → ImageSearch; pages you read → Sources
+- places or a route → Map; an image → Image, Hotspots on its parts, Compare for before/after; what no file shows → ImageSearch; pages you read → Sources
+- play a clip → Video. Step through frames, jump to markers or compare synchronized takes → VideoReview
 - learning → Walkthrough, Quiz, Flashcards; colours → Swatches; a countdown → Timer
 
 ## Questions

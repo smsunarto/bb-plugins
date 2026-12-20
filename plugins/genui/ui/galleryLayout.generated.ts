@@ -1235,6 +1235,13 @@ export const GALLERY_LAYOUT: GalleryLayout = {
         544, 474,
       ],
     },
+    "VideoReview.ui": {
+      hash: "01ea365d5d",
+      sizes: [
+        524, 442, 510, 428, 519, 437, 526, 444, 541, 459, 547, 465, 532, 450, 533, 463, 578, 508,
+        628, 558,
+      ],
+    },
     "Waiting.ui": {
       hash: "3e35bc857e",
       sizes: [

@@ -1,3 +1,4 @@
+import { readVideoReview } from "./video-review";
 import type { ArrowExpr, CallExpr, Expr, Program } from "./ast";
 import { CONSTANTS, FORBIDDEN_PROPERTIES, LIMITS, type ComponentName, type ComponentSpec, type ParamSpec } from "./catalog";
 import { validateCheckListRuntime } from "./checks";
@@ -546,6 +547,17 @@ class Interpreter {
     return node;
   }
 
+  private validateProps(type: ComponentName, props: Record<string, Value>, pos: Pos) {
+    if (type === "VideoReview") {
+      const review = readVideoReview(props.scenes, props.mode);
+      if (!review.ok) throw new RuntimeError(pos, review.error);
+    }
+    if (props.checks !== undefined && isList(props.checks)) {
+      const problem = validateCheckListRuntime(props.checks);
+      if (problem !== null) throw new RuntimeError(pos, `${type} checks: ${problem}`);
+    }
+  }
+
   private component(call: CallExpr, spec: ComponentSpec, scope: Scope | null): UiNode | null {
     const key = `${call.pos.line}:${call.pos.column}${this.suffix}`;
     // COMPONENT_SPECS only holds catalog names.
@@ -564,10 +576,7 @@ class Interpreter {
         const value = this.param(param, arg, scope, `${call.name} ${param.name}`, key);
         if (value !== undefined) props[param.name] = value;
       });
-      if (props.checks !== undefined && isList(props.checks)) {
-        const problem = validateCheckListRuntime(props.checks);
-        if (problem !== null) throw new RuntimeError(call.pos, `${type} checks: ${problem}`);
-      }
+      this.validateProps(type, props, call.pos);
       if (isSourced(type) && props.source === undefined) {
         const from = this.loadedFrom(call, spec);
         if (from.length > 0) props.loadedFrom = from;

@@ -85,7 +85,7 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
 
 ## What you get
 
-- **90 components in 11 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes and sandboxed mini-apps. Browse all of them, with 170+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
+- **91 components in 11 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes and sandboxed mini-apps. Browse all of them, with 170+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
 - **Interactive without extra model calls.** Sliders, toggles, editable tables and filters re-evaluate the UI in the page. Buttons, forms and plan approvals put your answers in your message, however many questions a reply asks; nothing is sent until you send it.
 - **Files instead of retyped numbers.** The agent saves what a tool printed and the component reads it: test reports (vitest, jest, JUnit), logs, ESLint / `tsc` / SARIF findings, coverage (lcov, istanbul, coverage.py, Go), `npm outdated` and `npm audit`, CI runs, HAR files, hyperfine benchmarks. Code is shown from the file, at the lines asked for. Tables, charts and metrics say where their numbers came from: the file they loaded, or the `source:` the agent gave.
 - **Your BB project, read live.** `Changes()`, `Commits()`, `Threads()` and `Environments()` show the thread's diff, its branch, its workers and your worktrees, straight from BB.
@@ -192,4 +192,10 @@ bb plugin build && bb plugin install .   # then, after changes: bb plugin reload
 
 `Video(src, poster?, caption?)` plays a workspace or thread-storage recording with playback, volume, speed, fullscreen and picture-in-picture controls. Use a workspace path or `$BB_THREAD_STORAGE`; download remote clips to the thread host first. Playback requires a codec supported by the browser. Posters use the same file or HTTPS image loading as `Image`. Thread clips stream through SDK preview leases, including range requests for seeking; no full-file RPC transfer or 25 MiB cap. Prefer H.264 MP4 for portability. Gallery samples use bounded blobs. Clips wait for Play.
 
-The on-demand player uses `@bb-plugins/video-player`, shared with the HTML plugin: unmodified [Video.js](https://github.com/videojs/video.js) (`@videojs/html` 10.1.0), copyright 2025-present Video.js contributors, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+`VideoReview(scenes, mode?)` gives one timeline to each scene or camera. Supply a nonempty list of
+`{name, after, before?, fps, markers?: [{frame, label}]}`. Use the same local file paths as `Video`.
+Prepare pairs with the same start, framing and constant frame rate. Frames start at zero.
+Review playback is muted and stops at the shorter clip. The initial mode is `"after"`. Use `"before"` or `"wipe"` to compare a pair. A single take uses
+`after` alone. [Try the gallery example](gallery/VideoReview.ui).
+
+The standard `Video` player uses `@bb-plugins/video-player`, shared with the HTML plugin: unmodified [Video.js](https://github.com/videojs/video.js) (`@videojs/html` 10.1.0), copyright 2025-present Video.js contributors, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).

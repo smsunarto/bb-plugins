@@ -1,5 +1,6 @@
 // A static markdown rendering of an evaluated UI for clients that cannot run
 // it (mobile app, notifications, CLI): readable on a phone, no HTML.
+import { readVideoReview } from "./video-review";
 import type { LoadedData } from "./data";
 import { acceptanceVerdict, cellsLine, checkLabel, isCellGap, isGap, needsPlaces, ownerContradiction, readAcceptance, type Check, type Evidence as AcceptanceEvidence } from "./acceptance";
 import { conditionDifferences, conditionsWarning, readCompare, type CompareImage } from "./compare";
@@ -634,6 +635,15 @@ const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
     const entries = pairs(props.pairs);
     if (entries.length > 3) return table(["", ""], entries, ctx);
     return entries.map(([key, value]) => `**${inline(key, ctx)}:** ${inline(value, ctx)}`).join("  \n");
+  },
+  VideoReview: (_, props) => {
+    const review = readVideoReview(props.scenes, props.mode);
+    if (!review.ok) return review.error;
+    return paragraphs(["**Video review** · Open in BB to compare.", ...review.scenes.map((scene) => {
+      const sources = scene.before ? `Before: \`${scene.before}\` · After: \`${scene.after}\`` : `\`${scene.after}\``;
+      const cues = scene.markers.map((m) => `${m.label} (frame ${m.frame})`).join(" · ");
+      return [`**${scene.name}** · ${scene.fps} fps`, sources, cues].filter(Boolean).join("  \n");
+    })]);
   },
   Video: (_, props, ctx) => `Video: ${inline(props.caption, ctx).trim() || inline(props.src, ctx)} (${inline(props.src, ctx)}). Open in BB to play.`,
   Image: (_, props, ctx) => {
@@ -2472,6 +2482,15 @@ function acceptanceMarkdown(criteria: Value | undefined, columns: Value | undefi
 /** Sources across every nested card/tab, for check_ui's media validation. */
 export function localVideos(roots: readonly UiNode[]): string[] {
   const paths = new Set<string>();
-  walkNodes(roots, (node) => { if (node.type === "Video") paths.add(String(node.props.src).trim()); });
+  walkNodes(roots, (node) => {
+    if (node.type === "Video") paths.add(String(node.props.src).trim());
+    if (node.type !== "VideoReview") return;
+    const review = readVideoReview(node.props.scenes, node.props.mode);
+    if (!review.ok) return;
+    for (const scene of review.scenes) {
+      if (scene.before) paths.add(scene.before);
+      paths.add(scene.after);
+    }
+  });
   return [...paths];
 }
