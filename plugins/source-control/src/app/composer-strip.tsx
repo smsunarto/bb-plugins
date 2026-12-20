@@ -180,7 +180,7 @@ export function StripSummary({
         data-bb-plugin="source-control"
         data-testid="sc-strip"
         className={cx(
-          "flex min-h-6 min-w-0 items-center gap-2 overflow-hidden rounded px-2 py-1 text-xs whitespace-nowrap transition-colors hover:bg-state-hover max-md:pointer-coarse:min-h-9",
+          "flex min-h-6 min-w-0 items-center gap-2 overflow-hidden group px-2 py-1 text-xs whitespace-nowrap max-md:pointer-coarse:min-h-9",
           segments.length > 1 && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
         )}
       >
@@ -215,7 +215,9 @@ export function StripSummary({
         )}
         {branch && (
           <span className="min-w-0 truncate">
-            <span className={branch.tone}>{branch.text}</span>
+            <span className={cx(branch.tone, "transition-colors group-hover:text-foreground")}>
+              {branch.text}
+            </span>
           </span>
         )}
         {rest.length > 0 && (
