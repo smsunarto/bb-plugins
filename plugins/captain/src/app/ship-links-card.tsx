@@ -25,7 +25,7 @@ import {
   type ShipSourceControlLink,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { BANNER_ACTION } from "./banner-dismiss.tsx";
+import { BANNER_ACTION, NOTE_LINK } from "./banner-dismiss.tsx";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 
@@ -127,21 +127,16 @@ export function ReviewLinkItem(props: {
   label: string;
   testId: string;
   title?: string;
-  className?: string;
   onClick?: () => void;
 }) {
-  const { review, label, testId, title, className, onClick } = props;
+  const { review, label, testId, title, onClick } = props;
   return (
     <ReviewAnchor
       review={review}
       testId={testId}
       title={title}
       onClick={onClick}
-      className={cn(
-        BANNER_ACTION,
-        className,
-        "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
-      )}
+      className={NOTE_LINK}
     >
       <span className="min-w-0 truncate">
         {review.kind === "message" ? label : `Open ${review.taskKey}`}
