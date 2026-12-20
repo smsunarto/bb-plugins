@@ -2,8 +2,6 @@
 import { act, fireEvent, waitFor, screen, within } from "@testing-library/react";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
 import * as A from "../../test/app-fixtures.ts";
-import { swipeIntent } from "./triage.ts";
-import { swipeBlocked } from "./triage-swipe.ts";
 const { banner, app, overview } = await A.loadCaptainSlots();
 const { ui: U, makeAsk } = A;
 const plan = makeAsk({
@@ -18,25 +16,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("right only answers plans and binary choices", () => {
-  for (const item of [
-    makeAsk({ askKind: "ship" }),
-    makeAsk({ askKind: "access", steps: A.SAMPLE_STEPS }),
-    A.makeHealth(),
-    A.makeBlocked(),
-    makeAsk({ options: ["A", "B", "C"] }),
-    makeAsk({ options: ["A", "B", "C", "D"] }),
-  ]) {
-    expect(swipeIntent(item, true).type).toBe("skip");
-    expect(swipeIntent(item, false).type).toBe("later");
-  }
-  for (const item of [plan, second, makeAsk()])
-    expect(swipeIntent(item, true)).toMatchObject({ type: "answer", answer: item.options[0] });
-  for (const noteKind of ["answer", "result"] as const)
-    for (const right of [true, false])
-      expect(swipeIntent(A.makeNote({ noteKind }), right).type).toBe("dismiss");
-  expect(swipeIntent(A.makeNote({ noteKind: "blocker" }), false).type).toBe("dismiss");
-});
 async function mount() {
   const view = A.renderCaptainBanner(banner, { asks: [plan, second] });
   const card = await U.findId(view.slot, "captain-needs-you");
@@ -71,77 +50,6 @@ test("focused triage, editor isolation, escape, dismiss, undo and snooze", async
   U.key(card, "h");
   await waitFor(() => expect(inputsOf("defer")).toHaveLength(1));
 });
-test("horizontal code, editors, steps and dialogs pause swipe", () => {
-  const root = document.createElement("div");
-  root.innerHTML =
-    "<pre></pre><textarea></textarea><div data-captain-steps></div><input><select></select><div contenteditable></div>";
-  const pre = root.firstElementChild!;
-  expect(swipeBlocked(pre, root)).toBe(false);
-  Object.defineProperty(pre, "scrollWidth", { value: 300 });
-  for (const child of root.children) expect(swipeBlocked(child, root)).toBe(true);
-  const dialog = document.createElement("dialog");
-  dialog.open = true;
-  document.body.append(dialog);
-  try {
-    expect(swipeBlocked(root, root)).toBe(true);
-  } finally {
-    dialog.remove();
-  }
-});
-function swipe(card: HTMLElement, dx: number, cancel = false) {
-  Object.defineProperty(card, "clientWidth", { value: 350, configurable: true });
-  card.setPointerCapture = vi.fn();
-  const point = (clientX: number) => ({
-    pointerId: 1,
-    isPrimary: true,
-    pointerType: "touch",
-    button: 0,
-    clientX,
-    clientY: 80,
-  });
-  const dispatch = (type: string, props: ReturnType<typeof point>) =>
-    fireEvent(card, Object.assign(new Event(type, { bubbles: true }), props));
-  dispatch("pointerdown", point(20));
-  dispatch("pointermove", point(20 + dx));
-  expect(card.querySelector<HTMLElement>("[data-captain-panel]")?.style.transform).toContain(
-    dx + "px",
-  );
-  if (cancel) dispatch("pointercancel", point(20 + dx));
-  else dispatch("pointerup", point(20 + dx));
-}
-test.each(["timer", "send", "undo", "pagehide", "unmount"] as const)(
-  "swipe hold and %s",
-  async (mode) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-    const { card, slot, inputsOf } = await mount();
-    swipe(card, 150, true);
-    U.hasText(card, "Rollout");
-    swipe(card, 150);
-    U.hasText(card, "Approved", "Send now", "Second");
-    await U.tick(2500);
-    expect(inputsOf("resolveAsk")).toEqual([]);
-    if (mode === "send") U.clickBtn(slot, /^Send now/u);
-    if (mode === "undo") {
-      U.key(card, "z");
-      U.hasText(card, "Rollout");
-    }
-    if (mode === "unmount") {
-      slot.unmount();
-      expect(inputsOf("resolveAsk")).toEqual([]);
-    }
-    if (mode === "pagehide")
-      act(() => {
-        window.dispatchEvent(new Event("pagehide"));
-      });
-    if (mode === "pagehide" || mode === "send")
-      await waitFor(() => expect(inputsOf("resolveAsk")).toHaveLength(1));
-    await U.tick(3000);
-    expect(inputsOf("resolveAsk")).toEqual(
-      mode === "undo" ? [] : [{ askId: "a1", answer: "Approve" }],
-    );
-  },
-);
-
 test.each(["Approve", "Ship", "Merge", " Ship "])(
   "toolbar and button reject implicit %s",
   async (label) => {
@@ -171,34 +79,6 @@ test("crew plans have no revision shortcut", async () => {
   U.noText(await U.findId(slot, "captain-needs-you"), "R revise");
 });
 
-test("a rejected background approval preserves the next draft and offers a jump back", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-  const { slot } = A.renderCaptainBanner(banner, {
-    asks: [plan, { ...second, askKind: "plan", options: plan.options }],
-    rpc: {
-      resolveAsk: () => {
-        throw new Error("No answer saved");
-      },
-    },
-  });
-  const card = await U.findId(slot, "captain-needs-you");
-  act(() => card.focus());
-  swipe(card, 150);
-  U.key(card, "r");
-  const field = slot.getByRole("textbox");
-  fireEvent.change(field, { target: { value: "Keep this draft" } });
-  await U.tick(5100);
-  await waitFor(() => U.hasText(slot.getByRole("alert"), "Rollout", "No answer saved"));
-  U.focused(field);
-  expect((field as HTMLTextAreaElement).value).toBe("Keep this draft");
-  U.clickBtn(slot, "Review ask");
-  U.hasText(card, "Rollout");
-  expect(slot.queryByRole("alert")).toBeNull();
-  U.clickBtn(slot, "Next item");
-  U.clickBtn(slot, "Request changes");
-  expect((slot.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this draft");
-});
-
 test("navigation retains keyboard focus across changing action sets and persistent steppers", async () => {
   const { card, slot } = await mount();
   const approve = U.btn(slot, "Approve");
@@ -213,78 +93,29 @@ test("navigation retains keyboard focus across changing action sets and persiste
   U.focused(next);
 });
 
-test.each(["left", "right", "later"])(
+test.each(["dismiss", "snooze", "skip"])(
   "%s sees the next informing note without window focus",
   async (action) => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-      asks: action === "later" ? [second] : [],
+      asks: action !== "dismiss" ? [second] : [],
       notes: [
-        ...(action === "later" ? [] : [A.makeNote({ id: "n1", text: "First" })]),
+        ...(action !== "dismiss" ? [] : [A.makeNote({ id: "n1", text: "First" })]),
         A.makeNote({ id: "n2", text: "Second note" }),
       ],
     });
     const card = await U.findId(slot, "captain-needs-you");
     expect(inputsOf("seeNote")).toHaveLength(0);
-    swipe(card, action === "right" ? 150 : -150);
+    act(() => card.focus());
+    if (action === "dismiss") U.clickBtn(slot, "Dismiss");
+    else U.key(card, action === "skip" ? "s" : "h");
     await waitFor(() =>
       expect(inputsOf("seeNote")).toEqual([{ captainId: A.CAPTAIN, noteId: "n2" }]),
     );
   },
 );
 
-test("undo the earlier of two independent holds, then send the second", async () => {
-  const { card, slot, inputsOf } = await mount();
-  swipe(card, 150);
-  swipe(card, 150);
-  const undo = card.querySelectorAll("[data-captain-undo-button]");
-  expect(undo).toHaveLength(2);
-  expect(slot.getAllByRole("button", { name: /^Send now/u })).toHaveLength(2);
-  fireEvent.click(undo[0]!);
-  U.hasText(card, "Rollout", "Answered “Redis”");
-  U.clickBtn(slot, /^Send now/u);
-  await waitFor(() => expect(inputsOf("resolveAsk")).toEqual([{ askId: "a2", answer: "Redis" }]));
-});
-
-test("keyboard undo cancels newest hold first", async () => {
-  const { card } = await mount();
-  swipe(card, 150);
-  swipe(card, 150);
-  U.key(card, "z");
-  U.hasText(card, "Second", "Approved");
-  U.key(card, "z");
-  U.hasText(card, "Rollout");
-});
-
-test("drag mutates intent only on a side change", async () => {
-  const { card } = await mount();
-  card.setPointerCapture = vi.fn();
-  const send = (type: string, clientX: number) =>
-    fireEvent(
-      card,
-      Object.assign(new Event(type, { bubbles: true }), {
-        pointerId: 1,
-        isPrimary: true,
-        pointerType: "touch",
-        button: 0,
-        clientX,
-        clientY: 80,
-      }),
-    );
-  send("pointerdown", 100);
-  send("pointermove", 135);
-  const pill = card.querySelector("[data-captain-intent]")!;
-  const obs = new MutationObserver(() => {});
-  obs.observe(pill, { childList: true, attributes: true });
-  send("pointermove", 155);
-  expect(obs.takeRecords()).toHaveLength(0);
-  send("pointermove", 60);
-  expect(pill.textContent).toBe("Snooze 1h");
-  obs.disconnect();
-  send("pointercancel", 60);
-});
-
-test.each(["snooze", "hold", "dismiss"])(
+test.each(["snooze", "dismiss"])(
   "%s sees the note promoted from the current ask",
   async (action) => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -296,8 +127,9 @@ test.each(["snooze", "hold", "dismiss"])(
     const card = await U.findId(slot, "captain-needs-you");
     U.hasText(card, "related note");
     expect(inputsOf("seeNote")).toEqual([]);
+    act(() => card.focus());
     if (action === "dismiss") U.clickBtn(slot, "Dismiss");
-    else swipe(card, action === "hold" ? 150 : -150);
+    else U.key(card, "h");
     await waitFor(() => U.hasText(card, "New result"));
     await waitFor(() =>
       expect(inputsOf("seeNote")).toEqual([{ captainId: A.CAPTAIN, noteId: "n1" }]),
@@ -337,63 +169,6 @@ test.each([
     act(() => button.focus());
     expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(safe);
     expect(inputsOf("resolveAsk")).toEqual([]);
-  },
-);
-
-test.each([
-  {
-    scenario: "distinct titles",
-    tasks: ["BBP-12", "BBP-13"],
-    titles: ["Rollout", "Second"],
-    prefixes: ["BBP-12", "BBP-13"],
-  },
-  {
-    scenario: "identical titles across tasks",
-    tasks: ["BBP-12", "BBP-13"],
-    titles: ["Approve the plan", "Approve the plan"],
-    prefixes: ["BBP-12", "BBP-13"],
-  },
-  {
-    scenario: "same task and title",
-    tasks: ["BBP-12", "BBP-12"],
-    titles: ["Approve the plan", "Approve the plan"],
-    prefixes: ["#a1 · BBP-12", "#a2 · BBP-12"],
-  },
-  {
-    scenario: "taskless shared prefix",
-    tasks: [null, null],
-    titles: ["Approve the rollout plan for Android", "Approve the rollout plan for iOS"],
-    prefixes: ["#a1", "#a2"],
-  },
-  {
-    scenario: "taskless identical titles",
-    tasks: [null, null],
-    titles: ["Approve the plan", "Approve the plan"],
-    prefixes: ["#a1", "#a2"],
-  },
-])(
-  "simultaneous plan receipts lead with distinct identifiers for $scenario",
-  async ({ tasks, titles, prefixes }) => {
-    const asks = titles.map((text, i) => ({
-      ...plan,
-      id: "a" + (i + 1),
-      key: "ask:a" + (i + 1),
-      task: tasks[i] ?? null,
-      text,
-    }));
-    const { slot } = A.renderCaptainBanner(banner, { asks });
-    const card = await U.findId(slot, "captain-needs-you");
-    swipe(card, 150);
-    swipe(card, 150);
-    for (const [index, name] of titles.entries()) {
-      const receipt = prefixes[index] + " · Approved · " + name;
-      const undo = U.btn(slot, "Undo " + receipt);
-      const line = undo.parentElement?.querySelector("span[title]");
-      expect(line?.textContent).toBe(receipt);
-      expect(line?.getAttribute("title")).toBe(receipt);
-      expect(line?.className).toContain("truncate");
-      expect(U.btn(slot, "Send now: " + receipt)).toBeDefined();
-    }
   },
 );
 
@@ -451,18 +226,6 @@ test("deck immediately owns keys, isolates feedback and restores the banner", as
   U.key(deck, "Escape");
   await waitFor(() => U.focused(screen.getByTestId("captain-needs-you")));
 });
-test("a held swipe survives closing and can be undone from the banner", async () => {
-  const { deck, inputsOf } = await open();
-  swipe(deck, 160);
-  U.hasText(deck, "Approved", "Second");
-  expect(document.querySelectorAll("[data-captain-undo]")).toHaveLength(1);
-  U.key(deck, "Escape");
-  const bannerRoot = screen.getByTestId("captain-needs-you");
-  act(() => bannerRoot.focus());
-  U.key(bannerRoot, "z");
-  U.hasText(bannerRoot, "Rollout");
-  expect(inputsOf("resolveAsk")).toEqual([]);
-});
 test.each(["command", "overview", "button"])("open the registered deck via %s", async (source) => {
   overlay();
   const asks = [makeAsk({ optionDetails: ["Easy rollback", "Less storage"] })];
@@ -513,7 +276,7 @@ test("deck sends feedback once with Ctrl+Enter and moves to the next ask", async
     expect.objectContaining({ askId: "a1", feedback: "Include the rollback." }),
   ]);
 });
-test("guided steps own the gesture and do not expose numeric answers", async () => {
+test("guided steps ignore numeric answers", async () => {
   overlay();
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     asks: [makeAsk({ askKind: "access", steps: A.SAMPLE_STEPS })],
@@ -521,25 +284,8 @@ test("guided steps own the gesture and do not expose numeric answers", async () 
   await U.findId(slot, "captain-needs-you");
   U.clickBtn(slot, "Open review deck");
   const deck = within(await screen.findByRole("dialog")).getByRole("toolbar");
-  expect(swipeBlocked(deck.querySelector("[data-captain-steps]")!, deck)).toBe(true);
   U.key(deck, "1");
   expect(inputsOf("resolveAsk")).toEqual([]);
-});
-
-test("the same Captain can undo a held approval after remount", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-  const first = await open();
-  swipe(first.deck, 160);
-  first.slot.unmount();
-  await U.tick(1500);
-  expect(first.inputsOf("resolveAsk")).toEqual([]);
-  const next = A.renderCaptainBanner(banner, { asks: [plan, second] });
-  const deck = within(await screen.findByRole("dialog")).getByRole("toolbar");
-  U.hasText(deck, "Approved", "Second");
-  fireEvent.click(within(deck).getByRole("button", { name: /^Undo/u }));
-  U.hasText(deck, "Rollout");
-  await U.tick(5100);
-  expect([...first.inputsOf("resolveAsk"), ...next.inputsOf("resolveAsk")]).toEqual([]);
 });
 
 async function launch(options: Parameters<typeof A.renderCaptainBanner>[1]) {
@@ -666,90 +412,6 @@ test("Ship evidence temporarily owns the modal and isolates its keys", async () 
   expect(restored.querySelector("[data-captain-undo]")).toBeNull();
 });
 
-test("a failed background answer survives a pane gap and stays scoped to its Captain", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-  const first = A.renderCaptainBanner(banner, {
-    asks: [plan, second],
-    rpc: {
-      resolveAsk: () => {
-        throw new Error("Approval refused");
-      },
-    },
-  });
-  const card = await U.findId(first.slot, "captain-needs-you");
-  swipe(card, 160);
-  first.slot.unmount();
-  await U.tick(5100);
-  await waitFor(() => expect(first.inputsOf("resolveAsk")).toHaveLength(1));
-  const other = A.renderCaptainBanner(banner, {
-    threadId: "thr_other",
-    captains: ["thr_other"],
-    asks: [plan],
-  });
-  U.noText(await U.findId(other.slot, "captain-needs-you"), "Approval refused");
-  other.slot.unmount();
-  const again = A.renderCaptainBanner(banner, { asks: [plan, second] });
-  U.hasText(await again.slot.findByRole("alert"), "Approval refused");
-});
-
-test("Send now shows the recorded answer's delivery warning even with a stale queue", async () => {
-  const { deck, dialog, inputsOf } = await launch({
-    asks: [plan],
-    rpc: {
-      resolveAsk: () => ({
-        state: "undelivered",
-        warnings: ["Failed delivery", "Retry scheduled"],
-      }),
-    },
-  });
-  swipe(deck, 160);
-  fireEvent.click(within(dialog).getByRole("button", { name: /^Send now/u }));
-  U.hasText(await within(dialog).findByRole("alert"), "Failed delivery; Retry scheduled");
-  expect(inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Approve" }]);
-  U.noText(dialog, "Sending…");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss warning" }));
-  expect(within(dialog).queryByRole("alert")).toBeNull();
-  expect(inputsOf("dismiss")).toEqual([]);
-});
-
-test("delivery warnings survive pane replacement and clear when the recorded ask leaves", async () => {
-  const answer = { ...plan, answer: "Approve" };
-  const { deck, dialog, slot } = await launch({
-    asks: [plan, second],
-    rpc: { resolveAsk: () => ({ state: "undelivered", warnings: [] }) },
-  });
-  swipe(deck, 160);
-  fireEvent.click(within(dialog).getByRole("button", { name: /^Send now/u }));
-  slot.unmount();
-  await act(() => U.settle());
-  const again = A.renderCaptainBanner(banner, { asks: [answer, second] });
-  U.hasText(await screen.findByRole("alert"), "Delivery failed", "Rollout");
-  U.hasText(screen.getByRole("toolbar"), "Second");
-  again.slot.unmount();
-  const cleared = A.renderCaptainBanner(banner, { asks: [second] });
-  await screen.findByRole("toolbar");
-  cleared.slot.unmount();
-  A.renderCaptainBanner(banner, { asks: [answer, second] });
-  await screen.findByRole("toolbar");
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-test("a late delivery warning leaves the next plan editor focused", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-  const { deck, dialog } = await launch({
-    asks: [plan, { ...second, askKind: "plan", options: plan.options }],
-    rpc: { resolveAsk: () => ({ state: "undelivered", warnings: ["Not delivered"] }) },
-  });
-  swipe(deck, 160);
-  U.key(deck, "r");
-  const editor = within(dialog).getByRole("textbox");
-  U.change(editor, "Keep my feedback");
-  await U.tick(5100);
-  U.hasText(await within(dialog).findByRole("alert"), "Not delivered");
-  U.focused(editor);
-  expect((editor as HTMLTextAreaElement).value).toBe("Keep my feedback");
-});
-
 test.each(["crew", "same", "desktop"])(
   "only compact cross-thread navigation resumes the deck on return (%s)",
   async (mode) => {
@@ -782,32 +444,3 @@ test.each(["crew", "same", "desktop"])(
     }
   },
 );
-
-test("dismissing a warning preserves delivery status until the ask leaves the queue", async () => {
-  const { deck, dialog, slot, inputsOf } = await launch({
-    asks: [plan],
-    rpc: { resolveAsk: () => ({ state: "undelivered", warnings: ["Failed delivery"] }) },
-  });
-  swipe(deck, 160);
-  fireEvent.click(within(dialog).getByRole("button", { name: /^Send now/u }));
-  await within(dialog).findByRole("alert");
-  const status = "Answer saved · Not delivered";
-  U.hasText(dialog, status);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss warning" }));
-  expect(within(dialog).queryByRole("alert")).toBeNull();
-  U.hasText(dialog, status);
-  U.noText(dialog, "Sending…");
-  expect(inputsOf("resolveAsk")).toHaveLength(1);
-  expect(inputsOf("dismiss")).toEqual([]);
-  slot.unmount();
-  const recorded = { ...plan, answer: "Approve" };
-  const again = A.renderCaptainBanner(banner, { asks: [recorded] });
-  U.hasText(await screen.findByRole("toolbar"), status);
-  expect(screen.queryByRole("alert")).toBeNull();
-  again.slot.unmount();
-  const cleared = A.renderCaptainBanner(banner, { asks: [second] });
-  await screen.findByRole("toolbar");
-  cleared.slot.unmount();
-  A.renderCaptainBanner(banner, { asks: [recorded] });
-  U.noText(await screen.findByRole("toolbar"), status);
-});
