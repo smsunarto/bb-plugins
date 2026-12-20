@@ -1,4 +1,5 @@
 import { PendingThread, pendingPath } from "./src/new-thread/pending";
+import { PagePresets } from "./src/new-thread/preset-picker";
 import { useImperativeHandle, useContext, useLayoutEffect } from "react";
 import {
   PopupSelection,
@@ -52,11 +53,20 @@ function T3Composer() {
   const { input } = useComposerRenderer();
   // Like ChatGPT's, this composer never collapses: drop BB's collapse action and compact form.
   const { onCollapse: _onCollapse, compact: _compact, ...expanded } = input;
-  return (
-    <ComposerHandleProvider>
+  const render = (preset?: React.ReactNode) => (
+    <>
       <ComposerSettings />
       <CaptainProjectGuard />
-      <PromptBoxInternal {...expanded} />
+      <PromptBoxInternal {...expanded} preset={preset} />
+    </>
+  );
+  return (
+    <ComposerHandleProvider>
+      {input.surface === "new-thread" && input.id === "root-compose-prompt" ? (
+        <PagePresets disabled={!!input.submission.isSubmitting}>{render}</PagePresets>
+      ) : (
+        render()
+      )}
     </ComposerHandleProvider>
   );
 }

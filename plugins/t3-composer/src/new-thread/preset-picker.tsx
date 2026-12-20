@@ -1,10 +1,26 @@
-import { useCallback, useContext, useMemo, useRef, useState } from "react";
-import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
+import { Button } from "@bb-plugins/ui/button";
+import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import {
+  useId,
+  type RefObject,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  useSettings,
+  type PluginComposerApi,
+  type ComposerSelection,
+} from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
 import { refusedSettingMessage, applySelection } from "../composer-settings/apply-selection";
-import { requestEffort, type EffortRequest } from "./effort";
-import { PopupComposer } from "./overlay";
+import { PopupSeed, requestEffort, type EffortRequest } from "./effort";
+import { PopupComposer, PopupSelection } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
 import {
   presetSetting,
@@ -19,8 +35,12 @@ type ActivePreset = {
   selection: ComposerSelection;
   pending?: ComposerSelection | null;
 };
-export function usePresetPicker(disabled: boolean, request: EffortRequest) {
-  const { projects, hosts } = useCurrentPlaces();
+export function usePresetPicker(
+  disabled: boolean,
+  request: EffortRequest,
+  sheet?: { compact: boolean; handle: RefObject<PluginComposerApi | null>; close: () => void },
+) {
+  const { projects, hosts } = useCurrentPlaces(!sheet || sheet.compact);
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
   const items = useMemo(() => readPresets(raw), [raw]);
@@ -54,7 +74,8 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
     });
   }, []);
   const selected = active?.id ?? "";
-  const composer = useContext(PopupComposer);
+  const popup = useContext(PopupComposer);
+  const composer = sheet?.handle ?? popup;
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   async function choose(item: Preset) {
@@ -84,6 +105,7 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
       setActive(null);
       setError(failure);
     } else if (applied) {
+      sheet?.close();
       setActive({ id: item.id, selection: applied, pending: pendingEffort });
     }
     setPending(false);
@@ -94,7 +116,8 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
         type="single"
         aria-label="Thread preset"
         spacing={1}
-        className="min-w-0"
+        orientation={sheet ? "vertical" : "horizontal"}
+        className={sheet ? "w-full min-w-0" : "min-w-0"}
         value={selected}
         onValueChange={(id) => {
           const item = items.find((i) => i.id === (id || selected));
@@ -108,10 +131,15 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
             disabled={disabled || isLoading || !projects || !hosts}
             aria-disabled={pending}
             title={item.label}
-            className="h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
+            className={
+              sheet
+                ? "h-11 w-full min-w-0 justify-start gap-2 px-3"
+                : "h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
+            }
           >
             <Icon name={item.icon} className="size-3.5" />
             <span className="truncate">{item.label}</span>
+            {sheet && selected === item.id && <Icon name="Check" className="ml-auto size-4" />}
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
@@ -122,5 +150,62 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
       )}
     </>
   );
-  return { track, picker, onRestore };
+  return { track, picker, onRestore, activeItem: items.find((item) => item.id === selected) };
+}
+
+// Keep the editor mounted when the viewport crosses the phone breakpoint.
+export function PagePresets({
+  children,
+  disabled,
+}: {
+  children: (trigger?: ReactNode) => ReactNode;
+  disabled: boolean;
+}) {
+  const handle = useRef<PluginComposerApi>(null);
+  const compact = useIsCompactViewport();
+  const request = useRef<ComposerSelection | null>(null);
+  const [open, setOpen] = useState(false);
+  const title = useId();
+  const { track, picker, onRestore, activeItem } = usePresetPicker(disabled, request, {
+    compact,
+    handle,
+    close: () => setOpen(false),
+  });
+  const effort = useMemo(() => ({ request, onRestore }), [onRestore]);
+  const label = activeItem?.label ?? "Preset";
+  const trigger = compact && (
+    <div className="flex min-w-0 px-3 pt-1">
+      <Button
+        type="button"
+        variant="ghost"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={activeItem ? "Preset: " + label : label}
+        className="h-11 min-w-11 max-w-full rounded-full"
+        onClick={() => setOpen(true)}
+      >
+        <Icon name={activeItem?.icon ?? "SlidersHorizontal"} className="size-4 shrink-0" />
+        <span title={label} className="truncate">
+          {label}
+        </span>
+        <Icon name="ChevronDown" className="size-4 shrink-0" />
+      </Button>
+      <ResponsiveDrawerShell open={open} onOpenChange={setOpen} labelledBy={title}>
+        <div className="min-w-0 px-3 pb-3">
+          <h2 id={title} className="truncate px-3 py-2 text-sm font-medium">
+            Thread preset
+          </h2>
+          {picker}
+        </div>
+      </ResponsiveDrawerShell>
+    </div>
+  );
+  return (
+    <PopupComposer.Provider value={handle}>
+      <PopupSelection.Provider value={compact ? track : null}>
+        <PopupSeed.Provider value={compact ? effort : null}>{children(trigger)}</PopupSeed.Provider>
+      </PopupSelection.Provider>
+    </PopupComposer.Provider>
+  );
 }

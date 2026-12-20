@@ -75,8 +75,12 @@ function TestHostPicker() {
   );
 }
 vi.mock("../PromptBoxInternal", () => ({
-  PromptBoxInternal: () =>
-    withPicker ? <ComposerModelControls fallback={<TestHostPicker />} /> : null,
+  PromptBoxInternal: ({ preset }: { preset?: React.ReactNode }) => (
+    <>
+      {preset}
+      {withPicker && <ComposerModelControls fallback={<TestHostPicker />} />}
+    </>
+  ),
 }));
 vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
@@ -233,7 +237,13 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
     },
   }),
   useComposer: () => useContext(TestHandle),
-  experimental_useComposerRenderer: () => ({ input: {} }),
+  experimental_useComposerRenderer: () => ({
+    input: {
+      surface: "new-thread",
+      id: useContext(PopupEditor) ? "popup" : "root-compose-prompt",
+      submission: {},
+    },
+  }),
   useBbNavigate: () => ({ toThread, toPluginPanel }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
@@ -1079,3 +1089,26 @@ it.each(scenarios)(
     }
   },
 );
+
+it("keeps a phone preset checked across drawer opens and clears it on a manual edit", async () => {
+  phone();
+  withPicker = true;
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+  restoreFailure.mockReturnValueOnce("refused");
+  fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Chat" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preset: Chat" }));
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  expect(screen.getByText("full/high")).toBeTruthy();
+  fireEvent.click(screen.getByText("Manual"));
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+});
+it("leaves the desktop page without a preset trigger", async () => {
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Preset" })).toBeNull();
+});
