@@ -63,12 +63,10 @@ type Unit = {
   baseBranch: string | undefined;
   blockers: Blocker[];
 };
-type Plan = {
-  captain: Captain;
+type Plan = RungCtx & {
   units: Unit[];
   crew: CrewThread[];
-  presets: RoleSource[];
-  reader: CheckReader;
+  poolUnread: boolean;
   listProjects: () => Promise<TasksProject[]>;
 };
 type Flags = {
@@ -191,30 +189,38 @@ export function dispatchCommand(deps: CommandDeps) {
       }
       const plan = await validateDispatch(deps, captain, targets, options.role, flags);
       if ("blockers" in plan) return refuse("captain dispatch", plan.blockers, options.json);
-      const refused = plan.units.filter((u) => u.blockers.length > 0);
-      if (refused.length > 0) {
-        // Validate, then act: one refused unit starts nothing.
-        return render(
-          plan.units.map((u) =>
-            u.blockers.length > 0
-              ? unitItem(u, "refused", { blockers: u.blockers })
-              : unitItem(u, "held", { detail: `nothing started: ${refused.length} refused` }),
-          ),
-          options.json,
-          plan.poolUnread ? [POOL_UNREAD] : [],
-        );
-      }
+      const refused = refusedUnits(plan.units);
+      if (refused) return render(refused, options.json, plan.poolUnread ? [POOL_UNREAD] : []);
       return runDispatchPlan(deps, plan, flags, options.json);
     },
   });
 }
 
-async function runDispatchPlan(
-  deps: CommandDeps,
-  plan: Plan & { poolUnread: boolean },
-  flags: Flags,
-  json: boolean,
-) {
+function refusedUnits(units: Unit[]) {
+  const count = units.filter((u) => u.blockers.length).length;
+  if (!count) return null;
+  return units.map((u) =>
+    u.blockers.length
+      ? unitItem(u, "refused", { blockers: u.blockers })
+      : unitItem(u, "held", { detail: `nothing started: ${count} refused` }),
+  );
+}
+
+function retryDispatch(unit: Unit) {
+  const repo = unit.bbProjectId ? " --repo " + unit.bbProjectId : "";
+  return `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label}${repo}`;
+}
+
+async function refreshTask(plan: Plan, units: Unit[], flags: Flags) {
+  const crew = await readCrew(plan.deps, plan.captain.threadId);
+  const fresh = { ...plan, crew, reader: createCheckReader(plan.deps.bb), now: plan.deps.now() };
+  const refreshed: Unit[] = [];
+  for (const { task, role } of units)
+    refreshed.push(await planUnit(fresh, task, role, crew, flags));
+  return { ...fresh, units: refreshed };
+}
+
+async function runDispatchPlan(deps: CommandDeps, plan: Plan, flags: Flags, json: boolean) {
   const notes = plan.poolUnread ? [POOL_UNREAD] : [];
   const byTask = new Map<string, Unit[]>();
   for (const unit of plan.units) {
@@ -225,22 +231,24 @@ async function runDispatchPlan(
     [...byTask].map(([key, units]) =>
       deps.taskGuard(key, async (waited) => {
         // A dispatch that waited on another of the same task must see that one's thread.
-        let crew = plan.crew;
+        let current = plan;
         if (waited) {
           try {
-            crew = await readCrew(deps, plan.captain.threadId);
+            current = await refreshTask(plan, units, flags);
+            units = current.units;
+            const refused = refusedUnits(units);
+            if (refused) return refused;
           } catch (error) {
             const detail = errorMessage(error);
-            const blocker = {
-              ...(error instanceof TasksError ? tasksBlocker(error) : { reason: detail }),
-              fix: `rerun bb captain dispatch ${units[0]!.task.key}`,
-            };
-            return units.map((u) => unitItem(u, "failed", { detail, blockers: [blocker] }));
+            const blocker = error instanceof TasksError ? tasksBlocker(error) : { reason: detail };
+            return units.map((u) =>
+              unitItem(u, "failed", { detail, blockers: [{ ...blocker, fix: retryDispatch(u) }] }),
+            );
           }
         }
         const items: Item[] = [];
         for (const unit of units) {
-          const result = await dispatchUnit(deps, plan, unit, crew, flags);
+          const result = await dispatchUnit(current, unit, flags);
           if (result.item.state === "started")
             await recordOutcome(deps, plan.captain.threadId, "dispatch", deps.now(), unit.task.id);
           items.push(result.item);
@@ -307,6 +315,19 @@ async function planUnitRung(
   }
 }
 
+async function planUnit(
+  ctx: RungCtx,
+  task: TasksTask,
+  role: Role,
+  crew: readonly CrewThread[],
+  flags: Flags,
+) {
+  const unit = requires(task, role, crew, flags.baseBranch);
+  const existing = checkCheckout(ctx.deps, ctx.captain, crew, unit, flags);
+  if (!existing && !unit.blockers.length) await planUnitRung(ctx, unit);
+  return unit;
+}
+
 /** Read and check everything before spawning anything; collect every blocker. */
 async function validateDispatch(
   deps: CommandDeps,
@@ -314,7 +335,7 @@ async function validateDispatch(
   keys: readonly string[],
   roleNames: readonly string[],
   flags: Flags,
-): Promise<(Plan & { poolUnread: boolean }) | { blockers: Blocker[] }> {
+): Promise<Plan | { blockers: Blocker[] }> {
   const { roles, forced, blockers } = validateRungAndRoles(deps.store, roleNames, flags.rung);
   if (blockers.length > 0) return { blockers };
   const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
@@ -337,24 +358,18 @@ async function validateDispatch(
 
   const { crew, tasks } = loaded;
   const units: Unit[] = [];
-  // One reader per call: each machine, project and provider list is read once, and only for rungs a unit would start on.
+  // One reader per crew snapshot: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
   const rungCtx: RungCtx = { deps, captain, presets, pool, reader, forced, now: deps.now() };
   for (const task of tasks) {
     for (const role of roles) {
-      const unit = requires(task, role, crew, flags.baseBranch);
-      const existing = checkCheckout(deps, captain, crew, unit, flags);
-      // A live (or metadata-matched unhandled) thread on the task and role reports exists; only a start needs a rung.
-      if (!existing && !unit.blockers.length) await planUnitRung(rungCtx, unit);
-      units.push(unit);
+      units.push(await planUnit(rungCtx, task, role, crew, flags));
     }
   }
   return {
-    captain,
+    ...rungCtx,
     units,
     crew,
-    presets,
-    reader,
     listProjects: memoOnce(() => deps.tasks.listProjects()),
     poolUnread: readsPool && pool === null,
   };
@@ -425,7 +440,7 @@ function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) 
     error instanceof TasksError
       ? error.timedOut
         ? `${retry}; a thread that started late reports exists`
-        : "bb plugin list; check scott-tasks, then rerun"
+        : "bb plugin list; check scott-tasks, then " + retry
       : retry;
   return {
     item: unitItem(unit, "failed", { detail: message, blockers: [{ reason: message, fix }] }),
@@ -450,6 +465,8 @@ async function reconcileExistingUnit(
       flags.baseline ?? null,
       [],
       existing.thread.environmentHostId ?? null,
+      undefined,
+      existing.thread.projectId,
     );
     attachReviewer(deps, round, existing.thread.id);
   }
@@ -474,18 +491,16 @@ async function reconcileExistingUnit(
 
 /** Start one unit, or reconcile/report the existing thread that already has it. */
 async function dispatchUnit(
-  deps: CommandDeps,
   plan: Plan,
   unit: Unit,
-  crew: readonly CrewThread[],
   flags: Flags,
 ): Promise<{ item: Item; notes: string[] }> {
-  const { captain } = plan;
+  const { captain, crew, deps } = plan;
   const notes: string[] = [];
-  const retry = `rerun bb captain dispatch ${unit.task.key} --role ${ROLE_SPECS[unit.role].label}`;
-  const existing = flags.again
-    ? undefined
-    : findExistingCrewForTask(deps, captain.threadId, crew, unit.task.id, unit.task.key, unit.role);
+  const existing = checkCheckout(deps, captain, crew, unit, flags);
+  if (unit.blockers.length)
+    return { item: unitItem(unit, "refused", { blockers: unit.blockers }), notes };
+  const retry = retryDispatch(unit);
   if (existing !== undefined) {
     if (!flags.dryRun) {
       try {
@@ -614,8 +629,12 @@ function checkCheckout(
   flags: Flags,
 ) {
   const { role, task } = unit;
+  const existing = flags.again
+    ? undefined
+    : findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role);
   const implementations = role === "review" ? crewOnTask(crew, task, "implement") : [];
-  unit.bbProjectId = flags.bbProjectId ?? implementations[0]?.thread.projectId;
+  unit.bbProjectId =
+    flags.bbProjectId ?? implementations[0]?.thread.projectId ?? existing?.thread.projectId;
   if (implementations.some((m) => m.thread.projectId !== unit.bbProjectId))
     unit.blockers.push({
       reason: "Review checkout must match Implement for " + task.key,
@@ -629,9 +648,6 @@ function checkCheckout(
       reason: "Unregistered checkout project " + unit.bbProjectId,
       fix: "bb captain repo list",
     });
-  const existing = flags.again
-    ? undefined
-    : findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role);
   if (existing && unit.bbProjectId && existing.thread.projectId !== unit.bbProjectId)
     unit.blockers.push({
       reason: "Existing " + role + " thread uses a different project",

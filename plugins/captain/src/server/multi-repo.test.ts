@@ -1,7 +1,8 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { V2Fake, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   makeShipProvider,
+  deferred,
   SERVER_HOST,
   writeDrive,
   failRateLimit,
@@ -153,4 +154,96 @@ test("legacy null bindings and rounds still resolve the bound team policy", asyn
     repo: "smsunarto/client",
     bbProjectId: null,
   });
+});
+
+test("lost Review response rebuilds the round in the existing backend checkout", async () => {
+  const s = await setup();
+  await s.start();
+  s.write();
+  s.host.spawn.onSpawn = () => {
+    throw new Error("lost response");
+  };
+  await s.fail("dispatch RAM-1 --role Review");
+  const reviewer = lastCrew(s.host);
+  expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
+  s.host.spawn.onSpawn = undefined;
+  await s.ok("dispatch RAM-1 --role Review");
+  expect(s.store.reviewRound(s.captainId, s.task.id)).toMatchObject({
+    bbProjectId: id,
+    repo: "smsunarto/backend",
+    reviewerThreadId: reviewer,
+  });
+  expect(lastCrew(s.host)).toBe(reviewer);
+});
+
+test.each([
+  "Review --repo RAM --base-branch feature",
+  "Implement --repo RAM",
+  "Review --base-branch feature",
+  "Implement --repo " + id,
+])("queued %s rechecks the checkout after Implement becomes visible", async (role) => {
+  const s = await setup();
+  s.write();
+  const entered = deferred(),
+    release = deferred();
+  s.host.spawn.onSpawn = async (threadId) => {
+    const thread = s.host.threads.get(threadId)!;
+    s.host.threads.delete(threadId);
+    entered.resolve();
+    await release.promise;
+    s.host.threads.set(threadId, thread);
+  };
+  const first = s.start();
+  await entered.promise;
+  const grouping = vi.spyOn(s.store, "taskRef");
+  const second = s.as(("dispatch RAM-1 --role " + role).split(" "));
+  // Dispatch groups by taskRef synchronously just before entering the guard.
+  try {
+    await vi.waitFor(() => expect(grouping).toHaveBeenCalled(), { timeout: 2000 });
+    if (role.endsWith(id)) s.host.threadFaults.list = new Error("crew refresh failed");
+  } finally {
+    grouping.mockRestore();
+    s.host.spawn.onSpawn = undefined;
+    release.resolve();
+  }
+  const impl = await first;
+  const result = await second;
+  if (role.includes("--repo")) {
+    expect(result.exitCode, JSON.stringify(result)).not.toBe(0);
+    if (role.endsWith(id)) {
+      expect(result.stdout).toContain("crew refresh failed");
+      expect(result.stdout).toContain("--repo " + id);
+    } else expect(result.stdout).toMatch(/match Implement|different project/u);
+    expect(lastCrew(s.host)).toBe(impl);
+    expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
+  } else {
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(s.store.reviewRound(s.captainId, s.task.id)?.bbProjectId).toBe(id);
+  }
+});
+
+test("a refused spawn suggests a retry pinned to the requested checkout", async () => {
+  const s = await setup();
+  s.host.spawn.mode = "refuse";
+  const result = await s.fail("dispatch RAM-1 --role Implement --repo " + name);
+  expect(result.stdout).toContain("rerun bb captain dispatch RAM-1 --role Implement --repo " + id);
+  s.host.spawn.mode = "ok";
+  await s.ok("dispatch RAM-1 --role Implement --repo " + id);
+  expect(s.host.threads.get(lastCrew(s.host))?.projectId).toBe(id);
+});
+
+test("a pending legacy fallback with no project restarts in the bound checkout", async () => {
+  const s = await setup();
+  const impl = await s.dispatch(key);
+  failRateLimit(s.host, impl);
+  s.host.spawn.mode = "refuse";
+  await s.passes();
+  expect(s.store.fallback(impl)).toMatchObject({ bbProjectId: "proj_plugins", newThreadId: null });
+  s.host.database().exec("UPDATE fallbacks SET bb_project_id=NULL");
+  s.host.spawn.mode = "ok";
+  await s.passes();
+  const replacement = lastCrew(s.host);
+  expect(replacement).not.toBe(impl);
+  expect(s.store.fallback(impl)).toMatchObject({ bbProjectId: null, newThreadId: replacement });
+  expect(s.host.threads.get(replacement)?.projectId).toBe("proj_plugins");
 });
