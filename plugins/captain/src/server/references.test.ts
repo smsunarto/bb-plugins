@@ -23,11 +23,11 @@ const dep = (kind: string, src: [string, string], dst: [string, string], unresol
   targetKey: dst[1],
   unresolved,
 });
-function fixture(parentId: string | null = null, issue = 4) {
+function fixture(parentId: string | null = null, issue = 4, key = "BBP-3") {
   const child = {
     id: "old",
     projectKey: "BBP",
-    key: "BBP-3",
+    key,
     aliases: ["ABC-7"],
     status: "todo",
     parentId,
@@ -198,6 +198,48 @@ test("bare keys fail closed, exact match is allowed, and v1 rejects --issue", as
   host.bb.storage.database().exec("DELETE FROM migration_checkpoints");
   await stderr("task show BBP-3", "manifest");
 });
+test.each(["create", "claim", "dispatch"])(
+  "%s enables bare commands for the current occupant until release",
+  async (source) => {
+    const { v2, store, ok, stderr, captainId } = await v2Session({ manifest: null });
+    const number = source === "create" ? 30 : 3;
+    const key = `BBP-${number}`;
+    const override = `--issue ${uuid(number)}`;
+    const { manifest, raw, migrated } = fixture(null, 4, key);
+    store.migrateReferences(JSON.stringify(manifest), raw, true);
+    const dispatch = async (ref: string): Promise<string> => {
+      const started = await ok(`dispatch ${ref} --role Implement --json`);
+      return JSON.parse(started.stdout).results[0].thread;
+    };
+    let thread: string | undefined;
+    if (source === "create") await ok("create --project BBP --title Native");
+    else if (source === "claim") await ok(`claim ${override}`);
+    else thread = await dispatch(override);
+
+    const id = v2.tasks.find((t) => t.key === key)!.id;
+    expect(store.ownedTaskIds(captainId)).toEqual(new Set([id]));
+    expect(JSON.parse((await ok(`task show ${key} --json`)).stdout).task.id).toBe(id);
+    thread ??= await dispatch(key);
+    v2.links.at(-1)!.liveStatus = "working";
+    await ok(`ask Pick --detail Choose --option A --option B --task ${key}`);
+    await ok(`post Note --kind blocker --task ${key}`);
+    await ok(`verdict ${key} review skipped --reason docs --head ${"a".repeat(40)}`);
+    await ok(`milestone ${key} --body Ready`, thread);
+    await ok(["report", key, "--body", "Final: ready"], thread);
+    await ok(`task status ${key} done`);
+    expect(store.openAsksOnTask(id)).toHaveLength(1);
+    expect(store.verdictsOf([id]).get(id)).toHaveLength(1);
+    expect(store.reportsOfTask(id)).toHaveLength(2);
+    expect(v2.tasks.find((t) => t.id === id)?.status).toBe("done");
+    expect(v2.tasks.find((t) => t.id === migrated.issueId)?.status).toBe("backlog");
+
+    const redirect = `${migrated.url}; use --issue <uuid>`;
+    await stderr("task show ABC-7", redirect);
+    await ok(`release ${key}`);
+    expect(store.ownedTaskIds(captainId)).toEqual(new Set());
+    await stderr(`task show ${key}`, redirect);
+  },
+);
 test("old keys, aliases and mixed batches refuse before any action, explicit UUID verifies current occupant", async () => {
   const { v2, ok, fail, stderr, host, captainId, adopt, store } = await v2Session({
     manifest: null,
@@ -258,7 +300,6 @@ test("old keys, aliases and mixed batches refuse before any action, explicit UUI
   await ok(["tell", "--message", "Hello", ...override]);
   for (const name of ["milestone", "report"]) {
     const body = ["--body", "Final: ready"];
-    await stderr([name, key, ...body], migrated.url, thread);
     await ok([name, ...override, ...body], thread);
   }
   const db = host.bb.storage.database();
