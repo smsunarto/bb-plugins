@@ -24,7 +24,7 @@ export interface AgentSwitchTrait {
 }
 
 export interface Traits {
-  effort: { options: TraitOption[]; current: string | null } | null;
+  effort: { options: TraitOption[]; current: string | null; currentLabel: string | null } | null;
   speed: SpeedTrait | null;
   daybreak: AgentSwitchTrait | null;
 }
@@ -41,16 +41,21 @@ export function buildTraits(
 ): Traits {
   if (!model) return { effort: null, speed: null, daybreak: null };
   const levelLabels = new Map((provider?.reasoningLevels ?? []).map((level) => [level.id, level]));
+  const effortLabel = (label: string) =>
+    selection.providerId === "codex"
+      ? label.replace(/^./, (letter) => letter.toUpperCase())
+      : label;
   const effortOptions = model.supportedReasoningEfforts.map((effort) => {
     const declared = levelLabels.get(effort.reasoningEffort);
     return {
       id: effort.reasoningEffort,
-      label: effort.label ?? declared?.label ?? effort.reasoningEffort,
+      label: effortLabel(effort.label ?? declared?.label ?? effort.reasoningEffort),
       description: effort.description || declared?.description,
       isDefault: effort.reasoningEffort === model.defaultReasoningEffort,
     };
   });
 
+  const current = selection.reasoningLevel ?? null;
   const tiers = modelServiceTiers(provider, model);
   const currentTier = selection.serviceTier ?? DEFAULT_SERVICE_TIER;
   const speed: SpeedTrait | null =
@@ -67,7 +72,13 @@ export function buildTraits(
   return {
     effort:
       effortOptions.length > 1
-        ? { options: effortOptions, current: selection.reasoningLevel ?? null }
+        ? {
+            options: effortOptions,
+            current,
+            currentLabel:
+              effortOptions.find((option) => option.id === current)?.label ??
+              (current && effortLabel(current)),
+          }
         : null,
     speed,
     daybreak: agentSwitch(model, DAYBREAK_OPTION_ID),

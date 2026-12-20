@@ -130,8 +130,7 @@ export function TraitsPicker(props: {
   // A fixed Daybreak alone gives the pill nothing to change.
   if (!effort && !speed && (!daybreak || daybreak.fixed)) return null;
 
-  const effortWord =
-    effort?.options.find((option) => option.id === effort.current)?.label ?? effort?.current;
+  const effortWord = effort?.currentLabel;
   const activeSpeed = speed ? speedCycle(speed).active : null;
   const daybreakOn = agentSwitch !== null && daybreakValue === true;
   // Without effort levels the pill names what the panel holds instead.
