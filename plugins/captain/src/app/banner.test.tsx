@@ -1592,9 +1592,10 @@ test("todo-only tasks read All clear; open asks take priority over in-progress r
 test("with no open ask, in-progress and in-review tasks replace All clear and open their task or crew thread", async () => {
   const { slot, list } = await renderList(activeTasksFixture);
   expect(slot.queryByText("All clear")).toBeNull();
-  U.hasText(U.byId(slot, "captain-in-progress"), "In progress", "3");
-  U.hasText(list, "BBP-155", "BBP-158", "Reviewing", "BBP-162", "Working");
-  expect(within(list).getByTitle("Waiting on ship").textContent).toBe("Ready");
+  U.hasText(U.byId(slot, "captain-in-progress"), "Captain", "3");
+  U.hasText(list, "BBP-155", "BBP-158", "BBP-162");
+  U.noText(list, "Ready", "Working", "Reviewing");
+  expect(within(list).getByRole("img", { name: "Review running" }).title).toBe("Review running");
   U.noText(list, "BBP-170");
 
   // Task link opens the task in Tasks; crew button opens the crew thread.
@@ -1603,7 +1604,7 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   U.toThread(slot, "thr_impl_162");
 
   // Header collapses and re-expands the list; Overview still opens the Overview tab.
-  const toggle = U.btn(slot, /In progress 3/u);
+  const toggle = U.btn(slot, /Captain 3/u);
   expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
   expect(U.expanded(toggle)).toBe("false");
@@ -1887,8 +1888,10 @@ test("active tasks preserve server order and label errored, needs-input, ship, a
   expect(U.btn(slot, "Errored: open BBP-205's Implement thread")).toBeDefined();
   expect(U.btn(slot, "Needs you: open BBP-204's Implement thread")).toBeDefined();
   // The short status shows; the full wording stays in its tooltip.
-  expect(slot.getByTitle("Waiting on ship").textContent).toBe("Ready");
-  expect(U.attr(U.link(slot, /^BBP-203 Ready to ship ?Ready$/u), "href")).toBe(taskHref("BBP-203"));
+  expect(slot.getByTitle("Waiting on ship").textContent).toBe("");
+  expect(U.attr(U.link(slot, /^Waiting on ship BBP-203 Ready to ship$/u), "href")).toBe(
+    taskHref("BBP-203"),
+  );
   U.clickBtn(slot, "Working: open BBP-202's Implement thread");
   U.toThread(slot, "thr_w");
 });
@@ -1898,7 +1901,7 @@ test("collapsed list header surfaces degraded cues and Retry, and unmounting a f
   let failRefresh = false;
   let idleTasks: CaptainTaskItem[] = activeTasksFixture;
   const { slot } = renderTasks(() => idleTasks, { tasksFails: () => failRefresh });
-  const headerToggle = await U.findBtn(slot, /In progress 3/u);
+  const headerToggle = await U.findBtn(slot, /Captain 3/u);
   fireEvent.click(headerToggle);
   expect(U.expanded(headerToggle)).toBe("false");
   failRefresh = true;
@@ -1923,7 +1926,7 @@ test("collapsed list header surfaces degraded cues and Retry, and unmounting a f
 test("loading placeholder reserves rows using saved collapse state and last known count", async () => {
   const pending = () => new Promise<ActiveTasksListing>(() => undefined);
   // First load records 3 active tasks; collapse then expand preserves lastCount=3.
-  const toggle = await U.findBtn(renderTasks(activeTasksFixture).slot, /In progress 3/u);
+  const toggle = await U.findBtn(renderTasks(activeTasksFixture).slot, /Captain 3/u);
   fireEvent.click(toggle);
   expect(U.expanded(toggle)).toBe("false");
   fireEvent.click(toggle);
@@ -1939,7 +1942,7 @@ test("loading placeholder reserves rows using saved collapse state and last know
   cleanup();
 
   // Collapsing saves open=false; next mount while loading reserves only the header row.
-  await U.clickFound(renderTasks(activeTasksFixture).slot, /In progress 3/u);
+  await U.clickFound(renderTasks(activeTasksFixture).slot, /Captain 3/u);
   cleanup();
   const loadingCollapsed = render(CAPTAIN, [], { tasksListing: pending }).slot;
   await U.findId(loadingCollapsed, "captain-tasks-loading");
@@ -1950,7 +1953,7 @@ test("in-progress collapse state persists per Captain thread across count change
   const captains = [CAPTAIN, "thr_other_cap"];
   let currentTasks: CaptainTaskItem[] = activeTasksFixture;
   const first = renderTasks(() => currentTasks, { captains });
-  const toggle = await U.findBtn(first.slot, /In progress 3/u);
+  const toggle = await U.findBtn(first.slot, /Captain 3/u);
   expect(U.expanded(toggle)).toBe("true");
   fireEvent.click(toggle);
   expect(U.expanded(toggle)).toBe("false");
@@ -1961,17 +1964,17 @@ test("in-progress collapse state persists per Captain thread across count change
     { ...activeTasksFixture[2]!, key: "BBP-199", title: "Fourth active task" },
   ];
   await inv(first.slot, activeTasksTag(CAPTAIN));
-  await U.findBtn(first.slot, /In progress 4/u);
+  await U.findBtn(first.slot, /Captain 4/u);
   expect(U.expanded(toggle)).toBe("false");
   cleanup();
 
   // Remounting the same Captain keeps the list collapsed; another Captain starts expanded.
   const remount = renderTasks(() => currentTasks, { captains }).slot;
-  expect(U.expanded(await U.findBtn(remount, /In progress 4/u))).toBe("false");
+  expect(U.expanded(await U.findBtn(remount, /Captain 4/u))).toBe("false");
   expect(U.queryId(remount, "captain-in-progress-list")).toBeNull();
   cleanup();
   const other = render("thr_other_cap", [], { captains, tasks: activeTasksFixture }).slot;
-  expect(U.expanded(await U.findBtn(other, /In progress 3/u))).toBe("true");
+  expect(U.expanded(await U.findBtn(other, /Captain 3/u))).toBe("true");
 });
 
 test("blocked crew item outranks asks, opens its thread, and exposes Remind me later without Other", async () => {
@@ -2102,9 +2105,9 @@ test("in the banner, crew rows stay one line with elapsed time, compact Needs Ca
     ),
   ]);
   expect(list.querySelector("[data-captain-elapsed]")?.textContent).toMatch(/^2m 0\ds$/u);
-  // Short status with a compact age: "Needs Captain · 5m", never "5m ago".
+  // Compact age alone: "5m", never "5m ago".
   expect(U.btn(list, "Needs Captain: open BBP-302's Review thread").textContent).toMatch(
-    /^Needs Captain·(now|\d+[smhd])$/u,
+    /^(now|\d+[smhd])$/u,
   );
   expect(
     within(list)
@@ -2116,21 +2119,18 @@ test("in the banner, crew rows stay one line with elapsed time, compact Needs Ca
     "GAMESTUDIO-13Agents can obtain a provider key without the user pasting it",
   ]);
   // Whether they fit on one line is measured in Chromium: oneline-layout.test.tsx.
-  // Each control's name starts with its visible label; the full wording is its tooltip.
   const ship = U.btn(list, "Ready: open GAMESTUDIO-37's Implement thread");
-  expect(ship.textContent).toBe("Ready");
+  expect(ship.textContent).toBe("");
   expect(U.attr(ship, "title")).toMatch(
     /^Ready: open GAMESTUDIO-37's Implement thread · Waiting on ship/u,
   );
   const captain = U.btn(list, "Needs Captain: open GAMESTUDIO-13's Implement thread");
-  expect(captain.textContent).toMatch(/^Needs Captain·\d+d$/u);
+  expect(captain.textContent).toMatch(/^\d+d$/u);
   expect(U.attr(captain, "title")).toMatch(
     /^Needs Captain: open GAMESTUDIO-13's Implement thread · Implement waiting on Captain/u,
   );
   for (const control of within(list).getAllByRole("button")) {
-    const visible = control.textContent!.split("·")[0]!.trim();
-    expect(U.attr(control, "aria-label")?.startsWith(visible), visible).toBe(true);
-    expect(U.attr(control, "title")?.startsWith(visible), visible).toBe(true);
+    expect(control.textContent).not.toContain("·");
   }
   expect(U.btn(list, "+1 more PR: #378")).toBeDefined();
   const prLink = U.byId(list, "captain-task-pr-link");

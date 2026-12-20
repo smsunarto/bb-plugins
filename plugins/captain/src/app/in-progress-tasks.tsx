@@ -198,7 +198,7 @@ export function InProgressLoadingRow({
               key={index}
               className={cn(
                 TAP,
-                "max-md:min-h-11 flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
+                "min-h-11 flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
                 index > 0 && surface.divider,
               )}
             >
@@ -265,7 +265,7 @@ export function InProgressBanner(props: {
             className="size-3.5 shrink-0 text-foreground"
           />
           <span id={id} className="shrink-0 font-medium text-foreground">
-            In progress
+            Captain
           </span>
           <Badge variant="count" size="sm" className="shrink-0 tabular-nums">
             {tasks.length}
