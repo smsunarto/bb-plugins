@@ -198,7 +198,7 @@ test("a cold switch reserves the strip for a known feature checkout until its ow
   expect(stripVisible({ state: "none", reason: "No checkout" }, env)).toBe(false);
 });
 
-test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
+function renderFeatureStrip(read: Handlers["changeForThread"]) {
   const input = { threadId: "new", projectId: "p", environment: { id: "env" } };
   function Probe() {
     const visible = useVisible(input);
@@ -214,13 +214,7 @@ test("a failed first read releases the strip reservation, then a retry survives 
       />
     );
   }
-  const first = deferred<Record<string, ThreadChange>>();
-  const read = vi
-    .fn()
-    .mockReturnValueOnce(first.promise)
-    .mockResolvedValueOnce({ new: rowFor("new") })
-    .mockRejectedValueOnce(new Error("refresh failed"));
-  const slot = renderSlot(
+  return renderSlot(
     { component: Probe },
     {},
     {
@@ -240,6 +234,16 @@ test("a failed first read releases the strip reservation, then a retry survives 
       rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
     },
   );
+}
+
+test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
+  const first = deferred<Record<string, ThreadChange>>();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ new: rowFor("new") })
+    .mockRejectedValueOnce(new Error("refresh failed"));
+  const slot = renderFeatureStrip(read);
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
   first.reject(new Error("read failed"));
@@ -249,4 +253,21 @@ test("a failed first read releases the strip reservation, then a retry survives 
   await act(async () => slot.experimental_invalidateRpc(null));
   expect(read).toHaveBeenCalledTimes(3);
   expect(slot.getByText("scott/new")).toBeTruthy();
+});
+
+test("a pending then error response clears the busy strip until a successful retry", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ new: { state: "pending" } })
+    .mockRejectedValueOnce(new Error("placement failed"))
+    .mockResolvedValueOnce({ new: rowFor("new") });
+  const slot = renderFeatureStrip(read);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  expect(slot.queryByTestId("sc-strip")).toBeNull();
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await slot.findByText("scott/new");
+  expect(read).toHaveBeenCalledTimes(3);
 });

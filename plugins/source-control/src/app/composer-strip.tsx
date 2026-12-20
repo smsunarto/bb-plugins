@@ -53,8 +53,8 @@ function useThreadChange(threadId: string, enabled: boolean) {
     enabled,
   });
   const row = query.data?.[threadId];
-  // A refresh error retains the last successful row. Only a failed first read ends the reservation.
-  return { row, failedWithoutData: row === undefined && query.error !== null };
+  // A cached pending row reserves space only until a read fails. Keep usable checkouts on refresh errors.
+  return { row, failedWithoutData: query.error !== null && !stripSummary(row) };
 }
 
 /** A Change the strip can speak for: a read checkout with a branch of the thread's own. */
