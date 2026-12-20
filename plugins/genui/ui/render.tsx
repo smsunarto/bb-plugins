@@ -1,7 +1,7 @@
 // Maps evaluated UiNodes onto the catalog components. A component's props
 // are what the evaluator built from its catalog entry (PropsOf); content
 // inside `any` and `list` params is read as it comes (see values.ts).
-import { Component, createElement, useContext, type ComponentType, type ReactNode } from "react";
+import { Component, createElement, lazy, Suspense, useContext, type ComponentType, type ReactNode } from "react";
 import { COMPONENTS, type CatalogComponentSpec, type ComponentName } from "../core/catalog";
 import { isSourced, sourceCaption } from "../core/source";
 import type { ComponentNode, PropsOf, UiNode } from "../core/types";
@@ -51,6 +51,8 @@ import { Gallery, ImageSearch } from "./components/webMedia";
 import { Flashcards, Quiz, Timer } from "./components/widgets";
 import { InTableContext, NodeKeyContext } from "./runtime";
 
+const VideoReview = lazy(async () => ({ default: (await import("./components/VideoReview")).VideoReview }));
+
 /** One renderer per catalog component; a catalog entry without one fails to typecheck. */
 const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf<N> }> } = {
   Card,
@@ -68,6 +70,11 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
   KeyValue,
   Image,
   Video,
+  VideoReview: ({ props }) => (
+    <Suspense fallback={<LoadingPlaceholder path="video review" component="VideoReview" />}>
+      <VideoReview props={props} />
+    </Suspense>
+  ),
   File,
   Table,
   Chart,
