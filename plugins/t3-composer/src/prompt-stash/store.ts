@@ -126,17 +126,33 @@ export async function migrateTemplates(add: (entries: PromptStashEntry[]) => Pro
     localStorage.removeItem(PROMPT_STASH_STORAGE_KEY);
 }
 
-// Tokenize whole mention labels before comparing text. In particular, the @
-// and extension of a newly typed path must never match parts of an old path.
-function mentionTokens(labels: string[]) {
-  const alternatives = labels
-    .sort((a, b) => b.length - a.length)
-    .map((label) => label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
-  // A longer path such as @app.tsx.bak isn't the old @app.tsx. Allow sentence punctuation.
-  return new RegExp(
-    `(?:${alternatives.join("|")})(?![\\p{L}\\p{N}_/-]|\\.\\w)|\\s+|[\\p{L}\\p{N}_]+|.`,
-    "gsu",
-  );
+function literal(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+// A saved range is authoritative, even in "@app.tsx-related" or Chinese
+// prose. Accept its existing continuation as part of the unchanged span,
+// but don't bind an old target to a newly extended path like @app.tsx.bak.
+function mentionTokens(entry: PromptStashEntry, labels: string[]) {
+  const continuation = /[\p{L}\p{N}_/-]|\.\w/uy;
+  const known = new Map<string, Set<string>>();
+  for (const [i, m] of entry.mentions.entries()) {
+    const label = labels[i]!;
+    if (!label) continue;
+    const adjacent = known.get(label) ?? new Set<string>();
+    continuation.lastIndex = m.to;
+    const suffix = continuation.exec(entry.text)?.[0];
+    if (suffix) adjacent.add(suffix);
+    known.set(label, adjacent);
+  }
+  const alternatives = [...known]
+    .sort(([a], [b]) => b.length - a.length)
+    .map(([label, adjacent]) => {
+      const guards = [`(?!${continuation.source})`];
+      if (adjacent.size) guards.push(`(?=${[...adjacent].map(literal).join("|")})`);
+      return literal(label) + `(?:${guards.join("|")})`;
+    });
+  return new RegExp([...alternatives, "\\s+", "[\\p{L}\\p{N}_]+", "."].join("|"), "gsu");
 }
 
 function occurrences(tokens: string[]) {
@@ -173,7 +189,7 @@ function alignedOffsets(before: string[], after: string[]) {
 export function editedMentions(entry: PromptStashEntry, text: string) {
   if (!entry.mentions.length || entry.text === text) return entry.mentions;
   const labels = entry.mentions.map((m) => entry.text.slice(m.from, m.to));
-  const matcher = mentionTokens([...new Set(labels.filter(Boolean))]);
+  const matcher = mentionTokens(entry, labels);
   const before = entry.text.match(matcher) ?? [];
   const after = text.match(matcher) ?? [];
   const oldPositions = occurrences(before);

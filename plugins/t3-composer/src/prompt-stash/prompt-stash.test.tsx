@@ -420,6 +420,26 @@ describe("Prompt Stash workflow", () => {
 });
 
 describe("whole mention edits", () => {
+  it.each([
+    ["Review @app.tsx-related", "Review @app.tsx-related!", true],
+    ["检查@app.tsx是否有效", "检查@app.tsx是否有效!", true],
+    ["Review @app.tsx/@lib.tsx", "Review @app.tsx/@lib.tsx!", true],
+    ["Review @app.tsx-related", "🎮 Check @new.tsx and @app.tsx-related!", true],
+    ["Review @app.tsx", "Review @app.tsx.bak", false],
+    ["Review @app.tsx.", "Review @app.tsx.bak", false],
+    ["Review @app.tsx-related", "Review @new.tsx-related!", false],
+  ] as const)("maps the saved range from %s to %s", async (original, text, keep) => {
+    const originalMention = shiftMention(mention, original.indexOf("@app.tsx") - mention.from);
+    const { composer } = createMockComposer({ text: original, mentions: [originalMention] });
+    await stashComposerDraft({ composer, mutate });
+    const { id, title, revision } = library.templates()[0]!;
+    library.changeTemplates({ type: "edit", id, title, revision, text });
+    const edited = library.templates()[0]!;
+    const expected = keep ? [shiftMention(mention, text.indexOf("@app.tsx") - mention.from)] : [];
+    expect(edited.mentions).toEqual(expected);
+    expect(restorePromptStash(composer, edited, vi.fn())).toBe(true);
+    expect(composer.draft).toMatchObject({ text, mentions: expected });
+  });
   const second: ComposerMention = {
     ...mention,
     path: "other.tsx",
