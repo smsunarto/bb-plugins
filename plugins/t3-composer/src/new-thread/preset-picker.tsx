@@ -1,26 +1,20 @@
-import { Button } from "@bb-plugins/ui/button";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
-import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import type { PagePickerProps } from "./page-presets";
 import {
   useId,
-  type RefObject,
-  type ReactNode,
+  useImperativeHandle,
   useCallback,
   useContext,
   useMemo,
   useRef,
   useState,
 } from "react";
-import {
-  useSettings,
-  type PluginComposerApi,
-  type ComposerSelection,
-} from "@get-bb/plugin-sdk/app";
+import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
 import { refusedSettingMessage, applySelection } from "../composer-settings/apply-selection";
-import { PopupSeed, requestEffort, type EffortRequest } from "./effort";
-import { PopupComposer, PopupSelection } from "./overlay";
+import { requestEffort, type EffortRequest } from "./effort";
+import { PopupComposer } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
 import {
   presetSetting,
@@ -38,9 +32,9 @@ type ActivePreset = {
 export function usePresetPicker(
   disabled: boolean,
   request: EffortRequest,
-  sheet?: { compact: boolean; handle: RefObject<PluginComposerApi | null>; close: () => void },
+  closeSheet?: () => void,
 ) {
-  const { projects, hosts } = useCurrentPlaces(!sheet || sheet.compact);
+  const { projects, hosts } = useCurrentPlaces();
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
   const items = useMemo(() => readPresets(raw), [raw]);
@@ -74,8 +68,8 @@ export function usePresetPicker(
     });
   }, []);
   const selected = active?.id ?? "";
-  const popup = useContext(PopupComposer);
-  const composer = sheet?.handle ?? popup;
+  const composer = useContext(PopupComposer);
+  const sheet = !!closeSheet;
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   async function choose(item: Preset) {
@@ -98,17 +92,20 @@ export function usePresetPicker(
     const pendingEffort = request.current;
     setError(null);
     setPending(true);
-    const { applied, error: refusal } = await applySelection(handle, selection);
-    if (composer?.current !== handle) return;
-    const failure = refusal ?? (applied && destinationError(selection, applied));
-    if (failure) {
-      setActive(null);
-      setError(failure);
-    } else if (applied) {
-      sheet?.close();
-      setActive({ id: item.id, selection: applied, pending: pendingEffort });
+    try {
+      const { applied, error: refusal } = await applySelection(handle, selection);
+      if (composer?.current !== handle) return;
+      const failure = refusal ?? (applied && destinationError(selection, applied));
+      if (failure) {
+        setActive(null);
+        setError(failure);
+      } else if (applied) {
+        closeSheet?.();
+        setActive({ id: item.id, selection: applied, pending: pendingEffort });
+      }
+    } finally {
+      setPending(false);
     }
-    setPending(false);
   }
   const picker = (
     <>
@@ -150,48 +147,37 @@ export function usePresetPicker(
       )}
     </>
   );
-  return { track, picker, onRestore, activeItem: items.find((item) => item.id === selected) };
+  return {
+    track,
+    picker,
+    onRestore,
+    pending,
+    activeItem: items.find((item) => item.id === selected),
+  };
 }
 
-// Keep the editor mounted when the viewport crosses the phone breakpoint.
-export function PagePresets({
-  children,
-  disabled,
-}: {
-  children: (trigger?: ReactNode) => ReactNode;
-  disabled: boolean;
-}) {
-  const handle = useRef<PluginComposerApi>(null);
-  const compact = useIsCompactViewport();
-  const request = useRef<ComposerSelection | null>(null);
-  const [open, setOpen] = useState(false);
+export function PagePicker({ compact, disabled, request, events, trigger }: PagePickerProps) {
+  const [open, setOpen] = useState(true);
   const title = useId();
-  const { track, picker, onRestore, activeItem } = usePresetPicker(disabled, request, {
-    compact,
-    handle,
-    close: () => setOpen(false),
-  });
-  const effort = useMemo(() => ({ request, onRestore }), [onRestore]);
-  const label = activeItem?.label ?? "Preset";
-  const trigger = compact && (
-    <div className="flex min-w-0 px-3 pt-1">
-      <Button
-        type="button"
-        variant="ghost"
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={activeItem ? "Preset: " + label : label}
-        className="h-11 min-w-11 max-w-full rounded-full"
-        onClick={() => setOpen(true)}
+  const { track, picker, onRestore, activeItem, pending } = usePresetPicker(disabled, request, () =>
+    setOpen(false),
+  );
+  useImperativeHandle(events, () => ({ track, onRestore }), [track, onRestore]);
+  if (!compact) {
+    if (open) setOpen(false);
+    return null;
+  }
+  return (
+    <>
+      {trigger(open, () => setOpen(true), activeItem)}
+      {/* A refusal may follow a partial change. Keep the result visible until acknowledged. */}
+      <ResponsiveDrawerShell
+        open={open}
+        onOpenChange={(next) => {
+          if (!pending) setOpen(next);
+        }}
+        labelledBy={title}
       >
-        <Icon name={activeItem?.icon ?? "SlidersHorizontal"} className="size-4 shrink-0" />
-        <span title={label} className="truncate">
-          {label}
-        </span>
-        <Icon name="ChevronDown" className="size-4 shrink-0" />
-      </Button>
-      <ResponsiveDrawerShell open={open} onOpenChange={setOpen} labelledBy={title}>
         <div className="min-w-0 px-3 pb-3">
           <h2 id={title} className="truncate px-3 py-2 text-sm font-medium">
             Thread preset
@@ -199,13 +185,6 @@ export function PagePresets({
           {picker}
         </div>
       </ResponsiveDrawerShell>
-    </div>
-  );
-  return (
-    <PopupComposer.Provider value={handle}>
-      <PopupSelection.Provider value={compact ? track : null}>
-        <PopupSeed.Provider value={compact ? effort : null}>{children(trigger)}</PopupSeed.Provider>
-      </PopupSelection.Provider>
-    </PopupComposer.Provider>
+    </>
   );
 }

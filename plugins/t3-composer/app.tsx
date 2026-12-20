@@ -1,5 +1,5 @@
 import { PendingThread, pendingPath } from "./src/new-thread/pending";
-import { PagePresets } from "./src/new-thread/preset-picker";
+import { PagePresets } from "./src/new-thread/page-presets";
 import { useImperativeHandle, useContext, useLayoutEffect } from "react";
 import {
   PopupSelection,

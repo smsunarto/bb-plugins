@@ -63,7 +63,7 @@ let withPicker = false;
 let loadingCatalog = false;
 let stockCode = false;
 let resolvingEnvironment = false;
-const restoreFailure = vi.fn<() => "refused" | "rejected" | undefined>();
+const restoreFailure = vi.fn<() => "refused" | "rejected" | Promise<void> | undefined>();
 function TestHostPicker() {
   const handle = useContext(TestHandle);
   return (
@@ -78,6 +78,7 @@ vi.mock("../PromptBoxInternal", () => ({
   PromptBoxInternal: ({ preset }: { preset?: React.ReactNode }) => (
     <>
       {preset}
+      <span data-testid="editor-mount" />
       {withPicker && <ComposerModelControls fallback={<TestHostPicker />} />}
     </>
   ),
@@ -158,6 +159,15 @@ function TestComposer(props: NewThreadComposerProps) {
               const failure = change.reasoningLevel === "high" && restoreFailure();
               if (failure) {
                 if (failure === "rejected") throw new Error("Restore failed");
+                if (failure instanceof Promise) {
+                  await failure;
+                  const partial = {
+                    ...selection,
+                    permissionMode: change.permissionMode ?? selection.permissionMode,
+                  };
+                  setSelection(partial);
+                  return partial;
+                }
                 return selection;
               }
               const next = { ...selection, ...change };
@@ -1111,4 +1121,30 @@ it("leaves the desktop page without a preset trigger", async () => {
   await mount();
   render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Preset" })).toBeNull();
+});
+
+it("keeps a delayed partial refusal visible and clears the previous preset", async () => {
+  phone();
+  withPicker = true;
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  const prompt = screen.getByTestId("editor-mount");
+  fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
+  let release!: () => void;
+  restoreFailure.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+  fireEvent.click(document.querySelector("[data-persistent-drawer-backdrop]")!);
+  await act(async () => release());
+  expect((await screen.findByRole("alert")).textContent).toContain("current project");
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  fireEvent.click(document.querySelector("[data-persistent-drawer-backdrop]")!);
+  expect(await screen.findByRole("button", { name: "Preset" })).toBeTruthy();
+  expect(screen.getByTestId("editor-mount")).toBe(prompt);
+  expect(screen.getByText("full/high")).toBeTruthy();
 });
