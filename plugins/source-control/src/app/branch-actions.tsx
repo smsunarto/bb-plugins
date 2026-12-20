@@ -27,6 +27,12 @@ import { cx, plural, squashMessage } from "./format.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { COARSE_ICON_TARGET_CLASS, COARSE_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@bb-plugins/ui/dropdown-menu";
 import { Input } from "@bb-plugins/ui/input";
 import { Textarea } from "@bb-plugins/ui/textarea";
 
@@ -858,9 +864,9 @@ function ActionRow({
   const hasLeadActions = available.push !== "none" || available.land;
   return (
     // Keep prAction as a sibling so its own ReasonHint is never nested inside another ReasonHint.
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 items-center gap-1 @sm:gap-2 @max-sm:[&_button]:px-1.5 @max-sm:[&_button:not([data-host-bound=branch-menu])_svg]:hidden">
       {hasLeadActions ? (
-        <ReasonHint reason={blocked} className="flex flex-wrap items-center gap-2">
+        <ReasonHint reason={blocked} className="flex shrink-0 items-center gap-1 @sm:gap-2">
           {available.push === "none" ? null : (
             <CompactButton
               size="sm"
@@ -882,6 +888,7 @@ function ActionRow({
               disabled={busy}
               className={COARSE_TARGET_CLASS}
               data-host-bound="land"
+              title="Land"
               aria-label={`Land ${branch.name}`}
               onClick={onLand}
             >
@@ -893,35 +900,44 @@ function ActionRow({
       ) : null}
       {prAction}
       {pushOnly ? null : (
-        <ReasonHint reason={blocked} className="ms-auto flex shrink-0 items-center gap-2">
-          <CompactButton
-            size="sm"
-            variant="ghost"
-            className={cx("shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
-            disabled={busy}
-            data-host-bound="rename"
-            aria-label={`Rename ${branch.name}`}
-            onClick={onRename}
-          >
-            <Pending pending={running === "rename"} icon="Edit" />
-            Rename
-          </CompactButton>
-          {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
-          <CompactButton
-            size="sm"
-            variant="ghost"
-            className={cx(
-              "shrink-0 text-muted-foreground enabled:hover:text-destructive",
-              COARSE_TARGET_CLASS,
-            )}
-            disabled={busy}
-            data-host-bound="delete"
-            aria-label={`Delete ${branch.name}`}
-            onClick={onDelete}
-          >
-            <Pending pending={running === "delete"} icon="Trash2" />
-            Delete
-          </CompactButton>
+        <ReasonHint reason={blocked} className="ms-auto shrink-0">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <CompactButton
+                size="icon-sm"
+                variant="ghost"
+                className={COARSE_ICON_TARGET_CLASS}
+                disabled={busy}
+                data-host-bound="branch-menu"
+                aria-label={`More actions for ${branch.name}`}
+                title="More branch actions"
+              >
+                <Pending
+                  pending={running === "rename" || running === "delete"}
+                  icon="MoreHorizontal"
+                />
+              </CompactButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                className="pointer-coarse:min-h-11"
+                disabled={busy}
+                onSelect={onRename}
+              >
+                <Icon name="Edit" aria-hidden />
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="pointer-coarse:min-h-11"
+                disabled={busy}
+                variant="destructive"
+                onSelect={onDelete}
+              >
+                <Icon name="Trash2" aria-hidden />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </ReasonHint>
       )}
     </div>
