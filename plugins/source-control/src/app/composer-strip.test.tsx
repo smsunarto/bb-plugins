@@ -157,6 +157,32 @@ test("Create PR and Ship to main failure is a short toast with the branch and re
   expect(slot.queryByText("Thread A failed")).toBeNull();
 });
 
+test("a refused strip request rereads the branch and removes stale actions", async () => {
+  let current = rowFor("thr_a");
+  const Action = StripAction as unknown as ComponentType<{
+    threadId: string;
+    environment: { id: string };
+    segments: never[];
+  }>;
+  const slot = renderSlot(
+    { component: Action },
+    { threadId: "thr_a", environment: { id: "env-1" }, segments: [] },
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: {
+        changeForThread: () => ({ thr_a: current }),
+        shipThread: () => {
+          current = { state: "none", reason: "Moved" };
+          return { ok: false as const, message: "Moved" };
+        },
+      } as Partial<Handlers> as Handlers,
+    },
+  );
+  fireEvent.click(await slot.findByTestId("sc-strip-create-pr"));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-create-pr")).toBeNull());
+});
+
 test("draftOutcomeText uses describeProblem for structured forge failures", () => {
   const pr = {
     number: 10,

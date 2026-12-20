@@ -1628,7 +1628,18 @@ test("Create PR and Ship to main on a pushed branch with no pull request ask the
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
   act(() => (createPr as HTMLButtonElement).click());
   await waitFor(() =>
-    expect(strip.shipCalls).toEqual([{ threadId: "thread-a", mode: "create-pr" }]),
+    expect(strip.shipCalls).toEqual([
+      {
+        threadId: "thread-a",
+        expected: {
+          hostId: "host-a",
+          path: "/work/scott/forge-host",
+          branch: "scott/forge-host",
+          head: "c0ffee1",
+        },
+        mode: "create-pr",
+      },
+    ]),
   );
   // What it came to is bb's toast, naming the branch, not text beside the button.
   await waitFor(() =>
@@ -1642,8 +1653,26 @@ test("Create PR and Ship to main on a pushed branch with no pull request ask the
   act(() => (shipToMain as HTMLButtonElement).click());
   await waitFor(() =>
     expect(strip.shipCalls).toEqual([
-      { threadId: "thread-a", mode: "create-pr" },
-      { threadId: "thread-a", mode: "ship-to-main" },
+      {
+        threadId: "thread-a",
+        expected: {
+          hostId: "host-a",
+          path: "/work/scott/forge-host",
+          branch: "scott/forge-host",
+          head: "c0ffee1",
+        },
+        mode: "create-pr",
+      },
+      {
+        threadId: "thread-a",
+        expected: {
+          hostId: "host-a",
+          path: "/work/scott/forge-host",
+          branch: "scott/forge-host",
+          head: "c0ffee1",
+        },
+        mode: "ship-to-main",
+      },
     ]),
   );
   await waitFor(() =>

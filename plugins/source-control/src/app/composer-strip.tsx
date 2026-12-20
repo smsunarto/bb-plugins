@@ -22,6 +22,8 @@ import {
   conflictsWithBase,
   readyToMerge,
   primaryAction,
+  shipTarget,
+  type ShipTarget,
   summarize,
   unpushed,
   type ChangeState,
@@ -56,13 +58,22 @@ function useThreadChange(threadId: string, enabled: boolean) {
   });
   const row = query.data?.[threadId];
   // A cached pending row reserves space only until a read fails. Keep usable checkouts on refresh errors.
-  return { row, failedWithoutData: query.error !== null && !stripSummary(row) };
+  return {
+    row,
+    refetch: query.refetch,
+    failedWithoutData: query.error !== null && !stripSummary(row),
+  };
 }
 
 /** A Change the strip can speak for: a read checkout with a branch of the thread's own. */
-function stripSummary(row: ThreadChange | undefined): ChangeSummary | null {
+function stripSummary(row: ThreadChange | undefined, hostHasPR = false): ChangeSummary | null {
   const summary = summarize(row);
-  return summary?.branch ? summary : null;
+  if (!summary?.branch) return null;
+  // The host can learn of a PR before the forge read catches up. Don't claim
+  // there is no PR or offer actions that require a confirmed absence.
+  return hostHasPR && summary.pullRequest === null
+    ? { ...summary, pullRequest: undefined }
+    : summary;
 }
 
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
@@ -294,7 +305,8 @@ export function StripSummary({
 }: ExperimentalThreadContextSegmentProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { row, failedWithoutData } = useThreadChange(threadId, environment !== null);
-  const summary = stripSummary(row);
+  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  const summary = stripSummary(row, hostHasPR);
   const pr = summary?.pullRequest;
   const merge = useMergePhase(
     summary?.key && pr ? { repo: repoOfKey(summary.key), number: pr.number } : null,
@@ -378,18 +390,24 @@ export function StripAction({
   environment,
   segments,
 }: ExperimentalThreadContextSegmentProps) {
-  const { row } = useThreadChange(threadId, environment !== null);
-  const summary = stripSummary(row);
+  const { row, refetch } = useThreadChange(threadId, environment !== null);
+  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
+  const summary = stripSummary(row, hostHasPR);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
-  if (kind === "ship")
+  const expected = shipTarget(row);
+  if (kind === "ship" && expected)
     return (
       <SourceControlTooltips>
-        <StripShip key={threadId} threadId={threadId} branch={summary.branch?.name ?? null} />
+        <StripShip
+          key={threadId}
+          threadId={threadId}
+          expected={expected}
+          refresh={() => void refetch()}
+        />
       </SourceControlTooltips>
     );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
-  const hostHasPR = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   if (kind === "markReady" && !hostHasPR)
     return (
       <SourceControlTooltips>
@@ -419,7 +437,8 @@ export function StripAction({
  * makes sense after the reader has moved to another thread. One id per thread:
  * a retry replaces it.
  */
-function useStripShip(threadId: string, branch: string | null) {
+function useStripShip(threadId: string, expected: ShipTarget, refresh: () => void) {
+  const { branch } = expected;
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
   const [pendingMode, setPendingMode] = useState<ShipMode | null>(null);
   const inFlight = useRef(false);
@@ -434,9 +453,12 @@ function useStripShip(threadId: string, branch: string | null) {
     const failed = (reason: string) =>
       toast.error(errorTitle, { id, description: branch ? `${branch}: ${reason}` : reason });
     try {
-      const result = await ship.mutate({ threadId, mode });
+      const result = await ship.mutate({ threadId, mode, expected });
       if (result.ok) toast.success(successTitle, { id, description: branch ?? undefined });
-      else failed(result.message);
+      else {
+        failed(result.message);
+        refresh();
+      }
     } catch (error) {
       failed(error instanceof Error ? error.message : "The request failed.");
     } finally {
@@ -452,8 +474,16 @@ function useStripShip(threadId: string, branch: string | null) {
  * pull request or land on the default branch and settle once merged, as the
  * thread card's buttons do.
  */
-function StripShip({ threadId, branch }: { threadId: string; branch: string | null }) {
-  const ship = useStripShip(threadId, branch);
+function StripShip({
+  threadId,
+  expected,
+  refresh,
+}: {
+  threadId: string;
+  expected: ShipTarget;
+  refresh: () => void;
+}) {
+  const ship = useStripShip(threadId, expected, refresh);
   return (
     <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
       <Button

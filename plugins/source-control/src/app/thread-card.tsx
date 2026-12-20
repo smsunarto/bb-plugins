@@ -2,8 +2,8 @@
  * The card for `::source-control` with no key: this thread's work as it is
  * now. An agent writes it by hand, with no tool call, so it has no Change or
  * head of its own; the card takes both from the thread's row. A thread whose
- * branch has commits or a pull request shows that Change's card, with Ship
- * it while the branch has work to ship. One with no commits of its own and
+ * branch has commits or a pull request shows that Change's card, with publication
+ * actions while the branch has work to ship. One with no commits of its own and
  * only uncommitted files shows nothing: there is no Change to review yet.
  */
 import {
@@ -15,6 +15,7 @@ import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { describeProblem, type ThreadChange } from "../core/change.ts";
 import {
+  shipTarget,
   canCreatePr,
   canShip,
   hasWork,
@@ -36,20 +37,30 @@ import { AlertDescription } from "@bb-plugins/ui/alert";
  * merged (`ship-to-main`). `at` is the card's `workAtCheckout` key when it
  * names a checkout or branch other than the thread's own.
  */
-export function useShipThread(threadId: string, at?: string) {
+export function useShipThread(
+  threadId: string,
+  row: ThreadChange | undefined,
+  refresh: () => void,
+  at?: string,
+) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
   const [pendingMode, setPendingMode] = useState<ShipMode | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const expected = shipTarget(row);
   const send = async (mode: ShipMode) => {
-    if (inFlight.current) return;
+    if (!expected || inFlight.current) return;
     inFlight.current = true;
     setPendingMode(mode);
     setSent(null);
     try {
-      const result = await ship.mutate(
-        at === undefined ? { threadId, mode } : { threadId, at, mode },
-      );
+      const result = await ship.mutate({
+        threadId,
+        ...(at === undefined ? {} : { at }),
+        mode,
+        expected,
+      });
+      if (!result.ok) refresh();
       setSent(
         result.ok
           ? mode === "create-pr"
@@ -156,7 +167,7 @@ export function OwnChangeCard({
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId);
+  const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
   const summary = summarize(query.data?.[threadId]);
   const own = summary !== null && summary.key === changeKey;
   return (
@@ -305,7 +316,7 @@ export function ThreadCard({ threadId }: { threadId: string }) {
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId);
+  const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
   return (
     <WorkCardShell
       root={root}

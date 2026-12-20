@@ -106,13 +106,29 @@ test("a hand-written directive shows the thread's own Change with Create PR and 
   // The checkout's uncommitted files may be another thread's: a thread with commits is not shown them.
   expect(card.textContent).not.toContain("uncommitted");
   slot.getByTestId("sc-card-create-pr").click();
-  await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", mode: "create-pr" }]));
+  await waitFor(() =>
+    expect(shipped).toEqual([
+      {
+        threadId: "thread-a",
+        expected: { hostId: "host-a", path: "/work/bb-plugins", branch: BRANCH, head: "c0ffee1" },
+        mode: "create-pr",
+      },
+    ]),
+  );
   expect(await slot.findByText("Asked the agent to create a PR.")).toBeTruthy();
   slot.getByTestId("sc-card-ship-to-main").click();
   await waitFor(() =>
     expect(shipped).toEqual([
-      { threadId: "thread-a", mode: "create-pr" },
-      { threadId: "thread-a", mode: "ship-to-main" },
+      {
+        threadId: "thread-a",
+        expected: { hostId: "host-a", path: "/work/bb-plugins", branch: BRANCH, head: "c0ffee1" },
+        mode: "create-pr",
+      },
+      {
+        threadId: "thread-a",
+        expected: { hostId: "host-a", path: "/work/bb-plugins", branch: BRANCH, head: "c0ffee1" },
+        mode: "ship-to-main",
+      },
     ]),
   );
   expect(await slot.findByText("Asked the agent to ship to main.")).toBeTruthy();
@@ -220,7 +236,15 @@ test("an open pull request with unpushed commits offers Ship to main without Cre
   await slot.findByTestId("sc-card");
   expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
   slot.getByTestId("sc-card-ship-to-main").click();
-  await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", mode: "ship-to-main" }]));
+  await waitFor(() =>
+    expect(shipped).toEqual([
+      {
+        threadId: "thread-a",
+        expected: { hostId: "host-a", path: "/work/bb-plugins", branch: BRANCH, head: "c0ffee1" },
+        mode: "ship-to-main",
+      },
+    ]),
+  );
 });
 
 test("a directive written where nothing changed is one quiet line, not a card", async () => {
@@ -272,7 +296,13 @@ test("the share tool's keyed card ships the thread's own Change, and not another
   expect((await own.slot.findByTestId("sc-card")).getAttribute("data-key")).toBe(KEY);
   (await own.slot.findByTestId("sc-card-ship-to-main")).click();
   await waitFor(() =>
-    expect(own.shipped).toEqual([{ threadId: "thread-a", mode: "ship-to-main" }]),
+    expect(own.shipped).toEqual([
+      {
+        threadId: "thread-a",
+        expected: { hostId: "host-a", path: "/work/bb-plugins", branch: BRANCH, head: "c0ffee1" },
+        mode: "ship-to-main",
+      },
+    ]),
   );
   cleanup();
   // A Change this thread shares but whose branch is not its own: nothing of this checkout's to ship.

@@ -1,14 +1,8 @@
 // @vitest-environment jsdom
 /**
  * workaround:source-control/strip-action-margin
- * The composer strip's actions in bb's own row layout (BBP-379). bb draws each
- * segment's action as a direct child of one flex row; its pull request action
- * (Merge) pushes itself right with an auto margin, and so does Ship to main. This
- * renders the real strip, places it in a copy of bb 0.52.0's row markup beside
- * bb's Merge wrapper, and measures it in Chromium: Ship to main sits beside Merge at
- * bb's own spacing, before and after a press, at both pointer types, and at
- * Merge's height. Without composer-strip.css the two margins split the row and
- * the gap check fails.
+ * Exercise bb's row with its own PR action, then without it. An arriving
+ * host PR takes precedence even while our keyed read still says no PR.
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -103,10 +97,14 @@ const options = {
     typeof sourceControlContract
   >,
 };
-const props: Props = { threadId: "thr_a", environment: { id: "env-1" }, segments: SEGMENTS };
+const props: Props = {
+  threadId: "thr_a",
+  environment: { id: "env-1" },
+  segments: SEGMENTS.slice(1),
+};
 
 /** The strip's summary and action markup, before Ship to main is pressed and after it failed. */
-async function strip(): Promise<{ summary: string; idle: string; failed: string }> {
+async function strip() {
   const summarySlot = renderSlot(
     { component: StripSummary as unknown as ComponentType<Props> },
     props,
@@ -127,10 +125,16 @@ async function strip(): Promise<{ summary: string; idle: string; failed: string 
     await new Promise((done) => setTimeout(done, 20));
   });
   const failed = actionSlot.container.innerHTML;
+  const Action = StripAction as unknown as ComponentType<Props>;
+  await act(async () => actionSlot.lifecycle.rerender(<Action {...props} segments={SEGMENTS} />));
+  const Summary = StripSummary as unknown as ComponentType<Props>;
+  await act(async () => summarySlot.lifecycle.rerender(<Summary {...props} segments={SEGMENTS} />));
+  const knownSummary = summarySlot.container.innerHTML;
+  const knownPr = actionSlot.container.innerHTML;
   summarySlot.unmount();
   actionSlot.unmount();
   cleanup();
-  return { summary, idle, failed };
+  return { summary, idle, failed, knownPr, knownSummary };
 }
 
 /**
@@ -139,18 +143,26 @@ async function strip(): Promise<{ summary: string; idle: string; failed: string 
  * in display:contents wrappers, summaries first, then actions, inside the
  * stack card that clips its overflow.
  */
-function hostRow(summary: string, action: string): string {
+function hostRow(summary: string, action: string, hostPR = true): string {
   return `<div class="overflow-hidden" style="min-height:35px"><div data-promptbox-shell style="container-type:inline-size;container-name:promptbox-shell">
   <div id="row" class="flex items-center gap-0.5 p-1 text-xs text-muted-foreground" style="min-height:32px">
-    <div class="contents"><span class="contents" role="group" aria-label="Pull request">
+${
+  hostPR
+    ? `    <div class="contents"><span class="contents" role="group" aria-label="Pull request">
       <a class="flex min-h-6 min-w-8 items-center gap-1.5 overflow-hidden rounded px-2 py-1 text-xs"><span class="h-4 w-9"></span></a>
-    </span></div>
+    </span></div>`
+    : ""
+}
     <div class="contents"><span class="contents" role="group" aria-label="Source Control">${summary}</span></div>
-    <div class="contents"><div id="merge" class="ml-auto flex shrink-0 items-center gap-1.5 pr-2 text-xs text-muted-foreground" data-promptbox-hide-tiny="">
+${
+  hostPR
+    ? `    <div class="contents"><div id="merge" class="ml-auto flex shrink-0 items-center gap-1.5 pr-2 text-xs text-muted-foreground" data-promptbox-hide-tiny="">
       <div id="merge-group" class="inline-flex overflow-hidden rounded border border-border">
         <button type="button" class="px-1.5 py-0.5 text-xs">Merge</button><button type="button" class="px-1 py-0.5 text-xs">v</button>
       </div>
-    </div></div>
+    </div></div>`
+    : ""
+}
     <div class="contents">${action}</div>
   </div>
 </div></div>`;
@@ -180,7 +192,7 @@ async function compileCss(html: string): Promise<string> {
 }
 
 let browser: Browser;
-let markup: { summary: string; idle: string; failed: string };
+let markup: Awaited<ReturnType<typeof strip>>;
 let css = "";
 
 beforeAll(async () => {
@@ -198,11 +210,10 @@ afterAll(async () => {
 });
 
 type Layout = {
-  gap: number;
   inset: number;
   createPrHeight: number;
   shipHeight: number;
-  mergeHeight: number;
+
   overflow: number;
   /** How tall a strip of each button's center takes a tap, after clipping. */
   createPrHit: number;
@@ -221,13 +232,13 @@ async function measure(action: string, width: number, touch: boolean): Promise<L
     const page = await context.newPage();
     await page.setContent(
       `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
-       <body style="margin:0;font-family:sans-serif">${hostRow(markup.summary, action)}</body></html>`,
+       <body style="margin:0;font-family:sans-serif">${hostRow(markup.summary, action, false)}</body></html>`,
     );
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
     return await page.evaluate(() => {
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
       const row = document.getElementById("row")!;
-      const merge = box("#merge-group");
+
       const createPr = box('[data-testid="sc-strip-create-pr"]');
       const ship = box('[data-testid="sc-strip-ship-to-main"]');
       const hitHeight = (selector: string, rect: DOMRect) => {
@@ -245,11 +256,10 @@ async function measure(action: string, width: number, touch: boolean): Promise<L
         return up + down + 1;
       };
       return {
-        gap: Math.round(createPr.left - merge.right),
         inset: Math.round(box("#row").right - ship.right),
         createPrHeight: Math.round(createPr.height),
         shipHeight: Math.round(ship.height),
-        mergeHeight: Math.round(merge.height),
+
         overflow: row.scrollWidth - row.clientWidth,
         createPrHit: hitHeight('[data-testid="sc-strip-create-pr"]', createPr),
         shipHit: hitHeight('[data-testid="sc-strip-ship-to-main"]', ship),
@@ -260,8 +270,6 @@ async function measure(action: string, width: number, touch: boolean): Promise<L
   }
 }
 
-// bb's Merge wrapper ends in its own 8px inset, then the row's 2px gap.
-const BESIDE_MERGE = 10;
 // The 4px row padding and bb's 8px action inset.
 const ROW_INSET = 12;
 
@@ -269,17 +277,28 @@ for (const [name, width, touch] of [
   ["a 728px thread column, mouse", 728, false],
   ["a 390px phone, touch", 390, true],
 ] as const)
-  test(`Create PR and Ship to main sit beside bb's Merge at bb's spacing and height, before and after a failed press, on ${name}`, async () => {
+  test(`bb's Merge replaces the no-PR actions without overflow, on ${name}`, async () => {
+    const page = await browser.newPage({ viewport: { width, height: 400 }, hasTouch: touch });
+    await page.setContent(
+      `<style>${css}body{margin:0}</style>${hostRow(markup.knownSummary, markup.knownPr)}`,
+    );
+    expect(await page.locator("#merge-group").isVisible()).toBe(true);
+    expect(markup.knownSummary).not.toMatch(/no PR|no pull request/i);
+    expect(await page.getByTestId("sc-strip-create-pr").count()).toBe(0);
+    expect(await page.getByTestId("sc-strip-ship-to-main").count()).toBe(0);
+    expect(await page.locator("#row").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    const height = await page
+      .locator("#merge-group")
+      .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    await page.close();
     expect(markup.failed).not.toContain("The thread is busy");
     for (const action of [markup.idle, markup.failed]) {
       const layout = await measure(action, width, touch);
       const { createPrHit, shipHit, ...box } = layout;
       expect(box).toEqual({
-        gap: BESIDE_MERGE,
         inset: ROW_INSET,
-        createPrHeight: layout.mergeHeight,
-        shipHeight: layout.mergeHeight,
-        mergeHeight: layout.mergeHeight,
+        createPrHeight: height,
+        shipHeight: height,
         overflow: 0,
       });
       // Under a finger, Apple's 44px minimum, whole after bb's card clips.

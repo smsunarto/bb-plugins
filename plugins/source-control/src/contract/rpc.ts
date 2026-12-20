@@ -29,7 +29,7 @@ import {
   vcsActionSchema,
   vcsResultSchema,
 } from "../core/change.ts";
-import { shipModeSchema, threadStatusSchema } from "../core/status.ts";
+import { shipTargetSchema, shipModeSchema, threadStatusSchema } from "../core/status.ts";
 import {
   baseBranchSchema,
   checkoutFilesSchema,
@@ -553,7 +553,7 @@ export const sourceControlContract = defineRpcContract({
   /** Create PR or Ship to main on a thread's card or strip: asks the thread's agent to open a PR or land on main. Merges nothing itself. */
   shipThread: {
     experimental_description:
-      'Create PR or Ship to main on a thread\'s Source Control card or strip: sends the thread one message naming its checkout, its branch and pull request if it has them, and how many files are uncommitted. `mode: "create-pr"` asks the agent to push and open a pull request without merging or archiving; `mode: "ship-to-main"` (default) asks the agent to land the work on the default branch and archive the thread only once merged and no follow-up work remains. Merges nothing and changes no review state.',
+      'Create PR or Ship to main on a thread\'s Source Control card or strip: requires `expected` with the displayed hostId, path, branch and head. Rejects changed or ineligible work before sending the thread one message naming its checkout, its branch and pull request if it has them, and how many files are uncommitted. `mode: "create-pr"` asks the agent to push and open a pull request without merging or archiving; `mode: "ship-to-main"` (default) asks the agent to land the work on the default branch and archive the thread only once merged and no follow-up work remains. Merges nothing and changes no review state.',
     input: z
       .object({
         threadId: threadIdSchema,
@@ -561,6 +561,7 @@ export const sourceControlContract = defineRpcContract({
         at: checkoutWorkKeySchema.optional(),
         /** Whether to open a pull request (`create-pr`) or land on the default branch (`ship-to-main`). */
         mode: shipModeSchema.optional(),
+        expected: shipTargetSchema,
       })
       .strict(),
     output: z.discriminatedUnion("ok", [

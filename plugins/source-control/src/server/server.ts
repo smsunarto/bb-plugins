@@ -217,7 +217,7 @@ function publishHandlers(
 ) {
   return {
     shipGroup: ({ threadId, changes }) => shipGroup(threadId, changes),
-    shipThread: ({ threadId, at, mode }) => shipThread(threadId, at, mode),
+    shipThread: ({ threadId, at, mode, expected }) => shipThread(threadId, at, mode, expected),
     createPullRequest: ({ threadId, branch, head }) => publish.create(threadId, branch, head),
     publishRequests: async ({ threadId }) => ({ requests: await publish.requests(threadId) }),
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;

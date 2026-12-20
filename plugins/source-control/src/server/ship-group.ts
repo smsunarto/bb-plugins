@@ -16,7 +16,14 @@ import {
   type CheckoutTarget,
   type CheckoutWork,
 } from "../core/checkout-work.ts";
-import { summarize, type ShipMode } from "../core/status.ts";
+import {
+  summarize,
+  canCreatePr,
+  canShip,
+  shipTarget,
+  type ShipTarget,
+  type ShipMode,
+} from "../core/status.ts";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { GroupEntry } from "../core/directive.ts";
 import type { TrackOwnName } from "./publish.ts";
@@ -144,6 +151,7 @@ export function shipThreadPrompt(
   const summary = summarize(row);
   const pr = summary?.pullRequest ?? null;
   const state = {
+    hostId: row.placement.hostId,
     checkout: row.placement.path,
     branch: summary?.branch?.name ?? null,
     head: summary?.branch?.head ?? null,
@@ -165,14 +173,17 @@ export function createShipThread(deps: {
 }) {
   return async function shipThread(
     threadId: string,
-    at?: string,
+    at: string | undefined,
     mode: ShipMode = "ship-to-main",
+    expected: ShipTarget,
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     const target = at === undefined ? null : parseCheckoutWorkKey(at);
     // A card ships only through the thread it is in.
     if (at !== undefined && target?.threadId !== threadId)
       return { ok: false, message: "This card names no checkout of this thread's." };
-    const row = at === undefined ? deps.read([threadId])[threadId] : deps.readAt([at])[at]?.row;
+    const read = () =>
+      at === undefined ? deps.read([threadId])[threadId] : deps.readAt([at])[at]?.row;
+    const row = read();
     if (row?.state !== "checkout")
       return {
         ok: false,
@@ -180,12 +191,30 @@ export function createShipThread(deps: {
       };
     if (row.readOnly)
       return { ok: false, message: "Use a separate Git worktree to ship this branch." };
-    // The agent may push: first make sure the branch publishes under its own name.
-    const branch = summarize(row)?.branch;
-    if (branch) {
-      const refused = await deps.track(row.placement, branch.name);
-      if (refused !== null) return { ok: false, message: refused };
-    }
+    const eligible = (current: ThreadChange | undefined) => {
+      const actual = shipTarget(current);
+      if (
+        !expected ||
+        !actual ||
+        actual.hostId !== expected.hostId ||
+        actual.path !== expected.path ||
+        actual.branch !== expected.branch ||
+        actual.head !== expected.head
+      )
+        return false;
+      const summary = summarize(current);
+      return !!summary && (mode === "create-pr" ? canCreatePr(summary) : canShip(summary));
+    };
+    const moved = {
+      ok: false as const,
+      message:
+        "This checkout or its actions changed. Review the refreshed branch before trying again.",
+    };
+    if (!eligible(row)) return moved;
+    const refused = await deps.track(row.placement, expected.branch);
+    if (refused !== null) return { ok: false, message: refused };
+    // A refresh can arrive while the host prepares the upstream.
+    if (!eligible(read())) return moved;
     try {
       await deps.bb.sdk.threads.send({
         threadId,

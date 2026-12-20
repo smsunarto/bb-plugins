@@ -90,14 +90,31 @@ test("a checkout named by path shows its unpushed branch, where it is, and ships
   expect(card.querySelector(`[title="dev-pc:${PATH}"]`)).toBeTruthy();
   slot.getByTestId("sc-card-create-pr").click();
   await waitFor(() =>
-    expect(shipped).toEqual([{ threadId: "thread-a", at: key, mode: "create-pr" }]),
+    expect(shipped).toEqual([
+      {
+        threadId: "thread-a",
+        at: key,
+        expected: { hostId: "host-a", path: PATH, branch: BRANCH, head: "abc1234" },
+        mode: "create-pr",
+      },
+    ]),
   );
   expect(await slot.findByText("Asked the agent to create a PR.")).toBeTruthy();
   slot.getByTestId("sc-card-ship-to-main").click();
   await waitFor(() =>
     expect(shipped).toEqual([
-      { threadId: "thread-a", at: key, mode: "create-pr" },
-      { threadId: "thread-a", at: key, mode: "ship-to-main" },
+      {
+        threadId: "thread-a",
+        at: key,
+        expected: { hostId: "host-a", path: PATH, branch: BRANCH, head: "abc1234" },
+        mode: "create-pr",
+      },
+      {
+        threadId: "thread-a",
+        at: key,
+        expected: { hostId: "host-a", path: PATH, branch: BRANCH, head: "abc1234" },
+        mode: "ship-to-main",
+      },
     ]),
   );
   expect(await slot.findByText("Asked the agent to ship to main.")).toBeTruthy();

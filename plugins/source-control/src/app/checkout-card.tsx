@@ -154,7 +154,7 @@ export function CheckoutCard({
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId, key);
+  const ship = useShipThread(threadId, query.data?.[key]?.row, () => void query.refetch(), key);
   const work = query.data?.[key];
   return (
     <WorkCardShell

@@ -8,6 +8,7 @@
 import { z } from "zod";
 import {
   findBranch,
+  isDefaultBranch,
   problemSchema,
   uncommittedCount,
   type Branch,
@@ -21,6 +22,7 @@ import { changeKeySchema, type ChangeKey } from "./ids.ts";
 /** What the derivations read: one Change as its facets last said. */
 export type ChangeSummary = {
   readOnly?: boolean;
+  defaultBranch?: boolean;
   key: ChangeKey | null;
   branch: Branch | null;
   /** The checkout has a GitHub remote, so the branch can be pushed and reviewed. */
@@ -42,6 +44,7 @@ export function summarize(row: ThreadChange | undefined, findings = 0): ChangeSu
   return {
     key: row.key,
     readOnly: row.readOnly,
+    defaultBranch: !!branch && isDefaultBranch(workspace, branch.name),
     branch,
     onGitHub: workspace.github !== null,
     uncommitted: uncommittedCount(workspace),
@@ -384,6 +387,25 @@ export function headerLabel(summary: ChangeSummary): string {
 export const shipModeSchema = z.enum(["create-pr", "ship-to-main"]);
 export type ShipMode = z.infer<typeof shipModeSchema>;
 
+/** The exact work the user authorized, including the host for identical paths on different machines. */
+export const shipTargetSchema = z
+  .object({
+    hostId: z.string().min(1),
+    path: z.string().min(1),
+    branch: z.string().min(1),
+    head: z.string().min(1),
+  })
+  .strict();
+export type ShipTarget = z.infer<typeof shipTargetSchema>;
+
+export function shipTarget(row: ThreadChange | undefined): ShipTarget | null {
+  if (row?.state !== "checkout" || !row.local.read) return null;
+  const branch = findBranch(row.local.read.value, row.branch);
+  if (!branch?.head) return null;
+  const { hostId, path } = row.placement;
+  return { hostId, path, branch: branch.name, head: branch.head };
+}
+
 export type PrimaryAction =
   | { kind: "push"; label: "Push" }
   | { kind: "ship"; label: "Create PR" }
@@ -407,7 +429,8 @@ export function primaryAction(summary: ChangeSummary): PrimaryAction {
   if (pr?.state === "merged" || pr?.state === "closed" || summary.conflicted) return null;
   if (conflictsWithBase(pr)) return null;
   if (unpushed(summary.branch) && summary.onGitHub) return { kind: "push", label: "Push" };
-  if (canOpenPullRequest(summary)) return { kind: "ship", label: "Create PR" };
+  if (!summary.defaultBranch && canOpenPullRequest(summary))
+    return { kind: "ship", label: "Create PR" };
   if (pr?.isDraft) return { kind: "markReady", label: "Mark ready" };
   if (readyToMerge(pr)) return { kind: "merge", label: "Merge" };
   return null;
@@ -428,7 +451,7 @@ export function canShip(summary: ChangeSummary): boolean {
   if (summary.readOnly) return false;
   const { branch, pullRequest: pr } = summary;
   if (pr?.state === "merged" || pr?.state === "closed") return false;
-  if (!branch || commitCount(branch) === 0) return false;
+  if (!branch?.head || commitCount(branch) === 0) return false;
   if (unpushed(branch)) return true;
   // No remote branch yet: shippable where there is a GitHub repository to push to.
   if (!branch.remote) return summary.onGitHub;
@@ -439,7 +462,9 @@ export function canShip(summary: ChangeSummary): boolean {
 
 /** Whether Create PR applies on a card: work to ship, on GitHub, and no pull request yet. */
 export function canCreatePr(summary: ChangeSummary): boolean {
-  return canShip(summary) && summary.onGitHub && summary.pullRequest === null;
+  return (
+    !summary.defaultBranch && canShip(summary) && summary.onGitHub && summary.pullRequest === null
+  );
 }
 
 // ── Sort key ───────────────────────────────────────────────────────────

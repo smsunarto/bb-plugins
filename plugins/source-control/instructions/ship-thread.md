@@ -4,6 +4,7 @@ This came from the Ship to main button on this thread's Source Control card. The
 
 {{state}}
 
+- Before making changes, verify the host, checkout path, branch and HEAD match the state above. Stop and report any mismatch or missing target without committing, pushing, merging or archiving. Recheck before publishing, allowing only commits you made for this request.
 - Commit any remaining session work if needed.
 - Publish the branch only to the remote branch of its own name, even when its upstream names another branch, such as the `main` it was cut from.
 - Land the work on the repository's default branch (check its actual name): push directly if the repository allows it, or open and merge the pull request.
