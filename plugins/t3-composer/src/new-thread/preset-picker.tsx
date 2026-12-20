@@ -3,6 +3,7 @@ import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
 import { refusedSettingMessage, applySelection } from "../composer-settings/apply-selection";
+import { requestEffort, type EffortRequest } from "./effort";
 import { PopupComposer } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
 import {
@@ -14,7 +15,7 @@ import {
 } from "./presets";
 
 type ActivePreset = { id: string; selection: ComposerSelection };
-export function usePresetPicker(disabled: boolean) {
+export function usePresetPicker(disabled: boolean, request: EffortRequest) {
   const { projects, hosts } = useCurrentPlaces();
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
@@ -40,9 +41,10 @@ export function usePresetPicker(disabled: boolean) {
     if (!handle || !projects || !hosts || pending || disabled) return;
     const selection = presetSelection(item, handle.selection ?? {}, { projects, hosts });
     if (!Object.keys(selection).length) return;
+    const resolved = requestEffort(request, selection);
     setError(null);
     setPending(true);
-    const { applied, error: refusal } = await applySelection(handle, selection);
+    const { applied, error: refusal } = await applySelection(handle, resolved);
     if (composer?.current !== handle) return;
     const failure = refusal ?? (applied && destinationError(selection, applied));
     if (failure) {

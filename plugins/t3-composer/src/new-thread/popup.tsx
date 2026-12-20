@@ -1,7 +1,7 @@
 import { PopupSelection } from "./overlay";
 import { PopupSeed } from "./effort";
 import { usePresetPicker } from "./preset-picker";
-import { type RefObject, useEffect, useId } from "react";
+import { type RefObject, useEffect, useId, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -53,7 +53,9 @@ export default function Popup({
     editorRef,
     close,
   });
-  const { track, picker } = usePresetPicker(sending || closing);
+  const request = useRef<ComposerSelection | null>(seed.reasoningLevel ? null : seed);
+  const effort = useMemo(() => ({ request }), []);
+  const { track, picker } = usePresetPicker(sending || closing, request);
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   function dismiss(open: boolean) {
@@ -76,7 +78,7 @@ export default function Popup({
 
       <NewThreadPopupDispatchContext.Provider value={dispatchContextValue}>
         <PopupSelection.Provider value={track}>
-          <PopupSeed.Provider value={seed}>
+          <PopupSeed.Provider value={effort}>
             <Composer
               draftKey={draftKey}
               initialPrompt={initialPrompt}

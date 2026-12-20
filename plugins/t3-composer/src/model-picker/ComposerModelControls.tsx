@@ -13,7 +13,7 @@ import { usePickerComposer } from "../composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
-import { rememberEffort, savedEffort, usePopupEffort } from "../new-thread/effort";
+import { rememberEffort, requestEffort, usePopupEffort } from "../new-thread/effort";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   listedModelName,
@@ -156,7 +156,15 @@ function ModelControls(props: { hasFallback: boolean }) {
     }
     setPending(true);
     setError(null);
-    return applySelection(composer, requested).then(({ applied, error }) => {
+    const target =
+      popup && requested.providerId && requested.model
+        ? findCatalogModel(catalog.pickable(requested.providerId), requested.model)
+        : undefined;
+    const resolved =
+      popup && (requested.providerId || requested.reasoningLevel)
+        ? requestEffort(popup, requested, target)
+        : requested;
+    return applySelection(composer, resolved).then(({ applied, error }) => {
       if (pick === latestPick.current) {
         if (popup && source === "effort" && applied && !error) rememberEffort(applied);
         setError(error);
@@ -165,11 +173,6 @@ function ModelControls(props: { hasFallback: boolean }) {
       return applied;
     });
   };
-  function pickModel(providerId: string, model: string) {
-    const target = popup && findCatalogModel(catalog.pickable(providerId), model);
-    const reasoningLevel = target && savedEffort(providerId, target);
-    void apply({ providerId, model, ...(reasoningLevel ? { reasoningLevel } : {}) });
-  }
   const { fanout, syncReasoningLevel } = useFanoutPickerBinding({ composer, catalog, apply });
 
   // BB's own picker handles its cycle shortcuts; where these pickers replace it, they do.
@@ -193,11 +196,10 @@ function ModelControls(props: { hasFallback: boolean }) {
         model.model,
         backward,
       );
-      if (next) pickModel(providerId, next);
+      if (next) void apply({ providerId, model: next });
     } else if (command.startsWith("modelPicker.cycleProvider")) {
       const next = nextProvider(catalog, providerId, backward);
-      if (next?.providerId && next.model) pickModel(next.providerId, next.model);
-      else if (next) void apply(next);
+      if (next) void apply(next);
     } else {
       const effort = buildTraits(provider, model, selection).effort;
       if (!effort) return;
@@ -249,7 +251,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           model={selection.model}
           disabled={borrowed}
           fanout={fanout}
-          onSelect={pickModel}
+          onSelect={(providerId, model) => void apply({ providerId, model })}
         />
         <TraitsPicker
           effort={traits.effort}

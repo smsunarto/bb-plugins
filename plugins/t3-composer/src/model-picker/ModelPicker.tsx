@@ -38,7 +38,7 @@ import { starKey } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { FanoutPickerToolbar } from "../multi-model-fanout/FanoutPickerToolbar";
 import type { ModelPickerFanoutProps } from "../multi-model-fanout/types";
-import { PopupSeed, savedEffort } from "../new-thread/effort";
+import { PopupSeed, resolveEffort } from "../new-thread/effort";
 import { rankModelSearch } from "./model-search";
 
 type Tab = "favorites" | string;
@@ -346,7 +346,9 @@ function ModelPickerContent(props: {
           providerId: item.provider.id,
           model: item.model.model,
           reasoningLevel:
-            (popup ? savedEffort(item.provider.id, item.model) : undefined) ??
+            (popup
+              ? resolveEffort({ providerId: item.provider.id, model: item.model.model }, item.model)
+              : undefined) ??
             item.model.defaultReasoningEffort ??
             "medium",
           label: modelLabel(item.provider.id, item.model.displayName),

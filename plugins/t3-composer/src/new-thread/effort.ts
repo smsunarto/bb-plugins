@@ -1,9 +1,17 @@
-import { createContext, useContext, useEffect, useRef } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  type RefObject,
+} from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { applySelection } from "../composer-settings/apply-selection";
 import type { CatalogModel } from "../model-picker/catalog";
 
-export const PopupSeed = createContext<ComposerSelection | null>(null);
+export type EffortRequest = RefObject<ComposerSelection | null>;
+export const PopupSeed = createContext<{ request?: EffortRequest } | null>(null);
 
 function keyFor({ providerId, model }: ComposerSelection) {
   return providerId && model
@@ -23,8 +31,10 @@ export function rememberEffort(selection: ComposerSelection) {
   }
 }
 
-export function savedEffort(providerId: string, model: CatalogModel) {
-  const key = keyFor({ providerId, model: model.model });
+// Leave bb’s own default untouched when there is no preference.
+export function resolveEffort(selection: ComposerSelection, model: CatalogModel) {
+  if (selection.reasoningLevel) return selection.reasoningLevel;
+  const key = keyFor(selection);
   if (!key) return;
   let saved;
   try {
@@ -38,20 +48,42 @@ export function savedEffort(providerId: string, model: CatalogModel) {
     : model.defaultReasoningEffort;
 }
 
-// Only initialize the popup here. Later model picks supply their own effort
-// in the same SDK request so we never undo an explicit preset or draft.
+// Only requests without a model need a second step. An explicit choice
+// supersedes any unresolved request, even before the SDK publishes it.
+export function requestEffort(
+  pending: EffortRequest,
+  request: ComposerSelection,
+  model?: CatalogModel,
+) {
+  pending.current = !model && !request.reasoningLevel ? request : null;
+  if (!model) return request;
+  const reasoningLevel = resolveEffort(request, model);
+  return reasoningLevel ? { ...request, reasoningLevel } : request;
+}
+
 export function usePopupEffort(composer: PluginComposerApi, model: CatalogModel | undefined) {
   const seed = useContext(PopupSeed);
-  const selection = composer.selection;
-  const providerId = selection?.providerId;
-  const initialized = useRef(Boolean(seed?.reasoningLevel));
+  const pending = useRef<ComposerSelection | null>({});
+  const request = seed && (seed.request ?? pending);
+  const providerId = composer.selection?.providerId;
+  // A provider switch can briefly pair the new provider with the old model.
+  // Only a model belonging to this provider identifies a resolved selection.
+  const selectedModel = model?.model;
+  const onSelection = useEffectEvent(() => {
+    const target = request?.current;
+    if (!request || !target || !providerId || !model) return;
+    if (target.providerId && target.providerId !== providerId) return;
+    if (target.model && target.model !== selectedModel && target.model !== model.id) return;
+    const { reasoningLevel } = requestEffort(
+      request,
+      { ...target, providerId, model: selectedModel },
+      model,
+    );
+    if (!reasoningLevel || reasoningLevel === composer.selection?.reasoningLevel) return;
+    void applySelection(composer, { reasoningLevel });
+  });
   useEffect(() => {
-    if (!seed || !providerId || !model || initialized.current) return;
-    initialized.current = true;
-    const reasoningLevel = savedEffort(providerId, model);
-    if (reasoningLevel && reasoningLevel !== selection?.reasoningLevel) {
-      void applySelection(composer, { reasoningLevel });
-    }
-  }, [composer, seed, providerId, model, selection?.reasoningLevel]);
-  return seed !== null;
+    if (providerId && selectedModel) onSelection();
+  }, [providerId, selectedModel]);
+  return request;
 }

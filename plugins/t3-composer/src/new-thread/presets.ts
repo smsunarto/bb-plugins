@@ -86,11 +86,16 @@ export function presetSelection(
       inputs: null,
     };
   }
+  return { ...selection, ...presetExecution(item, current) };
+}
+
+function presetExecution(item: Preset, current: ComposerSelection) {
+  const changedProvider = item.providerId && item.providerId !== current.providerId;
+  const changedModel = changedProvider || (item.model && item.model !== current.model);
   return {
-    ...selection,
     providerId: item.providerId ?? current.providerId,
-    model: item.model ?? current.model,
-    reasoningLevel: item.reasoningLevel ?? current.reasoningLevel,
+    model: item.model ?? (changedProvider ? undefined : current.model),
+    reasoningLevel: item.reasoningLevel ?? (changedModel ? undefined : current.reasoningLevel),
     permissionMode: item.permissionMode ?? current.permissionMode,
     serviceTier: current.serviceTier,
   };
