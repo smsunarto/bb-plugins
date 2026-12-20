@@ -938,8 +938,10 @@ test("the composer strip shows a merge started from the tab, until it lands", as
   expect(line.textContent).not.toContain("Merg");
   await confirmMerge(slot);
   expect(line.textContent).toContain("Merging…");
+  expect(line.textContent).not.toContain("Open");
   await act(async () => answer.resolve({ status: "done" }));
   expect(line.textContent).toContain("Merged");
+  expect(line.textContent).not.toContain("Open");
   expect(line.textContent).not.toContain("Merging…");
 });
 
@@ -1459,11 +1461,34 @@ test("the strip leaves the uncommitted count to bb's own changed-files segment w
   );
 });
 
+test("the strip gives readiness precedence over passing checks and respects terminal states", async () => {
+  for (const [state, label] of [
+    ["open", "Open #482Ready to merge"],
+    ["merged", "Merged #482"],
+    ["closed", "Closed #482"],
+  ] as const) {
+    const row = boardB();
+    if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+    Object.assign(row.forge.read.value, {
+      state,
+      isDraft: false,
+      mergeable: "mergeable",
+      reviewDecision: "approved",
+      checks: { passed: 3, failed: 0, pending: 0 },
+    });
+    const strip = renderStrip(row, [{ key: "bb--git/changed-files", pluginId: "bb--git" }]);
+    expect((await strip.summary.findByTestId("sc-strip")).textContent).toBe(label);
+    cleanup();
+  }
+});
+
 test("the strip leaves Mark ready to bb's own pull request segment when it shows", async () => {
   const strip = renderStrip(boardB(), [
     { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
   ]);
-  await strip.summary.findByTestId("sc-strip");
+  const summary = await strip.summary.findByTestId("sc-strip");
+  expect(summary.querySelector("svg")).toBeNull();
+  expect(summary.textContent).toContain("Draft #482");
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
 });
 

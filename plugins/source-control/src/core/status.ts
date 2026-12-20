@@ -70,7 +70,7 @@ export function publishedSummary(
 const commitCount = (branch: Branch | null) =>
   branch ? branch.commits.length + branch.moreCommits : 0;
 const UNPUSHED = new Set(["unpushed", "ahead", "diverged"]);
-const unpushed = (branch: Branch | null) => !!branch && UNPUSHED.has(branch.status);
+export const unpushed = (branch: Branch | null) => !!branch && UNPUSHED.has(branch.status);
 const branchUnpublished = (branch: Branch | null) =>
   !branch || unpushed(branch) || !branch.remote || branch.status === "unknown";
 const plural = (count: number, one: string, many = `${one}s`) =>

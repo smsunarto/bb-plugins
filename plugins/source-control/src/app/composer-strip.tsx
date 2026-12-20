@@ -18,16 +18,17 @@ import {
   STATE_WORDS,
   attentionChips,
   changeState,
-  conflictsWithBase,
+  type ChipTone,
   primaryAction,
   summarize,
+  unpushed,
   type ChangeState,
   type ChangeSummary,
 } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
-import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
+import { Hint, KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
@@ -83,57 +84,49 @@ export function lead(state: ChangeState): string {
     : state.label;
 }
 
-const checks = (count: number, verb: string) =>
-  `${count} ${count === 1 ? "check" : "checks"} ${verb}`;
+const DETAIL_TONE: Record<ChipTone, string> = {
+  neutral: "text-muted-foreground",
+  warning: "text-warning",
+  error: "text-destructive-text",
+  success: "text-success",
+  merged: "text-(--pr-merged)",
+};
 
-/**
- * "Draft #482 · 4 findings · 2 checks running · 3 uncommitted", as board B
- * words it, or "Pushed, no pull request · scott/branch" before a pull request;
- * a conflict with the base comes before any check, as in the chips.
- */
+function stripState(summary: ChangeSummary, phase: MergePhase): ChangeState {
+  const state = changeState(summary);
+  if (summary.pullRequest?.state !== "open" || phase === "idle") return state;
+  return { ...state, tone: "merged", label: phase === "merged" ? "Merged" : "Merging…" };
+}
+
 export function stripParts(
   summary: ChangeSummary,
   countUncommitted: boolean,
   merge: MergePhase = "idle",
 ): Part[] {
-  const pr = summary.pullRequest;
-  const counts = pr?.state === "open" ? pr.checks : null;
-  const parts: Part[] = [{ text: lead(changeState(summary)), tone: "font-medium text-foreground" }];
-  // A merge started from any surface, until the pull request's read catches up.
-  if (pr?.state === "open" && merge !== "idle")
-    parts.push(
-      merge === "merging"
-        ? { text: "Merging…", tone: "text-warning" }
-        : { text: "Merged", tone: "text-success" },
-    );
-  // Without a pull request number, the branch is what names the Change.
-  if (!pr && summary.branch)
+  const state = stripState(summary, merge);
+  const parts: Part[] = [{ text: lead(state), tone: "font-medium text-foreground" }];
+  if (!summary.pullRequest && summary.branch)
     parts.push({ text: summary.branch.name, tone: "text-muted-foreground", branch: true });
-  if (summary.findings > 0)
-    parts.push({ text: STATE_WORDS.findings(summary.findings), tone: "text-muted-foreground" });
-  if (pr && conflictsWithBase(pr))
-    parts.push({ text: `Conflicts with ${pr.baseRef}`, tone: "text-destructive-text" });
-  if (counts && counts.failed > 0)
-    parts.push({ text: checks(counts.failed, "failed"), tone: "text-destructive-text" });
-  if (counts && counts.pending > 0)
-    parts.push({ text: checks(counts.pending, "running"), tone: "text-warning" });
+
+  // Terminal and local chips repeat the lead. Readiness already includes passing checks.
+  const chips = attentionChips(summary);
+  const ready = chips.some((chip) => chip.id === "ready");
+  for (const chip of chips) {
+    if (chip.id === "local" || chip.id === "merged" || chip.id === "closed") continue;
+    if (chip.id === "passed" && ready) continue;
+    if (state.tone === "merged" && chip.id !== "findings") continue;
+    parts.push({ text: chip.label, tone: DETAIL_TONE[chip.tone] });
+  }
+  if (summary.pullRequest && unpushed(summary.branch))
+    parts.push({ text: STATE_WORDS.unpushed, tone: "text-muted-foreground" });
   if (countUncommitted && summary.uncommitted > 0)
     parts.push({
-      text: `${summary.uncommitted} uncommitted`,
-      tone: "text-(--tertiary-foreground)",
+      text: STATE_WORDS.uncommitted(summary.uncommitted),
+      tone: "text-muted-foreground",
     });
   return parts;
 }
 
-/*
- * Below 34rem, where bb compacts the composer (its `promptbox-shell`
- * container), the strip stacks: the lead on one line and the rest under it,
- * so a branch name reads in full instead of truncating beside the lead.
- */
-const STACKED =
-  "@max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1";
-/** Under a finger on a phone, the lead reads at the composer's size. */
-const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
 /**
  * A strip button at the height of bb's own strip actions (its pull request
  * segment's Merge and Mark ready) on every pointer: one xs line, 2px block
@@ -171,61 +164,48 @@ export function StripSummary({
   );
   if (!summary) return null;
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
-  const chips = attentionChips(summary);
-  const state = changeState(summary);
+  const state = stripState(summary, merge);
   const leadIcon = LEAD_ICONS[state.tone];
-  const [first, ...rest] = stripParts(summary, countUncommitted, merge);
-  const hasBranch = rest.some((part) => part.branch);
-  const hasSiblings = segments.length > 1;
+  const parts = stripParts(summary, countUncommitted, merge);
+  const [first, ...rest] = parts;
+  const branch = rest[0]?.branch ? rest.shift() : null;
+  const fullLabel = parts.map((part) => part.text).join(" · ");
+  // With siblings the GitHub segment shows only its linked status icon.
+  const showIcon = !pr || !segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   return (
-    <SourceControlTooltips>
+    <Hint label={<span className="break-all">{fullLabel}</span>}>
       <span
         data-bb-plugin="source-control"
         data-testid="sc-strip"
         className={cx(
-          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
-          hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-          STACKED,
+          "flex min-h-6 min-w-0 items-center gap-2 overflow-hidden rounded px-2 py-1 text-xs whitespace-nowrap transition-colors hover:bg-state-hover max-md:pointer-coarse:min-h-9",
+          segments.length > 1 && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
         )}
-        title={chips.map((chip) => chip.label).join(" · ") || undefined}
       >
         {first && (
-          <span
-            className={cx(
-              "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
-              first.tone,
-              LEAD_TOUCH,
+          <span className={cx("flex max-w-full min-w-0 shrink-0 items-center gap-1.5", first.tone)}>
+            {showIcon && (
+              <Icon
+                name={leadIcon.name}
+                className={cx("size-3.5 shrink-0", leadIcon.tone)}
+                aria-hidden
+              />
             )}
-          >
-            <Icon
-              name={leadIcon.name}
-              className={cx("size-3.5 shrink-0", leadIcon.tone)}
-              aria-hidden
-            />
-            <span className="min-w-0 truncate" title={first.text}>
-              {first.text}
-            </span>
+            <span className="min-w-0 truncate">{first.text}</span>
           </span>
         )}
+        {branch && <span className="min-w-0 truncate text-muted-foreground">{branch.text}</span>}
         {rest.length > 0 && (
-          <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
+          <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/3")}>
             {rest.map((part) => (
-              <span
-                key={part.text}
-                // Beside a branch, a count keeps its width and the branch truncates.
-                className={cx(
-                  part.tone,
-                  part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
-                )}
-                title={part.text}
-              >
+              <span key={part.text} className={cx("ml-2 first:ml-0", part.tone)}>
                 {part.text}
               </span>
             ))}
           </span>
         )}
       </span>
-    </SourceControlTooltips>
+    </Hint>
   );
 }
 
