@@ -823,24 +823,21 @@ export function RelatedNotes({
   dismiss: (note: QueueItem) => void;
 }) {
   const see = useSeeNote(captainId);
-  const [mountedKey, setMountedKey] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   const notes = item.related;
   if (!notes?.length) return null;
   return (
     <details
-      key={item.key}
       className="col-span-full min-w-0 text-xs"
       onToggle={(event) => {
-        if (event.currentTarget.open) {
-          setMountedKey(item.key);
-          notes.forEach(see);
-        } else setMountedKey(null);
+        setOpen(event.currentTarget.open);
+        if (event.currentTarget.open) notes.forEach(see);
       }}
     >
       <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
         {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
       </summary>
-      {mountedKey === item.key
+      {open
         ? notes.map((note) => (
             <div className="flex min-w-0 flex-col gap-2 py-2" key={note.key}>
               <details className="min-w-0">
@@ -1223,7 +1220,12 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           />
           {!showHeader && opener}
         </div>
-        <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
+        <RelatedNotes
+          key={card.item.key}
+          captainId={captainId}
+          item={card.item}
+          dismiss={dismissal.dismiss}
+        />
         <QueueBody model={card} onToggleGone={onToggleGone} />
         {card.item.kind === "note" && (
           <ReportPreview captainId={captainId} evidence={card.item.evidence} />

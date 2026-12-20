@@ -64,36 +64,110 @@ export function ReportPreview({
 }
 type FileRef = { token: string; id: string };
 type Tile =
-  | { state: "idle" | "loading" | "error" }
+  | { state: "loading" | "error" }
   | { state: "decoding" | "ready"; attempt: symbol; src: string };
 // Up to twelve 2 MiB images (32 MiB encoded). Only retain decoded successes.
 const previews = new Map<string, string>();
 const cacheKey = (captainId: string, ref: FileRef) => `${captainId}:${ref.token}:${ref.id}`;
+type Subscriber = {
+  load: (signal: AbortSignal) => Promise<string>;
+  receive: (src?: string) => void;
+};
+type Job = { controller: AbortController; subscribers: Set<Subscriber> };
+// Map insertion order is the queue. A slot belongs to a file, not to a grid.
+const jobs = new Map<string, Job>();
+const running = new Set<Job>();
+
+function settle(key: string, job: Job, src?: string) {
+  if (jobs.get(key) !== job) return;
+  jobs.delete(key);
+  running.delete(job);
+  for (const subscriber of job.subscribers) subscriber.receive(src);
+  job.subscribers.clear();
+  pump();
+}
+
+function pump() {
+  for (const [key, job] of jobs) {
+    if (running.size >= 3) break;
+    if (running.has(job)) continue;
+    running.add(job);
+    const subscriber = job.subscribers.values().next().value!;
+    void subscriber.load(job.controller.signal).then(
+      (src) => settle(key, job, src),
+      () => settle(key, job),
+    );
+  }
+}
+
+function subscribe(key: string, subscriber: Subscriber) {
+  const job = jobs.get(key) ?? {
+    controller: new AbortController(),
+    subscribers: new Set<Subscriber>(),
+  };
+  jobs.set(key, job);
+  job.subscribers.add(subscriber);
+  // Batch sibling grids and let StrictMode dispose its trial mount before starting RPCs.
+  queueMicrotask(pump);
+  return () => {
+    if (!job.subscribers.delete(subscriber) || job.subscribers.size) return;
+    jobs.delete(key);
+    running.delete(job);
+    job.controller.abort();
+    // Let the rest of this unmount drop queued files before filling the slot.
+    queueMicrotask(pump);
+  };
+}
+
+export function clearPreviewCache() {
+  for (const job of jobs.values()) {
+    job.subscribers.clear();
+    job.controller.abort();
+  }
+  jobs.clear();
+  running.clear();
+  previews.clear();
+}
+
+async function loadPreview(
+  request: ReturnType<typeof useCaptainMutation<"reportPreview">>,
+  captainId: string,
+  ref: FileRef,
+  signal: AbortSignal,
+) {
+  const { size, mime, base64 } = await request.mutate({ captainId, ...ref });
+  signal.throwIfAborted();
+  if (
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > PREVIEW_LIMIT ||
+    !/^image\/(png|jpeg|webp|gif)$/u.test(mime)
+  )
+    throw new Error();
+  return base64 === null
+    ? localImage(ref.id, mime, size, signal)
+    : "data:" + mime + ";base64," + base64;
+}
+
 const TILE = "size-16 shrink-0 overflow-hidden rounded-md border bg-muted";
 function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: FileRef[] }) {
   const [active, select] = useState<number | null>(null);
   const [tiles, setTiles] = useState<Tile[]>(() =>
     evidence.map((ref) => {
       const src = previews.get(cacheKey(captainId, ref));
-      return src ? { state: "ready", src, attempt: Symbol() } : { state: "idle" };
+      return src ? { state: "ready", src, attempt: Symbol() } : { state: "loading" };
     }),
   );
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
-  const queue = useRef<number[]>([]);
-  const running = useRef(0);
-  const controller = useRef<AbortController | null>(null);
+  const subscriptions = useRef<Array<() => void>>([]);
   useEffect(() => {
-    const task = new AbortController();
-    controller.current = task;
-    // Let StrictMode dispose its trial mount before starting any RPCs.
-    queueMicrotask(() => {
-      if (task.signal.aborted) return;
-      queue.current = tiles.flatMap((tile, i) => (tile.state === "idle" ? [i] : []));
-      pump();
+    tiles.forEach((tile, i) => {
+      if (tile.state === "loading") load(i);
     });
     return () => {
-      task.abort();
-      controller.current = null;
+      subscriptions.current.forEach((unsubscribe) => unsubscribe());
+      subscriptions.current = [];
+      attempts.current = [];
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed by captain and evidence, seed once per mount
   }, []);
@@ -105,7 +179,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
   // Each attempt can settle only once, even if a cached image fires another event.
   const attempts = useRef<Array<symbol | undefined>>([]);
   function finish(i: number, attempt: symbol, src?: string) {
-    if (!controller.current || attempts.current[i] !== attempt) return;
+    if (attempts.current[i] !== attempt) return;
     attempts.current[i] = undefined;
     const key = cacheKey(captainId, evidence[i]!);
     if (src) {
@@ -115,38 +189,17 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     update(i, src ? { state: "ready", attempt, src } : { state: "error" });
     void outcome.mutate({ captainId, ...evidence[i]!, loaded: !!src }).catch(() => undefined);
   }
-  async function load(i: number) {
+  function load(i: number) {
     const ref = evidence[i]!;
     const attempt = Symbol();
     attempts.current[i] = attempt;
-    update(i, { state: "loading" });
-    try {
-      const { size, mime, base64 } = await request.mutate({ captainId, ...ref });
-      if (!controller.current) return;
-      if (
-        !Number.isSafeInteger(size) ||
-        size <= 0 ||
-        size > PREVIEW_LIMIT ||
-        !/^image\/(png|jpeg|webp|gif)$/u.test(mime)
-      )
-        throw new Error();
-      const src =
-        base64 === null
-          ? await localImage(ref.id, mime, size, controller.current.signal)
-          : "data:" + mime + ";base64," + base64;
-      if (controller.current) update(i, { state: "decoding", attempt, src });
-    } catch {
-      finish(i, attempt);
-    } finally {
-      running.current--;
-      pump();
-    }
-  }
-  function pump() {
-    while (controller.current && running.current < 3 && queue.current.length) {
-      running.current++;
-      void load(queue.current.shift()!);
-    }
+    subscriptions.current[i] = subscribe(cacheKey(captainId, ref), {
+      load: (signal) => loadPreview(request, captainId, ref, signal),
+      receive(src) {
+        if (src) update(i, { state: "decoding", attempt, src });
+        else finish(i, attempt);
+      },
+    });
   }
   const count = evidence.length;
   const loaded = tiles.flatMap((tile, i) => (tile.state === "ready" ? [i] : []));
@@ -166,9 +219,8 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
                 className={TILE + " px-1 text-warning-text"}
                 aria-label={"Retry evidence " + number}
                 onClick={() => {
-                  update(i, { state: "idle" });
-                  queue.current.push(i);
-                  pump();
+                  update(i, { state: "loading" });
+                  load(i);
                 }}
               >
                 <span className="min-w-0 truncate">Retry</span>

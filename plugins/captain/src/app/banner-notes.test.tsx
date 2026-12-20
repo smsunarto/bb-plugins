@@ -12,9 +12,11 @@ import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, ui: U } = A;
 const { banner, overview } = await A.loadCaptainSlots();
+const { clearPreviewCache } = await import("./report-preview.tsx");
 
 afterEach(() => {
   A.cleanupBannerTest();
+  clearPreviewCache();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -460,4 +462,106 @@ test("collapsing related notes aborts the local download", async () => {
   expect(signal.aborted).toBe(false);
   fireEvent.click(summary);
   await waitFor(() => expect(signal.aborted).toBe(true));
+});
+test.each([false, true])("return to closed related notes, explicit close %s", async (close) => {
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [
+      { ...answer, task: "BBP-12", evidence: [{ token: "pending", id: "file" }] },
+      { ...result, task: "BBP-99" },
+    ],
+    rpc: { ...A.previewRpc, reportPreview: () => new Promise(() => {}) },
+  });
+  const summary = await slot.findByText(/related note/u);
+  fireEvent.click(summary);
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
+  if (close) {
+    fireEvent.click(summary);
+    await waitFor(() =>
+      expect(slot.container.querySelector('[data-testid="note-jump-to-message"]')).toBeNull(),
+    );
+    await U.settle(25);
+  }
+  U.clickBtn(slot, "Next item");
+  expect(slot.queryByText(/related note/u)).toBeNull();
+  U.clickBtn(slot, "Previous item");
+  const restored = await slot.findByText(/related note/u);
+  await U.settle(30);
+  expect(restored.closest("details")!.open).toBe(false);
+  expect(inputsOf("reportPreview")).toHaveLength(1);
+  fireEvent.click(restored);
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(2));
+});
+
+const files = (token: string, count = 3) =>
+  Array.from({ length: count }, (_, i) => ({ token, id: "file" + i }));
+
+test.each([1, 2])("shared files load once across %i simultaneous grids", async (count) => {
+  const evidence = files("same");
+  const pending = A.deferred<typeof A.previewImage>();
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [
+      { ...answer, task: "BBP-12", evidence },
+      { ...result, evidence },
+    ].slice(0, count),
+    rpc: { ...A.previewRpc, reportPreview: () => pending.promise },
+  });
+  fireEvent.click(await slot.findByText(/related note/u));
+  await waitFor(() => expect(inputsOf("reportPreview").length).toBeGreaterThanOrEqual(3));
+  await U.settle(20);
+  expect(inputsOf("reportPreview")).toHaveLength(3);
+  pending.resolve(A.previewImage);
+  await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count * 3));
+  slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
+  expect(
+    slot.getAllByLabelText(/^Open evidence/u).every((el) => !el.hasAttribute("disabled")),
+  ).toBe(true);
+  expect(inputsOf("reportPreview")).toHaveLength(3);
+});
+
+test("distinct grids share three slots and refill one slot per completion", async () => {
+  const requests = Array.from({ length: 6 }, () => A.deferred<typeof A.previewImage>());
+  let next = 0;
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [
+      { ...answer, task: "BBP-12", evidence: files("first") },
+      { ...result, evidence: files("second") },
+    ],
+    rpc: { ...A.previewRpc, reportPreview: () => requests[next++]!.promise },
+  });
+  fireEvent.click(await slot.findByText(/related note/u));
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
+  for (const [i, request] of requests.entries()) {
+    request.resolve(A.previewImage);
+    await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(i + 1));
+    expect(inputsOf("reportPreview")).toHaveLength(Math.min(6, 4 + i));
+  }
+});
+
+test("only the last subscriber aborts downloads and releases slots for waiting grids", async () => {
+  const local = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+  const mount = (token: string) =>
+    A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: files(token) }],
+      rpc: { ...A.previewRpc, reportPreview: () => ({ ...A.previewImage, base64: null }) },
+    });
+  const first = mount("shared");
+  await waitFor(() => expect(local).toHaveBeenCalledTimes(3));
+  const signals = local.mock.calls.map((call) => call[1]!.signal!);
+  const second = mount("shared");
+  const waiting = mount("other");
+  await U.findId(second.slot, "captain-needs-you");
+  await U.findId(waiting.slot, "captain-needs-you");
+  await U.settle(25);
+  first.slot.unmount();
+  await U.settle(25);
+  expect(signals.every((signal) => !signal.aborted)).toBe(true);
+  expect(second.inputsOf("reportPreview")).toEqual([]);
+  expect(waiting.inputsOf("reportPreview")).toEqual([]);
+  second.slot.unmount();
+  await waitFor(() => expect(local).toHaveBeenCalledTimes(6));
+  expect(signals.every((signal) => signal.aborted)).toBe(true);
+  expect(waiting.inputsOf("reportPreview")).toHaveLength(3);
 });
