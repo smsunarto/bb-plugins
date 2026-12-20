@@ -1,3 +1,4 @@
+import { isWorking } from "../src/server/session-store.ts";
 import { BURST } from "../src/server/rate-gate.ts";
 /**
  * Phase 3, the conversation: follow-ups, stop, questions and keepalive, with
@@ -1719,3 +1720,41 @@ test.each([true, false])(
     expect(linear.opsNamed("AgentActivityCreate")).toHaveLength(1);
   },
 );
+
+test("a delayed mirror promotes each turn's own temporary note across reload", async () => {
+  const started = await running();
+  const { world, linear, loaded } = started;
+  await waitFor(
+    () => sessionRow(started),
+    (s) => s.pumpDoneGen === s.pumpGen,
+  );
+  // No event notification until both turns have completed. The tools see
+  // the latest event while the mirror is still at the previous cursor.
+  for (const body of ["First result", "Second result"]) {
+    appendEvent(world, "thr_1", { type: "turn/started", data: {} });
+    appendEvent(world, "thr_1", { type: "item/started", data: {} });
+    const posted = await loaded.harness.behavior.callAgentTool(
+      "linear_comment",
+      { body: body + "\n::source-control" },
+      { threadId: "thr_1", projectId: "proj_eng" },
+    );
+    expect(posted).toMatch(/^Posted into the Linear session/);
+    appendEvent(world, "thr_1", { type: "turn/completed", data: { status: "completed" } });
+  }
+  expect(loaded.store.turnNote("session-1", 1, 3)).toBe("First result");
+  expect(loaded.store.turnNote("session-1", 4, 6)).toBe("Second result");
+  expect(sessionRow(started).cursorSeq).toBe(0);
+  const { store } = await restart(started);
+  const row = await waitFor(
+    () => store.session("session-1")!,
+    (s) => s.cursorSeq === 6 && s.finalKey === null,
+  );
+  expect(row.lastActivityType).toBe("response");
+  expect(isWorking(row)).toBe(false);
+  expect(store.turnNote("session-1", 0, 7)).toBeNull();
+  const replies = linear.of("session-1").filter((a) => a.content.type === "response");
+  expect(replies.map((a) => a.content.body)).toEqual(["First result", "Second result"]);
+  expect(
+    linear.of("session-1").filter((a) => a.content.type === "thought" && !a.ephemeral),
+  ).toEqual([]);
+});

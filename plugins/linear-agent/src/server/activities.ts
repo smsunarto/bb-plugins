@@ -215,13 +215,14 @@ function commandSummary(item: Record<string, unknown>): Summary | null {
   };
 }
 
-function displayPath(item: Record<string, unknown>, path: string) {
-  return shortPath(
-    path,
-    str(item.workspaceRoot) ?? str(item.worktreeRoot) ?? str(item.cwd) ?? undefined,
-  );
+function displayPath(item: Record<string, unknown>, path: string, known: readonly string[]) {
+  const root = str(item.workspaceRoot) ?? str(item.worktreeRoot) ?? str(item.cwd);
+  return shortPath(redact(path, known), root ? redact(root, known) : undefined);
 }
-function fileChangeSummary(item: Record<string, unknown>): Summary | null {
+function fileChangeSummary(
+  item: Record<string, unknown>,
+  known: readonly string[],
+): Summary | null {
   const changes = Array.isArray(item.changes) ? item.changes.filter(isRecord) : [];
   const paths = changes.map((change) => str(change.path)).filter((path): path is string => !!path);
   if (paths.length === 0) return null;
@@ -231,7 +232,7 @@ function fileChangeSummary(item: Record<string, unknown>): Summary | null {
     verb: ["Editing", "Edited"],
     parameter: `${paths
       .slice(0, 5)
-      .map((path) => displayPath(item, path))
+      .map((path) => displayPath(item, path, known))
       .join(", ")}${more}`,
     result: `${files} ${str(item.status) === "failed" ? "failed" : "changed"}`,
   };
@@ -256,13 +257,13 @@ function toolCallSummary(item: Record<string, unknown>, known: readonly string[]
   };
 }
 
-function searchSummary(item: Record<string, unknown>): Summary | null {
+function searchSummary(item: Record<string, unknown>, known: readonly string[]): Summary | null {
   const query = str(item.query);
   if (!query) return null;
   const path = str(item.path);
   return {
     verb: ["Searching", "Searched"],
-    parameter: path ? `${query} in ${displayPath(item, path)}` : query,
+    parameter: path ? `${query} in ${displayPath(item, path, known)}` : query,
   };
 }
 
@@ -284,8 +285,8 @@ const SUMMARIES: Record<
     const url = str(item.url);
     return ifPresent(["Fetching", "Fetched"], url && bareUrl(url));
   },
-  fileRead: (item) =>
-    ifPresent(["Reading", "Read"], str(item.path) && displayPath(item, String(item.path))),
+  fileRead: (item, known) =>
+    ifPresent(["Reading", "Read"], str(item.path) && displayPath(item, String(item.path), known)),
 };
 
 /**
@@ -484,7 +485,7 @@ function turnError(data: Record<string, unknown>): string | null {
 const scopeTurn = (event: EventRow): string | null =>
   isRecord(event.scope) && event.scope.kind === "turn" ? str(event.scope.turnId) : null;
 
-const coversTurn = (note: number, start: number, end: number) => note >= start && note < end;
+type TurnNote = (start: number, end: number) => string | null;
 const anotherTurn = (scoped: string | null, current: string | null) =>
   scoped !== null && current !== null && scoped !== current;
 /** A nested turn (a subagent inside a tool call) marks its events with the tool call. */
@@ -504,8 +505,10 @@ const withMessage = (
   known: readonly string[],
   url?: string | null,
 ) => {
-  const text = formatLinear(redact(str(item.text) ?? "", known), url);
-  return text ? { ...turn, turnMessage: clip(redact(text, known), LIMITS.response) } : turn;
+  const raw = str(item.text);
+  if (!raw) return turn;
+  const text = formatLinear(redact(raw, known), url);
+  return { ...turn, turnMessage: text ? clip(text, LIMITS.response) : null };
 };
 
 /** The root turn's end: its response, or its error unless bb's "thread failed" answered it. */
@@ -514,14 +517,15 @@ function rootTurnEnd(
   data: Record<string, unknown>,
   turn: TurnRead,
   known: readonly string[],
-  posted: boolean,
+  start: number,
+  note?: TurnNote,
 ): { turn: TurnRead; final: FinalActivity | null } {
   const key = `turn:${event.seq}`;
   if (str(data.status) === "completed") {
-    const body = responseBody(turn.turnMessage, known);
+    const body = responseBody(turn.turnMessage?.trim() || note?.(start, event.seq) || null, known);
     return {
       turn: { ...turn, turnState: "done", turnMessage: null },
-      final: posted && !turn.turnMessage?.trim() ? null : final(key, { type: "response", body }),
+      final: final(key, { type: "response", body }),
     };
   }
   const ended = { ...turn, turnState: "failed" as const, turnMessage: null };
@@ -538,11 +542,11 @@ function rootTurnEnd(
  * another turn than the root's is not the root's. The read stops at the root
  * turn's end, so its response is recorded with the cursor that reached it and
  * nothing after it is read until it is posted. A completed turn without an
- * agent message of its own says so; it never borrows another turn's output.
+ * agent message promotes its latest session note or gives a brief acknowledgement.
  */
 export function readPage(
   events: readonly EventRow[],
-  from: TurnRead & { cursorSeq: number; threadUrl?: string | null; noteSeq?: number | null },
+  from: TurnRead & { cursorSeq: number; threadUrl?: string | null; note?: TurnNote },
   known: readonly string[],
 ): PageRead {
   let turn: TurnRead = {
@@ -550,7 +554,6 @@ export function readPage(
     turnState: from.turnState,
     turnMessage: from.turnMessage,
   };
-  const noteSeq = from.noteSeq ?? Infinity;
   let boundary = 0;
   let cursorSeq = from.cursorSeq;
   let step: Step | null = null;
@@ -567,7 +570,7 @@ export function readPage(
       turn = { turnId: scoped, turnState: "open", turnMessage: null };
     } else if (event.type === "turn/completed") {
       if (ofOtherTurn || nestedMark(data)) continue;
-      const end = rootTurnEnd(event, data, turn, known, coversTurn(noteSeq, boundary, event.seq));
+      const end = rootTurnEnd(event, data, turn, known, boundary, from.note);
       boundary = event.seq;
       step = null;
       turn = end.turn;

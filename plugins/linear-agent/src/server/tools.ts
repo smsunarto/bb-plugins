@@ -426,23 +426,26 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
         const [latest] = await bb.sdk.threads.events
           .list({ threadId: ctx.threadId, order: "desc", limit: 1 })
           .catch(() => []);
-        // A visible thought: it adds to the session without ending it, as a
-        // response or error would, and never collides with the turn's reply.
+        if (!latest)
+          return failure("Could not identify the current turn. No note was posted. Try again.");
+        // A temporary thought becomes the durable response only if no
+        // final message arrives. Save exactly the sanitized text we send.
+        const note = clip(body, LIMITS.elicitation);
         const posted = await run(
           createActivity(
             session.organizationId,
             {
               sessionId: session.sessionId,
               key: `note:${randomUUID()}`,
-              content: { type: "thought", body: clip(body, LIMITS.elicitation) },
+              ephemeral: true,
+              content: { type: "thought", body: note },
             },
             { stream: true },
           ),
           true,
         );
         if (!posted.ok) return failure(posted.error);
-        if (latest)
-          store.patchSession(session.sessionId, { noteSeq: Number(latest.seq) }, deps.now());
+        store.saveNote(session.sessionId, Number(latest.seq), note);
         store.recordActivity(session.sessionId, "thought", deps.now());
         deps.wake();
         return reply(

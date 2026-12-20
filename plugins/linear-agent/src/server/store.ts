@@ -277,6 +277,12 @@ export const MIGRATIONS = [
   )`,
   `CREATE INDEX ignored_sessions ON webhook_events(organization_id,agent_session_id) WHERE process_outcome='ignored-self'`,
   `ALTER TABLE agent_sessions ADD COLUMN note_seq INTEGER`,
+  `CREATE TABLE session_notes (
+ session_id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL,
+ PRIMARY KEY(session_id,seq)
+ ) WITHOUT ROWID`,
+  // Earlier builds saved only a sequence. Those notes were already visible.
+  `INSERT INTO session_notes SELECT session_id,note_seq,'Done.' FROM agent_sessions WHERE note_seq IS NOT NULL`,
 ];
 
 /** How long an authorize URL stays usable. */

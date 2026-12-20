@@ -5,7 +5,7 @@ Write concise GitHub-flavored Markdown for Linear. Give the answer directly and 
 CHOOSING WHERE IT GOES
 
 - Your final reply at the end of each turn already posts to the session on its own. Do not repeat it here.
-- In a Linear session thread, use this for a note while you work, such as a finding the person should see before you finish. With `as` left at `auto`, a note on the session's own issue goes into the session as a visible thought, which keeps the session running.
+- In a Linear session thread, use this for a note while you work, such as a finding the person should see before you finish. With `as` left at `auto`, a note on the session's own issue goes into the session as a temporary thought. If you finish without a final message, bb uses your latest session note as the reply.
 - Use `as: "comment"` for a standalone comment that stays in the issue's comment list, such as a summary addressed to the team, and for any issue other than the session's.
 - After Linear asks the session to stop, `auto` posts nothing. Post a comment then only if the user asked for one.
 

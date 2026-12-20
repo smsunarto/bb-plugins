@@ -92,12 +92,74 @@ test("session summaries stay single-line and short", () => {
   expect(result).toMatch(/^ENG-1: A b+…$/);
   expect(result.length).toBeLessThanOrEqual(255);
 });
-test("a visible note covers its own empty turn only", () => {
-  const end = (seq: number) => ({ seq, type: "turn/completed", data: { status: "completed" } });
-  expect(readPage([end(3)], { ...from, noteSeq: 2 }, []).final).toBeNull();
-  expect(readPage([end(3), end(5)], { ...from, noteSeq: 2 }, []).final?.key).toBe("turn:5");
-  expect(readPage([end(1)], { ...from, noteSeq: 2 }, []).final?.key).toBe("turn:1");
-  expect(
-    readPage([end(3)], { ...from, noteSeq: 2, turnMessage: "Done" }, []).final?.body,
-  ).toContain("Done");
+test("redacts full paths before shortening all local actions", () => {
+  const secret = "demo1/demo2/demo3/demo4";
+  for (const type of ["fileRead", "fileChange", "search"]) {
+    for (const suffix of ["", "/a"]) {
+      const path = "/home/test/" + secret + suffix;
+      const item = { type, path, changes: [{ path }], query: "find" };
+      const read = readPage([{ seq: 1, type: "item/completed", data: { item } }], from, [secret]);
+      expect(read.step?.content).toMatchObject({
+        parameter: (type === "search" ? "find in " : "") + "[redacted]" + suffix,
+      });
+    }
+  }
+});
+test("quoted UI blocks disappear and truncation leaves a valid closing line", () => {
+  for (const marker of ["~~~", "```"]) {
+    for (const quote of ["", "> ", "> > "]) {
+      const fence = quote + marker;
+      expect(formatLinear(fence + "ui\n" + quote + 'Card("Title", [])\n' + fence)).toBe("Title");
+      const code = fence + "js\n" + quote + "x".repeat(100) + "\n" + fence;
+      expect(clip(code, 32)).toMatch(new RegExp("\n" + fence + "\n…$"));
+      const short = fence + "\n" + quote + "x\n" + fence;
+      for (const n of [short.length - 1, short.length + 1, short.length + 2]) {
+        const cut = clip(short + "\nmore words", n);
+        expect(cut.length).toBeLessThanOrEqual(n);
+        expect(cut === "…" || cut.endsWith("\n" + fence + "\n…")).toBe(true);
+      }
+    }
+  }
+});
+test("balanced destinations stop before adjacent mentions and local paths", () => {
+  expect(formatLinear("[file](file:///home/me/git/project/src/(group)/index.ts)")).toBe("`file`");
+  expect(formatLinear("[site](https://x/docs)@thread:thr_123")).toBe(
+    "[site](https://x/docs)`thr_123`",
+  );
+  expect(formatLinear("[docs](https://example.org)/home/me/git/r/src/a")).toBe(
+    "[docs](https://example.org)src/a",
+  );
+  const nested = "[docs](https://example.org/a(b(c))/home/me)";
+  expect(formatLinear(nested + "@thread:thr_1")).toBe(nested + "`thr_1`");
+});
+test("stripped final messages supersede progress, preferring a current note if available", () => {
+  const message = (seq: number, text: string) => ({
+    seq,
+    type: "item/completed",
+    data: { item: { type: "agentMessage", text } },
+  });
+  const result = (last: string, note: string | null) =>
+    JSON.parse(
+      readPage(
+        [
+          message(1, "Checking the build"),
+          message(2, last),
+          { seq: 3, type: "turn/completed", data: { status: "completed" } },
+        ],
+        { ...from, note: () => note },
+        [],
+      ).final!.body,
+    );
+  expect(result("::source-control", null)).toEqual({
+    type: "response",
+    body: "No further updates from bb.",
+  });
+  expect(result("::source-control", "Tests passed")).toEqual({
+    type: "response",
+    body: "Tests passed",
+  });
+  expect(result("Build passed", "Tests passed")).toEqual({
+    type: "response",
+    body: "Build passed",
+  });
 });

@@ -377,7 +377,7 @@ export function threadMirror(deps: MirrorDeps) {
             {
               ...from,
               threadUrl: publicUrl(from.threadUrl),
-              noteSeq: store.mirrorStatus(initial.sessionId)?.noteSeq,
+              note: (start, end) => store.turnNote(initial.sessionId, start, end),
             },
             deps.secrets(),
           );

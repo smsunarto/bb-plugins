@@ -497,9 +497,9 @@ describe("linear_comment", () => {
     expect(linear.of("sess-1")).toEqual([
       expect.objectContaining({ content: { type: "thought", body: "Found the cause." } }),
     ]);
-    expect(linear.activities.at(-1)?.ephemeral).toBeUndefined();
+    expect(linear.activities.at(-1)?.ephemeral).toBe(true);
     expect(linear.opsNamed("CommentCreate")).toHaveLength(0);
-    expect(started.loaded.store.session("sess-1")?.noteSeq).toBe(10);
+    expect(started.loaded.store.turnNote("sess-1", 10, 11)).toBe("Found the cause.");
     expect(started.loaded.store.session("sess-1")?.lastActivityType).toBe("thought");
     // `as: "comment"` makes it a comment on the issue all the same.
     const comment = await call(
@@ -664,4 +664,19 @@ describe("linear_create_issue", () => {
     );
     expect(linear.created).toHaveLength(0);
   });
+});
+
+test("a session note without an event anchor or refused by Linear cannot answer a turn", async () => {
+  const linear = agentLinear({ fail: { AgentActivityCreate: [{ status: 503 }] } });
+  const started = await start({ linear });
+  seedSession(started, "thr_session");
+  const note = () => call(started, "linear_comment", { body: "Progress" }, "thr_session");
+  expect(isError(await note())).toBe(true);
+  expect(linear.opsNamed("AgentActivityCreate")).toHaveLength(0);
+  started.world.events.set("thr_session", [{ seq: 2, type: "item/started", data: {} }]);
+  expect(isError(await note())).toBe(true);
+  expect(started.loaded.store.turnNote("sess-1", 1, 3)).toBeNull();
+  expect(linear.activities).toEqual([]);
+  expect(isError(await note())).toBe(false);
+  expect(started.loaded.store.turnNote("sess-1", 1, 3)).toBe("Progress");
 });
