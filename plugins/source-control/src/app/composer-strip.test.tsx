@@ -100,7 +100,7 @@ test("stripParts uses singular '1 finding' rather than '1 findings'", () => {
   expect(stripParts(summary, true)).toContain("1 finding");
 });
 
-test("Ship it's failure is a short toast with the branch and reason below, never text in the strip", async () => {
+test("Create PR and Ship to main failure is a short toast with the branch and reason below, never text in the strip", async () => {
   const Action = StripAction as unknown as ComponentType<{
     threadId: string;
     environment: { id: string };
@@ -119,11 +119,26 @@ test("Ship it's failure is a short toast with the branch and reason below, never
     },
   );
 
-  fireEvent.click(await slot.findByTestId("sc-strip-ship"));
+  fireEvent.click(await slot.findByTestId("sc-strip-create-pr"));
   await waitFor(() =>
     expect(toasts).toEqual([
       {
-        message: "Couldn't ship",
+        message: "Couldn't create PR",
+        id: "sc-strip-ship:thr_a",
+        description: "scott/thr_a: Thread A failed",
+      },
+    ]),
+  );
+  fireEvent.click(await slot.findByTestId("sc-strip-ship-to-main"));
+  await waitFor(() =>
+    expect(toasts).toEqual([
+      {
+        message: "Couldn't create PR",
+        id: "sc-strip-ship:thr_a",
+        description: "scott/thr_a: Thread A failed",
+      },
+      {
+        message: "Couldn't ship to main",
         id: "sc-strip-ship:thr_a",
         description: "scott/thr_a: Thread A failed",
       },
@@ -137,7 +152,8 @@ test("Ship it's failure is a short toast with the branch and reason below, never
       <Action threadId="thr_b" environment={{ id: "env-1" }} segments={[]} />,
     ),
   );
-  await slot.findByTestId("sc-strip-ship");
+  await slot.findByTestId("sc-strip-create-pr");
+  await slot.findByTestId("sc-strip-ship-to-main");
   expect(slot.queryByText("Thread A failed")).toBeNull();
 });
 

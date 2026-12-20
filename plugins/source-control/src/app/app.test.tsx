@@ -1614,7 +1614,7 @@ test("Mark ready reports its retry even when GitHub's ready state unmounts the b
   );
 });
 
-test("Ship it on a pushed branch with no pull request asks the thread's agent to ship", async () => {
+test("Create PR and Ship to main on a pushed branch with no pull request ask the thread's agent", async () => {
   const row = boardB();
   if (row.state !== "checkout") throw new Error("fixture");
   row.forge = { read: { value: null, at: Date.now() }, problem: null };
@@ -1623,19 +1623,36 @@ test("Ship it on a pushed branch with no pull request asks the thread's agent to
   expect((await strip.summary.findByTestId("sc-strip")).getAttribute("aria-label")).toBe(
     "Pushed, no pull request · scott/forge-host · 3 uncommitted",
   );
-  const button = await strip.action.findByTestId("sc-strip-ship");
+  const createPr = await strip.action.findByTestId("sc-strip-create-pr");
+  const shipToMain = await strip.action.findByTestId("sc-strip-ship-to-main");
   expect(strip.action.queryByTestId("sc-strip-mark-ready")).toBeNull();
-  act(() => (button as HTMLButtonElement).click());
-  await waitFor(() => expect(strip.shipCalls).toEqual([{ threadId: "thread-a" }]));
+  act(() => (createPr as HTMLButtonElement).click());
+  await waitFor(() =>
+    expect(strip.shipCalls).toEqual([{ threadId: "thread-a", mode: "create-pr" }]),
+  );
   // What it came to is bb's toast, naming the branch, not text beside the button.
   await waitFor(() =>
     expect(toasts.at(-1)).toMatchObject({
       kind: "success",
-      message: "Asked the agent to ship it.",
+      message: "Asked the agent to create a PR.",
       options: { id: "sc-strip-ship:thread-a", description: "scott/forge-host" },
     }),
   );
-  expect(strip.action.queryByText("Asked the agent to ship it.")).toBeNull();
+  expect(strip.action.queryByText("Asked the agent to create a PR.")).toBeNull();
+  act(() => (shipToMain as HTMLButtonElement).click());
+  await waitFor(() =>
+    expect(strip.shipCalls).toEqual([
+      { threadId: "thread-a", mode: "create-pr" },
+      { threadId: "thread-a", mode: "ship-to-main" },
+    ]),
+  );
+  await waitFor(() =>
+    expect(toasts.at(-1)).toMatchObject({
+      kind: "success",
+      message: "Asked the agent to ship to main.",
+      options: { id: "sc-strip-ship:thread-a", description: "scott/forge-host" },
+    }),
+  );
 });
 
 /** A press the browser may not turn into a focus change, so a phone keeps the composer's keyboard up. */
@@ -1644,14 +1661,16 @@ function expectPressKeepsFocus(control: HTMLElement) {
   expect(fireEvent.mouseDown(control)).toBe(false);
 }
 
-test("pressing the strip's Ship it and Mark ready leaves focus in the composer", async () => {
+test("pressing the strip's Create PR, Ship to main, and Mark ready leaves focus in the composer", async () => {
   const row = boardB();
   if (row.state !== "checkout") throw new Error("fixture");
   row.forge = { read: { value: null, at: Date.now() }, problem: null };
   const pushed = renderStrip(row);
-  const ship = await pushed.action.findByTestId("sc-strip-ship");
-  expectPressKeepsFocus(ship);
-  act(() => (ship as HTMLButtonElement).click());
+  const createPr = await pushed.action.findByTestId("sc-strip-create-pr");
+  const shipToMain = await pushed.action.findByTestId("sc-strip-ship-to-main");
+  expectPressKeepsFocus(createPr);
+  expectPressKeepsFocus(shipToMain);
+  act(() => (shipToMain as HTMLButtonElement).click());
   await waitFor(() => expect(pushed.shipCalls).toHaveLength(1));
   cleanup();
   const draft = renderStrip(boardB());
@@ -1661,16 +1680,18 @@ test("pressing the strip's Ship it and Mark ready leaves focus in the composer",
   await waitFor(() => expect(draft.forgeCalls).toHaveLength(1));
 });
 
-test("the strip offers no Ship it before GitHub answers or once a pull request exists", async () => {
+test("the strip offers no Create PR or Ship to main before GitHub answers or once a pull request exists", async () => {
   const row = boardB();
   if (row.state !== "checkout") throw new Error("fixture");
   row.forge = { read: null, problem: null };
   const unread = renderStrip(row);
   await unread.summary.findByTestId("sc-strip");
-  expect(unread.action.queryByTestId("sc-strip-ship")).toBeNull();
+  expect(unread.action.queryByTestId("sc-strip-create-pr")).toBeNull();
+  expect(unread.action.queryByTestId("sc-strip-ship-to-main")).toBeNull();
   const drafted = renderStrip(boardB());
   await drafted.action.findByTestId("sc-strip-mark-ready");
-  expect(drafted.action.queryByTestId("sc-strip-ship")).toBeNull();
+  expect(drafted.action.queryByTestId("sc-strip-create-pr")).toBeNull();
+  expect(drafted.action.queryByTestId("sc-strip-ship-to-main")).toBeNull();
 });
 
 test("the strip hides for a thread with no Change of its own", async () => {

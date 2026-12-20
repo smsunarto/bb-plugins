@@ -343,7 +343,7 @@ export const vcsActionSchema = z.discriminatedUnion("kind", [
   /**
    * Points the branch, and any branch a push takes along with it, at the
    * branch of its own name on its push remote, before an agent publishes it
-   * (Create PR, Ship it). A fork's default branch keeps its upstream and
+   * (Create PR, Ship to main). A fork's default branch keeps its upstream and
    * gets `branch.<b>.pushRemote` instead.
    */
   z.object({ kind: z.literal("track"), branch: branchNameSchema }).strict(),

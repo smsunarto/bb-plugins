@@ -99,15 +99,31 @@ function renderThread(thread: ThreadChange, attributes: Record<string, string> =
   return { slot, shipped };
 }
 
-test("a hand-written directive shows the thread's own Change and ships its unpushed branch", async () => {
+test("a hand-written directive shows the thread's own Change with Create PR and Ship to main", async () => {
   const { slot, shipped } = renderThread(row(workspace({ uncommitted: files(3) })));
   const card = await slot.findByTestId("sc-card");
   expect(card.getAttribute("data-key")).toBe(KEY);
   // The checkout's uncommitted files may be another thread's: a thread with commits is not shown them.
   expect(card.textContent).not.toContain("uncommitted");
-  slot.getByTestId("sc-card-ship").click();
-  await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a" }]));
-  expect(await slot.findByText("Asked the agent to ship it.")).toBeTruthy();
+  slot.getByTestId("sc-card-create-pr").click();
+  await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", mode: "create-pr" }]));
+  expect(await slot.findByText("Asked the agent to create a PR.")).toBeTruthy();
+  slot.getByTestId("sc-card-ship-to-main").click();
+  await waitFor(() =>
+    expect(shipped).toEqual([
+      { threadId: "thread-a", mode: "create-pr" },
+      { threadId: "thread-a", mode: "ship-to-main" },
+    ]),
+  );
+  expect(await slot.findByText("Asked the agent to ship to main.")).toBeTruthy();
+});
+
+test("Create PR waits for GitHub to confirm there is no PR", async () => {
+  const thread = row(workspace());
+  thread.forge = { read: null, problem: null };
+  const { slot } = renderThread(thread);
+  expect(await slot.findByTestId("sc-card-ship-to-main")).toBeTruthy();
+  expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
 });
 
 test("uncommitted work with no branch of the thread's own shows no card", async () => {
@@ -115,7 +131,8 @@ test("uncommitted work with no branch of the thread's own shows no card", async 
   const hidden = await slot.findByTestId("sc-card-hidden");
   expect(hidden.textContent).toBe("");
   expect(slot.queryByTestId("sc-card")).toBeNull();
-  expect(slot.queryByTestId("sc-card-ship")).toBeNull();
+  expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  expect(slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
 });
 
 test("a checked-out branch with no commits of its own, such as main, shows no card", async () => {
@@ -133,7 +150,7 @@ test("a checked-out branch with no commits of its own, such as main, shows no ca
   expect(slot.queryByTestId("sc-card")).toBeNull();
 });
 
-test("work already pushed with an open pull request offers no Ship it, whatever else is uncommitted", async () => {
+test("work already pushed with an open pull request offers no Create PR or Ship to main, whatever else is uncommitted", async () => {
   const pushed = branch({
     remote: { ref: `origin/${BRANCH}`, name: BRANCH },
     status: "pushed",
@@ -169,8 +186,41 @@ test("work already pushed with an open pull request offers no Ship it, whatever 
   expect(canShip(summarize(thread)!)).toBe(false);
   const { slot } = renderThread(thread);
   const card = await slot.findByTestId("sc-card");
-  expect(slot.queryByTestId("sc-card-ship")).toBeNull();
+  expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  expect(slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
   expect(card.textContent).not.toContain("uncommitted");
+});
+
+test("an open pull request with unpushed commits offers Ship to main without Create PR", async () => {
+  const ahead = branch({
+    remote: { ref: `origin/${BRANCH}`, name: BRANCH },
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+  });
+  const open = {
+    number: 482,
+    url: "https://github.com/smsunarto/bb-plugins/pull/482",
+    title: "Move gh to the host",
+    state: "open",
+    isDraft: false,
+    headRefOid: "c0ffee1",
+    baseRef: "main",
+    reviewDecision: null,
+    mergeable: "mergeable",
+    approvals: 0,
+    additions: 4,
+    deletions: 1,
+    changedFiles: 1,
+    commits: 1,
+    checks: { passed: 1, failed: 0, pending: 0 },
+  };
+  const thread = row(workspace({ stacks: [{ key: BRANCH, branches: [ahead] }] }), true, open);
+  const { slot, shipped } = renderThread(thread);
+  await slot.findByTestId("sc-card");
+  expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  slot.getByTestId("sc-card-ship-to-main").click();
+  await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", mode: "ship-to-main" }]));
 });
 
 test("a directive written where nothing changed is one quiet line, not a card", async () => {
@@ -178,7 +228,8 @@ test("a directive written where nothing changed is one quiet line, not a card", 
   expect((await clean.slot.findByTestId("sc-card-clean")).textContent).toContain(
     "Nothing left to ship",
   );
-  expect(clean.slot.queryByTestId("sc-card-ship")).toBeNull();
+  expect(clean.slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  expect(clean.slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
   cleanup();
   const none = renderThread({ state: "none", reason: "No environment." });
   expect(await none.slot.findByTestId("sc-card-none")).toBeTruthy();
@@ -203,8 +254,9 @@ test("a hand-written pull request, by reference or URL, shows that Change wherev
   ]) {
     const { slot } = renderThread(thread, { pr });
     expect((await slot.findByTestId("sc-card")).getAttribute("data-key")).toBe(KEY);
-    // Another checkout's work: this thread's uncommitted files and Ship it are not its.
-    expect(slot.queryByTestId("sc-card-ship")).toBeNull();
+    // Another checkout's work: this thread's uncommitted files and ship actions are not its.
+    expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
+    expect(slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
     cleanup();
   }
   const missing = renderThread(thread, { pr: "smsunarto/bb-plugins#9" });
@@ -218,8 +270,10 @@ test("the share tool's keyed card ships the thread's own Change, and not another
   const thread = row(workspace({ uncommitted: files(2) }));
   const own = renderThread(thread, { key: encodeURIComponent(KEY), revision: "c0ffee1" });
   expect((await own.slot.findByTestId("sc-card")).getAttribute("data-key")).toBe(KEY);
-  (await own.slot.findByTestId("sc-card-ship")).click();
-  await waitFor(() => expect(own.shipped).toEqual([{ threadId: "thread-a" }]));
+  (await own.slot.findByTestId("sc-card-ship-to-main")).click();
+  await waitFor(() =>
+    expect(own.shipped).toEqual([{ threadId: "thread-a", mode: "ship-to-main" }]),
+  );
   cleanup();
   // A Change this thread shares but whose branch is not its own: nothing of this checkout's to ship.
   const other = renderThread(row(workspace({ uncommitted: files(2) }), false), {
@@ -227,5 +281,6 @@ test("the share tool's keyed card ships the thread's own Change, and not another
     revision: "c0ffee1",
   });
   await other.slot.findByTestId("sc-card");
-  expect(other.slot.queryByTestId("sc-card-ship")).toBeNull();
+  expect(other.slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  expect(other.slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
 });

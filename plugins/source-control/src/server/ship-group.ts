@@ -4,7 +4,7 @@
  * (`src/server/rpc/ship-group-prompt.ts`, `instructions/ship-group.md`).
  * Merge all is not this: the card merges each pull request itself.
  *
- * Ship it on a thread's own card is the same message for one thread's work,
+ * Ship to main on a thread's own card is the same message for one thread's work,
  * committed or not, read from its row rather than named by the card. It also
  * asks the agent to settle the thread once the work has merged; Ship all does not.
  */
@@ -16,7 +16,7 @@ import {
   type CheckoutTarget,
   type CheckoutWork,
 } from "../core/checkout-work.ts";
-import { summarize } from "../core/status.ts";
+import { summarize, type ShipMode } from "../core/status.ts";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { GroupEntry } from "../core/directive.ts";
 import type { TrackOwnName } from "./publish.ts";
@@ -100,7 +100,7 @@ async function prepare(
   }
   if (detail?.state === "change" && detail.row.number !== null) return null;
   const name = detail?.state === "change" ? detail.row.branch : entry.key;
-  return `${name}: no checkout of this thread's has this branch, so bb can't make sure a push publishes it under its own name. Ship it from the thread that works on it.`;
+  return `${name}: no checkout of this thread's has this branch, so bb can't make sure a push publishes it under its own name. Publish from the thread that works on it.`;
 }
 
 export function createShipGroup(deps: {
@@ -139,6 +139,7 @@ export function shipThreadPrompt(
   row: Extract<ThreadChange, { state: "checkout" }>,
   /** The card's target, when it names a checkout or branch other than the thread's own. */
   at: CheckoutTarget | null = null,
+  mode: ShipMode = "ship-to-main",
 ): string {
   const summary = summarize(row);
   const pr = summary?.pullRequest ?? null;
@@ -149,7 +150,8 @@ export function shipThreadPrompt(
     ...(pr ? { pullRequest: pr.url } : {}),
     uncommittedFiles: summary?.uncommitted ?? null,
   };
-  return files.read("ship-thread", {
+  const template = mode === "create-pr" ? "create-pr-thread" : "ship-thread";
+  return files.read(template, {
     state: JSON.stringify(state, null, 2),
     card: at ? checkoutDirective(at) : "::source-control",
   });
@@ -164,6 +166,7 @@ export function createShipThread(deps: {
   return async function shipThread(
     threadId: string,
     at?: string,
+    mode: ShipMode = "ship-to-main",
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     const target = at === undefined ? null : parseCheckoutWorkKey(at);
     // A card ships only through the thread it is in.
@@ -187,7 +190,7 @@ export function createShipThread(deps: {
       await deps.bb.sdk.threads.send({
         threadId,
         mode: "queue-if-active",
-        input: [{ type: "text", text: shipThreadPrompt(row, target), mentions: [] }],
+        input: [{ type: "text", text: shipThreadPrompt(row, target, mode), mentions: [] }],
       });
       return { ok: true };
     } catch (error) {

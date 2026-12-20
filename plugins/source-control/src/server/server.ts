@@ -217,7 +217,7 @@ function publishHandlers(
 ) {
   return {
     shipGroup: ({ threadId, changes }) => shipGroup(threadId, changes),
-    shipThread: ({ threadId, at }) => shipThread(threadId, at),
+    shipThread: ({ threadId, at, mode }) => shipThread(threadId, at, mode),
     createPullRequest: ({ threadId, branch, head }) => publish.create(threadId, branch, head),
     publishRequests: async ({ threadId }) => ({ requests: await publish.requests(threadId) }),
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
@@ -715,7 +715,7 @@ function registerShipAndSupport(
   deps: SourceControlDeps,
   disposed: () => boolean,
 ) {
-  // Before an agent may push: Create PR, Ship it and Ship all point the branch at its own name.
+  // Before an agent may push: Create PR, Ship to main and Ship all point the branch at its own name.
   const track = createTrackOwnName({
     host: checkoutCalls(host),
     actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,

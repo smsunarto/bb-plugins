@@ -88,9 +88,19 @@ test("a checkout named by path shows its unpushed branch, where it is, and ships
   // The host and folder show; the full path is on hover.
   expect(card.textContent).toContain(`dev-pc · ${PATH.split("/").at(-1)}`);
   expect(card.querySelector(`[title="dev-pc:${PATH}"]`)).toBeTruthy();
-  slot.getByTestId("sc-card-ship").click();
-  await waitFor(() => expect(shipped).toEqual([{ threadId: "thread-a", at: key }]));
-  expect(await slot.findByText("Asked the agent to ship it.")).toBeTruthy();
+  slot.getByTestId("sc-card-create-pr").click();
+  await waitFor(() =>
+    expect(shipped).toEqual([{ threadId: "thread-a", at: key, mode: "create-pr" }]),
+  );
+  expect(await slot.findByText("Asked the agent to create a PR.")).toBeTruthy();
+  slot.getByTestId("sc-card-ship-to-main").click();
+  await waitFor(() =>
+    expect(shipped).toEqual([
+      { threadId: "thread-a", at: key, mode: "create-pr" },
+      { threadId: "thread-a", at: key, mode: "ship-to-main" },
+    ]),
+  );
+  expect(await slot.findByText("Asked the agent to ship to main.")).toBeTruthy();
 });
 
 test("the branch card opens the branch's review beside the thread, with the Change card's button", async () => {
@@ -98,7 +108,8 @@ test("the branch card opens the branch's review beside the thread, with the Chan
   const card = await slot.findByTestId("sc-card-branch");
   const open = slot.getByTestId("sc-open-review");
   expect(card.contains(open)).toBe(true);
-  expect(card.contains(slot.getByTestId("sc-card-ship"))).toBe(true);
+  expect(card.contains(slot.getByTestId("sc-card-create-pr"))).toBe(true);
+  expect(card.contains(slot.getByTestId("sc-card-ship-to-main"))).toBe(true);
   expect(open.textContent).toBe("Open review");
   open.click();
   expect(slot.inspection.experimental_panelCalls).toEqual([
@@ -126,7 +137,8 @@ test("a pushed branch with no ship left still opens its review", async () => {
   answer.row.local.read!.value.github = null;
   const { slot } = render({ path: PATH }, answer, { openTab: () => true });
   await slot.findByTestId("sc-card-branch");
-  expect(slot.queryByTestId("sc-card-ship")).toBeNull();
+  expect(slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  expect(slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
   const open = slot.getByTestId("sc-open-review");
   expect(open.textContent).toBe("Open review");
   open.click();
@@ -142,7 +154,8 @@ test("a named checkout with only uncommitted files shows no card; with nothing, 
     work(none, { uncommitted: [{ path: ".zshrc", kind: "modified" }] }),
   );
   expect((await dirty.slot.findByTestId("sc-card-hidden")).textContent).toBe("");
-  expect(dirty.slot.queryByTestId("sc-card-ship")).toBeNull();
+  expect(dirty.slot.queryByTestId("sc-card-create-pr")).toBeNull();
+  expect(dirty.slot.queryByTestId("sc-card-ship-to-main")).toBeNull();
   expect(dirty.asked).toContain(
     checkoutWorkKey({ threadId: "thread-a", path: PATH, branch: BRANCH }),
   );

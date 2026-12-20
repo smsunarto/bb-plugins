@@ -381,9 +381,12 @@ export function headerLabel(summary: ChangeSummary): string {
 
 // ── Primary action ─────────────────────────────────────────────────────
 
+export const shipModeSchema = z.enum(["create-pr", "ship-to-main"]);
+export type ShipMode = z.infer<typeof shipModeSchema>;
+
 export type PrimaryAction =
   | { kind: "push"; label: "Push" }
-  | { kind: "ship"; label: "Ship it" }
+  | { kind: "ship"; label: "Create PR" }
   | { kind: "markReady"; label: "Mark ready" }
   | { kind: "merge"; label: "Merge" }
   | null;
@@ -404,7 +407,7 @@ export function primaryAction(summary: ChangeSummary): PrimaryAction {
   if (pr?.state === "merged" || pr?.state === "closed" || summary.conflicted) return null;
   if (conflictsWithBase(pr)) return null;
   if (unpushed(summary.branch) && summary.onGitHub) return { kind: "push", label: "Push" };
-  if (canOpenPullRequest(summary)) return { kind: "ship", label: "Ship it" };
+  if (canOpenPullRequest(summary)) return { kind: "ship", label: "Create PR" };
   if (pr?.isDraft) return { kind: "markReady", label: "Mark ready" };
   if (readyToMerge(pr)) return { kind: "merge", label: "Merge" };
   return null;
@@ -432,6 +435,11 @@ export function canShip(summary: ChangeSummary): boolean {
   // Pushed, and GitHub answered that it has no pull request: the agent opens one.
   const pushed = branch.status === "pushed" || branch.status === "behind";
   return pr === null && summary.onGitHub && pushed && branch.head !== null;
+}
+
+/** Whether Create PR applies on a card: work to ship, on GitHub, and no pull request yet. */
+export function canCreatePr(summary: ChangeSummary): boolean {
+  return canShip(summary) && summary.onGitHub && summary.pullRequest === null;
 }
 
 // ── Sort key ───────────────────────────────────────────────────────────

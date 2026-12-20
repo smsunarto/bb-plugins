@@ -3,9 +3,9 @@
  * workaround:source-control/strip-action-margin
  * The composer strip's actions in bb's own row layout (BBP-379). bb draws each
  * segment's action as a direct child of one flex row; its pull request action
- * (Merge) pushes itself right with an auto margin, and so does Ship it. This
+ * (Merge) pushes itself right with an auto margin, and so does Ship to main. This
  * renders the real strip, places it in a copy of bb 0.52.0's row markup beside
- * bb's Merge wrapper, and measures it in Chromium: Ship it sits beside Merge at
+ * bb's Merge wrapper, and measures it in Chromium: Ship to main sits beside Merge at
  * bb's own spacing, before and after a press, at both pointer types, and at
  * Merge's height. Without composer-strip.css the two margins split the row and
  * the gap check fails.
@@ -105,7 +105,7 @@ const options = {
 };
 const props: Props = { threadId: "thr_a", environment: { id: "env-1" }, segments: SEGMENTS };
 
-/** The strip's summary and action markup, before Ship it is pressed and after it failed. */
+/** The strip's summary and action markup, before Ship to main is pressed and after it failed. */
 async function strip(): Promise<{ summary: string; idle: string; failed: string }> {
   const summarySlot = renderSlot(
     { component: StripSummary as unknown as ComponentType<Props> },
@@ -119,10 +119,10 @@ async function strip(): Promise<{ summary: string; idle: string; failed: string 
     props,
     options,
   );
-  const ship = await actionSlot.findByTestId("sc-strip-ship");
+  const ship = await actionSlot.findByTestId("sc-strip-ship-to-main");
   const idle = actionSlot.container.innerHTML;
   fireEvent.click(ship);
-  await waitFor(() => expect(toasts).toContain("Couldn't ship"));
+  await waitFor(() => expect(toasts).toContain("Couldn't ship to main"));
   await act(async () => {
     await new Promise((done) => setTimeout(done, 20));
   });
@@ -200,10 +200,12 @@ afterAll(async () => {
 type Layout = {
   gap: number;
   inset: number;
+  createPrHeight: number;
   shipHeight: number;
   mergeHeight: number;
   overflow: number;
-  /** How tall a strip of Ship it's center takes a tap, after clipping. */
+  /** How tall a strip of each button's center takes a tap, after clipping. */
+  createPrHit: number;
   shipHit: number;
 };
 
@@ -226,27 +228,31 @@ async function measure(action: string, width: number, touch: boolean): Promise<L
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
       const row = document.getElementById("row")!;
       const merge = box("#merge-group");
-      const ship = box('[data-testid="sc-strip-ship"]');
+      const createPr = box('[data-testid="sc-strip-create-pr"]');
+      const ship = box('[data-testid="sc-strip-ship-to-main"]');
+      const hitHeight = (selector: string, rect: DOMRect) => {
+        const el = document.querySelector(selector)!;
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const hits = (dy: number) => {
+          const target = document.elementFromPoint(x, y + dy);
+          return target !== null && el.contains(target);
+        };
+        let up = 0;
+        let down = 0;
+        while (up < 40 && hits(-(up + 1))) up++;
+        while (down < 40 && hits(down + 1)) down++;
+        return up + down + 1;
+      };
       return {
-        gap: Math.round(ship.left - merge.right),
+        gap: Math.round(createPr.left - merge.right),
         inset: Math.round(box("#row").right - ship.right),
+        createPrHeight: Math.round(createPr.height),
         shipHeight: Math.round(ship.height),
         mergeHeight: Math.round(merge.height),
         overflow: row.scrollWidth - row.clientWidth,
-        shipHit: (() => {
-          const el = document.querySelector('[data-testid="sc-strip-ship"]')!;
-          const x = ship.left + ship.width / 2;
-          const y = ship.top + ship.height / 2;
-          const hits = (dy: number) => {
-            const target = document.elementFromPoint(x, y + dy);
-            return target !== null && el.contains(target);
-          };
-          let up = 0;
-          let down = 0;
-          while (up < 40 && hits(-(up + 1))) up++;
-          while (down < 40 && hits(down + 1)) down++;
-          return up + down + 1;
-        })(),
+        createPrHit: hitHeight('[data-testid="sc-strip-create-pr"]', createPr),
+        shipHit: hitHeight('[data-testid="sc-strip-ship-to-main"]', ship),
       };
     });
   } finally {
@@ -263,20 +269,24 @@ for (const [name, width, touch] of [
   ["a 728px thread column, mouse", 728, false],
   ["a 390px phone, touch", 390, true],
 ] as const)
-  test(`Ship it sits beside bb's Merge at bb's spacing and height, before and after a failed press, on ${name}`, async () => {
+  test(`Create PR and Ship to main sit beside bb's Merge at bb's spacing and height, before and after a failed press, on ${name}`, async () => {
     expect(markup.failed).not.toContain("The thread is busy");
     for (const action of [markup.idle, markup.failed]) {
       const layout = await measure(action, width, touch);
-      const { shipHit, ...box } = layout;
+      const { createPrHit, shipHit, ...box } = layout;
       expect(box).toEqual({
         gap: BESIDE_MERGE,
         inset: ROW_INSET,
+        createPrHeight: layout.mergeHeight,
         shipHeight: layout.mergeHeight,
         mergeHeight: layout.mergeHeight,
         overflow: 0,
       });
       // Under a finger, Apple's 44px minimum, whole after bb's card clips.
-      if (touch) expect(shipHit).toBeGreaterThanOrEqual(44);
+      if (touch) {
+        expect(createPrHit).toBeGreaterThanOrEqual(44);
+        expect(shipHit).toBeGreaterThanOrEqual(44);
+      }
     }
   });
 

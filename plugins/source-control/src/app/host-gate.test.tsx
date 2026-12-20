@@ -24,7 +24,7 @@ const SAMPLES: { [K in VcsAction["kind"]]: Extract<VcsAction, { kind: K }> } = {
 test("every write the host runs is behind the gate", () => {
   const kinds = vcsActionSchema.options.map((option) => option.shape.kind.value);
   expect(kinds.toSorted()).toEqual(Object.keys(SAMPLES).toSorted());
-  // `track` runs only inside Create PR and Ship it, which the gate covers.
+  // `track` runs only inside Create PR and Ship to main, which the gate covers.
   for (const kind of kinds) if (kind !== "track") expect(HOST_BOUND).toHaveProperty(kind);
   expect(HOST_BOUND).toHaveProperty("createPullRequest");
   expect(offlineReason("studio-mac")).toBe(

@@ -297,7 +297,7 @@ function ReadyCard({
   offline: boolean;
   /** On a grouped card, whose Merge all merges it. */
   grouped: boolean;
-  /** On a thread's own card: Ship it. */
+  /** On a thread's own card: Create PR and Ship to main. */
   thread: ThreadShip | null;
 }) {
   const key = detail.row.key;

@@ -111,6 +111,8 @@ export function createCheckoutWork(deps: {
           row.key,
           row.local.read?.value ?? null,
           row.local.problem,
+          // An unanswered lookup and a confirmed absence enable different card actions.
+          row.forge.read !== null,
           row.forge.read?.value ?? null,
           row.forge.problem,
           reviewable,
@@ -195,7 +197,7 @@ export function createCheckoutWork(deps: {
         if (target?.threadId === threadId) announce(key, target);
       }
     },
-    /** The thread's turn ended, as after Ship it: the cards on screen for it read again at once. */
+    /** The thread's turn ended, as after Ship to main: the cards on screen for it read again at once. */
     turnEnded: (threadId: string) =>
       Effect.forEach(
         [...watching.keys()].filter((key) => parseCheckoutWorkKey(key)?.threadId === threadId),
