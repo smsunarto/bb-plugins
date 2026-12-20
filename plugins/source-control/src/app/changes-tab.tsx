@@ -15,6 +15,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   describeProblem,
+  folderName,
   forgeIsBehind,
   readAgo,
   tabView,
@@ -41,6 +42,7 @@ import {
 import { FindingsCard } from "./findings-card.tsx";
 import { PullRequestLink } from "./open-pull-request.tsx";
 import { OpenReviewButton } from "./open-review-button.tsx";
+import { CopyValue } from "./copy-value.tsx";
 import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
@@ -776,19 +778,24 @@ function headerNote(
 function LocalLine({
   threadId,
   name,
+  workspace,
   pr,
   branch,
   uncommitted,
 }: {
   threadId: string;
   name: string | null;
+  workspace: WorkspaceValue;
   pr: ForgeValue | undefined;
   branch: Branch | null;
   uncommitted: number;
 }) {
+  const repo = workspace.github
+    ? `${workspace.github.repo.owner}/${workspace.github.repo.name}`
+    : folderName(workspace.commonDir.replace(/[\\/]\.git$/, ""));
   return (
     <span
-      className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs leading-4 @2xl:col-span-2"
+      className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap text-xs leading-4 text-muted-foreground tabular-nums @2xl:col-span-2"
       data-testid="sc-local-line"
     >
       {/* With no pull request the title is the branch: the line does not repeat it. */}
@@ -809,6 +816,7 @@ function LocalLine({
           <span className="min-w-0 truncate font-mono text-muted-foreground" title={name}>
             {name}
           </span>
+          <CopyValue value={name} kind="branch name" />
           <span className="shrink-0 whitespace-nowrap text-muted-foreground">
             ·{" "}
             <PullRequestLink
@@ -823,7 +831,14 @@ function LocalLine({
           </span>
         </span>
       ) : (
-        <span className="whitespace-nowrap text-muted-foreground">{headerCounts(pr, branch)}</span>
+        <>
+          <span className="flex max-w-1/2 min-w-0 items-center gap-1.5" title={repo}>
+            <Icon name="Folder" className="size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">{repo}</span>
+          </span>
+          <span aria-hidden>·</span>
+          <span>{headerCounts(pr, branch)}</span>
+        </>
       )}
       {pr ? (
         <>
@@ -831,9 +846,7 @@ function LocalLine({
           <span className="font-mono text-destructive-text">−{pr.deletions}</span>
         </>
       ) : null}
-      {!pr && uncommitted > 0 ? (
-        <span className="whitespace-nowrap text-muted-foreground">{uncommitted} uncommitted</span>
-      ) : null}
+      {!pr && uncommitted > 0 ? <span>· {uncommitted} uncommitted</span> : null}
     </span>
   );
 }
@@ -904,7 +917,7 @@ function HeaderActions({
   const pulls = target !== null && (!row.readOnly || target.behind > 0);
   if (!pr && !reviewKey && !pulls) return null;
   return (
-    <div className="order-last flex min-w-0 items-center gap-1.5 @2xl:order-none @2xl:max-w-96">
+    <div className="order-last flex min-w-0 flex-wrap items-center gap-1.5 @2xl:order-none @2xl:max-w-96">
       {reviewKey ? (
         <OpenReviewButton
           threadId={threadId}
@@ -947,6 +960,21 @@ function HeaderStatus({ row }: { row: CheckoutChange }) {
   );
 }
 
+function ChangeName({ pr, branch }: { pr: ForgeValue | undefined; branch: string | null }) {
+  return (
+    <>
+      <span
+        className="min-w-0 truncate text-[16px] leading-6 font-semibold text-foreground"
+        data-testid="sc-title"
+        title={pr?.title ?? branch ?? undefined}
+      >
+        {pr ? pr.title : branch ? <span translate="no">{branch}</span> : "No branch"}
+      </span>
+      {branch && !pr ? <CopyValue value={branch} kind="branch name" /> : null}
+    </>
+  );
+}
+
 /** The thread's own Change, as board B heads it: state, title, and Pull, then branch, number, commits and size. */
 function ThisThread({
   threadId,
@@ -986,18 +1014,11 @@ function ThisThread({
       <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-1.5 @2xl:grid-cols-[minmax(0,1fr)_auto]">
         <div className="flex min-w-0 items-center gap-2">
           <PullRequestChip forge={pr} onGitHub={onGitHub} draft={draft} />
-          <span
-            // One line, ending in an ellipsis; the title attribute holds the full name.
-            className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
-            data-testid="sc-title"
-            title={pr ? pr.title : (name ?? undefined)}
-          >
-            {pr ? pr.title : name ? <span translate="no">{name}</span> : "No branch"}
-          </span>
+          <ChangeName pr={pr} branch={name} />
           {/* The title can shorten while the snapshot is visible without moving the actions. */}
           {readState ? (
             <span
-              className="shrink-0 whitespace-nowrap text-xs leading-4 text-muted-foreground"
+              className="ms-auto shrink-0 whitespace-nowrap text-xs leading-4 text-muted-foreground"
               data-testid="sc-read-state"
             >
               {readState}
@@ -1015,6 +1036,7 @@ function ThisThread({
         <LocalLine
           threadId={threadId}
           name={name}
+          workspace={workspace}
           pr={pr}
           branch={branch}
           uncommitted={uncommitted}

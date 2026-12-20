@@ -12,7 +12,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { SVGSpriteSheet, getSingularPatch } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, useRef, type ReactNode } from "react";
 import {
   describeProblem,
   type FileChange,
@@ -25,7 +25,9 @@ import { guardCodeSwipe } from "./code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
-import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { DIFF_WRAP, useWidth } from "./page/hooks.ts";
+import { CopyValue } from "./copy-value.tsx";
+import { Chevron } from "./page/icons.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 
@@ -75,7 +77,7 @@ export function FileStatus({ kind }: { kind: ChangeKind }) {
 export function FileName({ path }: { path: string }) {
   const separator = path.lastIndexOf("/");
   return (
-    <span className="flex min-w-0 flex-1 items-baseline">
+    <span className="flex min-w-0 flex-1 items-baseline" title={path}>
       {/*
        * The directory gives way before the filename does. No `direction: rtl`:
        * it reorders leading punctuation, so `.bb/` renders as `bb./`.
@@ -92,9 +94,6 @@ export function FileName({ path }: { path: string }) {
   );
 }
 
-const ROW =
-  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 ps-3 pe-3 max-md:pointer-coarse:h-11 text-start text-xs leading-4 -outline-offset-2 transition-colors duration-150 hover:bg-surface-raised aria-expanded:bg-surface-raised motion-reduce:transition-none";
-
 /** One file. Memoized on its change object, so opening one row redraws only two. */
 const FileRow = memo(function FileRow({
   change,
@@ -108,16 +107,35 @@ const FileRow = memo(function FileRow({
   onToggle: (path: string) => void;
 }) {
   return (
-    <button
-      type="button"
-      title={change.path}
-      aria-expanded={open}
-      className={cx(ROW, !first && "border-t border-border-hairline")}
-      onClick={() => onToggle(change.path)}
+    <div
+      className={cx(
+        "group/file flex min-w-0 items-center gap-1 pe-1.5 hover:bg-state-hover",
+        !first && "border-t border-border-hairline",
+        open && "bg-surface-raised",
+      )}
     >
-      <FileName path={change.path} />
-      <FileStatus kind={change.kind} />
-    </button>
+      <button
+        type="button"
+        title={change.path}
+        aria-expanded={open}
+        className="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent ps-3 text-start text-[13px] leading-4 focus-visible:-outline-offset-2 max-md:h-11 pointer-coarse:h-11"
+        onClick={() => onToggle(change.path)}
+      >
+        <Chevron
+          className={cx(
+            "shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+            !open && "-rotate-90",
+          )}
+        />
+        <FileStatus kind={change.kind} />
+        <FileName path={change.path} />
+      </button>
+      <CopyValue
+        value={change.path}
+        kind="file path"
+        className="pointer-fine:opacity-0 pointer-fine:group-hover/file:opacity-100 pointer-fine:focus-visible:opacity-100"
+      />
+    </div>
   );
 });
 
@@ -242,7 +260,8 @@ function tooLarge(partial: boolean): string {
  */
 export const FileDiffCard = memo(function FileDiffCard({ file }: { file: FilePatch }) {
   const { mode, name } = useCodeTheme();
-  const compact = useIsCompactViewport();
+  const container = useRef<HTMLDivElement>(null);
+  const compact = useWidth(container) < DIFF_WRAP;
   const parsed = useMemo(() => parsePatch(file.patch), [file.patch]);
   const options = useMemo(
     () => ({
@@ -272,14 +291,16 @@ export const FileDiffCard = memo(function FileDiffCard({ file }: { file: FilePat
       // workaround:source-control/shadow-code-sidebar-swipe begin
       ref={guardCodeSwipe}
       // workaround:source-control/shadow-code-sidebar-swipe end
-      className="min-w-0 border-t border-border-hairline [--diffs-font-family:var(--font-mono,ui-monospace,monospace)] [--diffs-font-size:11px] [--diffs-line-height:20px]"
+      className="min-w-0 border-t border-border-hairline [--diffs-font-family:var(--font-mono,ui-monospace,monospace)] [--diffs-font-size:12px] [--diffs-line-height:20px]"
     >
       {file.truncated ? (
         <p className="m-0 border-b border-border-hairline px-3 py-1 text-[11px] leading-4 text-warning">
           {tooLarge(true)}
         </p>
       ) : null}
-      <FileDiff key={parsed.cacheKey} fileDiff={parsed} options={options} />
+      <div ref={container} className="min-w-0">
+        <FileDiff key={parsed.cacheKey} fileDiff={parsed} options={options} />
+      </div>
     </div>
   );
 });

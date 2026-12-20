@@ -4,7 +4,7 @@
  * read from a checkout; a Change read only from GitHub links to the commit
  * there instead.
  */
-import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { UrlLink, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { memo, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { describeProblem, type Commit } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
@@ -12,6 +12,7 @@ import type { ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
+import { CopyValue } from "../copy-value.tsx";
 import { RelativeAge } from "../ui.tsx";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
@@ -19,6 +20,9 @@ import { ReviewScroller } from "./review-bar.tsx";
 import { scrollParent } from "./use-window.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Card } from "@bb-plugins/ui/card";
+import { Icon } from "@bb-plugins/ui/icon";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
 
 /**
  * A commit's own changes as a revision: its parent to itself. The host reads
@@ -40,60 +44,63 @@ const CommitRow = memo(function CommitRow({
   onSelect: (commitId: string) => void;
 }) {
   return (
-    <li className="min-w-0">
+    <li
+      className={cx(
+        "group/commit flex min-w-0 items-center gap-1 pe-2",
+        selected ? "bg-state-active" : "hover:bg-state-hover",
+      )}
+    >
       <button
         type="button"
         data-testid="sc-commit"
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelect(commit.id)}
         title={commit.subject || "No commit message"}
-        className={cx(
-          "group relative flex w-full min-w-0 max-md:pointer-coarse:min-h-11 cursor-pointer items-stretch border-0 text-start text-[13px] leading-5 focus-visible:-outline-offset-2",
-          // The theme's selection fill: the recessed card's raised hover alone barely shows the pick.
-          selected ? "bg-state-active" : "bg-transparent hover:bg-surface-raised",
-        )}
+        className="flex min-w-0 flex-1 cursor-pointer items-stretch border-0 bg-transparent text-start text-[13px] leading-5 focus-visible:-outline-offset-2"
       >
-        {selected ? (
-          <span
-            aria-hidden
-            className="absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-(--info)"
-          />
-        ) : null}
         <Rail tone={commit.conflicted ? "conflicted" : "remote"} diamond={false} />
         <span
           className={cx(
-            "flex min-w-0 flex-1 items-center gap-2 py-2 pe-3",
+            "flex min-w-0 flex-1 flex-col gap-1 py-2.5 pe-2",
             !last && "border-b border-solid border-border-hairline",
           )}
         >
           <span
             className={cx(
-              "min-w-0 flex-1 truncate text-foreground",
+              "min-w-0 truncate text-foreground",
               selected ? "font-semibold" : "font-medium",
               !commit.subject && "font-normal text-muted-foreground italic",
             )}
           >
             {commit.subject || "No commit message"}
           </span>
-          <span
-            className={cx(
-              "shrink-0 font-mono text-[11px]",
-              selected ? "text-muted-foreground" : "text-(--tertiary-foreground)",
-            )}
-          >
-            {shortId(commit.id)}
+          <span className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground tabular-nums">
+            <span className="shrink-0 font-mono" title={commit.id} translate="no">
+              {shortId(commit.id)}
+            </span>
+            {commit.createdAt ? (
+              <>
+                <span aria-hidden>·</span>
+                <time
+                  dateTime={commit.createdAt}
+                  title={absoluteTime(commit.createdAt)}
+                  className="shrink-0"
+                >
+                  <RelativeAge render={(now) => shortAge(commit.createdAt!, now)} />
+                </time>
+              </>
+            ) : null}
+            {commit.conflicted ? (
+              <span className="min-w-0 truncate text-destructive-text">Conflicted</span>
+            ) : null}
           </span>
-          {commit.createdAt ? (
-            <time
-              dateTime={commit.createdAt}
-              title={absoluteTime(commit.createdAt)}
-              className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
-            >
-              <RelativeAge render={(now) => shortAge(commit.createdAt!, now)} />
-            </time>
-          ) : null}
         </span>
       </button>
+      <CopyValue
+        kind="commit hash"
+        value={commit.id}
+        className="pointer-fine:opacity-0 pointer-fine:group-hover/commit:opacity-100 pointer-fine:focus-visible:opacity-100"
+      />
     </li>
   );
 });
@@ -152,19 +159,58 @@ function CommitList({
 
 function OnGitHub({ url, commit }: { url: string | null; commit: string }) {
   return (
-    <p className="m-0 text-xs leading-5 text-muted-foreground" data-testid="sc-commit-elsewhere">
-      bb reads this change from GitHub only, so its commits open there.{" "}
+    <div className="flex min-w-0 flex-wrap items-center gap-3" data-testid="sc-commit-elsewhere">
       {url ? (
-        <a
-          href={`${url}/commits/${commit}`}
-          target="_blank"
-          rel="noreferrer"
-          className="text-foreground underline underline-offset-2"
+        <Button
+          variant="outline"
+          size="sm"
+          asChild
+          className="gap-2 pointer-coarse:min-h-11 @max-md:w-full"
         >
-          Open {shortId(commit)} on GitHub
-        </a>
+          <UrlLink href={`${url}/commits/${commit}`}>
+            Open {shortId(commit)} on GitHub
+            <Icon name="ArrowUpRight" aria-hidden />
+          </UrlLink>
+        </Button>
+      ) : (
+        <p className="m-0 text-xs leading-5 text-muted-foreground">
+          This commit’s files are only available on GitHub.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function CommitCard({
+  answer,
+  missing,
+  children,
+}: {
+  answer: CommitsAnswer;
+  missing: boolean;
+  children: ReactNode;
+}) {
+  const commits = answer?.ok ? answer.commits : null;
+  return (
+    <div className="flex min-w-0 shrink-0 flex-col gap-3">
+      {commits?.length ? (
+        <h2 className="m-0 flex items-center gap-2 text-sm font-semibold">
+          Commit history{" "}
+          <Badge variant="count">
+            {commits.length}
+            {answer?.ok && answer.more ? "+" : ""}
+          </Badge>
+        </h2>
       ) : null}
-    </p>
+      <Card size="flush" className="min-w-0 overflow-clip">
+        {children}
+      </Card>
+      {missing ? (
+        <output className="text-xs text-muted-foreground">
+          This commit is no longer in the list.
+        </output>
+      ) : null}
+    </div>
   );
 }
 
@@ -175,7 +221,6 @@ export function CommitsView({
   path,
   line,
   url,
-  lead,
   bar,
   wide,
   onCommit,
@@ -188,7 +233,6 @@ export function CommitsView({
   line: number | null;
   /** The pull request's page, for a commit bb cannot read from a checkout. */
   url: string | null;
-  lead?: ReactNode;
   bar?: ReactNode;
   wide: boolean;
   onCommit: (commitId: string) => void;
@@ -214,9 +258,9 @@ export function CommitsView({
   );
 
   const card = (
-    <Card size="flush" className="min-w-0">
+    <CommitCard answer={answer} missing={Boolean(commits && commit && !selected)}>
       {list}
-    </Card>
+    </CommitCard>
   );
   const elsewhere = selected && !at ? <OnGitHub url={url} commit={selected} /> : null;
   // A narrow column puts the picked commit's files (or its GitHub link) under the whole list, out
@@ -250,11 +294,8 @@ export function CommitsView({
           showTree={false}
           bar={bar}
           lead={
-            wide ? (
-              lead
-            ) : (
+            wide ? null : (
               <>
-                {lead}
                 {card}
                 {marker}
               </>
@@ -267,9 +308,8 @@ export function CommitsView({
     <ReviewScroller
       bar={bar}
       className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 @3xl:px-6"
+      contentClassName="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 @3xl:px-6 @3xl:pt-6"
     >
-      {lead}
       {card}
       {marker}
       {elsewhere}

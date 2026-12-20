@@ -13,9 +13,11 @@ import { Button } from "@bb-plugins/ui/button";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
-import { Hint, INLINE_HIT_CLASS, TEXT_LINK } from "../ui.tsx";
+import { Hint, REVIEW_TARGET, TEXT_LINK } from "../ui.tsx";
 import { newDraftId, type ReviewActions } from "../review-data.ts";
-import { useAskAgent } from "./ask-panel.tsx";
+import { BotIcon, useAskAgent } from "./ask-panel.tsx";
+import { useRevealComposer } from "./review-bar.tsx";
+import { useIsFocused } from "./review-focus.ts";
 import {
   closeComposer as closeStoredComposer,
   editComposerKey,
@@ -64,11 +66,28 @@ function blockClass(inset: boolean): string {
   // Under a diff line, the block starts at the code column; above the diff, it lines up with it.
   return cx(
     "flex min-w-0 flex-col gap-2 border-y border-solid border-border-hairline bg-sidebar py-3 pe-4 text-start whitespace-normal",
+    "aria-[current=true]:border-primary/50 aria-[current=true]:bg-primary/10",
     inset ? "ps-4" : "ps-15",
   );
 }
 
 // ── Composer ───────────────────────────────────────────────────────────
+
+function CommentHeader({ anchor }: { anchor: Anchor }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Me />
+      {anchor.line ? (
+        <span className="min-w-0 truncate text-xs text-muted-foreground" title={anchor.path}>
+          {anchor.side === "LEFT" ? "Old line" : "Line"} {anchor.line}
+        </span>
+      ) : null}
+      <span className="ms-auto hidden text-[11px] whitespace-nowrap text-muted-foreground pointer-fine:inline">
+        {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl + Enter"}
+      </span>
+    </div>
+  );
+}
 
 function Composer({
   changeKey,
@@ -105,6 +124,7 @@ function Composer({
   // Escape inside the composer closes it while preserving dirty text in the draft buffer.
   const root = useRef<HTMLDivElement>(null);
   useEscapeLayer(root, () => onDone(dirty));
+  useRevealComposer(root);
   const submit = () => {
     if (!body || saving) return;
     setSaving(true);
@@ -128,15 +148,18 @@ function Composer({
     }
   };
   return (
-    <div ref={root} className="flex min-w-0 flex-col gap-2" data-testid="sc-composer">
-      <div className="flex items-center gap-2">
-        <Me />
-      </div>
+    <div
+      ref={root}
+      className="@container/editor flex min-w-0 flex-col gap-2"
+      data-testid="sc-composer"
+    >
+      <CommentHeader anchor={anchor} />
       <Textarea
         // oxlint-disable-next-line jsx-a11y/no-autofocus -- opened by the reader's own click
         autoFocus
         value={text}
         aria-label={replyTo ? "Reply" : "Comment"}
+        aria-keyshortcuts="Control+Enter Meta+Enter"
         placeholder={replyTo ? "Reply…" : "Leave a comment…"}
         onChange={(event) => {
           const next = event.target.value;
@@ -145,21 +168,22 @@ function Composer({
         }}
         onKeyDown={onKeyDown}
         className={cx(
-          "w-full min-w-0 resize-y rounded-lg border border-solid border-border bg-background px-3 py-2 font-sans text-[13px] leading-5 text-foreground outline-none placeholder:text-(--tertiary-foreground) focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20",
+          "w-full min-w-0 resize-y font-sans text-[13px] leading-5",
           replyTo ? "min-h-10" : "min-h-14",
         )}
       />
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 max-md:pointer-coarse:gap-x-4">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 max-md:pointer-coarse:gap-x-2">
         {error ? <FieldError className="min-w-0 flex-1">{error}</FieldError> : null}
         {canAsk ? (
           <Button
             variant="link"
             size="sm"
             data-testid="sc-ask-line"
+            aria-label="Ask agent"
             className={cx(
               TEXT_LINK,
               "relative me-auto flex items-center gap-1 px-2",
-              INLINE_HIT_CLASS,
+              REVIEW_TARGET,
             )}
             disabled={!body || saving}
             onClick={(event) => {
@@ -175,13 +199,16 @@ function Composer({
               onDone(false);
             }}
           >
-            Ask agent
+            <span className="hidden @max-[280px]/editor:inline-flex">
+              <BotIcon />
+            </span>
+            <span className="@max-[280px]/editor:hidden">Ask agent</span>
           </Button>
         ) : null}
         <Button
           variant="link"
           size="sm"
-          className={cx(TEXT_LINK, "relative px-2", INLINE_HIT_CLASS)}
+          className={cx(TEXT_LINK, "relative px-2", REVIEW_TARGET)}
           onClick={() => onDone(false)}
         >
           Cancel
@@ -191,7 +218,7 @@ function Composer({
           variant={primary ? "default" : "outline"}
           disabled={!body || saving}
           onClick={submit}
-          className={cx(!primary && "border-border")}
+          className={cx(REVIEW_TARGET, !primary && "border-border")}
         >
           {saving ? "Saving…" : submitLabel}
         </Button>
@@ -254,7 +281,7 @@ const DraftBody = memo(function DraftBody({
   };
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="sc-draft" data-draft={draft.id}>
-      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-2">
         <Me />
         {draft.state === "outdated" ? (
           <StatePill tone="quiet">Outdated</StatePill>
@@ -265,7 +292,7 @@ const DraftBody = memo(function DraftBody({
         <Button
           variant="link"
           size="sm"
-          className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+          className={cx(TEXT_LINK, "relative", REVIEW_TARGET)}
           onClick={startEdit}
         >
           Edit
@@ -273,7 +300,7 @@ const DraftBody = memo(function DraftBody({
         <Button
           variant="link"
           size="sm"
-          className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+          className={cx(TEXT_LINK, "relative", REVIEW_TARGET)}
           disabled={deleting}
           onClick={onDelete}
         >
@@ -305,7 +332,10 @@ function Reply({ reply }: { reply: ItemReply }) {
         ) : (
           <>
             {threadId ? <BotMark /> : <GitHubAvatar login={author} className="size-3.5" />}
-            <span className="shrink-0 text-xs leading-4 font-semibold text-foreground">
+            <span
+              title={author}
+              className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground"
+            >
               {author}
             </span>
           </>
@@ -394,7 +424,7 @@ function ItemAction({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+        className={cx(TEXT_LINK, "relative", REVIEW_TARGET)}
         data-testid="sc-reply"
         disabled={replying}
         onClick={onReply}
@@ -419,7 +449,7 @@ function ItemAction({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+        className={cx(TEXT_LINK, "relative", REVIEW_TARGET)}
         data-testid="sc-dismiss"
         disabled={dismissing}
         onClick={() => void onDismiss()}
@@ -441,6 +471,7 @@ const ItemBlock = memo(function ItemBlock({
   context: AnnotationContext;
 }) {
   const { item } = entry;
+  const focused = useIsFocused(item.id);
   const composerKey = replyComposerKey(item.id);
   const storedReplyOpen = useIsComposerOpen(context.changeKey, composerKey);
   const [localReplyId, setLocalReplyId] = useState<string | null>(null);
@@ -461,17 +492,26 @@ const ItemBlock = memo(function ItemBlock({
     <div
       className={blockClass(inset)}
       data-sc-anchor={item.id}
+      aria-current={focused || undefined}
       data-testid="sc-annotation"
       data-item={item.id}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-4">
-        <ItemMark item={item} />
-        <span className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground">
-          {item.title ?? itemAuthor(item)}
-        </span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <ItemMark item={item} />
+          <span
+            title={item.title ?? itemAuthor(item)}
+            className="min-w-0 truncate text-[13px] leading-5 font-semibold text-foreground"
+          >
+            {item.title ?? itemAuthor(item)}
+          </span>
+        </div>
         {entry.label ? (
-          <span className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)">
-            · {entry.label}
+          <span
+            title={entry.label}
+            className="min-w-0 truncate text-xs leading-4 text-muted-foreground"
+          >
+            {entry.label}
           </span>
         ) : null}
         {entry.outdated ? <StatePill tone="quiet">Outdated</StatePill> : null}
@@ -534,8 +574,10 @@ const DraftBlock = memo(function DraftBlock({
   inset: boolean;
   context: AnnotationContext;
 }) {
+  const id = draftAnchorId(draft);
+  const focused = useIsFocused(id);
   return (
-    <div className={blockClass(inset)} data-sc-anchor={draftAnchorId(draft)}>
+    <div className={blockClass(inset)} data-sc-anchor={id} aria-current={focused || undefined}>
       <DraftBody draft={draft} changeKey={context.changeKey} actions={context.actions} />
     </div>
   );
@@ -551,7 +593,7 @@ const NewComment = memo(function NewComment({
   context: AnnotationContext;
 }) {
   return (
-    <div className={blockClass(inset)}>
+    <div className={blockClass(inset)} data-sc-anchor={entry.id}>
       <Composer
         changeKey={context.changeKey}
         composerKey={entry.composerKey}
@@ -590,7 +632,8 @@ export const LineThread = memo(function LineThread({
   });
   return (
     <div
-      className="flex min-w-0 flex-col font-sans"
+      // A long finding title must not set the diff grid's minimum column width.
+      className="flex min-w-0 flex-col font-sans [contain:inline-size]"
       data-testid="sc-line-thread"
       data-line={lineKey}
     >
@@ -613,7 +656,7 @@ export function AddCommentButton({ onClick }: { onClick: () => void }) {
         aria-label="Comment on this line"
         data-testid="sc-add-comment"
         onClick={onClick}
-        className="mr-[calc(1ch-16px)] size-4 rounded-sm bg-(--primary) p-0 text-primary-foreground hover:bg-(--primary) [&_svg]:size-2.5"
+        className="mr-[calc(1ch-16px)] size-4 rounded-sm bg-(--primary) p-0 text-primary-foreground hover:bg-(--primary) pointer-coarse:hidden [&_svg]:size-2.5"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
           <path

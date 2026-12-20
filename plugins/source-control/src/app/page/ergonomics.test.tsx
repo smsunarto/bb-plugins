@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  renderHook,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, waitFor, within } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
@@ -173,7 +165,7 @@ test("useMergedChanges preserves filtered-out live rows while evicting removed r
 test("FileTree keeps equal folder names under different parents separate when flattening", () => {
   const files = ["b/src/z.ts", "a/src/c.ts", "b/src/a.ts", "a/src/d.ts"].map(makeFile);
   const onSelect = vi.fn();
-  const view = render(<FileTree files={files} current={null} onSelect={onSelect} />);
+  const view = renderSourceControl(FileTree, { files, current: null, onSelect }, {});
   const items = () => view.getAllByRole("treeitem");
   expect(items().map((item) => item.getAttribute("data-tree-key"))).toEqual([
     "folder:a/src",
@@ -189,6 +181,30 @@ test("FileTree keeps equal folder names under different parents separate when fl
   expect(onSelect).toHaveBeenCalledWith("b/src/a.ts");
 });
 
+test("the active folder can be collapsed, and following a different file reveals its parents", () => {
+  const files = ["src/a.ts", "src/b.ts", "docs/a.md"].map(makeFile);
+  function Harness() {
+    const [current, setCurrent] = useState("src/a.ts");
+    return (
+      <>
+        <button type="button" onClick={() => setCurrent("src/b.ts")}>
+          Next
+        </button>
+        <FileTree files={files} current={current} onSelect={setCurrent} />
+      </>
+    );
+  }
+  const view = renderSourceControl(Harness, {}, {});
+  const folder = (name: string) => view.getByRole("treeitem", { name });
+  fireEvent.click(folder("docs"));
+  fireEvent.click(folder("src"));
+  expect(folder("src").getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(view.getByRole("button", { name: "Next" }));
+  expect(folder("src").getAttribute("aria-expanded")).toBe("true");
+  expect(folder("docs").getAttribute("aria-expanded")).toBe("false");
+  expect(view.getByRole("treeitem", { selected: true }).title).toBe("src/b.ts");
+});
+
 test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation", () => {
   const files = [makeFile("src/alpha.ts"), makeFile("src/beta.ts"), makeFile("README.md")];
   function Harness() {
@@ -202,7 +218,7 @@ test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation",
       </div>
     );
   }
-  const view = render(<Harness />);
+  const view = renderSourceControl(Harness, {}, {});
   const tree = view.getByRole("tree", { name: "Changed files" });
   const items = () => within(tree).getAllByRole("treeitem");
 
@@ -286,6 +302,7 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
   fireEvent.click(checkbox);
   expect(checkbox.getAttribute("aria-checked")).toBe("false");
   expect(slot.getByTestId("sc-fix-checks")).toHaveProperty("disabled", true);
+  expect(slot.queryByTestId("sc-checks-other-head")).toBeNull();
 
   checksHead = "head-2";
   await slot.experimental_invalidateRpc([checksTag(KEY)]);
@@ -295,6 +312,46 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
     ).toBe("true"),
   );
   expect(slot.getByTestId("sc-fix-checks")).toHaveProperty("disabled", false);
+  expect(slot.getByTestId("sc-checks-other-head").textContent).toContain("head-2");
+  expect(slot.getByTestId("sc-checks-other-head").textContent).toContain("head-1");
+});
+
+test("only a report for this commit counts as a completed review", async () => {
+  const run = {
+    threadId: "thr-old",
+    state: "reported" as const,
+    head: "head-0",
+    startedAt: 1_700_000_000_000,
+    summary: "No problems with the old version.",
+    findings: 0,
+  };
+  const review: ChangeReview = { ...EMPTY_REVIEW, runs: [run] };
+  const slot = renderSourceControl(
+    ReviewPanel,
+    { subPath: reviewPath({ key: KEY }) },
+    {
+      changeDetail: ({ keys }) => mapKeys(keys, makeDetail()),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      reviewForChange: ({ keys }) => mapKeys(keys, () => structuredClone(review)),
+    },
+  );
+  const status = await slot.findByTestId("sc-review-run");
+  expect(status.textContent).toContain("Different commit");
+  expect(status.textContent).toContain("head-0");
+  expect(status.textContent).not.toContain("0 findings");
+  expect(status.textContent).not.toContain(run.summary);
+  expect(within(status).getByRole("button", { name: "Review this commit" })).toBeTruthy();
+  const current = { ...run, head: "head-1", threadId: "thr-latest", summary: null };
+  review.runs = [{ ...current, state: "finished" }, run];
+  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
+  await waitFor(() => expect(status.textContent).toContain("No report"));
+  expect(status.textContent).not.toContain("0 findings");
+  review.runs = [{ ...current, summary: "All cases checked." }, run];
+  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
+  await waitFor(() => expect(status.textContent).toContain("0 findings"));
+  expect(status.textContent).toContain("All cases checked.");
+  expect(status.textContent).not.toContain("Different commit");
 });
 
 test("ReviewSection renders failed startReview warning inline without hiding existing run status and clears on newer run", async () => {

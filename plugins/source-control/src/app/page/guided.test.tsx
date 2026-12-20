@@ -652,6 +652,27 @@ test("a guide for an earlier head whose files are all unchanged still offers Reg
   expect(label(within(status).getByTestId("sc-guide-action"))).toBe("Regenerate guide");
 });
 
+test("opening a hidden comment from the review restores its file in the guide", async () => {
+  const path = "src/calendar.ts";
+  const slot = render(
+    server({
+      files: [file(path, 1), file("src/calendar.test.ts", 2)],
+      items: [comment(path)],
+    }),
+  );
+  const cards = await slot.findByTestId("sc-guided-cards");
+  fireEvent.keyDown(slot.getByRole("button", { name: "Diff options" }), { key: "Enter" });
+  const categories = within(await slot.findByTestId("sc-category-bar"));
+  fireEvent.click(categories.getByText("Tests"));
+  expect(order(cards)).toEqual(["src/calendar.test.ts"]);
+
+  const row = within(await slot.findByTestId("sc-review-row"));
+  fireEvent.click(row.getByRole("button"));
+  await waitFor(() => expect(order(cards)).toContain(path));
+  expect(card(cards, path).getAttribute("data-open")).toBe("true");
+  expect(within(card(cards, path)).getByText("Why here?")).toBeTruthy();
+});
+
 test("pressing an outline section lists its files under it, and a file there opens it in the column", async () => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
   const state = server({
@@ -705,7 +726,7 @@ test("pressing an outline section lists its files under it, and a file there ope
   expect(listed()).toEqual([]);
 });
 
-test("staged breakpoints show the right rail + compact jump at 1024px and all 3 panes at 1280px", async () => {
+test("file search remains accessible with the compact and three-pane guide layouts", async () => {
   const state = server({
     guide: {
       ...EMPTY_GUIDE_VIEW,
@@ -725,7 +746,7 @@ test("staged breakpoints show the right rail + compact jump at 1024px and all 3 
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
   const threePane = render(state);
   expect(await threePane.findByTestId("sc-guide-outline")).toBeTruthy();
-  expect(threePane.queryByTestId("sc-guide-jump")).toBeNull();
+  expect(threePane.getByRole("button", { name: "Jump to file or section" })).toBeTruthy();
   expect(threePane.getByLabelText("Stack, checks and review")).toBeTruthy();
 });
 
@@ -960,4 +981,79 @@ test("Try again comes back when the run fails before the guide's read shows it",
     ),
   );
   await waitFor(() => expect([label(action()), action().disabled]).toEqual(["Try again", false]));
+});
+
+test("the file picker follows guide order and opens a match by keyboard without saving a mark", async () => {
+  const slot = render(server({ guide: doneGuide(HEAD) }));
+  const search = await slot.findByRole("button", { name: "Jump to file or section" });
+  fireEvent.click(search);
+  const input = await slot.findByRole("combobox", { name: "Find file" });
+  fireEvent.change(input, { target: { value: "nothing" } });
+  expect(slot.getByText("No matching files.")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "SRC .ts" } });
+  const names = slot.getAllByRole("option").map((option) => option.title);
+  expect(names).toEqual(["src/c.ts", "src/b.ts", "src/a.ts"]);
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(slot.queryByRole("combobox")).toBeNull());
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    options: { subPath: reviewPath({ key: KEY, tab: "overview", path: "src/b.ts" }) },
+  });
+  expect(slot.inspection.rpcCalls.some((call) => call.method === "setViewed")).toBe(false);
+});
+
+test("previous, next and unviewed navigation follow the visible order and never leave this change", async () => {
+  const slot = render(
+    server({ guide: doneGuide(HEAD, { viewed: [{ path: "src/b.ts", blob: blob(2) }] }) }),
+  );
+  const toolbar = within(await slot.findByTestId("sc-file-toolbar"));
+  const previous = toolbar.getByRole("button", { name: "Previous file" });
+  const next = toolbar.getByRole("button", { name: "Next file" });
+  expect(previous.hasAttribute("disabled")).toBe(true);
+  const target = (path: string) =>
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+      options: { subPath: reviewPath({ key: KEY, tab: "overview", path }) },
+    });
+  // The reader starts in the introduction. No file has reached the reading band yet.
+  fireEvent.click(next);
+  target("src/c.ts");
+  fireEvent.click(next);
+  target("src/b.ts");
+  fireEvent.click(previous);
+  target("src/c.ts");
+  fireEvent.click(toolbar.getByRole("button", { name: "Next unviewed file" }));
+  target("src/a.ts");
+  expect(next.hasAttribute("disabled")).toBe(true);
+  const column = slot.getByTestId("sc-diff-column");
+  fireEvent.keyDown(column, { key: "ArrowUp", altKey: true });
+  target("src/b.ts");
+  fireEvent.keyDown(column, { key: "ArrowUp" });
+  target("src/b.ts");
+  fireEvent.keyDown(column, { key: "ArrowUp", altKey: true, isComposing: true });
+  target("src/b.ts");
+});
+
+test("hide viewed respects changed blobs and offers a way back when everything is viewed", async () => {
+  const slot = render(
+    server({
+      guide: doneGuide(HEAD, {
+        viewed: [
+          { path: "src/a.ts", blob: blob(1) },
+          { path: "src/b.ts", blob: blob(2) },
+          { path: "src/c.ts", blob: blob(9) },
+        ],
+      }),
+    }),
+  );
+  fireEvent.keyDown(await slot.findByRole("button", { name: "Diff options" }), { key: "Enter" });
+  fireEvent.click(await slot.findByText("Hide viewed files"));
+  const cards = await slot.findByTestId("sc-guided-cards");
+  expect(order(cards)).toEqual(["src/c.ts"]);
+  fireEvent.click(within(cards).getByRole("checkbox", { name: "Viewed src/c.ts" }));
+  fireEvent.click(await slot.findByRole("button", { name: "Show all files" }));
+  expect(order(await slot.findByTestId("sc-guided-cards"))).toEqual([
+    "src/c.ts",
+    "src/b.ts",
+    "src/a.ts",
+  ]);
 });

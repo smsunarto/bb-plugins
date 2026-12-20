@@ -304,21 +304,21 @@ test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure re
 
   expect(progress.title).toBe("Code: 0/2 · Tests: 0/1 · Test data: 0/1 · Generated: 0/1");
 
-  // Category filter pill narrows to Tests only; clicking again returns to All.
-  const bar = slot.getByTestId("sc-category-bar");
-  const testPill = within(bar)
-    .getAllByTestId("sc-category-pill")
-    .find((el) => el.getAttribute("data-category") === "test")!;
-  fireEvent.click(testPill);
+  // Filters stay reachable while reading and support toggling a category back off.
+  const options = async () => {
+    fireEvent.keyDown(slot.getByRole("button", { name: "Diff options" }), { key: "Enter" });
+    return within(await slot.findByTestId("sc-category-bar"));
+  };
+  fireEvent.click((await options()).getByText("Tests"));
   expect(
     within(filesRegion)
       .getAllByTestId("sc-file-card")
       .map((el) => el.getAttribute("data-path")),
   ).toEqual(["pkg/cardinal/world_test.go"]);
-  fireEvent.click(testPill);
+  fireEvent.click((await options()).getByText("Tests"));
 
   // Hide noise hides Generated and Test data.
-  fireEvent.click(slot.getByTestId("sc-toggle-noise"));
+  fireEvent.click((await options()).getByText("Hide generated and test data"));
   expect(
     within(filesRegion)
       .getAllByTestId("sc-file-card")

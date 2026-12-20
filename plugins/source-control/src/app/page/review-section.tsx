@@ -22,7 +22,7 @@ import {
   type ReviewRun,
 } from "../../core/items.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
-import { cx, plural, shortAge } from "../format.ts";
+import { cx, plural, shortAge, shortId } from "../format.ts";
 import { useGuide } from "../guide-data.ts";
 import { useChangeReview, useReviewActions } from "../review-data.ts";
 import {
@@ -46,6 +46,7 @@ import {
 import { BatchBanner } from "../send.tsx";
 import { SLOPCOP_PLUGIN_ID, slopCopContract, slopCopInput } from "../slopcop-contract.ts";
 import { Badge } from "@bb-plugins/ui/badge";
+import { Icon } from "@bb-plugins/ui/icon";
 import { Item } from "@bb-plugins/ui/item";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
@@ -53,10 +54,12 @@ import {
   INLINE_HIT_CLASS,
   ReasonHint,
   RelativeAge,
+  REVIEW_TARGET,
   SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "../ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { ReviewPager } from "./review-bar.tsx";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 
 const NOTE = "m-0 px-2 text-xs leading-4 text-muted-foreground";
@@ -90,20 +93,81 @@ function runBlock(
   };
 }
 
-function RunStatus({
-  changeKey,
-  run,
-  handedOver,
-}: {
-  changeKey: ChangeKey;
-  run: ReviewRun | null;
-  handedOver: boolean;
-}) {
+/** "finished" means the thread stopped without submitting a report. Only a
+ * report for the displayed commit can say how many findings this revision has. */
+function RunResult({ run, matches }: { run: ReviewRun; matches: boolean }) {
+  if (!matches)
+    return (
+      <span title={run.head} className="min-w-0 truncate text-xs text-warning">
+        Different commit · {shortId(run.head)}
+      </span>
+    );
+  switch (run.state) {
+    case "running":
+      return (
+        <>
+          <RunGlyph state="running" />
+          <span className="text-warning">Reviewing…</span>
+        </>
+      );
+    case "failed":
+      return (
+        <>
+          <RunGlyph state="failed" />
+          <span>Failed</span>
+        </>
+      );
+    case "finished":
+      return (
+        <span className="text-warning" title="The review thread finished without a report">
+          No report
+        </span>
+      );
+    case "reported":
+      return (
+        <>
+          {run.findings ? (
+            <Icon name="MessageSquare" className="size-3 shrink-0 text-warning" aria-hidden />
+          ) : (
+            <RunGlyph state="done" />
+          )}
+          <span className="whitespace-nowrap">{plural(run.findings, "finding")}</span>
+        </>
+      );
+  }
+}
+
+function RunSummary({ summary }: { summary: string }) {
+  const [full, setFull] = useState(false);
+  const long = summary.length > 200;
+  return (
+    <div className="min-w-0 basis-full">
+      <p className="m-0 text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+        {long && !full ? summary.slice(0, 196).trimEnd() + "…" : summary}
+      </p>
+      {long ? (
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(TEXT_LINK, REVIEW_TARGET)}
+          aria-expanded={full}
+          onClick={() => setFull(!full)}
+        >
+          {full ? "Show less" : "Show full summary"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function runForHead(runs: readonly ReviewRun[] | undefined, head: string | null) {
+  return runs?.find((each) => each.head === head) ?? runs?.[0] ?? null;
+}
+
+function useStartReview(changeKey: ChangeKey, head: string | null, run: ReviewRun | null) {
   const start = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
-  const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
-  const { unavailable, idle } = runBlock(changeKey, handedOver, useGuide(changeKey).view?.problem);
-  const runKey = run ? `${run.threadId}:${run.state}:${run.findings}` : null;
+  const runKey = run ? `${head}:${run.threadId}:${run.state}:${run.findings}` : head;
   // Clear stale start feedback automatically once a newer run arrives.
   const activeStarted = started && started.runKey === runKey ? started : null;
   const onStart = () => {
@@ -127,93 +191,85 @@ function RunStatus({
         }),
     );
   };
-  const action = (label: string) => (
-    <ReasonHint reason={unavailable}>
-      <Button
-        variant="link"
-        size="sm"
-        className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
-        disabled={start.isPending || unavailable !== null}
-        data-testid="sc-review-start"
-        onClick={onStart}
-      >
-        {start.isPending ? "Starting…" : label}
-      </Button>
-    </ReasonHint>
-  );
-  const open = run ? (
-    <Button
-      variant="link"
-      size="sm"
-      className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
-      onClick={() => navigate.toThread(run.threadId, { split: true })}
-    >
-      Open
-    </Button>
-  ) : null;
-  let status;
-  if (!run)
-    status = (
-      <>
-        <span
-          className={cx(
-            "min-w-0 truncate text-[11px] leading-4",
-            activeStarted?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
-          )}
-        >
-          {activeStarted?.text ?? idle}
-        </span>
-        {action("Review with bb")}
-        {unavailable ? <span className="sr-only">{unavailable}</span> : null}
-      </>
-    );
-  else if (run.state === "running")
-    status = (
-      <>
-        <RunGlyph state="running" />
-        <span className="min-w-0 truncate text-[11px] leading-4 text-warning">Reviewing…</span>
-        {open}
-      </>
-    );
-  else if (run.state === "failed")
-    status = (
-      <>
-        <RunGlyph state="failed" />
-        <span className="min-w-0 truncate text-[11px] leading-4 text-(--tertiary-foreground)">
-          Failed
-        </span>
-        {open}
-        {action("Run again")}
-      </>
-    );
-  else
-    status = (
-      <>
-        <RunGlyph state="done" />
-        <span className="min-w-0 truncate text-[11px] leading-4 text-(--tertiary-foreground)">
-          {plural(run.findings, "finding")}
-        </span>
-        {open}
-        {action("Run again")}
-      </>
-    );
-  const inlineWarning = run && activeStarted?.tone === "warning" ? activeStarted.text : null;
+  return { activeStarted, onStart, pending: start.isPending };
+}
+
+function StartFeedback({ activeStarted }: { activeStarted: Started }) {
+  if (!activeStarted) return null;
   return (
-    <span
-      className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 max-md:pointer-coarse:gap-x-4"
+    <output
+      role={activeStarted.tone === "warning" ? "alert" : "status"}
+      data-testid={activeStarted.tone === "warning" ? "sc-review-start-warning" : undefined}
+      className={cx(
+        "basis-full [overflow-wrap:anywhere]",
+        activeStarted.tone === "warning" && "text-warning",
+      )}
+    >
+      {activeStarted.text}
+    </output>
+  );
+}
+
+function RunStatus({
+  changeKey,
+  head,
+  run,
+  handedOver,
+}: {
+  changeKey: ChangeKey;
+  run: ReviewRun | null;
+  head: string | null;
+  handedOver: boolean;
+}) {
+  const navigate = useBbNavigate();
+  const { unavailable, idle } = runBlock(changeKey, handedOver, useGuide(changeKey).view?.problem);
+  const { activeStarted, onStart, pending } = useStartReview(changeKey, head, run);
+  const matches = head !== null && head === run?.head;
+  const canStart = !matches || run?.state !== "running";
+  const label = !run ? "Review with bb" : matches ? "Run again" : "Review this commit";
+  return (
+    <div
+      className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4 text-muted-foreground"
       data-testid="sc-review-run"
     >
-      {status}
-      {inlineWarning ? (
-        <span
-          role="alert"
-          data-testid="sc-review-start-warning"
-          className="basis-full text-end text-[11px] leading-4 text-warning"
-        >
-          {inlineWarning}
+      {run ? (
+        <>
+          <RunResult run={run} matches={matches} />
+          <Button
+            variant="ghost"
+            tone="muted"
+            size="xs"
+            className={cx("ms-auto", REVIEW_TARGET)}
+            onClick={() => navigate.toThread(run.threadId, { split: true })}
+          >
+            Open
+          </Button>
+        </>
+      ) : unavailable ? (
+        <span className="min-w-0 truncate" title={unavailable}>
+          {idle}
         </span>
       ) : null}
-    </span>
+      {canStart ? (
+        <ReasonHint reason={unavailable}>
+          <Button
+            variant="outline"
+            size="xs"
+            className="pointer-coarse:min-h-11"
+            disabled={pending || unavailable !== null}
+            data-testid="sc-review-start"
+            onClick={onStart}
+          >
+            {pending ? "Starting…" : label}
+          </Button>
+        </ReasonHint>
+      ) : null}
+      {!run && unavailable ? <span className="sr-only">{unavailable}</span> : null}
+      <StartFeedback activeStarted={activeStarted} />
+      {matches && run?.state === "reported" && run.summary ? (
+        <RunSummary key={run.threadId} summary={run.summary} />
+      ) : null}
+    </div>
   );
 }
 
@@ -259,7 +315,7 @@ function SlopCopStatus({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
+        className={cx(TEXT_LINK, "text-xs font-medium", REVIEW_TARGET)}
         disabled={!state.canRunAgain || again.isPending}
         data-testid="sc-slopcop-run"
         onClick={onRun}
@@ -336,16 +392,19 @@ function GroupHeader({
       data-group={group.id}
     >
       {group.kind === "person" ? (
-        <GitHubAvatar login={group.label} />
+        <GitHubAvatar login={group.label} className="size-4" />
       ) : group.kind === "you" ? (
         <YouMark />
       ) : (
         <BotMark />
       )}
-      <span className="shrink-0 text-xs leading-4 font-semibold whitespace-pre text-muted-foreground">
+      <span
+        title={group.label}
+        className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground"
+      >
         {group.label}
       </span>
-      <Badge variant="count">{count}</Badge>
+      {count > 0 ? <Badge variant="count">{count}</Badge> : null}
       <span className="min-w-0 flex-1" />
       {children}
     </div>
@@ -373,7 +432,7 @@ const ItemRow = memo(function ItemRow({
     <Item
       asChild
       size="row"
-      className="min-w-0"
+      className="min-w-0 pointer-coarse:gap-1"
       aria-current={focused || undefined}
       data-testid="sc-review-row"
       data-item={item.id}
@@ -391,8 +450,9 @@ const ItemRow = memo(function ItemRow({
         )}
         <button
           type="button"
+          title={title}
           onClick={() => onOpen(item)}
-          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 border-0 bg-transparent p-0 text-start"
+          className="flex min-w-0 flex-1 cursor-pointer flex-col justify-center gap-1 border-0 bg-transparent p-0 text-start max-md:min-h-11 pointer-coarse:min-h-11"
         >
           <span
             className={cx(
@@ -414,7 +474,10 @@ const ItemRow = memo(function ItemRow({
             ) : item.priority !== null ? (
               <PriorityChip priority={item.priority} />
             ) : null}
-            <span className="min-w-0 truncate font-mono text-xs leading-4 text-(--tertiary-foreground)">
+            <span
+              title={placeLabel(item.anchor)}
+              className="min-w-0 truncate font-mono text-[11px] leading-4 text-muted-foreground"
+            >
               {placeLabel(item.anchor)}
             </span>
             {item.origin.kind === "reader" ? (
@@ -645,13 +708,57 @@ function SelectionBar({
   );
 }
 
+/** The rail follows its visible author groups. The phone has a pager in the bottom bar. */
+function ReviewHeading({
+  counts,
+  groups,
+  fixing,
+  inline,
+}: {
+  counts: string;
+  groups: ReturnType<typeof groupItems>;
+  fixing: StableReview["fixing"];
+  inline: boolean;
+}) {
+  const open = useMemo(
+    () =>
+      inline
+        ? []
+        : groups.flatMap(({ items }) =>
+            items.filter((item) => item.state === "open" && !fixing.has(item.id)),
+          ),
+    [inline, groups, fixing],
+  );
+  return (
+    <div
+      className={cx(
+        "flex min-w-0 items-center gap-2 pb-2",
+        !inline && "sticky top-0 z-10 bg-background",
+      )}
+    >
+      <h2 className={SECTION_LABEL_CLASS}>Review</h2>
+      <span
+        title={counts || undefined}
+        className="min-w-0 flex-1 truncate text-end text-xs leading-4 text-(--tertiary-foreground)"
+      >
+        {counts}
+      </span>
+      {open.length > 1 ? <ReviewPager items={open} compact /> : null}
+    </div>
+  );
+}
+
 export const ReviewSection = memo(function ReviewSection({
   changeKey,
+  head,
   repo,
   number,
   handedOver,
+  onReveal,
 }: {
   changeKey: ChangeKey;
+  head: string | null;
+  onReveal?: () => void;
   /** A path review whose checkout a thread works in now: its runs are the listed Change's. */
   handedOver: boolean;
   /** "owner/name" and the pull request's number, for SlopCop's run; number null without one. */
@@ -671,8 +778,14 @@ export const ReviewSection = memo(function ReviewSection({
     (id: string, checked: boolean) => actions.setSelected([id], checked),
     [actions],
   );
-  const onOpen = useCallback((spot: Spot) => focus?.reveal(spot), [focus]);
-  const run = review?.runs[0] ?? null;
+  const onOpen = useCallback(
+    (spot: Spot) => {
+      focus?.reveal(spot);
+      onReveal?.();
+    },
+    [focus, onReveal],
+  );
+  const run = runForHead(review?.runs, head);
   // Items being fixed have no checkbox: they count apart, and Select all leaves them.
   const all = stable.items.filter((item) => !stable.fixing.has(item.id));
   const counts = railCounts(stable.items.length - all.length, all);
@@ -681,7 +794,7 @@ export const ReviewSection = memo(function ReviewSection({
     slopCopIn && slopCop ? <SlopCopStatus input={slopCopIn} state={slopCop} /> : null;
   // Each run's state beside its group's header.
   const runState: Record<string, ReactNode> = {
-    bb: <RunStatus changeKey={changeKey} run={run} handedOver={handedOver} />,
+    bb: <RunStatus changeKey={changeKey} head={head} run={run} handedOver={handedOver} />,
     slopcop: slopCopStatus,
   };
   const hasGroup = (id: string) => groups.some((entry) => entry.group.id === id);
@@ -730,12 +843,12 @@ export const ReviewSection = memo(function ReviewSection({
           <BatchBanner changeKey={changeKey} batch={batch} />
         </div>
       ) : null}
-      <div className="flex items-baseline justify-between gap-2 pb-2">
-        <h2 className={SECTION_LABEL_CLASS}>Review</h2>
-        {counts ? (
-          <span className="text-xs leading-4 text-(--tertiary-foreground)">{counts}</span>
-        ) : null}
-      </div>
+      <ReviewHeading
+        counts={counts}
+        groups={groups}
+        fixing={stable.fixing}
+        inline={Boolean(onReveal)}
+      />
       {body}
     </section>
   );

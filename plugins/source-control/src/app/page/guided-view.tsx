@@ -48,14 +48,9 @@ import type { ChangeFile, ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { FileRowsSkeleton, FileStatus, PatchesProblem } from "../file-cards.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
+import { Icon } from "@bb-plugins/ui/icon";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent, CardHeader } from "@bb-plugins/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@bb-plugins/ui/dropdown-menu";
 import { surface } from "@bb-plugins/ui/surface";
 import { cx, plural } from "../format.ts";
 import { useGuide, useRewriteGuide, type GuideRead, type Rewrite } from "../guide-data.ts";
@@ -65,11 +60,12 @@ import {
   COARSE_TARGET_CLASS,
   Hint,
   INLINE_HIT_CLASS,
+  REVIEW_TARGET,
   SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "../ui.tsx";
 import {
-  CategoryBar,
+  FilteredOut,
   formatCompactLines,
   summarizeGroupFiles,
   useCategoryFilterState,
@@ -512,7 +508,7 @@ function Sparkle() {
   );
 }
 
-/** "Summary · written by bb" (board A). */
+/** Keep the generated summary visually distinct from the author’s description. */
 function SummaryCard({ summary }: { summary: string }) {
   return (
     // Card is a div: the section keeps the landmark.
@@ -521,11 +517,13 @@ function SummaryCard({ summary }: { summary: string }) {
         <CardHeader>
           <div className="flex items-center gap-2">
             <Sparkle />
-            <h2 className={SECTION_LABEL_CLASS}>Summary · written by bb</h2>
+            <h2 className={SECTION_LABEL_CLASS}>bb summary</h2>
           </div>
         </CardHeader>
         <CardContent>
-          <p className="m-0 text-[13px] leading-5 whitespace-pre-line text-foreground">{summary}</p>
+          <p className="m-0 max-w-[76ch] text-[13px] leading-5 whitespace-pre-line text-foreground [overflow-wrap:anywhere]">
+            {summary}
+          </p>
         </CardContent>
       </Card>
     </section>
@@ -553,7 +551,7 @@ function BulkViewedButton({
       size="sm"
       data-testid="sc-group-mark-viewed"
       onClick={() => onMarkViewed(files, !allViewed)}
-      className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+      className={cx(TEXT_LINK, "whitespace-nowrap max-md:text-sm", REVIEW_TARGET)}
     >
       {label}
     </Button>
@@ -604,18 +602,21 @@ const GroupIntro = memo(function GroupIntro({
       ref={ref}
       data-testid="sc-guide-group"
       data-group={id}
-      className="mt-2 mb-2 flex min-w-0 flex-col gap-2 pt-1 first:mt-0"
+      className="mt-2 mb-1 flex min-w-0 flex-col gap-1 pt-1 first:mt-0"
     >
       {phone ? (
         <>
           {counter ? (
-            <span className="font-mono text-xs leading-4 text-(--tertiary-foreground)">
+            <span className="text-xs leading-4 text-muted-foreground tabular-nums">
               {counter}
               {first ? " · read this first" : null}
             </span>
           ) : null}
           <div className="flex min-w-0 items-center justify-between gap-2">
-            <h2 className="m-0 min-w-0 truncate text-[19px] leading-6 font-semibold tracking-[-0.01em] text-foreground">
+            <h2
+              title={title}
+              className="m-0 min-w-0 truncate text-[17px] leading-6 font-semibold tracking-[-0.01em] text-foreground"
+            >
               {title}
             </h2>
             {bulkAction}
@@ -629,7 +630,10 @@ const GroupIntro = memo(function GroupIntro({
                 {counter}
               </span>
             ) : null}
-            <h2 className="m-0 min-w-0 truncate text-[16px] leading-6 font-semibold text-foreground">
+            <h2
+              title={title}
+              className="m-0 min-w-0 truncate text-[16px] leading-6 font-semibold text-foreground"
+            >
               {title}
             </h2>
             <span className="shrink-0 font-mono text-[11px] whitespace-nowrap tabular-nums">
@@ -644,7 +648,7 @@ const GroupIntro = memo(function GroupIntro({
         <p
           className={cx(
             "m-0 max-w-177 text-muted-foreground",
-            phone ? "text-[15px] leading-6" : "text-[13px] leading-5",
+            phone ? "text-sm leading-5" : "text-[13px] leading-5",
           )}
         >
           {intro}
@@ -823,9 +827,9 @@ const OutlineRow = memo(function OutlineRow({
         data-group={id}
         onClick={() => (expanded ? onCollapse() : onExpand(id))}
         className={cx(
-          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md border-0 p-2 text-start hover:bg-surface-raised",
+          "flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 p-2 text-start hover:bg-surface-raised pointer-coarse:min-h-11",
           // Expanded, the current file under it carries the fill; two filled rows would merge.
-          current && !expanded ? "bg-border-hairline" : "bg-transparent",
+          current && !expanded ? "bg-state-active" : "bg-transparent",
         )}
       >
         <span
@@ -834,7 +838,7 @@ const OutlineRow = memo(function OutlineRow({
             done ? "text-success" : current ? "text-foreground" : "text-(--tertiary-foreground)",
           )}
         >
-          {done ? "✓" : index + 1}
+          {done ? <Icon name="Check" className="size-4" aria-hidden /> : index + 1}
           {done ? <span className="sr-only">Viewed</span> : null}
         </span>
         <span
@@ -924,9 +928,9 @@ const Outline = memo(function Outline({
     <nav
       aria-label="Read in this order"
       data-testid="sc-guide-outline"
-      className="flex w-68 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline py-5 ps-8 pe-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="flex w-68 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline px-3 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      <h2 className={cx(SECTION_LABEL_CLASS, "px-2 pb-2")}>Read in this order</h2>
+      <h2 className={cx(SECTION_LABEL_CLASS, "px-2 pb-2")}>Reading order</h2>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {resolved.groups.map((group, index) => (
           <OutlineRow
@@ -956,78 +960,6 @@ const Outline = memo(function Outline({
         ))}
       </ol>
     </nav>
-  );
-});
-
-/** Compact section & file jump menu when the left Outline is collapsed. */
-const GuidedJump = memo(function GuidedJump({
-  resolved,
-  fileCount,
-  viewed,
-  reading,
-  onPickGroup,
-  onPickFile,
-}: {
-  resolved: ResolvedGuide;
-  fileCount: number;
-  viewed: ReadonlySet<string>;
-  reading: Reading;
-  onPickGroup: (id: string) => void;
-  onPickFile: (path: string) => void;
-}) {
-  const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
-  const label = current ?? "Jump to section";
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="sc-guide-jump"
-            className="max-w-full gap-2 text-xs font-medium"
-          >
-            <span className="truncate" title={label}>
-              {label}
-            </span>
-            <span className="shrink-0 text-muted-foreground">({fileCount})</span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="max-h-80 w-80 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {resolved.groups.flatMap((group, index) => [
-            <DropdownMenuItem
-              key={`group:${group.id}`}
-              onSelect={() => onPickGroup(group.id)}
-              className="flex items-center justify-between gap-2 font-medium"
-            >
-              <span className="min-w-0 flex-1 truncate text-xs" title={group.title}>
-                {resolved.groups.length > 1 ? `${index + 1}. ` : ""}
-                {group.title}
-              </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{group.files.length}</span>
-            </DropdownMenuItem>,
-            ...group.files.map((file) => (
-              <DropdownMenuItem
-                key={`file:${file.path}`}
-                onSelect={() => onPickFile(file.path)}
-                className={cx(
-                  "flex items-center justify-between gap-2 ps-6",
-                  viewed.has(file.path) && "opacity-60",
-                )}
-              >
-                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>
-                  {file.path}
-                </span>
-                <FileStatus kind={file.kind} />
-              </DropdownMenuItem>
-            )),
-          ])}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
   );
 });
 
@@ -1159,7 +1091,7 @@ export const ViewedProgress = memo(function ViewedProgress({
   const viewedReviewable = hasFolded ? countViewed(reviewable, viewedSet) : viewedTotal;
   const numerator = hasFolded ? viewedReviewable : viewedTotal;
   const denominator = hasFolded ? reviewableTotal : totalCount;
-  const share = Math.round((numerator / denominator) * 100);
+  const share = (numerator / denominator) * 100;
   const title = hasFolded
     ? groups
         .map(
@@ -1174,11 +1106,11 @@ export const ViewedProgress = memo(function ViewedProgress({
       data-testid="sc-viewed-progress"
       title={title}
     >
-      <span className="text-xs leading-4 whitespace-nowrap text-(--tertiary-foreground) tabular-nums">
+      <span className="text-xs leading-4 whitespace-nowrap text-muted-foreground tabular-nums">
         {compact ? (
           <>
             {numerator}/{denominator}
-            <span className="@max-sm:sr-only"> viewed</span>
+            <span className="@max-md:sr-only"> viewed</span>
           </>
         ) : hasFolded ? (
           <>
@@ -1193,12 +1125,15 @@ export const ViewedProgress = memo(function ViewedProgress({
       {/* The words say it; the bar only draws it. */}
       <span
         aria-hidden
-        className={cx("flex h-1 shrink-0 rounded-full bg-surface-raised", compact ? "w-8" : "w-16")}
+        className={cx(
+          "flex h-1 shrink-0 rounded-full bg-surface-raised",
+          compact ? "hidden w-8 @sm:flex" : "w-16",
+        )}
       >
         <span
           className={cx(
             "h-1 shrink-0 rounded-full",
-            share === 100 ? "bg-success" : "bg-muted-foreground",
+            numerator === denominator ? "bg-success" : "bg-primary",
           )}
           style={{ width: `${share}%` }}
         />
@@ -1390,12 +1325,9 @@ function firstUnreadGroupId(resolved: ResolvedGuide, viewed: ReadonlySet<string>
   );
 }
 
-function canShowJump(wide: boolean, files: readonly ChangeFile[] | null, groups: number): boolean {
-  return !wide && files !== null && (groups > 1 || files.length > 1);
-}
-
 function GuidedColumnBody({
   hasFiles,
+  onReset,
   rows,
   order,
   resolved,
@@ -1421,6 +1353,7 @@ function GuidedColumnBody({
   onRetry,
 }: {
   hasFiles: boolean;
+  onReset: () => void;
   rows: readonly Row[];
   order: string;
   resolved: ResolvedGuide;
@@ -1446,15 +1379,7 @@ function GuidedColumnBody({
   onRetry: () => void;
 }) {
   if (!hasFiles) return <FilesState answer={answer} error={error} retry={onRetry} />;
-  if (rows.length === 0) {
-    return (
-      <EmptyState
-        className="my-6"
-        messageClassName="m-0"
-        message="All files in this change are hidden by the active filter."
-      />
-    );
-  }
+  if (rows.length === 0) return <FilteredOut onReset={onReset} />;
   return (
     <KeepReading
       order={order}
@@ -1493,7 +1418,6 @@ export function GuidedView({
   path,
   line,
   onPath,
-  lead,
   description,
   wide,
   phone,
@@ -1504,9 +1428,7 @@ export function GuidedView({
   path: string | null;
   line: number | null;
   onPath: (path: string) => void;
-  /** Drawn above the guide, inside the scrolling column (the rail on a narrow page). */
-  lead?: ReactNode;
-  /** The pull request's description, first under the lead. */
+  /** The pull request's description, above the guide. */
   description?: ReactNode;
   /** Wide enough for the outline beside the column. */
   wide: boolean;
@@ -1525,15 +1447,15 @@ export function GuidedView({
     input: { key: changeKey, revision },
   });
   const files = answer?.ok ? answer.files : null;
+  const defaultsRef = useRef<OpenDefaults>({});
+  const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
+  const viewed = useViewed(changeKey, files, setOpen, setManyOpen);
   const {
-    category,
-    setCategory,
-    hideNoise,
-    toggleNoise,
+    filters,
     fileByPath,
     visibleFiles: filteredFiles,
     ensureVisible,
-  } = useCategoryFilterState(files);
+  } = useCategoryFilterState(files, viewed.set);
   // The derived order draws as soon as the files are known; the guide never holds it back.
   const read = useGuide(changeKey);
   const { resolved, rows, order, groupOf, place, ordered } = useGuideOrder(
@@ -1543,28 +1465,19 @@ export function GuidedView({
   );
 
   const store = usePatchStore(changeKey, revision);
-  const defaultsRef = useRef<OpenDefaults>({});
-  const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
   const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
   const column = useColumn(scroller, reading.set, revisionId(changeKey, revision));
-  const reveal = useRevealFile({
+  const pick = useRevealFile({
     column,
     scroller,
+    ensureVisible,
     setOpen,
     onCurrent: reading.set,
     path,
     known: files !== null,
     onPath,
   });
-  const pick = useCallback(
-    (targetPath: string) => {
-      ensureVisible(targetPath);
-      reveal(targetPath);
-    },
-    [ensureVisible, reveal],
-  );
-  const viewed = useViewed(changeKey, files, setOpen, setManyOpen);
   const hasDraft = useCallback(
     (filePath: string) => hasOpenComposer(changeKey, filePath),
     [changeKey],
@@ -1573,7 +1486,7 @@ export function GuidedView({
     defaultsRef.current = { viewed: viewed.set, hasDraft, fileByPath };
   });
   const { byPath, actions, viewer } = useFileReviews(true, changeKey, revision.head);
-  useAttachReveal({ annotate: true, files: files ? ordered : null, pick, column, scroller, store });
+  useAttachReveal({ annotate: true, files, pick, column, scroller, store });
   const rewrite = useRewriteGuide(changeKey);
 
   const { stable } = useChangeReview(changeKey);
@@ -1586,7 +1499,6 @@ export function GuidedView({
 
   const hasFiles = Boolean(files?.length);
   const showOutline = wide && files !== null;
-  const showJump = canShowJump(wide, filteredFiles, resolved.groups.length);
   const showStatus = files?.length !== 0;
   const retry = useCallback(() => {
     void refetch();
@@ -1609,6 +1521,18 @@ export function GuidedView({
           ) : null}
           <DiffColumn
             scroller={scroller}
+            navigation={
+              hasFiles
+                ? {
+                    files: ordered,
+                    reading,
+                    filters,
+                    onPick: pick,
+                    setOpen: setManyOpen,
+                    guide: { groups: resolved.groups, onPick: onPickGroup },
+                  }
+                : null
+            }
             bar={
               phone ? (
                 <ReviewBar changeKey={changeKey} order={place}>
@@ -1618,36 +1542,17 @@ export function GuidedView({
             }
           >
             {/* The Files, Commits and Conversation tabs' padding, at every width. */}
-            <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
-              {lead}
+            <div className="flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-5">
               {description}
               {/* A change with no files has nothing to guide: its empty state stands alone. */}
               {showStatus ? (
                 <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
               ) : null}
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
-              {hasFiles ? (
-                <CategoryBar
-                  files={files!}
-                  category={category}
-                  hideNoise={hideNoise}
-                  onCategory={setCategory}
-                  onToggleNoise={toggleNoise}
-                />
-              ) : null}
-              {showJump && filteredFiles ? (
-                <GuidedJump
-                  resolved={resolved}
-                  fileCount={filteredFiles.length}
-                  viewed={viewed.set}
-                  reading={reading}
-                  onPickGroup={onPickGroup}
-                  onPickFile={pick}
-                />
-              ) : null}
               <ViewerContext.Provider value={viewer}>
                 <GuidedColumnBody
                   hasFiles={hasFiles}
+                  onReset={filters.reset}
                   rows={rows}
                   order={order}
                   resolved={resolved}

@@ -21,7 +21,7 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import { useMemo, useState } from "react";
-import { changeKeySchema, reviewTag, type ChangeKey } from "../../core/ids.ts";
+import { changeKeySchema, checksTag, reviewTag, type ChangeKey } from "../../core/ids.ts";
 import type {
   BatchInput,
   BatchView,
@@ -36,6 +36,7 @@ import { FindingsCard } from "../findings-card.tsx";
 import { ReviewPanel } from "../review-entry.tsx";
 import { patchLines } from "../review-model.ts";
 import { annotationProbe } from "./annotations.tsx";
+import { commentLines } from "./line-picker.tsx";
 import { ReviewHostContext } from "./hooks.ts";
 
 installJsdomShims();
@@ -234,6 +235,75 @@ test("checking an item in the rail checks it in the diff's annotation and the th
     "false",
   );
   expect(checked(within(rail).getByTestId("sc-review-check"))).toBe("false");
+});
+
+test("the desktop review pager cycles through open rows without selecting them for Send", async () => {
+  const server = reviewServer([
+    finding(1, 2),
+    { ...finding(2, 3), state: "resolved" },
+    comment(3, 3),
+  ]);
+  const slot = render(server.handlers);
+  const rail = within(await slot.findByTestId("sc-rail-review"));
+  const next = await rail.findByRole("button", { name: "Next item" });
+  const previous = rail.getByRole("button", { name: "Previous item" });
+  const current = () =>
+    rail.getAllByTestId("sc-review-row").find((el) => el.hasAttribute("aria-current"))?.dataset
+      .item;
+  const highlighted = () =>
+    slot
+      .getAllByTestId("sc-annotation")
+      .filter((el) => el.getAttribute("aria-current") === "true")
+      .map((el) => el.dataset.item);
+  fireEvent.click(next);
+  expect(current()).toBe(finding(1, 2).id);
+  await waitFor(() => expect(highlighted()).toEqual([finding(1, 2).id]));
+  fireEvent.click(next);
+  expect(current()).toBe(comment(3, 3).id);
+  expect(highlighted()).toEqual([comment(3, 3).id]);
+  fireEvent.click(next);
+  expect(current()).toBe(finding(1, 2).id);
+  fireEvent.click(previous);
+  expect(current()).toBe(comment(3, 3).id);
+  expect(server.state.selected).toEqual([]);
+  expect(server.sent).toEqual([]);
+});
+
+test("line choices keep both sides of replacements and resume at the next hunk", () => {
+  const patch = makePatch(PATH) + "@@ -32,1 +33,1 @@\n-last\n+LAST\n";
+  expect(commentLines(patch).map(({ side, number, text }) => [side, number, text])).toEqual([
+    ["additions", 1, "one"],
+    ["deletions", 2, "two"],
+    ["additions", 2, "TWO"],
+    ["additions", 3, "three"],
+    ["additions", 4, "four"],
+    ["deletions", 32, "last"],
+    ["additions", 33, "LAST"],
+  ]);
+});
+
+test.each([
+  ["Old line 2", "LEFT", 0],
+  ["Line 2", "RIGHT", 1],
+] as const)("the line picker saves %s on the intended side", async (label, side, offset) => {
+  const server = reviewServer([]);
+  const slot = render(server.handlers);
+  fireEvent.click(await slot.findByRole("button", { name: `Comment on a line in ${PATH}` }));
+  const input = await slot.findByRole("combobox", { name: "Find line" });
+  fireEvent.change(input, { target: { value: "missing text" } });
+  expect(await slot.findByText("No matching lines in this diff.")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "two" } });
+  expect(slot.getAllByRole("option")).toHaveLength(2);
+  fireEvent.change(input, { target: { value: "2" } });
+  if (offset === 1) fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  const editor = await slot.findByTestId("sc-composer");
+  expect(editor.textContent).toContain(label);
+  fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "Check this value." } });
+  fireEvent.click(within(editor).getByRole("button", { name: "Add comment" }));
+  await waitFor(() => expect(server.saved).toHaveLength(1));
+  expect(server.saved[0]!.anchor).toMatchObject({ path: PATH, head: HEAD, side, line: 2 });
+  expect(server.sent).toHaveLength(0);
 });
 
 test("typing in one comment composer redraws no line's annotations", async () => {
@@ -552,6 +622,17 @@ test("the tray's thread list says why each thread is offered, and picks the firs
     "Beside the reviewThis thread",
     "+New thread in this project",
   ]);
+  expect(rows[1]!.getAttribute("aria-current")).toBe("true");
+  expect(within(tray).queryByTestId("sc-tray-send")).toBeNull();
+  fireEvent.click(within(tray).getByRole("button", { name: "Cancel" }));
+  expect(within(tray).getByTestId("sc-tray-recipient").textContent).toBe("Dotfiles lane");
+  expect(within(tray).getByTestId("sc-tray-send").textContent).toBe("Send 1");
+  fireEvent.click(within(tray).getByTestId("sc-tray-change-thread"));
+  fireEvent.click(within(tray).getByRole("button", { name: "Earlier batch" }));
+  await waitFor(() =>
+    expect(within(tray).getByTestId("sc-tray-recipient").textContent).toBe("Earlier batch"),
+  );
+  expect(server.sent).toHaveLength(0);
 });
 
 test("a Change bb can't show says why, and Try again reads it now", async () => {
@@ -707,6 +788,38 @@ test("the chat card keeps the last read while offline and says so", async () => 
   expect(slot.getByTestId("sc-card").textContent).toContain("Finding 1");
 });
 
+test("late checks for a different commit cannot mark the current chat card as passed", async () => {
+  const detail = makeChangeDetail({
+    row: { ...ROW, number: 12, state: "open" },
+    head: HEAD,
+  });
+  let head = HEAD;
+  const check = {
+    name: "Lint",
+    workflow: null,
+    url: null,
+    startedAt: null,
+    completedAt: null,
+    outcome: "passed" as const,
+  };
+  const card = renderCard({
+    changeDetail: ({ keys }) => mapKeys(keys, detail),
+    checksForChange: ({ keys }) =>
+      mapKeys(keys, {
+        read: { value: { head, rows: [check], more: false }, at: Date.now() },
+        problem: null,
+      }),
+  });
+  expect((await card.findByTestId("sc-card-checks")).textContent).toBe("Passed");
+  head = "0ld0000";
+  await card.experimental_invalidateRpc([checksTag(KEY)]);
+  await waitFor(() => expect(card.queryByTestId("sc-card-checks")).toBeNull());
+  expect(card.getByTestId("sc-card").textContent).toContain(ROW.title);
+  head = HEAD;
+  await card.experimental_invalidateRpc([checksTag(KEY)]);
+  expect((await card.findByTestId("sc-card-checks")).textContent).toBe("Passed");
+});
+
 test("the chat card says when the change moved past the revision it was shared at", async () => {
   const slot = renderCard(
     { changeDetail: ({ keys }) => Object.fromEntries(keys.map((key) => [key, DETAIL])) },
@@ -744,6 +857,9 @@ test("the rail and the tray list the reader's drafts, and a pick shows each on t
 
   fireEvent.click(within(rows[0]!).getByRole("button"));
   expect(within(rows[0]!).getByRole("button").getAttribute("aria-current")).toBe("true");
+  expect(
+    slot.container.querySelector('[data-sc-anchor="draft:d-line"]')?.getAttribute("aria-current"),
+  ).toBe("true");
 
   // A pick in the tray closes it and shows the draft; a reply shows the comment it answers.
   fireEvent.click(slot.getByTestId("sc-send"));
@@ -751,6 +867,7 @@ test("the rail and the tray list the reader's drafts, and a pick shows each on t
   const reply = within(tray)
     .getAllByTestId("sc-tray-draft")
     .find((row) => row.dataset.draft === "d-reply")!;
+  expect(within(reply).getByTitle("Draft d-reply.").textContent).toBe("Draft d-reply.");
   fireEvent.click(within(reply).getByTestId("sc-tray-reveal"));
   await waitFor(() => expect(slot.queryByTestId("sc-tray")).toBeNull());
   expect(within(rows[1]!).getByRole("button").getAttribute("aria-current")).toBe("true");
