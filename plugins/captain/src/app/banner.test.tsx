@@ -761,7 +761,7 @@ function makeFocusableLink(text: string, href: string, how: "keyboard" | "pointe
 /**
  * A link past the shown lines of a collapsed detail, focused by `how`. `box`
  * is the clipped element the browser scrolls to show it: the detail box, or a
- * collapsed plan's line-clamped text.
+ * scrollable plan preview.
  */
 function focusHiddenLink(
   card: HTMLElement,
@@ -2060,7 +2060,7 @@ describe("a plan ask", () => {
     expect(preview?.className).toContain("rounded-lg border border-border p-3");
     expect(preview?.querySelector("[class*=line-clamp-5]")).toBeNull();
     // While bb's Markdown loads, a hidden copy of the shown lines holds the box's
-    // height; the browser wraps it at the box's width under the same clamp.
+    // height; the browser wraps it at the box's width inside the preview.
     const reserve = preview?.querySelector("[data-plan-reserve]");
     expect(reserve?.getAttribute("aria-hidden")).toBe("true");
     expect([...(reserve?.firstElementChild?.children ?? [])].map((l) => l.textContent)).toEqual([

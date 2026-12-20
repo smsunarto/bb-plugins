@@ -90,10 +90,6 @@ export function ShipTitle(props: {
   /** The task's whole title from `activeTasks` or the stored ship snapshot, when known. */
   activeTitle: string | undefined;
   onToggleGone: () => void;
-  /**
-   * The task key, for a ship ask whose text omits it: it follows the title on
-   * its line, as an ordinary ask's key does, and keeps up to 40% of the row.
-   */
 }) {
   const { captainId, askId, text, taskKey, activeTitle, onToggleGone } = props;
   const fromKnown = shipAskTitle(text, taskKey, activeTitle);

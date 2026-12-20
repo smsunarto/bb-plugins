@@ -1170,7 +1170,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           shortFooter(card.item),
           roomy &&
-            "flex max-h-[56%] flex-col gap-2 [@media(max-height:640px)]:shrink-0 [&>*]:shrink-0",
+            "flex max-h-[min(258px,30dvh)] flex-col gap-2 [@media(max-height:640px)]:shrink-0 [&>*]:shrink-0",
           deck &&
             "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",
         )}

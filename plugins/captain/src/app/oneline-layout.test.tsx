@@ -809,6 +809,10 @@ test.each([
           });
           expect(metrics.height).toBeLessThanOrEqual(Math.ceil(height * 0.55));
           expect(metrics.body, name).toBeGreaterThan(0);
+          if (roomy)
+            expect(metrics.footer, name).toBeLessThanOrEqual(
+              Math.min(258, Math.ceil(height * 0.3)),
+            );
           expect(metrics.footer, name).toBeGreaterThanOrEqual(touch ? 44 : 20);
           expect(await frame.locator("[data-testid=captain-meta]").count()).toBe(roomy ? 1 : 0);
           if (roomy)
@@ -819,7 +823,7 @@ test.each([
       );
     }
   },
-  60000,
+  60_000,
 );
 test("long task keys truncate below the title with a tooltip", async () =>
   onPhone(markup.get("banner: decision ask, long task key")!, BANNER, async (page) => {

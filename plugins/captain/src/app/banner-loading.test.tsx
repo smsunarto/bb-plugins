@@ -218,7 +218,7 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
     expect(footer.contains(U.btn(slot, "Dismiss"))).toBe(true);
     expect(body.querySelector("h3")?.className).toContain("font-semibold");
     expect(card.className).not.toContain("220px");
-    expect(footer.className).toContain("max-h-[56%]");
+    expect(footer.className).toContain("max-h-[min(258px,30dvh)]");
   };
   expect(animate).not.toHaveBeenCalled();
   checkDeck();
