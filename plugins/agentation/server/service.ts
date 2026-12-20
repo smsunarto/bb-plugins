@@ -91,6 +91,7 @@ export class AnnotationService {
   private readonly db: AgentationDb;
   private readonly bus: ChangeBus;
   private readonly settings: SettingsReader;
+  private readonly deliveryTails = new Map<string, Promise<void>>();
 
   // Every open toolbar polls pullSession, so the flag is read from kv once and
   // kept here; this plugin is its only writer, through setToolbarEnabled.
@@ -476,7 +477,16 @@ export class AnnotationService {
 
     this.bus.broadcast({ type: "annotations", sessionId: null });
 
+    // Claim immediately, but read the target's turn state only after its previous
+    // send finishes. Otherwise two sends can both plan for the same idle turn.
+    const previous = this.deliveryTails.get(threadId);
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.deliveryTails.set(threadId, current);
     try {
+      if (previous) await previous;
       const instruction = renderAnnotationAssignment(
         claim.dispatch.annotations,
         listSessions(this.db, {}),
@@ -515,6 +525,9 @@ export class AnnotationService {
       this.bus.broadcast({ type: "routing", sessionId: null });
       this.bb.log.warn(`delivery to ${threadId} failed: ${detail}`);
       throw error;
+    } finally {
+      release();
+      if (this.deliveryTails.get(threadId) === current) this.deliveryTails.delete(threadId);
     }
   }
 
