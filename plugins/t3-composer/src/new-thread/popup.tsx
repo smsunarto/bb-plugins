@@ -1,4 +1,5 @@
 import { PopupSelection } from "./overlay";
+import { PopupSeed } from "./effort";
 import { usePresetPicker } from "./preset-picker";
 import { type RefObject, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
@@ -75,20 +76,22 @@ export default function Popup({
 
       <NewThreadPopupDispatchContext.Provider value={dispatchContextValue}>
         <PopupSelection.Provider value={track}>
-          <Composer
-            draftKey={draftKey}
-            initialPrompt={initialPrompt}
-            defaultProjectId={seed.projectId}
-            defaultEnvironment={seed.environment}
-            defaultProviderId={seed.providerId}
-            defaultModel={seed.model}
-            defaultReasoningLevel={seed.reasoningLevel}
-            defaultPermissionMode={seed.permissionMode}
-            defaultServiceTier={seed.serviceTier}
-            layout="document"
-            focusRequest={1}
-            onSubmit={submit}
-          />
+          <PopupSeed.Provider value={seed}>
+            <Composer
+              draftKey={draftKey}
+              initialPrompt={initialPrompt}
+              defaultProjectId={seed.projectId}
+              defaultEnvironment={seed.environment}
+              defaultProviderId={seed.providerId}
+              defaultModel={seed.model}
+              defaultReasoningLevel={seed.reasoningLevel}
+              defaultPermissionMode={seed.permissionMode}
+              defaultServiceTier={seed.serviceTier}
+              layout="document"
+              focusRequest={1}
+              onSubmit={submit}
+            />
+          </PopupSeed.Provider>
         </PopupSelection.Provider>
       </NewThreadPopupDispatchContext.Provider>
     </>

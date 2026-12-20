@@ -13,6 +13,7 @@ import { usePickerComposer } from "../composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
+import { rememberEffort, usePopupEffort } from "../new-thread/effort";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   listedModelName,
@@ -137,6 +138,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   const entry = providerId ? catalog.catalogFor(providerId) : undefined;
   const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
+  const popup = usePopupEffort(composer, entry?.status === "ready" ? model : undefined);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
   const keybindings = useKeybindings(ownPickers);
@@ -153,6 +155,7 @@ function ModelControls(props: { hasFallback: boolean }) {
     setError(null);
     return applySelection(composer, requested).then(({ applied, error }) => {
       if (pick === latestPick.current) {
+        if (popup && requested.reasoningLevel && applied && !error) rememberEffort(applied);
         setError(error);
         setPending(false);
       }
