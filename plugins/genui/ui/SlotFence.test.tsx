@@ -134,6 +134,22 @@ function renderedBlocks() {
   });
 }
 
+describe("Handoff progress", () => {
+  renderedBlocks();
+
+  it("counts only completed work and labels the running spinner", () => {
+    render("ui", "closed", `Handoff("Migrate components", status: "in_progress", tried: [
+      {text: "Backup", status: "done"},
+      {text: "Inputs", status: "in_progress"}
+    ])`);
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe("In progress");
+    expect(container.textContent).toContain("1 of 2 done");
+    const running = within(container).getByText("Inputs").closest("li")!;
+    expect(running.querySelector('[data-icon="Spinner"]')).not.toBeNull();
+    expect(within(running).getByText("In progress")).toBeTruthy();
+  });
+});
+
 describe("a streaming card", () => {
   renderedBlocks();
 

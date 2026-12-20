@@ -155,6 +155,20 @@ describe("Agent components", () => {
     );
   });
 
+  it("treats pending agents as waiting without inferring an owner", async () => {
+    const load = async () => ({ ok: false as const, error: "none" });
+    for (const on of ["you", "external", undefined]) {
+      const check = (status: string) =>
+        checkSpec(`Agents(${JSON.stringify([{ name: "Build", status, on }])})`, load);
+      const pending = await check("pending");
+      expect(pending.ok).toBe(true);
+      expect(pending.report).toEqual((await check("waiting")).report);
+      expect(pending.report).toContain(on === "you" ? "1 needs you" : "1 waiting");
+      if (on !== "you") expect(pending.report).not.toContain("needs you");
+      expect((await check("unknown")).ok).toBe(false);
+    }
+  });
+
   it("say needs you only when the data names the user", () => {
     const md = (agents: object[]) => specToMarkdown(`Agents(${JSON.stringify(agents)})`);
     expect(md([{ name: "Review", status: "waiting", result: "CI is still running" }])).toContain(

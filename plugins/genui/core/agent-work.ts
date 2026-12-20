@@ -234,6 +234,12 @@ export const AGENT_LABEL: Record<AgentStatus, string> = {
 /** How deep Agents nests; a deeper agent is an error, so no failure drops out of sight. */
 export const AGENT_DEPTH = 4;
 
+function agentStatus(value: Value | undefined) {
+  if (value === "pending") return "waiting";
+  if (value === "in_progress") return "running";
+  return value === "passed" ? "done" : value;
+}
+
 /** An agent as read, null for an item with no name, or the first error in its subtree. */
 /** `path` is the agent's place in the spec, `agents[0].children[1]`, for errors. */
 function readAgent(value: Value, key: string, depth: number, path: string): Read<AgentNode | null> {
@@ -241,12 +247,7 @@ function readAgent(value: Value, key: string, depth: number, path: string): Read
   const row: Readonly<Record<string, Value>> | null = name === null ? record(value) : {};
   const title = name ?? (row === null ? null : text(row.name ?? row.title));
   if (row === null || title === null) return ok(null);
-  const status = oneOf(
-    row.status === "in_progress" ? "running" : row.status === "passed" ? "done" : row.status,
-    AGENT_STATUS,
-    "done",
-    `Agents \`${path}.status\``,
-  );
+  const status = oneOf(agentStatus(row.status), AGENT_STATUS, "done", `Agents \`${path}.status\``);
   if (!status.ok) return status;
   // An owner the data doesn't give stays unknown: never the user by default.
   const on =
