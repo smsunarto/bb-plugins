@@ -1,7 +1,7 @@
 import { Icon } from "@bb-plugins/ui/icon";
 import { useDeckPreview } from "./triage-deck.tsx";
 import { useEffect, useRef, useState } from "react";
-import { StillSkeleton, TapButton } from "./banner-dismiss.tsx";
+import { TapButton } from "./banner-dismiss.tsx";
 import { experimental_ImageLightbox as ImageLightbox } from "@get-bb/plugin-sdk/app";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -114,7 +114,7 @@ function FileChip({ file }: { file: FileTile }) {
 type Preview = string | FileTile;
 type Tile =
   | FileTile
-  | { state: "loading" | "error" }
+  | { state: "loading" | "error" | "retrying" }
   | { state: "decoding" | "ready"; attempt: symbol; src: string };
 // Up to twelve 2 MiB images (32 MiB encoded). Only retain decoded successes.
 const previews = new Map<string, Preview>();
@@ -221,6 +221,8 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
           : { state: "loading" };
     }),
   );
+  // Keep cached items in place. Reveal the cold batch together once its tile types are known.
+  const [cached] = useState(() => tiles.map((tile) => tile.state !== "loading"));
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const subscriptions = useRef<Array<() => void>>([]);
   useEffect(() => {
@@ -270,57 +272,87 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     });
   }
   const count = evidence.length;
-  const loaded = tiles.flatMap((tile, i) => (tile.state === "ready" ? [i] : []));
+  const pending = tiles.some((tile) => tile.state === "loading");
+  const rows: Record<string, number[]> = {
+    cachedImages: [],
+    cachedFiles: [],
+    images: [],
+    files: [],
+  };
+  tiles.forEach((tile, i) => {
+    if (pending && !cached[i]) return;
+    const group =
+      tile.state === "file"
+        ? cached[i]
+          ? "cachedFiles"
+          : "files"
+        : cached[i]
+          ? "cachedImages"
+          : "images";
+    rows[group]!.push(i);
+  });
+  const loaded = [...rows.cachedImages!, ...rows.images!].filter(
+    (i) => tiles[i]?.state === "ready",
+  );
   const pos = active === null ? -1 : loaded.indexOf(active);
   const current = active === null ? null : tiles[active];
   useDeckPreview(current?.state === "ready");
+
+  if (pending && !cached.some(Boolean)) return null;
+  function renderTile(i: number) {
+    const tile = tiles[i]!;
+    const number = `${i + 1} of ${count}`;
+    const key = JSON.stringify(evidence[i]);
+    if (tile.state === "file") return <FileChip key={key} file={tile} />;
+    if (tile.state === "error" || tile.state === "retrying")
+      return (
+        <TapButton
+          key={key}
+          className={TILE + " px-1 text-warning-text"}
+          disabled={tile.state === "retrying"}
+          aria-label={"Retry evidence " + number}
+          onClick={() => {
+            update(i, { state: "retrying" });
+            load(i);
+          }}
+        >
+          <span className="min-w-0 truncate">Retry</span>
+        </TapButton>
+      );
+    if (!("src" in tile)) return null;
+    const { attempt } = tile;
+    return (
+      <button
+        type="button"
+        key={key}
+        ref={(node) => {
+          buttons.current[i] = node;
+        }}
+        disabled={tile.state !== "ready"}
+        className={TILE + " relative hover:opacity-90 " + FOCUS_OUTLINE}
+        aria-label={"Open evidence " + number}
+        onClick={() => select(i)}
+      >
+        <img
+          className="size-full object-cover"
+          src={tile.src}
+          alt={"Report evidence " + number}
+          onLoad={() => finish(i, attempt, tile.src)}
+          onError={() => finish(i, attempt)}
+        />
+      </button>
+    );
+  }
   return (
     <div className="col-span-full flex w-full min-w-0 basis-full flex-col items-start gap-1.5">
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-        {tiles.map((tile, i) => {
-          const number = `${i + 1} of ${count}`;
-          const key = JSON.stringify(evidence[i]);
-          if (tile.state === "file") return <FileChip key={key} file={tile} />;
-          if (tile.state === "error")
-            return (
-              <TapButton
-                key={key}
-                className={TILE + " px-1 text-warning-text"}
-                aria-label={"Retry evidence " + number}
-                onClick={() => {
-                  update(i, { state: "loading" });
-                  load(i);
-                }}
-              >
-                <span className="min-w-0 truncate">Retry</span>
-              </TapButton>
-            );
-          if (!("src" in tile)) return <StillSkeleton key={key} className={TILE} />;
-          const { attempt } = tile;
-          return (
-            <button
-              type="button"
-              key={key}
-              ref={(node) => {
-                buttons.current[i] = node;
-              }}
-              disabled={tile.state !== "ready"}
-              className={TILE + " relative hover:opacity-90 " + FOCUS_OUTLINE}
-              aria-label={"Open evidence " + number}
-              onClick={() => select(i)}
-            >
-              {tile.state === "decoding" && <StillSkeleton className="absolute inset-0" />}
-              <img
-                className="size-full object-cover"
-                src={tile.src}
-                alt={"Report evidence " + number}
-                onLoad={() => finish(i, attempt, tile.src)}
-                onError={() => finish(i, attempt)}
-              />
-            </button>
-          );
-        })}
-      </div>
+      {Object.entries(rows).map(
+        ([row, indices]) =>
+          indices.length > 0 && (
+            <div key={row} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              {indices.map(renderTile)}
+            </div>
+          ),
+      )}
       {active !== null && current?.state === "ready" && (
         <div>
           <span hidden data-captain-lightbox="" />

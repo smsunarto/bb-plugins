@@ -1306,7 +1306,11 @@ describe.each([
         await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count));
         slot
           .getAllByAltText(/^Report evidence/u)
-          .forEach((img, i) => (i === 1 ? fireEvent.error(img) : fireEvent.load(img)));
+          .forEach((img) =>
+            img.getAttribute("alt") === `Report evidence 2 of ${count}`
+              ? fireEvent.error(img)
+              : fireEvent.load(img),
+          );
         if (count > 1) await slot.findByText("Retry");
       },
     );

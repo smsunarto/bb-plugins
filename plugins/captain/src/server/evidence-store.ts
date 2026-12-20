@@ -7,6 +7,8 @@ import type { CommandDeps } from "./commands/deps.ts";
 
 type BB = CommandDeps["bb"];
 type Store = CommandDeps["store"];
+// Captain v1 IDs never belong to the Tasks attachment store.
+export const captainFile = (native: boolean, id: string) => native || id.startsWith("cap_");
 export const maxFile = 10 * 1024 * 1024;
 export const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const safe = (s: string) => /^[a-zA-Z0-9_-]{1,200}$/u.test(s);

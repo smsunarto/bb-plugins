@@ -1,4 +1,4 @@
-import { authorized, localEvidence, mimeFor, raster } from "./evidence-store.ts";
+import { captainFile, authorized, localEvidence, mimeFor, raster } from "./evidence-store.ts";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
@@ -173,6 +173,26 @@ async function loadReport(
 function evidenceUrl(captainId: string, token: string, id: string) {
   return "/api/v1/plugins/captain/http/evidence?" + new URLSearchParams({ captainId, token, id });
 }
+async function unavailableFile(deps: ReportDeps, captainId: string, row: ReportRow, id: string) {
+  const body = deps.store.native
+    ? row.commentId
+      ? deps.store.reportPayload(row.commentId)
+      : null
+    : await verifyReport(deps, captainId, row).then(
+        (r) => r.body,
+        () => null,
+      );
+  const fileName =
+    body?.match(new RegExp("^[ \t]*Attachments:[ \t]*" + id + "[ \t]+([^\r\n]+)", "mu"))?.[1] ?? id;
+  return {
+    kind: "file",
+    fileName,
+    mime: mimeFor(fileName),
+    size: null,
+    url: null,
+    reason: "unavailable",
+  } as const;
+}
 export async function previewFile(
   deps: ReportDeps,
   input: { captainId: string; token: string; id: string },
@@ -185,24 +205,14 @@ export async function previewFile(
   const clear = (key: string) => {
     if (row.evidenceError) evidenceError(row.id, null, key + ":" + id);
   };
-  if (local || deps.store.native) {
+  const owned = captainFile(deps.store.native, id);
+  if (local || owned) {
     clear("metadata");
     clear("download");
   }
-  if (!local && deps.store.native) {
-    const body = row.commentId ? deps.store.reportPayload(row.commentId) : null;
-    const fileName =
-      body?.match(new RegExp("^[ \t]*Attachments:[ \t]*" + id + "[ \t]+([^\r\n]+)", "mu"))?.[1] ??
-      id;
+  if (!local && owned) {
     clear("preview");
-    return {
-      kind: "file",
-      fileName,
-      mime: mimeFor(fileName),
-      size: null,
-      url: null,
-      reason: "unavailable",
-    } as const;
+    return unavailableFile(deps, captainId, row, id);
   }
   const file =
     local ?? (await loadReport(deps, captainId, token, evidenceError, id)).attachments[0]!;

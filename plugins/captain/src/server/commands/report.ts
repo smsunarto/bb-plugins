@@ -36,7 +36,7 @@ async function readAttachments(deps: CommandDeps, ctx: PluginCliContext, paths: 
   return files;
 }
 async function upload(deps: CommandDeps, task: TasksTask, fileName: string, bytes: Buffer) {
-  if (!deps.store.native) return randomUUID();
+  if (!deps.store.native) return "cap_" + randomUUID();
   const { organizationId, teamId } = task;
   if (!organizationId || !teamId) throw new Error("Missing task scope");
   const scope = { organizationId, teamId };
@@ -68,6 +68,31 @@ async function upload(deps: CommandDeps, task: TasksTask, fileName: string, byte
       metadata: { size: bytes.length, sha256: digest(bytes) },
     }),
   ).id;
+}
+
+async function attachFiles(
+  deps: CommandDeps,
+  task: TasksTask,
+  token: string,
+  body: string,
+  files: Awaited<ReturnType<typeof readAttachments>>,
+) {
+  const ids = await priorIds(deps.bb, token);
+  let wrote = false;
+  try {
+    for (const [i, { fileName, bytes }] of files.entries()) {
+      let id = ids[i];
+      if (!id) {
+        id = await upload(deps, task, fileName, bytes);
+        wrote = true;
+        await mirror(deps.bb, token, id, fileName, bytes, i);
+      }
+      body += "\nAttachments: " + id + " " + fileName;
+    }
+    return body;
+  } finally {
+    if (wrote) await prune(deps.bb, token).catch(() => deps.bb.log.warn("Evidence cleanup failed"));
+  }
 }
 
 async function verifyCrewBinding(
@@ -337,13 +362,18 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
                 )
               : randomUUID();
             if (files.length) {
-              const ids = await priorIds(deps.bb, token);
-              for (const [i, { fileName, bytes }] of files.entries()) {
-                const id = ids[i] ?? (await upload(deps, task, fileName, bytes));
-                if (!ids[i]) await mirror(deps.bb, token, id, fileName, bytes, i);
-                body += "\nAttachments: " + id + " " + fileName;
+              // The durable submission outlives the local evidence cache.
+              const saved = deps.store.reportByToken(captain.threadId, token);
+              if (saved) {
+                if (saved.threadId !== threadId || saved.taskId !== task.id || !saved.commentId)
+                  throw new Error("Conflicting report token");
+                return {
+                  commentId: saved.commentId,
+                  firstLine: saved.firstLine,
+                  report: deps.store.crewReport(saved.id)!,
+                };
               }
-              await prune(deps.bb, token).catch(() => deps.bb.log.warn("Evidence cleanup failed"));
+              body = await attachFiles(deps, task, token, body, files);
             }
             const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
             return postAndRecord(deps, crew, body, wakeText, token, seq);

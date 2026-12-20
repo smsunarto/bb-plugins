@@ -525,8 +525,11 @@ test("distinct grids share three slots and refill one slot per completion", asyn
   await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
   for (const [i, request] of requests.entries()) {
     request.resolve(A.previewImage);
-    await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(i + 1));
-    expect(inputsOf("reportPreview")).toHaveLength(Math.min(6, 4 + i));
+    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(Math.min(6, 4 + i)));
+    // Requests refill individually, but each grid reveals its three tiles together.
+    await waitFor(() =>
+      expect(slot.queryAllByAltText(/^Report evidence/u)).toHaveLength(Math.floor((i + 1) / 3) * 3),
+    );
   }
 });
 
@@ -687,4 +690,53 @@ test("file chips only link local evidence and never send a failed image outcome"
   for (const file of ["two.json", "three.json"])
     expect((await slot.findByText(file)).closest("a")).toBeNull();
   expect(inputsOf("reportPreviewResult")).toEqual([]);
+});
+
+test("cold mixed evidence appears in one batch without skeletons or reshuffling cached rows", async () => {
+  const evidence = ["text", "json", "image"].map((id) => ({ token: "mixed", id }));
+  const text = A.deferred<unknown>();
+  const file = {
+    kind: "file",
+    url: null,
+    size: null,
+    reason: "unavailable",
+    mime: "text/plain",
+    fileName: "world-18-evidence.txt",
+  };
+  const mount = (refs: typeof evidence) =>
+    A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: refs }],
+      rpc: {
+        ...A.previewRpc,
+        reportPreview: ({ id }: { id: string }) =>
+          id === "text"
+            ? text.promise
+            : id === "json"
+              ? { ...file, fileName: "world-18-final-pr.json", mime: "application/json" }
+              : A.previewImage,
+      },
+    });
+  const { slot, inputsOf } = mount(evidence);
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
+  await U.settle(30);
+  expect(document.querySelector("[data-captain-skeleton]")).toBeNull();
+  expect(slot.queryByText("world-18-final-pr.json")).toBeNull();
+  expect(slot.queryByAltText(/Report evidence/u)).toBeNull();
+  text.resolve(file);
+  const label = await slot.findByText(file.fileName);
+  const image = await slot.findByAltText(/Report evidence/u);
+  expect(label.parentElement?.parentElement).not.toBe(image.parentElement?.parentElement);
+  expect(document.querySelector("[data-captain-skeleton]")).toBeNull();
+  fireEvent.load(image);
+  expect(await slot.findByText("world-18-final-pr.json")).toBeTruthy();
+  slot.unmount();
+  const late = A.deferred<typeof file>();
+  const warm = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence: [{ token: "mixed", id: "new" }, ...evidence] }],
+    rpc: { ...A.previewRpc, reportPreview: () => late.promise },
+  });
+  const row = (await warm.slot.findByText(file.fileName)).parentElement?.parentElement;
+  late.resolve({ ...file, fileName: "late.txt" });
+  await warm.slot.findByText("late.txt");
+  expect(warm.slot.getByText(file.fileName).parentElement?.parentElement).toBe(row);
 });

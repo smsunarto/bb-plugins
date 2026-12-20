@@ -1,4 +1,4 @@
-import { localEvidence } from "./evidence-store.ts";
+import { captainFile, localEvidence } from "./evidence-store.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { z } from "zod";
 import { parseColumn } from "./store/references.ts";
@@ -285,7 +285,9 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
           throw new Error("Attachment not in this report");
         const changed = deps.store.evidenceError(
           row.id,
-          loaded || (deps.store.native && !(await localEvidence(deps.bb, token, id))?.previewable)
+          loaded ||
+            (captainFile(deps.store.native, id) &&
+              !(await localEvidence(deps.bb, token, id))?.previewable)
             ? null
             : "Could not load image. Retry the attachment preview.",
           "preview:" + id,

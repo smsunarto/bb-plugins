@@ -1249,3 +1249,38 @@ test("pruning expires old reports and removes the oldest excess without evicting
   await prune(host.bb, "current");
   expect((await readdir(root)).sort()).toEqual(["current", "recent"]);
 });
+test.each(["retry", "preview"])("v1 retention after pruning: %s", async (action) => {
+  const s = await reportHost();
+  const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
+  const post = () => s.report("Final: proof", ["--attach", path]);
+  await ok(post());
+  await ok(post());
+  expect(s.tasks.comments).toHaveLength(1);
+  const token = s.reports()[0]!.token!;
+  const id = JSON.parse(s.store.reportByToken(s.captainId, token)!.declared!)[0];
+  const preview = () => s.rpc("reportPreview", { captainId: s.captainId, token, id });
+  expect(await preview()).toMatchObject({ kind: "file", reason: "not-image" });
+  const { utimes, readdir } = await import("node:fs/promises");
+  await utimes(join(s.host.bb.storage.experimental_directory(), "evidence", token), 0, 0);
+  await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
+  if (action === "retry") {
+    await ok(post());
+    expect(s.reports()).toHaveLength(1);
+    expect(await readdir(join(s.host.bb.storage.experimental_directory(), "evidence"))).toEqual([]);
+    expect(s.tasks.comments).toHaveLength(1);
+  } else {
+    const row = s.store.reportByToken(s.captainId, token)!;
+    for (const key of ["metadata", "download", "preview"])
+      s.store.evidenceError(row.id, "stale", key + ":" + id);
+    expect(await preview()).toEqual({
+      kind: "file",
+      reason: "unavailable",
+      fileName: "proof.txt",
+      mime: "text/plain",
+      size: null,
+      url: null,
+    });
+    await s.rpc("reportPreviewResult", { captainId: s.captainId, token, id, loaded: false });
+    expect(s.store.reportByToken(s.captainId, token)!.evidenceError).toBeNull();
+  }
+});

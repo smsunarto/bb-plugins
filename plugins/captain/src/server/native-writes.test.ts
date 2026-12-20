@@ -680,3 +680,61 @@ test("native attachments upload once and previews need no remote reads", async (
   });
   expect(calls).not.toHaveBeenCalled();
 });
+test.each(["partial upload", "retry after prune"])("native retention: %s", async (scenario) => {
+  let partial = scenario === "partial upload";
+  let n = 80;
+  const calls = vi.fn((method: string) => {
+    if (partial && n === 81) throw Error("offline");
+    return {
+      ok: true,
+      value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
+    };
+  });
+  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
+  const thread = await dispatch("BBP-3");
+  const { bb } = host;
+  host.harness.inspection.sdk.stub("files.read", async () => ({
+    contentEncoding: "utf8",
+    content: "txt",
+  }));
+  const cmd = [
+    "report",
+    "BBP-3",
+    "--body",
+    "Final: done",
+    "--attach",
+    "/proof.txt",
+    "--attach",
+    "/other.txt",
+  ];
+  const { mirror, prune } = await import("./evidence-store.ts");
+  const { utimes, readdir } = await import("node:fs/promises");
+  const root = bb.storage.experimental_directory() + "/evidence";
+  if (partial) {
+    await mirror(bb, "old", "one", "old.txt", Buffer.from("hello"), 0);
+    await utimes(root + "/old", 0, 0);
+    await fail(cmd, thread);
+    expect(store.reportsOfTask(uuid(3))).toHaveLength(0);
+    expect(await readdir(root)).toHaveLength(1);
+    expect(await readdir(root)).not.toContain("old");
+    partial = false;
+    calls.mockClear();
+    await ok(cmd, thread);
+    expect(calls.mock.calls.map(([method]) => method)).toEqual([
+      "dataUpload",
+      "dataAttachmentUpsert",
+    ]);
+    expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
+  } else {
+    await ok(cmd, thread);
+    const token = store.reportsOfTask(uuid(3))[0]!.token!;
+    await utimes(root + "/" + token, 0, 0);
+    await prune(bb, "next");
+    calls.mockClear();
+    await ok(cmd, thread);
+    expect(await readdir(root)).toEqual([]);
+    expect(v2.callsOf("v2CreateComment")).toHaveLength(1);
+    expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
+    expect(calls).not.toHaveBeenCalled();
+  }
+});
