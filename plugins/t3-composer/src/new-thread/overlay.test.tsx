@@ -63,7 +63,8 @@ let withPicker = false;
 let loadingCatalog = false;
 let stockCode = false;
 let resolvingEnvironment = false;
-const restoreFailure = vi.fn<() => "refused" | "rejected" | Promise<void> | undefined>();
+const restoreFailure =
+  vi.fn<() => "refused" | "rejected" | Promise<"partial" | "success"> | undefined>();
 function TestHostPicker() {
   const handle = useContext(TestHandle);
   return (
@@ -159,8 +160,8 @@ function TestComposer(props: NewThreadComposerProps) {
               const failure = change.reasoningLevel === "high" && restoreFailure();
               if (failure) {
                 if (failure === "rejected") throw new Error("Restore failed");
-                if (failure instanceof Promise) {
-                  await failure;
+                if (failure === "refused") return selection;
+                if ((await failure) === "partial") {
                   const partial = {
                     ...selection,
                     permissionMode: change.permissionMode ?? selection.permissionMode,
@@ -168,7 +169,6 @@ function TestComposer(props: NewThreadComposerProps) {
                   setSelection(partial);
                   return partial;
                 }
-                return selection;
               }
               const next = { ...selection, ...change };
               setSelection(next);
@@ -1123,28 +1123,71 @@ it("leaves the desktop page without a preset trigger", async () => {
   expect(screen.queryByRole("button", { name: "Preset" })).toBeNull();
 });
 
-it("keeps a delayed partial refusal visible and clears the previous preset", async () => {
-  phone();
-  withPicker = true;
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  const prompt = screen.getByTestId("editor-mount");
-  fireEvent.click(screen.getByRole("button", { name: "Preset" }));
-  fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
-  let release!: () => void;
-  restoreFailure.mockReturnValueOnce(
-    new Promise<void>((resolve) => {
-      release = resolve;
-    }),
+function swipeDrawer() {
+  const panel = screen.getByRole("dialog");
+  const handle = panel.querySelector<HTMLElement>("[data-persistent-drawer-handle]")!;
+  Object.defineProperty(panel, "clientHeight", { configurable: true, value: 240 });
+  handle.setPointerCapture = vi.fn();
+  for (const [type, clientY] of [
+    ["pointerdown", 600],
+    ["pointermove", 730],
+    ["pointerup", 730],
+  ] as const) {
+    fireEvent(handle, new MouseEvent(type, { bubbles: true, button: 0, clientY }));
+  }
+}
+
+for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
+  it.each(["partial", "success"] as const)(
+    "keeps a delayed %s result after " + dismissal,
+    async (result) => {
+      const rotate = rotatingViewport();
+      rotate(true);
+      withPicker = true;
+      await mount();
+      render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+      const prompt = screen.getByTestId("editor-mount");
+      fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+      fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
+      let release!: () => void;
+      restoreFailure.mockReturnValueOnce(
+        new Promise<"partial" | "success">((resolve) => {
+          release = () => resolve(result);
+        }),
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+      const backdrop = document.querySelector<HTMLElement>("[data-persistent-drawer-backdrop]")!;
+      if (dismissal === "rotate") rotate(false);
+      else if (dismissal === "swipe") swipeDrawer();
+      else if (dismissal === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+      else fireEvent.click(backdrop);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(backdrop.isConnected && backdrop.style.pointerEvents !== "none").toBe(false);
+      await act(async () => release());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      if (result === "partial") {
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("current project");
+        expect(alert.closest("[data-persistent-drawer-content]")).toBeNull();
+      } else {
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByText(chat.projectId!)).toBeTruthy();
+      }
+      if (dismissal === "rotate") rotate(true);
+      expect(screen.getByTestId("editor-mount")).toBe(prompt);
+      expect(screen.getByText("full/high")).toBeTruthy();
+      if (result === "partial") {
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: result === "partial" ? "Preset" : "Preset: Chat" }),
+      );
+      expect(await screen.findByRole("radio", { name: "Code", checked: false })).toBeTruthy();
+      expect(
+        screen.getByRole("radio", { name: "Chat", checked: result === "success" }),
+      ).toBeTruthy();
+    },
   );
-  fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
-  fireEvent.click(document.querySelector("[data-persistent-drawer-backdrop]")!);
-  await act(async () => release());
-  expect((await screen.findByRole("alert")).textContent).toContain("current project");
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
-  fireEvent.click(document.querySelector("[data-persistent-drawer-backdrop]")!);
-  expect(await screen.findByRole("button", { name: "Preset" })).toBeTruthy();
-  expect(screen.getByTestId("editor-mount")).toBe(prompt);
-  expect(screen.getByText("full/high")).toBeTruthy();
-});
+}

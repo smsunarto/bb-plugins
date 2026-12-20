@@ -54,36 +54,38 @@ export function PagePresets({
   function trigger(open: boolean, show: () => void, item?: Preset) {
     const label = item?.label ?? (failed ? "Retry presets" : "Preset");
     return (
-      <div className="flex min-w-0 px-3 pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={disabled}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-label={item ? "Preset: " + label : label}
-          className="h-11 min-w-11 max-w-full rounded-full"
-          onClick={show}
-        >
-          <Icon name={item?.icon ?? "SlidersHorizontal"} className="size-4 shrink-0" />
-          <span title={label} className="truncate">
-            {label}
-          </span>
-          <Icon name="ChevronDown" className="size-4 shrink-0" />
-        </Button>
-      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={item ? "Preset: " + label : label}
+        className="h-11 min-w-11 max-w-full rounded-full"
+        onClick={show}
+      >
+        <Icon name={item?.icon ?? "SlidersHorizontal"} className="size-4 shrink-0" />
+        <span title={label} className="truncate">
+          {label}
+        </span>
+        <Icon name="ChevronDown" className="size-4 shrink-0" />
+      </Button>
     );
   }
-  const slot = Picker ? (
-    <Picker
-      compact={compact}
-      disabled={disabled}
-      request={request}
-      events={events}
-      trigger={trigger}
-    />
-  ) : (
-    compact && trigger(false, load)
+  const slot = (compact || Picker) && (
+    <div className="flex min-w-0 items-center px-3 pt-1 empty:hidden">
+      {Picker ? (
+        <Picker
+          compact={compact}
+          disabled={disabled}
+          request={request}
+          events={events}
+          trigger={trigger}
+        />
+      ) : (
+        trigger(false, load)
+      )}
+    </div>
   );
   return (
     <PopupComposer.Provider value={handle}>

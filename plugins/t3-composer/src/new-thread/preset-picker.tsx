@@ -1,3 +1,4 @@
+import { Button } from "@bb-plugins/ui/button";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import type { PagePickerProps } from "./page-presets";
 import {
@@ -107,6 +108,15 @@ export function usePresetPicker(
       setPending(false);
     }
   }
+  const alert = error && (
+    <span
+      role="alert"
+      title={error}
+      className="block min-w-0 truncate px-2 text-xs text-destructive"
+    >
+      {error}
+    </span>
+  );
   const picker = (
     <>
       <ToggleGroup
@@ -140,18 +150,16 @@ export function usePresetPicker(
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
-      {error && (
-        <span role="alert" title={error} className="min-w-0 truncate px-2 text-xs text-destructive">
-          {error}
-        </span>
-      )}
+      {!sheet && alert}
     </>
   );
   return {
     track,
     picker,
     onRestore,
-    pending,
+    error,
+    alert,
+    dismissError: () => setError(null),
     activeItem: items.find((item) => item.id === selected),
   };
 }
@@ -159,32 +167,49 @@ export function usePresetPicker(
 export function PagePicker({ compact, disabled, request, events, trigger }: PagePickerProps) {
   const [open, setOpen] = useState(true);
   const title = useId();
-  const { track, picker, onRestore, activeItem, pending } = usePresetPicker(disabled, request, () =>
-    setOpen(false),
+  const { track, picker, onRestore, activeItem, error, alert, dismissError } = usePresetPicker(
+    disabled,
+    request,
+    () => setOpen(false),
   );
   useImperativeHandle(events, () => ({ track, onRestore }), [track, onRestore]);
-  if (!compact) {
-    if (open) setOpen(false);
-    return null;
-  }
+  if (!compact && open) setOpen(false);
+  // Keep one accessible result even if the sheet was dismissed or the phone rotated.
   return (
     <>
-      {trigger(open, () => setOpen(true), activeItem)}
-      {/* A refusal may follow a partial change. Keep the result visible until acknowledged. */}
-      <ResponsiveDrawerShell
-        open={open}
-        onOpenChange={(next) => {
-          if (!pending) setOpen(next);
-        }}
-        labelledBy={title}
-      >
-        <div className="min-w-0 px-3 pb-3">
-          <h2 id={title} className="truncate px-3 py-2 text-sm font-medium">
-            Thread preset
-          </h2>
-          {picker}
-        </div>
-      </ResponsiveDrawerShell>
+      {compact && trigger(open, () => setOpen(true), activeItem)}
+      {!open && error && (
+        <>
+          <p
+            role="alert"
+            title={error}
+            className="min-w-0 line-clamp-2 text-xs leading-5 text-destructive"
+          >
+            {error}
+          </p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-11 shrink-0"
+            aria-label="Dismiss preset error"
+            onClick={dismissError}
+          >
+            <Icon name="X" className="size-4" />
+          </Button>
+        </>
+      )}
+      {compact && (
+        <ResponsiveDrawerShell open={open} onOpenChange={setOpen} labelledBy={title}>
+          <div className="min-w-0 px-3 pb-3">
+            <h2 id={title} className="truncate px-3 py-2 text-sm font-medium">
+              Thread preset
+            </h2>
+            {picker}
+            {open && alert}
+          </div>
+        </ResponsiveDrawerShell>
+      )}
     </>
   );
 }
