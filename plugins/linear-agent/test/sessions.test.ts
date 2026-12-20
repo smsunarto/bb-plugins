@@ -76,8 +76,9 @@ describe("session start", () => {
       (a) => a.length >= 1,
     );
     expect(ack).toMatchObject({
+      ephemeral: true,
       agentSessionId: "session-1",
-      content: { type: "thought", body: "Starting a bb thread to work on ENG-42." },
+      content: { type: "thought", body: "Starting a bb thread on ENG-42." },
     });
     await waitFor(
       async () =>
@@ -121,6 +122,7 @@ describe("session start", () => {
     expect(linear.opsNamed("AgentSessionUpdate")[0]?.variables).toEqual({
       id: "session-1",
       input: {
+        summary: "ENG-42: Fix login redirect",
         addedExternalUrls: [
           { label: "bb thread", url: "https://bb.example.com/projects/proj_eng/threads/thr_1" },
         ],
@@ -481,7 +483,7 @@ describe("activity streaming", () => {
       () => linear.of("session-1").filter((a) => a.content.type === "error"),
       (a) => a.length === 1,
     );
-    expect(posted[0]?.content.body).toMatch(/model overloaded/);
+    expect(posted[0]?.content.body).toMatch(/hit an error/);
     await sleep(500);
     expect(linear.of("session-1").filter((a) => a.content.type === "error")).toHaveLength(1);
   });
@@ -507,7 +509,7 @@ describe("activity streaming", () => {
         () => linear.of("session-1").filter((a) => a.content.type === "error"),
         (a) => a.length === 1,
       );
-      expect(error?.content.body).toMatch(/provider failed to launch/);
+      expect(error?.content.body).toMatch(/hit an error/);
     },
   );
 

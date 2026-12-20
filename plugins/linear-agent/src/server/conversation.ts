@@ -92,10 +92,11 @@ export function questionNotice(
 ): FinalActivity {
   const kind = KIND[(interaction.payload as { kind?: string }).kind ?? ""] ?? "a request";
   // Without credentials: a thread URL recorded before base URLs were checked may hold some.
-  const where = publicUrl(threadUrl) ?? `the bb thread ${interaction.threadId}`;
+  const url = publicUrl(threadUrl);
+  const where = url ? `[Open thread in bb](${url})` : `Open the bb thread ${interaction.threadId}`;
   return final(`ask:${interaction.id}`, {
     type: "elicitation",
-    body: `bb's thread is waiting for an answer to ${kind}. Answer it in bb: ${where}. A reply here goes to the thread as a new message; it does not answer the ${kind.replace(/^an? /, "")}.`,
+    body: `bb has ${kind}. ${where} to respond. Replies here start a new message.`,
   });
 }
 
@@ -119,18 +120,16 @@ export function stopReply(
   dropped: number,
 ): FinalActivity {
   const body = {
-    running:
-      "Stopped. bb stopped its thread and will do nothing more until you send a new message.",
-    stopping:
-      "Stopping. bb told its thread to stop and will do nothing more until you send a new message.",
+    running: "Stopped. Send a new message to resume.",
+    stopping: "Stopping. Send a new message to resume.",
     "before-start": "Stopped before bb started a thread. Mention bb again to start.",
-    nothing: "Nothing is running in bb for this session, so there was nothing to stop.",
+    nothing: "Nothing is running in this session.",
     stale: "Not stopped: bb already passed on a message written after this stop.",
   }[what];
   const also =
     dropped === 0
       ? ""
-      : ` ${dropped === 1 ? "A message" : `${dropped} messages`} sent before the stop ${dropped === 1 ? "was" : "were"} not passed on; send ${dropped === 1 ? "it" : "them"} again to continue.`;
+      : ` ${dropped === 1 ? "A message" : `${dropped} messages`} sent before the stop ${dropped === 1 ? "was" : "were"} not passed on. Send ${dropped === 1 ? "it" : "them"} again to continue.`;
   return final(`stop:${activityId}`, { type: "response", body: `${body}${also}` });
 }
 
@@ -144,12 +143,12 @@ export function undeliverable(activityId: string, state: string): FinalActivity 
         : "this session never started a bb thread";
   return final(`undeliverable:${activityId}`, {
     type: "response",
-    body: `bb could not pass this on: ${why}. Mention bb again to start a new session.`,
+    body: `bb could not pass this on because ${why}. Mention bb again to start a new session.`,
   });
 }
 
 /** The thought that acknowledges a follow-up, by where it goes. */
 export const ackBody = {
-  sent: "Passing your message to the bb thread.",
-  waiting: "bb will pass this on once its thread starts.",
+  sent: "Sending your message to bb.",
+  waiting: "Queued until the bb thread starts.",
 } as const;

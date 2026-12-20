@@ -154,6 +154,6 @@ export function confidentSuggestion(
 /** What the session's first routing thought says chose the project. */
 export function routeText(rule: RouteRule, detail: string): string {
   if (rule === "mapping") return `team mapping ${detail}`;
-  if (rule === "suggestion") return `Linear's repository suggestion ${detail}`;
-  return `the default project: ${detail}`;
+  if (rule === "suggestion") return `Linear suggested ${detail}`;
+  return `default project, ${detail}`;
 }

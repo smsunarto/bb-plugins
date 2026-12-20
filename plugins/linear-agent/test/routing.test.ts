@@ -329,9 +329,11 @@ describe("routing a new session", () => {
     expect(x.world.spawns.map((s) => s.projectId)).toEqual(["proj_api"]);
     expect(x.row()).toMatchObject({ routeRule: "mapping", routeDetail: "ENG/backend" });
     expect(x.linear.opsNamed("IssueRepositorySuggestions")).toHaveLength(0);
-    expect(thoughts(x.linear)).toEqual([
-      "Working in the bb project proj_api (team mapping ENG/backend).",
-    ]);
+    expect(
+      x.linear.activities.find((a) => a.content.body?.toString().startsWith("Working in"))
+        ?.ephemeral,
+    ).toBe(true);
+    expect(thoughts(x.linear)).toEqual(["Working in proj_api (team mapping ENG/backend)."]);
     const [shown] = (await status(x.started.loaded.harness)).sessions.list as unknown as Array<{
       projectId: string;
       route: { rule: string; detail: string };
@@ -361,8 +363,12 @@ describe("routing a new session", () => {
       ],
     });
     expect(JSON.stringify(x.linear.ops)).not.toContain(REMOTE_TOKEN);
+    expect(
+      x.linear.activities.find((a) => a.content.body?.toString().startsWith("Working in"))
+        ?.ephemeral,
+    ).toBe(true);
     expect(thoughts(x.linear)).toEqual([
-      "Working in the bb project proj_web (Linear's repository suggestion acme/web at 0.85).",
+      "Working in proj_web (Linear suggested acme/web at 0.85).",
     ]);
   });
 
@@ -387,8 +393,12 @@ describe("routing a new session", () => {
       routeDetail: "no mapping and no confident suggestion",
     });
     expect(x.linear.activities.filter((a) => a.content.type === "elicitation")).toHaveLength(0);
+    expect(
+      x.linear.activities.find((a) => a.content.body?.toString().startsWith("Working in"))
+        ?.ephemeral,
+    ).toBe(true);
     expect(thoughts(x.linear)).toEqual([
-      "Working in the bb project proj_default (the default project: no mapping and no confident suggestion).",
+      "Working in proj_default (default project, no mapping and no confident suggestion).",
     ]);
   });
 

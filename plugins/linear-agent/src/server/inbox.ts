@@ -427,6 +427,7 @@ export function sessionInbox(deps: InboxDeps) {
       const posted = yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
         key: `prompt:${prompt.activityId}`,
+        ephemeral: true,
         content: { type: "thought", body: waiting ? ackBody.waiting : ackBody.sent },
       }).pipe(
         Effect.mapError((error) => fromLinear(error, "acknowledging a follow-up")),

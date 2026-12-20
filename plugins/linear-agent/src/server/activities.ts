@@ -12,6 +12,7 @@
  * below that so the session stays readable.
  */
 
+import { formatLinear, shortPath, truncateMarkdown } from "./format-linear.ts";
 import type { FinalActivity, TurnState } from "./session-store.ts";
 
 /** A thread event row as `bb.sdk.threads.events.list` returns it; only these fields are read. */
@@ -27,7 +28,7 @@ export const LIMITS = {
   action: 80,
   parameter: 500,
   result: 2_000,
-  thought: 2_000,
+  thought: 600,
   response: 50_000,
   error: 4_000,
   elicitation: 10_000,
@@ -89,8 +90,7 @@ export function redact(text: string, known: readonly string[] = []): string {
 
 /** Cuts `text` to `max` characters, marking the cut. */
 export function clip(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, Math.max(0, max - 1))}…`;
+  return truncateMarkdown(text, max);
 }
 
 /** Drops query and fragment, which may carry tokens. */
@@ -139,7 +139,7 @@ const COMMANDS = new Set(
   cargo rustc go make just docker kubectl terraform ls cat head tail wc sed awk rg grep find fd
   sort uniq diff jq mkdir rm mv cp touch chmod ln echo printf pwd cd test true false sleep env
   which curl wget tar unzip oxlint oxfmt eslint prettier biome ruff black mypy swift xcodebuild
-  bb but`.split(/\s+/),
+  bb but sqlite3 playwright agent-browser`.split(/\s+/),
 );
 /** For these, the first argument says what runs, when it is in the list. */
 const SUBCOMMANDS: Record<string, ReadonlySet<string>> = {
@@ -148,6 +148,10 @@ const SUBCOMMANDS: Record<string, ReadonlySet<string>> = {
       " ",
     ),
   ),
+  bunx: new Set(["tsc", "oxlint", "oxfmt", "playwright", "vitest"]),
+  bb: new Set(["plugin", "thread", "status", "linear", "project", "tasks", "captain"]),
+  playwright: new Set(["test", "install", "show-report"]),
+  "agent-browser": new Set(["open", "snapshot", "screenshot", "click", "close"]),
   gh: new Set(["pr", "issue", "run", "repo", "release", "workflow"]),
   bun: new Set(["test", "run", "install", "add", "remove", "build", "x"]),
   npm: new Set(["test", "run", "install", "ci", "exec", "publish"]),
@@ -195,6 +199,7 @@ export function commandLabel(command: string): string {
     const name = commandName(segment) ?? "a command";
     if (names.at(-1) !== name) names.push(name);
   }
+  if (names.length > 1 && names[0] === "cd") names.shift();
   if (names.length === 0) return "a command";
   return names.length > 3 ? `${names.slice(0, 3).join(", ")} …` : names.join(", ");
 }
@@ -210,6 +215,12 @@ function commandSummary(item: Record<string, unknown>): Summary | null {
   };
 }
 
+function displayPath(item: Record<string, unknown>, path: string) {
+  return shortPath(
+    path,
+    str(item.workspaceRoot) ?? str(item.worktreeRoot) ?? str(item.cwd) ?? undefined,
+  );
+}
 function fileChangeSummary(item: Record<string, unknown>): Summary | null {
   const changes = Array.isArray(item.changes) ? item.changes.filter(isRecord) : [];
   const paths = changes.map((change) => str(change.path)).filter((path): path is string => !!path);
@@ -218,18 +229,29 @@ function fileChangeSummary(item: Record<string, unknown>): Summary | null {
   const files = `${paths.length} file${paths.length === 1 ? "" : "s"}`;
   return {
     verb: ["Editing", "Edited"],
-    parameter: `${paths.slice(0, 5).join(", ")}${more}`,
+    parameter: `${paths
+      .slice(0, 5)
+      .map((path) => displayPath(item, path))
+      .join(", ")}${more}`,
     result: `${files} ${str(item.status) === "failed" ? "failed" : "changed"}`,
   };
 }
 
-function toolCallSummary(item: Record<string, unknown>): Summary | null {
+function toolCallSummary(item: Record<string, unknown>, known: readonly string[]): Summary | null {
+  const label = isRecord(item.presentation) ? item.presentation.label : null;
   const tool = str(item.tool);
   if (!tool) return null;
   const server = str(item.server);
   return {
     verb: ["Calling", "Called"],
-    parameter: server ? `${server}.${tool}` : tool,
+    parameter:
+      str(label)?.trim() ||
+      (isRecord(label)
+        ? str(label[item.status === "completed" ? "completed" : "pending"])
+        : null) ||
+      redact([server, tool].filter(Boolean).join(" "), known)
+        .replace(/^mcp_+/, "")
+        .replace(/[_-]+/g, " "),
     result: `${outcome(item)}${duration(item.durationMs)}`,
   };
 }
@@ -238,14 +260,20 @@ function searchSummary(item: Record<string, unknown>): Summary | null {
   const query = str(item.query);
   if (!query) return null;
   const path = str(item.path);
-  return { verb: ["Searching", "Searched"], parameter: path ? `${query} in ${path}` : query };
+  return {
+    verb: ["Searching", "Searched"],
+    parameter: path ? `${query} in ${displayPath(item, path)}` : query,
+  };
 }
 
 const ifPresent = (verb: Summary["verb"], parameter: string | null): Summary | null =>
   parameter ? { verb, parameter } : null;
 
 /** One summariser per item type Linear should see; any other type is left out. */
-const SUMMARIES: Record<string, (item: Record<string, unknown>) => Summary | null> = {
+const SUMMARIES: Record<
+  string,
+  (item: Record<string, unknown>, known: readonly string[]) => Summary | null
+> = {
   commandExecution: commandSummary,
   fileChange: fileChangeSummary,
   toolCall: toolCallSummary,
@@ -256,7 +284,8 @@ const SUMMARIES: Record<string, (item: Record<string, unknown>) => Summary | nul
     const url = str(item.url);
     return ifPresent(["Fetching", "Fetched"], url && bareUrl(url));
   },
-  fileRead: (item) => ifPresent(["Reading", "Read"], str(item.path)),
+  fileRead: (item) =>
+    ifPresent(["Reading", "Read"], str(item.path) && displayPath(item, String(item.path))),
 };
 
 /**
@@ -267,10 +296,11 @@ const SUMMARIES: Record<string, (item: Record<string, unknown>) => Summary | nul
 export function itemAction(
   item: unknown,
   completed: boolean,
+  known: readonly string[] = [],
 ): { action: string; parameter: string; result?: string } | null {
   if (!isRecord(item)) return null;
   const summarise = SUMMARIES[str(item.type) ?? ""];
-  const summary = summarise ? summarise(item) : null;
+  const summary = summarise ? summarise(item, known) : null;
   if (summary === null) return null;
   return {
     action: completed ? summary.verb[1] : summary.verb[0],
@@ -336,11 +366,11 @@ const PLAN_STATUS: Record<string, PlanEntry["status"]> = {
  */
 export function planEntries(steps: unknown, known: readonly string[]): PlanEntry[] | null {
   const entries = (Array.isArray(steps) ? steps : []).filter(isRecord).flatMap((step) => {
-    const text = str(step.step)?.trim();
+    const text = formatLinear(redact(str(step.step) ?? "", known));
     if (!text) return [];
     return [
       {
-        content: clip(redact(text, known), LIMITS.planEntry),
+        content: clip(text, LIMITS.planEntry),
         status: PLAN_STATUS[str(step.status) ?? "pending"] ?? "pending",
       },
     ];
@@ -362,6 +392,8 @@ function planOf(event: EventRow, data: Record<string, unknown>, known: readonly 
 
 /** What one read of thread events found. */
 export interface PageRead extends TurnRead {
+  /** Latest root turn boundary. Earlier session notes cannot answer a later turn. */
+  boundary: number;
   /** The last event read: the root turn's end when the read found one. */
   cursorSeq: number;
   /** The root turn's response or error; the read stops at it. */
@@ -377,23 +409,44 @@ export const final = (key: string, content: ActivityContent): FinalActivity => (
   body: JSON.stringify(content),
 });
 
-const responseBody = (text: string | null, known: readonly string[]) =>
-  clip(
-    redact(text?.trim() || "bb finished this turn without a final message.", known),
-    LIMITS.response,
+export function sessionSummary(
+  session: { issueIdentifier: string | null; issueTitle: string | null },
+  known: readonly string[],
+) {
+  const title = formatLinear(redact(session.issueTitle ?? "", known));
+  return clip(
+    [redact(session.issueIdentifier ?? "", known), title]
+      .filter(Boolean)
+      .join(": ")
+      .replace(/\s+/g, " ")
+      .trim() || "bb",
+    255,
   );
+}
+const responseBody = (text: string | null, known: readonly string[]) =>
+  clip(formatLinear(redact(text ?? "", known)) || "No further updates from bb.", LIMITS.response);
 
 const errorBody = (text: string | null, known: readonly string[]) =>
-  clip(redact(`bb's thread stopped with an error${text ? `: ${text}` : "."}`, known), LIMITS.error);
+  clip(
+    formatLinear(
+      redact(
+        text === "the turn was interrupted"
+          ? "The work was interrupted."
+          : "bb hit an error. Open the thread in bb for details.",
+        known,
+      ),
+    ),
+    LIMITS.error,
+  );
 
 /** One item event as the step it streams as, or null for items Linear does not see. */
 function itemStep(event: EventRow, item: Record<string, unknown>, known: readonly string[]) {
   const completed = event.type === "item/completed";
   const key = `ev:${event.seq}`;
   if (item.type === "reasoning") {
-    const text = completed ? reasoningText(item) : null;
+    const text = completed ? formatLinear(redact(reasoningText(item) ?? "", known)) : "";
     // A thought is replaced by the next activity, so it is ephemeral.
-    return text === null
+    return !text
       ? null
       : {
           key,
@@ -401,18 +454,25 @@ function itemStep(event: EventRow, item: Record<string, unknown>, known: readonl
           ephemeral: true,
         };
   }
-  const action = itemAction(item, completed);
+  const action = itemAction(item, completed, known);
   if (action === null) return null;
   const content: ActivityContent = {
     type: "action",
     action: clip(action.action, LIMITS.action),
-    parameter: clip(redact(action.parameter, known), LIMITS.parameter),
+    parameter: clip(formatLinear(redact(action.parameter, known)) || "Step", LIMITS.parameter),
     ...(action.result === undefined
       ? {}
       : { result: clip(redact(action.result, known), LIMITS.result) }),
   };
   // A started step is replaced by whatever comes next, normally its completion.
-  return { key, content, ephemeral: !completed };
+  return {
+    key,
+    content,
+    ephemeral:
+      !completed ||
+      (outcome(item) === "done" &&
+        ["fileRead", "search", "webSearch", "webFetch"].includes(String(item.type))),
+  };
 }
 
 /** The text a `turn/completed` event's error carries. */
@@ -424,6 +484,9 @@ function turnError(data: Record<string, unknown>): string | null {
 const scopeTurn = (event: EventRow): string | null =>
   isRecord(event.scope) && event.scope.kind === "turn" ? str(event.scope.turnId) : null;
 
+const coversTurn = (note: number, start: number, end: number) => note >= start && note < end;
+const anotherTurn = (scoped: string | null, current: string | null) =>
+  scoped !== null && current !== null && scoped !== current;
 /** A nested turn (a subagent inside a tool call) marks its events with the tool call. */
 const nestedMark = (value: unknown) => isRecord(value) && str(value.parentToolCallId) !== null;
 
@@ -435,8 +498,13 @@ const rootMessage = (
   ofOtherTurn: boolean,
 ) => event.type === "item/completed" && !ofOtherTurn && !nestedMark(data) && !nestedMark(item);
 
-const withMessage = (turn: TurnRead, item: Record<string, unknown>, known: readonly string[]) => {
-  const text = str(item.text);
+const withMessage = (
+  turn: TurnRead,
+  item: Record<string, unknown>,
+  known: readonly string[],
+  url?: string | null,
+) => {
+  const text = formatLinear(redact(str(item.text) ?? "", known), url);
   return text ? { ...turn, turnMessage: clip(redact(text, known), LIMITS.response) } : turn;
 };
 
@@ -446,13 +514,14 @@ function rootTurnEnd(
   data: Record<string, unknown>,
   turn: TurnRead,
   known: readonly string[],
+  posted: boolean,
 ): { turn: TurnRead; final: FinalActivity | null } {
   const key = `turn:${event.seq}`;
   if (str(data.status) === "completed") {
     const body = responseBody(turn.turnMessage, known);
     return {
       turn: { ...turn, turnState: "done", turnMessage: null },
-      final: final(key, { type: "response", body }),
+      final: posted && !turn.turnMessage?.trim() ? null : final(key, { type: "response", body }),
     };
   }
   const ended = { ...turn, turnState: "failed" as const, turnMessage: null };
@@ -473,7 +542,7 @@ function rootTurnEnd(
  */
 export function readPage(
   events: readonly EventRow[],
-  from: TurnRead & { cursorSeq: number },
+  from: TurnRead & { cursorSeq: number; threadUrl?: string | null; noteSeq?: number | null },
   known: readonly string[],
 ): PageRead {
   let turn: TurnRead = {
@@ -481,6 +550,8 @@ export function readPage(
     turnState: from.turnState,
     turnMessage: from.turnMessage,
   };
+  const noteSeq = from.noteSeq ?? Infinity;
+  let boundary = 0;
   let cursorSeq = from.cursorSeq;
   let step: Step | null = null;
   let plan: PlanRead | null = null;
@@ -488,24 +559,29 @@ export function readPage(
     cursorSeq = Math.max(cursorSeq, Number(event.seq));
     const data = isRecord(event.data) ? event.data : {};
     const scoped = scopeTurn(event);
-    const ofOtherTurn = scoped !== null && turn.turnId !== null && scoped !== turn.turnId;
+    const ofOtherTurn = anotherTurn(scoped, turn.turnId);
     plan = rootPlan(event, data, ofOtherTurn, known, plan);
     if (event.type === "turn/started") {
-      if (!nestedMark(data)) turn = { turnId: scoped, turnState: "open", turnMessage: null };
+      if (nestedMark(data)) continue;
+      boundary = event.seq;
+      turn = { turnId: scoped, turnState: "open", turnMessage: null };
     } else if (event.type === "turn/completed") {
       if (ofOtherTurn || nestedMark(data)) continue;
-      const end = rootTurnEnd(event, data, turn, known);
+      const end = rootTurnEnd(event, data, turn, known, coversTurn(noteSeq, boundary, event.seq));
+      boundary = event.seq;
+      step = null;
       turn = end.turn;
       if (end.final !== null) {
-        return { ...turn, cursorSeq, final: end.final, step: null, plan };
+        return { ...turn, boundary, cursorSeq, final: end.final, step: null, plan };
       }
     } else if (isRecord(data.item)) {
       const item = data.item;
       if (item.type !== "agentMessage") step = itemStep(event, item, known) ?? step;
-      else if (rootMessage(event, data, item, ofOtherTurn)) turn = withMessage(turn, item, known);
+      else if (rootMessage(event, data, item, ofOtherTurn))
+        turn = withMessage(turn, item, known, from.threadUrl);
     }
   }
-  return { ...turn, cursorSeq, final: null, step, plan };
+  return { ...turn, boundary, cursorSeq, final: null, step, plan };
 }
 
 /**
@@ -531,5 +607,5 @@ export function failureFinal(cursorSeq: number, text: string | null, known: read
 
 /** The error that ends a session that could not start (`key` is its end state). */
 export function sessionEndFinal(key: string, body: string, known: readonly string[]) {
-  return final(key, { type: "error", body: clip(redact(body, known), LIMITS.error) });
+  return final(key, { type: "error", body: clip(formatLinear(redact(body, known)), LIMITS.error) });
 }

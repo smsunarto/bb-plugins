@@ -1,5 +1,7 @@
 Post a message on a Linear issue as the installed bb app. In a thread that is a Linear session, it goes into the session by default; otherwise it is a comment on the issue.
 
+Write concise GitHub-flavored Markdown for Linear. Give the answer directly and link to shared URLs. Omit handoff panels, fenced `ui` or `app` blocks, `::source-control*` and `::browser-preview` directives, raw `@thread:` mentions, `file://` links and local filesystem paths.
+
 CHOOSING WHERE IT GOES
 
 - Your final reply at the end of each turn already posts to the session on its own. Do not repeat it here.

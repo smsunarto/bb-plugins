@@ -33,6 +33,7 @@ import {
   type EventRow,
   failureFinal,
   type PlanRead,
+  sessionSummary,
   readPage,
   type Step,
 } from "./activities.ts";
@@ -40,7 +41,7 @@ import { addSessionUrls, createActivity, postActivity, setPlan } from "./agent-a
 import { type PendingInteraction, questionNotice } from "./conversation.ts";
 import { type OpeningGate, openingGate } from "./opening.ts";
 import type { MirrorStatus, SessionRow } from "./session-store.ts";
-import { withoutUrlCredentials } from "./settings.ts";
+import { publicUrl, withoutUrlCredentials } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
 
@@ -110,7 +111,7 @@ const PullRequestRows = z.record(
 /**
  * The plan half of the mirror, per session and in memory only.
  */
-function planMirror(now: () => number) {
+function planMirror(now: () => number, secrets: MirrorDeps["secrets"]) {
   /**
    * Per session, in memory only: the newest plan not sent yet (with the tries
    * it had), the seq of the last plan sent, and when one last went. A plan is
@@ -145,9 +146,12 @@ function planMirror(now: () => number) {
       const next = (lastPlanAt.get(session.sessionId) ?? 0) + PLAN_INTERVAL_MS;
       if (now() < next) return next;
       lastPlanAt.set(session.sessionId, now());
-      const sent = yield* setPlan(session.organizationId, session.sessionId, plan.entries).pipe(
-        Effect.result,
-      );
+      const sent = yield* setPlan(
+        session.organizationId,
+        session.sessionId,
+        plan.entries,
+        sessionSummary(session, secrets()),
+      ).pipe(Effect.result);
       // A newer plan read while this one was out replaces it; this one is done either way.
       const current = pendingPlan.get(session.sessionId);
       if (sent._tag === "Success") {
@@ -196,7 +200,7 @@ export function threadMirror(deps: MirrorDeps) {
   const catchingUp = new Set(store.runningSessionIds());
   /** A failed heartbeat's retry time, per session. */
   const beatRetryAt = new Map<string, number>();
-  const plans = planMirror(now);
+  const plans = planMirror(now, deps.secrets);
 
   /** The session ended: its in-memory state goes, so ended sessions hold none. */
   const forget = (sessionId: string) => {
@@ -368,7 +372,15 @@ export function threadMirror(deps: MirrorDeps) {
         })) as unknown as EventRow[];
         failures.delete(initial.sessionId);
         if (events.length > 0) {
-          const read = readPage(events, from, deps.secrets());
+          const read = readPage(
+            events,
+            {
+              ...from,
+              threadUrl: publicUrl(from.threadUrl),
+              noteSeq: store.mirrorStatus(initial.sessionId)?.noteSeq,
+            },
+            deps.secrets(),
+          );
           // History during catch-up too: the newest plan is the thread's current one.
           if (read.plan !== null) plans.note(initial.sessionId, read.plan);
           store.pumpPage(initial.sessionId, { ...read, clearFailed: false }, now());
@@ -597,9 +609,12 @@ export function threadMirror(deps: MirrorDeps) {
    */
   const linkPullRequest = (session: SessionRow, url: string) => {
     const number = /\/pull\/(\d+)/.exec(url)?.[1];
-    return addSessionUrls(session.organizationId, session.sessionId, [
-      { label: number ? `Pull request #${number}` : "Pull request", url },
-    ]).pipe(
+    return addSessionUrls(
+      session.organizationId,
+      session.sessionId,
+      [{ label: number ? `Pull request #${number}` : "Pull request", url }],
+      sessionSummary(session, deps.secrets()),
+    ).pipe(
       Effect.andThen(
         Effect.sync(() => {
           store.patchSession(session.sessionId, { prLinked: true }, now());

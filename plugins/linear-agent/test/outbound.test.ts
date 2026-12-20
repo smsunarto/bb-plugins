@@ -131,7 +131,7 @@ describe("bb linear session start", () => {
     );
     expect(ack[0]?.content).toEqual({
       type: "thought",
-      body: "Following a bb thread working on ENG-42: its progress, plan and replies show here.",
+      body: "Following a bb thread working on ENG-42.",
     });
     await waitFor(
       () => loaded.store.session("sess-bb-1")!,
@@ -660,7 +660,7 @@ describe("BBP-369 #2: the opening acknowledgement never lands after the session'
     await started.deliver(prompted("sess-bb-1", "act-after", "Thanks, also check logout."));
     await waitFor(
       () => linear.of("sess-bb-1").map((a) => a.content.body),
-      (bodies) => bodies.includes("Passing your message to the bb thread."),
+      (bodies) => bodies.includes("Sending your message to bb."),
     );
     refuseAck = false;
     await waitFor(

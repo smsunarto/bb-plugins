@@ -9,6 +9,7 @@
  * another. It then sleeps until the earliest future deadline, or until a step
  * finishes or new work is logged. A row in flight is never picked twice.
  */
+import { createActivity } from "./agent-api.ts";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, FiberSet, Queue } from "effect";
@@ -81,6 +82,14 @@ export interface SessionRuntimeDeps {
   issueChanged: (organizationId: string, issueId: string) => void;
 }
 
+const closeSelf = (runtime: PluginRuntime<Linear>) => (organizationId: string, sessionId: string) =>
+  runtime.fork(
+    createActivity(
+      organizationId,
+      { sessionId, key: "ignored-self", content: { type: "response", body: "Tracked in bb." } },
+      { stream: true },
+    ).pipe(Effect.catch(() => Effect.void)),
+  );
 export function registerSessions(
   bb: BbPluginApi,
   runtime: PluginRuntime<Linear>,
@@ -123,6 +132,7 @@ export function registerSessions(
     wake();
   };
   const worker = sessionWorker({
+    closeSelf: closeSelf(runtime),
     sdk: bb.sdk,
     store,
     now,

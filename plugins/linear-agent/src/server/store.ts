@@ -275,6 +275,8 @@ export const MIGRATIONS = [
     attempt TEXT PRIMARY KEY, organization_id TEXT NOT NULL, issue_id TEXT NOT NULL,
     expires_at INTEGER NOT NULL
   )`,
+  `CREATE INDEX ignored_sessions ON webhook_events(organization_id,agent_session_id) WHERE process_outcome='ignored-self'`,
+  `ALTER TABLE agent_sessions ADD COLUMN note_seq INTEGER`,
 ];
 
 /** How long an authorize URL stays usable. */
@@ -640,6 +642,20 @@ export function openStore(storage: BbPluginApi["storage"], clock = Date.now) {
       );
     },
 
+    ignoredSelf(org: string, id: string) {
+      return !!db()
+        .prepare(
+          "SELECT 1 FROM webhook_events WHERE organization_id=? AND agent_session_id=? AND process_outcome='ignored-self' LIMIT 1",
+        )
+        .get(org, id);
+    },
+    discardEarlyPrompts(org: string, id: string) {
+      db()
+        .prepare(
+          "DELETE FROM session_prompts WHERE session_id=? AND EXISTS (SELECT 1 FROM webhook_events WHERE seq=session_prompts.event_seq AND organization_id=?) AND status='pending'",
+        )
+        .run(id, org);
+    },
     /** The newest `limit` events, newest first. */
     recentEvents(limit: number): EventSummary[] {
       return db()

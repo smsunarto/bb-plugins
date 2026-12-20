@@ -163,11 +163,12 @@ describe("follow-ups (done-means 1)", () => {
       () =>
         started.linear
           .of("session-1")
-          .find((a) => a.content.body === "Passing your message to the bb thread."),
+          .find((a) => a.content.body === "Sending your message to bb."),
       (a) => a !== undefined,
     );
     expect(ack!.at - sentAt).toBeLessThan(10_000);
     expect(ack!.content.type).toBe("thought");
+    expect(ack!.ephemeral).toBe(true);
 
     // The steered turn ends: its reply goes through the exactly-once final path.
     appendEvent(started.world, "thr_1", {
@@ -271,7 +272,7 @@ describe("follow-ups (done-means 1)", () => {
     expect(
       started.linear
         .of("session-1")
-        .filter((a) => a.content.body?.toString().startsWith("Passing")),
+        .filter((a) => a.content.body?.toString().startsWith("Sending")),
     ).toHaveLength(1);
     expect(started.loaded.store.pendingEvents(10)).toEqual([]);
   });
@@ -287,7 +288,7 @@ describe("follow-ups (done-means 1)", () => {
     await started.deliver(promptedEvent("act-early", "Use the v2 API."));
     await waitFor(
       () => started.linear.of("session-1").map((a) => a.content.body),
-      (bodies) => bodies.includes("bb will pass this on once its thread starts."),
+      (bodies) => bodies.includes("Queued until the bb thread starts."),
     );
     await waitFor(
       () => world.sends.length,
@@ -384,7 +385,7 @@ describe("follow-ups (done-means 1)", () => {
       // Well inside the scheduler's 5 s stuck guard: the error goes in the same step.
       3000,
     );
-    expect(errors[1]!.content.body).toMatch(/provider failed to launch/);
+    expect(errors[1]!.content.body).toMatch(/hit an error/);
   });
 
   test("a send bb refuses for now is retried until it goes, once", async () => {
@@ -413,7 +414,7 @@ describe("follow-ups (done-means 1)", () => {
       () =>
         started.linear
           .of("session-1")
-          .find((a) => a.content.body === "Passing your message to the bb thread."),
+          .find((a) => a.content.body === "Sending your message to bb."),
       (a) => a !== undefined,
     );
     expect(ack!.at - sentAt).toBeLessThan(10_000);
@@ -707,7 +708,7 @@ describe("stop (done-means 2)", () => {
     );
     await waitFor(
       () => started.linear.of("session-1").map((a) => a.content.body),
-      (bodies) => bodies.includes("Passing your message to the bb thread."),
+      (bodies) => bodies.includes("Sending your message to bb."),
     );
     await started.deliver(promptedEvent("act-h2", null, { stop: true }));
     await waitFor(
@@ -1024,7 +1025,7 @@ describe("questions (done-means 3)", () => {
       (e) => e.length === 1,
     );
     expect(ask!.content.body).toBe(
-      `bb's thread is waiting for an answer to a question. Answer it in bb: ${sessionRow(started).threadUrl!}. A reply here goes to the thread as a new message; it does not answer the question.`,
+      `bb has a question. [Open thread in bb](${sessionRow(started).threadUrl!}) to respond. Replies here start a new message.`,
     );
     expect(JSON.stringify(started.linear.activities)).not.toMatch(
       /zebra|quartz|free_words_q|7 deploy/i,
@@ -1123,7 +1124,7 @@ describe("questions (done-means 3)", () => {
         () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
         (e) => e.length === 1,
       );
-      expect(ask!.content.body).toContain(`waiting for an answer to ${kind}`);
+      expect(ask!.content.body).toContain(`bb has ${kind}`);
       expect(ask!.content.body).toContain(sessionRow(started).threadUrl!);
       expect(JSON.stringify(started.linear.activities)).not.toMatch(
         /sk-live-secret|GITHUB_TOKEN|npm token|auth\.example\.com|rm -rf|Deploy target|Staging|signal/,
@@ -1463,16 +1464,16 @@ describe("rules", () => {
       questions: [{ id: "q1", prompt, multiSelect: false, allowFreeText: true }],
     });
     expect(body(plain("Which branch should I base this on?"))).toBe(
-      "bb's thread is waiting for an answer to a question. Answer it in bb: http://bb/t. A reply here goes to the thread as a new message; it does not answer the question.",
+      "bb has a question. [Open thread in bb](http://bb/t) to respond. Replies here start a new message.",
     );
-    expect(body(plain("Which branch?"), null)).toContain("Answer it in bb: the bb thread thr_9.");
+    expect(body(plain("Which branch?"), null)).toContain("Open the bb thread thr_9");
     for (const payload of [
       plain("Paste your npm token"),
       { kind: "approval", subject: { kind: "command", command: "rm -rf build" } },
       { kind: "plugin", title: "Which branch?" },
     ]) {
       const text = body(payload);
-      expect(text).toMatch(/^bb's thread is waiting for an answer to /);
+      expect(text).toMatch(/^bb has /);
       expect(text).not.toMatch(/Paste|npm|rm -rf|Which branch/);
     }
   });
@@ -1485,7 +1486,7 @@ describe("BBP-369 review: opening thoughts never follow a stop's answer", () => 
     const agent = agentLinear();
     let routeOnWire = false;
     const fetch: typeof agent.fetch = async (input, init) => {
-      if (typeof init?.body === "string" && init.body.includes("Working in the bb project")) {
+      if (typeof init?.body === "string" && init.body.includes("Working in")) {
         routeOnWire = true;
         await held;
       }
@@ -1569,8 +1570,7 @@ describe("BBP-369 review: opening thoughts never follow a stop's answer", () => 
     // Neither opening thought follows the stop's answer, though the work starts.
     expect(
       bodies.filter(
-        (body) =>
-          body.startsWith("Starting a bb thread") || body.startsWith("Working in the bb project"),
+        (body) => body.startsWith("Starting a bb thread") || body.startsWith("Working in"),
       ),
     ).toEqual([]);
     expect(world.spawns).toHaveLength(1);
@@ -1642,8 +1642,7 @@ describe("BBP-369 review: opening thoughts never follow a stop's answer", () => 
       .map((a) => String(a.content.body ?? ""));
     expect(
       after.filter(
-        (body) =>
-          body.startsWith("Starting a bb thread") || body.startsWith("Working in the bb project"),
+        (body) => body.startsWith("Starting a bb thread") || body.startsWith("Working in"),
       ),
     ).toEqual([]);
     expect(world.spawns).toHaveLength(1);
@@ -1672,3 +1671,51 @@ describe("BBP-369 review: opening thoughts never follow a stop's answer", () => 
     expect(types.at(-1)).toBe("response");
   });
 });
+
+test.each([true, false])(
+  "self delegation closes once even across restart (API failure %s)",
+  async (fail) => {
+    const linear = agentLinear(fail ? { failSession: { "session-1": [{ status: 503 }] } } : {});
+    const started = await start({ linear });
+    const event = JSON.parse(createdEvent(Date.now()));
+    Object.assign(event.agentSession, { creatorId: event.appUserId, commentId: null });
+    await started.deliver(promptedEvent("early", "Before creation"));
+    expect((await started.deliver(JSON.stringify(event))).status).toBe(200);
+    await waitFor(
+      () => linear.opsNamed("AgentActivityCreate").length,
+      (n) => n === 1,
+    );
+    expect(linear.opsNamed("AgentActivityCreate")[0]?.variables.input).toMatchObject({
+      content: { type: "response", body: "Tracked in bb." },
+    });
+    for (const [id, payload] of [
+      ["retry", JSON.stringify(event)],
+      ["stop", promptedEvent("stop", null, { stop: true })],
+      ["later", promptedEvent("later", "hello")],
+    ] as const) {
+      started.loaded.store.appendEvent({
+        deliveryId: id,
+        bodySha256: id,
+        type: event.type,
+        action: JSON.parse(payload).action,
+        organizationId: "org-1",
+        agentSessionId: "session-1",
+        webhookTimestamp: Date.now(),
+        receivedAt: Date.now(),
+        payload,
+        hookdeckEventId: null,
+        hookdeckAttempt: null,
+      });
+    }
+    const { store } = await restart(started);
+    expect(store.ignoredSelf("org-1", "session-1")).toBe(true);
+    await waitFor(
+      () => store.pendingEvents(5),
+      (rows) => !rows.length,
+    );
+    for (const id of ["early", "stop", "later"]) expect(store.prompt(id)).toBeNull();
+    expect(store.session("session-1")).toBeNull();
+    expect(started.world.spawns).toHaveLength(0);
+    expect(linear.opsNamed("AgentActivityCreate")).toHaveLength(1);
+  },
+);
