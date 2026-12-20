@@ -155,7 +155,7 @@ const ROW_PR_LINK =
  * 1. below 25rem the `+N` PR menu goes (the row still opens the change, which lists every PR);
  * 2. below 22rem the PR link reads `#1234`, not `PR #1234`;
  * 3. below 21rem a thread arrow replaces the clock and crowded rows lose padding.
- * Every step keeps 44px touch targets and the whole key;
+ * Every step keeps 44px touch targets and the whole 14-character key;
  * oneline-layout.test.tsx measures it in Chromium.
  */
 const NARROW = {
@@ -163,7 +163,7 @@ const NARROW = {
   overflowGoneEdge: "@max-[25rem]:me-1.5",
   shortPr: "@max-[22rem]:hidden",
   iconOnly: "@max-[21rem]:hidden",
-  tightEdge: "@max-[21rem]:pe-0",
+  tightEdge: "@max-[21rem]:gap-1 @max-[21rem]:ps-1.5 @max-[21rem]:pe-0",
   tightControl: "@max-[21rem]:me-0",
 } as const;
 
@@ -317,7 +317,7 @@ function BannerTaskRow(props: {
         title={tooltip}
         className={cn(
           BANNER_CONTROL,
-          "min-h-11 flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "min-h-11 flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
           crowded && NARROW.tightEdge,
         )}
@@ -335,11 +335,8 @@ function BannerTaskRow(props: {
           )}
         </span>
         {/*
-          One line: the key stays whole beside the title, and the title takes
-          the ellipsis but keeps its first ten characters. Its width is 0 with a
-          10ch floor, so the link's min-content (min-w-min, which also replaces
-          TAP's 44px touch floor) is glyph, key and those ten characters; the
-          controls after it give way as NARROW describes.
+          Reserve the controls and 10ch of title first. A long key can
+          shrink to an ellipsis without pushing the PR link out of the row.
         */}
         <span
           data-testid="captain-task-row-line"
@@ -347,7 +344,7 @@ function BannerTaskRow(props: {
         >
           <span
             title={taskTitle ? undefined : task.key}
-            className="max-w-[24ch] shrink-0 truncate font-mono text-2xs text-muted-foreground tabular-nums"
+            className="min-w-0 max-w-[24ch] truncate font-mono text-2xs text-muted-foreground tabular-nums"
           >
             {task.key}
           </span>

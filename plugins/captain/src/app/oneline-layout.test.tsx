@@ -974,6 +974,7 @@ describe("in-progress phone row layout", () => {
               const crewRect = crewBtn ? rect(crewBtn) : undefined;
               const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
               const crewGlyphs = crewBtn ? [...crewBtn.querySelectorAll(GLYPH)].filter(shown) : [];
+              const pr = li.querySelector('[data-testid="captain-task-pr-link"]');
               const smallTargets = [...li.querySelectorAll("a, button")]
                 .map((t) => [t, rect(t)] as const)
                 .filter(
@@ -1001,6 +1002,9 @@ describe("in-progress phone row layout", () => {
                 linkText: (li.querySelector("a") as HTMLElement).innerText,
                 leadGlyph: leadGlyph !== null && shown(leadGlyph),
                 overflow: li.scrollWidth - li.clientWidth,
+                prVisible: pr !== null && shown(pr) && rect(pr).right <= rect(li).right,
+                keyOverflow: getComputedStyle(key!).textOverflow,
+                keyTooltip: key!.getAttribute("title"),
                 keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
                 titleWidth: rect(title!).width,
                 titlePrefixWidth,
@@ -1038,8 +1042,10 @@ describe("in-progress phone row layout", () => {
       expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
       expect(row.crew!.width).toBeGreaterThanOrEqual(44);
       expect(row.crew!.height).toBeGreaterThanOrEqual(44);
-      if (row.crew!.label === "") expect(row.crew!.icon).toBe("ArrowUpRight");
-      else {
+      if (row.crew!.label === "") {
+        expect(row.crew!.glyphs).toBe(1);
+        expect(row.crew!.icon).toBe("ArrowUpRight");
+      } else {
         expect(row.crew!.glyphs).toBe(0);
         expect(row.crew!.label).toMatch(/^(now|\d+[dhms]( \d+[ms])?)$/u);
       }
@@ -1089,6 +1095,25 @@ describe("in-progress phone row layout", () => {
         expect(row(140).crew!.label).toMatch(/^\d+h \d+m$/u);
         expect(row(139).crew!.label).toBe("6d");
       }
+    },
+    60_000,
+  );
+
+  test.each([320, 335, 358, 390, 1280])(
+    "at %ipx a long key yields to the crew and PR controls without overflowing",
+    async (viewport) => {
+      const key = "WORKSPACEMOBILE-137";
+      const list = await renderList([{ ...IP_TASKS[0]!, key }]);
+      const row = (await measureRows(viewport - 32, list, viewport < 1280))[0]!;
+      expect(row.overflow).toBe(0);
+      expect(row.leadGlyph).toBe(true);
+      expect(row.prVisible).toBe(true);
+      expect(row.crew?.icon).toBe("ArrowUpRight");
+      if (viewport < 1280) expect(row.smallTargets).toEqual([]);
+      expect(row.titleWidth).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
+      expect(row.keyOverflow).toBe("ellipsis");
+      expect(row.keyTooltip).toBe(key);
+      if (viewport >= 390) expect(row.keyClipped).toBe(false);
     },
     60_000,
   );
