@@ -1,3 +1,4 @@
+import { AskDetail, useCaptainSource, useCaptainBadge } from "./captain";
 import { clockSnapshot, subscribeClock } from "./clock";
 import { priorPending, pendingQuery, combinePending } from "./pending";
 import { limit } from "./queue";
@@ -29,6 +30,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import type { contract } from "./server";
 import {
   age,
+  currentTab,
   levels,
   rows,
   selectedRow,
@@ -89,7 +91,8 @@ function useInbox(pane = true) {
     },
     client,
   );
-  const queries = [agents, github];
+  const { subscriptions, asks, status, ids } = useCaptainSource(client, threads, pane);
+  const queries = [agents, github, status];
   const state = useMoves();
   const now = useSyncExternalStore(subscribeClock, clockSnapshot);
   const a = agents.data,
@@ -112,9 +115,9 @@ function useInbox(pane = true) {
         if (preview.sender) row.sender = preview.sender;
         if (preview.body) row.body = preview.body;
       });
-    return [...rows("Agents", a ?? [], state, now), ...items];
-  }, [a, g, state, now, extra, pane]);
-  return { queries, all, now, rpc };
+    return [...rows("Agents", a ?? [], state, now), ...items, ...rows("Captain", asks, state, now)];
+  }, [asks, a, g, state, now, extra, pane]);
+  return { subscriptions, queries, all, now, rpc, ids, state };
 }
 function useBadge() {
   useEffect(() => {
@@ -136,8 +139,11 @@ function useBadge() {
       cancelAnimationFrame(frame);
     };
   }, []);
-  const { all } = useInbox(false);
-  const count = all.filter((r) => r.tab === "Needs you").length;
+  const { all, ids, state, now } = useInbox(false);
+  const keys = useCaptainBadge(client, ids);
+  const count =
+    keys.filter((k) => currentTab(state[k], now) === "Needs you").length +
+    all.filter((r) => r.tab === "Needs you").length;
   return count ? { count, label: count + " need you" } : null;
 }
 function Glyph({ name }: { name: string }) {
@@ -165,7 +171,7 @@ function History({ row }: { row: Row }) {
         return loadHistory(
           () =>
             rpc.call("history", {
-              source: row.source,
+              source: row.source === "GitHub" ? "GitHub" : "Agents",
               target: row.target,
               ...(row.trigger ? { trigger: row.trigger } : {}),
             }),
@@ -222,7 +228,7 @@ function SourceGlyph({ source }: { source: string }) {
       data-agent={source === "Agents"}
       className="inline-flex shrink-0 items-center text-foreground data-[agent=true]:text-primary"
     >
-      <Glyph name={source === "Agents" ? "Bot" : "Github"} />
+      <Glyph name={source === "Captain" ? "Zap" : source === "Agents" ? "Bot" : "Github"} />
     </span>
   );
 }
@@ -336,7 +342,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { queries, all, now, rpc } = useInbox();
+  const { subscriptions, queries, all, now, rpc } = useInbox();
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -395,6 +401,7 @@ function useView() {
   }
 
   return {
+    subscriptions,
     queries,
     all,
     navigate,
@@ -536,7 +543,7 @@ function actionsFor(view: View) {
   }
   async function original() {
     if (!current) return;
-    if (current.source === "Agents") return navigate.toThread(current.target);
+    if (current.source !== "GitHub") return navigate.toThread(current.target);
     if (!/\/releases\/\d+$/.test(current.target)) {
       window.open(current.target, "_blank", "noopener,noreferrer");
       return;
@@ -646,13 +653,22 @@ function useKeys(view: View, actions: Actions) {
     return true;
   }
   function keys(e: KeyboardEvent) {
-    if ((e.target instanceof HTMLInputElement && e.target.type !== "checkbox") || e.altKey) return;
+    if (
+      e.isComposing ||
+      e.target instanceof HTMLTextAreaElement ||
+      (e.target instanceof HTMLInputElement && e.target.type !== "checkbox") ||
+      e.altKey
+    )
+      return;
     const k = e.key.toLowerCase();
     const handled = handleGlobal(e, k);
     if (handled === false) return;
     if (!handled) {
       if (!current || menu || (k === "enter" && e.target instanceof HTMLButtonElement)) return;
-      if (!rowShortcut(k)) return;
+      if (detail && current.ask && /^[1-4]$/.test(k)) {
+        if (!e.repeat)
+          root.current?.querySelector<HTMLButtonElement>(`[data-inbox-option="${k}"]`)?.click();
+      } else if (!rowShortcut(k)) return;
     }
     e.preventDefault();
     e.stopPropagation();
@@ -886,8 +902,11 @@ function ThreadDetail({
           <Glyph name="ChevronLeft" />
           Inbox
         </Button>
-        <span className="flex-1 truncate text-muted-foreground" title={current.title}>
-          {current.title}
+        <span
+          className="flex-1 truncate text-muted-foreground"
+          title={current.ask ? current.place : current.title}
+        >
+          {current.ask ? current.place : current.title}
         </span>
         <Button
           variant="ghost"
@@ -918,27 +937,35 @@ function ThreadDetail({
           <h2 className="truncate text-xl font-semibold tracking-tight" title={current.title}>
             {current.title}
           </h2>
-          <header className="mb-2 flex min-w-0 items-center gap-1 @2xl:gap-2">
-            {popup("Classification", "Asks you", classifications, [
-              current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
-            ])}
-            {popup("Priority", current.priority, levels, [current.priority])}
-            {popup(
-              "Automation",
-              current.automation ?? "Ask me first",
-              ["Ask me first", "Always ask", "Never automate"],
-              [current.automation ?? "Ask me first"],
-            )}
-          </header>
-          <History row={current} />
+          {current.ask ? (
+            <AskDetail ask={current.ask} row={current} original={original} report={view.setError} />
+          ) : (
+            <>
+              <header className="mb-2 flex min-w-0 items-center gap-1 @2xl:gap-2">
+                {popup("Classification", "Asks you", classifications, [
+                  current.hidden ? "Hide from inbox" : classifications[tabs.indexOf(tab)]!,
+                ])}
+                {popup("Priority", current.priority, levels, [current.priority])}
+                {popup(
+                  "Automation",
+                  current.automation ?? "Ask me first",
+                  ["Ask me first", "Always ask", "Never automate"],
+                  [current.automation ?? "Ask me first"],
+                )}
+              </header>
+              <History row={current} />
+            </>
+          )}
         </main>
       </section>
-      <footer className="mx-auto flex w-full max-w-4xl items-center gap-2 py-3">
-        <Input className="min-w-0 flex-1" disabled placeholder="Reply…" aria-label="Reply" />
-        <Button shape="round" onClick={original}>
-          Open in {current.source === "Agents" ? "bb" : current.source}
-        </Button>
-      </footer>
+      {!current.ask && (
+        <footer className="mx-auto flex w-full max-w-4xl items-center gap-2 py-3">
+          <Input className="min-w-0 flex-1" disabled placeholder="Reply…" aria-label="Reply" />
+          <Button shape="round" onClick={original}>
+            Open in {current.source === "Agents" ? "bb" : current.source}
+          </Button>
+        </footer>
+      )}
     </>
   );
 }
@@ -997,7 +1024,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
           {["All", ...sources].map((s, index) => (
             <Button
               key={s}
-              className="min-w-0 shrink! border border-border text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+              className="min-w-0 shrink! max-md:px-1! max-md:gap-1! border border-border text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
               size="sm"
               shape="round"
               variant="ghost"
@@ -1009,7 +1036,9 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               }}
             >
               {s !== "All" && <SourceGlyph source={s} />}
-              <span className={s === "All" ? "truncate" : "sr-only"}>{s}</span>
+              <span className={s === "All" ? "truncate" : "sr-only @5xl:not-sr-only @5xl:truncate"}>
+                {s}
+              </span>
               {s !== "All" && (
                 <span className="min-w-[3ch] shrink-0 text-xs tabular-nums text-muted-foreground">
                   {queries[index - 1]?.isSuccess
@@ -1095,6 +1124,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
       {/* A slow source failing must not displace another source's visible rows. */}
       {queries.map(
         (q, i) =>
+          (source === "All" || sources[i] === source) &&
           q.isError && (
             <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
               {sources[i]} unavailable · Retry
@@ -1132,6 +1162,7 @@ function Inbox() {
       tabIndex={-1}
       ref={root}
     >
+      {view.subscriptions}
       {detail && current ? (
         <ThreadDetail view={view} actions={actions} popup={popup} current={current} />
       ) : (

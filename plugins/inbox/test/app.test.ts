@@ -16,6 +16,7 @@ function renderInbox(panel = app.navPanels[0]!, ready = Promise.resolve()) {
     panel,
     { subPath: "" },
     {
+      sdk: { plugins: { list: async () => ({ plugins: [] }) }, subscribe: () => () => {} } as never,
       rpc: {
         list: async () => {
           await ready;
@@ -171,3 +172,180 @@ for (const action of ["Back to inbox", "Undo", "expiry"]) {
     expect(slot.getByText("First")).toBeTruthy();
   });
 }
+
+async function decisions(kind = "decision", extras = {}, enabled = true, failFirst = false) {
+  const entry = "../src/app.tsx?captain-" + Math.random();
+  const fresh = await loadPluginApp(() => import(entry));
+  const answers: unknown[] = [],
+    dismissals: unknown[] = [];
+  const ask = {
+    kind: "ask",
+    askKind: kind,
+    id: "a1",
+    key: "ask:a1",
+    text: "Choose storage",
+    detail: "For the next release",
+    options: ["Disk", "Memory", "Cloud", "Hold"],
+    optionDetails: ["Persistent"],
+    since: 123,
+    answer: null,
+    ...extras,
+  };
+  const slot = renderSlot(
+    fresh.navPanels[0]!,
+    { subPath: "" },
+    {
+      sidebarThreads: {
+        threads: [
+          { id: "thr_a", displayTitle: "Atlas" },
+          { id: "thr_b", displayTitle: "Beacon" },
+        ] as never,
+      },
+      sdk: {
+        plugins: {
+          list: async () => ({
+            plugins: [{ id: "captain", status: enabled ? "running" : "stopped", enabled }],
+          }),
+        },
+        subscribe: () => () => {},
+      } as never,
+      rpc: {
+        list: () => [
+          {
+            id: "g",
+            title: "GitHub row",
+            time: 1,
+            target: "g",
+            body: "",
+            sender: "gh",
+            place: "repo",
+          },
+        ],
+        previews: () => [],
+        captains: () => ({ ids: ["thr_a", "thr_b"] }),
+        asks: ({ captainId }: { captainId: string }) => ({
+          items:
+            captainId === "thr_a"
+              ? [ask, { kind: "health" }, { ...ask, id: "old", text: "Sending", answer: "Disk" }]
+              : [{ ...ask, id: "a2", key: "ask:a2", text: "Another decision", since: 122 }],
+        }),
+        shipReview: () => ({ summary: null, unavailableReason: null }),
+        resolveAsk: (input: unknown) => {
+          answers.push(input);
+          if (failFirst && answers.length === 1) throw new Error("Try again");
+          return { state: "answered", warnings: [] };
+        },
+        dismiss: (input: unknown) => {
+          dismissals.push(input);
+          return { dismissedAt: 1234 };
+        },
+      } as never,
+    },
+  );
+  const root = await slot.findByRole("application");
+  await slot.findByText(enabled ? "Choose storage" : "GitHub row");
+  return {
+    root,
+    slot,
+    key: (key: string) => fireEvent.keyDown(root, { key }),
+    answers,
+    dismissals,
+  };
+}
+test("two Captains, open asks only, j/k navigate and e/h keep local triage", async () => {
+  const { slot, key, answers, dismissals } = await decisions();
+  expect(slot.getByTitle("Captain · Atlas")).toBeTruthy();
+  expect(slot.getByTitle("Captain · Beacon")).toBeTruthy();
+  expect(slot.queryByText("Sending")).toBeNull();
+  key("Enter");
+  key("j");
+  expect(slot.getByRole("heading").textContent).toBe("Another decision");
+  key("k");
+  expect(slot.getByRole("heading").textContent).toBe("Choose storage");
+  key("e");
+  key("h");
+  await waitFor(() => expect(slot.queryByText("Another decision")).toBeNull());
+  expect(answers).toEqual([]);
+  expect(dismissals).toEqual([]);
+  localStorage.clear();
+});
+for (const [index, answer] of ["Disk", "Memory", "Cloud", "Hold"].entries())
+  test("option key " + (index + 1), async () => {
+    const { slot, key, answers } = await decisions();
+    key("1");
+    expect(answers).toEqual([]);
+    key("Enter");
+    expect(slot.getByText("Persistent")).toBeTruthy();
+    key(String(index + 1));
+    await waitFor(() => expect(answers).toEqual([{ askId: "a1", answer }]));
+  });
+test("Request changes needs feedback and sends the banner payload", async () => {
+  const { slot, key, answers } = await decisions("plan");
+  key("Enter");
+  key("2");
+  expect(answers).toEqual([]);
+  fireEvent.change(slot.getByRole("textbox"), { target: { value: "  Split the release  " } });
+  fireEvent.click(slot.getByText("Request changes"));
+  await waitFor(() =>
+    expect(answers).toEqual([
+      { askId: "a1", answer: "Request changes", feedback: "Split the release" },
+    ]),
+  );
+});
+test("Dismiss uses the Captain key and never answers", async () => {
+  const { slot, key, answers, dismissals } = await decisions();
+  key("Enter");
+  fireEvent.click(slot.getByText("Dismiss"));
+  await waitFor(() => expect(dismissals).toEqual([{ captainId: "thr_a", key: "ask:a1" }]));
+  expect(answers).toEqual([]);
+});
+for (const kind of ["secret", "sudo", "browser"])
+  test(kind + " requires the Captain thread", async () => {
+    const { slot, key, answers } = await decisions(
+      "access",
+      kind === "browser"
+        ? { browser: { sessionId: "browser" } }
+        : { steps: [{ action: { kind } }] },
+    );
+    key("Enter");
+    key("1");
+    expect(slot.queryByText("Disk")).toBeNull();
+    fireEvent.click(slot.getByText("Open Captain thread"));
+    expect(slot.inspection.navigateCalls).toMatchObject([
+      { method: "toThread", threadId: "thr_a" },
+    ]);
+    expect(answers).toEqual([]);
+  });
+test("stopped Captain leaves other Inbox sources available", async () => {
+  const { slot } = await decisions("decision", {}, false);
+  expect(slot.queryByText("Choose storage")).toBeNull();
+  expect(slot.getByText("GitHub row")).toBeTruthy();
+});
+test("ship preview stays on a failed write and Hold can be retried", async () => {
+  const { slot, key, answers } = await decisions(
+    "ship",
+    {
+      options: ["Ship", "Hold"],
+      optionDetails: [],
+      ship: {
+        pr: { number: 42, title: "Change", url: "https://github.com/example/atlas/pull/42" },
+        head: "1234567",
+        targetBranch: "main",
+        checks: { status: "passed", passed: 1, pending: 0, failed: 0 },
+        checksStale: false,
+      },
+    },
+    true,
+    true,
+  );
+  key("Enter");
+  expect(slot.getByRole("link").textContent).toBe("#42 Change");
+  expect(slot.getByText("Checks · passed")).toBeTruthy();
+  fireEvent.click(slot.getByText("Hold"));
+  await slot.findByRole("alert");
+  expect(slot.getByText("1234567")).toBeTruthy();
+  key("2");
+  await waitFor(() =>
+    expect(answers).toEqual(Array.from({ length: 2 }, () => ({ askId: "a1", answer: "Hold" }))),
+  );
+});

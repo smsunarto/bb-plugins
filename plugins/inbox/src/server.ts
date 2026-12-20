@@ -21,6 +21,7 @@ interface Source {
 }
 const source = z.enum(["Agents", "GitHub"]);
 export const contract = defineRpcContract({
+  openAskIds: { input: z.object({ captainId: z.string() }), output: z.array(z.string()) },
   list: {
     input: z.object({ source: z.literal("GitHub") }),
     output: item.array(),
@@ -344,6 +345,25 @@ export function github(get = read): Source {
 export default function plugin(bb: BbPluginApi) {
   const sources = { Agents: agents(bb), GitHub: github() };
   bb.rpc.register(contract, {
+    async openAskIds(input) {
+      const { items } = await bb.sdk.plugins.callRpc({
+        pluginId: "captain",
+        method: "asks",
+        input,
+        signal: AbortSignal.timeout(10000),
+        outputSchema: z.object({
+          items: z.array(
+            z.union([
+              z.object({ kind: z.literal("ask"), id: z.string(), answer: z.string().nullable() }),
+              z.object({ kind: z.literal("health") }),
+            ]),
+          ),
+        }),
+      });
+      return items.flatMap((item) =>
+        item.kind === "ask" && item.answer === null ? [item.id] : [],
+      );
+    },
     list: () => sources.GitHub.list(),
     pending: ({ threadId, revision }) => sources.Agents.pending(threadId, revision),
     previews: ({ targets }) => previews(targets),
