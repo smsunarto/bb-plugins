@@ -1,3 +1,4 @@
+import { ReportPreview } from "./report-preview.tsx";
 import { createPortal } from "react-dom";
 import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
 /**
@@ -38,6 +39,7 @@ import {
   deliveryLabel,
   type AskItem,
   type BlockedItem,
+  type NoteItem,
   type QueueItem,
 } from "../contract/queue.ts";
 import {
@@ -812,34 +814,39 @@ function useBannerFocusHandlers(root: HTMLElement | null) {
 const isQueueEmptyReady = (r: QueueReads) =>
   r.asksError !== undefined || r.crewError !== undefined || !r.tasksLoading;
 
-export function RelatedNotes({
-  captainId,
-  item,
-  dismiss,
-}: {
+type RelatedNotesProps = {
   captainId: string;
   item: QueueItem;
   dismiss: (note: QueueItem) => void;
-}) {
-  const see = useSeeNote(captainId);
-  const [mountedKey, setMountedKey] = useState<string | null>(null);
-  const notes = item.related;
+};
+
+export function RelatedNotes(props: RelatedNotesProps) {
+  const notes = props.item.related;
   if (!notes?.length) return null;
+  // The open state must live exactly as long as the native disclosure, including Dismiss/Undo.
+  return <RelatedNotesDisclosure key={props.item.key} {...props} notes={notes} />;
+}
+
+function RelatedNotesDisclosure({
+  captainId,
+  item,
+  dismiss,
+  notes,
+}: RelatedNotesProps & { notes: NoteItem[] }) {
+  const see = useSeeNote(captainId);
+  const [open, setOpen] = useState(false);
   return (
     <details
-      key={item.key}
       className="col-span-full min-w-0 text-xs"
       onToggle={(event) => {
-        if (event.currentTarget.open) {
-          setMountedKey(item.key);
-          notes.forEach(see);
-        }
+        setOpen(event.currentTarget.open);
+        if (event.currentTarget.open) notes.forEach(see);
       }}
     >
       <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
         {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
       </summary>
-      {mountedKey === item.key
+      {open
         ? notes.map((note) => (
             <div className="flex min-w-0 flex-col gap-2 py-2" key={note.key}>
               <details className="min-w-0">
@@ -858,6 +865,7 @@ export function RelatedNotes({
                   <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
                 </div>
               ) : null}
+              <ReportPreview captainId={captainId} evidence={note.evidence} />
               <NoteFooter
                 captainId={captainId}
                 item={note}
@@ -1150,6 +1158,13 @@ function renderOptions(card: AskCardModel) {
     )
   );
 }
+// Keep at least one complete action row visible when a short screen splits
+// the remaining height between a scrolling note and its footer.
+const shortFooter = (item: QueueItem) =>
+  item.kind === "note"
+    ? "[@media(max-height:640px)]:min-h-11"
+    : "[@media(max-height:640px)]:min-h-0";
+
 function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
   const { captainId, reads } = props;
   const {
@@ -1165,6 +1180,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
     focusReturnRef,
   } = state;
   const isShip = card.kind === "ship";
+  const headerIcon = multiple || deck;
   return (
     <div
       id={`${id}-panel`}
@@ -1194,7 +1210,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           aria-hidden
           className={cn(
             "mt-px size-3.5 shrink-0",
-            (multiple || deck) && "invisible max-sm:hidden",
+            headerIcon && "invisible max-sm:hidden",
             bannerIcon(card.item).tone,
             isShip && "max-sm:hidden",
           )}
@@ -1202,7 +1218,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         <div
           className={cn(
             "flex min-w-0 items-center gap-1",
-            (isShip || deck) && "max-sm:col-span-full",
+            (isShip || headerIcon) && "max-sm:col-span-full",
           )}
         >
           <Heading
@@ -1215,13 +1231,17 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         </div>
         <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
         <QueueBody model={card} onToggleGone={onToggleGone} />
+        {card.item.kind === "note" && (
+          <ReportPreview captainId={captainId} evidence={card.item.evidence} />
+        )}
         {deck && renderOptions(card)}
       </div>
       <div
         data-captain-footer=""
         className={cn(
           CARD_GRID,
-          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:min-h-0 [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          "shrink-0 max-h-full overflow-y-auto [@media(max-height:640px)]:shrink [@media(max-height:640px)]:auto-rows-max [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          shortFooter(card.item),
           isShip && "max-sm:gap-y-0",
           deck &&
             "[@media(max-height:640px)]:shrink-0 max-h-[calc(100%-min(5.5rem,50%)-0.25rem)] border-t border-border pt-3 max-sm:pt-2",

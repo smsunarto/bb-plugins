@@ -607,9 +607,6 @@ export const previewImage = {
 };
 export const previewRpc = { reportPreview: () => previewImage, reportPreviewResult: () => null };
 export async function checkPreview({ slot, inputsOf }: ReturnType<typeof renderCaptainBanner>) {
-  const show = await slot.findByRole("button", { name: "Preview evidence (2)" });
-  expect(inputsOf("reportPreview")).toEqual([]);
-  fireEvent.click(show);
   const expected = previewRefs.map(({ token, id }) => ({ captainId: CAPTAIN, token, id }));
   for (let i = 0; i < 2; i++) {
     const image = await slot.findByRole("img", { name: `Report evidence ${i + 1} of 2` });
@@ -623,9 +620,6 @@ export async function checkPreview({ slot, inputsOf }: ReturnType<typeof renderC
   expect(slot.queryByText(/^Next \(/u)).toBeNull();
   fireEvent.click(slot.getByRole("button", { name: "Open evidence 1 of 2" }));
   expect(slot.getAllByRole("img", { name: "Report evidence 1 of 2" })).toHaveLength(2);
-  fireEvent.click(slot.getByRole("button", { name: "Hide preview" }));
-  expect(slot.queryByRole("img", { name: /Report evidence/u })).toBeNull();
-  fireEvent.click(show);
-  expect(slot.getAllByRole("img", { name: /Report evidence/u })).toHaveLength(2);
+  expect(slot.queryByRole("button", { name: /Preview evidence|Hide preview/u })).toBeNull();
   expect(inputsOf("reportPreview")).toEqual(expected);
 }
