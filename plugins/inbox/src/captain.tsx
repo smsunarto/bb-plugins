@@ -95,7 +95,7 @@ function useCaptains(client: QueryClient) {
   return {
     ids: running.data ? (roster.data?.ids ?? emptyIds) : emptyIds,
     roster,
-    available: !!running.data,
+    running,
   };
 }
 
@@ -143,7 +143,7 @@ export function useCaptainSource(
   threads: readonly { id: string; displayTitle: string }[],
   pane: boolean,
 ) {
-  const { ids, roster, available } = useCaptains(client);
+  const { ids, roster, running } = useCaptains(client);
   const feeds = useQueries(
     {
       queries: pane
@@ -155,15 +155,21 @@ export function useCaptainSource(
     },
     client,
   );
-  const subscriptions = pane && ids.map((id) => <AskFeed key={id} id={id} client={client} />);
+  // Keep settled subscriptions mounted for tag updates. Each first response
+  // (including an error) frees a slot without waiting on the other Captains.
+  const cold = new Set(ids.filter((_, i) => !feeds[i]).slice(0, 4));
+  const subscriptions =
+    pane &&
+    ids.map((id, i) => (feeds[i] || cold.has(id)) && <AskFeed key={id} id={id} client={client} />);
   const failed = feeds.filter((f) => f?.retry);
-  const loading = available && (roster.isLoading || feeds.includes(undefined));
-  const error = available && (!!roster.error || failed.length > 0);
+  const loading = running.isPending || roster.isLoading || cold.size > 0;
+  const error = running.isError || (running.data && (!!roster.error || failed.length > 0));
   const status = {
     isSuccess: !loading && !error,
     isPending: loading,
     isError: error,
     refetch: () => {
+      if (running.isError) void running.refetch();
       if (roster.error) void roster.refetch();
       for (const feed of failed) void feed?.retry?.();
     },
@@ -229,6 +235,47 @@ function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
   );
 }
 
+function AnswerForm({
+  plan,
+  busy,
+  send,
+  cancel,
+}: {
+  plan: boolean;
+  busy: boolean;
+  send: (answer: string, feedback?: string) => Promise<void>;
+  cancel: () => void;
+}) {
+  const [text, setText] = useState("");
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (text.trim()) void (plan ? send("Request changes", text) : send(text));
+      }}
+    >
+      <Textarea
+        aria-label={plan ? "Requested changes" : "Answer"}
+        placeholder={plan ? "What should change?" : "Your answer…"}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        maxLength={4000}
+      />
+      <div className="flex gap-2">
+        <Button type="submit" disabled={busy || !text.trim()}>
+          {plan ? "Request changes" : "Send answer"}
+        </Button>
+        {plan && (
+          <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 export function AskDetail({
   row,
   ask,
@@ -242,7 +289,7 @@ export function AskDetail({
 }) {
   const resolve = useWrite({ ...captain, method: "resolveAsk" });
   const dismiss = useWrite({ ...captain, method: "dismiss" });
-  const [feedback, setFeedback] = useState<string>();
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const access = ask.askKind === "access" && !ask.browser && !ask.steps && !!ask.task;
   // The banner also discovers sessions held by crew for a bare access ask.
@@ -259,10 +306,11 @@ export function AskDetail({
       (!crew.data ||
         !!crew.error ||
         crew.data.sessions?.some((s) => (s.issueId ?? s.task) === (ask.issueId ?? ask.task))));
-  const options =
-    ask.askKind === "plan"
-      ? ["Approve", "Request changes", "Hold"]
-      : ask.options.map((o) => (ask.askKind === "ship" && o === "Merge" ? "Ship" : o));
+  const plan = ask.askKind === "plan";
+  const options = plan
+    ? ["Approve", "Request changes", "Hold"]
+    : ask.options.map((o) => (ask.askKind === "ship" && o === "Merge" ? "Ship" : o));
+
   async function send(answer?: string, changes?: string) {
     if (busy) return;
     setBusy(true);
@@ -294,35 +342,8 @@ export function AskDetail({
       {ask.askKind === "ship" && <ShipPreview ask={ask} captainId={row.target} />}
       {guided ? (
         <p>Continue in the Captain thread to complete this request.</p>
-      ) : feedback !== undefined ? (
-        <form
-          className="flex flex-col gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (feedback.trim()) void send("Request changes", feedback);
-          }}
-        >
-          <Textarea
-            aria-label="Requested changes"
-            placeholder="What should change?"
-            value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
-            maxLength={4000}
-          />
-          <div className="flex gap-2">
-            <Button type="submit" disabled={busy || !feedback.trim()}>
-              Request changes
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => setFeedback(undefined)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
+      ) : editing || !options.length ? (
+        <AnswerForm plan={plan} busy={busy} send={send} cancel={() => setEditing(false)} />
       ) : (
         <div className="flex flex-col gap-2">
           {options.map((label, i) => (
@@ -334,9 +355,7 @@ export function AskDetail({
                 data-inbox-option={i + 1}
                 disabled={busy}
                 onClick={() =>
-                  ask.askKind === "plan" && label === "Request changes"
-                    ? setFeedback("")
-                    : void send(label)
+                  plan && label === "Request changes" ? setEditing(true) : void send(label)
                 }
               >
                 {i < 4 && <Kbd>{i + 1}</Kbd>}

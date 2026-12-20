@@ -173,7 +173,17 @@ for (const action of ["Back to inbox", "Undo", "expiry"]) {
   });
 }
 
-async function decisions(kind = "decision", extras = {}, enabled = true, failFirst = false) {
+async function decisions(
+  kind = "decision",
+  extras = {},
+  enabled = true,
+  failFirst = false,
+  reads?: {
+    discover?: () => void;
+    ids?: string[];
+    asks?: (id: string) => Promise<unknown>;
+  },
+) {
   const entry = "../src/app.tsx?captain-" + Math.random();
   const fresh = await loadPluginApp(() => import(entry));
   const answers: unknown[] = [],
@@ -203,9 +213,12 @@ async function decisions(kind = "decision", extras = {}, enabled = true, failFir
       },
       sdk: {
         plugins: {
-          list: async () => ({
-            plugins: [{ id: "captain", status: enabled ? "running" : "stopped", enabled }],
-          }),
+          list: async () => {
+            reads?.discover?.();
+            return {
+              plugins: [{ id: "captain", status: enabled ? "running" : "stopped", enabled }],
+            };
+          },
         },
         subscribe: () => () => {},
       } as never,
@@ -222,13 +235,14 @@ async function decisions(kind = "decision", extras = {}, enabled = true, failFir
           },
         ],
         previews: () => [],
-        captains: () => ({ ids: ["thr_a", "thr_b"] }),
-        asks: ({ captainId }: { captainId: string }) => ({
-          items:
-            captainId === "thr_a"
-              ? [ask, { kind: "health" }, { ...ask, id: "old", text: "Sending", answer: "Disk" }]
-              : [{ ...ask, id: "a2", key: "ask:a2", text: "Another decision", since: 122 }],
-        }),
+        captains: () => ({ ids: reads?.ids ?? ["thr_a", "thr_b"] }),
+        asks: ({ captainId }: { captainId: string }) =>
+          reads?.asks?.(captainId) ?? {
+            items:
+              captainId === "thr_a"
+                ? [ask, { kind: "health" }, { ...ask, id: "old", text: "Sending", answer: "Disk" }]
+                : [{ ...ask, id: "a2", key: "ask:a2", text: "Another decision", since: 122 }],
+          },
         shipReview: () => ({ summary: null, unavailableReason: null }),
         resolveAsk: (input: unknown) => {
           answers.push(input);
@@ -243,7 +257,7 @@ async function decisions(kind = "decision", extras = {}, enabled = true, failFir
     },
   );
   const root = await slot.findByRole("application");
-  await slot.findByText(enabled ? "Choose storage" : "GitHub row");
+  await slot.findByText(enabled && !reads ? "Choose storage" : "GitHub row");
   return {
     root,
     slot,
@@ -310,6 +324,7 @@ for (const kind of ["secret", "sudo", "browser"])
     key("Enter");
     key("1");
     expect(slot.queryByText("Disk")).toBeNull();
+    expect(slot.queryByRole("textbox")).toBeNull();
     fireEvent.click(slot.getByText("Open Captain thread"));
     expect(slot.inspection.navigateCalls).toMatchObject([
       { method: "toThread", threadId: "thr_a" },
@@ -319,6 +334,7 @@ for (const kind of ["secret", "sudo", "browser"])
 test("stopped Captain leaves other Inbox sources available", async () => {
   const { slot } = await decisions("decision", {}, false);
   expect(slot.queryByText("Choose storage")).toBeNull();
+  expect(slot.queryByText(/Captain unavailable/)).toBeNull();
   expect(slot.getByText("GitHub row")).toBeTruthy();
 });
 test("ship preview stays on a failed write and Hold can be retried", async () => {
@@ -339,7 +355,11 @@ test("ship preview stays on a failed write and Hold can be retried", async () =>
     true,
   );
   key("Enter");
-  expect(slot.getByRole("link").textContent).toBe("#42 Change");
+  const link = slot.getByRole("link");
+  expect(link.textContent).toBe("#42 Change");
+  link.focus();
+  expect(fireEvent.keyDown(link, { key: "Enter" })).toBe(true);
+  expect(slot.inspection.navigateCalls).toEqual([]);
   expect(slot.getByText("Checks · passed")).toBeTruthy();
   fireEvent.click(slot.getByText("Hold"));
   await slot.findByRole("alert");
@@ -348,4 +368,89 @@ test("ship preview stays on a failed write and Hold can be retried", async () =>
   await waitFor(() =>
     expect(answers).toEqual(Array.from({ length: 2 }, () => ({ askId: "a1", answer: "Hold" }))),
   );
+});
+
+test("unguided access without options sends a typed answer only after nonblank input", async () => {
+  const { slot, key, answers, dismissals } = await decisions("access", { options: [], task: null });
+  key("Enter");
+  const box = slot.getByRole("textbox", { name: "Answer" });
+  const submit = slot.getByRole("button", { name: "Send answer" });
+  fireEvent.change(box, { target: { value: "   " } });
+  fireEvent.click(submit);
+  expect(answers).toEqual([]);
+  fireEvent.change(box, { target: { value: "Access granted to staging" } });
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(answers).toEqual([{ askId: "a1", answer: "Access granted to staging" }]),
+  );
+  expect(dismissals).toEqual([]);
+});
+test("P on Captain rows cannot leave an invisible priority menu blocking navigation or answers", async () => {
+  const { slot, key, answers } = await decisions();
+  key("p");
+  expect(slot.queryByRole("heading")).toBeNull();
+  key("Enter");
+  key("p");
+  key("j");
+  expect(slot.getByRole("heading").textContent).toBe("Another decision");
+  key("k");
+  key("p");
+  key("1");
+  await waitFor(() => expect(answers).toEqual([{ askId: "a1", answer: "Disk" }]));
+});
+test("failed plugin discovery offers a retry while GitHub stays usable", async () => {
+  let attempts = 0;
+  const { slot } = await decisions("decision", {}, true, false, {
+    discover: () => {
+      if (++attempts === 1) throw new Error("offline");
+    },
+  });
+  const retry = await slot.findByText(/Captain unavailable/);
+  expect(slot.getByText("GitHub row")).toBeTruthy();
+  fireEvent.click(retry);
+  await slot.findByText("Choose storage");
+  expect(slot.queryByText(/Captain unavailable/)).toBeNull();
+  expect(attempts).toBe(2);
+});
+test("cold pane keeps four reads active and publishes out-of-order completions", async () => {
+  const ids = Array.from({ length: 20 }, (_, i) => "thr_" + i);
+  const pending = new Map<string, (value: unknown) => void>();
+  let peak = 0;
+  const { slot } = await decisions("decision", {}, true, false, {
+    ids,
+    asks: (id) =>
+      new Promise((resolve) => {
+        pending.set(id, resolve);
+        peak = Math.max(peak, pending.size);
+      }),
+  });
+  await waitFor(() => expect(pending.size).toBe(4));
+  function release(id: string, items: unknown[] = []) {
+    const resolve = pending.get(id)!;
+    pending.delete(id);
+    resolve({ items });
+  }
+  release("thr_2", [
+    {
+      kind: "ask",
+      askKind: "access",
+      key: "ask:a3",
+      id: "a3",
+      answer: null,
+      options: [],
+      since: 42,
+      text: "Visible early",
+      detail: "",
+    },
+  ]);
+  await slot.findByText("Visible early");
+  expect(pending.has("thr_0")).toBe(true);
+  await waitFor(() => expect(pending.has("thr_4")).toBe(true));
+  for (let i = 5; i < ids.length; i += 4) {
+    for (const id of pending.keys()) release(id);
+    await waitFor(() => expect(pending.size).toBe(Math.min(4, ids.length - i)));
+  }
+  for (const id of pending.keys()) release(id);
+  await slot.findByRole("button", { name: "Captain 1" });
+  expect(peak).toBe(4);
 });

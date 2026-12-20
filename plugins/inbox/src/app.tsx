@@ -602,6 +602,7 @@ function useKeys(view: View, actions: Actions) {
       m: () => move("Needs you"),
       o: original,
       p: () => {
+        if (current?.ask) return;
         if (current) view.show(current.key);
         setMenu("Priority");
       },
@@ -664,7 +665,12 @@ function useKeys(view: View, actions: Actions) {
     const handled = handleGlobal(e, k);
     if (handled === false) return;
     if (!handled) {
-      if (!current || menu || (k === "enter" && e.target instanceof HTMLButtonElement)) return;
+      if (
+        !current ||
+        menu ||
+        (k === "enter" && e.target instanceof HTMLElement && e.target.closest("a,button"))
+      )
+        return;
       if (detail && current.ask && /^[1-4]$/.test(k)) {
         if (!e.repeat)
           root.current?.querySelector<HTMLButtonElement>(`[data-inbox-option="${k}"]`)?.click();
