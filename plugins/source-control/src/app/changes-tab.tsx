@@ -994,6 +994,15 @@ function ThisThread({
           >
             {pr ? pr.title : name ? <span translate="no">{name}</span> : "No branch"}
           </span>
+          {/* The title can shorten while the snapshot is visible without moving the actions. */}
+          {readState ? (
+            <span
+              className="shrink-0 whitespace-nowrap text-xs leading-4 text-muted-foreground"
+              data-testid="sc-read-state"
+            >
+              {readState}
+            </span>
+          ) : null}
         </div>
         <HeaderActions
           threadId={threadId}
@@ -1010,14 +1019,6 @@ function ThisThread({
           branch={branch}
           uncommitted={uncommitted}
         />
-        {readState ? (
-          <span
-            className="text-xs leading-4 whitespace-nowrap text-muted-foreground @2xl:col-span-2"
-            data-testid="sc-read-state"
-          >
-            {readState}
-          </span>
-        ) : null}
       </div>
       {draft.message ? (
         <output
