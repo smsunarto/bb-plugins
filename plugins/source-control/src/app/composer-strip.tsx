@@ -169,6 +169,8 @@ export function StripSummary({
   const parts = stripParts(summary, countUncommitted, merge);
   const [first, ...rest] = parts;
   const branch = rest[0]?.branch ? rest.shift() : null;
+  // Ship it already tells a narrow composer there is no PR. The tooltip keeps the explicit status.
+  const canShip = primaryAction(summary)?.kind === "ship";
   const fullLabel = parts.map((part) => part.text).join(" · ");
   // With siblings the GitHub segment shows only its linked status icon.
   const showIcon = !pr || !segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
@@ -183,7 +185,13 @@ export function StripSummary({
         )}
       >
         {first && (
-          <span className={cx("flex max-w-full min-w-0 shrink-0 items-center gap-1.5", first.tone)}>
+          <span
+            className={cx(
+              "flex min-w-0 shrink-0 items-center gap-1.5",
+              branch && rest.length ? "max-w-1/2" : "max-w-full",
+              first.tone,
+            )}
+          >
             {showIcon && (
               <Icon
                 name={leadIcon.name}
@@ -191,12 +199,23 @@ export function StripSummary({
                 aria-hidden
               />
             )}
-            <span className="min-w-0 truncate">{first.text}</span>
+            <span className="min-w-0 truncate">
+              {canShip ? (
+                <>
+                  {state.label}
+                  <span className="@max-[34rem]/promptbox-shell:hidden">
+                    {first.text.slice(state.label.length)}
+                  </span>
+                </>
+              ) : (
+                first.text
+              )}
+            </span>
           </span>
         )}
         {branch && <span className="min-w-0 truncate text-muted-foreground">{branch.text}</span>}
         {rest.length > 0 && (
-          <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/3")}>
+          <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/2")}>
             {rest.map((part) => (
               <span key={part.text} className={cx("ml-2 first:ml-0", part.tone)}>
                 {part.text}
