@@ -90,7 +90,7 @@ export function useReviewBadge() {
   };
 }
 
-/** The selected Change's title after the panel's name, from the page's own cached read. */
+/** Give the title in the page its repository context in bb's breadcrumb. */
 export function useReviewTitle({ subPath }: PanelProps) {
   const key = useMemo(() => parseReviewPath(subPath).key, [subPath]);
   const detail = useRpcKeyedQuery({
@@ -101,5 +101,5 @@ export function useReviewTitle({ subPath }: PanelProps) {
   });
   const row = key ? detail.data?.[key] : undefined;
   if (row?.state !== "change") return null;
-  return { title: row.row.number !== null ? `#${row.row.number} ${row.row.title}` : row.row.title };
+  return { title: row.row.repo };
 }

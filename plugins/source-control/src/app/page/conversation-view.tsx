@@ -1,9 +1,6 @@
 /**
  * The Conversation tab: the pull request's comments, reviews, commits and
- * events, oldest first. Ported as it is from code-review's Activity timeline
- * (`plugins/code-review/src/app/summary.tsx`: `Activity`, `TimelineEntry`,
- * `CommitLine`, `When`, `Who`, and the avatar, badge and time helpers they
- * use), so it keeps code-review's look. Read on demand while the tab shows.
+ * events, oldest first. Read on demand while the tab shows.
  */
 import {
   UrlLink,
@@ -23,7 +20,7 @@ import { Card, CardContent } from "@bb-plugins/ui/card";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
-import { RelativeAge, SECTION_LABEL_CLASS } from "../ui.tsx";
+import { RelativeAge, REVIEW_TARGET, SECTION_LABEL_CLASS } from "../ui.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 
@@ -84,19 +81,18 @@ function ReviewStateBadge({ state }: { state: ReviewState }) {
   );
 }
 
-const REVIEW_VERB: Record<ReviewState, string> = {
-  approved: "approved these changes",
-  changes_requested: "requested changes",
-  commented: "reviewed",
-  dismissed: "left a review, since dismissed",
-};
-
 // ── The timeline ───────────────────────────────────────────────────────
 
 function When({ at, href, now }: { at: string; href?: string; now?: number }) {
   const time = <Timestamp iso={at} now={now} />;
   return href ? (
-    <UrlLink href={href} className="text-subtle-foreground hover:text-foreground hover:underline">
+    <UrlLink
+      href={href}
+      className={cx(
+        "inline-flex shrink-0 items-center justify-center whitespace-nowrap text-muted-foreground hover:text-foreground hover:underline",
+        REVIEW_TARGET,
+      )}
+    >
       {time}
     </UrlLink>
   ) : (
@@ -107,8 +103,10 @@ function When({ at, href, now }: { at: string; href?: string; now?: number }) {
 function Who({ login, avatarUrl }: { login: string; avatarUrl: string | null }) {
   return (
     <>
-      <GitHubAvatar login={login} url={avatarUrl} />
-      <span className="font-medium text-foreground">{login}</span>
+      <GitHubAvatar login={login} url={avatarUrl} className="size-4" />
+      <span title={login} className="min-w-0 truncate font-medium text-foreground">
+        {login}
+      </span>
     </>
   );
 }
@@ -119,49 +117,42 @@ const GHOST = { login: "ghost", avatarUrl: null };
 function TimelineEntry({ item }: { item: TimelineItem }) {
   switch (item.kind) {
     case "comment":
-      return (
-        <article className="rounded-lg border border-solid border-border bg-card">
-          <header className="flex min-h-8 flex-wrap items-center gap-1 border-b border-solid border-border-hairline px-3 py-1 text-muted-foreground">
-            <Who {...(item.author ?? GHOST)} />
-            commented
-            <span className="ms-auto">
-              <When at={item.createdAt} href={item.url} />
-            </span>
-          </header>
-          <PrMarkdown
-            content={item.body}
-            className="min-w-0 overflow-x-auto px-3 py-2 text-xs [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          />
-        </article>
-      );
     case "review": {
       const body = item.body.trim();
       return (
-        <article className="rounded-lg border border-solid border-border bg-card">
-          <header
-            className={cx(
-              "flex min-h-8 flex-wrap items-center gap-1 px-3 py-1 text-muted-foreground",
-              body && "border-b border-solid border-border-hairline",
-            )}
-          >
-            <Who {...(item.author ?? GHOST)} />
-            {REVIEW_VERB[item.state]}
-            {item.commentCount > 0 ? (
-              <span className="text-subtle-foreground">
-                · {plural(item.commentCount, "comment")}
+        <article>
+          <Card size="flush" className="min-w-0">
+            <header
+              className={cx(
+                "flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-xs text-muted-foreground",
+                body && "border-b border-border-hairline",
+              )}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <Who {...(item.author ?? GHOST)} />
+                {item.kind === "comment" ? <span className="shrink-0">commented</span> : null}
               </span>
+              {item.kind === "review" ? (
+                <span className="flex min-w-0 items-center gap-2 @max-md:order-last @max-md:basis-full @max-md:pb-1">
+                  <ReviewStateBadge state={item.state} />
+                  {item.commentCount > 0 ? (
+                    <span className="min-w-0 truncate" title={plural(item.commentCount, "comment")}>
+                      {plural(item.commentCount, "comment")}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
+              <span className="shrink-0">
+                <When at={item.createdAt} href={item.url} />
+              </span>
+            </header>
+            {body ? (
+              <PrMarkdown
+                content={body}
+                className="min-w-0 overflow-x-auto px-3 py-3 text-[13px] leading-5 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              />
             ) : null}
-            <span className="ms-auto flex items-center gap-1">
-              <ReviewStateBadge state={item.state} />
-              <When at={item.createdAt} href={item.url} />
-            </span>
-          </header>
-          {body ? (
-            <PrMarkdown
-              content={body}
-              className="min-w-0 overflow-x-auto px-3 py-2 text-xs [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            />
-          ) : null}
+          </Card>
         </article>
       );
     }
@@ -176,12 +167,19 @@ function TimelineEntry({ item }: { item: TimelineItem }) {
       );
     case "event":
       return (
-        <p className="m-0 flex min-w-0 flex-wrap items-center gap-1 px-1 text-muted-foreground">
+        <p className="m-0 flex min-w-0 items-center gap-1.5 px-1 py-1 text-muted-foreground">
           <Icon name="Circle" className="size-3 shrink-0 text-subtle-foreground" aria-hidden />
           {item.actor ? (
-            <span className="font-medium text-foreground">{item.actor.login}</span>
+            <span
+              className="max-w-1/3 min-w-0 truncate font-medium text-foreground"
+              title={item.actor.login}
+            >
+              {item.actor.login}
+            </span>
           ) : null}
-          {item.text}
+          <span className="min-w-0 truncate" title={item.text}>
+            {item.text}
+          </span>
           <span className="ms-auto shrink-0">
             <When at={item.createdAt} />
           </span>
@@ -229,15 +227,16 @@ function Activity({ items }: { items: readonly TimelineItem[] }) {
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className="min-w-0" data-testid="sc-conversation">
-      <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <h2 id={headingId} className="m-0 text-xs font-semibold text-foreground">
+      <div className="mb-3 flex min-w-0 items-center gap-2">
+        <h2 id={headingId} className="m-0 text-sm font-semibold text-foreground">
           Activity
         </h2>
+        {items.length ? <Badge variant="count">{items.length}</Badge> : null}
       </div>
       {items.length === 0 ? (
         <EmptyState messageClassName="m-0" message="No activity yet." />
       ) : (
-        <ol className="m-0 flex list-none flex-col gap-2 p-0">
+        <ol className="m-0 flex list-none flex-col gap-3 p-0">
           {items.map((item) => (
             <li key={item.id} className="min-w-0">
               <TimelineEntry item={item} />
@@ -323,9 +322,9 @@ function DescriptionCard({ description }: { description: Description }) {
     <article
       aria-label="Description"
       data-testid="sc-description"
-      className="rounded-lg border border-solid border-border bg-card text-xs leading-4"
+      className="min-w-0 text-xs leading-4"
     >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3">
+      <header className="flex min-w-0 items-center gap-3 py-1 pointer-coarse:py-0">
         <h2 className={SECTION_LABEL_CLASS}>Description</h2>
         <span className="ms-auto flex min-w-0 items-center gap-1 text-muted-foreground">
           <GitHubAvatar login={author.login} url={author.avatarUrl} className="size-4" />
@@ -339,7 +338,7 @@ function DescriptionCard({ description }: { description: Description }) {
       {body ? (
         <>
           <div className={cx("relative", clipped && "max-h-64 overflow-hidden")}>
-            <div ref={contentRef} className="px-4 pt-2 pb-3">
+            <div ref={contentRef} className="py-1 pointer-coarse:pt-0">
               {/* Allow wide tables and fenced code blocks to scroll horizontally inside the card padding. */}
               <PrMarkdown
                 content={body}
@@ -352,15 +351,16 @@ function DescriptionCard({ description }: { description: Description }) {
             {clipped ? (
               <div
                 aria-hidden
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t from-card"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t from-background"
               />
             ) : null}
           </div>
           {long ? (
-            <div className="border-t border-solid border-border-hairline px-1 py-1">
+            <div className="py-1">
               <Button
                 variant="ghost"
                 size="sm"
+                className="pointer-coarse:min-h-11"
                 aria-expanded={expanded}
                 onClick={() => setExpanded((open) => !open)}
               >
@@ -370,11 +370,7 @@ function DescriptionCard({ description }: { description: Description }) {
           ) : null}
         </>
       ) : (
-        <EmptyState
-          className="mx-4 mt-2 mb-3"
-          messageClassName="m-0"
-          message="No description provided."
-        />
+        <EmptyState className="my-2" messageClassName="m-0" message="No description provided." />
       )}
     </article>
   );
@@ -450,22 +446,19 @@ function Timeline({ changeKey }: { changeKey: ChangeKey }) {
 export function ConversationView({
   changeKey,
   hasPullRequest,
-  lead,
   bar,
 }: {
   changeKey: ChangeKey;
   hasPullRequest: boolean;
-  /** Drawn above the timeline, inside the scrolling column (the rail on a narrow page). */
-  lead?: ReactNode;
+  /** Review controls at the bottom of the timeline on narrow pages. */
   bar?: ReactNode;
 }) {
   return (
     <ReviewScroller
       bar={bar}
       className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-xs leading-4 @3xl:px-6"
+      contentClassName="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-[13px] leading-5 @3xl:px-6 @3xl:pt-6"
     >
-      {lead}
       {hasPullRequest ? (
         <Timeline changeKey={changeKey} />
       ) : (

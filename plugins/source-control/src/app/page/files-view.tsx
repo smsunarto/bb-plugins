@@ -18,6 +18,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -44,14 +45,8 @@ import {
   parsePatch,
 } from "../file-cards.tsx";
 import { cx, plural } from "../format.ts";
+import { CopyValue } from "../copy-value.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@bb-plugins/ui/dropdown-menu";
-import { Button } from "@bb-plugins/ui/button";
 import { useGuide, useViewedActions } from "../guide-data.ts";
 import {
   newDraftId,
@@ -86,8 +81,10 @@ import {
   useOpenNewComposers,
   type DiffLineSide,
 } from "./composer-drafts.ts";
-import { CategoryBar, CategoryGroupHeader, useCategoryFilterState } from "./category-bar.tsx";
+import { FileWorkspace, type FileNavigation } from "./file-navigation.tsx";
+import { FilteredOut, CategoryGroupHeader, useCategoryFilterState } from "./category-bar.tsx";
 import { FileTree } from "./file-tree.tsx";
+import { LinePicker } from "./line-picker.tsx";
 import { Chevron } from "./icons.tsx";
 import {
   LARGE_FILE_LINES,
@@ -170,6 +167,7 @@ export const ColumnContext = createContext<Column | null>(null);
 
 /** Whether diffs wrap long lines: when the diff column is narrower than `DIFF_WRAP`. */
 export const WrapContext = createContext(false);
+const SplitContext = createContext(false);
 /** What a card says of a diff too large to draw, where the surface offers its own way to read it. */
 export const TooLargeContext = createContext<string | null>(null);
 
@@ -402,7 +400,7 @@ function reservedHeight(file: ChangeFile): number {
 
 /** A card never drawn: its header, and the space its diff will reserve. */
 function farHeight(file: ChangeFile, open: boolean): number {
-  return 36 + 2 + (open ? reservedHeight(file) : 0);
+  return 40 + 2 + (open ? reservedHeight(file) : 0);
 }
 
 // ── Annotations ────────────────────────────────────────────────────────
@@ -511,7 +509,7 @@ function useLineAnnotations({
     () =>
       openList.map((item) => ({
         kind: "composer" as const,
-        id: `composer:${item.side}:${item.line}`,
+        id: "composer:" + lineKey(item.side, item.line),
         composerKey: item.key,
         draftId: item.draftId,
         anchor: {
@@ -649,6 +647,7 @@ function PatchBody({
   const { mode, name } = useCodeTheme();
   const commenting = actions !== null;
   const wrap = useContext(WrapContext);
+  const split = useContext(SplitContext);
   const tooLarge = useContext(TooLargeContext);
   const patch = !noPatch && entry?.state === "ready" ? entry.file : null;
   const parsed = useMemo(() => (patch ? parsePatch(patch.patch) : null), [patch]);
@@ -665,7 +664,7 @@ function PatchBody({
   const options = useMemo(
     () => ({
       disableFileHeader: true,
-      diffStyle: "unified" as const,
+      diffStyle: split ? ("split" as const) : ("unified" as const),
       stickyHeader: false,
       theme: name,
       themeType: mode,
@@ -686,7 +685,7 @@ function PatchBody({
       onPostRender: recheckCodeSwipe,
       // workaround:source-control/shadow-code-sidebar-swipe end
     }),
-    [mode, name, commenting, wrap, openComposer],
+    [mode, name, commenting, wrap, split, openComposer],
   );
   if (noPatch)
     return (
@@ -781,6 +780,50 @@ function collapsedReviewSummary(review: FileReview | undefined): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+function FileSummary({
+  file,
+  collapsedSummary,
+  canComment,
+}: {
+  file: ChangeFile;
+  collapsedSummary: string | null;
+  canComment: boolean;
+}) {
+  const collapsedTag = collapsedReason(file);
+  return (
+    <>
+      {collapsedSummary ? (
+        <Badge
+          variant="count"
+          data-testid="sc-file-collapsed-counts"
+          title={collapsedSummary}
+          className="max-w-1/3 shrink-0"
+        >
+          {collapsedSummary}
+        </Badge>
+      ) : null}
+      {collapsedTag ? (
+        <span className="hidden shrink-0 text-xs text-muted-foreground @lg/file:inline">
+          {collapsedTag}
+        </span>
+      ) : null}
+      {file.binary ? (
+        <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">Binary</span>
+      ) : (
+        <span
+          className={cx(
+            "shrink-0 font-mono text-xs whitespace-nowrap tabular-nums",
+            canComment && "@max-[348px]/file:pointer-coarse:hidden @max-[348px]/file:max-md:hidden",
+          )}
+        >
+          <span className="text-success-foreground">+{file.additions}</span>{" "}
+          <span className="text-destructive-text">−{file.deletions}</span>
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Where a card's viewed box writes; one stable function for every card. */
 export type OnViewed = (file: ChangeFile, viewed: boolean) => void;
 
@@ -834,8 +877,8 @@ export const FileCard = memo(function FileCard({
   useEffect(() => {
     if (open && mounted && !noPatch) store.request(id, large);
   }, [open, mounted, noPatch, store, id, large]);
-  const collapsedTag = collapsedReason(file);
   const collapsedSummary = !open ? collapsedReviewSummary(review) : null;
+  const commentKey = open && !noPatch && actions ? changeKey : null;
   // `overflow-clip` preserves rounded corners without creating a scroll container, so sticky headers work.
   const card =
     "min-w-0 overflow-clip rounded-lg border border-solid border-border-hairline bg-background";
@@ -864,14 +907,13 @@ export const FileCard = memo(function FileCard({
     >
       {/* The card clips the corners at rest. Keep the pinned surface full-width and
           brighten only that layer: raised and recessed swap order across themes. */}
-      <div className="sticky top-0 z-[1] flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:bg-surface-recessed-solid hover:before:brightness-[1.03] dark:hover:before:brightness-115">
+      <div className="group/file @container/file sticky top-0 z-[1] flex min-h-10 min-w-0 items-center pe-1.5 max-md:min-h-11 pointer-coarse:min-h-11 max-md:pe-0 pointer-coarse:pe-0 before:absolute before:inset-0 before:-z-10 before:bg-surface-recessed-solid hover:before:brightness-[1.03] dark:hover:before:brightness-115">
         <button
           type="button"
           aria-expanded={open}
-          title={file.path}
+          title={file.previousPath ? file.previousPath + " → " + file.path : file.path}
           onClick={() => onToggle(id)}
-          // In a narrow column the note drops to its own line rather than truncating to a word.
-          className="flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-2 border-0 bg-transparent ps-2 pe-3 text-start text-xs leading-4 @max-lg:gap-y-1 @max-lg:py-2"
+          className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent py-1.5 ps-2.5 pe-2 text-start text-[13px] leading-4 focus-visible:-outline-offset-2 max-md:min-h-11 pointer-coarse:min-h-11"
         >
           <Chevron
             className={cx(
@@ -880,50 +922,51 @@ export const FileCard = memo(function FileCard({
             )}
           />
           <FileStatus kind={file.kind} />
-          {note ? (
-            <>
-              {/* The path keeps its width; the note takes what is left. */}
-              <span className="flex max-w-full min-w-0 @max-lg:flex-1">
-                <FileName path={file.path} />
-              </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5 @3xl/file:flex-row @3xl/file:items-baseline @3xl/file:gap-3">
+            <span className="flex min-w-0">
+              <FileName path={file.path} />
+            </span>
+            {note ? (
               <span
-                className="min-w-0 flex-1 basis-0 truncate text-(--tertiary-foreground) @max-lg:order-last @max-lg:line-clamp-2 @max-lg:basis-full @max-lg:ps-10.5 @max-lg:whitespace-normal"
+                title={note}
+                className="min-w-0 truncate text-xs text-muted-foreground @3xl/file:flex-1"
                 data-testid="sc-file-note"
               >
                 {note}
               </span>
-            </>
-          ) : (
-            <FileName path={file.path} />
-          )}
-          {collapsedSummary ? (
-            <Badge variant="count" data-testid="sc-file-collapsed-counts" className="shrink-0">
-              {collapsedSummary}
-            </Badge>
-          ) : null}
-          {collapsedTag ? (
-            <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">
-              {collapsedTag}
-            </span>
-          ) : null}
-          {file.binary ? (
-            <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">Binary</span>
-          ) : (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums">
-              <span className="text-success-foreground">+{file.additions}</span>{" "}
-              <span className="text-destructive-text">−{file.deletions}</span>
-            </span>
-          )}
+            ) : null}
+          </span>
+          <FileSummary
+            file={file}
+            collapsedSummary={collapsedSummary}
+            canComment={commentKey !== null}
+          />
         </button>
+        <CopyValue
+          value={file.path}
+          kind="file path"
+          className="pointer-fine:opacity-0 pointer-fine:group-hover/file:opacity-100 pointer-fine:focus-visible:opacity-100"
+        />
+        {commentKey ? (
+          <LinePicker
+            key={head}
+            changeKey={commentKey}
+            path={file.path}
+            head={head}
+            store={store}
+          />
+        ) : null}
         {viewed !== null && onViewed ? (
           <Checkbox
             checked={viewed}
             label={`Viewed ${file.path}`}
             testId="sc-viewed-check"
             // The label is the hit area: 44px under a finger, the box still 16px.
-            className="pe-3 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-3.5"
+            className="h-8 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground max-md:h-11 pointer-coarse:h-11"
             onChange={(next) => onViewed(file, next)}
-          />
+          >
+            <span className="hidden @lg/file:inline">Viewed</span>
+          </Checkbox>
         ) : null}
       </div>
       {open ? (
@@ -1063,6 +1106,9 @@ function chaseAnnotation(
     );
     // An annotation Pierre has not drawn into its slot has no box yet.
     if (target && target.getClientRects().length > 0) {
+      if (item.id.startsWith("composer:")) {
+        target.querySelector("textarea")?.focus({ preventScroll: true });
+      }
       const offset = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
       box.scrollTo({ top: box.scrollTop + offset - Math.round(box.clientHeight / 4) });
       column.repin();
@@ -1117,6 +1163,9 @@ export function useAttachReveal({
   store: PatchStore;
 }) {
   const focus = useContext(FocusContext);
+  // Revealing a filtered file changes the picker. Keep chasing the same
+  // annotation through that update, until the file or its revision changes.
+  const pickFile = useEffectEvent(pick);
   const chase = useRef(0);
   const cancelChase = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -1128,7 +1177,7 @@ export function useAttachReveal({
         toast.info(`${item.anchor.path} is no longer in this diff.`);
         return;
       }
-      pick(item.anchor.path);
+      pickFile(item.anchor.path);
       const token = ++chase.current;
       cancelChase.current = chaseAnnotation(
         item,
@@ -1143,7 +1192,7 @@ export function useAttachReveal({
       cancelChase.current?.();
       cancelChase.current = null;
     };
-  }, [focus, annotate, files, pick, column, scroller, store]);
+  }, [focus, annotate, files, column, scroller, store]);
 }
 
 // ── Shared by the Files and Guided tabs ───────────────────────────────
@@ -1217,6 +1266,7 @@ export function isOpen(
 export function useRevealFile({
   column,
   scroller,
+  ensureVisible,
   setOpen,
   onCurrent,
   path,
@@ -1225,6 +1275,7 @@ export function useRevealFile({
 }: {
   column: Column;
   scroller: RefObject<HTMLElement | null>;
+  ensureVisible: (path: string) => void;
   setOpen: (path: string, open: boolean) => void;
   onCurrent: (path: string) => void;
   path: string | null;
@@ -1233,6 +1284,7 @@ export function useRevealFile({
 }): (path: string) => void {
   const reveal = useCallback(
     (file: string) => {
+      ensureVisible(file);
       setOpen(file, true);
       onCurrent(file);
       // On the reader's action, after the card has opened.
@@ -1246,7 +1298,7 @@ export function useRevealFile({
         column.pin(file, box);
       });
     },
-    [column, scroller, setOpen, onCurrent],
+    [column, scroller, ensureVisible, setOpen, onCurrent],
   );
   // A new request shows the path again, even one already revealed and since scrolled away from.
   const request = useContext(RevealRequestContext);
@@ -1322,23 +1374,52 @@ export function useViewed(
 
 // ── The view ───────────────────────────────────────────────────────────
 
+/** The reader's display choices survive tab changes. Automatic wrapping still follows the column. */
+function useDiffPreference(key: string) {
+  const [choice, setChoice] = useState(() => {
+    try {
+      const value = localStorage.getItem(key);
+      return value === "on" ? true : value === "off" ? false : null;
+    } catch {
+      return null;
+    }
+  });
+  const set = (on: boolean) => {
+    setChoice(on);
+    try {
+      localStorage.setItem(key, on ? "on" : "off");
+    } catch {
+      // The choice still applies in this column when storage is unavailable.
+    }
+  };
+  return [choice, set] as const;
+}
+
 /**
  * The column Pierre virtualizes against. Its size and scroll come from the
  * virtualizer's own observers; nothing is measured on mount.
  */
 export function DiffColumn({
   scroller,
+  navigation,
   bar,
   children,
 }: {
   scroller: RefObject<HTMLDivElement | null>;
+  /** Absent for a patch file, null while waiting for a file list. */
+  navigation?: FileNavigation | null;
   bar?: ReactNode;
   children: ReactNode;
 }) {
   const [virtualizer] = useState(() => new Virtualizer());
   const parentWrap = useContext(WrapContext);
   const columnWidth = useWidth(scroller, true);
-  const wrap = columnWidth !== null ? columnWidth < DIFF_WRAP : parentWrap;
+  const [splitChoice, setSplit] = useDiffPreference("source-control:split");
+  const [wrapChoice, setWrap] = useDiffPreference("source-control:wrap");
+  const canSplit = navigation !== undefined && columnWidth !== null && columnWidth >= 680;
+  const split = canSplit && Boolean(splitChoice);
+  const autoWrap = columnWidth === null ? parentWrap : columnWidth < DIFF_WRAP * (split ? 2 : 1);
+  const wrap = navigation === undefined ? autoWrap : (wrapChoice ?? autoWrap);
   useLayoutEffect(() => {
     const element = scroller.current;
     // Pierre observes the column with both; an engine without them (tests) draws diffs unvirtualized.
@@ -1352,19 +1433,36 @@ export function DiffColumn({
     virtualizer.setup(element);
     return () => virtualizer.cleanUp();
   }, [virtualizer, scroller]);
+  const body = (
+    <SplitContext.Provider value={split}>
+      <WrapContext.Provider value={wrap}>
+        <VirtualizerContext.Provider value={virtualizer}>
+          <ReviewScroller
+            scroller={scroller}
+            bar={bar}
+            testId="sc-diff-column"
+            className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {children}
+          </ReviewScroller>
+        </VirtualizerContext.Provider>
+      </WrapContext.Provider>
+    </SplitContext.Provider>
+  );
+  if (navigation === undefined) return body;
   return (
-    <WrapContext.Provider value={wrap}>
-      <VirtualizerContext.Provider value={virtualizer}>
-        <ReviewScroller
-          scroller={scroller}
-          bar={bar}
-          testId="sc-diff-column"
-          className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {children}
-        </ReviewScroller>
-      </VirtualizerContext.Provider>
-    </WrapContext.Provider>
+    <FileWorkspace
+      navigation={navigation}
+      display={{
+        split,
+        canSplit,
+        wrap,
+        toggleSplit: () => setSplit(!split),
+        toggleWrap: () => setWrap(!wrap),
+      }}
+    >
+      {body}
+    </FileWorkspace>
   );
 }
 
@@ -1382,55 +1480,6 @@ const ReadingFileTree = memo(function ReadingFileTree({
 }) {
   const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
   return <FileTree files={files} viewed={viewed} current={current} onSelect={onSelect} />;
-});
-
-/** On a narrow page, with no tree: a menu of the files that scrolls to the one picked. */
-const FileJump = memo(function FileJump({
-  files,
-  reading,
-  onPick,
-}: {
-  files: readonly ChangeFile[];
-  reading: Reading;
-  onPick: (path: string) => void;
-}) {
-  const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="sc-mobile-file-jump"
-            className="max-w-full gap-2 text-xs font-medium"
-          >
-            <span className="truncate" title={current ? current : "Jump to file"}>
-              {current ? current : "Jump to file"}
-            </span>
-            <span className="shrink-0 text-muted-foreground">({files.length})</span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="max-h-80 w-80 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {files.map((file) => (
-            <DropdownMenuItem
-              key={file.path}
-              onSelect={() => onPick(file.path)}
-              className="flex items-center justify-between gap-2"
-            >
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>
-                {file.path}
-              </span>
-              <FileStatus kind={file.kind} />
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
 });
 
 type FilesAnswer = ReturnType<
@@ -1544,7 +1593,7 @@ function FilesCardList({
     );
   };
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-3">
       {sections
         ? sections.map((section) => {
             const allOpen = section.files.every((file) =>
@@ -1577,6 +1626,7 @@ function FilesCardList({
 
 function FilesColumnBody({
   hasFiles,
+  onReset,
   visibleFiles,
   grouped,
   cardChangeKey,
@@ -1596,6 +1646,7 @@ function FilesColumnBody({
   onRetry,
 }: {
   hasFiles: boolean;
+  onReset: () => void;
   visibleFiles: readonly ChangeFile[] | null;
   grouped: boolean;
   cardChangeKey: ChangeKey | null;
@@ -1615,15 +1666,7 @@ function FilesColumnBody({
   onRetry: () => void;
 }) {
   if (!hasFiles) return <FilesEmptyOrError answer={answer} error={error} onRetry={onRetry} />;
-  if (!visibleFiles || visibleFiles.length === 0) {
-    return (
-      <EmptyState
-        className="my-6"
-        messageClassName="m-0"
-        message="All files in this change are hidden by the active filter."
-      />
-    );
-  }
+  if (!visibleFiles?.length) return <FilteredOut onReset={onReset} />;
   return (
     <FilesCardList
       files={visibleFiles}
@@ -1680,40 +1723,27 @@ export function FilesView({
     input: { key: changeKey, revision },
   });
   const files = useMemo(() => (answer?.ok ? readingOrder(answer.files) : null), [answer]);
-  const {
-    category,
-    setCategory,
-    hideNoise,
-    toggleNoise,
-    fileByPath,
-    visibleFiles,
-    grouped,
-    ensureVisible,
-  } = useCategoryFilterState(files);
   const store = usePatchStore(changeKey, revision);
   const defaultsRef = useRef<OpenDefaults>({});
   const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
+  const viewed = useViewed(annotate ? changeKey : null, files, setOpen, setManyOpen);
+  const { filters, fileByPath, visibleFiles, grouped, ensureVisible } = useCategoryFilterState(
+    files,
+    annotate ? viewed.set : null,
+  );
   const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
   const column = useColumn(scroller, reading.set, revisionId(changeKey, revision));
-  const reveal = useRevealFile({
+  const pick = useRevealFile({
     column,
     scroller,
+    ensureVisible,
     setOpen,
     onCurrent: reading.set,
     path,
     known: files !== null,
     onPath,
   });
-  const pick = useCallback(
-    (targetPath: string) => {
-      ensureVisible(targetPath);
-      reveal(targetPath);
-    },
-    [ensureVisible, reveal],
-  );
-  const rawFiles = answer?.ok ? answer.files : null;
-  const viewed = useViewed(annotate ? changeKey : null, rawFiles, setOpen, setManyOpen);
   const hasDraft = useCallback(
     (filePath: string) => (annotate ? hasOpenComposer(changeKey, filePath) : false),
     [annotate, changeKey],
@@ -1736,7 +1766,6 @@ export function FilesView({
   useAttachReveal({ annotate, files, pick, column, scroller, store });
   const cardChangeKey = annotate ? changeKey : null;
   const hasFiles = Boolean(files?.length);
-  const showJump = !showTree && (visibleFiles?.length ?? 0) > 1;
   const retry = useCallback(() => {
     void refetch();
   }, [refetch]);
@@ -1752,22 +1781,27 @@ export function FilesView({
             onSelect={pick}
           />
         ) : null}
-        <DiffColumn scroller={scroller} bar={bar}>
-          <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
+        <DiffColumn
+          scroller={scroller}
+          bar={bar}
+          navigation={
+            hasFiles && visibleFiles
+              ? {
+                  files: visibleFiles,
+                  reading,
+                  filters,
+                  onPick: pick,
+                  setOpen: setManyOpen,
+                }
+              : null
+          }
+        >
+          <div className="flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-5">
             {lead}
-            {hasFiles ? (
-              <CategoryBar
-                files={files!}
-                category={category}
-                hideNoise={hideNoise}
-                onCategory={setCategory}
-                onToggleNoise={toggleNoise}
-              />
-            ) : null}
-            {showJump ? <FileJump files={visibleFiles!} reading={reading} onPick={pick} /> : null}
             <ViewerContext.Provider value={viewer}>
               <FilesColumnBody
                 hasFiles={hasFiles}
+                onReset={filters.reset}
                 visibleFiles={visibleFiles}
                 grouped={grouped}
                 cardChangeKey={cardChangeKey}

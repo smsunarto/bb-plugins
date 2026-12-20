@@ -126,7 +126,7 @@ export function CardSkeleton() {
       <div className="flex min-w-0 items-start gap-2 p-3">
         <span aria-hidden className="h-5 w-4 shrink-0" />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <Skeleton className="h-4 w-56 max-w-full" />
+          <Skeleton className="h-5 w-56 max-w-full" />
           <Skeleton className="h-5 w-80 max-w-full" />
         </div>
       </div>
@@ -183,14 +183,20 @@ function CardHeader({
     keys: checkKeys,
     enabled: visible && row.number !== null,
   });
-  const checkRows = checks.data?.[row.key]?.read?.value?.rows ?? [];
+  const facet = checks.data?.[row.key];
+  const results = facet?.read?.value;
+  // A delayed checks response must never put a "Passed" badge on a new commit.
+  const checkRows =
+    row.number !== null && results?.head === detail.head && !facet?.problem && !checks.error
+      ? results.rows
+      : [];
   const chip = statusChip(detail.status);
   const head = detail.head;
   const moved =
     revision !== null && head !== null && !head.startsWith(revision) && !revision.startsWith(head);
   const size = [
     detail.files !== null ? (
-      <span key="files" className="text-xs leading-4 text-muted-foreground">
+      <span key="files" className="hidden text-xs leading-4 text-muted-foreground @sm:inline">
         {plural(detail.files, "file")}
       </span>
     ) : null,
@@ -209,19 +215,34 @@ function CardHeader({
     <div className="flex min-w-0 items-start gap-2 p-3">
       <BranchGlyph />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <StateBadge state={chip.state} label={chip.label} className="h-4 leading-3" />
-          {/* A local Change is titled by its branch: the line does not repeat it. */}
-          {row.number !== null || row.title !== row.branch ? (
-            <span className="min-w-0 truncate font-mono text-xs leading-4 text-muted-foreground">
-              {row.number !== null ? `#${row.number} · ${row.branch}` : row.branch}
+        <div className="flex min-w-0 items-center gap-2">
+          <StateBadge state={chip.state} label={chip.label} className="h-5 shrink-0 leading-4" />
+          <span
+            className="min-w-0 truncate text-xs leading-4 text-muted-foreground"
+            title={row.repo}
+          >
+            {row.repo}
+          </span>
+          {row.number !== null ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              #{row.number}
             </span>
           ) : null}
-          <span className="flex shrink-0 items-center gap-2">{size}</span>
+          {row.title !== row.branch ? (
+            <span
+              className="hidden min-w-0 truncate font-mono text-xs leading-4 text-muted-foreground @md:inline"
+              title={row.branch}
+            >
+              {row.branch}
+            </span>
+          ) : null}
+          <span className="ms-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums">
+            {size}
+          </span>
         </div>
         <div className="flex min-w-0 items-center gap-2">
           <span
-            className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold text-foreground"
+            className="min-w-0 flex-1 truncate text-sm leading-5 font-semibold text-foreground"
             title={row.title}
           >
             {row.title}

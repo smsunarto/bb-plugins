@@ -30,6 +30,9 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
 
 /** A control's 44px touch target under a finger on a phone, Apple's minimum. */
 export const COARSE_TARGET_CLASS = "max-md:pointer-coarse:h-11 max-md:pointer-coarse:text-[14px]";
+/** Review controls stay tappable on compact layouts and on wider touchscreens. */
+export const REVIEW_TARGET =
+  "max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 /** A row or disclosure's 44px touch height under a finger on a phone; its width is already the row's. */
 export const COARSE_ROW_CLASS = "max-md:pointer-coarse:min-h-11";
 /**

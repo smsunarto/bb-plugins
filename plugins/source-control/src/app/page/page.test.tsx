@@ -20,7 +20,7 @@ import {
   resetReviewStores,
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
-import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
+import { changeKeySchema, changeTag, type ChangeKey } from "../../core/ids.ts";
 import {
   parseReviewPath,
   reviewPath,
@@ -891,12 +891,132 @@ test("large text resizes both the mounted rows and the offsets of the virtual li
 test("a row opens the review page at its deep link", async () => {
   const target = row("scott/x y", { title: "Deep link" });
   const slot = render({ inbox: () => ({ smsunarto: read([target]) }) });
-  fireEvent.click(await slot.findByText("Deep link"));
+  fireEvent.click(await within(slot.getByTestId("sc-changes-nav")).findByText("Deep link"));
   expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
     method: "toPluginPanel",
     path: "source-control",
     options: { subPath: reviewPath({ key: target.key }) },
   });
+});
+
+test("the queue opens files from inbox data while a host is pending, without reading each review", async () => {
+  const request = row("design/search", { number: 28, asked: true, mine: false, author: "maya" });
+  const mine = row("my/feature", { number: 33 });
+  let lookedUp = 0;
+  const slot = render({
+    inbox: () => ({ smsunarto: read([mine, request]) }),
+    hostChanges: () => new Promise(() => {}),
+    changeDetail: ({ keys }) => {
+      lookedUp += keys.length;
+      return mapKeys(keys, detail(request));
+    },
+  });
+  const queue = within(await slot.findByTestId("sc-review-queue"));
+  await queue.findByText(request.title);
+  expect(queue.getAllByTestId("sc-queue-row").map((el) => el.dataset.key)).toEqual([
+    request.key,
+    mine.key,
+  ]);
+  expect(lookedUp).toBe(0);
+  // The nav and landing page share one keyed read.
+  expect(slot.inspection.rpcCalls.filter((call) => call.method === "inbox")).toHaveLength(1);
+  fireEvent.click(queue.getByRole("button", { name: `Open files for ${request.title}` }));
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    method: "toPluginPanel",
+    path: "source-control",
+    options: { subPath: reviewPath({ key: request.key, tab: "files" }) },
+  });
+});
+
+test("returning to a busy queue keeps the chosen order and expanded groups", async () => {
+  const rows = Array.from({ length: 16 }, (_, i) =>
+    row(`work/${i}`, {
+      title: `Update ${i}`,
+      number: i + 1,
+      updatedAt: new Date(Date.UTC(2026, 2, i + 1)).toISOString(),
+    }),
+  );
+  const slot = render({ inbox: () => ({ smsunarto: read(rows) }) });
+  const queue = within(await slot.findByTestId("sc-review-queue"));
+  fireEvent.click(queue.getByRole("radio", { name: "Recent" }));
+  expect((await queue.findAllByTestId("sc-queue-row"))[0]?.dataset.key).toBe(rows[15]!.key);
+  fireEvent.click(queue.getByRole("button", { name: "Show 6 more" }));
+  expect(queue.getAllByTestId("sc-queue-row")).toHaveLength(16);
+  act(() => moveTo(reviewPath({ key: rows[1]!.key })));
+  await slot.findByTestId("sc-review-missing");
+  act(() => moveTo(""));
+  expect(await slot.findByText("Recently updated")).toBeTruthy();
+  expect(slot.getAllByTestId("sc-queue-row")).toHaveLength(16);
+});
+
+test("a disconnect retains the selected diff, announces its age and recovers on reconnect", async () => {
+  const selected = row("review/offline", { number: 91, title: "Cached title" });
+  let current = selected;
+  const slot = render(
+    {
+      changeDetail: ({ keys }) => mapKeys(keys, detail(current, { at: Date.now() - 180_000 })),
+      changeFiles: () => ({ ok: true as const, files: [file("src/api.ts")], more: false }),
+    },
+    reviewPath({ key: selected.key, tab: "files" }),
+  );
+  const card = await slot.findByTestId("sc-file-card");
+  await slot.setRealtimeConnectionState("reconnecting");
+  expect(slot.getByTestId("sc-review-connection").textContent).toContain("Read 3 min ago");
+  expect(slot.getByTestId("sc-file-card")).toBe(card);
+  expect(slot.getByTestId("sc-review-title").textContent).toBe("Cached title");
+  current = { ...current, title: "Refreshed title" };
+  await slot.setRealtimeConnectionState("connected");
+  await slot.experimental_invalidateRpc([changeTag(selected.key)]);
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-review-title").textContent).toBe("Refreshed title"),
+  );
+  expect(slot.queryByTestId("sc-review-connection")).toBeNull();
+  expect(slot.getByTestId("sc-file-card")).toBe(card);
+});
+
+test("an inbox transport error can be retried without hiding another host's rows", async () => {
+  let connected = false;
+  const local = row("work/local", { hostId: "host-a" });
+  const remote = row("work/remote", { number: 92, mine: false });
+  const slot = render({
+    pageSources: () => ({ ...SOURCES, hosts: SOURCES.hosts.slice(0, 1) }),
+    hostChanges: ({ keys }) => mapKeys(keys, hostRead([local])),
+    inbox: ({ keys }) => {
+      if (!connected) throw new Error("Inbox read interrupted");
+      return mapKeys(keys, read([remote]));
+    },
+  });
+  const notice = await slot.findByTestId("sc-source-problem", {}, { timeout: 5000 });
+  expect(notice.textContent).toContain("Couldn't read GitHub (smsunarto)");
+  expect(navRows(slot)).toEqual([local.key]);
+  connected = true;
+  fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(navRows(slot)).toEqual(expect.arrayContaining([local.key, remote.key])),
+  );
+  expect(slot.queryByTestId("sc-source-problem")).toBeNull();
+});
+
+test("desktop search narrows the queue and nav together, Enter opens and Escape clears", async () => {
+  const target = row("calendar/entry", { number: 482, author: "Maya" });
+  const other = row("calendar/dates", { number: 490, author: "Maya" });
+  const slot = render({ inbox: () => ({ smsunarto: read([target, other]) }) });
+  const queue = within(await slot.findByTestId("sc-review-queue"));
+  await queue.findByText(target.title);
+  const input = slot.getByRole("searchbox", { name: "Filter changes" });
+  fireEvent.change(input, { target: { value: "Calendar @maya #48" } });
+  expect(navRows(slot)).toEqual([target.key]);
+  expect(queue.queryByText(other.title)).toBeNull();
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(slot.inspection.navigateCalls).toHaveLength(0);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    method: "toPluginPanel",
+    options: { subPath: reviewPath({ key: target.key }) },
+  });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(navRows(slot)).toHaveLength(2);
+  expect(queue.getByText(other.title)).toBeTruthy();
 });
 
 test("deep links round-trip a key and path holding slashes, colons and spaces", () => {

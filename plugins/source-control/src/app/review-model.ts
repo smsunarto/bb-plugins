@@ -270,7 +270,9 @@ export class FileReviewInterner {
           item.id,
           group.kind === "person" || group.kind === "you"
             ? ""
-            : `${group.label} · ${index + 1} of ${items.length}`,
+            : items.length === 1
+              ? group.label
+              : `${group.label} · ${index + 1} of ${items.length}`,
         ),
       );
     const byPath = new Map<string, Entry[]>();

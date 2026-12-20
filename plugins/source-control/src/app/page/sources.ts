@@ -19,10 +19,8 @@ import {
   type ChangeRow,
   type CheckoutProblem,
   type Filter,
-  type HostRows,
   type NavRow,
   type PageSources,
-  type SourceRows,
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 
@@ -97,11 +95,17 @@ export function useFilter(): Filter {
   return useSyncExternalStore(filterChoice.subscribe, filterChoice.get, filterChoice.get);
 }
 
+// The nav, queue and phone drawer are separate mounts of the same list. Keep a
+// search when moving between them, without writing work-in-progress text to disk.
+const search = store("");
+export const searchChanges = search.set;
+
 /** Only for tests: every store back to its first value. */
 export function resetNavStores(): void {
   accountChoice.set(null);
   stoppedHosts.set(NO_HOSTS);
   filterChoice.set("all");
+  searchChanges("");
 }
 
 // ── Sources ────────────────────────────────────────────────────────────
@@ -136,9 +140,11 @@ function statusOf(read: { at: number } | null | undefined, troubled: boolean): S
   if (!read) return "failed";
   return troubled ? "stale" : "ready";
 }
-const accountStatus = (source: SourceRows | undefined) => statusOf(source?.read, !!source?.problem);
-const hostStatus = (source: HostRows | undefined) =>
-  statusOf(source?.read, !!source?.problem || (source?.checkouts.length ?? 0) > 0);
+// A rejected RPC ends the pending state. It says nothing
+// about the availability of the checkout itself, so retry the read directly.
+function readFailure(error: { message: string } | null | undefined): Problem | null {
+  return error ? { kind: "failed", site: "bb", detail: error.message } : null;
+}
 class ArrayInterner<T> {
   private kept: readonly T[] = [];
 
@@ -163,6 +169,7 @@ function useSameArray<T>(next: readonly T[]): readonly T[] {
 export type ChangeSources = {
   sources: PageSources | undefined;
   sourcesError: string | null;
+  retrySources(): void;
   states: readonly SourceState[];
   /** Hosts the reader stopped, still known to the placement table. */
   stopped: readonly { hostId: string; name: string }[];
@@ -206,33 +213,37 @@ export function useChangeSources(): ChangeSources {
   ]);
   const states = useMemo<SourceState[]>(() => {
     const name = new Map((hosts ?? []).map((host) => [host.hostId, host.name]));
+    const accountFailure = readFailure(inbox.error);
+    const hostFailure = readFailure(local.error);
     return [
       ...logins.map((login) => {
         const source = inbox.data?.[login];
+        const problem = source?.problem ?? accountFailure;
         return {
           id: login,
           kind: "account" as const,
           name: login,
-          status: accountStatus(source),
-          problem: source?.problem ?? null,
+          status: statusOf(source?.read, Boolean(problem)),
+          problem,
           checkouts: NO_CHECKOUTS,
           at: source?.read?.at ?? null,
         };
       }),
       ...hostIds.map((id) => {
         const source = local.data?.[id];
+        const problem = source?.problem ?? hostFailure;
         return {
           id,
           kind: "host" as const,
           name: name.get(id) ?? id,
-          status: hostStatus(source),
-          problem: source?.problem ?? null,
+          status: statusOf(source?.read, Boolean(problem || source?.checkouts.length)),
+          problem,
           checkouts: source?.checkouts ?? NO_CHECKOUTS,
           at: source?.read?.at ?? null,
         };
       }),
     ];
-  }, [logins, hostIds, hosts, inbox.data, local.data]);
+  }, [logins, hostIds, hosts, inbox.data, local.data, inbox.error, local.error]);
   const stoppedList = useMemo(
     () => (hosts ?? []).filter((host) => stopped.has(host.hostId)),
     [hosts, stopped],
@@ -258,6 +269,10 @@ export function useChangeSources(): ChangeSources {
     () => ({
       // Retry reads the host's troubled checkouts on the host, then the rows again.
       refetchHost: (id: string) => {
+        if (local.error) {
+          void refetchHosts.current([id]);
+          return;
+        }
         void retryHostNow
           .current({ hostId: id })
           .catch(() => undefined)
@@ -265,11 +280,12 @@ export function useChangeSources(): ChangeSources {
       },
       refetchAccount: (login: string) => void refetchInbox.current([login]),
     }),
-    [],
+    [local.error],
   );
   return {
     sources: page.data,
-    sourcesError: page.data === undefined && page.error ? page.error.message : null,
+    sourcesError: page.error?.message ?? null,
+    retrySources: () => void page.refetch(),
     states,
     stopped: stoppedList,
     rowSets,
@@ -332,4 +348,52 @@ export function useMergedChanges(rowSets: readonly (readonly ChangeRow[])[], fil
     interner.end(liveKeys);
     return { shelves, counts: merged.counts, order };
   }, [rowSets, filter, interner]);
+}
+
+/** Allow combinations such as "calendar @maya", "#28", or "feature/ sync". */
+function matchesSearch(row: NavRow, terms: readonly string[]) {
+  const text = [
+    row.repo,
+    row.title,
+    row.branch,
+    row.author && `@${row.author}`,
+    row.number !== null ? `#${row.number}` : "",
+    row.line,
+    ...row.chips.map((chip) => chip.label),
+  ]
+    .join("\n")
+    .toLowerCase();
+  return terms.every((term) => text.includes(term));
+}
+
+/** Search the merged rows exactly once, preserving stack membership and source order. */
+export function useChangeList() {
+  const sources = useChangeSources();
+  const filter = useFilter();
+  const merged = useMergedChanges(sources.rowSets, filter);
+  const query = useSyncExternalStore(search.subscribe, search.get, search.get);
+  const needle = query.trim().toLowerCase();
+  const visible = useMemo(() => {
+    if (!needle) return merged;
+    const terms = needle.split(/\s+/);
+    const order = merged.order.filter((row) => matchesSearch(row, terms));
+    const keep = new Set(order);
+    const shelves = merged.shelves.flatMap((shelf) => {
+      const groups: typeof shelf.groups = [];
+      let count = 0;
+      for (const group of shelf.groups) {
+        if ("rows" in group) {
+          const rows = group.rows.filter((row) => keep.has(row));
+          if (rows.length) groups.push({ ...group, rows });
+          count += rows.length;
+        } else if (keep.has(group)) {
+          groups.push(group);
+          count++;
+        }
+      }
+      return count ? [{ ...shelf, count, groups }] : [];
+    });
+    return { order, shelves };
+  }, [merged, needle]);
+  return { ...visible, sources, filter, query, counts: merged.counts };
 }

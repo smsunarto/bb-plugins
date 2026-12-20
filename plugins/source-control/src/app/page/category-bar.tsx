@@ -1,10 +1,16 @@
 /**
- * Category breakdown strip and group headers for large diffs: surfaces Code
- * first, keeps Tests expanded after Code, and lets reviewers filter categories,
- * hide noise, or mark an entire category viewed in one click.
+ * One filter for the outline, tree, diff cards and file navigation. Selecting a
+ * review item may reveal a hidden file without discarding unrelated filters.
  */
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
+import {
+  DropdownMenuCheckboxItem,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@bb-plugins/ui/dropdown-menu";
 import { memo, useCallback, useMemo, useState } from "react";
 import {
   classifyFile,
@@ -13,17 +19,16 @@ import {
   FILE_CATEGORY_LABEL,
   startsCollapsedFile,
   summarizeFilesByCategory,
-  type CategoryCounts,
   type FileCategory,
 } from "../../core/file-category.ts";
 import { viewedBlob } from "../../core/guide.ts";
 import type { ChangeFile } from "../../core/review.ts";
-import { cx, plural } from "../format.ts";
-import { COARSE_TARGET_CLASS, Hint, TEXT_LINK } from "../ui.tsx";
+import { cx } from "../format.ts";
+import { REVIEW_TARGET, TEXT_LINK } from "../ui.tsx";
 
-export type CategoryFilter = "all" | FileCategory;
+type CategoryFilter = "all" | "no-generated" | FileCategory;
 
-/** Compact line count formatter: `139` -> `"139"`, `10342` -> `"10.3k"`, `121400` -> `"121k"`. */
+/** Compact line counts for the file, group and stack controls. */
 export function formatCompactLines(count: number): string {
   if (count < 1_000) return String(count);
   if (count >= 100_000) return `${Math.round(count / 1_000)}k`;
@@ -31,189 +36,152 @@ export function formatCompactLines(count: number): string {
   return `${value}k`;
 }
 
-/** Whether a file list has enough category diversity or folded noise to warrant grouping controls. */
-export function hasCategoryBreakdown(
-  counts: CategoryCounts,
-  files: readonly ChangeFile[],
-): boolean {
-  let nonEmpty = 0;
-  for (const category of FILE_CATEGORIES) {
-    if (counts[category].files > 0) nonEmpty += 1;
-  }
-  if (nonEmpty > 1) return true;
-  return files.some((file) => startsCollapsedFile(file));
+function matches(file: ChangeFile, category: CategoryFilter) {
+  if (category === "all") return true;
+  const kind = classifyFile(file);
+  return category === "no-generated"
+    ? kind !== "generated" && kind !== "testdata"
+    : category === kind;
 }
 
-export function filterFilesByCategory<F extends ChangeFile>(
-  files: readonly F[],
-  category: CategoryFilter,
-  hideNoise: boolean,
-): F[] {
-  if (category !== "all") {
-    return files.filter((file) => classifyFile(file) === category);
-  }
-  if (!hideNoise) return [...files];
-  return files.filter((file) => {
-    const cat = classifyFile(file);
-    return cat !== "generated" && cat !== "testdata";
-  });
-}
-
-function isHiddenByFilter(
-  file: ChangeFile | undefined,
-  category: CategoryFilter,
-  hideNoise: boolean,
-): boolean {
-  if (!file || (category === "all" && !hideNoise)) return false;
-  const cat = classifyFile(file);
-  if (category !== "all" && category !== cat) return true;
-  return hideNoise && (cat === "generated" || cat === "testdata");
-}
-
-/** Shared filter state + reveal-clearing helper for FilesView and GuidedView. */
-export function useCategoryFilterState<F extends ChangeFile>(files: readonly F[] | null) {
+export function useCategoryFilterState(
+  files: readonly ChangeFile[] | null,
+  viewed: ReadonlySet<string> | null,
+) {
   const [category, setCategory] = useState<CategoryFilter>("all");
-  const [hideNoise, setHideNoise] = useState(false);
-  const toggleNoise = useCallback(() => setHideNoise((value) => !value), []);
+  const [hideViewed, setHideViewed] = useState(false);
   const fileByPath = useMemo(
     () => (files ? new Map(files.map((file) => [file.path, file])) : undefined),
     [files],
   );
-  const visibleFiles = useMemo(
-    () => (files ? filterFilesByCategory(files, category, hideNoise) : null),
-    [files, category, hideNoise],
-  );
+  const counts = useMemo(() => summarizeFilesByCategory(files ?? []), [files]);
+  const categories = useMemo(() => FILE_CATEGORIES.filter((c) => counts[c].files > 0), [counts]);
   const grouped = useMemo(
-    () => (files ? hasCategoryBreakdown(summarizeFilesByCategory(files), files) : false),
-    [files],
+    () => categories.length > 1 || Boolean(files?.some(startsCollapsedFile)),
+    [categories, files],
   );
+  const active = category !== "all" || hideViewed;
+  const visibleFiles = useMemo(() => {
+    if (!files || !active) return files;
+    return files.filter(
+      (file) => matches(file, category) && !(hideViewed && viewed?.has(file.path)),
+    );
+  }, [files, active, category, hideViewed, viewed]);
   const ensureVisible = useCallback(
-    (targetPath: string) => {
-      if (isHiddenByFilter(fileByPath?.get(targetPath), category, hideNoise)) {
-        setCategory("all");
-        setHideNoise(false);
-      }
+    (path: string) => {
+      const file = fileByPath?.get(path);
+      if (file && !matches(file, category)) setCategory("all");
+      if (hideViewed && viewed?.has(path)) setHideViewed(false);
     },
-    [fileByPath, category, hideNoise],
+    [fileByPath, category, hideViewed, viewed],
   );
+  const reset = useCallback(() => {
+    setCategory("all");
+    setHideViewed(false);
+  }, []);
+  const label =
+    category === "all"
+      ? hideViewed
+        ? "Unviewed"
+        : "Display"
+      : category === "no-generated"
+        ? "Filtered"
+        : FILE_CATEGORY_LABEL[category];
   return {
-    category,
-    setCategory,
-    hideNoise,
-    toggleNoise,
     fileByPath,
     visibleFiles,
     grouped,
     ensureVisible,
+    filters: {
+      active,
+      label,
+      category,
+      setCategory,
+      hideViewed,
+      setHideViewed,
+      reset,
+      counts,
+      categories,
+      viewed,
+    },
   };
 }
 
-export const CategoryBar = memo(function CategoryBar({
-  files,
-  category,
-  hideNoise,
-  onCategory,
-  onToggleNoise,
-}: {
-  files: readonly ChangeFile[];
-  category: CategoryFilter;
-  hideNoise: boolean;
-  onCategory: (next: CategoryFilter) => void;
-  onToggleNoise: () => void;
-}) {
-  const counts = useMemo(() => summarizeFilesByCategory(files), [files]);
-  const show = useMemo(() => hasCategoryBreakdown(counts, files), [counts, files]);
-  if (!show) return null;
+export type FileFilters = ReturnType<typeof useCategoryFilterState>["filters"];
 
-  const noiseFiles = counts.generated.files + counts.testdata.files;
-
+export function FileFilterItems({ filters }: { filters: FileFilters }) {
+  const {
+    active,
+    category,
+    setCategory,
+    hideViewed,
+    setHideViewed,
+    reset,
+    counts,
+    categories,
+    viewed,
+  } = filters;
+  const generated = counts.generated.files + counts.testdata.files;
+  if (!viewed && categories.length < 2 && !active) return null;
   return (
-    <div
-      data-testid="sc-category-bar"
-      role="toolbar"
-      aria-label="Filter files by category"
-      className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
-      <Button
-        type="button"
-        size="sm"
-        variant={category === "all" && !hideNoise ? "secondary" : "outline"}
-        aria-pressed={category === "all" && !hideNoise}
-        data-testid="sc-category-pill"
-        data-category="all"
-        onClick={() => {
-          onCategory("all");
-          if (hideNoise) onToggleNoise();
-        }}
-        className={cx("h-7 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs", COARSE_TARGET_CLASS)}
-      >
-        <span>All</span>
-        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-          {files.length}
-        </span>
-      </Button>
-      {FILE_CATEGORIES.map((cat) => {
-        const stat = counts[cat];
-        if (stat.files === 0) return null;
-        const active = category === cat;
-        const dimmed =
-          hideNoise && category === "all" && (cat === "generated" || cat === "testdata");
-        const label = `${FILE_CATEGORY_LABEL[cat]}: ${plural(stat.files, "file")}, +${stat.additions.toLocaleString()} −${stat.deletions.toLocaleString()}`;
-        return (
-          <Hint key={cat} label={label}>
-            <Button
-              type="button"
-              size="sm"
-              variant={active ? "secondary" : "outline"}
-              aria-pressed={active}
-              data-testid="sc-category-pill"
-              data-category={cat}
-              onClick={() => onCategory(active ? "all" : cat)}
-              className={cx(
-                "h-7 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs",
-                COARSE_TARGET_CLASS,
-                dimmed && "opacity-55",
-              )}
-            >
-              <span>{FILE_CATEGORY_LABEL[cat]}</span>
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {stat.files}
-              </span>
-              {stat.additions > 0 ? (
-                <span className="font-mono text-[11px] text-success-foreground tabular-nums">
-                  +{formatCompactLines(stat.additions)}
-                </span>
-              ) : null}
-            </Button>
-          </Hint>
-        );
-      })}
-      {noiseFiles > 0 ? (
-        <Hint label="Hide generated files and test data from this view">
-          <Button
-            type="button"
-            size="sm"
-            variant={hideNoise && category === "all" ? "secondary" : "ghost"}
-            aria-pressed={hideNoise && category === "all"}
+    <>
+      <DropdownMenuGroup data-testid="sc-category-bar">
+        <DropdownMenuLabel>Files</DropdownMenuLabel>
+        {categories.length > 1
+          ? categories.map((cat) => {
+              const stat = counts[cat];
+              return (
+                <DropdownMenuCheckboxItem
+                  key={cat}
+                  data-testid="sc-category-pill"
+                  data-category={cat}
+                  checked={category === cat}
+                  onCheckedChange={(on) => setCategory(on ? cat : "all")}
+                  className="gap-2"
+                >
+                  <span className="flex-1">{FILE_CATEGORY_LABEL[cat]}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">{stat.files}</span>
+                  <span className="font-mono text-[11px] text-success-foreground">
+                    +{formatCompactLines(stat.additions)}
+                  </span>
+                  <span className="font-mono text-[11px] text-destructive-text">
+                    −{formatCompactLines(stat.deletions)}
+                  </span>
+                </DropdownMenuCheckboxItem>
+              );
+            })
+          : null}
+        {generated > 0 && categories.length > 1 ? (
+          <DropdownMenuCheckboxItem
             data-testid="sc-toggle-noise"
-            onClick={() => {
-              if (category !== "all") onCategory("all");
-              onToggleNoise();
-            }}
-            className={cx(
-              "ms-auto h-7 shrink-0 whitespace-nowrap px-2 text-xs text-muted-foreground hover:text-foreground",
-              COARSE_TARGET_CLASS,
-            )}
+            checked={category === "no-generated"}
+            onCheckedChange={(on) => setCategory(on ? "no-generated" : "all")}
           >
-            {hideNoise && category === "all"
-              ? `Show noise (${noiseFiles})`
-              : `Hide noise (${noiseFiles})`}
-          </Button>
-        </Hint>
-      ) : null}
+            Hide generated and test data
+          </DropdownMenuCheckboxItem>
+        ) : null}
+        {viewed ? (
+          <DropdownMenuCheckboxItem checked={hideViewed} onCheckedChange={setHideViewed}>
+            Hide viewed files
+          </DropdownMenuCheckboxItem>
+        ) : null}
+        {active ? <DropdownMenuItem onSelect={reset}>Show all files</DropdownMenuItem> : null}
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
+export function FilteredOut({ onReset }: { onReset: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-10 text-center">
+      <output className="text-sm text-muted-foreground">No files match these filters.</output>
+      <Button size="sm" variant="outline" onClick={onReset}>
+        Show all files
+      </Button>
     </div>
   );
-});
+}
 
 export function summarizeGroupFiles(files: readonly ChangeFile[], viewed: ReadonlySet<string>) {
   let additions = 0;
@@ -284,7 +252,7 @@ export const CategoryGroupHeader = memo(function CategoryGroupHeader({
           size="sm"
           data-testid="sc-group-toggle-open"
           onClick={() => onToggleOpen(files, !allOpen)}
-          className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+          className={cx(TEXT_LINK, "whitespace-nowrap max-md:text-sm", REVIEW_TARGET)}
         >
           {allOpen ? "Collapse" : "Expand"}
         </Button>
@@ -295,7 +263,7 @@ export const CategoryGroupHeader = memo(function CategoryGroupHeader({
             size="sm"
             data-testid="sc-group-mark-viewed"
             onClick={() => onMarkViewed(files, !allViewed)}
-            className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+            className={cx(TEXT_LINK, "whitespace-nowrap max-md:text-sm", REVIEW_TARGET)}
           >
             {allViewed ? "Unmark viewed" : "Mark viewed"}
           </Button>

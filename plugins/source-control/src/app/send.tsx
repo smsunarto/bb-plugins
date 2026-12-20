@@ -62,6 +62,7 @@ import {
   Hint,
   INLINE_HIT_CLASS,
   ReasonHint,
+  REVIEW_TARGET,
   SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "./ui.tsx";
@@ -651,7 +652,7 @@ const SEGMENT = "min-w-0 rounded-sm whitespace-nowrap data-[state=on]:font-semib
  */
 const SEGMENT_SIZE = {
   row: `h-6 px-3 text-xs leading-4 ${COARSE_TARGET_CLASS} max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-3.5`,
-  bar: "relative h-7 px-3 text-[13px] leading-5 pointer-coarse:min-w-11 pointer-coarse:px-4 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2",
+  bar: "h-7 px-2.5 text-[13px] leading-5 pointer-coarse:size-11 pointer-coarse:px-0",
 } as const;
 type ControlSize = keyof typeof SEGMENT_SIZE;
 
@@ -682,17 +683,33 @@ function DestinationToggle({
         size === "bar" ? "p-0.5" : "p-1",
       )}
     >
-      <ToggleGroupItem value="agent" data-testid="sc-destination-agent" className={segment}>
-        Agent
+      <ToggleGroupItem
+        value="agent"
+        aria-label="Agent"
+        data-testid="sc-destination-agent"
+        className={segment}
+      >
+        {size === "bar" ? (
+          <span aria-hidden className="hidden pointer-coarse:inline-flex">
+            <BotIcon />
+          </span>
+        ) : null}
+        <span className={size === "bar" ? "pointer-coarse:sr-only" : undefined}>Agent</span>
       </ToggleGroupItem>
       <ReasonHint reason={blocked}>
         <ToggleGroupItem
           value="github"
+          aria-label="GitHub"
           disabled={blocked !== null}
           data-testid="sc-destination-github"
           className={segment}
         >
-          GitHub
+          {size === "bar" ? (
+            <span aria-hidden className="hidden pointer-coarse:inline-flex">
+              <GitHubMark />
+            </span>
+          ) : null}
+          <span className={size === "bar" ? "pointer-coarse:sr-only" : undefined}>GitHub</span>
         </ToggleGroupItem>
       </ReasonHint>
     </ToggleGroup>
@@ -719,7 +736,7 @@ function TrayPick({
       onClick={() => onReveal(spot)}
       className={cx(
         className,
-        "group/pick cursor-pointer rounded-sm border-0 bg-transparent p-0 text-start",
+        "group/pick cursor-pointer rounded-sm border-0 bg-transparent p-0 text-start max-md:min-h-11 pointer-coarse:min-h-11",
       )}
     >
       {children}
@@ -758,17 +775,17 @@ const TrayItem = memo(function TrayItem({
           >
             {title}
           </span>
-          <span className="shrink-0 whitespace-nowrap text-xs leading-4 text-(--tertiary-foreground)">
+          <span
+            title={placeLabel(item.anchor)}
+            className="max-w-1/2 min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)"
+          >
             {placeLabel(item.anchor)}
           </span>
         </TrayPick>
         <Button
           variant="link"
           size="sm"
-          className={cx(
-            TEXT_LINK,
-            "max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-2",
-          )}
+          className={cx(TEXT_LINK, REVIEW_TARGET, "max-md:px-2 pointer-coarse:px-2")}
           onClick={() => onRemove(item.id)}
         >
           Remove
@@ -796,13 +813,20 @@ const TrayDraft = memo(function TrayDraft({
     <Item
       asChild
       size="row"
-      className={cx("min-w-0 items-start", COARSE_ROW_CLASS)}
+      className={cx("min-w-0 shrink-0", COARSE_ROW_CLASS)}
       data-testid="sc-tray-draft"
       data-draft={draft.id}
     >
       <li>
-        <TrayPick spot={spot} onReveal={onReveal} className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="line-clamp-2 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere] group-hover/pick:underline">
+        <TrayPick
+          spot={spot}
+          onReveal={onReveal}
+          className="flex min-w-0 flex-1 flex-col justify-center gap-1"
+        >
+          <span
+            title={draft.body}
+            className="truncate text-[13px] leading-5 text-foreground group-hover/pick:underline"
+          >
             {draft.body}
           </span>
           <span className="truncate text-xs leading-4 text-(--tertiary-foreground)" title={on}>
@@ -812,10 +836,7 @@ const TrayDraft = memo(function TrayDraft({
         <Button
           variant="link"
           size="sm"
-          className={cx(
-            TEXT_LINK,
-            "leading-5 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-2",
-          )}
+          className={cx(TEXT_LINK, REVIEW_TARGET, "leading-5 max-md:px-2 pointer-coarse:px-2")}
           onClick={() => onRemove(draft.id)}
         >
           Remove
@@ -827,30 +848,32 @@ const TrayDraft = memo(function TrayDraft({
 
 function TargetPicker({
   targets,
+  target,
   error,
   onPick,
   onRetry,
 }: {
   targets: readonly AgentTarget[] | undefined;
+  target: BatchTarget | null;
   error: string | null;
   onPick: (target: BatchTarget) => void;
   onRetry: () => void;
 }) {
   return (
     <div
-      className="flex flex-col gap-1 border-b border-solid border-border-hairline px-2 py-2"
+      className="min-h-0 overflow-y-auto overscroll-contain p-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       data-testid="sc-tray-targets"
     >
       {targets === undefined ? (
         error ? (
           <div className={cx("flex items-center gap-2 px-2", COARSE_ROW_CLASS)}>
-            <span className="min-w-0 flex-1 text-xs leading-4 text-muted-foreground">
+            <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
               Couldn't list threads. {error}
-            </span>
+            </p>
             <Button
               variant="link"
               size="sm"
-              className={cx(TEXT_LINK, "max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2")}
+              className={cx(TEXT_LINK, REVIEW_TARGET, "max-md:px-2 pointer-coarse:px-2")}
               onClick={onRetry}
             >
               Try again
@@ -867,9 +890,9 @@ function TargetPicker({
           </div>
         )
       ) : (
-        <ul className="m-0 flex max-h-48 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {targets.map((target) => (
-            <li key={target.threadId}>
+        <ul className="m-0 list-none p-0">
+          {targets.map((entry) => (
+            <li key={entry.threadId}>
               <Item
                 asChild
                 size="row"
@@ -877,15 +900,16 @@ function TargetPicker({
               >
                 <button
                   type="button"
-                  onClick={() => onPick({ kind: "thread", threadId: target.threadId })}
+                  aria-current={target?.kind === "thread" && target.threadId === entry.threadId}
+                  onClick={() => onPick({ kind: "thread", threadId: entry.threadId })}
                 >
                   <BotIcon size={12} strokeWidth={2.2} />
-                  <span className="min-w-0 flex-1 truncate">
-                    <ThreadName threadId={target.threadId} title={target.title} />
+                  <span className="min-w-0 flex-1 truncate" title={entry.title ?? undefined}>
+                    <ThreadName threadId={entry.threadId} title={entry.title} />
                   </span>
-                  {target.relation ? (
+                  {entry.relation ? (
                     <span className="shrink-0 whitespace-nowrap text-[11px] leading-4 text-(--tertiary-foreground)">
-                      {RELATION_LABEL[target.relation]}
+                      {RELATION_LABEL[entry.relation]}
                     </span>
                   ) : null}
                 </button>
@@ -898,12 +922,13 @@ function TargetPicker({
         <button
           type="button"
           data-testid="sc-tray-new-thread"
+          aria-current={target?.kind === "new-thread"}
           onClick={() => onPick({ kind: "new-thread" })}
         >
           <span aria-hidden className="w-3 shrink-0 text-center">
             +
           </span>
-          New thread in this project
+          <span className="min-w-0 truncate">New thread in this project</span>
         </button>
       </Item>
     </div>
@@ -936,90 +961,70 @@ function trayNote(facts: {
   number: number | null;
 }): string {
   if (facts.error) return `Couldn't send. ${facts.error}`;
-  if (!facts.agent) return `Posted as one review on #${facts.number}, on the head you read.`;
+  if (!facts.agent) return `This posts one review on #${facts.number} for the commit you read.`;
   const where = facts.target?.kind === "new-thread" ? "a new thread" : "that thread";
   const draft = facts.isDraft && facts.number !== null ? ` #${facts.number} stays a draft.` : "";
-  return `The agent answers or fixes each in ${where}, replying under it.${draft}`;
+  return `The agent works in ${where} and replies to each comment here.${draft}`;
 }
 
-/** "Going to <thread> · Change thread", and the picker it opens. */
+/** The destination stays visible as the selections scroll underneath it. */
 function TrayRecipient({
   controls,
   target,
   targets,
-  targetsError,
-  onRetry,
 }: {
   controls: SendControlState;
   target: BatchTarget | null;
   targets: readonly AgentTarget[] | undefined;
-  targetsError: string | null;
-  onRetry: () => void;
 }) {
-  const { number, destination, actions, picking, setPicking } = controls;
+  const { number, destination, picking, setPicking } = controls;
   const agent = destination === "agent";
+  const title =
+    target?.kind === "thread"
+      ? targets?.find((entry) => entry.threadId === target.threadId)?.title
+      : null;
   let recipient: ReactNode = "GitHub";
   if (!agent) recipient = number !== null ? `#${number} on GitHub` : "GitHub";
   else if (!target) recipient = "Choosing a thread…";
-  else if (target.kind === "new-thread") recipient = "New thread in this project";
-  else if (target.kind === "thread")
-    recipient = (
-      <ThreadName
-        threadId={target.threadId}
-        title={targets?.find((entry) => entry.threadId === target.threadId)?.title ?? null}
-      />
-    );
+  else if (target.kind === "new-thread") recipient = "New thread";
+  else if (target.kind === "thread") recipient = title || <ThreadName threadId={target.threadId} />;
   return (
-    <>
-      <div className="flex min-w-0 items-center gap-2 border-b border-solid border-border-hairline px-4 py-3">
-        <span className="shrink-0 whitespace-nowrap text-xs leading-4 text-(--tertiary-foreground)">
-          Going to
-        </span>
-        <span
-          className="flex h-6 min-w-0 items-center gap-2 rounded-full bg-surface-raised px-2 text-foreground"
-          data-testid="sc-tray-recipient"
-        >
-          {agent ? (
-            <BotIcon size={12} strokeWidth={2.2} />
-          ) : (
-            <span className="inline-flex shrink-0 [&_svg]:size-3">
-              <GitHubMark />
-            </span>
-          )}
-          <span
-            className="min-w-0 truncate text-xs leading-4 font-semibold"
-            title={typeof recipient === "string" ? recipient : undefined}
-          >
-            {recipient}
-          </span>
-        </span>
-        <span className="min-w-0 flex-1" />
+    <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-solid border-border-hairline px-4 py-3 pointer-coarse:py-1">
+      <span className="shrink-0 whitespace-nowrap text-xs leading-4 text-(--tertiary-foreground)">
+        Going to
+      </span>
+      <span
+        className="flex h-6 min-w-0 items-center gap-2 rounded-full bg-surface-raised px-2 text-foreground"
+        data-testid="sc-tray-recipient"
+      >
         {agent ? (
-          <Button
-            variant="link"
-            size="sm"
-            className={cx(TEXT_LINK, "relative whitespace-nowrap", INLINE_HIT_CLASS)}
-            aria-expanded={picking}
-            data-testid="sc-tray-change-thread"
-            onClick={() => setPicking((value) => !value)}
-          >
-            Change thread
-          </Button>
-        ) : null}
-      </div>
-      {picking && agent ? (
-        <TargetPicker
-          targets={targets}
-          error={targetsError}
-          onPick={(picked) => {
-            setPicking(false);
-            controls.clearSubmitError();
-            actions.setTray({ destination, target: picked });
-          }}
-          onRetry={onRetry}
-        />
+          <BotIcon size={12} strokeWidth={2.2} />
+        ) : (
+          <span className="inline-flex shrink-0 [&_svg]:size-3">
+            <GitHubMark />
+          </span>
+        )}
+        <span
+          className="min-w-0 truncate text-xs leading-4 font-semibold"
+          title={typeof recipient === "string" ? recipient : undefined}
+        >
+          {recipient}
+        </span>
+      </span>
+      <span className="min-w-0 flex-1" />
+      {agent ? (
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(TEXT_LINK, REVIEW_TARGET, "whitespace-nowrap")}
+          aria-expanded={picking}
+          data-testid="sc-tray-change-thread"
+          onClick={() => setPicking((value) => !value)}
+        >
+          {picking ? "Cancel" : "Change thread"}
+        </Button>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -1061,7 +1066,8 @@ function TrayLists({
           data-testid="sc-tray-restore-drafts"
           className={cx(
             TEXT_LINK,
-            "whitespace-nowrap max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2",
+            REVIEW_TARGET,
+            "whitespace-nowrap max-md:px-2 pointer-coarse:px-2",
           )}
           onClick={onRestoreDrafts}
         >
@@ -1089,7 +1095,7 @@ function TrayLists({
               Findings to fix · {items.length}
             </h3>
           </div>
-          <ul className="m-0 -mx-2 flex max-h-64 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ul className="m-0 -mx-2 list-none p-0">
             {items.map((item) => (
               <TrayItem key={item.id} item={item} onRemove={onRemoveItem} onReveal={onReveal} />
             ))}
@@ -1106,7 +1112,7 @@ function TrayLists({
           <div className="pb-1">
             <h3 className={cx(SECTION_LABEL_CLASS, "truncate")}>Your comments · {drafts.length}</h3>
           </div>
-          <ul className="m-0 -mx-2 flex max-h-56 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ul className="m-0 -mx-2 list-none p-0">
             {drafts.map((draft) => {
               const answers = draft.replyTo ? byId.get(draft.replyTo) : undefined;
               return (
@@ -1166,53 +1172,66 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
   );
   return (
     <>
-      <TrayRecipient
-        controls={controls}
-        target={target}
-        targets={targets}
-        targetsError={targetsQuery.error?.message ?? null}
-        onRetry={() => void targetsQuery.refetch()}
-      />
-      <TrayLists
-        stable={stable}
-        items={items}
-        drafts={drafts}
-        excludedCount={controls.excludedCount}
-        onRemoveItem={onRemoveItem}
-        onExclude={controls.excludeDraft}
-        onRestoreDrafts={controls.restoreDrafts}
-        onReveal={onReveal}
-      />
-      <div className="flex min-w-0 items-center gap-3 border-t border-solid border-border-hairline bg-surface-recessed px-4 py-3">
-        <span
-          className={cx(
-            "min-w-0 flex-1 text-xs leading-4",
-            error ? "text-warning" : "text-(--tertiary-foreground)",
-          )}
-          data-testid="sc-tray-note"
-          role={error ? "alert" : undefined}
-        >
-          {trayNote({ error, agent, target, isDraft, number })}
-        </span>
-        <Button
-          size="sm"
-          variant="default"
-          data-testid="sc-tray-send"
-          disabled={!controls.canSubmit || target === null}
-          onClick={() => {
-            if (target) void controls.submit(target);
+      <TrayRecipient controls={controls} target={target} targets={targets} />
+      {agent && controls.picking ? (
+        <TargetPicker
+          targets={targets}
+          target={target}
+          error={targetsQuery.error?.message ?? null}
+          onPick={(picked) => {
+            controls.setPicking(false);
+            controls.clearSubmitError();
+            actions.setTray({ destination, target: picked });
           }}
-          className={cx("h-7 whitespace-nowrap", PRIMARY, COARSE_TARGET_CLASS)}
-        >
-          {sendLabel(controls.pending, agent, controls.count)}
-        </Button>
-      </div>
+          onRetry={() => void targetsQuery.refetch()}
+        />
+      ) : (
+        <>
+          <div className="min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <TrayLists
+              stable={stable}
+              items={items}
+              drafts={drafts}
+              excludedCount={controls.excludedCount}
+              onRemoveItem={onRemoveItem}
+              onExclude={controls.excludeDraft}
+              onRestoreDrafts={controls.restoreDrafts}
+              onReveal={onReveal}
+            />
+          </div>
+          <div className="flex min-w-0 shrink-0 items-center gap-3 border-t border-solid border-border-hairline bg-surface-recessed px-4 py-3">
+            <p
+              className={cx(
+                "m-0 max-h-20 min-w-0 flex-1 overflow-y-auto text-xs leading-4 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+                error ? "text-warning" : "text-(--tertiary-foreground)",
+              )}
+              data-testid="sc-tray-note"
+              role={error ? "alert" : undefined}
+            >
+              {trayNote({ error, agent, target, isDraft, number })}
+            </p>
+            <Button
+              size="sm"
+              variant="default"
+              data-testid="sc-tray-send"
+              disabled={!controls.canSubmit || target === null}
+              onClick={() => {
+                if (target) void controls.submit(target);
+              }}
+              className={cx("h-7 whitespace-nowrap", PRIMARY, COARSE_TARGET_CLASS)}
+            >
+              {sendLabel(controls.pending, agent, controls.count)}
+            </Button>
+          </div>
+        </>
+      )}
     </>
   );
 }
 
 function sendLabel(pending: boolean, agent: boolean, count: number): string {
   if (pending) return "Sending…";
+  if (count === 0) return agent ? "Send" : "Submit";
   return agent ? `Send ${count}` : `Submit ${count}`;
 }
 
@@ -1376,15 +1395,12 @@ export function SendControls({
     <div
       className={cx(
         "flex min-w-0 flex-wrap items-center self-center",
-        // In the floating bar the pill sizes to its controls and centres a wrapped row; wrapped rows
-        // sit 12px apart under a coarse pointer so their 44px hit areas don't overlap.
-        bar
-          ? "max-w-full shrink-0 justify-center gap-2 pointer-coarse:gap-y-3"
-          : "ms-auto justify-end gap-3 py-1",
+        // A narrow bar keeps destination and send together, even if the item pager wraps.
+        bar ? "max-w-full shrink-0 justify-center gap-1.5" : "ms-auto justify-end gap-2 py-1",
       )}
       data-testid="sc-send-controls"
     >
-      <span className="hidden shrink-0 text-xs leading-4 text-(--tertiary-foreground) @3xl:inline">
+      <span className="hidden shrink-0 text-xs leading-4 text-muted-foreground @6xl:inline">
         Review goes to
       </span>
       <DestinationToggle
@@ -1410,11 +1426,11 @@ export function SendControls({
                 PRIMARY,
                 "relative h-8 gap-2 whitespace-nowrap",
                 bar
-                  ? "text-[13px] [&_svg]:size-3.5 pointer-coarse:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1.5"
+                  ? "text-[13px] [&_svg]:size-3.5 pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-2.5"
                   : cx("[&_svg]:size-3", COARSE_TARGET_CLASS),
               )}
             >
-              {destination === "agent" ? <BotIcon size={13} strokeWidth={2.2} /> : null}
+              {destination === "agent" && !bar ? <BotIcon size={13} strokeWidth={2.2} /> : null}
               {label}
               <Chevron stroke="currentColor" />
             </Button>
@@ -1422,10 +1438,11 @@ export function SendControls({
           <PopoverContent
             align="end"
             sideOffset={8}
+            collisionPadding={8}
             aria-label="Send tray"
             mobileTitle="Send tray"
             data-testid="sc-tray"
-            className="flex flex-col p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:w-[440px] md:max-w-[calc(100vw-2rem)] md:overflow-clip"
+            className="flex max-h-[min(80dvh,var(--radix-popover-content-available-height,80dvh))] flex-col overflow-hidden p-0 md:w-[440px] md:max-w-[calc(100vw-2rem)]"
           >
             <Tray controls={controls} isDraft={isDraft} />
           </PopoverContent>

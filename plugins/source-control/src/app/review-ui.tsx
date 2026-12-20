@@ -34,16 +34,16 @@ export function Checkbox({
     <Label
       className={cx(
         "relative flex shrink-0 cursor-pointer items-center",
-        children ? "pointer-coarse:min-h-11" : undefined,
+        "max-md:min-h-11 max-md:min-w-11 max-md:justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center",
         className,
       )}
     >
       <UiCheckbox
         checked={checked}
-        aria-label={children ? undefined : label}
+        aria-label={label}
         data-testid={testId}
         onCheckedChange={(next) => onChange(next === true)}
-        className="relative size-4 pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5 data-[state=checked]:border-transparent data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
+        className="relative size-4 pointer-coarse:after:absolute pointer-coarse:after:-inset-[15px] data-[state=checked]:border-transparent data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
       />
       {children}
     </Label>
@@ -135,7 +135,11 @@ export function Me() {
       ) : (
         <YouMark />
       )}
-      <span className="text-xs leading-4 font-semibold text-foreground" data-testid="sc-me">
+      <span
+        title={viewer?.login ?? "You"}
+        className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground"
+        data-testid="sc-me"
+      >
         {viewer?.login ?? "You"}
       </span>
     </>

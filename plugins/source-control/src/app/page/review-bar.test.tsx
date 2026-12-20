@@ -2,7 +2,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { useReserveSpace } from "./review-bar.tsx";
+import { useReserveSpace, useRevealComposer } from "./review-bar.tsx";
 
 let resize: ((height: number) => void) | null = null;
 let observed: { element: Element; options: ResizeObserverOptions | undefined }[] = [];
@@ -80,4 +80,34 @@ test("unmounting the bar gives the room back", () => {
   page.unmount();
   expect(disconnected).toBe(1);
   expect(space()).toBe("");
+});
+
+test("a late focus reveals the editor's actions above the bar without moving an unfocused diff", () => {
+  function Editor() {
+    const ref = useRef<HTMLDivElement>(null);
+    useRevealComposer(ref);
+    return (
+      <div data-testid="column" data-sc-review-scroll="">
+        <div ref={ref} data-testid="editor">
+          <textarea aria-label="Comment" />
+        </div>
+      </div>
+    );
+  }
+  const page = render(<Editor />);
+  const column = page.getByTestId("column");
+  const editor = page.getByTestId("editor");
+  column.style.setProperty("--sc-review-bar-space", "111px");
+  vi.spyOn(column, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 312, 338, 540));
+  vi.spyOn(editor, "getBoundingClientRect").mockReturnValue(new DOMRect(60, 666, 249, 136));
+  expect(observed).toHaveLength(0);
+  const comment = page.getByRole("textbox");
+  comment.focus();
+  expect(observed.map(({ element }) => element)).toEqual([editor, column]);
+  act(() => resize!(136));
+  expect(column.scrollTop).toBe(69);
+  comment.blur();
+  expect(disconnected).toBe(1);
+  act(() => resize!(136));
+  expect(column.scrollTop).toBe(69);
 });

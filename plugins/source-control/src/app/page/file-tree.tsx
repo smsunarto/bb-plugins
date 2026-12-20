@@ -7,6 +7,7 @@
  * page module for one column.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Icon } from "@bb-plugins/ui/icon";
 import { collapsedReason } from "../../core/file-category.ts";
 import type { ChangeFile } from "../../core/review.ts";
 import { cx } from "../format.ts";
@@ -93,20 +94,21 @@ const TreeRow = memo(function TreeRow({
   onFocusKey: (key: string) => void;
 }) {
   const rowKey = treeRowKey(node);
-  const indent = { paddingInlineStart: 8 + depth * 12 };
+  const indent = { paddingInlineStart: 8 + Math.min(depth, 8) * 12 };
   if (node.kind === "folder")
     return (
       <button
         type="button"
         role="treeitem"
         tabIndex={tabbable ? 0 : -1}
+        aria-level={depth + 1}
         aria-expanded={open}
         data-tree-key={rowKey}
         title={node.path}
         style={indent}
         onFocus={() => onFocusKey(rowKey)}
         onClick={() => onFolder(node.path)}
-        className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 border-0 bg-transparent pe-2 text-start text-xs leading-4 text-muted-foreground hover:bg-surface-raised"
+        className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent pe-2 text-start text-xs leading-4 text-muted-foreground hover:bg-surface-raised"
       >
         <Chevron
           className={cx(
@@ -114,6 +116,7 @@ const TreeRow = memo(function TreeRow({
             !open && "-rotate-90",
           )}
         />
+        <Icon aria-hidden name={open ? "FolderOpen" : "Folder"} className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate" title={node.name}>
           {node.name}
         </span>
@@ -126,6 +129,7 @@ const TreeRow = memo(function TreeRow({
       type="button"
       role="treeitem"
       tabIndex={tabbable ? 0 : -1}
+      aria-level={depth + 1}
       aria-selected={current}
       data-tree-key={rowKey}
       title={folded ? `${folded}: ${file.path}` : file.path}
@@ -134,9 +138,9 @@ const TreeRow = memo(function TreeRow({
       onFocus={() => onFocusKey(rowKey)}
       onClick={() => onFile(file.path)}
       className={cx(
-        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 border-0 bg-transparent pe-2 text-start text-xs leading-4 hover:bg-surface-raised aria-selected:bg-border-hairline",
+        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent pe-2 text-start text-[13px] leading-4 hover:bg-surface-raised aria-selected:bg-state-active aria-selected:font-medium",
         folded ? "text-muted-foreground" : "text-foreground",
-        viewed && "opacity-60",
+        viewed && !current && "text-muted-foreground",
       )}
     >
       <FileStatus kind={file.kind} />
@@ -144,9 +148,11 @@ const TreeRow = memo(function TreeRow({
         {node.name}
       </span>
       {viewed ? (
-        <span className="shrink-0 font-mono text-[11px] text-success" aria-label="Viewed">
-          ✓
-        </span>
+        <Icon
+          name="Check"
+          className="size-3.5 shrink-0 text-success-foreground"
+          aria-label="Viewed"
+        />
       ) : null}
       {file.binary ? null : (
         <span className="shrink-0 font-mono text-[11px] text-(--tertiary-foreground) tabular-nums">
@@ -158,8 +164,8 @@ const TreeRow = memo(function TreeRow({
   );
 });
 
-/** Top padding (`py-1`) of the tree container, for row offset arithmetic. */
-const TREE_PAD_TOP = 4;
+/** Top padding (`py-3`) of the tree container, for row offset arithmetic. */
+const TREE_PAD_TOP = 12;
 
 type TreeKeyAction = { kind: "focus"; index: number } | { kind: "toggle"; path: string } | null;
 
@@ -252,6 +258,29 @@ function scrollTreeIndex(list: HTMLElement | null, margin: number, index: number
   }
 }
 
+function useFolders(current: string | null) {
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  const toggle = useCallback(
+    (path: string) =>
+      setClosed((previous) => {
+        const next = new Set(previous);
+        if (!next.delete(path)) next.add(path);
+        return next;
+      }),
+    [],
+  );
+  // Open ancestors once on navigation. A reader may still collapse the active folder.
+  const [followed, setFollowed] = useState(current);
+  if (current !== followed) {
+    setFollowed(current);
+    if (current && closed.size) {
+      const next = new Set([...closed].filter((path) => !current.startsWith(`${path}/`)));
+      if (next.size !== closed.size) setClosed(next);
+    }
+  }
+  return { closed, toggle };
+}
+
 export function FileTree({
   files,
   viewed,
@@ -264,25 +293,8 @@ export function FileTree({
   onSelect: (path: string) => void;
 }) {
   const tree = useMemo(() => buildTree(files), [files]);
-  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
-  const toggle = useCallback(
-    (path: string) =>
-      setClosed((previous) => {
-        const next = new Set(previous);
-        if (!next.delete(path)) next.add(path);
-        return next;
-      }),
-    [],
-  );
-  // The current file's folders stay open, so following it never hides it.
-  const shown = useMemo(() => {
-    if (!current) return closed;
-    const open = new Set(closed);
-    const parts = current.split("/");
-    for (let index = 1; index < parts.length; index++) open.delete(parts.slice(0, index).join("/"));
-    return open.size === closed.size ? closed : open;
-  }, [closed, current]);
-  const rows = useMemo(() => visibleRows(tree, shown), [tree, shown]);
+  const { closed, toggle } = useFolders(current);
+  const rows = useMemo(() => visibleRows(tree, closed), [tree, closed]);
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const sizeOf = useCallback(() => ROW_HEIGHT, []);
   const keyOf = useCallback((index: number) => treeRowKey(rows[index]!.node), [rows]);
@@ -299,7 +311,7 @@ export function FileTree({
   // Auto-scroll the current file into view inside the tree's own scroller as reading follows scroll.
   const lastScrolledCurrent = useRef<string | null>(null);
   useEffect(() => {
-    if (!current || current === lastScrolledCurrent.current) return;
+    if (!list || !current || current === lastScrolledCurrent.current) return;
     const index = rows.findIndex(
       (entry) => entry.node.kind === "file" && entry.node.path === current,
     );
@@ -331,13 +343,13 @@ export function FileTree({
           : null) ?? activeKey;
       const index = rows.findIndex((entry) => treeRowKey(entry.node) === targetKey);
       if (index < 0) return;
-      const action = treeKeyAction(event.key, rows, index, shown);
+      const action = treeKeyAction(event.key, rows, index, closed);
       if (!action) return;
       event.preventDefault();
       if (action.kind === "focus") focusRow(action.index);
       else toggle(action.path);
     },
-    [rows, activeKey, shown, toggle, focusRow],
+    [rows, activeKey, closed, toggle, focusRow],
   );
 
   const row = ({ node, depth }: Row) => {
@@ -349,7 +361,7 @@ export function FileTree({
         depth={depth}
         current={node.kind === "file" && node.path === current}
         viewed={node.kind === "file" && Boolean(viewed?.has(node.path))}
-        open={node.kind === "folder" && !shown.has(node.path)}
+        open={node.kind === "folder" && !closed.has(node.path)}
         tabbable={key === activeKey}
         onFile={onSelect}
         onFolder={toggle}
@@ -364,7 +376,7 @@ export function FileTree({
       tabIndex={-1}
       aria-label="Changed files"
       onKeyDown={onKeyDown}
-      className="flex flex-col py-1"
+      className="flex flex-col px-2 py-3"
     >
       {win.items ? (
         <div className="relative" style={{ height: win.total }}>

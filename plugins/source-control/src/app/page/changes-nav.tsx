@@ -27,7 +27,7 @@ import {
   type RepoShelf,
 } from "../../core/review.ts";
 import { cx, shortAge } from "../format.ts";
-import { Chips } from "../status.tsx";
+import { Icon } from "@bb-plugins/ui/icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,7 +40,7 @@ import { GitHubAvatar } from "../review-ui.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { Input } from "@bb-plugins/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@bb-plugins/ui/input-group";
 import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
@@ -63,9 +63,9 @@ import {
   resumeHost,
   stopHost,
   useAccountChoice,
-  useChangeSources,
+  searchChanges,
+  useChangeList,
   useFilter,
-  useMergedChanges,
   type ChangeSources,
   type SourceState,
 } from "./sources.ts";
@@ -140,20 +140,6 @@ export function flatten(shelves: readonly RepoShelf[]): Item[] {
 
 const ACCOUNT_DOTS = ["bg-primary", "bg-warning", "bg-success", "bg-(--pr-merged)"] as const;
 
-function useAccountDots(sources: ChangeSources["sources"]): ReadonlyMap<string, string> {
-  const accounts = sources?.accounts;
-  return useMemo(
-    () =>
-      new Map(
-        (accounts ?? []).map((account, index) => [
-          account.login.toLowerCase(),
-          ACCOUNT_DOTS[index % ACCOUNT_DOTS.length]!,
-        ]),
-      ),
-    [accounts],
-  );
-}
-
 // ── Rows ───────────────────────────────────────────────────────────────
 
 const LINE_TONE = {
@@ -163,6 +149,21 @@ const LINE_TONE = {
   success: "text-success-foreground",
   merged: "text-(--pr-merged)",
 } as const;
+
+/** One readable status with the remaining signals available on hover. */
+export function ChangeStatus({ row, className }: { row: NavRow; className?: string }) {
+  const status = row.line || row.chips[0]?.label;
+  if (!status && !className) return null;
+  const extra = row.chips.map((chip) => chip.label).filter((label) => !status?.includes(label));
+  return (
+    <span
+      className={cx("min-w-0 truncate text-xs leading-4", LINE_TONE[lineTone(row)], className)}
+      title={[status, ...extra].join(" · ")}
+    >
+      {status}
+    </span>
+  );
+}
 
 /** The narrowest a host chip draws: its icon alone, between the chip's padding. */
 const HOST_CHIP_MIN = "min-w-7.5";
@@ -239,7 +240,6 @@ const ChangeRowView = memo(function ChangeRowView({
   tapChecks,
   variant,
   hostNames,
-  dots,
   onSelect,
   onCheck,
   onKey,
@@ -255,7 +255,6 @@ const ChangeRowView = memo(function ChangeRowView({
   tapChecks: boolean;
   variant: Variant;
   hostNames: ReadonlyMap<string, string>;
-  dots: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
   onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
@@ -265,24 +264,7 @@ const ChangeRowView = memo(function ChangeRowView({
   const phone = variant === "phone";
   const longPress = useLongPress(row.key, onPress);
   const hosts = row.hosts.map((id) => hostNames.get(id) ?? id);
-  const tone = lineTone(row);
-  const author = row.author ? (
-    <>
-      {phone ? null : (
-        <GitHubAvatar
-          login={row.author}
-          className="size-3.5"
-          fallbackClassName={dots.get(row.author.toLowerCase()) ?? "bg-(--tertiary-foreground)"}
-        />
-      )}
-      <span
-        className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)"
-        title={row.author}
-      >
-        {row.author}
-      </span>
-    </>
-  ) : null;
+
   const onClick = (event: MouseEvent) => rowClick(event, row.key, tapChecks, onCheck, onSelect);
   return (
     // The checkbox sits beside the row's button, over its state icon, which it stands in for on
@@ -316,8 +298,6 @@ const ChangeRowView = memo(function ChangeRowView({
             >
               <StateIcon state={row.state} phone={phone} />
             </span>
-            {/* A phone gives the title the whole width; its number moves to the line below. */}
-            {phone ? null : <RowNumber number={row.number} className="leading-5" />}
             <span
               title={row.title}
               className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold text-foreground"
@@ -331,43 +311,34 @@ const ChangeRowView = memo(function ChangeRowView({
             ) : null}
           </span>
           {/* Two 20px lines and the gap sit centred in the 56px row, 4px short of filling it: a squeezed line would clip its chips' borders. */}
-          <span className="flex h-5 w-full min-w-0 shrink-0 items-center gap-2 overflow-hidden ps-6">
-            {phone ? (
-              <>
-                <RowNumber number={row.number} className="leading-4" />
-                <span
-                  className={cx("min-w-0 shrink truncate text-xs leading-4", LINE_TONE[tone])}
-                  title={row.line}
-                >
-                  {row.line}
-                </span>
-                {author}
+          <span className="flex h-5 w-full min-w-0 shrink-0 items-center gap-2 ps-6">
+            <RowNumber number={row.number} className="leading-4 tabular-nums" />
+            <ChangeStatus row={row} />
+            {hosts.length > 0 ? (
+              <span
+                className={cx("flex h-5 shrink-[3] flex-wrap gap-2 overflow-hidden", HOST_CHIP_MIN)}
+              >
                 {hosts.map((name) => (
-                  <HostChip key={name} name={name} phone />
+                  <HostChip key={name} name={name} phone={phone} />
                 ))}
-              </>
-            ) : (
-              <>
-                {author}
-                <span className="flex h-5 min-w-0 shrink overflow-hidden">
-                  <Chips chips={row.chips} />
+              </span>
+            ) : null}
+            {row.author ? (
+              <span
+                title={row.author}
+                className={cx(
+                  "flex min-w-0 items-center gap-1.5 text-xs text-(--tertiary-foreground)",
+                  !phone && "ms-auto min-w-4 shrink-[2]",
+                )}
+              >
+                {phone ? null : <GitHubAvatar login={row.author} className="size-4 shrink-0" />}
+                <span
+                  className={cx("min-w-0 truncate", !phone && "sr-only @min-[300px]:not-sr-only")}
+                >
+                  {row.author}
                 </span>
-                {hosts.length > 0 ? (
-                  // Status chips keep their room. The first host chip truncates down to its icon; another
-                  // that no longer fits wraps out of sight whole.
-                  <span
-                    className={cx(
-                      "flex h-5 shrink-[100] flex-wrap gap-2 overflow-hidden",
-                      HOST_CHIP_MIN,
-                    )}
-                  >
-                    {hosts.map((name) => (
-                      <HostChip key={name} name={name} phone={false} />
-                    ))}
-                  </span>
-                ) : null}
-              </>
-            )}
+              </span>
+            ) : null}
           </span>
         </button>
       </Item>
@@ -393,7 +364,6 @@ type ItemProps = {
   tapChecks: boolean;
   variant: Variant;
   hostNames: ReadonlyMap<string, string>;
-  dots: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
   onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
@@ -472,10 +442,10 @@ function AccountPicker({
           disabled={accounts.length < 2}
           data-testid="sc-account-picker"
           className={cx(
-            "min-w-0 gap-2 font-normal text-muted-foreground",
+            "min-w-0 gap-2 font-normal text-muted-foreground disabled:opacity-100",
             phone
               ? "h-8 min-w-11 shrink px-1 text-[14px] leading-5 max-md:pointer-coarse:h-11"
-              : "h-6 shrink-0 self-start px-2 text-xs leading-4 max-md:pointer-coarse:h-11",
+              : "h-6 shrink self-start px-2 text-xs leading-4 pointer-coarse:h-11",
           )}
         >
           {phone ? null : (
@@ -490,7 +460,7 @@ function AccountPicker({
               ))}
             </span>
           )}
-          <span className="max-w-36 truncate" title={label}>
+          <span className="min-w-0 max-w-36 truncate" title={label}>
             {label}
           </span>
           {accounts.length > 1 ? <Chevron /> : null}
@@ -729,7 +699,11 @@ function SourceLine({ state, sources }: { state: SourceState; sources: ChangeSou
 
 /** Whether the list ends in a footer naming sources that are not ready or not read. */
 function hasSourcesFooter(sources: ChangeSources): boolean {
-  return sources.stopped.length > 0 || sources.states.some((state) => state.status !== "ready");
+  return (
+    Boolean(sources.sourcesError) ||
+    sources.stopped.length > 0 ||
+    sources.states.some((state) => state.status !== "ready")
+  );
 }
 
 function SourcesFooter({
@@ -758,6 +732,17 @@ function SourcesFooter({
             : "sticky bottom-0 bg-sidebar pb-2",
       )}
     >
+      {sources.sourcesError ? (
+        <li className="flex min-w-0 items-center gap-2 px-2 py-1">
+          <span
+            className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            title={sources.sourcesError}
+          >
+            {sources.sources ? "Sources couldn’t refresh" : "Couldn’t load sources"}
+          </span>
+          <RetryButton pending={false} onClick={sources.retrySources} />
+        </li>
+      ) : null}
       {shown.map((state) => (
         <SourceLine key={`${state.kind}:${state.id}`} state={state} sources={sources} />
       ))}
@@ -821,7 +806,7 @@ const FILTER_EMPTY: Record<Filter, string> = {
 };
 
 /** What the list says instead of rows, or null when it has rows to show. */
-function notListing(sources: ChangeSources, count: number, filter: Filter) {
+function notListing(sources: ChangeSources, count: number, filter: Filter, search: string) {
   const page = sources.sources;
   if (!page) {
     if (!sources.sourcesError) return <LoadingRows />;
@@ -842,6 +827,10 @@ function notListing(sources: ChangeSources, count: number, filter: Filter) {
     );
   if (count > 0) return null;
   if (sources.states.some((state) => state.status === "pending")) return <LoadingRows />;
+  if (sources.states.some((state) => state.status === "failed" || state.status === "stale")) {
+    return <EmptyText>Some changes may be missing. Retry the sources below.</EmptyText>;
+  }
+  if (search) return <EmptyText>No changes match your search.</EmptyText>;
   return <EmptyText>{FILTER_EMPTY[filter]}</EmptyText>;
 }
 
@@ -885,35 +874,6 @@ function ListItems({
       })}
     </div>
   );
-}
-
-function matchesRow(row: NavRow, needle: string, repoMatches: boolean): boolean {
-  return (
-    repoMatches ||
-    row.title.toLowerCase().includes(needle) ||
-    row.branch.toLowerCase().includes(needle) ||
-    (row.number !== null && `#${row.number}`.includes(needle)) ||
-    (row.author?.toLowerCase().includes(needle) ?? false)
-  );
-}
-
-function filterShelves(shelves: readonly RepoShelf[], needle: string): readonly RepoShelf[] {
-  if (needle === "") return shelves;
-  const out: RepoShelf[] = [];
-  for (const shelf of shelves) {
-    const repoMatches = shelf.repo.toLowerCase().includes(needle);
-    const groups: RepoShelf["groups"][number][] = [];
-    for (const group of shelf.groups) {
-      if ("rows" in group) {
-        const rows = group.rows.filter((row) => matchesRow(row, needle, repoMatches));
-        if (rows.length > 0) groups.push({ ...group, rows });
-      } else if (matchesRow(group, needle, repoMatches)) {
-        groups.push(group);
-      }
-    }
-    if (groups.length > 0) out.push({ ...shelf, groups });
-  }
-  return out;
 }
 
 /**
@@ -1030,23 +990,14 @@ export function ChangesList({
   drawer?: boolean;
 }) {
   const selectedKey = useMemo(() => parseReviewPath(subPath).key, [subPath]);
-  const sources = useChangeSources();
+  const { sources, filter, query, counts, shelves, order } = useChangeList();
   const footer = hasSourcesFooter(sources);
-  const filter = useFilter();
-  const merged = useMergedChanges(sources.rowSets, filter);
-  const [search, setSearch] = useState("");
-  const needle = search.trim().toLowerCase();
-  const filteredShelves = useMemo(
-    () => filterShelves(merged.shelves, needle),
-    [merged.shelves, needle],
-  );
-  const items = useMemo(() => flatten(filteredShelves), [filteredShelves]);
+  const items = useMemo(() => flatten(shelves), [shelves]);
   const hosts = sources.sources?.hosts;
   const hostNames = useMemo(
     () => new Map((hosts ?? []).map((host) => [host.hostId, host.name])),
     [hosts],
   );
-  const dots = useAccountDots(sources.sources);
   const go = useGo();
   const onSelect = useCallback((key: ChangeKey) => go({ key }), [go]);
   const [list, setList] = useState<HTMLDivElement | null>(null);
@@ -1067,7 +1018,6 @@ export function ChangesList({
       tapChecks={selection.mode}
       variant={variant}
       hostNames={hostNames}
-      dots={dots}
       onSelect={onSelect}
       onCheck={selection.check}
       onKey={onRowKey}
@@ -1075,14 +1025,9 @@ export function ChangesList({
     />
   );
 
-  const body =
-    needle !== "" && items.length === 0 ? (
-      <EmptyState message={`No changes match "${search.trim()}".`} className="px-4 py-8" />
-    ) : (
-      (notListing(sources, items.length, filter) ?? (
-        <ListItems items={items} win={win} render={render} />
-      ))
-    );
+  const body = notListing(sources, items.length, filter, query.trim()) ?? (
+    <ListItems items={items} win={win} render={render} />
+  );
 
   return (
     <nav
@@ -1094,9 +1039,9 @@ export function ChangesList({
     >
       <div
         className={cx(
-          "flex shrink-0 flex-col gap-3",
+          "flex shrink-0 flex-col gap-2",
           // bb scrolls the sidebar; the head stays above the list as board A draws it.
-          phone ? "px-5 pt-2 pb-3" : "sticky top-0 z-10 bg-sidebar px-4 pt-4 pb-3",
+          phone ? "gap-3 px-5 pt-2 pb-3" : "sticky top-0 z-10 bg-sidebar px-4 pt-3 pb-3",
         )}
       >
         {phone ? (
@@ -1110,25 +1055,39 @@ export function ChangesList({
             </div>
           </div>
         ) : (
-          // The picker can disappear while Select is hidden on fine pointers.
-          <div className="flex min-h-6 min-w-0 items-center justify-between gap-2">
-            <AccountPicker sources={sources.sources} variant={variant} />
-            <SelectToggle selection={selection} variant={variant} />
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <h2 className="m-0 shrink-0 text-sm leading-5 font-semibold">Changes</h2>
+            <div className="flex min-h-6 min-w-0 items-center justify-end gap-1">
+              <AccountPicker sources={sources.sources} variant={variant} />
+              <SelectToggle selection={selection} variant={variant} />
+            </div>
           </div>
         )}
-        <Filters counts={merged.counts} variant={variant} />
-        {/* Keep filtering available as hosts report in, including while the
-            sixth change is pending and when a filter narrows the list. */}
-        {phone ? (
-          <Input
+        <Filters counts={counts} variant={variant} />
+        <InputGroup className={phone ? undefined : "h-8"}>
+          <InputGroupInput
             type="search"
             aria-label="Filter changes"
-            placeholder="Filter by title, repo, branch, or #PR"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="w-full"
+            placeholder={phone ? "Title, repo, branch, @author or #PR" : "Filter changes…"}
+            value={query}
+            onChange={(event) => searchChanges(event.target.value)}
+            className={phone ? undefined : "text-[13px]"}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+              if (event.key === "Escape" && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                searchChanges("");
+              } else if (event.key === "Enter" && order[0] && !selection.selecting) {
+                event.preventDefault();
+                onSelect(order[0].key);
+              }
+            }}
           />
-        ) : null}
+          <InputGroupAddon>
+            <Icon name="Search" aria-hidden className="size-3.5" />
+          </InputGroupAddon>
+        </InputGroup>
       </div>
       {/* bb's sidebar scrolls this list; on a phone page, and in a phone drawer that the nav
           fills, nothing above it does, so it scrolls itself. The window follows `list`'s nearest

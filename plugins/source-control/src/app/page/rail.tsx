@@ -26,7 +26,7 @@ import {
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { useEscapeLayer } from "../escape.ts";
 import { FixDialog, type FixTarget } from "../fix-dialog.tsx";
-import { cx } from "../format.ts";
+import { cx, shortId } from "../format.ts";
 import { Checkbox } from "../review-ui.tsx";
 import {
   COARSE_TARGET_CLASS,
@@ -327,6 +327,7 @@ function CheckLine({
     <>
       <CheckIcon outcome={check.outcome} />
       <span
+        title={name}
         className={cx(
           "min-w-0 flex-1 truncate text-[13px] leading-5",
           check.outcome === "passed" || check.outcome === "skipped"
@@ -389,6 +390,7 @@ export function checksSummary(rows: readonly CheckRow[]): string {
 
 /** The passed checks as one line: "Lint, Typecheck and 7 more". */
 function passedLine(passed: readonly CheckRow[]): string {
+  if (!passed.length) return "";
   const [first, second] = passed;
   if (passed.length === 1) return first!.name;
   if (passed.length === 2) return `${first!.name} and ${second!.name}`;
@@ -444,6 +446,7 @@ function CheckList({
   if (value.rows.length === 0) return <RailNote message="No checks on this head." />;
   const attention = value.rows.filter((row) => !settled(row));
   const passed = value.rows.filter(settled);
+  const passedLabel = expanded ? "Hide passed" : passedLine(passed);
   const failing = value.rows.filter((row) => row.outcome === "failed");
   const chosen = failing.filter((row) => !excluded.has(checkId(row)));
   const onSelect = (id: string, include: boolean) =>
@@ -480,11 +483,14 @@ function CheckList({
               aria-expanded={expanded}
               data-testid="sc-checks-toggle-passed"
               onClick={() => setExpanded((open) => !open)}
-              className="h-auto w-full min-w-0 justify-start gap-2 px-2 py-1 text-start font-normal"
+              className="h-auto w-full min-w-0 justify-start gap-2 px-2 py-1 text-start font-normal pointer-coarse:min-h-11"
             >
               <CheckIcon outcome="passed" />
-              <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground">
-                {expanded ? "Hide passed" : passedLine(passed)}
+              <span
+                title={passedLabel}
+                className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground"
+              >
+                {passedLabel}
               </span>
               <Chevron
                 className={cx(
@@ -512,9 +518,11 @@ function CheckList({
 
 function ChecksSection({
   changeKey,
+  head,
   hasPullRequest,
 }: {
   changeKey: ChangeKey;
+  head: string | null;
   hasPullRequest: boolean;
 }) {
   const keys = useMemo(() => [changeKey], [changeKey]);
@@ -530,7 +538,22 @@ function ChecksSection({
   if (!hasPullRequest) body = <RailNote message="Checks run once the branch has a pull request." />;
   else if (facet?.read)
     body = value ? <CheckList changeKey={changeKey} value={value} problem={facet.problem} /> : null;
-  else if (facet?.problem) body = <RailNote message={describeProblem(facet.problem)} />;
+  else if (facet?.problem || query.error)
+    body = (
+      <div className="flex min-w-0 flex-col gap-2">
+        <RailNote
+          message={facet?.problem ? describeProblem(facet.problem) : "Couldn’t read checks."}
+        />
+        <Button
+          variant="outline"
+          size="xs"
+          className="self-start pointer-coarse:min-h-11"
+          onClick={() => void query.refetch()}
+        >
+          Retry checks
+        </Button>
+      </div>
+    );
   else
     body = (
       <div aria-busy="true" aria-label="Reading checks" className="flex flex-col gap-2 px-2 py-1">
@@ -544,9 +567,31 @@ function ChecksSection({
       <div className="flex items-baseline justify-between gap-2 pb-2">
         <h2 className={SECTION_LABEL_CLASS}>Checks</h2>
         {summary ? (
-          <span className="text-xs leading-4 text-(--tertiary-foreground)">{summary}</span>
+          <span
+            title={summary}
+            className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)"
+          >
+            {summary}
+          </span>
         ) : null}
       </div>
+      {value && value.head !== head ? (
+        <p
+          className="m-0 px-2 pb-1 text-xs leading-4 text-warning"
+          data-testid="sc-checks-other-head"
+        >
+          Checks ran on <code title={value.head}>{shortId(value.head)}</code>.
+          {head ? (
+            <>
+              {" "}
+              Viewing <code title={head}>{shortId(head)}</code>.
+            </>
+          ) : null}
+        </p>
+      ) : null}
+      {value && !facet?.problem && query.error ? (
+        <RailNote message="Checks couldn’t refresh. Showing the last results." />
+      ) : null}
       {body}
     </section>
   );
@@ -571,7 +616,11 @@ export function RailSections({
       {showStack ? (
         <StackSection detail={detail} summary={summary} go={go} onOverview={onOverview} />
       ) : null}
-      <ChecksSection changeKey={detail.row.key} hasPullRequest={detail.row.number !== null} />
+      <ChecksSection
+        changeKey={detail.row.key}
+        head={detail.head}
+        hasPullRequest={detail.row.number !== null}
+      />
     </>
   );
 }
