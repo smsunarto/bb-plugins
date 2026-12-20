@@ -10,7 +10,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { isDraftEmpty } from "../composer-draft";
-import { readPromptStashes, resetPromptStashCacheForTest } from "../prompt-stash/store";
+const saveTemplate = vi.hoisted(() => vi.fn(async () => 1));
 import { resetPromptLinkBuffersForTest } from "./events";
 import { mountPromptLinkListener } from "./listener";
 import { buildPromptLinkUrl, parsePromptLinkUrl } from "./url";
@@ -57,6 +57,7 @@ const {
 
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
+  experimental_useRpcMutation: () => ({ mutate: saveTemplate }),
   experimental_copyToClipboard: copyToClipboard,
   experimental_showErrorToast: showErrorToast,
   experimental_useActiveComposer: () => activeComposerRef.current,
@@ -154,7 +155,7 @@ function makeComposer(options?: {
 afterEach(() => {
   cleanup();
   localStorage.clear();
-  resetPromptStashCacheForTest();
+  saveTemplate.mockClear();
   resetPromptLinkBuffersForTest();
   activeComposerRef.current = null;
   composersRef.current = [];
@@ -334,13 +335,16 @@ describe("Safe Prompt Links", () => {
     await screen.findByText("Replace current draft?");
     expect(composer.draft.text).toBe("Existing unsent message");
 
-    fireEvent.click(screen.getByRole("button", { name: "Stash current & replace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
 
     await waitFor(() => {
       expect(composer.draft.text).toBe("Incoming prompt");
     });
-    expect(readPromptStashes()).toHaveLength(1);
-    expect(readPromptStashes()[0]!.text).toBe("Existing unsent message");
+    expect(saveTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entries: [expect.objectContaining({ text: "Existing unsent message" })],
+      }),
+    );
     // Security invariant: never auto-sends and never changes permission mode.
     expect(submit).not.toHaveBeenCalled();
     expect(setSelection).not.toHaveBeenCalled();

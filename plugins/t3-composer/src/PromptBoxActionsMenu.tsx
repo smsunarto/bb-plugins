@@ -81,7 +81,7 @@ function PromptStashMenuItem({
       {showSeparator ? <DropdownMenuSeparator /> : null}
       <DropdownMenuItem onSelect={onSelect}>
         <Icon name="Archive" className="size-4 text-muted-foreground" aria-hidden />
-        Prompt stash
+        Prompt templates
       </DropdownMenuItem>
     </>
   );

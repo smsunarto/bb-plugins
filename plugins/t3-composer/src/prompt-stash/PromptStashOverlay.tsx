@@ -1,3 +1,5 @@
+import { useTemplateChange } from "./useTemplateChange";
+import { migrateTemplates } from "./store";
 import { useEffect, useState } from "react";
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { OPEN_PROMPT_STASH_EVENT, type OpenPromptStashDetail } from "./events";
@@ -5,6 +7,15 @@ import { OPEN_PROMPT_STASH_EVENT, type OpenPromptStashDetail } from "./events";
 type DialogComponent = typeof import("./PromptStashDialog").default;
 
 export function PromptStashOverlay() {
+  const { mutate } = useTemplateChange();
+  const [migrationFailed, setMigrationFailed] = useState(false);
+  function migrate() {
+    void migrateTemplates((entries) => mutate({ type: "add", entries })).then(
+      () => setMigrationFailed(false),
+      () => setMigrationFailed(true),
+    );
+  }
+  useEffect(migrate, [mutate]);
   const [Dialog, setDialog] = useState<DialogComponent | null>(null);
   const [state, setState] = useState<{ open: boolean; composer: PluginComposerApi | null }>({
     open: false,
@@ -41,6 +52,7 @@ export function PromptStashOverlay() {
   if (!Dialog || !state.open) return null;
   return (
     <Dialog
+      retryMigration={migrationFailed ? migrate : undefined}
       open={state.open}
       composer={state.composer}
       onOpenChange={(open) => setState((prev) => (open ? prev : { ...prev, open: false }))}

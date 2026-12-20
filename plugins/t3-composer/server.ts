@@ -1,3 +1,4 @@
+import { registerTemplates } from "./src/prompt-stash/server";
 import { newThreadContract } from "./src/new-thread/contract";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { draftDispatchDecision } from "./src/draft-dispatch";
@@ -11,6 +12,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     draftDispatchDecision({ pluginId: bb.pluginId, context }),
   );
   registerStarredModels(bb);
+  registerTemplates(bb);
   bb.rpc.register(newThreadContract, {
     async startThread(request) {
       const thread = await bb.sdk.threads.spawn({ ...request, visibility: "visible" });

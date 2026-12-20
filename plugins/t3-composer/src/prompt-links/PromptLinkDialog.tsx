@@ -1,3 +1,4 @@
+import { useTemplateChange } from "../prompt-stash/useTemplateChange";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -245,8 +246,8 @@ function ConfirmOverwriteDialog({
         <DialogHeader className="gap-1 pr-7">
           <DialogTitle className="truncate text-sm font-medium">Replace current draft?</DialogTitle>
           <DialogDescription className="text-xs">
-            This composer already has an unsent draft. Choose whether to stash it first or replace
-            it with the prompt link.
+            This composer already has an unsent draft. Choose whether to save it as a template first
+            or replace it with the prompt link.
           </DialogDescription>
         </DialogHeader>
 
@@ -303,7 +304,7 @@ function ConfirmOverwriteDialog({
             onClick={() => onConfirm(true)}
             className="max-md:min-h-11 pointer-coarse:min-h-11"
           >
-            Stash current &amp; replace
+            Save template &amp; replace
           </Button>
           <Button
             type="button"
@@ -413,6 +414,7 @@ export default function PromptLinkDialog({
     [onNoticeShow],
   );
 
+  const { mutate } = useTemplateChange();
   const applyResolvedLink = useCallback(
     async (resolved: ResolvedPromptLink, stashCurrentFirst: boolean) => {
       const initialBanner = buildSafetyMessages(resolved.link, resolved.warnings, resolved.notices);
@@ -423,7 +425,7 @@ export default function PromptLinkDialog({
         resolved.targetComposer &&
         !isDraftEmpty(resolved.targetComposer.draft)
       ) {
-        stashComposerDraft({ composer: resolved.targetComposer });
+        if (!(await stashComposerDraft({ composer: resolved.targetComposer, mutate }))) return;
       }
 
       const onReconciled = (applied: ComposerSelection | null, error: string | null) =>
@@ -435,7 +437,7 @@ export default function PromptLinkDialog({
       }
       await applyToNewThreadComposer(resolved, navigate, onReconciled);
     },
-    [navigate, onNoticeShow, reportReconciledSelection],
+    [navigate, onNoticeShow, reportReconciledSelection, mutate],
   );
 
   useEffect(() => {
