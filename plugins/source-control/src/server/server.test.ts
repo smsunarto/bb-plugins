@@ -7394,6 +7394,55 @@ test("a card naming a branch cut from main shows that branch, never main's pull 
   stop();
 });
 
+test.each([
+  ["feature", "contributor", "feature", true],
+  ["main", "contributor", "main", true],
+  ["main", "Upstream", "main", false],
+  ["other", "contributor", "feature", false],
+] as const)(
+  "Create PR from %s owned by %s with %s displayed",
+  async (name, headOwner, displayed, allowed) => {
+    const { canCreatePr, canShip, primaryAction, summarize } = await import("../core/status.ts");
+    const world = twoHosts();
+    const source = branch({ name, remote: { ref: "origin/" + name, name } });
+    world.hosts["host-a"]!.workspace = workspace(routeTarget.path, {
+      checkedOut: name,
+      github: { repo: { owner: "upstream", name: "repo" }, headOwner },
+      target: { ref: "upstream/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
+      stacks: [{ key: name, branches: [source] }],
+      uncommitted: [],
+    });
+    const { harness, checkout, hostCalls } = await start(world);
+    const threadId = "thread-a";
+    await refresh(harness, threadId);
+    const row = await checkout(threadId);
+    const summary = summarize(row)!;
+    const fork = headOwner === "contributor";
+    expect(canCreatePr(summary)).toBe(fork);
+    expect(canShip(summary)).toBe(fork);
+    expect(primaryAction(summary)).toEqual(fork ? { kind: "ship", label: "Create PR" } : null);
+    if (fork) expect(row.forge.read?.value).toBeNull();
+    else {
+      // Even a cached no-PR answer cannot make upstream's own main eligible.
+      const cached = { ...summary, pullRequest: null };
+      expect(canCreatePr(cached)).toBe(false);
+      expect(primaryAction(cached)).toBeNull();
+    }
+    const result = await harness.behavior.callRpc("shipThread", {
+      threadId,
+      mode: "create-pr",
+      expected: { ...routeTarget, branch: displayed },
+    });
+    expect(result).toMatchObject({ ok: allowed });
+    expect(tracked(hostCalls("vcsAction"))).toEqual(
+      allowed ? [{ path: routeTarget.path, branch: name }] : [],
+    );
+    const messages = world.messages?.[threadId] ?? [];
+    expect(messages).toHaveLength(allowed ? 1 : 0);
+    if (allowed) expect(messages[0]).toContain("Push only to the fork in that case");
+  },
+);
+
 test("stale thread and path-only requests never track or queue a replacement branch, even main", async () => {
   const world = twoHosts();
   const { harness, hostCalls } = await start(world);

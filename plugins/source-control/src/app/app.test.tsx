@@ -1614,6 +1614,24 @@ test("Mark ready reports its retry even when GitHub's ready state unmounts the b
   );
 });
 
+test("the strip offers both actions for a fork's main targeting upstream/main", async () => {
+  const branch = branchOf("main", { status: "pushed", push: "none", ahead: 0 });
+  const strip = renderStrip(
+    makeCheckoutChange({
+      branch: "main",
+      key: makeKey("main", "upstream/repo", "contributor"),
+      workspace: makeWorkspace({
+        branch,
+        github: { repo: { owner: "upstream", name: "repo" }, headOwner: "contributor" },
+        target: { ref: "upstream/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
+      }),
+      pullRequest: null,
+    }),
+  );
+  expect(await strip.action.findByTestId("sc-strip-create-pr")).toBeTruthy();
+  expect(strip.action.getByTestId("sc-strip-ship-to-main")).toBeTruthy();
+});
+
 test("Create PR and Ship to main on a pushed branch with no pull request ask the thread's agent", async () => {
   const row = boardB();
   if (row.state !== "checkout") throw new Error("fixture");

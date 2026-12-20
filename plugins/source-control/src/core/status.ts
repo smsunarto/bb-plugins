@@ -8,7 +8,7 @@
 import { z } from "zod";
 import {
   findBranch,
-  isDefaultBranch,
+  isOwnDefaultBranch,
   problemSchema,
   uncommittedCount,
   type Branch,
@@ -22,7 +22,7 @@ import { changeKeySchema, type ChangeKey } from "./ids.ts";
 /** What the derivations read: one Change as its facets last said. */
 export type ChangeSummary = {
   readOnly?: boolean;
-  defaultBranch?: boolean;
+  ownDefaultBranch?: boolean;
   key: ChangeKey | null;
   branch: Branch | null;
   /** The checkout has a GitHub remote, so the branch can be pushed and reviewed. */
@@ -44,7 +44,7 @@ export function summarize(row: ThreadChange | undefined, findings = 0): ChangeSu
   return {
     key: row.key,
     readOnly: row.readOnly,
-    defaultBranch: !!branch && isDefaultBranch(workspace, branch.name),
+    ownDefaultBranch: !!branch && isOwnDefaultBranch(workspace, branch.name),
     branch,
     onGitHub: workspace.github !== null,
     uncommitted: uncommittedCount(workspace),
@@ -429,7 +429,7 @@ export function primaryAction(summary: ChangeSummary): PrimaryAction {
   if (pr?.state === "merged" || pr?.state === "closed" || summary.conflicted) return null;
   if (conflictsWithBase(pr)) return null;
   if (unpushed(summary.branch) && summary.onGitHub) return { kind: "push", label: "Push" };
-  if (!summary.defaultBranch && canOpenPullRequest(summary))
+  if (!summary.ownDefaultBranch && canOpenPullRequest(summary))
     return { kind: "ship", label: "Create PR" };
   if (pr?.isDraft) return { kind: "markReady", label: "Mark ready" };
   if (readyToMerge(pr)) return { kind: "merge", label: "Merge" };
@@ -463,7 +463,10 @@ export function canShip(summary: ChangeSummary): boolean {
 /** Whether Create PR applies on a card: work to ship, on GitHub, and no pull request yet. */
 export function canCreatePr(summary: ChangeSummary): boolean {
   return (
-    !summary.defaultBranch && canShip(summary) && summary.onGitHub && summary.pullRequest === null
+    !summary.ownDefaultBranch &&
+    canShip(summary) &&
+    summary.onGitHub &&
+    summary.pullRequest === null
   );
 }
 
