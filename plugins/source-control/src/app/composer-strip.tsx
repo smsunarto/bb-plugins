@@ -415,11 +415,12 @@ export function StripAction({
         <StripMarkReady key={threadId} threadId={threadId} summary={summary} />
       </SourceControlTooltips>
     );
-  if (!hostHasPR && summary.pullRequest)
+  if (summary.pullRequest)
     return (
       <span data-bb-plugin="source-control" className={STRIP_ACTIONS}>
         <Button asChild variant="ghost" size="xs" className={STRIP_BUTTON}>
           <UrlLink
+            data-sc-strip-pr=""
             href={summary.pullRequest.url}
             aria-label={`Open #${summary.pullRequest.number} on GitHub`}
           >

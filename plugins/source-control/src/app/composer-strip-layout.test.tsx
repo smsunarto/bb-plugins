@@ -23,6 +23,7 @@ import {
 } from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { STRIP_LINK_CSS } from "./pr-links.ts";
 import { StripAction, StripSummary } from "./composer-strip.tsx";
 
 const toasts = vi.hoisted(() => [] as string[]);
@@ -41,9 +42,14 @@ const SEGMENTS = [
   { key: "source-control/change", pluginId: "source-control" },
 ];
 
-function row(merged = false): ThreadChange {
+function row(threadId: string): ThreadChange {
   return makeCheckoutChange({
-    pullRequest: merged ? makePullRequest({ state: "merged", isDraft: false }) : null,
+    pullRequest:
+      threadId === "open"
+        ? makePullRequest({ isDraft: false })
+        : threadId === "merged"
+          ? makePullRequest({ state: "merged", isDraft: false })
+          : null,
     placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env-1" },
     branch: BRANCH,
     key: makeKey(BRANCH, "acme/api", "scott"),
@@ -88,7 +94,7 @@ const options = {
   pluginId: "source-control",
   rpc: {
     changeForThread: ({ keys }: { keys: string[] }) =>
-      Object.fromEntries(keys.map((key) => [key, row(key === "merged")])),
+      Object.fromEntries(keys.map((key) => [key, row(key)])),
     shipThread: () => ({
       ok: false as const,
       message: "The thread is busy; try again when its turn ends.",
@@ -138,6 +144,8 @@ async function strip() {
 }
 
 /**
+ * Fixture from bb d021dc15, ThreadPromptContextBanner, PluginSlotMount,
+ * PluginThreadContextSegments and PullRequestContextSegment.
  * bb 0.52.0's composer strip row (thread-detail's context segment row) with
  * bb--github-pr-status's Merge action, as the app renders them: segment parts
  * in display:contents wrappers, summaries first, then actions, inside the
@@ -148,8 +156,8 @@ function hostRow(summary: string, action: string, hostPR = true): string {
   <div id="row" class="flex items-center gap-0.5 p-1 text-xs text-muted-foreground" style="min-height:32px">
 ${
   hostPR
-    ? `    <div class="contents"><span class="contents" role="group" aria-label="Pull request">
-      <a class="flex min-h-6 min-w-8 items-center gap-1.5 overflow-hidden rounded px-2 py-1 text-xs"><span class="h-4 w-9"></span></a>
+    ? `    <div data-bb-plugin-root data-bb-plugin="bb--github-pr-status" class="contents"><span class="contents" role="group" aria-label="Pull request">
+      <a href="https://github.com/acme/api/pull/482" class="flex min-h-6 min-w-8 items-center gap-1.5 overflow-hidden rounded px-2 py-1 text-xs"><span class="h-4 w-9"></span></a>
     </span></div>`
     : ""
 }
@@ -163,7 +171,7 @@ ${
     </div></div>`
     : ""
 }
-    <div class="contents">${action}</div>
+    <div data-bb-plugin-root data-bb-plugin="source-control" class="contents">${action}</div>
   </div>
 </div></div>`;
 }
@@ -360,5 +368,37 @@ test("a merged summary lightens on hover and keeps the same paint on press", asy
     await page.close();
     slot.unmount();
     cleanup();
+  }
+});
+
+test("only the row with a replacement PR link hides bb's summary, leaving Merge visible", async () => {
+  const slot = renderSlot(
+    { component: StripAction as unknown as ComponentType<Props> },
+    { ...props, threadId: "open", segments: SEGMENTS },
+    options,
+  );
+  const page = await browser.newPage();
+  try {
+    await page.setContent(
+      `<style>${css}${STRIP_LINK_CSS}</style>${hostRow(markup.knownSummary, markup.knownPr)}${hostRow("", "")}`,
+    );
+    const links = page.locator('[data-bb-plugin="bb--github-pr-status"] a');
+    expect(await links.count()).toBe(2);
+    expect(await links.first().isVisible()).toBe(true);
+    const action = page.locator('[data-bb-plugin-root][data-bb-plugin="source-control"]').first();
+    await slot.findByRole("link", { name: "Open #482 on GitHub" });
+    await action.evaluate((el, html) => {
+      el.innerHTML = html;
+    }, slot.container.innerHTML);
+    expect(await links.first().isVisible()).toBe(false);
+    expect(await links.last().isVisible()).toBe(true);
+    expect(await page.getByText("View PR").isVisible()).toBe(true);
+    expect(await page.locator("#merge-group").first().isVisible()).toBe(true);
+    await action.evaluate((el) => el.replaceChildren());
+    expect(await links.first().isVisible()).toBe(true);
+  } finally {
+    slot.unmount();
+    cleanup();
+    await page.close();
   }
 });

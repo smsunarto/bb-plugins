@@ -156,8 +156,15 @@ function openerForAnchor(anchor: Element): Opener | null {
 export function mountPullRequestLinks(document: Document, signal: AbortSignal): () => void {
   const view = document.defaultView;
   if (!view || signal.aborted) return () => {};
+  // The segment API cannot suppress another plugin's summary. Hide only
+  // the duplicate link in a row where our own View PR is mounted.
+  const style = document.createElement("style");
+  style.setAttribute("data-sc-strip-style", "");
+  style.textContent = STRIP_LINK_CSS;
+  document.head.append(style);
   const stop = new AbortController();
   const stopAll = () => {
+    style.remove();
     const changed = availabilityChanged;
     availabilityChanged = null;
     stop.abort();
@@ -192,3 +199,10 @@ export function mountPullRequestLinks(document: Document, signal: AbortSignal): 
     stopAll();
   };
 }
+
+export const STRIP_LINK_CSS = `
+  div:has(> [data-bb-plugin="source-control"] [data-sc-strip-pr])
+    > [data-bb-plugin="bb--github-pr-status"] > [role="group"] > a[href] {
+    display: none;
+  }
+`;
