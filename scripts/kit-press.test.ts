@@ -7,8 +7,7 @@
  * press looks like the hover under it.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { chromium, type Browser, type CDPSession, type Page } from "playwright";
+import type { Browser, CDPSession, Page } from "playwright";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -20,50 +19,38 @@ import {
   BreadcrumbSeparator,
 } from "../packages/ui/src/breadcrumb";
 import { BorderedButton, Button, CompactButton } from "../packages/ui/src/button";
-
-const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
-const monokaiCss = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
+import {
+  CONTROLS_CSS,
+  MONOKAI_CSS,
+  buildBbDarkTokenCss,
+  buildBbLightTokenCss,
+  launchChromium,
+  sendTouchEvent,
+  withBrowserPage,
+  withTouchPage,
+} from "./chromium-press-harness";
 
 // bb's tokens the kit reads (apps/app/src/components/ui/theme.css at b0ddaad731).
 // Tailwind's theme variables, such as --color-white, are left out: a build
 // emits only the ones it uses, so the kit must not depend on one being set.
-const BB_LIGHT = `:root {
-  --canvas: oklch(1 0 0);
-  --ink: oklch(0.3211 0 0);
-  --background: var(--canvas);
-  --foreground: var(--ink);
-  --popover: var(--canvas);
-  --primary: oklch(0.27 0 0);
-  --secondary: color-mix(in oklch, var(--ink) 8%, var(--canvas));
+const BB_LIGHT =
+  buildBbLightTokenCss(`  --secondary: color-mix(in oklch, var(--ink) 8%, var(--canvas));
   --secondary-foreground: var(--ink);
-  --muted-foreground: oklch(0.44 0 0);
-  --state-hover: color-mix(in oklab, var(--ink) 5.9%, transparent);
-  --state-active: color-mix(in oklab, var(--ink) 11.8%, transparent);
   --destructive: oklch(0.45 0.19 25.8625);
   --destructive-text: oklch(0.45 0.19 25.8625);
-  --input: color-mix(in oklch, var(--ink) 29.5%, var(--canvas));
-  --ring: var(--primary);
-  --surface-destructive: color-mix(in oklab, var(--destructive) 6%, transparent);
-}`;
-const BB_DARK = `${BB_LIGHT}
-.dark {
-  --canvas: oklch(0.195 0 0);
-  --ink: oklch(0.81 0 0);
-  --primary: oklch(0.82 0 0);
-  --secondary: color-mix(in oklch, var(--ink) 13%, var(--canvas));
-  --muted-foreground: oklch(0.78 0 0);
-  --state-hover: color-mix(in oklab, var(--ink) 13.8%, transparent);
-  --state-active: color-mix(in oklab, var(--ink) 22.5%, transparent);
+  --surface-destructive: color-mix(in oklab, var(--destructive) 6%, transparent);`);
+const BB_DARK = buildBbDarkTokenCss(
+  `  --secondary: color-mix(in oklch, var(--ink) 13%, var(--canvas));
   --destructive: oklch(0.56 0.19 22.1703);
-  --destructive-text: oklch(0.65 0.16 22);
-  --input: color-mix(in oklch, var(--ink) 32.6%, var(--canvas));
-}`;
+  --destructive-text: oklch(0.65 0.16 22);`,
+  { includeLightRoot: BB_LIGHT },
+);
 
 const themes = {
-  "bb light": { html: "light", css: BB_LIGHT, dark: false },
-  "bb dark": { html: "dark", css: BB_DARK, dark: true },
-  "bb Monokai Dark": { html: "dark", css: `${BB_DARK}\n${monokaiCss}`, dark: true },
-  "bb Monokai Light": { html: "light", css: `${BB_LIGHT}\n${monokaiCss}`, dark: false },
+  "bb light": { html: "light", css: BB_LIGHT },
+  "bb dark": { html: "dark", css: BB_DARK },
+  "bb Monokai Dark": { html: "dark", css: `${BB_DARK}\n${MONOKAI_CSS}` },
+  "bb Monokai Light": { html: "light", css: `${BB_LIGHT}\n${MONOKAI_CSS}` },
 } as const;
 type Theme = keyof typeof themes;
 
@@ -345,7 +332,7 @@ function fixture(theme: Theme) {
     }
   </style>
   <style>${themes[theme].css}</style>
-  <style>${controlsCss}</style>
+  <style>${CONTROLS_CSS}</style>
 </head>
 <body style="margin: 0; background: var(--background); color: var(--foreground); display: flex; flex-direction: column; gap: 8px; padding: 16px">
 ${buttons}
@@ -365,15 +352,12 @@ type Shot = {
   /** The border box, in device px of the shot, cut to what its clipping
    * ancestors leave on screen. */
   box: { left: number; top: number; right: number; bottom: number };
-  /** Device px to skip inside the box: its border, and its rounded corners. */
-  border: number;
-  radius: number;
 };
 
 /** The part of a control's border box its clipping ancestors leave on
- * screen, in viewport px, with the page's device pixel ratio and the box's
- * border width and corner radius. Scrolls it to the middle first: a shot's
- * clip is in viewport px, so the control and its ring must be on screen. */
+ * screen, in viewport px, with the page's device pixel ratio. Scrolls it to
+ * the middle first: a shot's clip is in viewport px, so the control and its
+ * ring must be on screen. */
 function visible(page: Page, id: string) {
   return page.evaluate((target) => {
     const element = document.getElementById(target)!;
@@ -388,21 +372,18 @@ function visible(page: Page, id: string) {
       right = Math.min(right, edge.right);
       bottom = Math.min(bottom, edge.bottom);
     }
-    const style = getComputedStyle(element);
     return {
       x: left,
       y: top,
       width: right - left,
       height: bottom - top,
       dpr: devicePixelRatio,
-      border: Number.parseFloat(style.borderTopWidth) || 0,
-      radius: Number.parseFloat(style.borderTopLeftRadius) || 0,
     };
   }, id);
 }
 
 async function shoot(page: Page, id: string): Promise<Shot> {
-  const { x, y, width, height, dpr, border, radius } = await visible(page, id);
+  const { x, y, width, height, dpr } = await visible(page, id);
   const buffer = await page.screenshot({
     animations: "disabled",
     clip: { x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD },
@@ -415,8 +396,6 @@ async function shoot(page: Page, id: string): Promise<Shot> {
       right: (PAD + width) * dpr,
       bottom: (PAD + height) * dpr,
     },
-    border: Math.ceil(border * dpr),
-    radius: Math.ceil(radius * dpr),
   };
 }
 
@@ -427,9 +406,6 @@ type Delta = { changed: number; lighter: number };
 type Measure = {
   inside: { fromRest: Delta; fromHover: Delta };
   outside: { fromRest: Delta; fromHover: Delta };
-  /** WCAG contrast between the ground and the furthest ink inside the box,
-   * away from its edge and corners, where the page and any spill can't count. */
-  contrast: { rest: number; press: number };
 };
 
 /** Decodes three shots of one control in the page and measures them (sRGB, 0-255). */
@@ -448,7 +424,7 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
       const [pi, ri, hi] = await Promise.all([decode(p), decode(r), decode(h)]);
       const width = Math.min(pi.width, ri.width, hi.width);
       const height = Math.min(pi.height, ri.height, hi.height);
-      const { box, border, radius } = p;
+      const { box } = p;
       // A device pixel either side of the box edge is antialiased; neither region counts it.
       const x0 = Math.ceil(box.left) + 1;
       const y0 = Math.ceil(box.top) + 1;
@@ -460,15 +436,6 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
         x >= Math.ceil(box.right) + 1 ||
         y < Math.floor(box.top) - 1 ||
         y >= Math.ceil(box.bottom) + 1;
-      // Inside the border and clear of the rounded corners.
-      const core = (x: number, y: number) => {
-        if (x < x0 + border || x >= x1 - border || y < y0 + border || y >= y1 - border) {
-          return false;
-        }
-        const nearX = x < x0 + radius || x >= x1 - radius;
-        const nearY = y < y0 + radius || y >= y1 - radius;
-        return !(nearX && nearY);
-      };
       const at = (image: ImageData, x: number, y: number) => (y * image.width + x) * 4;
       const luma = (d: Uint8ClampedArray, i: number) =>
         0.2126 * d[i]! + 0.7152 * d[i + 1]! + 0.0722 * d[i + 2]!;
@@ -494,44 +461,9 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
         }
         return { changed: total ? changed / total : 0, lighter: changed ? lighter / changed : 0 };
       };
-      const mode = (image: ImageData, region: (x: number, y: number) => boolean) => {
-        const counts = new Map<number, number>();
-        for (let y = 0; y < height; y++) {
-          for (let x = 0; x < width; x++) {
-            if (!region(x, y)) continue;
-            const i = at(image, x, y);
-            const key = (image.data[i]! << 16) | (image.data[i + 1]! << 8) | image.data[i + 2]!;
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-          }
-        }
-        let best = 0;
-        let most = 0;
-        for (const [key, count] of counts) if (count > most) [best, most] = [key, count];
-        return [(best >> 16) & 255, (best >> 8) & 255, best & 255] as [number, number, number];
-      };
-      const channel = (c: number) => {
-        const v = c / 255;
-        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-      };
-      const luminance = ([r, g, b]: readonly number[]) =>
-        0.2126 * channel(r!) + 0.7152 * channel(g!) + 0.0722 * channel(b!);
-      const contrast = (image: ImageData) => {
-        const lg = luminance(mode(image, core));
-        let most = 1;
-        for (let y = 0; y < height; y++) {
-          for (let x = 0; x < width; x++) {
-            if (!core(x, y)) continue;
-            const i = at(image, x, y);
-            const l = luminance([image.data[i]!, image.data[i + 1]!, image.data[i + 2]!]);
-            most = Math.max(most, (Math.max(l, lg) + 0.05) / (Math.min(l, lg) + 0.05));
-          }
-        }
-        return most;
-      };
       return {
         inside: { fromRest: delta(pi, ri, inside), fromHover: delta(pi, hi, inside) },
         outside: { fromRest: delta(pi, ri, outside), fromHover: delta(pi, hi, outside) },
-        contrast: { rest: contrast(ri), press: contrast(pi) },
       };
     },
     [press, rest, hover] as const,
@@ -541,37 +473,42 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
 /** Holds a real touch on the element's centre, through Chrome's gesture recognizer. */
 async function touch(cdp: CDPSession, page: Page, id: string, type: "down" | "up") {
   const box = await visible(page, id);
-  await cdp.send("Input.emulateTouchFromMouseEvent", {
-    type: type === "down" ? "mousePressed" : "mouseReleased",
-    x: Math.round(box.x + box.width / 2),
-    y: Math.round(box.y + box.height / 2),
-    button: "left",
-    clickCount: 1,
-  });
+  await sendTouchEvent(
+    cdp,
+    type === "down" ? "mousePressed" : "mouseReleased",
+    Math.round(box.x + box.width / 2),
+    Math.round(box.y + box.height / 2),
+  );
+}
+
+function waitForMatches(page: Page, id: string, selector: string, want: boolean) {
+  return page.waitForFunction(
+    ([target, sel, expected]) => document.getElementById(target)!.matches(sel) === expected,
+    [id, selector, want] as const,
+    { timeout: 2_000 },
+  );
 }
 
 let browser: Browser;
 beforeAll(async () => {
-  browser = await chromium.launch();
+  browser = await launchChromium();
 });
 afterAll(async () => {
   await browser?.close();
 });
 
-/** The fixture on a phone: 390px wide, 3x, touch, coarse pointer, no hover. */
-async function phonePage(theme: Theme) {
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    deviceScaleFactor: 3,
-    hasTouch: true,
-    isMobile: true,
-  });
-  const page = await context.newPage();
-  const cdp = await context.newCDPSession(page);
-  await page.setContent(fixture(theme));
-  expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-  expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(false);
-  return { context, page, cdp };
+/** Runs against the fixture on a phone: 390px wide, 3x, touch, coarse pointer, no hover. */
+function withPhonePage(theme: Theme, run: (page: Page, cdp: CDPSession) => Promise<void>) {
+  return withTouchPage(
+    browser,
+    { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3 },
+    async (page, cdp) => {
+      await page.setContent(fixture(theme));
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(false);
+      await run(page, cdp);
+    },
+  );
 }
 
 /** Share of pixels a press may change: antialiasing, never a fill or a ring. */
@@ -580,25 +517,16 @@ const STILL = 0.005;
 for (const theme of Object.keys(themes) as Theme[]) {
   describe(`kit press on a phone, ${theme}`, () => {
     test("a held touch and its release look like rest", async () => {
-      const { context, page, cdp } = await phonePage(theme);
-      try {
+      await withPhonePage(theme, async (page, cdp) => {
         for (const { id, lightOnly } of cases) {
           if (lightOnly && theme !== "bb light") continue;
           const rest = await shoot(page, id);
           await touch(cdp, page, id, "down");
           // Chrome sets :active once its gesture recognizer shows the press.
-          await page.waitForFunction(
-            (target) => document.getElementById(target)!.matches(":active"),
-            id,
-            { timeout: 2_000 },
-          );
+          await waitForMatches(page, id, ":active", true);
           const press = await shoot(page, id);
           await touch(cdp, page, id, "up");
-          await page.waitForFunction(
-            (target) => !document.getElementById(target)!.matches(":active"),
-            id,
-            { timeout: 2_000 },
-          );
+          await waitForMatches(page, id, ":active", false);
           // Chrome Android keeps :hover on the button it last tapped.
           const released = await shoot(page, id);
 
@@ -611,47 +539,43 @@ for (const theme of Object.keys(themes) as Theme[]) {
           expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
           await page.evaluate((target) => document.getElementById(target)!.blur(), id);
         }
-      } finally {
-        await context.close();
-      }
+      });
     }, 60_000);
   });
 
   describe(`kit press with a mouse, ${theme}`, () => {
     test("a held mouse button looks like the hover under it", async () => {
-      const context = await browser.newContext({
-        viewport: { width: 1024, height: 900 },
-        deviceScaleFactor: 2,
-      });
-      const page = await context.newPage();
-      try {
-        await page.setContent(fixture(theme));
-        expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
-        for (const { id, lightOnly } of cases) {
-          if (lightOnly && theme !== "bb light") continue;
-          const box = await visible(page, id);
-          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-          const hover = await shoot(page, id);
-          await page.mouse.down();
-          const press = await shoot(page, id);
-          await page.mouse.up();
-          const released = await shoot(page, id);
-          await page.mouse.move(0, 0);
-          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
+      await withBrowserPage(
+        browser,
+        { viewport: { width: 1024, height: 900 }, deviceScaleFactor: 2 },
+        async (page) => {
+          await page.setContent(fixture(theme));
+          expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
+          for (const { id, lightOnly } of cases) {
+            if (lightOnly && theme !== "bb light") continue;
+            const box = await visible(page, id);
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            const hover = await shoot(page, id);
+            await page.mouse.down();
+            const press = await shoot(page, id);
+            await page.mouse.up();
+            const released = await shoot(page, id);
+            await page.mouse.move(0, 0);
+            await page.evaluate((target) => document.getElementById(target)!.blur(), id);
 
-          const { inside, outside } = await measure(page, press, hover, released);
-          const seen = JSON.stringify({ inside, outside });
-          expect(inside.fromRest.changed, `${id} press repaints its hover ${seen}`).toBeLessThan(
-            STILL,
-          );
-          expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
-            STILL,
-          );
-          expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
-        }
-      } finally {
-        await context.close();
-      }
+            const { inside, outside } = await measure(page, press, hover, released);
+            const seen = JSON.stringify({ inside, outside });
+            expect(inside.fromRest.changed, `${id} press repaints its hover ${seen}`).toBeLessThan(
+              STILL,
+            );
+            expect(
+              outside.fromRest.changed,
+              `${id} press paints past its box ${seen}`,
+            ).toBeLessThan(STILL);
+            expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
+          }
+        },
+      );
     }, 60_000);
   });
 }
@@ -662,16 +586,9 @@ const focusCases = ["link", "link-unpadded", "link-in-breadcrumb"];
 for (const theme of Object.keys(themes) as Theme[]) {
   describe(`kit link held from the keyboard on a phone, ${theme}`, () => {
     test("a focused link keeps its focus ring while Space holds it pressed", async () => {
-      const { context, page, cdp } = await phonePage(theme);
-      const boxShadow = (target: string) =>
-        page.evaluate((id) => getComputedStyle(document.getElementById(id)!).boxShadow, target);
-      const until = (target: string, state: string, on: boolean) =>
-        page.waitForFunction(
-          ([id, selector, want]) => document.getElementById(id)!.matches(selector) === want,
-          [target, state, on] as const,
-          { timeout: 2_000 },
-        );
-      try {
+      await withPhonePage(theme, async (page, cdp) => {
+        const boxShadow = (target: string) =>
+          page.evaluate((id) => getComputedStyle(document.getElementById(id)!).boxShadow, target);
         for (const id of focusCases) {
           // Tab in from the control before it, so focus comes from the keyboard.
           await page.evaluate((target) => {
@@ -679,21 +596,21 @@ for (const theme of Object.keys(themes) as Theme[]) {
             buttons[buttons.findIndex((button) => button.id === target) - 1]!.focus();
           }, id);
           await page.keyboard.press("Tab");
-          await until(id, ":focus-visible", true);
+          await waitForMatches(page, id, ":focus-visible", true);
           const ring = await boxShadow(id);
           const focused = await shoot(page, id);
 
           await page.keyboard.down("Space");
-          await until(id, ":active", true);
+          await waitForMatches(page, id, ":active", true);
           const held = await shoot(page, id);
           const heldRing = await boxShadow(id);
           await page.keyboard.up("Space");
-          await until(id, ":active", false);
+          await waitForMatches(page, id, ":active", false);
 
           // The same press from a finger, with no focus ring.
           await page.evaluate((target) => document.getElementById(target)!.blur(), id);
           await touch(cdp, page, id, "down");
-          await until(id, ":active", true);
+          await waitForMatches(page, id, ":active", true);
           expect(
             await page.evaluate(
               (target) => document.getElementById(target)!.matches(":focus-visible"),
@@ -702,7 +619,7 @@ for (const theme of Object.keys(themes) as Theme[]) {
           ).toBe(false);
           const tapped = await shoot(page, id);
           await touch(cdp, page, id, "up");
-          await until(id, ":active", false);
+          await waitForMatches(page, id, ":active", false);
 
           const { inside, outside } = await measure(page, held, tapped, focused);
           const seen = JSON.stringify({ ring, heldRing, inside, outside });
@@ -720,9 +637,7 @@ for (const theme of Object.keys(themes) as Theme[]) {
             `${id} held press paints past its box ${seen}`,
           ).toBeLessThan(0.01);
         }
-      } finally {
-        await context.close();
-      }
+      });
     }, 60_000);
   });
 }
