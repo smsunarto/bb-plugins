@@ -1758,3 +1758,64 @@ test("a delayed mirror promotes each turn's own temporary note across reload", a
     linear.of("session-1").filter((a) => a.content.type === "thought" && !a.ephemeral),
   ).toEqual([]);
 });
+
+test.each([
+  { last: null, seq: 1, expected: "Build passed" },
+  { last: "Final report", seq: 4, expected: "Final report" },
+  { last: "::source-control", seq: null, expected: "Build passed" },
+])(
+  "orders a note and messages after a full page and reload (last: $last)",
+  async ({ last, seq, expected }) => {
+    const started = await running();
+    const { world, loaded, linear } = started;
+    await waitFor(
+      () => sessionRow(started),
+      (s) => s.pumpDoneGen === s.pumpGen,
+    );
+    const message = (text: string) =>
+      appendEvent(world, "thr_1", {
+        type: "item/completed",
+        data: { item: { type: "agentMessage", text } },
+      });
+    const filler = () => appendEvent(world, "thr_1", { type: "item/started", data: {} });
+    message("Checking the build");
+    filler();
+    expect(filler()).toBe(3);
+    const posted = await loaded.harness.behavior.callAgentTool(
+      "linear_comment",
+      { body: "Build passed" },
+      { threadId: "thr_1", projectId: "proj_eng" },
+    );
+    expect(posted).toMatch(/^Posted into the Linear session/);
+    const lastSeq = last ? message(last) : 3;
+    for (let i = lastSeq; i < 100; i++) filler();
+    await loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
+      thread: thread(),
+      sequence: 100,
+    });
+    const pending = await waitFor(
+      () => sessionRow(started),
+      (s) => s.cursorSeq === 100 && s.pumpDoneGen === s.pumpGen,
+    );
+    expect(pending.turnMessageSeq).toBe(seq);
+    expect(pending.turnMessage).toBe(
+      last === null ? "Checking the build" : seq === null ? null : last,
+    );
+    expect(loaded.store.turnNote("session-1", 3, 4)).toBe("Build passed");
+    appendEvent(world, "thr_1", { type: "turn/completed", data: { status: "completed" } });
+    const { store } = await restart(started);
+    const done = await waitFor(
+      () => store.session("session-1")!,
+      (s) => s.cursorSeq === 101 && s.finalKey === null,
+    );
+    expect(done.turnMessageSeq).toBeNull();
+    expect(store.turnNote("session-1", 0, 102)).toBeNull();
+    expect(isWorking(done)).toBe(false);
+    expect(
+      linear
+        .of("session-1")
+        .filter((a) => a.content.type === "response")
+        .map((a) => a.content.body),
+    ).toEqual([expected]);
+  },
+);

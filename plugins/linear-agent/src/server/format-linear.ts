@@ -1,17 +1,26 @@
 interface Fence {
+  depth: number;
   marker: string;
   quote: string;
   hidden: boolean;
 }
 
-/** A shorter delimiter or a marker inside a deeper quote is code. */
-function fence(line: string, open: Fence | null): Fence | null {
-  const match = /^((?:[ \t]*>[ \t]?)*)(?:[ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match) return open;
-  const [, quote = "", marker = "", info = ""] = match;
-  if (!open) return { marker, quote, hidden: /^(ui|app)(?:\s|$)/i.test(info.trim()) };
-  const sameDepth = quote.replace(/\s/g, "") === open.quote.replace(/\s/g, "");
-  return sameDepth && marker.startsWith(open.marker) && !info.trim() ? null : open;
+/** Leaving a quote ends its fence before processing the current line,
+ * which can itself open a new fence in a shallower container. */
+function fence(line: string, open: Fence | null) {
+  const quote = /^(?:[ \t]*>[ \t]?)*/.exec(line)![0];
+  const depth = quote.replace(/\s/g, "").length;
+  const before = open && depth >= open.depth ? open : null;
+  const match = /^[ \t]*(`{3,}|~{3,})(.*)\r?$/.exec(line.slice(quote.length));
+  if (!match) return { before, after: before };
+  const [, marker = "", info = ""] = match;
+  if (!before)
+    return {
+      before,
+      after: { marker, quote, depth, hidden: /^(ui|app)(?:\s|$)/i.test(info.trim()) },
+    };
+  const closes = depth === before.depth && marker.startsWith(before.marker) && !info.trim();
+  return { before, after: closes ? null : before };
 }
 
 export function shortPath(path: string, root?: string) {
@@ -75,8 +84,8 @@ export function formatLinear(text: string, url?: string | null): string {
     summary = "";
   const lines: string[] = [];
   for (const line of text.split(/\r?\n/)) {
-    const before = open;
-    open = fence(line, open);
+    const { before, after } = fence(line, open);
+    open = after;
     if (!before) {
       if (/^\s*::(?:source-control(?:-landed)?|browser-preview)(?:\{.*\})?\s*$/.test(line))
         continue;
@@ -103,19 +112,26 @@ export function truncateMarkdown(text: string, max: number) {
   const space = prefix.lastIndexOf(" ");
   if (newline >= threshold) prefix = prefix.slice(0, newline);
   else if (space >= threshold && !/\s/.test(text[max - 1]!)) prefix = prefix.slice(0, space);
-  return finishCut(prefix.trimEnd(), max);
+  return finishCut(prefix.trimEnd(), max, text);
 }
 
 /** Treat a closing line at the cut as part of the suffix. Otherwise the
  * ellipsis would turn that delimiter back into a line of code. */
-function finishCut(prefix: string, max: number) {
+function finishCut(prefix: string, max: number, text: string) {
   let open: Fence | null = null;
   let offset = 0,
-    start = 0;
+    start = 0,
+    openerEnd = 0;
   for (const line of prefix.split("\n")) {
-    const before: Fence | null = open;
-    if (!before) start = offset;
-    open = fence(line, before);
+    // Inspect the original last line even when the cut lands in its marker or info string.
+    const last = offset + line.length === prefix.length;
+    const full = last ? text.slice(offset).split("\n", 1)[0]! : line;
+    const { before, after } = fence(full, open);
+    if (!before && after) {
+      start = offset;
+      openerEnd = start + full.length;
+    }
+    open = after;
     offset += line.length + 1;
     if (before && !open && offset > prefix.length) {
       prefix = prefix.slice(0, offset - line.length - 1).trimEnd();
@@ -125,7 +141,7 @@ function finishCut(prefix: string, max: number) {
   if (!open) return prefix + "…";
   const close = open.quote + open.marker;
   const budget = max - close.length - 3;
-  if (budget < start + close.length) {
+  if (Math.min(budget, prefix.length) < openerEnd) {
     const earlier = prefix.slice(0, start).trimEnd();
     return earlier ? earlier + "\n…" : "…";
   }
