@@ -25,7 +25,6 @@ import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import { receiptLabel, type AnswerFailure, type Hold } from "./triage-hold.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
@@ -116,7 +115,6 @@ export type DismissRefusal = { label: string; reason: string };
 
 type DismissState = {
   pending: readonly QueueItem[];
-  lastDismissal: number;
   sending: ReadonlySet<string>;
   refused: readonly DismissRefusal[];
 };
@@ -128,7 +126,6 @@ type DismissSend = {
 };
 
 const EMPTY_DISMISS: DismissState = {
-  lastDismissal: 0,
   pending: [],
   sending: new Set(),
   refused: [],
@@ -184,7 +181,6 @@ function dismissOne(captainId: string, item: QueueItem, how: DismissSend) {
   );
   dismissStore.update(captainId, (cur) => ({
     ...cur,
-    lastDismissal: performance.now(),
     pending: [...cur.pending, item],
   }));
 }
@@ -318,7 +314,6 @@ export function useDismiss(
       }),
     undo: () => undoDismissals(captainId),
     dismissed,
-    lastDismissal: first ? state.lastDismissal : 0,
     refused: state.refused,
     shown,
     showing: dismissed !== null || state.refused.length > 0,
@@ -344,53 +339,12 @@ type UndoProps = {
   dismissed: Dismissed | null;
   refused: readonly DismissRefusal[];
   onUndo: () => void;
-  answers?: {
-    holds: readonly Hold[];
-    onUndoHold: (key: string) => void;
-    failures: ReadonlyMap<string, AnswerFailure>;
-    items: readonly QueueItem[];
-    onJump: (key: string, review: boolean) => void;
-  };
 };
 export function UndoBar(props: UndoProps) {
   const open = useDeckOpen();
   if (open && !props.inline) return null;
-  const { answers, dismissed, refused } = props;
-  if (!answers?.holds.length && !answers?.failures.size && dismissed === null && !refused.length)
-    return null;
-  return <UndoRows {...props} />;
-}
-function answerAlerts(answers: NonNullable<UndoProps["answers"]>) {
-  return [...answers.failures].map(([key, { reason, undelivered, dismissed }]) => {
-    if (dismissed) return null;
-    const item = answers.items.find((entry) => entry.key === key);
-    if (item?.kind !== "ask" || (!undelivered && item.answer !== null)) return null;
-    const message = undelivered
-      ? `${reason} · Answer saved for “${item.text}”`
-      : `Couldn't send “${item.text}”: ${reason}`;
-    return (
-      <div
-        role="alert"
-        key={key}
-        className={cn(FOOT_BAR, surface.divider, "items-center py-1 text-destructive")}
-      >
-        <span className="min-w-0 flex-1 truncate" title={message}>
-          {message}
-        </span>
-        <BannerButton
-          action
-          onClick={() => answers.onJump(key, !undelivered)}
-          className="shrink-0 whitespace-nowrap text-foreground"
-        >
-          {undelivered ? "Dismiss warning" : "Review ask"}
-        </BannerButton>
-      </div>
-    );
-  });
-}
-
-function UndoRows({ inline = false, dismissed, refused, onUndo, answers }: UndoProps) {
-  const holds = answers?.holds ?? [];
+  const { inline, dismissed, refused, onUndo } = props;
+  if (dismissed === null && !refused.length) return null;
   // One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
   // naming every item refused for it.
   const byReason = new Map<string, string[]>();
@@ -412,85 +366,40 @@ function UndoRows({ inline = false, dismissed, refused, onUndo, answers }: UndoP
           </output>
         );
       })}
-      {answers && answerAlerts(answers)}
-      {!holds.length && dismissed === null ? null : (
+      {dismissed === null ? null : (
         <output
           data-captain-undo=""
           {...(inline ? {} : popoverProps)}
-          style={
-            {
-              "--undo-height": `${(holds.length + Number(!!dismissed)) * 56}px`,
-            } as React.CSSProperties
-          }
           className={
             inline
-              ? cn(FOOT_BAR, surface.divider, "flex-col py-1 text-muted-foreground")
+              ? cn(FOOT_BAR, surface.divider, "items-center py-1 text-muted-foreground")
               : cn(
                   FOOT_BAR,
                   surface.edge,
-                  "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 flex-col rounded-lg py-1 text-muted-foreground shadow-md max-h-[35dvh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-                  // When a swipe advances to a tall card, the composer scrolls.
-                  // Follow that offset so the stack stays above the new header.
-                  holds.length > 0 && "[position-anchor:--captain-banner]",
+                  "fixed inset-auto bottom-1/2 left-1/2 m-0 w-max max-w-[min(24rem,100vw-2rem)] -translate-x-1/2 items-center rounded-lg py-1 text-muted-foreground shadow-md",
                   // A tall next ask can push the anchor offscreen. Leave room for
-                  // the scrollable stack and a gap below the safe area.
-                  "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_min(35dvh,var(--undo-height)))] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
+                  // the Undo row and a gap below the safe area.
+                  "supports-[bottom:anchor(top)]:bottom-[clamp(1rem,anchor(--captain-banner_top,50%)_+_0.5rem,100dvh_-_env(safe-area-inset-top,0px)_-_4rem)] supports-[left:anchor(center)]:left-[anchor(--captain-banner_center,50%)]",
                 )
           }
         >
-          {dismissed ? (
-            <UndoEntry label={`Dismissed · ${dismissed.label}`} onUndo={onUndo} />
-          ) : null}
-          {holds.map((hold) => (
-            <UndoEntry
-              key={hold.key}
-              label={receiptLabel(hold, holds)}
-              send={hold.send}
-              onUndo={() => answers?.onUndoHold(hold.key)}
-            />
-          ))}
+          <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={`Dismissed · ${dismissed.label}`}>
+            Dismissed
+            <span className="text-muted-foreground/80"> · {dismissed.label}</span>
+          </span>
+          <BannerButton
+            action
+            className="h-6 shrink-0 whitespace-nowrap px-2 font-medium text-foreground max-sm:min-h-11"
+            title="Undo — put it back on the banner"
+            data-captain-undo-button=""
+            onClick={onUndo}
+          >
+            <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
+            Undo
+          </BannerButton>
         </output>
       )}
     </>
-  );
-}
-
-function UndoEntry({
-  label,
-  onUndo,
-  send,
-}: {
-  label: string;
-  onUndo: () => void;
-  send?: () => void;
-}) {
-  return (
-    <span className="flex min-w-0 shrink-0 items-center gap-1.5">
-      <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1 truncate" title={label}>
-        {label}
-      </span>
-      <BannerButton
-        action
-        className="h-6 shrink-0 whitespace-nowrap px-2 font-medium text-foreground max-sm:min-h-11"
-        title="Undo — put it back on the banner"
-        aria-label={send ? `Undo ${label}` : undefined}
-        data-captain-undo-button=""
-        onClick={onUndo}
-      >
-        <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
-        Undo
-      </BannerButton>
-      {send ? (
-        <BannerButton
-          action
-          aria-label={`Send now: ${label}`}
-          className="shrink-0 whitespace-nowrap text-foreground"
-          onClick={send}
-        >
-          Send now
-        </BannerButton>
-      ) : null}
-    </span>
   );
 }

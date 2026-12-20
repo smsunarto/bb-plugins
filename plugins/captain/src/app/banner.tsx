@@ -101,9 +101,7 @@ import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { Textarea } from "@bb-plugins/ui/textarea";
-import { triageKey, swipeIntent } from "./triage.ts";
-import { useAnswerHolds, clearAnswerFailure } from "./triage-hold.ts";
-import { useTriageSwipe } from "./triage-swipe.ts";
+import { triageKey } from "./triage.ts";
 import {
   activeTaskNoticeItems,
   BannerRetryButton,
@@ -521,7 +519,7 @@ function PlanPreview({
       className={cn(
         DETAIL_BOX,
         open
-          ? "max-h-[12lh] touch-pan-y overflow-y-auto"
+          ? "max-h-[12lh] overflow-y-auto"
           : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
       )}
       // The clamp sits on the Markdown text, not this box, and scroll does not
@@ -878,7 +876,6 @@ type AskCardModel = Omit<ReturnType<typeof useAskCardModel>, "kind"> & {
   item: QueueItem;
   kind: BannerKind;
   full?: boolean;
-  undelivered?: boolean;
 };
 
 function useBannerFocusHandlers(root: HTMLElement | null) {
@@ -1001,8 +998,7 @@ function fixedDeck(model: AskCardModel, multiple: boolean) {
   );
 }
 const CARD_GRID = "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 max-sm:gap-y-1";
-const SCROLL_BODY =
-  "min-h-0 overflow-y-auto touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+const SCROLL_BODY = "min-h-0 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
 type QueueProps = {
   captainId: string;
@@ -1021,15 +1017,7 @@ function useQueue(props: QueueProps) {
     labelOf: title,
     refetch: reads.refetch,
   });
-  const held = useAnswerHolds(
-    captainId,
-    reads.asksError ? undefined : dismissal.shown,
-    dismissal.lastDismissal,
-  );
-  const visible = useMemo(
-    () => dismissal.shown.filter((i) => !held.holds.some((h) => h.key === i.key)),
-    [dismissal.shown, held.holds],
-  );
+  const visible = dismissal.shown;
   const queue = useReviewQueue(
     useMemo(() => prepared.group(visible), [prepared, visible]),
     selected,
@@ -1038,13 +1026,12 @@ function useQueue(props: QueueProps) {
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
   const { frameHandlers, onToggleGone, consumeShortcutEvent, leave } = useBannerFocusHandlers(root);
-  const { index, direction, advance, step, dismiss, undo, undoDismiss, undoHold } = useNavigation(
+  const { index, direction, advance, step, dismiss, undoDismiss } = useNavigation(
     queue,
     root,
     see,
     setSelected,
     dismissal,
-    held,
   );
   const model = useAskCardModel({
     captainId,
@@ -1059,24 +1046,13 @@ function useQueue(props: QueueProps) {
   const undoBar = (
     <UndoBar
       inline={!!deck}
-      answers={{
-        holds: held.holds,
-        onUndoHold: undoHold,
-        failures: held.failures,
-        items: dismissal.shown,
-        onJump: (key, review) => {
-          keepFocusIn(root);
-          held.dismissFailure(key);
-          if (review) setSelected(key);
-        },
-      }}
       key="undo"
       dismissed={dismissal.dismissed}
       refused={dismissal.refused}
       onUndo={undoDismiss}
     />
   );
-  const activeModel = activeCard(item, model, held.failures);
+  const activeModel = activeCard(item, model);
   const hasItem = activeModel !== null;
   const multiple = cards.length > 1;
   const showHeader = !!deck || multiple || reads.laterCount > 0;
@@ -1090,7 +1066,7 @@ function useQueue(props: QueueProps) {
     ...reads,
     ...layoutCache,
     // The Undo bar lasts seconds; a loading placeholder never reserves its row.
-    paused: !!deck || dismissal.showing || !!held.latest,
+    paused: !!deck || dismissal.showing,
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, layoutCache.heightRef);
   const laterChip = <LaterChip captainId={captainId} count={reads.laterCount} />;
@@ -1099,14 +1075,7 @@ function useQueue(props: QueueProps) {
     if (multiple) advance();
     if (item?.kind !== "note") model.skip();
   };
-  const { panel, pill, handlers } = useCardSwipe({
-    model,
-    item,
-    root,
-    advance,
-    skip,
-    held,
-  });
+  const panel = useRef<HTMLDivElement>(null);
   useAdvanceAnimation(item?.key, panel, direction);
 
   useLayoutEffect(() => {
@@ -1136,7 +1105,7 @@ function useQueue(props: QueueProps) {
     triageKey(event, {
       step,
       actions: isStepsAsk(item) ? [] : model.actions,
-      undo: held.latest || dismissal.dismissed ? undo : undefined,
+      undo: dismissal.dismissed ? undoDismiss : undefined,
       exit: deck ? closeDeck : leave,
       ...cardKeys(root, model, item, skip, dismiss),
       ...(deck
@@ -1169,9 +1138,7 @@ function useQueue(props: QueueProps) {
     index,
     step,
     opener,
-    handlers,
     panel,
-    pill,
     onToggleGone,
     dismissal,
     recordAnswer,
@@ -1257,8 +1224,6 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
     index,
     step,
     opener,
-    handlers,
-    pill,
   } = state;
   const { cards } = queue;
 
@@ -1286,10 +1251,6 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       data-testid="captain-needs-you"
       onKeyDown={onKeyDown}
       data-captain-review={captainId}
-      {...handlers}
-      data-no-sidebar-swipe=""
-      data-no-secondary-panel-swipe=""
-      style={{ touchAction: "pan-y", position: "relative" }}
     >
       {showHeader ? (
         <TriageHeader
@@ -1325,12 +1286,6 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
         </div>
       )}
       {renderPanel(state, props, card)}
-      <span
-        hidden
-        ref={pill}
-        data-captain-intent=""
-        className="pointer-events-none absolute top-1/2 max-w-[60%] -translate-y-1/2 truncate rounded-full bg-(--surface-selected) px-2 py-1 font-medium shadow-sm"
-      />
       <div
         data-captain-hints=""
         title={hints}
@@ -1904,7 +1859,7 @@ function AnswerRow({ model }: { model: AskCardModel }) {
   const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending } = model;
   const plan = footerPlan(model);
   if (item.kind === "ask" && (item.answer !== null || pending)) {
-    const status = sendingText(item.answer, model.undelivered);
+    const status = sendingText(item.answer);
     return (
       <output className="col-start-2 block min-w-0 truncate text-muted-foreground" title={status}>
         {status}
@@ -2045,7 +2000,6 @@ export function useItemCommands(
           : { askId, answer: text, ...(feedback === undefined ? {} : { feedback }) },
       );
       if (result.state === "undelivered") setError(result.warnings.join("; "));
-      else clearAnswerFailure(captainId, `ask:${askId}`);
       return true;
     } catch (failure) {
       fail(failure);
@@ -2058,7 +2012,6 @@ export function useItemCommands(
     void op(key).catch(fail);
   };
   return {
-    sendHeldAnswer: resolve.mutate,
     retryWake: (obligationKind: "report" | "routine", obligationId: string) =>
       void retry.mutate({ captainId, obligationKind, obligationId }).catch(fail),
     answer,
@@ -2270,8 +2223,7 @@ function Heading({
 }
 
 /** An ask's status while its answer is on the way to the Captain. */
-export function sendingText(answer: string | null, undelivered = false): string {
-  if (undelivered) return "Answer saved · Not delivered";
+export function sendingText(answer: string | null): string {
   return answer === null
     ? "Sending…"
     : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
@@ -2475,7 +2427,7 @@ function Detail(props: {
           id={id}
           data-detail-box=""
           data-captain-prose=""
-          className={cn(DETAIL_BOX, open ? "max-h-[10lh] touch-pan-y overflow-y-auto" : PREVIEW)}
+          className={cn(DETAIL_BOX, open ? "max-h-[10lh] overflow-y-auto" : PREVIEW)}
           onScroll={(event) => {
             if (!open) revealFocusedDetail(event.currentTarget, () => setOpen(true));
           }}
@@ -2918,60 +2870,6 @@ function cardKeys(
   };
 }
 
-function useCardSwipe({
-  model,
-  item,
-  root,
-  advance,
-  skip,
-  held,
-}: {
-  model: ReturnType<typeof useAskCardModel>;
-  item: QueueItem | undefined;
-  root: HTMLElement | null;
-  advance: () => void;
-  skip: () => void;
-  held: ReturnType<typeof useAnswerHolds>;
-}) {
-  const send = model.sendHeldAnswer;
-  const left = item ? swipeIntent(item, false) : null;
-  const right = item ? swipeIntent(item, true) : null;
-  return useTriageSwipe(
-    item && !model.disabled && model.other === null
-      ? JSON.stringify([item.key, right?.type, right?.label])
-      : "",
-    left?.label ?? "",
-    right?.label ?? "",
-    (positive) => {
-      const intent = positive ? right : left;
-      if (!intent || !item) return;
-      keepFocusIn(root);
-      switch (intent.type) {
-        case "dismiss":
-          model.dismiss();
-          break;
-        case "later":
-          model.later();
-          break;
-        case "skip":
-          skip();
-          break;
-        case "answer":
-          advance();
-          held.hold(
-            {
-              key: item.key,
-              id: intent.id,
-              task: item.task,
-              label: `${intent.receipt} · ${title(item)}`,
-            },
-            () => send({ askId: intent.id, answer: intent.answer }),
-          );
-          break;
-      }
-    },
-  );
-}
 function useAdvanceAnimation(
   key: string | undefined,
   panel: RefObject<HTMLDivElement | null>,
@@ -3002,7 +2900,6 @@ function useNavigation(
   see: ReturnType<typeof useSeeNote>,
   setSelected: (key: string | null) => void,
   dismissal: ReturnType<typeof useDismiss>,
-  held: ReturnType<typeof useAnswerHolds>,
 ) {
   const { cards, item, waiting } = queue;
   // Resolve the destination after grouping: removing a parent ask can
@@ -3045,20 +2942,13 @@ function useNavigation(
     keepFocusIn(root);
     dismissal.dismiss(item);
   };
-  const undoHold = (key: string) => {
-    if (held.cancel(key)) {
-      keepFocusIn(root);
-      setSelected(key);
-    }
-  };
   const undoDismiss = () => {
     keepFocusIn(root);
     const first = dismissal.undo()[0];
     if (!first) return;
     setSelected(first.key);
   };
-  const undo = () => (held.latest ? undoHold(held.latest.key) : undoDismiss());
-  return { index, direction, advance, step, dismiss, undo, undoDismiss, undoHold };
+  return { index, direction, advance, step, dismiss, undoDismiss };
 }
 function TriageHeader({
   control,
@@ -3134,17 +3024,12 @@ function TriageHeader({
     </div>
   );
 }
-function activeCard(
-  item: QueueItem | undefined,
-  model: ReturnType<typeof useAskCardModel>,
-  failures: ReturnType<typeof useAnswerHolds>["failures"],
-) {
+function activeCard(item: QueueItem | undefined, model: ReturnType<typeof useAskCardModel>) {
   return item !== undefined && model.kind !== undefined
     ? {
         ...model,
         item,
         kind: model.kind,
-        undelivered: failures.get(item.key)?.undelivered === true,
       }
     : null;
 }

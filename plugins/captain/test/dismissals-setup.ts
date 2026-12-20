@@ -1,8 +1,6 @@
-// Both Undo queues outlive the pane. Drop pending timers between tests.
+// Dismiss timers outlive the pane. Drop them between tests.
 import { afterEach } from "vitest";
 import { resetDismissals } from "../src/app/banner-dismiss.tsx";
-import { resetAnswerHolds } from "../src/app/triage-hold.ts";
 afterEach(() => {
   resetDismissals();
-  resetAnswerHolds();
 });
