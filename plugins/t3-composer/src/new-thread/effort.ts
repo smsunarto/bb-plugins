@@ -11,7 +11,10 @@ import { applySelection } from "../composer-settings/apply-selection";
 import type { CatalogModel } from "../model-picker/catalog";
 
 export type EffortRequest = RefObject<ComposerSelection | null>;
-export const PopupSeed = createContext<{ request?: EffortRequest } | null>(null);
+export const PopupSeed = createContext<{
+  request?: EffortRequest;
+  onRestore?: (target: ComposerSelection, level: string) => void;
+} | null>(null);
 
 function keyFor({ providerId, model }: ComposerSelection) {
   return providerId && model
@@ -80,6 +83,7 @@ export function usePopupEffort(composer: PluginComposerApi, model: CatalogModel 
       model,
     );
     if (!reasoningLevel || reasoningLevel === composer.selection?.reasoningLevel) return;
+    seed?.onRestore?.(target, reasoningLevel);
     void applySelection(composer, { reasoningLevel });
   });
   useEffect(() => {

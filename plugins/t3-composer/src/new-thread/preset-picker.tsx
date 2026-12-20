@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useState } from "react";
+import { useCallback, useContext, useMemo, useRef, useState } from "react";
 import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -14,24 +14,41 @@ import {
   type Preset,
 } from "./presets";
 
-type ActivePreset = { id: string; selection: ComposerSelection };
+type ActivePreset = {
+  id: string;
+  selection: ComposerSelection;
+  pending?: ComposerSelection | null;
+};
 export function usePresetPicker(disabled: boolean, request: EffortRequest) {
   const { projects, hosts } = useCurrentPlaces();
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
   const items = useMemo(() => readPresets(raw), [raw]);
   const [active, setActive] = useState<ActivePreset | null>(null);
-  const track = useCallback(
-    (selection: ComposerSelection) =>
-      setActive((prev) => {
-        if (!prev) return null;
-        return refusedSettingMessage(prev.selection, selection) ||
-          destinationError(prev.selection, selection)
-          ? null
-          : prev;
-      }),
-    [],
-  );
+  // Match only the automatic change for the request pending at click time.
+  const restored = useRef<{ target: ComposerSelection; level: string } | null>(null);
+  const onRestore = useCallback((target: ComposerSelection, level: string) => {
+    restored.current = { target, level };
+  }, []);
+  const track = useCallback((selection: ComposerSelection) => {
+    const restore = restored.current;
+    setActive((prev) => {
+      if (!prev) return null;
+      const match =
+        restore && prev.pending === restore.target && selection.reasoningLevel === restore.level;
+      const expected = match
+        ? { ...prev.selection, reasoningLevel: restore.level }
+        : prev.selection;
+      // BB can briefly omit the environment while resolving the new project.
+      // Validate the applied destination in choose, then compare concrete updates.
+      if (
+        refusedSettingMessage(expected, selection) ||
+        (selection.environment && destinationError(expected, selection))
+      )
+        return null;
+      return match ? { id: prev.id, selection: expected } : prev;
+    });
+  }, []);
   const selected = active?.id ?? "";
   const composer = useContext(PopupComposer);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +70,7 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
     } else if (request.current) {
       delete selection.reasoningLevel;
     }
+    const pendingEffort = request.current;
     setError(null);
     setPending(true);
     const { applied, error: refusal } = await applySelection(handle, selection);
@@ -62,7 +80,7 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
       setActive(null);
       setError(failure);
     } else if (applied) {
-      setActive({ id: item.id, selection: applied });
+      setActive({ id: item.id, selection: applied, pending: pendingEffort });
     }
     setPending(false);
   }
@@ -100,5 +118,5 @@ export function usePresetPicker(disabled: boolean, request: EffortRequest) {
       )}
     </>
   );
-  return { track, picker };
+  return { track, picker, onRestore };
 }

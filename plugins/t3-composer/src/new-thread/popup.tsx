@@ -54,8 +54,8 @@ export default function Popup({
     close,
   });
   const request = useRef<ComposerSelection | null>(seed.reasoningLevel ? null : seed);
-  const effort = useMemo(() => ({ request }), []);
-  const { track, picker } = usePresetPicker(sending || closing, request);
+  const { track, picker, onRestore } = usePresetPicker(sending || closing, request);
+  const effort = useMemo(() => ({ request, onRestore }), [onRestore]);
   const reduced = usePrefersReducedMotion();
   const scope = usePortalScopeProps();
   function dismiss(open: boolean) {
