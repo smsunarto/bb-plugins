@@ -1424,19 +1424,19 @@ test.each([
   },
 );
 
-test("clearing the final ask while crew is still loading leaves only an empty frame that overview-default hides", async () => {
+test("clearing the final ask while activeTasks is still loading leaves only an empty frame that overview-default hides", async () => {
   const { watchNewTabClicks } = await import("./overview-default.ts");
   const dispose = watchNewTabClicks(document, new AbortController().signal);
-  const crewPromise = A.deferred<{ items: QueueItem[] }>();
+  const tasksPromise = A.deferred<ActiveTasksListing>();
   let currentAsks: QueueItem[] = [decision];
   const { slot } = A.renderCaptainBanner(banner, {
     asks: () => currentAsks,
-    rpc: { crew: () => crewPromise.promise },
+    rpc: { activeTasks: () => tasksPromise.promise },
   });
 
-  // Ask renders while crew is still pending, mounting Queue and setting root.
+  // Ask renders while activeTasks is still pending, mounting Queue and setting root.
   await U.findId(slot, "captain-needs-you");
-  // Deferring the final ask clears items while crew has not resolved yet.
+  // Deferring the final ask clears items while activeTasks has not resolved yet.
   currentAsks = [];
   snoozeWith(U.btn(slot, "Remind me later"), "In 1 hour");
   await waitFor(() => expect(U.queryId(slot, "captain-needs-you")).toBeNull());
@@ -1459,7 +1459,7 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
 
   slot.container.append(...Array.from(hostSection.childNodes));
   hostSection.remove();
-  await act(async () => crewPromise.resolve({ items: [] }));
+  await act(async () => tasksPromise.resolve(EMPTY_TASKS));
   await slot.findByText("All clear");
   dispose();
 });

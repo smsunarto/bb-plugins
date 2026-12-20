@@ -335,7 +335,8 @@ function useBannerReads(captainId: string) {
         }
       : undefined;
   return {
-    loading: asks.data === undefined && asks.error === null,
+    // Any source can supply the saved selection or a higher-priority card.
+    loading: [asks, crew, notes].some((read) => read.data === undefined && read.error === null),
     prepared,
     now,
     stepRequests,
@@ -346,8 +347,6 @@ function useBannerReads(captainId: string) {
       tasksReady: hasTasks || tasksUnmocked,
       notices,
       inProgress,
-      crewReady: crew.data !== undefined,
-      notesReady: notes.data !== undefined || notes.error !== null,
       asksError: asks.error?.message,
       crewError: crew.error?.message,
       notesError: realRpcError(notes.error),
@@ -656,19 +655,9 @@ function renderQueueEmpty(
   focusReturnRef: RefCallback<HTMLElement>,
   later: ReactNode,
 ) {
-  const {
-    tasks,
-    tasksLoading,
-    tasksError,
-    notices,
-    inProgress,
-    crewReady,
-    notesReady,
-    asksError,
-    crewError,
-  } = reads;
+  const { tasks, tasksLoading, tasksError, notices, inProgress, asksError, crewError } = reads;
   if (asksError === undefined && crewError === undefined) {
-    if (!crewReady || !notesReady || tasksLoading) return null;
+    if (tasksLoading) return null;
     if (tasks.length > 0 && tasksError === null) {
       return (
         <InProgressBanner
@@ -821,9 +810,7 @@ function useBannerFocusHandlers(root: HTMLElement | null) {
 }
 
 const isQueueEmptyReady = (r: QueueReads) =>
-  r.asksError !== undefined ||
-  r.crewError !== undefined ||
-  (r.crewReady && r.notesReady && !r.tasksLoading);
+  r.asksError !== undefined || r.crewError !== undefined || !r.tasksLoading;
 
 export function RelatedNotes({
   captainId,

@@ -239,3 +239,29 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
     expect(options).toMatchObject({ duration: 180 });
   }
 });
+
+test.each(["notes", "crew", "asks"] as const)(
+  "reload restores a selected note without flashing another card when %s settles last",
+  async (last) => {
+    const animate = vi.spyOn(HTMLElement.prototype, "animate");
+    window.sessionStorage.setItem("captain.banner.selected." + CAPTAIN, sampleNote.key);
+    const { slot, asks, notes, crew, resolveEmpty } = await mountDeferredAll();
+    await resolveEmpty("activeTasks");
+    const settle = {
+      asks: () => asks.resolve({ items: [decision] }),
+      notes: () => notes.resolve({ items: [sampleNote] }),
+      crew: () => crew.resolve({ items: [] }),
+    };
+    for (const source of ["asks", "crew", "notes"] as const) {
+      if (source === last) continue;
+      await act(async () => {
+        settle[source]();
+        await U.settle(20);
+      });
+      expectBlank(slot);
+    }
+    await act(async () => settle[last]());
+    await slot.findByText("Only note in queue");
+    expect(animate).not.toHaveBeenCalled();
+  },
+);
