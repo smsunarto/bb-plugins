@@ -12,7 +12,7 @@ A brief is the task's description. Every role dispatched on the task reads the s
 
 ## Write it
 
-1. **Before the first dispatch to a project:** run `bb captain repo list --json` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. If the repo reloads or deploys from a local checkout, record `Live checkout: <path>` in `repos/<KEY>.md`. Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).
+1. **Before the first dispatch to a project:** run `bb captain repo list --json` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. If the repo reloads or deploys from a local checkout, record `Live checkout: <path>` in `repos/<bbProjectId>.md` (only bound repos can fall back to `repos/<KEY>.md`). Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).
 2. Copy the template below into `briefs/<slug>.md` in your Drive, the path your Captain rules name.
 3. Fill every section, including the `Target branch:` and `Remote:` lines.
    - Quote the user's request verbatim in the opening, redacting secrets or credentials per `Leave out` and prefixing every quoted line with `> `.
@@ -22,7 +22,7 @@ A brief is the task's description. Every role dispatched on the task reads the s
    - For a state machine or durable workflow, give each risky transition a compact row under `initial state | event | expected durable result | forbidden side effect | check`. Name what must still hold after a restart.
    - **For bug hunts:** use functional or QA wording, phrase known security issues neutrally, and require every repro to go through the real entry path.
 4. Create the task: `bb captain create --project <KEY> --title "<title>" --description-file <Drive>/briefs/<slug>.md`. It prints the new key and lists the task on your Overview.
-5. Dispatch it: `bb captain dispatch <key> --role Implement`. Implement plans its own work before it builds.
+5. Dispatch it: `bb captain dispatch <key> --role Implement`. For another registered checkout use `bb captain dispatch <task> --role Implement --repo <project>` (ID, name or bound team key). Review inherits it. Implement plans its own work before it builds.
    - **If the task is research or design only:** still dispatch Implement, and say "no code" in the brief. Implement then includes its result with `bb captain report <key> --body-file <path> --attach <path>`, with no commit, push or PR. Write done-means you can check from that attachment. When the report arrives, check the attachment, set the task `done` with `bb captain task status <key> done`, and archive the crew thread with `bb thread archive <id>`. Record no review verdict and open no ship ask.
 
 The brief is done when every section is filled and each done-means item names a check.
@@ -55,7 +55,7 @@ Remote: <yes: push the branch and open a draft PR | direct ship: push the branch
 ## Leave out
 
 - The role's contract: dispatch delivers it. Do not restate how to report, commit or review.
-- Rules already in `CREW.md` or `repos/<KEY>.md`.
+- Rules already in `CREW.md` or the checkout’s Drive file.
 - Your own guesses at the cause or the fix, unless you checked them. Mark anything unchecked as a hypothesis.
 - Secrets and credentials. The thread requests them with `bb secret request`.
 

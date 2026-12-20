@@ -5,7 +5,14 @@ import { withCaptainLock } from "../deadline.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
-import { applyLink, isBlocker, planTasksLink, resolveBbProject, type BbProject } from "../repos.ts";
+import {
+  repoPolicy,
+  applyLink,
+  isBlocker,
+  planTasksLink,
+  resolveBbProject,
+  type BbProject,
+} from "../repos.ts";
 import type { Captain } from "../registry.ts";
 import type { Repo } from "../store.ts";
 import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
@@ -162,7 +169,19 @@ export function repoListCommand(deps: CommandDeps) {
           );
         }
         return render(
-          captain.repos.map((r) => repoItem(r, repoKey(r) ? "bound" : "unbound", null)),
+          captain.repos.map((r) => {
+            const item = repoItem(r, repoKey(r) ? "bound" : "unbound", null);
+            const { driveFile } = repoPolicy(
+              deps.drive,
+              deps.registry.driveDir(captain.threadId),
+              r,
+            );
+            return {
+              ...item,
+              detail: item.detail + "  " + driveFile,
+              data: { ...item.data, driveFile },
+            };
+          }),
           input.options.json,
         );
       }),

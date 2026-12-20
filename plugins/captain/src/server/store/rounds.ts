@@ -10,6 +10,7 @@ export type Finding = {
   reopened?: number;
 };
 export type Round = {
+  bbProjectId: string | null;
   captainId: string;
   taskId: string;
   repo: string;
@@ -52,10 +53,10 @@ export function roundsTables(db: Database, native: boolean) {
  rescope_reason TEXT,standalone_baseline TEXT,updated_at INTEGER NOT NULL,
  CHECK ((task_id IS NULL) != (linear_issue_id IS NULL)),
  UNIQUE(captain_id,task_id,repo,version), UNIQUE(captain_id,linear_issue_id,repo,version))`);
-  ensureColumns(db, "review_rounds", ["host_id TEXT"]);
+  ensureColumns(db, "review_rounds", ["host_id TEXT", "bb_project_id TEXT"]);
   function reviewRound(captainId: string, taskId: string, repo?: string): Round | null {
     const row = get<{ data: string }>(
-      `SELECT json_object('repo',repo,'hostId',host_id,'targetRepo',target_repo,'branch',branch,'round',round,'version',version,
+      `SELECT json_object('bbProjectId',bb_project_id,'repo',repo,'hostId',host_id,'targetRepo',target_repo,'branch',branch,'round',round,'version',version,
  'baseRef',base_ref,'baseSha',base_sha,'priorSha',prior_sha,'priorBase',prior_base,'currentSha',current_sha,
  'reviewerThreadId',reviewer_thread_id,'sourceReportCommentId',source_report_comment_id,'sourceReportToken',source_report_token,
  'reportFloor',report_floor,'findings',json(findings_json),'dispositions',json(dispositions_json),
@@ -72,11 +73,12 @@ export function roundsTables(db: Database, native: boolean) {
       const next = { ...r, version: r.version + 1, updatedAt: now };
       // Append only. The unique version rejects concurrent edits based on the same snapshot.
       run(
-        `INSERT INTO review_rounds(captain_id,${idColumn},repo,host_id,target_repo,branch,round,version,base_ref,base_sha,prior_sha,prior_base,current_sha,
+        `INSERT INTO review_rounds(bb_project_id,captain_id,${idColumn},repo,host_id,target_repo,branch,round,version,base_ref,base_sha,prior_sha,prior_base,current_sha,
  reviewer_thread_id,source_report_comment_id,source_report_token,report_floor,findings_json,dispositions_json,accepted_decisions_json,
  fixture_refs_json,check_evidence_json,final_round,rescope_reason,standalone_baseline,updated_at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
+          r.bbProjectId,
           r.captainId,
           r.taskId,
           r.repo,

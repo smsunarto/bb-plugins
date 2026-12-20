@@ -43,6 +43,7 @@ import {
 export const ADOPT_TASKS_PER_REPO = 100;
 
 export type AdoptFlags = {
+  bbProjectId?: string;
   baseline?: string;
   created?: boolean;
   issue?: string | undefined;
@@ -310,6 +311,7 @@ async function attachAndRecordAdoption(
   task: TasksTask,
   role: Role,
   threadId: string,
+  bbProjectId: string,
   moveFrom?: string,
 ): Promise<{ item: Item; notes: string[] } | null> {
   const fail = (detail: string, fix: string) => ({
@@ -343,6 +345,7 @@ async function attachAndRecordAdoption(
     if (deps.store.native && moveFrom)
       deps.store.retireMovedBindings(threadId, moveFrom, task.id, deps.now());
     const attachedAt = bindCrewIssue(deps, {
+      bbProjectId,
       threadId,
       task,
       captainId: captain.threadId,
@@ -432,19 +435,29 @@ async function adoptedReview(
   const repo = findCaptainRepo(captain, task.key, task.projectId);
   if (
     !repo ||
-    thread.projectId !== repo.bbProjectId ||
-    (env.projectId && env.projectId !== repo.bbProjectId)
+    !captain.repos.some((r) => r.bbProjectId === thread.projectId) ||
+    env.projectId !== thread.projectId
   )
     refuseWith(
       "Review checkout project mismatch",
-      "choose a thread and checkout from the task's project",
+      "choose a thread and checkout in the same registered project",
     );
   if (!env.branchName || (flags.baseBranch && flags.baseBranch !== env.branchName))
     refuseWith(
       "Review checkout branch missing or mismatched",
       "choose a checkout on the task branch",
     );
-  return dispatchRound(deps, captain, task, env.branchName, flags.baseline ?? null, [], env.hostId);
+  return dispatchRound(
+    deps,
+    captain,
+    task,
+    env.branchName,
+    flags.baseline ?? null,
+    [],
+    env.hostId,
+    undefined,
+    thread.projectId,
+  );
 }
 
 async function deliverAdoptionContract(
@@ -501,6 +514,8 @@ async function adopt(
     flags.moveFrom,
   );
   if (blockers.length > 0) throw new Refusal(blockers);
+  if (flags.bbProjectId && flags.bbProjectId !== thread.projectId)
+    refuseWith("Checkout project mismatch", "use the adopted thread project");
   // Check before a move can detach the source or change parent or metadata.
   if (role === "review" && (await hasReviewHistory(deps, captain, crew, task, threadId)))
     refuseWith(
@@ -540,7 +555,15 @@ async function adopt(
       parentNotifications: "stuck",
     });
   }
-  const failed = await attachAndRecordAdoption(deps, captain, task, role, threadId, source);
+  const failed = await attachAndRecordAdoption(
+    deps,
+    captain,
+    task,
+    role,
+    threadId,
+    thread.projectId,
+    source,
+  );
   if (failed !== null) return failed;
   if (round) attachReviewer(deps, round, threadId);
   const notes: string[] = [];

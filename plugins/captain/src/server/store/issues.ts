@@ -11,6 +11,7 @@ export type IssueThreadSource = "dispatch" | "tasks" | "backfill";
 
 /** One crew thread's binding to one tracker task. */
 export type IssueThread = {
+  bbProjectId?: string | null;
   threadId: string;
   taskId: string;
   taskKey: string;
@@ -146,6 +147,7 @@ const issueThreadValues = (b: IssueThread) => [
   b.source,
   b.attachedAt,
   b.updatedAt,
+  b.bbProjectId ?? null,
 ];
 
 function evidenceFailures(raw: string | null | undefined): Record<string, string> {
@@ -405,11 +407,11 @@ export function issuesTables(db: Database, native = false) {
     )
   )
     throw new Error("Drain pending legacy crew reports in v1 before enabling native Tasks");
-  const threadCols = `thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
+  const threadCols = `bb_project_id AS bbProjectId,thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
     captain_id AS captainId, role, rung, preset_name AS presetName, live_status AS liveStatus,
     source, attached_at AS attachedAt, updated_at AS updatedAt`;
   const threadInsert = `INSERT INTO issue_threads (thread_id, ${idColumn}, ${keyColumn}, captain_id,
-    role, rung, preset_name, live_status, source, attached_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    role, rung, preset_name, live_status, source, attached_at, updated_at,bb_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   const verdictCols = `${idColumn} AS taskId, ${keyColumn} AS taskKey, field, value, head, written_at AS writtenAt`;
   const threadsOfStmt = db.prepare<[string], RawIssueThread>(
     `SELECT ${threadCols} FROM issue_threads WHERE ${idColumn} IS NOT NULL AND thread_id ${IN_IDS} ORDER BY thread_id, attached_at, rowid`,
@@ -432,7 +434,7 @@ export function issuesTables(db: Database, native = false) {
     bindIssueThread: (binding: IssueThread): void => {
       run(
         `${threadInsert} ON CONFLICT (thread_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO UPDATE SET ${keyColumn} = excluded.${keyColumn},
-           captain_id = excluded.captain_id, role = excluded.role, rung = excluded.rung,
+           bb_project_id=COALESCE(excluded.bb_project_id,issue_threads.bb_project_id), captain_id = excluded.captain_id, role = excluded.role, rung = excluded.rung,
            preset_name = excluded.preset_name, live_status = excluded.live_status, updated_at = excluded.updated_at`,
         issueThreadValues(binding),
       );

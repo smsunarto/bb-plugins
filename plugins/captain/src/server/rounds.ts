@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { join } from "node:path";
+import { repoPolicy } from "./repos.ts";
 import { FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { findCaptainRepo, taskPrefix, readCrew, memoOnce } from "./crew.ts";
+import { findCaptainRepo, readCrew, memoOnce } from "./crew.ts";
 import { refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { readReport } from "./report-files.ts";
@@ -127,9 +127,13 @@ async function resolveScope(
   branch: string,
   baseline: string | null,
   hostId: string | null,
+  bbProjectId: string | null,
   reads = scopeReads(deps, captain),
 ) {
-  const project = findCaptainRepo(captain, task.key, task.projectId);
+  const project =
+    bbProjectId !== null
+      ? captain.repos.find((r) => r.bbProjectId === bbProjectId)
+      : findCaptainRepo(captain, task.key, task.projectId);
   if (!project || !isSafeRef(branch)) return fail("missing project or invalid review branch");
   const briefTarget = parseBriefTargetBranch(task.description);
 
@@ -141,12 +145,11 @@ async function resolveScope(
       repoInfo: undefined,
     };
   const dir = deps.registry.driveDir(captain.threadId);
-  const repos = parseRepoLinesFromDrive(
-    dir ? deps.drive.read(join(dir, "repos", taskPrefix(task.key) + ".md")) : null,
-  );
+  const { body, driveFile } = repoPolicy(deps.drive, dir, project);
+  const repos = parseRepoLinesFromDrive(body);
   const repo = repos[0];
   if (repos.length !== 1 || !repo)
-    return fail("expected one Repo: owner/repo in the Captain Drive");
+    return fail("expected one Repo: owner/repo in the Captain Drive " + driveFile);
   const provider = deps.ship.provider;
   const signal = AbortSignal.timeout(20000);
   const info = await reads.repo(repo, signal);
@@ -235,14 +238,16 @@ export async function dispatchRound(
   fixtures: readonly string[],
   hostId: string | null,
   restart?: string,
+  projectId?: string,
 ): Promise<Round> {
   const old = deps.store.reviewRound(captain.threadId, task.id);
+  const bbProjectId = roundProject(captain, task, old, projectId);
   if (restart) {
     if (!old || old.reviewerThreadId !== restart)
       return fail("missing round or superseded reviewer");
     if (isLocalReview(task) && old.hostId !== hostId)
       fail("Remote: none requires the Review checkout to run on the server host");
-    return { ...old, hostId };
+    return { ...old, hostId, bbProjectId };
   }
   if (old?.finalRound) refuseWith("final round cannot advance", "bb captain ask");
   const briefTarget = parseBriefTargetBranch(task.description);
@@ -254,15 +259,17 @@ export async function dispatchRound(
     branch,
     baseline ?? old?.standaloneBaseline ?? null,
     hostId,
+    bbProjectId,
   );
   if (old) {
     checkBase(old, scope, task.key);
     if (old.currentSha !== scope.currentSha || old.branch !== branch)
       return fail("review head changed, use round rescope or tell");
-    return { ...old, hostId };
+    return { ...old, hostId, bbProjectId };
   }
   return {
     ...scope,
+    bbProjectId,
     hostId,
     captainId: captain.threadId,
     taskId: task.id,
@@ -359,6 +366,7 @@ export async function advanceRound(
     round.branch,
     round.standaloneBaseline,
     round.hostId,
+    round.bbProjectId,
     reads,
   );
   if (scope.repo !== round.repo || scope.targetRepo !== round.targetRepo) fail("mismatched repo");
@@ -466,6 +474,7 @@ export async function verifyRound(
     saved.branch,
     saved.standaloneBaseline,
     saved.hostId,
+    saved.bbProjectId,
   );
   const round = await stagePromotion(deps, saved, scope, passed ? projectId : undefined);
   const promoting = round.repo !== saved.repo;
@@ -488,7 +497,7 @@ export async function verifyRound(
 
   if (passed) requirePassEvidence(round);
   const classified = repoInfo
-    ? await deps.ship.verifyTarget(deps, captain, task, head, repoInfo)
+    ? await deps.ship.verifyTarget(deps, captain, task, head, repoInfo, projectId)
     : undefined;
   if (classified) checkTarget(round, task, classified);
   return {
@@ -532,4 +541,15 @@ async function verifyLiveTips(
       return fail("review PR closed or missing");
     checkTarget(round, task, { ...target, pr, targetBranch: pr.baseBranch });
   }
+}
+
+function roundProject(captain: Captain, task: TasksTask, old: Round | null, projectId?: string) {
+  const bbProjectId =
+    projectId ??
+    old?.bbProjectId ??
+    findCaptainRepo(captain, task.key, task.projectId)?.bbProjectId ??
+    null;
+  if (old?.bbProjectId && old.bbProjectId !== bbProjectId)
+    fail("mismatched review checkout project");
+  return bbProjectId;
 }

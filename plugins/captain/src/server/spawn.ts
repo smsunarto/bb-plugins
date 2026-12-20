@@ -76,6 +76,7 @@ type SeedOptions = {
 
 export type SeedPromptInput = SeedOptions & {
   task: Pick<TasksTask, "key" | "title" | "description">;
+  bbProjectId?: string;
   project: Pick<TasksProject, "name" | "linkedBbProjectId" | "native">;
   subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[];
   attachments: readonly TasksAttachment[];
@@ -105,8 +106,8 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     [
       "Project context",
       input.project.native
-        ? `- Linear team: ${taskPrefix(input.task.key)}\n- bb project: ${input.project.native.repo.bbProjectId}`
-        : `- Name: ${input.project.name}\n- Linked bb project: ${input.project.linkedBbProjectId ?? "Not linked"}`,
+        ? `- Linear team: ${taskPrefix(input.task.key)}\n- bb project: ${input.bbProjectId ?? input.project.native.repo.bbProjectId}`
+        : `- Name: ${input.project.name}\n- Linked bb project: ${input.bbProjectId ?? input.project.linkedBbProjectId ?? "Not linked"}`,
     ],
     ["Sub-tasks", joinOrNone(input.subtasks, (s) => `- ${s.key} · ${s.title} (${s.status})`)],
     [
@@ -339,7 +340,22 @@ async function mapSpawnTargetError(
 }
 
 /** Per-task guard: runs on one task wait for each other; different tasks run in parallel. */
-export const createTaskGuard = () => createKeyedLock();
+export function createTaskGuard() {
+  const lock = createKeyedLock();
+  // A free lock can still have run work since dispatch read crew. Track completions
+  // even on failure (a lost spawn reply can leave a thread). One counter avoids
+  // retaining task IDs. Unrelated completions only cause an extra validation.
+  let revision = 0;
+  const guard: typeof lock = (key, work) =>
+    lock(key, async (waited) => {
+      try {
+        return await work(waited);
+      } finally {
+        revision++;
+      }
+    });
+  return Object.assign(guard, { revision: () => revision });
+}
 
 export type OwnedProjectResult =
   | { ok: true; project: TasksProject; linkedBbProjectId: string }
@@ -404,6 +420,15 @@ function verifyOwnedProject(
   return result;
 }
 
+function executionRepo(captain: Captain, id: string) {
+  const repo = captain.repos.find((r) => r.bbProjectId === id);
+  if (!repo)
+    throw new SpawnError(
+      "spawn_failed",
+      "Unregistered checkout project " + id + " (check bb captain repo list)",
+    );
+  return repo;
+}
 function requireCaptainRepo(captain: Captain, taskKey: string, projectId?: string): Repo {
   const repo = findCaptainRepo(captain, taskKey, projectId);
   if (!repo) throw new SpawnError("spawn_failed", `${taskKey} is not in this Captain's repos`);
@@ -486,7 +511,12 @@ export async function applyPushLevel(
 }
 
 /** Who a crew attach binds, as `issue_threads` records it. */
-export type CrewBinding = { captainId: string; role: Role; rung: number | null };
+export type CrewBinding = {
+  bbProjectId?: string;
+  captainId: string;
+  role: Role;
+  rung: number | null;
+};
 
 /** Record one thread's binding to its task in Captain's `issue_threads`. */
 export function bindCrewIssue(
@@ -503,6 +533,7 @@ export function bindCrewIssue(
   const attachedAt = input.attachedAt ?? now;
   deps.issues.bind({
     threadId: input.threadId,
+    bbProjectId: input.bbProjectId,
     taskId: input.task.id,
     taskKey: input.task.key,
     captainId: input.captainId,
@@ -709,8 +740,8 @@ export async function reconcileCrewMember(
     : undefined;
   if (deps.store.native && !nativeTask)
     throw new SpawnError("task_not_found", "Missing native issue");
-  const repo = requireCaptainRepo(captain, meta.taskKey, nativeTask?.projectId);
-  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, repo.bbProjectId) };
+  const teamRepo = requireCaptainRepo(captain, meta.taskKey, nativeTask?.projectId);
+  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
@@ -725,9 +756,14 @@ export async function reconcileCrewMember(
   ]);
   signal?.throwIfAborted();
   if (task === null) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
-  verifyOwnedProject(repo, task, projects);
+  verifyOwnedProject(teamRepo, task, projects);
 
-  const binding = { captainId: captain.threadId, role: meta.role, rung: meta.rung };
+  const binding = {
+    bbProjectId: executionRepo(captain, thread.projectId).bbProjectId,
+    captainId: captain.threadId,
+    role: meta.role,
+    rung: meta.rung,
+  };
   if (attachedRow !== undefined) {
     const wroteRole = recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
     // Tasks already holds the attachment; Captain's binding names who it is for.
@@ -816,6 +852,7 @@ export async function spawnCrew(
   deps: SpawnDeps,
   captain: Captain,
   start: {
+    bbProjectId?: string;
     taskId: string;
     baseline?: string;
     taskKey: string;
@@ -841,14 +878,15 @@ export async function spawnCrew(
 ): Promise<{ threadId: string; notes: string[] }> {
   const { signal } = start;
   signal?.throwIfAborted();
-  const repo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
-  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, repo.bbProjectId) };
+  const teamRepo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
+  const { bbProjectId } = executionRepo(captain, start.bbProjectId ?? teamRepo.bbProjectId);
+  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);
   try {
     const [contextResult, envResult] = await Promise.allSettled([
-      readSpawnContext(deps, repo, {
+      readSpawnContext(deps, teamRepo, {
         role: start.role,
         neutralAttachmentIds: start.neutralAttachmentIds,
         taskId: start.taskId,
@@ -858,7 +896,7 @@ export async function spawnCrew(
       presetSpawnEnvironment(
         deps.bb,
         start.defaults,
-        repo.bbProjectId,
+        bbProjectId,
         start.baseBranch,
         start.cache,
         signal,
@@ -880,13 +918,14 @@ export async function spawnCrew(
             reviewFixtures(context.attachments, start.neutralAttachmentIds).map((a) => a.id),
             environment.type === "host" ? (environment.hostId ?? null) : null,
             start.restarts,
+            bbProjectId,
           )
         : null;
     signal?.throwIfAborted();
     const thread = await withDeadline(
       () =>
         deps.bb.sdk.threads.spawn({
-          projectId: context.linkedBbProjectId,
+          projectId: bbProjectId,
           environment,
           parentThreadId: captain.threadId,
           parentNotifications: "stuck",
@@ -899,6 +938,7 @@ export async function spawnCrew(
           title: crewThreadTitle(context.task),
           prompt: buildSeedPrompt({
             ...context,
+            bbProjectId,
             role: start.role,
             neutralAttachmentIds: start.neutralAttachmentIds,
             baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
@@ -941,7 +981,7 @@ export async function spawnCrew(
       context.task,
       thread.id,
       rungPresetName(start.role, start.rung),
-      { captainId: captain.threadId, role: start.role, rung: start.rung },
+      { bbProjectId, captainId: captain.threadId, role: start.role, rung: start.rung },
       signal,
     );
     signal?.throwIfAborted();
