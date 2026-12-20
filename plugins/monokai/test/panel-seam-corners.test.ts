@@ -278,6 +278,26 @@ for (const [name, host] of Object.entries(HOSTS)) {
   });
 }
 
+test("matches both thread seam radii to the framed inset radius", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(panelPage(HOSTS["single thread"]));
+    const { inset, top, bottom } = await page.evaluate(() => {
+      const inset = getComputedStyle(document.querySelector('[data-sidebar="inset"]')!);
+      const seam = getComputedStyle(document.querySelector("[data-resize-handle]")!, "::before");
+      return {
+        inset: inset.getPropertyValue("--monokai-page-radius").trim(),
+        top: seam.borderTopRightRadius,
+        bottom: seam.borderBottomRightRadius,
+      };
+    });
+    expect(top).toBe(inset);
+    expect(bottom).toBe(inset);
+  } finally {
+    await page.close();
+  }
+});
+
 test("leaves no vertical stripe at a half-pixel thread seam", async () => {
   const seam = SEAM + 0.5;
   const { colours, frame, ground } = await samplePixels(
