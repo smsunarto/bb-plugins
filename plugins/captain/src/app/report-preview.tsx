@@ -70,20 +70,22 @@ type Tile =
 const previews = new Map<string, string>();
 const cacheKey = (captainId: string, ref: FileRef) => `${captainId}:${ref.token}:${ref.id}`;
 type Subscriber = {
-  load: (signal: AbortSignal) => Promise<string>;
+  load: (job: Job) => Promise<string>;
   receive: (src?: string) => void;
 };
-type Job = { controller: AbortController; subscribers: Set<Subscriber> };
+type Job = { downloading: boolean; controller: AbortController; subscribers: Set<Subscriber> };
 // Map insertion order is the queue. A slot belongs to a file, not to a grid.
 const jobs = new Map<string, Job>();
 const running = new Set<Job>();
 
 function settle(key: string, job: Job, src?: string) {
-  if (jobs.get(key) !== job) return;
-  jobs.delete(key);
-  running.delete(job);
-  for (const subscriber of job.subscribers) subscriber.receive(src);
-  job.subscribers.clear();
+  // A reset or an aborted local download already freed its slot.
+  if (!running.delete(job)) return;
+  if (jobs.get(key) === job) {
+    jobs.delete(key);
+    for (const subscriber of job.subscribers) subscriber.receive(src);
+    job.subscribers.clear();
+  }
   pump();
 }
 
@@ -93,7 +95,7 @@ function pump() {
     if (running.has(job)) continue;
     running.add(job);
     const subscriber = job.subscribers.values().next().value!;
-    void subscriber.load(job.controller.signal).then(
+    void subscriber.load(job).then(
       (src) => settle(key, job, src),
       () => settle(key, job),
     );
@@ -102,6 +104,7 @@ function pump() {
 
 function subscribe(key: string, subscriber: Subscriber) {
   const job = jobs.get(key) ?? {
+    downloading: false,
     controller: new AbortController(),
     subscribers: new Set<Subscriber>(),
   };
@@ -112,7 +115,8 @@ function subscribe(key: string, subscriber: Subscriber) {
   return () => {
     if (!job.subscribers.delete(subscriber) || job.subscribers.size) return;
     jobs.delete(key);
-    running.delete(job);
+    // The SDK mutation cannot be aborted. Count it until settle, even after navigation.
+    if (job.downloading) running.delete(job);
     job.controller.abort();
     // Let the rest of this unmount drop queued files before filling the slot.
     queueMicrotask(pump);
@@ -133,8 +137,9 @@ async function loadPreview(
   request: ReturnType<typeof useCaptainMutation<"reportPreview">>,
   captainId: string,
   ref: FileRef,
-  signal: AbortSignal,
+  job: Job,
 ) {
+  const { signal } = job.controller;
   const { size, mime, base64 } = await request.mutate({ captainId, ...ref });
   signal.throwIfAborted();
   if (
@@ -144,9 +149,9 @@ async function loadPreview(
     !/^image\/(png|jpeg|webp|gif)$/u.test(mime)
   )
     throw new Error();
-  return base64 === null
-    ? localImage(ref.id, mime, size, signal)
-    : "data:" + mime + ";base64," + base64;
+  if (base64 !== null) return "data:" + mime + ";base64," + base64;
+  job.downloading = true;
+  return localImage(ref.id, mime, size, signal);
 }
 
 const TILE = "size-16 shrink-0 overflow-hidden rounded-md border bg-muted";
@@ -194,7 +199,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     const attempt = Symbol();
     attempts.current[i] = attempt;
     subscriptions.current[i] = subscribe(cacheKey(captainId, ref), {
-      load: (signal) => loadPreview(request, captainId, ref, signal),
+      load: (job) => loadPreview(request, captainId, ref, job),
       receive(src) {
         if (src) update(i, { state: "decoding", attempt, src });
         else finish(i, attempt);

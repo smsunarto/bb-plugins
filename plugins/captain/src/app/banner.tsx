@@ -39,6 +39,7 @@ import {
   deliveryLabel,
   type AskItem,
   type BlockedItem,
+  type NoteItem,
   type QueueItem,
 } from "../contract/queue.ts";
 import {
@@ -813,19 +814,27 @@ function useBannerFocusHandlers(root: HTMLElement | null) {
 const isQueueEmptyReady = (r: QueueReads) =>
   r.asksError !== undefined || r.crewError !== undefined || !r.tasksLoading;
 
-export function RelatedNotes({
-  captainId,
-  item,
-  dismiss,
-}: {
+type RelatedNotesProps = {
   captainId: string;
   item: QueueItem;
   dismiss: (note: QueueItem) => void;
-}) {
+};
+
+export function RelatedNotes(props: RelatedNotesProps) {
+  const notes = props.item.related;
+  if (!notes?.length) return null;
+  // The open state must live exactly as long as the native disclosure, including Dismiss/Undo.
+  return <RelatedNotesDisclosure key={props.item.key} {...props} notes={notes} />;
+}
+
+function RelatedNotesDisclosure({
+  captainId,
+  item,
+  dismiss,
+  notes,
+}: RelatedNotesProps & { notes: NoteItem[] }) {
   const see = useSeeNote(captainId);
   const [open, setOpen] = useState(false);
-  const notes = item.related;
-  if (!notes?.length) return null;
   return (
     <details
       className="col-span-full min-w-0 text-xs"
@@ -1220,12 +1229,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           />
           {!showHeader && opener}
         </div>
-        <RelatedNotes
-          key={card.item.key}
-          captainId={captainId}
-          item={card.item}
-          dismiss={dismissal.dismiss}
-        />
+        <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
         <QueueBody model={card} onToggleGone={onToggleGone} />
         {card.item.kind === "note" && (
           <ReportPreview captainId={captainId} evidence={card.item.evidence} />

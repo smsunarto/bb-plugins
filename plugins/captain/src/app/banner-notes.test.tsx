@@ -565,3 +565,106 @@ test("only the last subscriber aborts downloads and releases slots for waiting g
   expect(signals.every((signal) => signal.aborted)).toBe(true);
   expect(waiting.inputsOf("reportPreview")).toHaveLength(3);
 });
+test.each([false, true])("adjacent undo with cached image %s", async (ready) => {
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [{ ...answer, task: "BBP-12", evidence: [{ token: "pending", id: "file" }] }],
+    rpc: { ...A.previewRpc, reportPreview: () => (ready ? A.previewImage : new Promise(() => {})) },
+  });
+  const summary = await slot.findByText(/related note/u);
+  fireEvent.click(summary);
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
+  if (ready) fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
+  const dismiss = Array.from(summary.closest("details")!.querySelectorAll("button")).find(
+    (b) => b.textContent === "Dismiss",
+  )!;
+  fireEvent.click(dismiss);
+  await waitFor(() => expect(slot.queryByText(/related note/u)).toBeNull());
+  fireEvent.click(document.querySelector("[data-captain-undo-button]")!);
+  const restored = await slot.findByText(/related note/u);
+  await U.settle(40);
+  expect(restored.closest("details")!.open).toBe(false);
+  expect(inputsOf("reportPreview")).toHaveLength(1);
+  expect(restored.closest("details")!.querySelector("img")).toBeNull();
+  fireEvent.click(restored);
+  if (ready) await slot.findByAltText("Report evidence 1 of 1");
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(ready ? 1 : 2));
+});
+test.each([true, false])("adjacent switch with initial settled %s", async (settled) => {
+  const pending = A.deferred<typeof A.previewImage>();
+  let outstanding = 0;
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    notes: [
+      { ...answer, task: "BBP-12", evidence: files("a") },
+      { ...result, task: "BBP-99", evidence: files("b") },
+    ],
+    rpc: {
+      ...A.previewRpc,
+      reportPreview: async () => {
+        outstanding++;
+        try {
+          return await pending.promise;
+        } finally {
+          outstanding--;
+        }
+      },
+    },
+  });
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
+  if (settled) {
+    pending.resolve(A.previewImage);
+    await U.settle(40);
+  }
+  U.clickBtn(slot, "Next item");
+  await U.settle(40);
+  expect(outstanding).toBeLessThanOrEqual(3);
+  pending.resolve(A.previewImage);
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(6));
+});
+
+test("abandoned RPCs release one slot per settlement without updating the new card", async () => {
+  const pending = Array.from({ length: 6 }, () => A.deferred<typeof A.previewImage>());
+  let next = 0;
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    notes: [
+      { ...answer, task: "BBP-12", evidence: files("a") },
+      { ...result, task: "BBP-99", evidence: files("b") },
+    ],
+    rpc: { ...A.previewRpc, reportPreview: () => pending[next++]!.promise },
+  });
+  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
+  U.clickBtn(slot, "Next item");
+  await U.settle(40);
+  expect(inputsOf("reportPreview")).toHaveLength(3);
+  for (const i of [0, 1, 2]) {
+    if (i === 1) pending[i]!.reject(new Error("offline"));
+    else pending[i]!.resolve(A.previewImage);
+    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(4 + i));
+    expect(slot.queryByAltText(/^Report evidence/u)).toBeNull();
+    expect(inputsOf("reportPreviewResult")).toEqual([]);
+  }
+  pending.slice(3).forEach((request) => request.resolve(A.previewImage));
+  await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(3));
+});
+
+test("cache reset isolates a fresh queue from abandoned RPCs with the same keys", async () => {
+  const mount = (pending: Promise<typeof A.previewImage>) =>
+    A.renderCaptainBanner(banner, {
+      notes: [{ ...result, evidence: files("reset", 4) }],
+      rpc: { ...A.previewRpc, reportPreview: () => pending },
+    });
+  const old = A.deferred<typeof A.previewImage>();
+  const first = mount(old.promise);
+  await waitFor(() => expect(first.inputsOf("reportPreview")).toHaveLength(3));
+  first.slot.unmount();
+  clearPreviewCache();
+  const fresh = A.deferred<typeof A.previewImage>();
+  const second = mount(fresh.promise);
+  await waitFor(() => expect(second.inputsOf("reportPreview")).toHaveLength(3));
+  old.resolve(A.previewImage);
+  await U.settle(40);
+  expect(second.inputsOf("reportPreview")).toHaveLength(3);
+  expect(second.slot.queryByAltText(/^Report evidence/u)).toBeNull();
+  fresh.resolve(A.previewImage);
+  await waitFor(() => expect(second.slot.getAllByAltText(/^Report evidence/u)).toHaveLength(4));
+});
