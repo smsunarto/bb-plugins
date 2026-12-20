@@ -833,6 +833,18 @@ function Question({
   );
 }
 
+/** In a narrow row the label reserves the button width while progress replaces it. */
+function ActionLabel({ pending, icon, label }: { pending: boolean; icon: string; label: string }) {
+  return (
+    <>
+      <span className={pending ? "inline-flex @max-sm:absolute" : "hidden @sm:inline-flex"}>
+        <Pending pending={pending} icon={icon} />
+      </span>
+      <span className={pending ? "@max-sm:invisible" : undefined}>{label}</span>
+    </>
+  );
+}
+
 function ActionRow({
   branch,
   available,
@@ -864,7 +876,7 @@ function ActionRow({
   const hasLeadActions = available.push !== "none" || available.land;
   return (
     // Keep prAction as a sibling so its own ReasonHint is never nested inside another ReasonHint.
-    <div className="flex min-w-0 items-center gap-1 @sm:gap-2 @max-sm:[&_button]:px-1.5 @max-sm:[&_button:not([data-host-bound=branch-menu])_svg]:hidden">
+    <div className="flex min-w-0 items-center gap-1 @sm:gap-2 @max-sm:[&_button]:px-1.5 @max-sm:[&_button]:gap-1">
       {hasLeadActions ? (
         <ReasonHint reason={blocked} className="flex shrink-0 items-center gap-1 @sm:gap-2">
           {available.push === "none" ? null : (
@@ -872,13 +884,13 @@ function ActionRow({
               size="sm"
               variant="outline"
               disabled={busy}
-              className={COARSE_TARGET_CLASS}
+              className={cx("relative", COARSE_TARGET_CLASS)}
+              aria-busy={running === "push"}
               data-host-bound="push"
               aria-label={`${pushLabel} ${branch.name}`}
               onClick={() => onPush(force)}
             >
-              <Pending pending={running === "push"} icon="ArrowUp" />
-              {pushLabel}
+              <ActionLabel pending={running === "push"} icon="ArrowUp" label={pushLabel} />
             </CompactButton>
           )}
           {available.land ? (
@@ -886,14 +898,14 @@ function ActionRow({
               size="sm"
               variant="outline"
               disabled={busy}
-              className={COARSE_TARGET_CLASS}
+              className={cx("relative", COARSE_TARGET_CLASS)}
+              aria-busy={running === "land"}
               data-host-bound="land"
               title="Land"
               aria-label={`Land ${branch.name}`}
               onClick={onLand}
             >
-              <Pending pending={running === "land"} icon="GitMerge" />
-              Land
+              <ActionLabel pending={running === "land"} icon="GitMerge" label="Land" />
             </CompactButton>
           ) : null}
         </ReasonHint>

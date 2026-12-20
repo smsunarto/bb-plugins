@@ -230,6 +230,9 @@ test("offline keeps the last read and says which host is not answering", async (
     "studio-mac is not answering",
   );
   expect(slot.getByText("Route gh through the checkout host")).toBeTruthy();
+  const metadata = slot.getByTestId("sc-local-line");
+  expect(metadata.querySelector("[title='scott/route-gh']")).toBeTruthy();
+  expect(metadata.contains(slot.getByTestId("sc-read-state"))).toBe(false);
   expect(slot.getByTestId("sc-read-state").textContent).toBe("Read 12 min ago");
 });
 
@@ -580,6 +583,32 @@ test("the header’s pull request number opens its review beside the thread, not
   expect(slot.inspection.experimental_panelCalls).toMatchObject([
     { method: "openTab", options: { params: { pr: "smsunarto/bb-plugins#482" } } },
   ]);
+});
+
+test.each([0, 1])("open PR reserves the status row with %i checks pending", async (pending) => {
+  const row = stacked();
+  if (row.state !== "checkout" || !row.forge.read?.value) throw new Error("fixture");
+  row.forge.read.value = {
+    ...row.forge.read.value,
+    isDraft: false,
+    mergeable: "mergeable",
+    reviewDecision: null,
+    checks: { failed: 0, passed: 0, pending },
+  };
+  const { slot } = renderRow(row);
+  const status = await slot.findByTestId("sc-status-row");
+  expect(status.textContent).toBe(pending ? "1 check running" : "");
+});
+
+test("Push exposes progress until the write settles", async () => {
+  const answer = deferred<{ status: "done" }>();
+  const { slot } = renderRow(stacked(), { vcsAction: () => answer.promise });
+  const push = await slot.findByRole("button", { name: "Push scott/forge-host" });
+  fireEvent.click(push);
+  await waitFor(() => expect(push.getAttribute("aria-busy")).toBe("true"));
+  expect(push.hasAttribute("disabled")).toBe(true);
+  await act(async () => answer.resolve({ status: "done" }));
+  await waitFor(() => expect(push.getAttribute("aria-busy")).toBe("false"));
 });
 
 test("Push names the head and target the reader saw", async () => {

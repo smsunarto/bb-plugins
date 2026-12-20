@@ -772,21 +772,19 @@ function headerNote(
   return notes.length > 0 ? notes.join(" · ") : null;
 }
 
-/** Under the title: the branch (when the title is the pull request's), counts, size, and read state. */
+/** Under the title: the branch (when the title is the pull request's), counts and size. */
 function LocalLine({
   threadId,
   name,
   pr,
   branch,
   uncommitted,
-  readState,
 }: {
   threadId: string;
   name: string | null;
   pr: ForgeValue | undefined;
   branch: Branch | null;
   uncommitted: number;
-  readState: ReactNode;
 }) {
   return (
     <span
@@ -835,11 +833,6 @@ function LocalLine({
       ) : null}
       {!pr && uncommitted > 0 ? (
         <span className="whitespace-nowrap text-muted-foreground">{uncommitted} uncommitted</span>
-      ) : null}
-      {readState ? (
-        <span className="shrink-0 text-muted-foreground" data-testid="sc-read-state">
-          {readState}
-        </span>
       ) : null}
     </span>
   );
@@ -931,6 +924,29 @@ function HeaderActions({
   );
 }
 
+function HeaderStatus({ row }: { row: CheckoutChange }) {
+  const chips = useMemo(() => {
+    const summary = summarize(row);
+    // The pull request chip and branch card already show unpushed/local state here.
+    return summary
+      ? attentionChips(summary).filter(
+          (chip) => chip.id !== "local" && chip.id !== "merged" && chip.id !== "closed",
+        )
+      : [];
+  }, [row]);
+  // An open PR can acquire its first check on any refresh.
+  if (!chips.length && row.forge.read?.value?.state !== "open") return null;
+  return (
+    <div
+      title={chips.map((chip) => chip.label).join(" · ")}
+      data-testid="sc-status-row"
+      className="min-h-5 min-w-0 [&>ul]:flex-nowrap"
+    >
+      <Chips chips={chips} />
+    </div>
+  );
+}
+
 /** The thread's own Change, as board B heads it: state, title, and Pull, then branch, number, commits and size. */
 function ThisThread({
   threadId,
@@ -955,15 +971,6 @@ function ThisThread({
 }) {
   const pr = forge.read?.value;
   const name = branch?.name ?? branchName;
-  const chips = useMemo(() => {
-    const summary = summarize(row);
-    // The pull request chip and branch card already show unpushed/local state here.
-    return summary
-      ? attentionChips(summary).filter(
-          (chip) => chip.id !== "local" && chip.id !== "merged" && chip.id !== "closed",
-        )
-      : [];
-  }, [row]);
   // The repository's own default branch is a local Change: GitHub has no pull request to read for it.
   const onGitHub = workspace.github !== null && row.key?.startsWith("gh:") === true;
   const draft = usePullRequestActions(threadId, pr ?? null);
@@ -1002,8 +1009,15 @@ function ThisThread({
           pr={pr}
           branch={branch}
           uncommitted={uncommitted}
-          readState={readState}
         />
+        {readState ? (
+          <span
+            className="text-xs leading-4 whitespace-nowrap text-muted-foreground @2xl:col-span-2"
+            data-testid="sc-read-state"
+          >
+            {readState}
+          </span>
+        ) : null}
       </div>
       {draft.message ? (
         <output
@@ -1014,14 +1028,7 @@ function ThisThread({
           {draft.message}
         </output>
       ) : null}
-      {chips.length > 0 ? (
-        <div
-          title={chips.map((chip) => chip.label).join(" · ")}
-          className="min-w-0 [&>ul]:flex-nowrap"
-        >
-          <Chips chips={chips} />
-        </div>
-      ) : null}
+      <HeaderStatus row={row} />
       {note ? (
         <span
           title={note}
