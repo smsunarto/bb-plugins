@@ -95,7 +95,7 @@ export const ErrorAlert = ({
 const DISMISS_FAILURE_MS = 10_000;
 
 /** One refused Dismiss: the item's name and the server's reason. */
-export type DismissRefusal = { label: string; reason: string };
+export type DismissRefusal = { key: string; label: string; reason: string };
 
 type DismissState = {
   sending: ReadonlySet<string>;
@@ -206,7 +206,10 @@ export function useDismiss(
   async function dismiss(item: QueueItem) {
     const { key } = item;
     if (dismissStore.get(captainId).sending.has(key)) return;
-    dismissStore.update(captainId, (s) => ({ ...s, sending: new Set(s.sending).add(key) }));
+    dismissStore.update(captainId, (s) => ({
+      sending: new Set(s.sending).add(key),
+      refused: s.refused.filter((notice) => notice.key !== key),
+    }));
     try {
       await dismissItem.mutate({
         captainId,
@@ -216,7 +219,7 @@ export function useDismiss(
     } catch (error) {
       setRefused(captainId, [
         ...dismissStore.get(captainId).refused,
-        { label: labelOf(item), reason: (error as Error).message },
+        { key, label: labelOf(item), reason: (error as Error).message },
       ]);
       refetch(readOf(key));
     } finally {

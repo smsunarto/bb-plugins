@@ -267,3 +267,44 @@ describe("a refused Dismiss (finding 6)", () => {
     ]);
   });
 });
+test.each([1, 2])("retry after %i refusals", async (count) => {
+  const failures: Record<string, string> = { "ask:a1": "Unavailable" };
+  const { slot, server, of } = render([decision], failures);
+  for (let i = 0; i < count; i++) {
+    await U.clickFound(slot, "Dismiss");
+    await waitFor(() => expect(of("dismiss")).toHaveLength(i + 1));
+    await slot.findByText("Builds re-download deps.");
+    await waitFor(() =>
+      expect(failedNodes().map((n) => n.textContent)).toEqual([
+        "Couldn't dismiss Pick the cache backend: Unavailable",
+      ]),
+    );
+  }
+  delete failures["ask:a1"];
+  await U.clickFound(slot, "Dismiss");
+  await waitFor(() => expect(server.asks).toHaveLength(0));
+  await waitFor(() => expect(slot.queryByText("Builds re-download deps.")).toBeNull());
+  await waitFor(() => expect(failedNodes().map((n) => n.textContent)).toEqual([]));
+});
+
+test("retry clears only its own refusal when two asks have the same label", async () => {
+  const failures: Record<string, string> = { "ask:a1": "Unavailable", "ask:a2": "Busy" };
+  const { slot, server, of } = render(
+    [decision, ask({ id: "a2", detail: "Second request." })],
+    failures,
+  );
+  await slot.findByText("Builds re-download deps.");
+  await U.clickFound(slot, "Dismiss");
+  await waitFor(() => expect(failedNodes()[0]?.textContent).toContain("Unavailable"));
+  await slot.findByText("Second request.");
+  await U.clickFound(slot, "Dismiss");
+  await waitFor(() => expect(failedNodes()).toHaveLength(2));
+  await slot.findByText("Builds re-download deps.");
+  delete failures["ask:a1"];
+  await U.clickFound(slot, "Dismiss");
+  await waitFor(() => expect(server.asks.map((item) => item.key)).toEqual(["ask:a2"]));
+  expect(of("dismiss")).toEqual([A1, { captainId: CAPTAIN, key: "ask:a2" }, A1]);
+  expect(failedNodes().map((n) => n.textContent)).toEqual([
+    "Couldn't dismiss Pick the cache backend: Busy",
+  ]);
+});
