@@ -34,7 +34,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import { Separator } from "@bb-plugins/ui/separator";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { cn } from "../lib/utils";
+import { cn } from "@bb-plugins/ui/utils";
 import { Icon } from "@bb-plugins/ui/icon";
 import type { StoredAnnotation } from "../lib/afs.ts";
 import { FEEDBACK_ICON, MENTION_ICON } from "../lib/icons.ts";

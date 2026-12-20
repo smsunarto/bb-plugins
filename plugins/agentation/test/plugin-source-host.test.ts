@@ -6,16 +6,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
-import BetterSqlite from "better-sqlite3";
 
 import plugin from "../server.ts";
-
-// The fake host's `storage.database()` sets a pragma through better-sqlite3's
-// API, which the shared bun:sqlite stand-in does not provide.
-const sqlite = BetterSqlite.prototype as { pragma?: (source: string) => unknown };
-sqlite.pragma ??= function (this: { query(sql: string): { all(): unknown } }, source: string) {
-  return this.query(`PRAGMA ${source}`).all();
-};
 
 const SERVER_HOST = makeHostResponse({ id: "host_linux", name: "linux-builder" });
 const SOURCE = "path:/home/codex/git/bb-plugins/plugins/kitchen-sink";

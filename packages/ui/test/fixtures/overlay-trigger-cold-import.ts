@@ -29,6 +29,5 @@ await import("../../src/dropdown-menu");
 await import("../../src/select");
 await import("../../src/popover");
 await import("../../src/dialog");
-await import("../../src/drawer");
 
 process.stdout.write(JSON.stringify(added));

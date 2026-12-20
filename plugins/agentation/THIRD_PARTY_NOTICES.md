@@ -5,18 +5,17 @@ and inline icon artwork. The upstream works below are included in
 those files. Their licences apply to those parts, in addition to the plugin's own
 [MIT licence](LICENSE).
 
-| Component                                                                                                                                                  | Where it is included                | Licence               |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | --------------------- |
-| [agentation](https://www.npmjs.com/package/agentation), modified — see [`vendor/README.md`](vendor/README.md)                                              | `dist/app.js`, `vendor/agentation/` | PolyForm Shield 1.0.0 |
-| [class-variance-authority](https://www.npmjs.com/package/class-variance-authority)                                                                         | `dist/app.js`                       | Apache-2.0            |
-| [zod](https://www.npmjs.com/package/zod)                                                                                                                   | `dist/server.js`                    | MIT                   |
-| [clsx](https://www.npmjs.com/package/clsx)                                                                                                                 | `dist/app.js`                       | MIT                   |
-| [tailwind-merge](https://www.npmjs.com/package/tailwind-merge)                                                                                             | `dist/app.js`                       | MIT                   |
-| [@radix-ui/react-slot](https://www.npmjs.com/package/@radix-ui/react-slot), [@radix-ui/react-dialog](https://www.npmjs.com/package/@radix-ui/react-dialog) | `dist/app.js`                       | MIT                   |
-| [vaul](https://www.npmjs.com/package/vaul)                                                                                                                 | `dist/app.js`                       | MIT                   |
-| [sonner](https://www.npmjs.com/package/sonner)                                                                                                             | `dist/app.js`                       | MIT                   |
-| [shadcn/ui](https://github.com/shadcn-ui/ui)                                                                                                               | `dist/app.js`, `dist/app.css`       | MIT                   |
-| [bb](https://github.com/get-bb/bb) plugin-registry components                                                                                              | `dist/app.js`, `dist/app.css`       | MIT                   |
+| Component                                                                                                                                                                                                                                              | Where it is included                | Licence               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- | --------------------- |
+| [agentation](https://www.npmjs.com/package/agentation), modified — see [`vendor/README.md`](vendor/README.md)                                                                                                                                          | `dist/app.js`, `vendor/agentation/` | PolyForm Shield 1.0.0 |
+| [class-variance-authority](https://www.npmjs.com/package/class-variance-authority)                                                                                                                                                                     | `dist/app.js`                       | Apache-2.0            |
+| [zod](https://www.npmjs.com/package/zod)                                                                                                                                                                                                               | `dist/server.js`                    | MIT                   |
+| [clsx](https://www.npmjs.com/package/clsx)                                                                                                                                                                                                             | `dist/app.js`                       | MIT                   |
+| [tailwind-merge](https://www.npmjs.com/package/tailwind-merge)                                                                                                                                                                                         | `dist/app.js`                       | MIT                   |
+| [@radix-ui/react-slot](https://www.npmjs.com/package/@radix-ui/react-slot), [@radix-ui/react-toggle](https://www.npmjs.com/package/@radix-ui/react-toggle), [@radix-ui/react-toggle-group](https://www.npmjs.com/package/@radix-ui/react-toggle-group) | `dist/app.js`                       | MIT                   |
+| [sonner](https://www.npmjs.com/package/sonner)                                                                                                                                                                                                         | `dist/app.js`                       | MIT                   |
+| [shadcn/ui](https://github.com/shadcn-ui/ui)                                                                                                                                                                                                           | `dist/app.js`, `dist/app.css`       | MIT                   |
+| [bb](https://github.com/get-bb/bb) plugin-registry components                                                                                                                                                                                          | `dist/app.js`, `dist/app.css`       | MIT                   |
 
 ## PolyForm Shield License 1.0.0
 
@@ -68,15 +67,15 @@ copyright notices.
 zod                        Copyright (c) 2025 Colin McDonnell
 clsx                       Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)
 tailwind-merge             Copyright (c) 2021 Dany Castillo
-@radix-ui/react-slot       Copyright (c) 2022 WorkOS
-@radix-ui/react-dialog     Copyright (c) 2022 WorkOS
-vaul                       Copyright (c) 2023 Emil Kowalski
-sonner                     Copyright (c) 2023 Emil Kowalski
-shadcn/ui                  Copyright (c) 2023 shadcn
-bb                         Copyright (c) 2026 Michael Yong
+@radix-ui/react-slot         Copyright (c) 2022 WorkOS
+@radix-ui/react-toggle       Copyright (c) 2022 WorkOS
+@radix-ui/react-toggle-group Copyright (c) 2022 WorkOS
+sonner                       Copyright (c) 2023 Emil Kowalski
+shadcn/ui                    Copyright (c) 2023 shadcn
+bb                           Copyright (c) 2026 Michael Yong
 ```
 
-The `components/ui/` sources of this plugin are derived from shadcn/ui and from
+The `@bb-plugins/ui` primitives bundled with this plugin are derived from shadcn/ui and from
 the bb app's own plugin-registry components.
 
 ```text

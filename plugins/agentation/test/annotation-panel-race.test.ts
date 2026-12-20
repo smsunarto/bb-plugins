@@ -1,21 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { installDom } from "@bb-plugins/testing";
 import type { StoredAnnotation } from "../lib/afs.ts";
+import { installAgentationDom, makeStoredAnnotation } from "./fixtures.ts";
 
-installDom();
-const jsdomWindow = window as unknown as { Event: typeof Event; CustomEvent: typeof CustomEvent };
-Object.assign(globalThis, { Event: jsdomWindow.Event, CustomEvent: jsdomWindow.CustomEvent });
-window.matchMedia ??= (query: string) =>
-  ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener() {},
-    removeEventListener() {},
-    addListener() {},
-    removeListener() {},
-    dispatchEvent: () => false,
-  }) as MediaQueryList;
+installAgentationDom();
 
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
@@ -28,31 +15,7 @@ function makeAnnotation(
   status: StoredAnnotation["status"],
   comment: string,
 ): StoredAnnotation {
-  return {
-    id,
-    comment,
-    element: "button",
-    elementPath: "main > button",
-    timestamp: 1,
-    x: 10,
-    y: 20,
-    sessionId: "ses_1",
-    status,
-    kind: "feedback",
-    thread: [],
-    bb: {
-      route: "/settings",
-      routeLabel: "Settings",
-      threadId: null,
-      projectId: null,
-      pluginId: null,
-      surface: null,
-    },
-    createdAt: "2026-10-23T00:00:00.000Z",
-    updatedAt: "2026-10-23T00:00:00.000Z",
-    resolution: null,
-    seq: 1,
-  } as StoredAnnotation;
+  return makeStoredAnnotation({ id, status, comment });
 }
 
 function deferred<T>() {

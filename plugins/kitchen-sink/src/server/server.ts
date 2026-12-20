@@ -8,7 +8,6 @@ import { registerWorkspaceSignals } from "./lib/workspace-signals.ts";
 import { registerRpivTodos } from "./lib/rpiv-todos.ts";
 import { registerWorktreeLifecycle } from "./lib/worktree-lifecycle.ts";
 import { createDevServersHostClient } from "./lib/dev-servers.ts";
-import { mentionProviders } from "./mentions.ts";
 import { projectScripts, projectScriptsContract } from "./rpc/project-scripts.ts";
 import { saveProjectScript, saveProjectScriptContract } from "./rpc/save-project-script.ts";
 import { registerSideChats } from "./rpc/side-chats.ts";
@@ -49,9 +48,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   registerLegacyUnityClaims(bb);
   registerRpivTodos(bb);
-  for (const provider of mentionProviders) {
-    bb.ui.registerMentionProvider(provider);
-  }
   registerWorkspaceSignals(bb);
   registerCompletionSound(bb);
   registerSideChats(bb);

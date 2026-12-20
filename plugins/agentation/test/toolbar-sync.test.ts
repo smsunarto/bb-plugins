@@ -268,3 +268,48 @@ test("refresh requests are serialized and coalesced", async () => {
   assert.equal(runs, 2);
   assert.equal(drains, 1);
 });
+
+test("createCoalescingQueue stops on failure even with a queued request and recovers on retry", async () => {
+  let runs = 0;
+  let drains = 0;
+  let rejectFirst!: (reason: Error) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+
+  const queue = createCoalescingQueue(
+    async () => {
+      runs += 1;
+      if (runs === 1) {
+        markStarted();
+        await new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+    },
+    () => {
+      drains += 1;
+    },
+  );
+
+  const first = queue.request();
+  await started;
+  const second = queue.request();
+  assert.strictEqual(second, first);
+
+  rejectFirst(new Error("boom"));
+  const results = await Promise.allSettled([first, second]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ["rejected", "rejected"],
+  );
+  assert.equal(runs, 1);
+  assert.equal(drains, 1);
+
+  await queue.request();
+  assert.equal(runs, 2);
+  assert.equal(drains, 2);
+});

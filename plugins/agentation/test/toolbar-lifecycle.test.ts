@@ -1,9 +1,8 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { setImmediate as settle } from "node:timers/promises";
 import type { ToolbarView } from "../lib/toolbar.ts";
 import type { AgentationProps, Annotation } from "../vendor/agentation/dist/index.mjs";
+import { runIsolatedChildTest } from "./fixtures.ts";
 
 type Timer = { at: number; interval: number; callback: () => void };
 type SessionSnapshot = {
@@ -14,16 +13,13 @@ type SessionSnapshot = {
 };
 
 // Bun module mocks survive mock.restore(). Isolate the vendor storage and RPC fakes.
-if (!process.env.BB_AGENTATION_LIFECYCLE_CHILD) {
-  test("toolbar lifecycle contract", () => {
-    const child = spawnSync(process.execPath, ["test", fileURLToPath(import.meta.url)], {
-      env: { ...process.env, BB_AGENTATION_LIFECYCLE_CHILD: "1" },
-      encoding: "utf8",
-      timeout: 20_000,
-    });
-    expect(child.status, child.stderr).toBe(0);
-  });
-} else {
+if (
+  !runIsolatedChildTest(
+    "BB_AGENTATION_LIFECYCLE_CHILD",
+    import.meta.url,
+    "toolbar lifecycle contract",
+  )
+) {
   let active: ReturnType<typeof harness>;
   const originals = new Map<string, PropertyDescriptor | undefined>();
 

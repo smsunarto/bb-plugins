@@ -20,7 +20,6 @@
     "**/dist/**",
     "**/node_modules/**",
     "**/vendor/**",
-    ".agents/skills/shadcn/**",
     "**/generated/**",
     "**/*.d.ts"
   ],
@@ -82,7 +81,6 @@
     },
     {
       "files": [
-        "plugins/genui/components/ui/responsive-overlay.tsx",
         "plugins/genui/core/answers.ts",
         "plugins/genui/core/benchmark.ts",
         "plugins/genui/core/compare.ts",

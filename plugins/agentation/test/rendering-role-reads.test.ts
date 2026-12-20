@@ -10,6 +10,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import * as fs from "node:fs";
 
 import type { StoredAnnotation } from "../lib/afs.ts";
+import { makeStoredAnnotation } from "./fixtures.ts";
 
 const realReadFileSync = fs.readFileSync;
 const reads = new Map<string, number>();
@@ -39,7 +40,7 @@ function readsOf(suffix: string): number {
 }
 
 function annotation(index: number, surface: string): StoredAnnotation {
-  return {
+  return makeStoredAnnotation({
     id: `ann_${index}`,
     comment: "Too tight",
     elementPath: "body > div",
@@ -47,24 +48,17 @@ function annotation(index: number, surface: string): StoredAnnotation {
     x: 0,
     y: 0,
     element: "div",
-    sessionId: "ses_1",
-    status: "pending",
-    kind: "feedback",
-    thread: [],
     bb: {
       route: "/",
       pluginId: "github",
       surface,
       surfaceId: null,
-      threadId: null,
-      projectId: null,
       routeLabel: null,
     },
     createdAt: "2026-08-09T00:00:00.000Z",
     updatedAt: "2026-08-09T00:00:00.000Z",
-    resolution: null,
     seq: index,
-  } as StoredAnnotation;
+  });
 }
 
 function batch(count: number, surface: string, from = 0): StoredAnnotation[] {

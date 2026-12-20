@@ -19,7 +19,6 @@ const { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPa
   await import("../src/breadcrumb");
 const { CardTitle } = await import("../src/card");
 const { Dialog, DialogContent, DialogTitle } = await import("../src/dialog");
-const { Drawer, DrawerContent, DrawerTitle } = await import("../src/drawer");
 const { EmptyTitle } = await import("../src/empty");
 const { Label } = await import("../src/label");
 const { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } =
@@ -71,14 +70,9 @@ describe("kit single-line text", () => {
             <AlertDialogTitle>{`${LONG} confirm`}</AlertDialogTitle>
           </AlertDialogContent>
         </AlertDialog>
-        <Drawer open>
-          <DrawerContent aria-describedby={undefined}>
-            <DrawerTitle>{`${LONG} drawer`}</DrawerTitle>
-          </DrawerContent>
-        </Drawer>
       </>,
     );
-    for (const kind of ["alert", "empty", "label", "dialog", "confirm", "drawer"]) {
+    for (const kind of ["alert", "empty", "label", "dialog", "confirm"]) {
       expectTruncated(holder(`${LONG} ${kind}`));
     }
   });

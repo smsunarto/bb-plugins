@@ -37,11 +37,6 @@ export function shelfKey(shelf: InboxShelf): string {
   return `shelf:${shelf}`;
 }
 
-/** The container a row list hangs off: its group, or the shelf when ungrouped. */
-export function rowsKey(shelf: InboxShelf, projectId: string | null): string {
-  return projectId === null ? shelfKey(shelf) : groupCollapseKey(shelf, projectId);
-}
-
 /**
  * How a shelf's groups draw: flat, every group but Shelved folds into the
  * shelf's own row list, ahead of Shelved, which keeps its header either way.
