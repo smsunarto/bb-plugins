@@ -187,10 +187,12 @@ async function resolveScope(
 }
 
 export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
+  const fullDiff = "git diff " + round.baseSha + "..." + round.currentSha;
+  const acrossBases = round.priorSha !== null && round.priorBase !== round.baseSha;
   const diff =
     round.priorSha === null
-      ? "git diff " + round.baseSha + "..." + round.currentSha
-      : round.priorBase !== round.baseSha
+      ? fullDiff
+      : acrossBases
         ? "git range-diff " +
           round.priorBase +
           ".." +
@@ -210,9 +212,7 @@ export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
       prior: round.priorSha,
       current: round.currentSha,
       diff,
-      fullDiff: round.rescopeReason
-        ? "git diff " + round.baseSha + "..." + round.currentSha
-        : undefined,
+      fullDiff: acrossBases ? fullDiff : undefined,
       findingIds: round.findings.map((f) => f.id),
       open: round.findings.filter((f) => !Object.hasOwn(round.dispositions, f.id)),
       acceptedDecisions: round.acceptedDecisions,
@@ -354,12 +354,8 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
   return `After ${afterAsk}: ${reason}`;
 }
 
-function priorRange(
-  round: Round,
-  report: ReturnType<Deps["store"]["latestReviewReport"]>,
-  baseline?: string,
-) {
-  if ((baseline !== undefined && baseline !== round.baseRef) || hasReviewedHead(round, report))
+function priorRange(round: Round, report: ReturnType<Deps["store"]["latestReviewReport"]>) {
+  if (hasReviewedHead(round, report))
     return { priorSha: round.currentSha, priorBase: round.baseSha };
   return { priorSha: round.priorSha, priorBase: round.priorBase };
 }
@@ -412,7 +408,7 @@ export async function advanceRound(
     finalRound: final,
     round: round.round + 1,
     standaloneBaseline,
-    ...priorRange(round, report, rescope?.baseline),
+    ...priorRange(round, report),
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,

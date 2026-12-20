@@ -52,6 +52,9 @@ test("base movement requires explicit rescope, retains blockers and regenerates 
   expectCliOk(await s.tell());
   const seed = sentTexts(s.host, s.rev).at(-1)!;
   for (const v of ["git range-diff", H1, H2, "F3"]) expect(seed).toContain(v);
+  expect(seed).toContain('"diff":"git range-diff ');
+  expect(seed).toContain(`"fullDiff":"git diff ${s.live.base}...${H2}"`);
+  expect(seed).toContain("Use fullDiff only if git range-diff cannot read the prior commits.");
   expect(seed).not.toContain("IMPLEMENT CLAIM");
   expect(s.round()).toMatchObject({ round: 2, checkEvidence: [] });
   const token = await s.report();
@@ -106,6 +109,38 @@ test.each(["standalone", "implement"] as const)(
   },
 );
 
+test.each([H1, H2])("unreviewed retarget keeps the full scope through head %s", async (head) => {
+  const s = await setup("yes", "implement");
+  s.live.base = s.live.parent!;
+  s.live.parent = null;
+  expectCliOk(await s.as(retarget));
+  s.live.head = head;
+  expectCliOk(await s.tell());
+  expect(s.round()).toMatchObject({ priorSha: null, priorBase: null, currentSha: head });
+  const seed = sentTexts(s.host, s.rev).at(-1)!;
+  expect(seed).toContain(`"diff":"git diff ${s.live.base}...${head}"`);
+  expect(seed).not.toContain('"fullDiff":');
+});
+
+test("a pushed head retains the range fallback until Review reports on the new base", async () => {
+  const s = await setup("yes", "implement");
+  await s.report();
+  const priorBase = s.live.parent;
+  s.live.parent = null;
+  expectCliOk(await s.as(retarget));
+  s.live.head = H2;
+  expectCliOk(await s.tell());
+  const seed = sentTexts(s.host, s.rev).at(-1)!;
+  expect(seed).toContain(`"diff":"git range-diff ${priorBase}..${H1} ${s.live.base}..${H2}"`);
+  expect(seed).toContain(`"fullDiff":"git diff ${s.live.base}...${H2}"`);
+  await s.report();
+  s.live.head = "d".repeat(40);
+  expectCliOk(await s.tell());
+  const next = sentTexts(s.host, s.rev).at(-1)!;
+  expect(next).toContain(`"diff":"git diff ${H2}..${s.live.head}"`);
+  expect(next).not.toContain('"fullDiff":');
+});
+
 test("retarget refuses unsafe, conflicting and unapproved final baselines without writes", async () => {
   const s = await setup();
   const before = s.round();
@@ -135,8 +170,8 @@ test("local rescope counts a new ref at the same SHA after deleting the parent",
     standaloneBaseline: "main",
     baseSha: s.base,
     currentSha: s.head,
-    priorBase: s.base,
-    priorSha: s.head,
+    priorBase: null,
+    priorSha: null,
   });
 });
 
