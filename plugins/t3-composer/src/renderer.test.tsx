@@ -1053,7 +1053,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions({ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" }),
     );
     try {
-      const traits = await slot.findByRole("button", { name: "Effort: high" });
+      const traits = await slot.findByRole("button", { name: "Effort: High" });
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
@@ -1100,7 +1100,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions({ providerId: "codex", model: "gpt-6-luna", reasoningLevel: "high" }),
     );
     try {
-      const traits = await slot.findByRole("button", { name: "Effort: high" });
+      const traits = await slot.findByRole("button", { name: "Effort: High" });
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
@@ -1118,7 +1118,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       expect(document.activeElement).toBe(slider);
       fireEvent.click(daybreak);
       await waitFor(() => expect(daybreak.getAttribute("aria-checked")).toBe("true"));
-      expect(await slot.findByRole("button", { name: "Effort: high · Daybreak" })).toBeTruthy();
+      expect(await slot.findByRole("button", { name: "Effort: High · Daybreak" })).toBeTruthy();
       // BB's popover closed again, and only the panel is open.
       expect(document.getElementById("fake-bb-popover")).toBeNull();
     } finally {
@@ -1134,7 +1134,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions({ providerId: "codex", model: "gpt-5.6-luna", reasoningLevel: "low" }),
     );
     try {
-      const traits = await slot.findByRole("button", { name: "Effort: low" });
+      const traits = await slot.findByRole("button", { name: "Effort: Low" });
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
@@ -1161,7 +1161,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions({ providerId: "codex", model: "gpt-6.1-sol", reasoningLevel: "high" }),
     );
     try {
-      const traits = await slot.findByRole("button", { name: "Effort: high" });
+      const traits = await slot.findByRole("button", { name: "Effort: High" });
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
@@ -1185,7 +1185,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       pickerOptions({ providerId: "codex", model: "gpt-6.1-sol", reasoningLevel: "low" }),
     );
     try {
-      const traits = await slot.findByRole("button", { name: "Effort: low" });
+      const traits = await slot.findByRole("button", { name: "Effort: Low" });
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
@@ -1197,7 +1197,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       fireEvent.keyDown(slider, { key: "ArrowDown" });
       // The disabled switch cannot take focus, so Down goes on to the header, as without one.
       expect(document.activeElement).toBe(
-        slot.getByRole("menuitem", { name: "Reset effort to high" }),
+        slot.getByRole("menuitem", { name: "Reset effort to High" }),
       );
     } finally {
       slot.lifecycle.unmount();

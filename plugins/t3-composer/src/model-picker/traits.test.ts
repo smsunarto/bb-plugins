@@ -39,3 +39,32 @@ describe("buildTraits speed", () => {
     expect(speedOf(provider(false), model())).toBeNull();
   });
 });
+
+it("capitalizes Codex effort labels while preserving ids and provider wording", () => {
+  const codex = {
+    ...provider(false),
+    id: "codex",
+    reasoningLevels: [{ id: "xhigh", label: "Extra High" }],
+  };
+  const astra = model({
+    supportedReasoningEfforts: [
+      { reasoningEffort: "xhigh" },
+      { reasoningEffort: "persistent" },
+      { reasoningEffort: "custom", label: "long run" },
+    ],
+  });
+  const { effort } = buildTraits(codex, astra, {
+    providerId: "codex",
+    model: "astra",
+    reasoningLevel: "persistent",
+  });
+  expect(effort).toMatchObject({
+    current: "persistent",
+    currentLabel: "Persistent",
+    options: [
+      { id: "xhigh", label: "Extra High" },
+      { id: "persistent", label: "Persistent" },
+      { id: "custom", label: "Long run" },
+    ],
+  });
+});

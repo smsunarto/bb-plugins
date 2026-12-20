@@ -101,6 +101,7 @@ export function EffortSlider(props: {
   const label = (
     <span
       aria-hidden
+      title={active?.label}
       className={cn("min-w-0 truncate text-center font-semibold text-foreground", size.label)}
     >
       {active?.label ?? "Choose effort"}
