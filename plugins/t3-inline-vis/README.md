@@ -72,9 +72,11 @@ bb replaces the directive with this plugin's React component, which:
    requests are rejected. With the `inlineVisEmbedAssets` experiment on (on for
    early adopters), the RPC's `embedAssets` input embeds relative sibling
    assets (`src`, `srcset`, `poster`, SVG `<image href>`, stylesheet `<link>`,
-   and CSS `url()`/`@import`) as `data:` URLs, up to 16 MiB in total, with up to
-   six file reads in flight; references that are not embedded keep the base
-   URL.
+   and CSS `url()`/`@import`) as `data:` URLs. The 16 MiB limit counts unique
+   source bytes. Repeated references can make the output larger because each
+   embeds its own copy. The inliner reads up to six files ahead of the current
+   file, allowing seven concurrent reads. References that are not embedded
+   keep the base URL.
 5. Renders Markdown files with bb's Markdown renderer inside a card. HTML is
    sanitized by the shared renderer. The card header shows the file name and
    folder, copies the Markdown source, and opens the file in the sidebar

@@ -141,6 +141,13 @@ const customIcons = new Map<
     },
   ],
   [
+    "t3-inline-vis",
+    {
+      name: "T3 Inline Visualizations",
+      body: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 6.5h.01M9 6.5h.01M7 16l3-3 3 2 4-3"/>',
+    },
+  ],
+  [
     "usage-bar",
     {
       name: "Usage Bar",

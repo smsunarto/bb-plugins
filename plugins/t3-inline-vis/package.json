@@ -5,6 +5,7 @@
   "license": "MIT",
   "files": [
     "dist/",
+    "assets/",
     "skills/",
     "*.ts",
     "*.tsx",
@@ -22,7 +23,11 @@
     "name": "T3 Inline Visualizations",
     "description": "Show HTML visualizations inline in assistant messages, written in the reply as a fenced block or read from a workspace or thread-storage file, and Markdown documents from a file.",
     "branding": {
-      "icon": "AppWindow"
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",
