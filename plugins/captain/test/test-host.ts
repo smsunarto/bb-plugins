@@ -118,6 +118,7 @@ export type FakeComment = {
   attachments?: { id: string; fileName: string }[];
 };
 export type FakeOptions = Omit<StartOptions, "captainsDir" | "now"> & {
+  linear?: (method: string, input: AnyRec) => unknown;
   manifest?: null;
   tasksProjects?: TasksProject[];
   v2?: import("./tasks-v2-fake.ts").V2Fake;
@@ -1137,6 +1138,7 @@ const PLUGIN_RPC: Record<
   string,
   (s: FakeHostState, method: string, i: AnyRec, signal?: AbortSignal) => unknown
 > = {
+  "linear-agent": (s, m, i) => s.int.opt.linear?.(m, i),
   automations: (s, m, i) => s.automations.call(m, i),
   "scott-tasks": (s, m, i, sig) =>
     s.int.opt.v2 && (m.startsWith("v2") || m === "version")

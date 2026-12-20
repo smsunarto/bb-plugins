@@ -1,3 +1,4 @@
+import { authorized, localEvidence, mimeFor, raster } from "./evidence-store.ts";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
@@ -34,27 +35,14 @@ export function originalMarkdown(display: string, offsets?: number[]) {
 export function declarations(body: string) {
   return [...body.matchAll(/^[ \t]*Attachments:[ \t]*([^\s]*)/gmu)].map((m) => m[1] ?? "");
 }
-const types: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-  mp4: "video/mp4",
-  mov: "video/quicktime",
-  pdf: "application/pdf",
-  txt: "text/plain",
-  md: "text/markdown",
-};
 function describe(a: TasksAttachment) {
-  const mime =
-    a.mime ?? types[a.fileName.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
+  const mime = a.mime ?? mimeFor(a.fileName);
   return {
     id: a.id,
     fileName: a.fileName,
     mime,
     sizeBytes: a.sizeBytes ?? null,
-    isImage: a.isImage ?? mime.startsWith("image/"),
+    isImage: a.isImage ?? raster(mime),
     fetch: `bb tasks attachment get ${a.id} --out <path>`,
   };
 }
@@ -77,7 +65,7 @@ function verifiedBody(
   throw new Error("Report body changed since submission");
 }
 
-type ReportDeps = Pick<CommandDeps, "tasks" | "store">;
+type ReportDeps = Pick<CommandDeps, "tasks" | "store" | "bb">;
 type ReportRow = NonNullable<ReturnType<ReportDeps["store"]["reportByToken"]>>;
 
 async function verifyReport(deps: ReportDeps, captainId: string, row: ReportRow) {
@@ -144,8 +132,27 @@ async function loadReport(
   if (requestedId !== undefined && !ids.includes(requestedId))
     throw new Error("Attachment not in this report");
   const selected = requestedId === undefined ? ids : [requestedId];
+  const mirrored = new Map<string, ReturnType<typeof describe>>();
+  if (!deps.store.native && requestedId === undefined) {
+    for (const id of selected) {
+      const local = await localEvidence(deps.bb, token, id);
+      if (local) {
+        const file = describe({
+          id,
+          fileName: local.fileName,
+          mime: local.mime,
+          sizeBytes: local.size,
+          isImage: local.isImage,
+        });
+        file.fetch = evidenceUrl(captainId, token, id);
+        mirrored.set(id, file);
+      }
+    }
+  }
   const attachments = selected.map((id) => {
     try {
+      const local = mirrored.get(id);
+      if (local) return local;
       return resolveAttachment(row, files, id);
     } catch (error) {
       return failed(error);
@@ -163,94 +170,57 @@ async function loadReport(
   };
 }
 
-const raster = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+function evidenceUrl(captainId: string, token: string, id: string) {
+  return "/api/v1/plugins/captain/http/evidence?" + new URLSearchParams({ captainId, token, id });
+}
 export async function previewFile(
-  deps: Pick<CommandDeps, "tasks" | "store" | "bb">,
+  deps: ReportDeps,
   input: { captainId: string; token: string; id: string },
   evidenceError = deps.store.evidenceError,
 ) {
   const { captainId, token, id } = input;
-  const report = await loadReport(deps, captainId, token, evidenceError, id);
-  const file = report.attachments[0]!;
-  if (!file.isImage || !raster.has(file.mime))
-    throw new Error("Preview supports PNG, JPEG, GIF and WebP");
-  if (file.sizeBytes !== null && file.sizeBytes > PREVIEW_LIMIT)
-    throw new Error("Preview exceeds 2 MiB");
-  if (!deps.store.native) {
-    // Local Tasks serves bytes only over its same-origin HTTP route.
-    if (file.sizeBytes === null) throw new Error("Missing attachment size");
-    return { mime: file.mime, size: file.sizeBytes, base64: null };
-  }
-  const row = deps.store.reportByToken(captainId, token)!;
-  try {
-    const image = await nativeImage(deps, report, id, captainId, file.mime);
-    evidenceError(row.id, null, "download:" + id);
-    return image;
-  } catch {
-    evidenceError(
-      row.id,
-      "Could not verify image. Retry the attachment preview.",
-      "download:" + id,
-    );
-    throw new Error("Missing, expired or invalid image");
-  }
-}
-async function nativeImage(
-  deps: Pick<CommandDeps, "tasks" | "bb">,
-  report: Awaited<ReturnType<typeof readReport>>,
-  id: string,
-  captainId: string,
-  mime: string,
-) {
-  const signal = AbortSignal.timeout(15000);
-  const task = await tasksFor(deps.tasks, captainId).getTask(report.taskId);
-  if (!task?.organizationId || !task.teamId) throw new Error("Missing task scope");
-  const { organizationId, teamId } = task;
-  const data = async (method: string, args: Record<string, string>) => {
-    const result = await deps.bb.sdk.plugins.callRpc({
-      pluginId: "linear-agent",
-      method,
-      input: { organizationId, ...args },
-      signal,
-      outputSchema: z.object({ ok: z.literal(true), value: z.unknown() }),
-    });
-    return result.value;
+  const row = authorized(deps.store, captainId, token, id);
+  if (!row) throw new Error("Attachment not in this report");
+  const local = await localEvidence(deps.bb, token, id);
+  const clear = (key: string) => {
+    if (row.evidenceError) evidenceError(row.id, null, key + ":" + id);
   };
-  const a = z
-    .object({
-      id: z.literal(id),
-      issue: z.object({ id: z.literal(report.taskId), team: z.object({ id: z.literal(teamId) }) }),
-      url: z.url(),
-      metadata: z.object({
-        size: z.number().int().positive().max(PREVIEW_LIMIT),
-        sha256: z.string(),
-        bbCommentId: z.literal(report.commentId).optional(),
-        bbKind: z.string().optional(),
-      }),
-    })
-    .parse(await data("dataAttachment", { id }));
-  if (a.metadata.bbKind === "thread" || new URL(a.url).origin !== "https://uploads.linear.app")
-    throw new Error("Invalid attachment");
-  const base64 = z
-    .string()
-    .max(4 * Math.ceil(PREVIEW_LIMIT / 3))
-    .parse(await data("dataDownload", { teamId, assetUrl: a.url }));
-  const bytes = Buffer.from(base64, "base64");
-  if (
-    bytes.length !== a.metadata.size ||
-    createHash("sha256").update(bytes).digest("hex") !== a.metadata.sha256
-  )
-    throw new Error("Attachment verification failed");
-  const signatures: Record<string, string> = {
-    "image/png": "89504e470d0a1a0a",
-    "image/gif": "47494638",
-    "image/jpeg": "ffd8ff",
-    "image/webp": "52494646",
-  };
-  if (
-    !bytes.subarray(0, 8).toString("hex").startsWith(signatures[mime]!) ||
-    (mime === "image/webp" && bytes.toString("ascii", 8, 12) !== "WEBP")
-  )
-    throw new Error("Image type mismatch");
-  return { mime, size: bytes.length, base64 };
+  if (local || deps.store.native) {
+    clear("metadata");
+    clear("download");
+  }
+  if (!local && deps.store.native) {
+    const body = row.commentId ? deps.store.reportPayload(row.commentId) : null;
+    const fileName =
+      body?.match(new RegExp("^[ \t]*Attachments:[ \t]*" + id + "[ \t]+([^\r\n]+)", "mu"))?.[1] ??
+      id;
+    clear("preview");
+    return {
+      kind: "file",
+      fileName,
+      mime: mimeFor(fileName),
+      size: null,
+      url: null,
+      reason: "unavailable",
+    } as const;
+  }
+  const file =
+    local ?? (await loadReport(deps, captainId, token, evidenceError, id)).attachments[0]!;
+  const { fileName, mime, isImage } = file;
+  const size = "size" in file ? file.size : file.sizeBytes;
+  const url = local
+    ? evidenceUrl(captainId, token, id)
+    : "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=" +
+      encodeURIComponent(id);
+  if (isImage && raster(mime) && size && size <= PREVIEW_LIMIT)
+    return { kind: "image", fileName, mime, size, url, base64: null } as const;
+  clear("preview");
+  return {
+    kind: "file",
+    fileName,
+    mime,
+    size,
+    url,
+    reason: !isImage || !raster(mime) ? "not-image" : size === null ? "unavailable" : "too-large",
+  } as const;
 }

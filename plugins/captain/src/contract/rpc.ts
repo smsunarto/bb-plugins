@@ -1,3 +1,4 @@
+import { PREVIEW_LIMIT } from "./preview.ts";
 import { taskUrlField } from "./task-url.ts";
 /**
  * The app ↔ server contract for the Needs you banner. Reads are tagged; the
@@ -727,7 +728,24 @@ export const captainContract = defineRpcContract({
   },
   reportPreview: {
     input: z.strictObject({ captainId: threadId, token: z.string(), id: z.string() }),
-    output: z.object({ mime: z.string(), size: z.number(), base64: z.string().nullable() }),
+    output: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("image"),
+        fileName: z.string(),
+        mime: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+        size: z.number().int().positive().max(PREVIEW_LIMIT),
+        url: z.string(),
+        base64: z.string().nullable(),
+      }),
+      z.object({
+        kind: z.literal("file"),
+        fileName: z.string(),
+        mime: z.string(),
+        size: z.number().nullable(),
+        url: z.string().nullable(),
+        reason: z.enum(["not-image", "too-large", "unavailable"]),
+      }),
+    ]),
   },
   /** Fallback whole task title for older ship asks opened before `taskTitle` was stored on `ship_data`. */
   shipTaskTitle: {

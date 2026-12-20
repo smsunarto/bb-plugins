@@ -247,7 +247,7 @@ test("evidence previews are requested on mount and show missing files", async ()
     notes: [{ ...result, evidence }],
     rpc: { ...A.previewRpc, reportPreview },
   });
-  await slot.findByText(/Preview unavailable/u);
+  await slot.findByText("Retry");
   expect(reportPreview).toHaveBeenCalledTimes(1);
   expect(inputsOf("reportPreviewResult")).toEqual([
     { captainId: CAPTAIN, ...evidence[0], loaded: false },
@@ -665,4 +665,26 @@ test("cache reset isolates a fresh queue from abandoned RPCs with the same keys"
   expect(second.slot.queryByAltText(/^Report evidence/u)).toBeNull();
   fresh.resolve(A.previewImage);
   await waitFor(() => expect(second.slot.getAllByAltText(/^Report evidence/u)).toHaveLength(4));
+});
+test("file chips only link local evidence and never send a failed image outcome", async () => {
+  const url = "/api/v1/plugins/captain/http/evidence?captainId=c&token=t&id=one";
+  const evidence = ["one", "two", "three"].map((id) => ({ token: "t", id }));
+  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+    notes: [{ ...result, evidence }],
+    rpc: {
+      ...A.previewRpc,
+      reportPreview: ({ id }: { id: string }) => ({
+        kind: "file",
+        fileName: id + ".json",
+        mime: "application/json",
+        size: id === "two" ? null : 4096,
+        url: id === "one" ? url : id === "two" ? null : "https://uploads.linear.app/file",
+        reason: id === "two" ? "unavailable" : "not-image",
+      }),
+    },
+  });
+  expect((await slot.findByText("one.json")).closest("a")?.getAttribute("href")).toBe(url);
+  for (const file of ["two.json", "three.json"])
+    expect((await slot.findByText(file)).closest("a")).toBeNull();
+  expect(inputsOf("reportPreviewResult")).toEqual([]);
 });

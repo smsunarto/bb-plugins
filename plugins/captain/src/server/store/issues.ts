@@ -159,6 +159,24 @@ function evidenceFailures(raw: string | null | undefined): Record<string, string
   }
 }
 
+function evidenceQueries({ all, get }: Pick<ReturnType<typeof sqlOps>, "all" | "get">) {
+  return {
+    failedEvidence: () =>
+      all<{ id: number; token: string | null; error: string }>(
+        "SELECT id,lookup_token AS token,evidence_error AS error FROM crew_reports INDEXED BY report_evidence_error WHERE evidence_error IS NOT NULL",
+        [],
+      ).map((row) => ({
+        id: row.id,
+        token: row.token,
+        keys: Object.keys(evidenceFailures(row.error)),
+      })),
+    reportPayload: (id: string) =>
+      get<{ body: string }>(
+        "SELECT json_extract(payload_json, '$.body') AS body FROM write_intents WHERE operation_id=?",
+        [id],
+      )?.body,
+  };
+}
 function reportTables(
   db: Database,
   { run, get, all }: ReturnType<typeof sqlOps>,
@@ -260,12 +278,13 @@ function reportTables(
       if (prior === next) return false;
       return run("UPDATE crew_reports SET evidence_error=? WHERE id=?", [next, id]).changes > 0;
     },
+    ...evidenceQueries({ all, get }),
     missingEvidence: (captainId: string) =>
       all<RawReport & { error: string }>(
         `SELECT ${cols}, evidence_error AS error FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
         [captainId],
       ).map((row) => {
-        row.error = Object.values(evidenceFailures(row.error)).join(" ");
+        row.error = [...new Set(Object.values(evidenceFailures(row.error)))].join(" ");
         return row;
       }),
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { previewFile } from "./report-files.ts";
 import { expect, test, vi } from "vitest";
 import { writeDrive, crewSpawns, newCaptain } from "../../test/test-host.ts";
@@ -587,46 +586,97 @@ test("native retries keep the token until tell and verify exact attachment owner
   }
 });
 
-test("native preview validates size before download and verifies the bytes", async () => {
-  const { host, dispatch, ok, v2, store, captainId, tasks } = await setup();
+test("native legacy files heal locally and retain exact names", async () => {
+  const { host, dispatch, ok, store, captainId, reloadAndPass } = await setup();
   const thread = await dispatch("BBP-3");
   const id = uuid(81);
-  v2.attachments.set(uuid(3), [{ id, fileName: "test.png", commentId: null }]);
-  await ok(["report", "BBP-3", "--body", "Final: done\nAttachments: " + id + " test.png"], thread);
-  const token = store.reportsOfTask(uuid(3))[0]!.token!;
-  const bytes = Buffer.from("89504e470d0a1a0a", "hex");
-  const metadata = {
-    size: 3 * 1024 * 1024,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  };
-  const callRpc = vi.fn(async ({ method }: { method: string }) => ({
-    ok: true,
-    value:
-      method === "dataAttachment"
-        ? {
-            id,
-            metadata,
-            url: "https://uploads.linear.app/test",
-            issue: { id: uuid(3), team: { id: bound.teamId } },
-          }
-        : bytes.toString("base64"),
-  }));
-  const bb = { sdk: { plugins: { callRpc } } } as unknown as typeof host.bb;
-  const load = () => previewFile({ bb, tasks, store }, { captainId, token, id });
-  await expect(load()).rejects.toThrow();
-  expect(callRpc).toHaveBeenCalledTimes(1);
-  metadata.size = bytes.length;
-  await expect(load()).resolves.toEqual({
-    mime: "image/png",
-    size: bytes.length,
-    base64: bytes.toString("base64"),
+  const fileName = "world-18 final pr.json";
+  await ok(
+    ["report", "BBP-3", "--body", "Final: done\nAttachments: " + id + " " + fileName],
+    thread,
+  );
+  const row = store.reportsOfTask(uuid(3))[0]!;
+  const input = { captainId, token: row.token!, id };
+  for (const key of ["preview", "metadata", "download"])
+    store.evidenceError(row.id, "same", key + ":" + id);
+  expect(store.missingEvidence(captainId)[0]?.error).toBe("same");
+  await reloadAndPass();
+  const current = host.server.store;
+  expect(current.missingEvidence(captainId)).toEqual([]);
+  const calls = () =>
+    host
+      .currentHarness()
+      .inspection.sdk.callsTo("plugins.callRpc")
+      .filter(([a]) => (a as { pluginId: string }).pluginId === "linear-agent");
+  await expect(host.callRpc("reportPreview", input)).resolves.toEqual({
+    kind: "file",
+    fileName,
+    mime: "application/json",
+    size: null,
+    url: null,
+    reason: "unavailable",
   });
-  metadata.sha256 = "wrong";
-  await expect(load()).rejects.toThrow();
-  expect(store.missingEvidence(captainId)).toHaveLength(1);
-  await ok(["report", "show", token]);
-  expect(store.missingEvidence(captainId)).toHaveLength(1);
-  metadata.sha256 = createHash("sha256").update(bytes).digest("hex");
-  await load();
-  expect(store.missingEvidence(captainId)).toEqual([]);
+  await host.callRpc("reportPreviewResult", { ...input, loaded: false });
+  expect(current.missingEvidence(captainId)).toEqual([]);
+  expect(calls()).toEqual([]);
+});
+
+test("native attachments upload once and previews need no remote reads", async () => {
+  let n = 80;
+  const calls = vi.fn((method: string) => ({
+    ok: true,
+    value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
+  }));
+  const { host, dispatch, fail, ok, store, captainId, tasks } = await setup({ linear: calls });
+  const thread = await dispatch("BBP-3");
+  const { bb } = host;
+  const bytes = Buffer.from("89504e470d0a1a0a", "hex");
+  host.harness.inspection.sdk.stub("files.read", async ({ path }: { path: string }) => ({
+    path,
+    sha256: "",
+    sizeBytes: 8,
+    contentEncoding: "base64",
+    content: (path.endsWith(".huge")
+      ? Buffer.alloc(10 * 1024 * 1024 + 1)
+      : path.endsWith(".txt")
+        ? Buffer.from("done")
+        : path.endsWith("big.png")
+          ? Buffer.concat([bytes, Buffer.alloc(2097152)])
+          : bytes
+    ).toString("base64"),
+  }));
+  const cmd = [
+    "report",
+    "BBP-3",
+    "--body",
+    "Final: done",
+    "--attach",
+    "/screen.png",
+    "--attach",
+    "/proof.txt",
+    "--file",
+    "/big.png",
+  ];
+  await fail([...cmd, "--attach", "/bad.huge"], thread);
+  expect(calls).not.toHaveBeenCalled();
+  expect(store.reportsOfTask(uuid(3))).toHaveLength(0);
+  await ok(cmd, thread);
+  await ok(cmd, thread);
+  expect(calls.mock.calls.map(([method]) => method)).toEqual(
+    Array.from({ length: 3 }, () => ["dataUpload", "dataAttachmentUpsert"]).flat(),
+  );
+  calls.mockClear();
+  const rows = store.reportsOfTask(uuid(3));
+  expect(rows).toHaveLength(1);
+  const token = rows[0]!.token!;
+  const load = (i: number) => previewFile({ bb, tasks, store }, { captainId, token, id: uuid(i) });
+  expect(await load(81)).toMatchObject({ kind: "image", base64: null });
+  expect(await load(82)).toMatchObject({ kind: "file", reason: "not-image" });
+  expect(await load(83)).toMatchObject({ kind: "file", reason: "too-large" });
+  for (const i of [81, 82, 83])
+    await host.callRpc("reportPreviewResult", { captainId, token, id: uuid(i), loaded: false });
+  expect(JSON.parse(store.reportByToken(captainId, token)!.evidenceError!)).toEqual({
+    ["preview:" + uuid(81)]: expect.any(String),
+  });
+  expect(calls).not.toHaveBeenCalled();
 });

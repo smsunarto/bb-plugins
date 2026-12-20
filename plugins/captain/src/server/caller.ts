@@ -176,7 +176,7 @@ async function callerHostId(bb: Pick<BbPluginApi, "sdk">, ctx: PluginCliContext)
 
 const FILE_TOO_LARGE_RE = /HTTP 413|exceeds the \d+\s*MB limit/iu;
 
-async function readLocalCallerFile(absolute: string, maxBytes: number): Promise<string> {
+async function readLocalCallerFile(absolute: string, maxBytes: number): Promise<Buffer> {
   let buf: Buffer;
   try {
     if (Number.isFinite(maxBytes) && (await stat(absolute)).size > maxBytes) {
@@ -193,23 +193,28 @@ async function readLocalCallerFile(absolute: string, maxBytes: number): Promise<
   if (buf.byteLength > maxBytes) {
     refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
   }
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
-  } catch {
-    refuseWith(`${absolute} is not UTF-8 text`, "pass a text file");
-  }
+  return buf;
 }
-
-/**
- * Read a UTF-8 file named on the invoking machine. `run` executes on the
- * server, so a path argument is read through `bb.sdk.files` on the caller's host.
- */
 export async function readCallerFile(
   bb: Pick<BbPluginApi, "sdk">,
   ctx: PluginCliContext,
   path: string,
   maxBytes = DRIVE_FILE_MAX_BYTES,
-): Promise<string> {
+) {
+  const buf = await readCallerBytes(bb, ctx, path, maxBytes, true);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    refuseWith(path + " is not UTF-8 text", "pass a text file");
+  }
+}
+export async function readCallerBytes(
+  bb: Pick<BbPluginApi, "sdk">,
+  ctx: PluginCliContext,
+  path: string,
+  maxBytes: number,
+  textOnly = false,
+) {
   // Resolved as the caller's machine reads paths, not the server's.
   const absolute = experimental_resolveHostPath({ rootPath: ctx.cwd ?? "", path });
   if (absolute === null) {
@@ -233,11 +238,12 @@ export async function readCallerFile(
     }
     refuseWith(`could not read ${absolute}: ${message}`, "check the path on the calling machine");
   }
-  if (file.contentEncoding !== "utf8") {
+  if (textOnly && file.contentEncoding !== "utf8") {
     refuseWith(`${absolute} is not UTF-8 text`, "pass a text file");
   }
-  if (Buffer.byteLength(file.content) > maxBytes) {
+  const bytes = Buffer.from(file.content, file.contentEncoding === "base64" ? "base64" : "utf8");
+  if (bytes.length > maxBytes) {
     refuseWith(`${absolute} is over ${maxBytes} bytes`, "pass a smaller file");
   }
-  return file.content;
+  return bytes;
 }

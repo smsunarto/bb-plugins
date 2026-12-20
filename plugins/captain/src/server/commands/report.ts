@@ -3,7 +3,7 @@ import { declarations, readReport, imageOffsets, originalMarkdown } from "../rep
 
 import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
-import { actingFor } from "../caller.ts";
+import { actingFor, readCallerBytes } from "../caller.ts";
 import { firstLine as summaryLine, listCrewMetadata, tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
@@ -17,9 +17,58 @@ import {
 import type { ReportDelivery } from "../store.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
 
-/** Files stay on `bb tasks`, which uploads them on the caller's machine. */
+import { basename } from "node:path";
+import { z } from "zod";
+import { digest, mirror, maxFile, priorIds, prune } from "../evidence-store.ts";
 const ATTACH_HINT =
-  "To attach files, use bb tasks attachment add <key-or-comment-id> --file <path>.";
+  "Attach evidence with bb captain report <key> --body-file <path> --attach <path>. Repeat --attach for each file.";
+
+async function readAttachments(deps: CommandDeps, ctx: PluginCliContext, paths: string[]) {
+  if (paths.length > 12) refuseWith("Too many attachments", "pass at most 12 files");
+  const files: { fileName: string; bytes: Buffer; hash: string }[] = [];
+  for (const path of paths) {
+    const fileName = basename(path);
+    const bytes = await readCallerBytes(deps.bb, ctx, path, maxFile);
+    if (!bytes.length || /[\\\r\n]/u.test(fileName))
+      refuseWith("Empty file or invalid filename", "pass a non-empty file with a single-line name");
+    files.push({ fileName, bytes, hash: digest(bytes) });
+  }
+  return files;
+}
+async function upload(deps: CommandDeps, task: TasksTask, fileName: string, bytes: Buffer) {
+  if (!deps.store.native) return randomUUID();
+  const { organizationId, teamId } = task;
+  if (!organizationId || !teamId) throw new Error("Missing task scope");
+  const scope = { organizationId, teamId };
+  async function call(
+    method: string,
+    args: Record<string, string | { size: number; sha256: string }>,
+  ) {
+    const result = await deps.bb.sdk.plugins.callRpc({
+      pluginId: "linear-agent",
+      method,
+      input: { ...scope, ...args },
+      signal: AbortSignal.timeout(30000),
+      outputSchema: z.object({ ok: z.literal(true), value: z.unknown() }),
+    });
+    return result.value;
+  }
+  const url = z.url().parse(
+    await call("dataUpload", {
+      filename: fileName,
+      contentType: "application/octet-stream",
+      base64: bytes.toString("base64"),
+    }),
+  );
+  return z.object({ id: z.uuid() }).parse(
+    await call("dataAttachmentUpsert", {
+      issueId: task.id,
+      title: fileName,
+      url,
+      metadata: { size: bytes.length, sha256: digest(bytes) },
+    }),
+  ).id;
+}
 
 async function verifyCrewBinding(
   deps: CommandDeps,
@@ -118,7 +167,7 @@ async function postAndRecord(
   crew: { threadId: string; captain: Captain; task: TasksTask },
   body: string,
   wakeText: string | null,
-  token = randomUUID(),
+  token: string = randomUUID(),
   obligationSeq = deps.store.obligation(crew.threadId),
 ) {
   const { threadId, captain, task } = crew;
@@ -220,6 +269,12 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
     positionals: [TASK_POS],
     options: {
       issue: ISSUE_OPTION,
+      attach: {
+        type: "string",
+        repeatable: true,
+        description: "Attach a local file (12 files, 10 MiB each)",
+      },
+      file: { type: "string", repeatable: true, description: "Alias for --attach" },
       "body-file": {
         type: "string",
         placeholder: "path",
@@ -238,13 +293,7 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
       const crew = await boundCrew(deps, ctx, positionals.task ?? "", "report", options.issue);
       const { threadId, captain, task, presetName } = crew;
       return deps.store.withActivity(captain.threadId, async () => {
-        const body = await textOption(
-          deps,
-          ctx,
-          options.body,
-          options["body-file"],
-          "--body-stdin",
-        );
+        let body = await textOption(deps, ctx, options.body, options["body-file"], "--body-stdin");
         if (body.trim() === "") refuseWith("the report is blank", "pass the report's text");
         const line = summaryLine(body);
         if (!/^(Final|Blocked):[ \t]+\S/u.test(line))
@@ -266,11 +315,39 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
               "name the action, e.g. Blocked: Choose a target",
             );
         }
-        const token = randomUUID();
+        const paths = [...(options.attach ?? []), ...(options.file ?? [])];
+        const files = await readAttachments(deps, ctx, paths);
         const seq = deps.store.obligation(threadId);
-        const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
-        const { commentId, firstLine, report } = await deps.taskGuard("report:" + threadId, () =>
-          postAndRecord(deps, crew, body, wakeText, token, seq),
+        const { commentId, firstLine, report } = await deps.taskGuard(
+          "report:" + threadId,
+          async () => {
+            // Bind retries to the same files and assignment, even across an interrupted comment.
+            const token = files.length
+              ? digest(
+                  Buffer.from(
+                    JSON.stringify([
+                      captain.threadId,
+                      threadId,
+                      task.id,
+                      seq,
+                      body,
+                      files.map((f) => [f.fileName, f.hash]),
+                    ]),
+                  ),
+                )
+              : randomUUID();
+            if (files.length) {
+              const ids = await priorIds(deps.bb, token);
+              for (const [i, { fileName, bytes }] of files.entries()) {
+                const id = ids[i] ?? (await upload(deps, task, fileName, bytes));
+                if (!ids[i]) await mirror(deps.bb, token, id, fileName, bytes, i);
+                body += "\nAttachments: " + id + " " + fileName;
+              }
+              await prune(deps.bb, token).catch(() => deps.bb.log.warn("Evidence cleanup failed"));
+            }
+            const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
+            return postAndRecord(deps, crew, body, wakeText, token, seq);
+          },
         );
         // Not tied to the caller: a send cut off by a disconnect may still land,
         // and a retry the check then sends would wake the Captain twice.
