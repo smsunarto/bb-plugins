@@ -213,7 +213,11 @@ export function StripSummary({
             </span>
           </span>
         )}
-        {branch && <span className="min-w-0 truncate text-muted-foreground">{branch.text}</span>}
+        {branch && (
+          <span className="min-w-0 truncate">
+            <span className={branch.tone}>{branch.text}</span>
+          </span>
+        )}
         {rest.length > 0 && (
           <span className={cx("min-w-0 truncate", branch && "shrink-0 max-w-1/2")}>
             {rest.map((part) => (
