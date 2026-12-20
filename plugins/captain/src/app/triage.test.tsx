@@ -212,6 +212,8 @@ test.each([
 
 test("plan expansion and editing release the fixed deck, stepping restores it", async () => {
   const { card } = await mount();
+  expect(card.className).toContain("min(460px,55dvh)");
+  expect(card.querySelector("[data-captain-title]")?.className).toContain("font-medium");
   const fixed = () => card.getAttribute("data-captain-fixed");
   expect(fixed()).toBe("true");
   U.clickBtn(card, "Read plan");

@@ -249,6 +249,8 @@ test("an access link opens without answering and Done still answers", async () =
   const { slot, card, of } = await renderCard({ asks: [signIn] });
   const link = U.btn(slot, "Sign in to Linear linear.app");
   expect(U.buttonNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
+  expect(link.closest("[data-captain-answers]")?.className).toContain("flex-col");
+  expect(link.className).toContain("w-full");
   expect(U.attr(link, "aria-description")).toBe("Opens linear.app");
 
   fireEvent.click(link);

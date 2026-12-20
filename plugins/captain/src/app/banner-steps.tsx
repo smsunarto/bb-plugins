@@ -298,7 +298,7 @@ export function GuidedSteps(props: {
       ref={root}
       aria-labelledby={`${id}-title`}
       data-captain-steps=""
-      className={cn(STEP_ROW, "gap-2.5")}
+      className={cn(STEP_ROW, "gap-3")}
     >
       {/* "Step 2 of 4" and one segment per step: the current one solid, done ones dimmer. */}
       <div className="flex min-w-0 items-center gap-2">
@@ -343,7 +343,7 @@ export function GuidedSteps(props: {
           tabIndex={-1}
           dir="auto"
           title={step.title}
-          className="m-0 truncate text-xs leading-snug font-medium text-foreground outline-none"
+          className="m-0 truncate text-sm leading-snug font-medium text-foreground outline-none"
         >
           {step.title}
         </h3>
@@ -353,7 +353,7 @@ export function GuidedSteps(props: {
           <div data-captain-prose="" className="contents">
             <Markdown
               content={step.body}
-              className="min-h-lh min-w-0 text-xs leading-snug text-muted-foreground [--foreground:var(--muted-foreground)] [&_p]:my-0 [&_ol]:my-0 [&_ul]:my-0"
+              className="min-h-lh min-w-0 text-sm leading-relaxed text-foreground [&_p]:my-0 [&_ol]:my-0 [&_ul]:my-0"
             />
           </div>
         ) : null}

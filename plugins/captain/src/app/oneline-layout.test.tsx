@@ -368,7 +368,7 @@ const SURFACES: Surface[] = [
     }),
   }),
   askSurf("decision ask", decision),
-  // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
+  // The key sits beneath the title; a long one truncates too, its whole text in the tooltip.
   askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
   askSurf(
     "an older ask with long options",
@@ -383,7 +383,7 @@ const SURFACES: Surface[] = [
   stepSurf("a secret", 3),
   stepSurf("a confirm", 1, F.CONFIRM_LABEL),
   bSurf("ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
-  // A ship ask whose text omits its key: the key follows the title on its line.
+  // A ship ask whose text omits its key: the key follows the title in metadata.
   bSurf(
     "ship ask, key not in its text",
     { asks: [{ ...ship, text: SHIP_NO_KEY }] },
@@ -767,57 +767,66 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
   );
 });
 
-describe("the task key on the title's line", () => {
-  /** The title and key boxes in the banner's title row, as a phone lays them out. */
-  const measure = (name: string) =>
-    onPhone(markup.get(name)!, BANNER, (page) =>
-      page.evaluate(() => {
-        const row = document.querySelector<HTMLElement>("[data-testid=captain-title-row]")!;
-        const box = (n: HTMLElement) => {
-          const { left, right, top, bottom, height } = n.getBoundingClientRect();
-          return { left, right, top, bottom, height, clipped: n.scrollWidth > n.clientWidth };
-        };
-        const key = row.querySelector<HTMLElement>("[data-testid=captain-task-key]")!;
-        return {
-          row: box(row),
-          title: box(row.querySelector<HTMLElement>("p")!),
-          key: { ...box(key), text: key.textContent, tooltip: key.title },
-        };
-      }),
-    );
-
-  test.each([
-    [
-      "a long title truncates and the key after it stays whole, on one line",
-      "banner: decision ask",
-    ],
-    [
-      "a ship ask's title without its key keeps the key whole after it, on one line",
-      "banner: ship ask, key not in its text",
-    ],
-  ])("%s", async (_label, surfaceName) => {
-    const { row, title, key } = await measure(surfaceName);
-    expect(title.clipped).toBe(true);
-    expect(key.clipped).toBe(false);
-    expect(key.text).toBe(F.KEY);
-    expect(key.left).toBeGreaterThan(title.right);
-    expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
-    // Inline, not a second line: the row is no taller than the title alone.
-    expect(key.top).toBeLessThan(title.bottom);
-    expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
-  });
-
-  test("a very long key truncates at two fifths of the row and keeps its text in the tooltip", async () => {
-    const { row, title, key } = await measure("banner: decision ask, long task key");
-    expect(key.clipped).toBe(true);
-    expect(key.tooltip).toBe(LONG_TASK_KEY);
-    expect(key.right - key.left).toBeLessThanOrEqual((row.right - row.left) * 0.4 + 0.5);
-    expect(title.right - title.left).toBeGreaterThan(
-      row.right - row.left - (key.right - key.left) - 16,
-    );
-  });
-});
-
+test.each([
+  [1280, 900],
+  [390, 844],
+  [390, 480],
+] as const)(
+  "banner at %i × %i keeps actions reachable",
+  async (width, height) => {
+    for (const name of ["decision ask", "ship ask", "plan ask", "health", "answer note"]) {
+      const body = markup.get("banner: " + name)!;
+      const touch = width === 390;
+      await withRenderedPage(
+        {
+          viewport: { width, height },
+          touch,
+          html: pageHtml(css + TOUCH_TYPE, body, Math.min(width - 32, 720)),
+        },
+        async (page) => {
+          const frame = page.locator("[data-testid=captain-needs-you]");
+          const roomy = name.endsWith("ask");
+          const metrics = await frame.evaluate((el) => {
+            const content = el.querySelector<HTMLElement>("[data-captain-body]")!;
+            const footer = el.querySelector<HTMLElement>("[data-captain-footer]")!;
+            const top = footer.getBoundingClientRect().top;
+            content.scrollTop = content.scrollHeight;
+            return {
+              pinned: footer.getBoundingClientRect().top === top,
+              height: el.clientHeight,
+              body: content.clientHeight,
+              footer: footer.clientHeight,
+              overflow: [el, content, footer].some((e) => e.scrollWidth > e.clientWidth),
+              small: [...footer.querySelectorAll("button")]
+                .filter((b) => b.offsetWidth && (b.offsetHeight < 44 || b.offsetWidth < 44))
+                .map((b) => b.textContent),
+            };
+          });
+          expect(metrics, name).toMatchObject({
+            overflow: false,
+            pinned: true,
+            ...(touch ? { small: [] } : {}),
+          });
+          expect(metrics.height).toBeLessThanOrEqual(Math.ceil(height * 0.55));
+          expect(metrics.body, name).toBeGreaterThan(0);
+          expect(metrics.footer, name).toBeGreaterThanOrEqual(touch ? 44 : 20);
+          expect(await frame.locator("[data-testid=captain-meta]").count()).toBe(roomy ? 1 : 0);
+          if (roomy)
+            expect(await frame.locator("[data-testid=captain-task-key]").first().innerText()).toBe(
+              F.KEY,
+            );
+        },
+      );
+    }
+  },
+  60000,
+);
+test("long task keys truncate below the title with a tooltip", async () =>
+  onPhone(markup.get("banner: decision ask, long task key")!, BANNER, async (page) => {
+    const key = page.locator("[data-testid=captain-task-key]");
+    expect(await key.getAttribute("title")).toBe(LONG_TASK_KEY);
+    expect(await key.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  }));
 describe("the probe and the ship title's More", () => {
   test("the probe reports a hard cut, and a title holding only the text's start", async () => {
     const start = "A".repeat(40);
