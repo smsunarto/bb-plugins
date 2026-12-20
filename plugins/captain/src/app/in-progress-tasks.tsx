@@ -1,14 +1,10 @@
 import { surface } from "@bb-plugins/ui/surface";
-import {
-  experimental_useAppPanel as useAppPanel,
-  experimental_usePluginId as usePluginId,
-} from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, type ReactNode, type RefCallback } from "react";
+import { experimental_useAppPanel as useAppPanel } from "@get-bb/plugin-sdk/app";
+import { useCallback, type ReactNode, type RefCallback } from "react";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import { BANNER_CONTROL, BannerButton, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
-import { TAP } from "./banner-tokens.ts";
-import { readStoredJson, useStoredThreadState } from "./collapsed-storage.ts";
+import { BANNER_CONTROL, BannerButton, TapButton } from "./banner-dismiss.tsx";
+import { useStoredThreadState } from "./collapsed-storage.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
@@ -49,65 +45,33 @@ export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): 
   return items;
 }
 
-type InProgressStorage = { open: boolean; lastCount: number };
-const DEFAULT_IN_PROGRESS_STORAGE: InProgressStorage = { open: true, lastCount: 0 };
-/** Max placeholder rows reserved while loading; list container caps at max-h-44 / max-sm:max-h-48. */
-const MAX_LOADING_ROWS = 6;
+type InProgressStorage = { open: boolean };
+const DEFAULT_IN_PROGRESS_STORAGE: InProgressStorage = { open: true };
 
 function parseInProgressStorage(raw: unknown): InProgressStorage {
   if (raw === null || typeof raw !== "object") return DEFAULT_IN_PROGRESS_STORAGE;
-  const { open, lastCount } = raw as Record<string, unknown>;
+  const { open } = raw as Record<string, unknown>;
   return {
     open: typeof open === "boolean" ? open : true,
-    lastCount:
-      typeof lastCount === "number" && Number.isInteger(lastCount) && lastCount >= 0
-        ? lastCount
-        : 0,
   };
 }
 
-export type InProgressBannerState = {
+type InProgressBannerState = {
   open: boolean;
-  lastCount: number;
   onToggleOpen: () => void;
 };
 
 const IN_PROGRESS_STORAGE_SCOPE = "banner-in-progress";
 
-/** Read-only snapshot of persisted `{ open, lastCount }` for pre-confirmation placeholders. */
-export const useInProgressStoredSnapshot = (threadId: string): InProgressStorage =>
-  readStoredJson(
-    `${usePluginId()}:${IN_PROGRESS_STORAGE_SCOPE}:${threadId}`,
-    parseInProgressStorage,
-    DEFAULT_IN_PROGRESS_STORAGE,
-  );
-
-/**
- * Single owner of per-Captain `{ open, lastCount }` banner storage. Only `Banner`
- * calls this hook and passes the state down; children never read or write storage,
- * so toggling collapse and recording a new task count cannot overwrite each other.
- */
-export function useInProgressBannerState(
-  captainId: string,
-  activeCount: number | null,
-): InProgressBannerState {
+export function useInProgressBannerState(captainId: string): InProgressBannerState {
   const [stored, setStored] = useStoredThreadState(
     IN_PROGRESS_STORAGE_SCOPE,
     captainId,
     parseInProgressStorage,
     DEFAULT_IN_PROGRESS_STORAGE,
   );
-  useEffect(() => {
-    if (activeCount !== null)
-      setStored((cur) =>
-        cur.lastCount === activeCount ? cur : { ...cur, lastCount: activeCount },
-      );
-  }, [activeCount, setStored]);
-  const onToggleOpen = useCallback(
-    () => setStored((cur) => ({ ...cur, open: !cur.open })),
-    [setStored],
-  );
-  return { open: stored.open, lastCount: stored.lastCount, onToggleOpen };
+  const onToggleOpen = useCallback(() => setStored((cur) => ({ open: !cur.open })), [setStored]);
+  return { open: stored.open, onToggleOpen };
 }
 
 /** Shared button opening the Captain Overview tab from banner status rows. */
@@ -151,61 +115,6 @@ export const BannerRetryButton = ({
 
 const LIST_BASE =
   "m-0 flex max-h-44 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden list-none flex-col p-0 max-sm:max-h-48";
-
-/**
- * Reserved-height loading skeleton shown while active tasks first load. Uses the
- * Captain's saved collapse state and last known row count (capped at the list's
- * max height) so transitioning to the loaded list avoids a visible jump.
- */
-export function InProgressLoadingRow({
-  id,
-  open,
-  lastCount,
-}: {
-  id: string;
-  open: boolean;
-  lastCount: number;
-}) {
-  const rows = open ? Math.min(lastCount, MAX_LOADING_ROWS) : 0;
-  return (
-    <div aria-busy="true" data-testid="captain-tasks-loading" className="flex min-w-0 flex-col">
-      <div className="flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground max-md:min-h-11 pointer-coarse:min-h-11 pointer-coarse:py-0 max-sm:px-2.5">
-        <Icon name={DEFAULT_ICON_GLYPH} aria-hidden className="size-3.5 shrink-0 text-foreground" />
-        <span id={id} className="sr-only">
-          Loading active tasks
-        </span>
-        <span aria-hidden className="flex min-w-0 flex-1 items-center">
-          <StillSkeleton className="h-3 w-24 rounded" />
-        </span>
-      </div>
-      {rows > 0 ? (
-        <ul
-          aria-hidden
-          data-testid="captain-tasks-loading-rows"
-          className={cn(surface.divider, LIST_BASE, "overflow-hidden bg-popover")}
-        >
-          {Array.from({ length: rows }, (_, index) => (
-            <li
-              key={index}
-              className={cn(
-                TAP,
-                "flex min-w-0 items-center gap-1.5 px-3 py-1.5 max-sm:px-2.5",
-                index > 0 && surface.divider,
-              )}
-            >
-              <StillSkeleton className="size-3.5 shrink-0 rounded-full" />
-              <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                <StillSkeleton className="h-3.5 w-12 shrink-0 rounded" />
-                <StillSkeleton className="h-4 w-3/5 rounded" />
-              </span>
-              <StillSkeleton className="h-3.5 w-20 shrink-0 rounded" />
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
-}
 
 /**
  * Replaces the "All clear" row when the Captain has in-progress or in-review

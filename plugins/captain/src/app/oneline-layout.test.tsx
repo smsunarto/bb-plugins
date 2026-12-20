@@ -254,23 +254,22 @@ const expandNotes = async () => {
   disclosure.open = true;
   await waitFor(() => expect(disclosure.querySelector("[data-captain-answer-row]")).not.toBeNull());
 };
-test.each(["pending", "failed"])(
-  "asks and notes render in both surfaces with crew %s",
-  async (state) => {
-    for (const render of [renderBanner, renderOverview]) {
-      await capture(
-        render(grouped, {
-          crew: () =>
-            state === "pending" ? new Promise(() => {}) : Promise.reject(new Error("offline")),
-        }),
-        async () => {
-          await shows(ASK);
-          await shows(/related note/u);
-        },
-      );
-    }
-  },
-);
+test.each([
+  { surface: "Overview", render: renderOverview, state: "pending" },
+  { surface: "Overview", render: renderOverview, state: "failed" },
+  { surface: "Banner", render: renderBanner, state: "failed" },
+])("asks and notes render in $surface with crew $state", async ({ render, state }) => {
+  await capture(
+    render(grouped, {
+      crew: () =>
+        state === "pending" ? new Promise(() => {}) : Promise.reject(new Error("offline")),
+    }),
+    async () => {
+      await shows(ASK);
+      await shows(/related note/u);
+    },
+  );
+});
 const sessionBlocker: Queue = { asks: [decision], notes: [F.note("n31", "blocker")] };
 const crewSession = {
   crew: () => ({

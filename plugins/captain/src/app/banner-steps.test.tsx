@@ -177,6 +177,9 @@ test("one step at a time: Next unlocks once done, Done focuses Next, and Back re
   fireEvent.click(next);
   await slot.findByText("Step 2 of 4");
   expect(slot.getByText("Create a project named game-studio")).toBeDefined();
+  expect(slot.container.querySelector("[data-step-direction]")?.className).toContain(
+    "starting:translate-x-2",
+  );
   // Focus moves to the new step's title, so a screen reader hears it.
   await waitFor(() =>
     expect(document.activeElement?.textContent).toBe("Create a project named game-studio"),
@@ -428,5 +431,22 @@ test.each([
     await waitFor(() =>
       expect(responds).toEqual([expect.objectContaining({ interactionId: "pint_key" })]),
     );
+  }
+});
+
+test("remote progress after Next never replays the local transition", async () => {
+  const { slot, server } = render(stepsAsk({ at: 0, outcomes: DONE_THREE }));
+  await slot.findByText("Step 1 of 4");
+  const stepClasses = () => slot.container.querySelector("[data-step-direction]")!.className;
+  U.clickBtn(slot, /Next/u);
+  await slot.findByText("Step 2 of 4");
+  expect(stepClasses()).toContain("starting:translate-x-2");
+  await act(() => slot.experimental_invalidateRpc(null));
+  await U.settle(80);
+  for (const at of [2, 1]) {
+    server.progress = { ...server.progress, at };
+    await act(() => slot.experimental_invalidateRpc(null));
+    await slot.findByText(`Step ${at + 1} of 4`);
+    expect(stepClasses()).not.toContain("starting:");
   }
 });

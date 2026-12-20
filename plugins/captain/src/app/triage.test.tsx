@@ -332,16 +332,32 @@ async function launch(options: Parameters<typeof A.renderCaptainBanner>[1]) {
   return { ...view, dialog, deck: within(dialog).getByRole("toolbar") };
 }
 
-test.each(["crew", "notes", "activeTasks"])("checking queue until %s settles", async (method) => {
-  let finish: () => void = () => {};
-  const pending = new Promise((resolve) => {
-    finish = () => resolve(method === "activeTasks" ? A.EMPTY_TASKS : { items: [] });
+test.each(["crew", "notes"])("review deck waits for %s before opening", async (method) => {
+  overlay();
+  const pending = A.deferred<{ items: never[] }>();
+  const read = vi.fn(() => pending.promise);
+  const { slot } = A.renderCaptainBanner(banner, { asks: [plan], rpc: { [method]: read } });
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await U.settle();
+  expect(slot.queryByRole("button", { name: "Open review deck" })).toBeNull();
+  await act(async () => pending.resolve({ items: [] }));
+  await U.findId(slot, "captain-needs-you");
+  U.clickBtn(slot, "Open review deck");
+  const dialog = await screen.findByRole("dialog");
+  U.clickBtn(within(dialog).getByRole("toolbar"), "Dismiss");
+  await waitFor(() => U.hasText(dialog, "All clear"));
+});
+
+test("checking queue until active tasks settle", async () => {
+  const pending = A.deferred<typeof A.EMPTY_TASKS>();
+  const { dialog, deck } = await launch({
+    asks: [plan],
+    rpc: { activeTasks: () => pending.promise },
   });
-  const { dialog, deck } = await launch({ asks: [plan], rpc: { [method]: () => pending } });
   U.clickBtn(deck, "Dismiss");
   U.noText(dialog, "All clear");
   U.hasText(dialog, "Checking queue");
-  finish();
+  pending.resolve(A.EMPTY_TASKS);
   await waitFor(() => U.hasText(dialog, "All clear"));
 });
 

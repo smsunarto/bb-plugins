@@ -175,6 +175,13 @@ function StepButton(
   );
 }
 
+function useStepDirection(at: number) {
+  // Forget a local move when progress leaves its target, even if a refresh later returns there.
+  const [localMove, setLocalMove] = useState<{ at: number; direction: "forward" | "back" }>();
+  if (localMove && localMove.at !== at) setLocalMove(undefined);
+  return [localMove?.direction, setLocalMove] as const;
+}
+
 /**
  * The stepper for one steps ask. `later` is the banner's Remind me later and
  * `onDismiss` its Dismiss (none in the Overview); `onError` shows a refusal
@@ -197,8 +204,7 @@ export function GuidedSteps(props: {
   const move = useCaptainMutation("moveSteps");
   const finish = useCaptainMutation("finishSteps");
   const [busy, setBusy] = useState<"move" | "finish" | null>(null);
-  // Which way the last move went, so the step slides in from where it came.
-  const [direction, setDirection] = useState<"forward" | "back">("forward");
+  const [direction, setLocalMove] = useStepDirection(at);
   // A move by Back or Next takes focus to the new step's title; a first render does not.
   const moved = useRef(false);
   const focusTitle = (node: HTMLHeadingElement | null) => {
@@ -224,6 +230,7 @@ export function GuidedSteps(props: {
       setSaved(reply.progress);
       return true;
     } catch (error) {
+      setLocalMove(undefined);
       rollback();
       onError((error as Error).message);
       return false;
@@ -244,7 +251,7 @@ export function GuidedSteps(props: {
     return saving;
   };
   const go = (to: number) => {
-    setDirection(to < at ? "back" : "forward");
+    setLocalMove({ at: to, direction: to < at ? "back" : "forward" });
     moved.current = true;
     setBusy("move");
     void save({ at: to }).finally(() => setBusy(null));
@@ -320,11 +327,14 @@ export function GuidedSteps(props: {
       </div>
       <div
         key={at}
-        data-step-direction={direction}
+        data-step-direction={direction ?? "forward"}
         className={cn(
           // Reserved height: short steps keep the card still as you move through.
-          "flex min-h-16 min-w-0 flex-col gap-1.5 transition-[opacity,translate] duration-200 ease-out starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-x-0",
-          direction === "forward" ? "starting:translate-x-2" : "starting:-translate-x-2",
+          "flex min-h-16 min-w-0 flex-col gap-1.5",
+          direction &&
+            "transition-[opacity,translate] duration-200 ease-out starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-x-0",
+          direction &&
+            (direction === "forward" ? "starting:translate-x-2" : "starting:-translate-x-2"),
         )}
       >
         <h3
