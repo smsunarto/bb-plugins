@@ -134,6 +134,22 @@ function renderedBlocks() {
   });
 }
 
+describe("Handoff progress", () => {
+  renderedBlocks();
+
+  it("counts only completed work and labels the running spinner", () => {
+    render("ui", "closed", `Handoff("Migrate components", status: "in_progress", tried: [
+      {text: "Backup", status: "done"},
+      {text: "Inputs", status: "in_progress"}
+    ])`);
+    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe("In progress");
+    expect(container.textContent).toContain("1 of 2 done");
+    const running = within(container).getByText("Inputs").closest("li")!;
+    expect(running.querySelector('[data-icon="Spinner"]')).not.toBeNull();
+    expect(within(running).getByText("In progress")).toBeTruthy();
+  });
+});
+
 describe("a streaming card", () => {
   renderedBlocks();
 
@@ -163,7 +179,7 @@ describe("a block that doesn't compile", () => {
 
   it("says so once its fence closes, instead of rendering the part that compiles", () => {
     render("ui", "closed", DECISION, "broken:assistant:1");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("This part of the reply didn't render");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Decision");
     expect(container.querySelector('[role="radiogroup"]')).toBeNull();
   });
 
@@ -171,11 +187,13 @@ describe("a block that doesn't compile", () => {
     render("ui", "closed", DECISION, "details:assistant:1");
     const alert = container.querySelector('[role="alert"]')!;
     expect(alert.querySelector("ul")).toBeNull();
-    const toggle = [...alert.querySelectorAll("button")].find((button) => button.textContent === "Show details")!;
+    const toggle = [...alert.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === "Show details")!;
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(alert.querySelector("ul")?.textContent).toMatch(/^\d+:\d+ error: /);
-    expect(toggle.textContent).toBe("Hide details");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide details");
+    expect(toggle.title).toBeTruthy();
+    expect(alert.querySelector("ul")?.textContent).toContain(toggle.title);
   });
 
   it("keeps the part that compiles when the reply ended before the fence closed", () => {

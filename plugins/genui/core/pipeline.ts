@@ -131,6 +131,7 @@ const STATUS_WORDS: Readonly<Record<string, readonly [PipelineStatus, string | n
   deploying: ["in_progress", null],
   queued: ["queued", null],
   pending: ["queued", null],
+  todo: ["queued", null],
   waiting: ["queued", "waiting"],
   requested: ["queued", null],
   scheduled: ["queued", null],

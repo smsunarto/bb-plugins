@@ -120,7 +120,7 @@ describe("Agent components", () => {
       tried: [{ text: "Query failed", status: "error" }],
     });
     expect(handoff.ok ? "read" : handoff.error).toBe(
-      'Handoff `tried[0].status` must be done, partial, failed or skipped, not "error"',
+      'Handoff `tried[0].status` must be done, partial, failed, skipped or in_progress, not "error"',
     );
     const omitted = readHandoff({ asked: "Query database", tried: [{ text: "Query ran" }] });
     expect(omitted.ok && omitted.value.tried[0].status).toBe("done");
@@ -155,6 +155,20 @@ describe("Agent components", () => {
     );
   });
 
+  it("treats pending agents as waiting without inferring an owner", async () => {
+    const load = async () => ({ ok: false as const, error: "none" });
+    for (const on of ["you", "external", undefined]) {
+      const check = (status: string) =>
+        checkSpec(`Agents(${JSON.stringify([{ name: "Build", status, on }])})`, load);
+      const pending = await check("pending");
+      expect(pending.ok).toBe(true);
+      expect(pending.report).toEqual((await check("waiting")).report);
+      expect(pending.report).toContain(on === "you" ? "1 needs you" : "1 waiting");
+      if (on !== "you") expect(pending.report).not.toContain("needs you");
+      expect((await check("unknown")).ok).toBe(false);
+    }
+  });
+
   it("say needs you only when the data names the user", () => {
     const md = (agents: object[]) => specToMarkdown(`Agents(${JSON.stringify(agents)})`);
     expect(md([{ name: "Review", status: "waiting", result: "CI is still running" }])).toContain(
@@ -187,7 +201,7 @@ describe("Agent components", () => {
   it("treat a supplied null as invalid; only an omitted field gets a default", () => {
     const tried = readHandoff({ asked: "Query", tried: [{ text: "Query failed", status: null }] });
     expect(tried.ok ? "read" : tried.error).toBe(
-      "Handoff `tried[0].status` must be done, partial, failed or skipped, not null",
+      "Handoff `tried[0].status` must be done, partial, failed, skipped or in_progress, not null",
     );
     const owner = readAgents([{ name: "Review", status: "waiting", on: null }]);
     expect(owner.ok ? "read" : owner.error).toMatch(
@@ -244,4 +258,27 @@ describe("Agent components", () => {
     } as never);
     expect(typed.ok ? "read" : typed.error).toMatch(/not an object$/);
   });
+});
+
+it("keeps running work distinct from completed work across reports", () => {
+  expect(
+    specToMarkdown(
+      'Handoff("Build", status: "running", tried: [{text: "Lint", status: "passed"}])',
+    ),
+  ).toContain("**Handoff** · In progress");
+  expect(
+    readHandoff({ asked: "Build", status: "passed", tried: [{ text: "Lint", status: "running" }] }),
+  ).toMatchObject({ value: { status: "done", tried: [{ status: "in_progress" }] } });
+  expect(
+    readAgents([
+      { name: "Build", status: "in_progress" },
+      { name: "Lint", status: "passed" },
+    ]),
+  ).toMatchObject({ value: [{ status: "running" }, { status: "done" }] });
+  expect(readRetries({ attempts: [{ status: "in_progress" }] })).toMatchObject({
+    value: { attempts: [{ status: "running" }] },
+  });
+  expect(
+    compile('Handoff("Build", status: "unknown")').diagnostics.some((d) => d.severity === "error"),
+  ).toBe(true);
 });

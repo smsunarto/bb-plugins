@@ -38,6 +38,24 @@ describe("the plugin's settings", () => {
   });
 });
 
+it("check_ui accepts a running Handoff and its unfinished work", async () => {
+  const host = createFakePluginHost({ pluginId: "genui" });
+  onTestFinished(() => host.harness.lifecycle.dispose());
+  await plugin(host.bb);
+  const result = await host.harness.behavior.callAgentTool("check_ui", {
+    spec: `Card("Paper components — in progress", [
+  Handoff("Migrate Studio App’s components to Paper components", status: "in_progress", tried: [
+    {text: "Backed up the file", status: "done"},
+    {text: "Inputs, Field, Choices", status: "in_progress"}
+  ]),
+  Acceptance([{name: "Button pilot", status: "passed", method: "...", note: "..."}])
+])`,
+  });
+  expect(result).toMatchObject({ isError: false });
+  expect(JSON.stringify(result)).toContain("In progress");
+  expect(JSON.stringify(result)).toContain("▶️ Inputs, Field, Choices");
+});
+
 describe("check_ui local images", () => {
   it("rejects inaccessible evidence before publishing, and accepts a storage copy", async () => {
     const host = createFakePluginHost({
