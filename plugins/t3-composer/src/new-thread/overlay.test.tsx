@@ -593,7 +593,10 @@ it.each([
     );
     fireEvent.click(screen.getByText("Send"));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(toPluginPanel).toHaveBeenCalledWith("starting", { subPath: expect.any(String) });
+    expect(toPluginPanel).toHaveBeenCalledWith("starting", {
+      subPath: expect.any(String),
+      replace: true,
+    });
     expect(screen.getByText("First draft")).toBeTruthy();
     expect(screen.getByDisplayValue("")).toBe(editor);
     rotate(true);
@@ -612,8 +615,8 @@ it.each([
     await act(async () => {
       settle();
     });
-    expect(screen.queryByText("Starting thread")).toBeNull();
     if (outcome === "reject") {
+      expect(screen.queryByText("Starting thread")).toBeNull();
       expect(screen.getByRole("dialog")).toBe(dialog);
       sameEditor();
       expect(screen.getByRole("alert").textContent).toContain("Machine offline");
@@ -842,4 +845,64 @@ it("remembers the fallback picker selection after it replaces the popup default"
   expect((await screen.findByLabelText("Prompt")).getAttribute("data-model")).toBe(
     "codex/host-choice",
   );
+});
+
+it("keeps pending content until uncached thread navigation commits", async () => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  const editor = await screen.findByLabelText("Prompt");
+  fireEvent.change(editor, { target: { value: "Preview until bootstrap" } });
+  let succeed!: () => void;
+  mutate.mockReturnValueOnce(
+    new Promise((resolve) => {
+      succeed = () => resolve({ threadId: "thr_cold" });
+    }),
+  );
+  // toThread returns void; the pending route remains mounted until the host finishes lookup.
+  fireEvent.click(screen.getByText("Send"));
+  expect(screen.getByText("Preview until bootstrap")).toBeTruthy();
+  await act(async () => succeed());
+  expect(toThread).toHaveBeenCalledWith("thr_cold");
+  expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
+  expect(screen.getByText("Preview until bootstrap")).toBeTruthy();
+});
+
+it("keeps the previous history entry when a cached thread opens synchronously", async () => {
+  const open = await mount();
+  const original = { href: location.href, state: history.state };
+  const state = { idx: 7, key: "prior" };
+  history.replaceState(state, "", "/projects/proj_a/threads/thr_prior?pane=2#msg");
+  const before = location.href;
+  const app = await loadPluginApp(() => import("../../app"));
+  const Panel = app.navPanels.find((p) => p.path === "starting")!.component;
+  let unmount: () => void;
+  toPluginPanel.mockImplementationOnce(
+    (path: string, { subPath, replace }: { subPath: string; replace: boolean }) => {
+      expect(replace).toBe(true);
+      history.replaceState(
+        { key: "temporary" },
+        "",
+        "/plugins/t3-composer/" + path + "/" + subPath,
+      );
+      unmount = render(<Panel subPath={subPath} />).unmount;
+    },
+  );
+  const prior = vi.fn();
+  toThread.mockImplementationOnce(() => {
+    prior(location.href, history.state);
+    unmount();
+  });
+  try {
+    await open();
+    fireEvent.click(await screen.findByText("proj_a"));
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Cached preview" } });
+    mutate.mockResolvedValueOnce({ threadId: "thr_cached" });
+    fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(prior).toHaveBeenCalledWith(before, state));
+    expect(screen.queryByText("Cached preview")).toBeNull();
+    expect(screen.queryByText("Starting thread")).toBeNull();
+  } finally {
+    history.replaceState(original.state, "", original.href);
+  }
 });

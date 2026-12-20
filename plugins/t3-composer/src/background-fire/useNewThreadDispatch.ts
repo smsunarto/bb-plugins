@@ -1,4 +1,4 @@
-import { pendingPath, showPending } from "../new-thread/pending";
+import { openPending, finishPending } from "../new-thread/pending";
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
@@ -111,8 +111,12 @@ export function useNewThreadDispatch({
       setSending(true);
       const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
       try {
-        showPending({ id, prompt: first?.text.trim() || "New thread", model: request.model });
-        navigate.toPluginPanel(pendingPath, { subPath: id });
+        openPending(navigate, {
+          id,
+          prompt: first?.text.trim() || "New thread",
+          model: request.model,
+        });
+
         if (isFanout) {
           const targetsSnapshot = [...fanoutTargets];
           const result = await startThreads.mutate({
@@ -130,20 +134,21 @@ export function useNewThreadDispatch({
           }
           reportBatchResultToast(summary, { background: false });
           clearFanoutTargets(draftKey);
+          finishPending(true);
           close(false);
           navigate.toThread(summary.launched[0]!.threadId);
           return;
         }
 
         const result = await start.mutate(request);
+        finishPending(true);
         close(false);
         navigate.toThread(result.threadId);
       } catch (cause) {
+        finishPending(false);
         setSending(false);
         setError(errorMessage(cause, "Could not start the thread."));
         throw cause;
-      } finally {
-        showPending(null);
       }
     },
     [close, draftKey, editorRef, navigate, start, startThreads],

@@ -1,10 +1,11 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { useBbNavigate, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 
 export const pendingPath = "starting";
 type Pending = { id: string; prompt: string; model: string };
-let current: Pending | null = null;
+let preview: Pending | null = null;
+let sending = false;
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -13,17 +14,44 @@ function subscribe(listener: () => void) {
   };
 }
 export function pendingThread() {
-  return current;
+  return sending;
 }
-export function showPending(value: Pending | null) {
-  current = value;
+function showPending(value: Pending | null) {
+  preview = value;
   for (const listener of listeners) listener();
 }
 
-// Only the active submission owns a preview. Revisiting an old route must
-// never display another prompt or suggest a second submission is running.
+// The SDK can replace history for a plugin panel, but toThread always pushes.
+// Borrow the current entry for the preview and keep its original URL and
+// router state for Back. Never rewrite a different navigation.
+export function openPending(navigate: ReturnType<typeof useBbNavigate>, preview: Pending) {
+  sending = true;
+  showPending(preview);
+  const { href } = window.location;
+  const state = window.history.state;
+  navigate.toPluginPanel(pendingPath, { subPath: preview.id, replace: true });
+  if (window.location.pathname.endsWith("/" + pendingPath + "/" + preview.id)) {
+    window.history.replaceState(state, "", href);
+  }
+}
+
+export function finishPending(success: boolean) {
+  sending = false;
+  if (!success) showPending(null);
+}
+
+// The RPC can finish before the panel even mounts, and toThread returns
+// before a cold lookup commits. Keep the preview through both transitions.
 export function PendingThread({ subPath }: PluginNavPanelProps) {
-  const pending = useSyncExternalStore(subscribe, pendingThread);
+  const pending = useSyncExternalStore(subscribe, () => preview);
+  useEffect(
+    () => () => {
+      queueMicrotask(() => {
+        if (preview?.id === subPath && !listeners.size) showPending(null);
+      });
+    },
+    [subPath],
+  );
   const navigate = useBbNavigate();
   if (!pending || pending.id !== subPath)
     return (
