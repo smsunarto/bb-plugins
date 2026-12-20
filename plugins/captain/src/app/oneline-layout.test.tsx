@@ -1023,7 +1023,7 @@ describe("in-progress phone row layout", () => {
     expect(rows.map((r) => r.key)).toEqual(tasks.map((t) => t.key));
     for (const [i, row] of rows.entries()) {
       expect(row.sharedBand, `${row.key} sits on one line`).toBeGreaterThan(4);
-      expect(row.height, `${row.key} is one 44px row`).toBeLessThan(50);
+      expect(row.height, `${row.key} row height`).toBeLessThan(touch ? 50 : 36);
       expect(row.overflow, `${row.key} overflows its row`).toBeLessThanOrEqual(0);
       expect(row.keyClipped, `${row.key} key is whole`).toBe(false);
       expect(
@@ -1040,8 +1040,10 @@ describe("in-progress phone row layout", () => {
       expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
       expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
       expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
-      expect(row.crew!.width).toBeGreaterThanOrEqual(44);
-      expect(row.crew!.height).toBeGreaterThanOrEqual(44);
+      if (touch) {
+        expect(row.crew!.width).toBeGreaterThanOrEqual(44);
+        expect(row.crew!.height).toBeGreaterThanOrEqual(44);
+      }
       if (row.crew!.label === "") {
         expect(row.crew!.glyphs).toBe(1);
         expect(row.crew!.icon).toBe("ArrowUpRight");

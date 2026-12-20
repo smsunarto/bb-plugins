@@ -268,7 +268,7 @@ function RowCrewButton(props: {
       aria-label={name}
       title={`${name} · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
       className={cn(
-        "me-1.5 min-h-11 min-w-11 shrink-0 px-1.5 text-2xs font-normal whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:ring-inset",
+        "me-1.5 shrink-0 px-1.5 text-2xs font-normal whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:ring-inset",
         crowded && NARROW.tightControl,
       )}
       onClick={onOpen}
@@ -317,7 +317,7 @@ function BannerTaskRow(props: {
         title={tooltip}
         className={cn(
           BANNER_CONTROL,
-          "min-h-11 flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
           crowded && NARROW.tightEdge,
         )}

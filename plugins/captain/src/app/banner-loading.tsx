@@ -369,12 +369,7 @@ export function BannerLoadingPlaceholder(props: {
           </div>
         </>
       ) : (
-        <InProgressLoadingRow
-          id={id}
-          open={inProgress.open}
-          lastCount={inProgress.lastCount}
-          showOverview={false}
-        />
+        <InProgressLoadingRow id={id} open={inProgress.open} lastCount={inProgress.lastCount} />
       )}
     </div>
   );
