@@ -1,223 +1,275 @@
-import { useCallback, useState } from "react";
+import { useState, type UIEvent } from "react";
 import {
   experimental_useActiveComposer as useActiveComposer,
+  experimental_useRpcQuery as useRpcQuery,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { Alert, AlertDescription, AlertTitle } from "@bb-plugins/ui/alert";
-import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@bb-plugins/ui/dialog";
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@bb-plugins/ui/dialog";
+import { Input } from "@bb-plugins/ui/input";
+import { Textarea } from "@bb-plugins/ui/textarea";
 import { Icon } from "@bb-plugins/ui/icon";
 import { isDraftEmpty } from "../composer-draft";
 import { currentPlatform } from "../model-picker/model-shortcuts";
+import { templateContract } from "./contract";
 import { restorePromptStash, stashComposerDraft } from "./events";
-import {
-  deletePromptStash,
-  formatStashTimestamp,
-  hasExpiredAttachments,
-  stashContextTag,
-  stashPreviewText,
-  usePromptStashes,
-  type PromptStashEntry,
-} from "./store";
+import { hasExpiredAttachments, type PromptStashEntry } from "./store";
+import { useTemplateChange } from "./useTemplateChange";
 
-export interface PromptStashDialogProps {
+const touch = "max-md:min-h-11 pointer-coarse:min-h-11 whitespace-nowrap";
+const scroll = "overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+export default function PromptStashDialog({
+  open,
+  composer,
+  onOpenChange,
+  retryMigration,
+}: {
   open: boolean;
   composer: PluginComposerApi | null;
   onOpenChange: (open: boolean) => void;
-}
+  retryMigration?: (() => void) | undefined;
+}) {
+  const active = useActiveComposer();
+  const target = composer ?? active;
+  const query = useRpcQuery({ contract: templateContract, method: "templates", input: null });
+  const { mutate, isPending } = useTemplateChange();
+  const [search, setSearch] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editing, setEditing] = useState<PromptStashEntry | null>(null);
 
-export default function PromptStashDialog({
-  open,
-  composer: explicitComposer,
-  onOpenChange,
-}: PromptStashDialogProps) {
-  const activeComposer = useActiveComposer();
-  const targetComposer = explicitComposer ?? activeComposer;
-  const stashes = usePromptStashes();
-  const [notice, setNotice] = useState<string | null>(null);
-  const shortcutLabel = currentPlatform() === "mac" ? "⌘S" : "Ctrl+S";
-  const canStashCurrent = Boolean(targetComposer && !isDraftEmpty(targetComposer.draft));
-
-  const handleStashCurrent = useCallback(() => {
-    if (!targetComposer) return;
-    setNotice(null);
-    const result = stashComposerDraft({
-      composer: targetComposer,
-      showError: setNotice,
-    });
-    if (result.kind === "stashed") {
-      setNotice(null);
-    }
-  }, [targetComposer]);
-
-  const handleRestore = useCallback(
-    (entry: PromptStashEntry) => {
-      if (!targetComposer) {
-        setNotice("Open a thread or New thread composer to restore this stash.");
-        return;
-      }
-      setNotice(null);
-      const result = restorePromptStash({
-        composer: targetComposer,
-        entry,
-        showError: setNotice,
-      });
-      if (result.kind === "restored") {
-        onOpenChange(false);
-      }
-    },
-    [onOpenChange, targetComposer],
+  const matches = query.data?.filter((e) =>
+    e.title.toLowerCase().includes(search.trim().toLowerCase()),
   );
+  function edit(entry: PromptStashEntry | null) {
+    setEditing(entry);
 
-  const handleDelete = useCallback((id: string) => {
-    deletePromptStash(id);
-  }, []);
-
+    setNotice("");
+  }
+  const shortcut = currentPlatform() === "mac" ? "⌘S" : "Ctrl+S";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-t3-prompt-stash-dialog=""
-        className="max-h-[82dvh] max-w-lg gap-3 overflow-hidden p-4"
+        className="flex h-[min(26rem,80dvh)] max-w-lg flex-col gap-3 overflow-hidden p-4"
       >
-        <DialogHeader className="gap-1 pr-7">
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <DialogTitle className="truncate text-sm font-medium">Prompt stash</DialogTitle>
-              {stashes.length > 0 ? (
-                <Badge variant="count" size="sm" className="shrink-0">
-                  {stashes.length}
-                </Badge>
-              ) : null}
-            </div>
-            {canStashCurrent ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                data-t3-stash-current=""
-                onClick={handleStashCurrent}
-                className="h-7 shrink-0 gap-1.5 px-2.5 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
-              >
-                <Icon name="Archive" className="size-3.5" aria-hidden />
-                <span className="truncate">Stash draft</span>
-              </Button>
-            ) : null}
-          </div>
-          <DialogDescription className="text-xs">
-            Press {shortcutLabel} inside the composer to stash a draft or restore the latest one.
-          </DialogDescription>
-        </DialogHeader>
-
-        {notice ? (
-          <Alert variant="warning" data-t3-stash-notice="" className="px-3 py-2 text-xs">
-            <Icon name="AlertTriangle" className="size-4" aria-hidden />
-            <AlertTitle className="text-xs">Notice</AlertTitle>
-            <AlertDescription className="text-xs">{notice}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        {stashes.length === 0 ? (
-          <div
-            data-t3-stash-empty=""
-            className="flex flex-col items-center gap-1.5 rounded-lg border border-border bg-muted p-5 text-center"
-          >
-            <Icon name="Archive" className="size-5 text-muted-foreground" aria-hidden />
-            <p className="text-sm font-medium text-foreground">No stashed prompts yet</p>
-            <p className="text-xs text-muted-foreground">
-              Type a prompt and press {shortcutLabel} to save it here for later.
-            </p>
-          </div>
+        <DialogTitle className="truncate pr-10 text-sm font-medium">
+          {editing ? "Edit template" : "Prompt templates"}
+        </DialogTitle>
+        <DialogDescription className="sr-only">
+          Save a draft or insert a reusable prompt.
+        </DialogDescription>
+        {notice && (
+          <p role="alert" className="text-sm text-destructive">
+            {notice}
+          </p>
+        )}
+        {editing ? (
+          <TemplateEditor
+            initial={editing}
+            setNotice={setNotice}
+            onCancel={() => edit(null)}
+            onDone={() => {
+              edit(null);
+              setSearch("");
+            }}
+          />
         ) : (
-          <ul
-            data-t3-stash-list=""
-            className="flex min-h-0 max-h-[56dvh] flex-col gap-2 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            {stashes.map((entry) => {
-              const preview = stashPreviewText(entry);
-              const tag = stashContextTag(entry.context);
-              const expired = hasExpiredAttachments(entry);
-              const relativeTime = formatStashTimestamp(entry.createdAt);
-              const absoluteTime = new Date(entry.createdAt).toLocaleString();
-              const attachmentCount = entry.attachments.length;
-              return (
-                <li
-                  key={entry.id}
-                  data-t3-stash-item={entry.id}
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
-                >
-                  <p className="line-clamp-2 break-words text-sm text-foreground">{preview}</p>
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className="shrink-0 whitespace-nowrap" title={absoluteTime}>
-                      {relativeTime}
-                    </span>
-                    {tag ? (
-                      <Badge variant="secondary" size="sm" className="max-w-44 truncate">
-                        {tag}
-                      </Badge>
-                    ) : null}
-                    {attachmentCount > 0 ? (
-                      <Badge variant="outline" size="sm" className="shrink-0 gap-1">
-                        <Icon name="Paperclip" className="size-3" aria-hidden />
-                        <span>
-                          {attachmentCount === 1
-                            ? "1 attachment"
-                            : `${attachmentCount} attachments`}
-                        </span>
-                      </Badge>
-                    ) : null}
-                    {expired ? (
-                      <Badge
-                        variant="warning"
-                        size="sm"
-                        data-t3-stash-expiry-warning=""
-                        className="shrink-0 gap-1"
-                        title="Uploaded files expire after 24 hours and may need to be re-attached."
-                      >
-                        <Icon name="AlertTriangle" className="size-3" aria-hidden />
-                        <span>Uploads &gt;24h may expire</span>
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="flex items-center justify-end gap-1.5">
+          <>
+            <Input
+              type="search"
+              className={touch}
+              aria-label="Search templates"
+              placeholder="Search templates…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {retryMigration && (
+              <Button variant="secondary" className={touch} onClick={retryMigration}>
+                Retry importing saved drafts
+              </Button>
+            )}
+            {query.error && (
+              <Button variant="secondary" className={touch} onClick={() => void query.refetch()}>
+                Refresh failed · Retry
+              </Button>
+            )}
+            <div className="relative min-h-0 flex-1">
+              <div onScroll={showPosition} className={scroll + " h-full"}>
+                {!matches && !query.error && (
+                  <div className="h-10 animate-pulse rounded-md bg-muted" />
+                )}
+                {matches?.length === 0 && (
+                  <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                    {search ? "No matching templates" : "No prompt templates yet"}
+                  </p>
+                )}
+                {matches?.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex min-w-0 items-center rounded-md transition-colors hover:bg-accent"
+                  >
                     <Button
-                      type="button"
-                      size="sm"
                       variant="ghost"
-                      aria-label="Delete stash"
-                      data-t3-stash-delete={entry.id}
-                      onClick={() => handleDelete(entry.id)}
-                      className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                      className={touch + " min-w-0 flex-1 justify-start px-2"}
+                      disabled={!target}
+                      onClick={() => {
+                        if (target && restorePromptStash(target, entry, setNotice))
+                          onOpenChange(false);
+                      }}
                     >
-                      <Icon name="Trash2" className="size-3.5" aria-hidden />
-                      <span className="truncate">Delete</span>
+                      <span title={entry.title} className="truncate">
+                        {entry.title}
+                      </span>
+                      {entry.attachments.length > 0 && (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {hasExpiredAttachments(entry)
+                            ? "Check files"
+                            : entry.attachments.length === 1
+                              ? "1 file"
+                              : entry.attachments.length + " files"}
+                        </span>
+                      )}
                     </Button>
                     <Button
-                      type="button"
-                      size="sm"
-                      variant="default"
-                      aria-label="Restore stash"
-                      data-t3-stash-restore={entry.id}
-                      disabled={!targetComposer}
-                      onClick={() => handleRestore(entry)}
-                      className="h-7 gap-1 px-2.5 text-xs max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                      variant="ghost"
+                      size="icon"
+                      className="shrink-0 max-md:size-11 pointer-coarse:size-11"
+                      aria-label={"Edit " + entry.title}
+                      onClick={() => edit(entry)}
                     >
-                      <Icon name="RotateCcw" className="size-3.5" aria-hidden />
-                      <span className="truncate">Restore</span>
+                      <Icon name="Edit" className="size-4" />
                     </Button>
                   </div>
-                </li>
-              );
-            })}
-          </ul>
+                ))}
+              </div>
+              <Position />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="min-w-0 truncate text-xs text-muted-foreground"
+                title={shortcut + " to save a draft"}
+              >
+                {shortcut} to save a draft
+              </span>
+              <Button
+                variant="secondary"
+                className={touch}
+                disabled={!target || isDraftEmpty(target.draft) || isPending}
+                onClick={async () => {
+                  if (
+                    target &&
+                    (await stashComposerDraft({ composer: target, mutate, showError: setNotice }))
+                  )
+                    onOpenChange(false);
+                }}
+              >
+                Save draft
+              </Button>
+            </div>
+          </>
         )}
       </DialogContent>
     </Dialog>
   );
+}
+
+function TemplateEditor({
+  initial,
+  setNotice,
+  onCancel,
+  onDone,
+}: {
+  initial: PromptStashEntry;
+  setNotice: (message: string) => void;
+  onCancel: () => void;
+  onDone: () => void;
+}) {
+  const [editing, setEditing] = useState(initial);
+  const [confirm, setConfirm] = useState(false);
+  const { mutate, isPending } = useTemplateChange();
+  async function submit() {
+    const { id, revision, title, text } = editing;
+    try {
+      await mutate(
+        confirm ? { type: "delete", id, revision } : { type: "edit", id, revision, title, text },
+      );
+      onDone();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not update template.");
+    }
+  }
+  return (
+    <>
+      <Input
+        aria-label="Title"
+        title={editing.title}
+        className={touch}
+        value={editing.title}
+        disabled={confirm || isPending}
+        onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+      />
+      <div className="relative min-h-0 flex-1">
+        <Textarea
+          onScroll={showPosition}
+          aria-label="Prompt text"
+          className={scroll + " h-full min-h-0 resize-none"}
+          value={editing.text}
+          disabled={confirm || isPending}
+          onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+        />
+        <Position />
+      </div>
+      <div className="flex items-center gap-2">
+        {confirm ? (
+          <span className="min-w-0 truncate text-sm">Delete template?</span>
+        ) : (
+          <Button
+            variant="ghost"
+            className={touch}
+            disabled={isPending}
+            onClick={() => setConfirm(true)}
+          >
+            Delete
+          </Button>
+        )}
+        <div className="flex-1" />
+        <Button
+          variant="ghost"
+          className={touch}
+          disabled={isPending}
+          onClick={() => (confirm ? setConfirm(false) : onCancel())}
+        >
+          Cancel
+        </Button>
+        <Button
+          className={touch}
+          disabled={
+            isPending ||
+            (!confirm &&
+              (!editing.title.trim() || (!editing.text.trim() && !editing.attachments.length)))
+          }
+          onClick={() => void submit()}
+        >
+          {confirm ? "Delete" : "Save"}
+        </Button>
+      </div>
+    </>
+  );
+}
+function Position() {
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute right-0 w-1 rounded-full bg-muted-foreground opacity-0"
+    />
+  );
+}
+function showPosition(event: UIEvent<HTMLElement>) {
+  const area = event.currentTarget;
+  const thumb = area.nextElementSibling;
+  if (!(thumb instanceof HTMLElement) || area.scrollHeight <= area.clientHeight) return;
+  thumb.style.top = (100 * area.scrollTop) / area.scrollHeight + "%";
+  thumb.style.height = (100 * area.clientHeight) / area.scrollHeight + "%";
+  for (const animation of thumb.getAnimations()) animation.cancel();
+  thumb.animate([{ opacity: 0.6 }, { opacity: 0.6, offset: 0.7 }, { opacity: 0 }], 800);
 }

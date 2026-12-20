@@ -1,3 +1,5 @@
+import { nanoid } from "nanoid";
+import type { useTemplateChange } from "./useTemplateChange";
 import {
   experimental_showErrorToast as showErrorToast,
   type PluginComposerApi,
@@ -6,10 +8,8 @@ import { isDraftEmpty } from "../composer-draft";
 import { currentPlaces } from "../machine-picker/machine-data";
 import { placementOf } from "../machine-picker/machine-options";
 import {
-  deletePromptStash,
+  templateTitle,
   hasExpiredAttachments,
-  readPromptStashes,
-  savePromptStash,
   type PromptStashContext,
   type PromptStashEntry,
 } from "./store";
@@ -105,117 +105,94 @@ export interface StashDraftOptions {
   composer: PluginComposerApi;
   uploadsInFlight?: boolean;
   showError?: (message: string) => void;
+  mutate: ReturnType<typeof useTemplateChange>["mutate"];
 }
 
-export type StashDraftOutcome =
-  | { kind: "stashed"; entry: PromptStashEntry }
-  | { kind: "empty" }
-  | { kind: "uploads-in-flight" }
-  | { kind: "error"; error: string };
-
-/**
- * Stashes the current draft into localStorage and clears the composer.
- * Refuses to clear if uploads are still in flight or storage fails.
- */
-export function stashComposerDraft({
+const saving = new Set<string>();
+export async function stashComposerDraft({
   composer,
   uploadsInFlight,
   showError,
-}: StashDraftOptions): StashDraftOutcome {
-  const uploading = uploadsInFlight ?? isComposerUploadsInFlight(composer.key);
-  if (uploading) {
-    reportWarning("Wait for file uploads to finish before stashing.", showError);
-    return { kind: "uploads-in-flight" };
+  mutate,
+}: StashDraftOptions) {
+  if (uploadsInFlight ?? isComposerUploadsInFlight(composer.key)) {
+    reportWarning("Wait for file uploads to finish before saving.", showError);
+    return false;
   }
   const draft = composer.draft;
-  if (isDraftEmpty(draft)) {
-    return { kind: "empty" };
-  }
-  const saved = savePromptStash({
-    text: draft.text,
-    mentions: draft.mentions,
-    attachments: draft.attachments,
-    context: resolveStashContext(composer),
-  });
-  if (!saved.ok) {
-    reportWarning(saved.error, showError);
-    return { kind: "error", error: saved.error };
-  }
-  composer.replace({ text: "", mentions: [], attachments: [] });
-  return { kind: "stashed", entry: saved.entry };
-}
-
-export interface RestoreStashOptions {
-  composer: PluginComposerApi;
-  entry: PromptStashEntry;
-  uploadsInFlight?: boolean;
-  showError?: (message: string) => void;
-  now?: number;
-}
-
-export type RestoreStashOutcome =
-  | { kind: "restored"; expiredAttachments: boolean; stashedPrevious: boolean }
-  | { kind: "uploads-in-flight" }
-  | { kind: "error"; error: string };
-
-/**
- * Restores a stashed entry into the composer and pops it from storage.
- * If the composer currently holds a non-empty draft, stashes it first so no work is lost.
- */
-export function restorePromptStash({
-  composer,
-  entry,
-  uploadsInFlight,
-  showError,
-  now = Date.now(),
-}: RestoreStashOptions): RestoreStashOutcome {
-  const uploading = uploadsInFlight ?? isComposerUploadsInFlight(composer.key);
-  if (uploading) {
-    reportWarning("Wait for file uploads to finish before restoring a stash.", showError);
-    return { kind: "uploads-in-flight" };
-  }
-
-  let stashedPrevious = false;
-  if (!isDraftEmpty(composer.draft)) {
-    const savedCurrent = savePromptStash({
-      text: composer.draft.text,
-      mentions: composer.draft.mentions,
-      attachments: composer.draft.attachments,
-      context: resolveStashContext(composer),
-    });
-    if (!savedCurrent.ok) {
-      reportWarning(savedCurrent.error, showError);
-      return { kind: "error", error: savedCurrent.error };
-    }
-    stashedPrevious = true;
-  }
-
+  if (isDraftEmpty(draft) || saving.has(composer.key)) return false;
+  saving.add(composer.key);
   try {
-    composer.replace({
-      text: entry.text,
-      mentions: [...entry.mentions],
-      attachments: [...entry.attachments],
+    await mutate({
+      type: "add",
+      entries: [
+        {
+          id: nanoid(),
+          createdAt: Date.now(),
+          revision: 0,
+          title: templateTitle(draft.text, draft.attachments),
+          text: draft.text,
+          mentions: draft.mentions,
+          attachments: draft.attachments,
+          context: resolveStashContext(composer),
+        },
+      ],
     });
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : "Could not restore stashed draft.";
-    reportWarning(message, showError);
-    return { kind: "error", error: message };
+    let cleared = false;
+    composer.replace((current) => {
+      if (
+        isComposerUploadsInFlight(composer.key) ||
+        current.text !== draft.text ||
+        JSON.stringify(current.mentions) !== JSON.stringify(draft.mentions) ||
+        JSON.stringify(current.attachments) !== JSON.stringify(draft.attachments)
+      )
+        return current;
+      cleared = true;
+      return { text: "", mentions: [], attachments: [] };
+    });
+    return cleared;
+  } catch (error) {
+    reportWarning(error instanceof Error ? error.message : "Could not save template.", showError);
+    return false;
+  } finally {
+    saving.delete(composer.key);
   }
-
-  deletePromptStash(entry.id);
-  composer.focus();
-
-  const expiredAttachments = hasExpiredAttachments(entry, now);
-  if (expiredAttachments) {
-    reportWarning(
-      "Restored stash includes attachments older than 24h; re-attach files if upload expired.",
-      showError,
-    );
-  }
-
-  return { kind: "restored", expiredAttachments, stashedPrevious };
 }
 
+export function restorePromptStash(
+  composer: PluginComposerApi,
+  entry: PromptStashEntry,
+  showError: (message: string) => void,
+) {
+  if (isComposerUploadsInFlight(composer.key)) {
+    showError("Wait for file uploads to finish before inserting.");
+    return false;
+  }
+  try {
+    composer.replace((current) => {
+      const prefix = current.text + (current.text && entry.text ? "\n" : "");
+      return {
+        text: prefix + entry.text,
+        mentions: [
+          ...current.mentions,
+          ...entry.mentions.map((m) => ({
+            ...m,
+            from: m.from + prefix.length,
+            to: m.to + prefix.length,
+          })),
+        ],
+        attachments: [...current.attachments, ...entry.attachments],
+      };
+    });
+    composer.focus();
+    if (hasExpiredAttachments(entry))
+      reportWarning("Attachments older than 24 hours may need to be attached again.");
+    return true;
+  } catch (error) {
+    showError(error instanceof Error ? error.message : "Could not insert template.");
+    return false;
+  }
+}
 export function openPromptStashPicker(composer: PluginComposerApi | null): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
@@ -225,35 +202,8 @@ export function openPromptStashPicker(composer: PluginComposerApi | null): void 
   );
 }
 
-/**
- * Runs the Cmd/Ctrl+S stash/restore shortcut flow for the focused composer:
- * - In-flight uploads -> warn and abort
- * - Non-empty draft -> stash and clear
- * - Empty draft with 1 stash -> immediately restore latest stash
- * - Empty draft with >1 stashes -> open Stash Picker
- */
-export function runPromptStashShortcut(options: StashDraftOptions): void {
-  const { composer, uploadsInFlight, showError } = options;
-  const uploading = uploadsInFlight ?? isComposerUploadsInFlight(composer.key);
-  if (uploading) {
-    reportWarning("Wait for file uploads to finish before stashing.", showError);
-    return;
-  }
-  if (!isDraftEmpty(composer.draft)) {
-    stashComposerDraft(options);
-    return;
-  }
-  const stashes = readPromptStashes();
-  if (stashes.length === 1 && stashes[0]) {
-    restorePromptStash({
-      composer,
-      entry: stashes[0],
-      uploadsInFlight: false,
-      showError,
-    });
-    return;
-  }
-  if (stashes.length > 1) {
-    openPromptStashPicker(composer);
-  }
+export function runPromptStashShortcut(options: StashDraftOptions) {
+  if (isDraftEmpty(options.composer.draft) && !options.uploadsInFlight)
+    openPromptStashPicker(options.composer);
+  else void stashComposerDraft(options);
 }

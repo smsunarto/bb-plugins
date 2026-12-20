@@ -14,13 +14,13 @@ import { useRef } from "react";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { ComposerHandleProvider } from "../composer-handle";
 import { isDraftEmpty } from "../composer-draft";
-import { resetUploadsInFlightForTest, runPromptStashShortcut, stashComposerDraft } from "./events";
-import {
-  ATTACHMENT_EXPIRY_MS,
-  readPromptStashes,
-  resetPromptStashCacheForTest,
-  savePromptStash,
-} from "./store";
+import { resetUploadsInFlightForTest, restorePromptStash, stashComposerDraft } from "./events";
+import type { PromptStashEntry } from "./store";
+const entries: PromptStashEntry[] = [];
+const mutate = vi.fn(async (change: { type: string; entries: PromptStashEntry[] }) => {
+  if (change.type === "add") entries.push(...change.entries);
+  return 1;
+});
 import { PromptStashToolbarButton } from "./PromptStashToolbarButton";
 import { usePromptStashShortcut } from "./usePromptStashShortcut";
 
@@ -29,6 +29,8 @@ const mockShowErrorToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
+  experimental_useRpcMutation: () => ({ mutate }),
+  experimental_useRpcQuery: () => ({ data: entries }),
   useComposer: () => mockActiveComposer.current,
   experimental_useActiveComposer: () => mockActiveComposer.current,
   experimental_showErrorToast: mockShowErrorToast,
@@ -157,14 +159,14 @@ function stubPlatform(platform: string) {
 afterEach(() => {
   cleanup();
   localStorage.clear();
-  resetPromptStashCacheForTest();
+  entries.length = 0;
   resetUploadsInFlightForTest();
   mockActiveComposer.current = null;
   vi.clearAllMocks();
 });
 
 describe("Prompt Stash workflow", () => {
-  it("stashes draft on Cmd+S (macOS) and clears the composer, then restores immediately when 1 stash exists", () => {
+  it("stashes draft on Cmd+S (macOS) and clears the composer, then inserts repeatedly", async () => {
     stubPlatform("MacIntel");
     const mention: ComposerMention = {
       kind: "path",
@@ -195,28 +197,30 @@ describe("Prompt Stash workflow", () => {
 
     // Ctrl+S on macOS does not trigger stash.
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
-    expect(readPromptStashes()).toHaveLength(0);
+    expect(entries).toHaveLength(0);
 
     // Cmd+S stashes and clears.
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
     expect(showError).not.toHaveBeenCalled();
-    expect(composer.draft).toEqual({ text: "", mentions: [], attachments: [] });
-    const stashes = readPromptStashes();
+    await waitFor(() =>
+      expect(composer.draft).toEqual({ text: "", mentions: [], attachments: [] }),
+    );
+    const stashes = entries;
     expect(stashes).toHaveLength(1);
     expect(stashes[0]!.text).toBe("Review @app.tsx carefully");
     expect(stashes[0]!.mentions).toEqual([mention]);
     expect(stashes[0]!.attachments).toEqual([attachment]);
 
-    // Cmd+S in an empty composer with 1 stash immediately restores and pops it.
-    fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
-    expect(composer.draft.text).toBe("Review @app.tsx carefully");
-    expect(composer.draft.mentions).toEqual([mention]);
-    expect(composer.draft.attachments).toEqual([attachment]);
-    expect(readPromptStashes()).toHaveLength(0);
-    expect(focus).toHaveBeenCalledTimes(1);
+    restorePromptStash(composer, entries[0]!, showError);
+    restorePromptStash(composer, entries[0]!, showError);
+    expect(composer.draft.text).toBe("Review @app.tsx carefully\nReview @app.tsx carefully");
+    expect(composer.draft.mentions[1]?.from).toBe(33);
+    expect(composer.draft.attachments).toEqual([attachment, attachment]);
+    expect(entries).toHaveLength(1);
+    expect(focus).toHaveBeenCalledTimes(2);
   });
 
-  it("stashes draft on Ctrl+S on Linux/Windows", () => {
+  it("stashes draft on Ctrl+S on Linux/Windows", async () => {
     stubPlatform("Linux x86_64");
     const { composer } = createMockComposer({ text: "Linux draft" });
     const showError = vi.fn();
@@ -224,8 +228,8 @@ describe("Prompt Stash workflow", () => {
     const textbox = screen.getByRole("textbox");
 
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", ctrlKey: true });
-    expect(composer.draft.text).toBe("");
-    expect(readPromptStashes()[0]?.text).toBe("Linux draft");
+    await waitFor(() => expect(composer.draft.text).toBe(""));
+    expect(entries[0]?.text).toBe("Linux draft");
   });
 
   it("warns and preserves draft when uploads are still in flight", () => {
@@ -242,72 +246,33 @@ describe("Prompt Stash workflow", () => {
     const textbox = screen.getByRole("textbox");
 
     fireEvent.keyDown(textbox, { key: "s", code: "KeyS", metaKey: true });
-    expect(showError).toHaveBeenCalledWith("Wait for file uploads to finish before stashing.");
+    expect(showError).toHaveBeenCalledWith("Wait for file uploads to finish before saving.");
     expect(composer.draft.text).toBe("Waiting on upload");
-    expect(readPromptStashes()).toHaveLength(0);
+    expect(entries).toHaveLength(0);
   });
 
-  it("opens the Stash Picker when empty composer has multiple stashes, shows 24h warning, and supports Restore and Delete", async () => {
-    stubPlatform("Linux x86_64");
-    const app = await loadPluginApp(() => import("../../app"));
-    const overlaySlot = app.appOverlays.find((slot) => slot.id === "prompt-stash")!;
-    expect(overlaySlot).toBeDefined();
-    const mounted = renderSlot(overlaySlot, {});
-    onTestFinished(() => mounted.unmount());
-
-    const oldTime = Date.now() - ATTACHMENT_EXPIRY_MS - 120_000;
-    savePromptStash({
-      text: "Older stashed draft with screenshot",
-      mentions: [],
-      attachments: [{ type: "localImage", path: "/uploads/old.png", name: "old.png" }],
-      context: { scopeKind: "thread", projectName: "bb-plugins", environmentLabel: "dev-pc" },
-      createdAt: oldTime,
-    });
-    savePromptStash({
-      text: "Newer stashed draft",
-      mentions: [],
-      attachments: [],
-      context: { scopeKind: "new-thread", projectName: "website" },
-      createdAt: Date.now() - 5_000,
-    });
-
-    const { composer, focus } = createMockComposer({ text: "" });
-    mockActiveComposer.current = composer;
-
-    act(() => {
-      runPromptStashShortcut({ composer, uploadsInFlight: false, showError: vi.fn() });
-    });
-
-    await screen.findByText("Prompt stash");
-    expect(screen.getByText("Newer stashed draft")).toBeTruthy();
-    expect(screen.getByText("Older stashed draft with screenshot")).toBeTruthy();
-    expect(screen.getByText("bb-plugins · dev-pc")).toBeTruthy();
-    expect(screen.getByText("1 attachment")).toBeTruthy();
-    expect(screen.getByText("Uploads >24h may expire")).toBeTruthy();
-
-    // Delete the newer stash.
-    const deleteButtons = screen.getAllByRole("button", { name: "Delete stash" });
-    fireEvent.click(deleteButtons[0]!);
-    await waitFor(() => {
-      expect(screen.queryByText("Newer stashed draft")).toBeNull();
-    });
-    expect(readPromptStashes()).toHaveLength(1);
-
-    // Restore the older stash (with >24h attachment warning).
-    const restoreButton = screen.getByRole("button", { name: "Restore stash" });
-    fireEvent.click(restoreButton);
-    await waitFor(() => {
-      expect(composer.draft.text).toBe("Older stashed draft with screenshot");
-    });
-    expect(composer.draft.attachments).toHaveLength(1);
-    expect(focus).toHaveBeenCalled();
-    expect(readPromptStashes()).toHaveLength(0);
+  it("preserves typing while saving and on failure", async () => {
+    const { composer } = createMockComposer({ text: "First line\nsecond" });
+    const showError = vi.fn();
+    const save = stashComposerDraft({ composer, mutate: async () => 1, showError });
+    composer.replace({ text: "Updated", mentions: [] });
+    expect(await save).toBe(false);
+    expect(
+      await stashComposerDraft({
+        composer,
+        mutate: async () => {
+          throw Error("offline");
+        },
+        showError,
+      }),
+    ).toBe(false);
+    expect(composer.draft.text).toBe("Updated");
+    expect(showError).toHaveBeenCalledWith("offline");
   });
-
   it("exposes command palette prompt-stash, toolbar button, and plus menu items for touch/mouse users", async () => {
     const app = await loadPluginApp(() => import("../../app"));
     const command = app.commands.find((entry) => entry.id === "prompt-stash");
-    expect(command?.title).toBe("Open prompt stash");
+    expect(command?.title).toBe("Open prompt templates");
 
     const overlaySlot = app.appOverlays.find((slot) => slot.id === "prompt-stash")!;
     const mounted = renderSlot(overlaySlot, {});
@@ -322,34 +287,23 @@ describe("Prompt Stash workflow", () => {
         <PromptStashToolbarButton />
       </ComposerHandleProvider>,
     );
-    const trigger = screen.getByRole("button", { name: "Open prompt stash" });
+    const trigger = screen.getByRole("button", { name: "Open prompt templates" });
     fireEvent.click(trigger);
 
-    const stashButton = await screen.findByRole("button", { name: "Stash draft" });
+    const stashButton = await screen.findByRole("button", { name: "Save draft" });
     fireEvent.click(stashButton);
 
     await waitFor(() => {
       expect(composer.draft.text).toBe("");
-      expect(readPromptStashes()).toHaveLength(1);
+      expect(entries).toHaveLength(1);
     });
 
-    // Close the dialog and verify the count badge updates on the toolbar button.
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(screen.getByRole("button", { name: "Open prompt stash (1)" })).toBeTruthy();
-
-    // Command palette opens the picker.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await act(async () => {
       await command!.run({ composer } as unknown as PluginCommandContext);
     });
     expect(await screen.findByText("Touch user draft")).toBeTruthy();
-
-    // Auto-stashes current draft when restoring another entry into a non-empty composer.
-    composer.replace({ text: "Unsent work", mentions: [] });
-    const saved = stashComposerDraft({ composer, uploadsInFlight: false });
-    expect(saved.kind).toBe("stashed");
-    expect(readPromptStashes()).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText("Search templates"), { target: { value: "absent" } });
+    expect(screen.getByText("No matching templates")).toBeTruthy();
   });
 });

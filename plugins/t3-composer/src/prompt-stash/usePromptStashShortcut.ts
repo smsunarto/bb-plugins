@@ -1,3 +1,4 @@
+import { useTemplateChange } from "./useTemplateChange";
 import { useEffect, useEffectEvent, type RefObject } from "react";
 import type { ExperimentalComposerPendingUpload, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
@@ -40,6 +41,7 @@ export function usePromptStashShortcut({
   warnPendingSecrets,
   showError,
 }: UsePromptStashShortcutOptions): void {
+  const { mutate } = useTemplateChange();
   const uploadsInFlight = Boolean(isAttaching || (pendingUploads && pendingUploads.length > 0));
 
   useEffect(() => {
@@ -56,6 +58,7 @@ export function usePromptStashShortcut({
       return;
     }
     runPromptStashShortcut({
+      mutate,
       composer,
       uploadsInFlight,
       showError,

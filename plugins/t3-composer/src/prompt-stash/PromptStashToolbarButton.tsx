@@ -5,16 +5,13 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { usePickerComposer } from "../composer-handle";
 import { openPromptStashPicker } from "./events";
-import { usePromptStashes } from "./store";
 
 export function PromptStashToolbarButton() {
   const composer = usePickerComposer();
-  const stashes = usePromptStashes();
 
   if (composer.scope.kind === "queued-message") return null;
 
-  const count = stashes.length;
-  const label = count > 0 ? `Open prompt stash (${count})` : "Open prompt stash";
+  const label = "Open prompt templates";
 
   return (
     <Button
@@ -32,15 +29,6 @@ export function PromptStashToolbarButton() {
       )}
     >
       <Icon name="Archive" className="size-4" aria-hidden />
-      {count > 0 ? (
-        <span
-          aria-hidden="true"
-          data-t3-prompt-stash-count=""
-          className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-secondary px-1 text-[10px] font-medium leading-none text-secondary-foreground"
-        >
-          {count > 99 ? "99+" : count}
-        </span>
-      ) : null}
     </Button>
   );
 }

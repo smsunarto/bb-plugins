@@ -1,11 +1,8 @@
-import { useSyncExternalStore } from "react";
 import type { ComposerAttachment, ComposerMention } from "@get-bb/plugin-sdk/app";
-import { nanoid } from "nanoid";
 
 export const PROMPT_STASH_STORAGE_KEY = "t3-composer:prompt-stash:v1";
-export const MAX_PROMPT_STASHES = 100;
+
 export const ATTACHMENT_EXPIRY_MS = 24 * 60 * 60 * 1000;
-const STASH_CHANGED_EVENT = "t3-composer:prompt-stash-changed";
 
 export interface PromptStashContext {
   scopeKind: "thread" | "new-thread" | "queued-message" | "threads";
@@ -23,36 +20,13 @@ export interface PromptStashContext {
 
 export interface PromptStashEntry {
   id: string;
+  title: string;
+  revision: number;
   createdAt: number;
   text: string;
   mentions: readonly ComposerMention[];
   attachments: readonly ComposerAttachment[];
   context: PromptStashContext;
-}
-
-export interface SavePromptStashInput {
-  text: string;
-  mentions: readonly ComposerMention[];
-  attachments: readonly ComposerAttachment[];
-  context: PromptStashContext;
-  createdAt?: number;
-}
-
-export type SavePromptStashResult =
-  | { ok: true; entry: PromptStashEntry; count: number }
-  | { ok: false; error: string };
-
-let cachedRaw: string | null | undefined;
-let cachedEntries: readonly PromptStashEntry[] = [];
-const EMPTY_STASHES: readonly PromptStashEntry[] = [];
-
-function getStorage(): Storage | null {
-  try {
-    if (typeof window === "undefined" || !window.localStorage) return null;
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -90,12 +64,11 @@ function normalizeScopeKind(value: unknown): PromptStashContext["scopeKind"] {
   return "new-thread";
 }
 
-function optionalString(value: unknown): string | null | undefined {
-  if (value === null || value === undefined) return value;
-  return typeof value === "string" ? value : undefined;
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
 }
 
-function normalizeEntry(raw: unknown): PromptStashEntry | null {
+export function normalizeEntry(raw: unknown): PromptStashEntry | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.id !== "string" || raw.id.length === 0) return null;
   if (typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt)) return null;
@@ -109,6 +82,8 @@ function normalizeEntry(raw: unknown): PromptStashEntry | null {
 
   return {
     id: raw.id,
+    title: templateTitle(typeof raw.title === "string" ? raw.title : raw.text, attachments),
+    revision: 0,
     createdAt: raw.createdAt,
     text: raw.text,
     mentions,
@@ -129,163 +104,44 @@ function normalizeEntry(raw: unknown): PromptStashEntry | null {
   };
 }
 
-function parseStashes(raw: string | null): readonly PromptStashEntry[] {
-  if (!raw) return EMPTY_STASHES;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return EMPTY_STASHES;
-    const valid: PromptStashEntry[] = [];
-    for (const item of parsed) {
-      const normalized = normalizeEntry(item);
-      if (normalized) valid.push(normalized);
-    }
-    return valid;
-  } catch {
-    return EMPTY_STASHES;
-  }
-}
-
-function notifyStashChanged(): void {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(STASH_CHANGED_EVENT));
-  }
-}
-
-/**
- * Reads all stashed drafts from localStorage (newest first).
- * Never auto-deletes stashes based on age.
- */
-export function readPromptStashes(): readonly PromptStashEntry[] {
-  const storage = getStorage();
-  if (!storage) return EMPTY_STASHES;
-  let raw: string | null = null;
-  try {
-    raw = storage.getItem(PROMPT_STASH_STORAGE_KEY);
-  } catch {
-    return EMPTY_STASHES;
-  }
-  if (raw === cachedRaw) return cachedEntries;
-  cachedRaw = raw;
-  cachedEntries = parseStashes(raw);
-  return cachedEntries;
-}
-
-function writePromptStashes(
-  entries: readonly PromptStashEntry[],
-): { ok: true } | { ok: false; error: string } {
-  const storage = getStorage();
-  if (!storage) {
-    return { ok: false, error: "Browser storage is unavailable." };
-  }
-  const serialized = JSON.stringify(entries);
-  try {
-    storage.setItem(PROMPT_STASH_STORAGE_KEY, serialized);
-    cachedRaw = serialized;
-    cachedEntries = entries;
-    notifyStashChanged();
-    return { ok: true };
-  } catch (cause) {
-    return {
-      ok: false,
-      error:
-        cause instanceof Error && cause.message
-          ? `Could not save stash: ${cause.message}`
-          : "Could not save stash to browser storage.",
-    };
-  }
-}
-
-/** Saves a new stash at the front of the list (capped at 100 entries). */
-export function savePromptStash(input: SavePromptStashInput): SavePromptStashResult {
-  const entry: PromptStashEntry = {
-    id: nanoid(),
-    createdAt: input.createdAt ?? Date.now(),
-    text: input.text,
-    mentions: [...input.mentions],
-    attachments: [...input.attachments],
-    context: { ...input.context },
-  };
-  const existing = readPromptStashes();
-  const next = [entry, ...existing].slice(0, MAX_PROMPT_STASHES);
-  const written = writePromptStashes(next);
-  if (!written.ok) return written;
-  return { ok: true, entry, count: next.length };
-}
-
-/** Deletes a single stash by id. Returns the deleted entry if found. */
-export function deletePromptStash(id: string): PromptStashEntry | null {
-  const existing = readPromptStashes();
-  const found = existing.find((entry) => entry.id === id) ?? null;
-  if (!found) return null;
-  const next = existing.filter((entry) => entry.id !== id);
-  const written = writePromptStashes(next);
-  return written.ok ? found : null;
-}
-
 export function hasExpiredAttachments(entry: PromptStashEntry, now = Date.now()): boolean {
   return entry.attachments.length > 0 && now - entry.createdAt >= ATTACHMENT_EXPIRY_MS;
 }
 
-export function stashPreviewText(entry: PromptStashEntry, maxLength = 160): string {
-  const collapsed = entry.text.replace(/\s+/gu, " ").trim();
-  if (collapsed.length === 0) {
-    return entry.attachments.length === 1
-      ? "(1 attachment)"
-      : entry.attachments.length > 1
-        ? `(${entry.attachments.length} attachments)`
-        : "(Empty draft)";
-  }
-  if (collapsed.length <= maxLength) return collapsed;
-  return `${collapsed.slice(0, maxLength - 1).trimEnd()}…`;
+export function templateTitle(text: string, attachments: readonly ComposerAttachment[] = []) {
+  return (text.trim() || attachments[0]?.name || "Untitled template").split(/[\r\n]/u)[0]!.trim();
 }
 
-export function stashContextTag(context: PromptStashContext): string | null {
-  const parts: string[] = [];
-  const project = context.projectName?.trim() || context.projectId?.trim();
-  if (project) parts.push(project);
-  const env = context.environmentLabel?.trim();
-  if (env && env !== project) parts.push(env);
-  if (parts.length > 0) return parts.join(" · ");
-  if (context.scopeKind === "new-thread") return "New thread";
-  if (context.scopeKind === "thread") return "Thread";
-  return null;
+// Leave the browser copy intact until the entire batch has been acknowledged.
+export async function migrateTemplates(add: (entries: PromptStashEntry[]) => Promise<unknown>) {
+  const raw = localStorage.getItem(PROMPT_STASH_STORAGE_KEY);
+  if (!raw) return;
+  const items: unknown = JSON.parse(raw);
+  if (!Array.isArray(items)) throw new Error("Invalid saved drafts");
+  const entries = items.map(normalizeEntry);
+  if (entries.some((e) => !e)) throw new Error("Invalid saved draft");
+  await add(entries.filter((e) => e !== null));
+  if (localStorage.getItem(PROMPT_STASH_STORAGE_KEY) === raw)
+    localStorage.removeItem(PROMPT_STASH_STORAGE_KEY);
 }
 
-export function formatStashTimestamp(createdAt: number, now = Date.now()): string {
-  const deltaMs = Math.max(0, now - createdAt);
-  const seconds = Math.floor(deltaMs / 1000);
-  if (seconds < 45) return "Just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(createdAt).toLocaleDateString();
-}
-
-function subscribe(listener: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === PROMPT_STASH_STORAGE_KEY) {
-      cachedRaw = undefined;
-      listener();
-    }
-  };
-  window.addEventListener(STASH_CHANGED_EVENT, listener);
-  window.addEventListener("storage", onStorage);
-  return () => {
-    window.removeEventListener(STASH_CHANGED_EVENT, listener);
-    window.removeEventListener("storage", onStorage);
-  };
-}
-
-export function usePromptStashes(): readonly PromptStashEntry[] {
-  return useSyncExternalStore(subscribe, readPromptStashes, () => EMPTY_STASHES);
-}
-
-/** For tests: clear cached snapshot after external localStorage mutations. */
-export function resetPromptStashCacheForTest(): void {
-  cachedRaw = undefined;
-  cachedEntries = EMPTY_STASHES;
+// Retain mention metadata outside the edited span, shifting the unchanged suffix.
+export function editedMentions(entry: PromptStashEntry, text: string) {
+  const old = entry.text;
+  let start = 0,
+    end = 0;
+  while (start < old.length && old[start] === text[start]) start++;
+  while (
+    end < Math.min(old.length, text.length) - start &&
+    old[old.length - end - 1] === text[text.length - end - 1]
+  )
+    end++;
+  const delta = text.length - old.length;
+  return entry.mentions.flatMap((m) =>
+    m.to <= start
+      ? [m]
+      : m.from >= old.length - end
+        ? [{ ...m, from: m.from + delta, to: m.to + delta }]
+        : [],
+  );
 }

@@ -69,7 +69,7 @@ export default definePluginApp((app) => {
   });
   app.commands.register({
     id: "prompt-stash",
-    title: "Open prompt stash",
+    title: "Open prompt templates",
     run: ({ composer }) => openPromptStashPicker(composer),
   });
   app.commands.register({
