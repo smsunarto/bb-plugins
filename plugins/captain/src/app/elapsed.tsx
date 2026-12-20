@@ -4,7 +4,7 @@
  * A surface that stays mounted while hidden, such as the Overview tab, wraps
  * its rows in `ClockLive value={visible}` so they stop the clock.
  */
-import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { cn } from "@bb-plugins/ui/utils";
 import { crewWaitingOn, formatElapsed, type CrewActivity, age } from "../contract/queue.ts";
 
@@ -97,8 +97,7 @@ export function Ago({
 /**
  * What a crew row adds after its state: how long a working crew has been at
  * it, or how long ago a crew waiting on the Captain reported. Nothing otherwise.
- * `compact` leads with a `·` separator and drops the "ago", for the banner's
- * one-line rows: `Needs Captain · 6d`.
+ * Compact ages omit "ago" in the banner.
  */
 export function CrewClock({
   crew,
@@ -111,19 +110,10 @@ export function CrewClock({
 }) {
   const live = useContext(ClockLive);
   if (!live) return null;
-  let clock: ReactNode = null;
   if (crew.state === "working" && crew.since != null) {
-    clock = <Elapsed since={crew.since} className={className} />;
+    return <Elapsed since={crew.since} className={className} />;
   } else if (crewWaitingOn(crew) === "captain" && crew.reportedAt != null) {
-    clock = <Ago at={crew.reportedAt} compact={compact} className={className} />;
+    return <Ago at={crew.reportedAt} compact={compact} className={className} />;
   }
-  if (clock === null || !compact) return clock;
-  return (
-    <>
-      <span aria-hidden className={className}>
-        ·
-      </span>
-      {clock}
-    </>
-  );
+  return null;
 }

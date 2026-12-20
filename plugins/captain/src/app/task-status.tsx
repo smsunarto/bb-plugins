@@ -124,16 +124,10 @@ function taskWaitingOn(task: CaptainTaskItem): "user" | "captain" | null {
   return on === "captain" && isWaitingOnShip(task) ? null : on;
 }
 
-/**
- * The glyph a banner crew button shows in place of its label on an icon-only
- * row, the row's one status mark there. A running review gets its own eye, so
- * "Reviewing" and "Working" still differ once both labels and the leading
- * task glyph are gone.
- */
 function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem["crew"]>): string {
   if (isWaitingOnShip(task)) return "GitMerge";
   if (taskWaitingOn(task) === "captain") return "Clock";
-  if (crew.state === "working" && crew.role === "Review") return "Eye";
+  if (crew.state === "working") return crew.role === "Review" ? "Eye" : "Play";
   return CREW_GLYPH[crew.state].icon;
 }
 
@@ -145,7 +139,7 @@ function waitingLine(task: CaptainTaskItem): string {
   return "";
 }
 
-/** The row link's end padding: room for its trailing state label, or a tighter edge before a control. */
+/** The row link's end padding: a tighter edge before a control. */
 function rowLinkEndPadding(hasCrew: boolean, hasPr: boolean): string {
   if (hasPr) return "pe-1.5";
   return hasCrew ? "max-sm:pe-2" : "pe-3";
@@ -160,13 +154,8 @@ const ROW_PR_LINK =
  * for bb's touch type scale (14px titles, 11px keys) and a 14-character key:
  * 1. below 25rem the `+N` PR menu goes (the row still opens the change, which lists every PR);
  * 2. below 22rem the PR link reads `#1234`, not `PR #1234`;
- * 3. below 21rem the state shows only its glyph, its label in the tooltip and
- *    name. A row with a crew drops its leading glyph there, so the crew
- *    button's glyph is the row's one status mark; with a PR link too, it also
- *    drops the gaps beside its 44px controls, so the crew button stays.
- * Above 21rem the crew button shows no glyph: the row's leading glyph is the
- * row's one mark, and the button says the crew state in its label and tone.
- * Every step keeps 44px touch targets and the whole key;
+ * 3. below 21rem a thread arrow replaces the clock and crowded rows lose padding.
+ * Every step keeps 44px touch targets and the whole 14-character key;
  * oneline-layout.test.tsx measures it in Chromium.
  */
 const NARROW = {
@@ -174,12 +163,7 @@ const NARROW = {
   overflowGoneEdge: "@max-[25rem]:me-1.5",
   shortPr: "@max-[22rem]:hidden",
   iconOnly: "@max-[21rem]:hidden",
-  iconOnlySrOnly: "@max-[21rem]:sr-only",
-  /** The crew button's glyph, shown only once the row is icon-only. */
-  crewGlyph: "@min-[21rem]:hidden",
-  /** A row with a crew, icon-only: the crew button's glyph stands in for the row's own. */
-  leadGlyphBesideCrew: "@max-[21rem]:hidden",
-  tightEdge: "@max-[21rem]:pe-0",
+  tightEdge: "@max-[21rem]:gap-1 @max-[21rem]:ps-1.5 @max-[21rem]:pe-0",
   tightControl: "@max-[21rem]:me-0",
 } as const;
 
@@ -269,14 +253,6 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
   );
 }
 
-/**
- * A banner row's crew control: the state's short label and clock in the
- * state's tone, opening the crew thread. On an icon-only row the state's glyph
- * replaces them and the row's leading glyph goes, so the row shows its state
- * once. Its name and tooltip start with the visible label (or, when the row
- * is icon-only, the label the glyph stands for), so voice control finds it;
- * the tooltip, also its description, adds the full wording.
- */
 function RowCrewButton(props: {
   task: CaptainTaskItem;
   crew: NonNullable<CaptainTaskItem["crew"]>;
@@ -288,24 +264,22 @@ function RowCrewButton(props: {
   const name = `${state.label}: open ${task.key}'s ${crew.role ?? "Crew"} thread`;
   return (
     <BannerButton
+      action
       aria-label={name}
       title={`${name} · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
       className={cn(
-        "me-1.5 min-w-0 shrink gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
-        ACTIVE_TONE_CLASS[state.tone],
+        "me-1.5 min-h-11 min-w-11 shrink-0 px-1.5 text-2xs font-normal whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:ring-inset",
         crowded && NARROW.tightControl,
       )}
       onClick={onOpen}
     >
+      {isWaitingOnShip(task) ? null : <CrewClock crew={crew} compact className={NARROW.iconOnly} />}
+      {/* The clock can be absent even for working crews without a start time. */}
       <Icon
-        name={bannerCrewIcon(task, crew)}
+        name="ArrowUpRight"
         aria-hidden
-        className={cn("size-3 shrink-0", NARROW.crewGlyph)}
+        className="hidden size-3.5 only:block @max-[21rem]:block"
       />
-      <span className={cn("min-w-0 truncate", NARROW.iconOnly)}>{state.label}</span>
-      {isWaitingOnShip(task) ? null : (
-        <CrewClock crew={crew} compact className={cn("opacity-75", NARROW.iconOnly)} />
-      )}
     </BannerButton>
   );
 }
@@ -343,20 +317,26 @@ function BannerTaskRow(props: {
         title={tooltip}
         className={cn(
           BANNER_CONTROL,
-          "max-md:min-h-11 flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "min-h-11 flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
           crowded && NARROW.tightEdge,
         )}
       >
-        <span className={cn("flex shrink-0", crew !== null && NARROW.leadGlyphBesideCrew)}>
-          <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
+        {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Inline SDK glyphs have no image URL. */}
+        <span role="img" aria-label={state.full} title={state.full} className="flex shrink-0">
+          {crew === null ? (
+            <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
+          ) : (
+            <Icon
+              name={bannerCrewIcon(task, crew)}
+              aria-hidden
+              className={cn("size-3.5", ACTIVE_TONE_CLASS[state.tone])}
+            />
+          )}
         </span>
         {/*
-          One line: the key stays whole beside the title, and the title takes
-          the ellipsis but keeps its first ten characters. Its width is 0 with a
-          10ch floor, so the link's min-content (min-w-min, which also replaces
-          TAP's 44px touch floor) is glyph, key and those ten characters; the
-          controls after it give way as NARROW describes.
+          Reserve the controls and 10ch of title first. A long key can
+          shrink to an ellipsis without pushing the PR link out of the row.
         */}
         <span
           data-testid="captain-task-row-line"
@@ -364,7 +344,7 @@ function BannerTaskRow(props: {
         >
           <span
             title={taskTitle ? undefined : task.key}
-            className="max-w-[24ch] shrink-0 truncate font-mono text-2xs text-muted-foreground tabular-nums"
+            className="min-w-0 max-w-[24ch] truncate font-mono text-2xs text-muted-foreground tabular-nums"
           >
             {task.key}
           </span>
@@ -375,19 +355,6 @@ function BannerTaskRow(props: {
             {task.title}
           </span>
         </span>
-        {crew === null ? (
-          // The leading glyph says the state when the row is too narrow for this label.
-          <span
-            title={state.full}
-            className={cn(
-              "ms-2 shrink-0 text-2xs whitespace-nowrap",
-              ACTIVE_TONE_CLASS[state.tone],
-              NARROW.iconOnlySrOnly,
-            )}
-          >
-            {state.label}
-          </span>
-        ) : null}
       </TaskLink>
       {crew === null ? null : (
         <RowCrewButton

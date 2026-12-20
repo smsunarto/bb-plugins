@@ -438,7 +438,7 @@ const SURFACES: Surface[] = [
       await expandNotes();
     },
   ),
-  bSurf("all clear, in progress open", {}, "In progress", [], (s) =>
+  bSurf("all clear, in progress open", {}, "Captain", [], (s) =>
     U.findId(s, "captain-in-progress-list"),
   ),
   ovSurf(
@@ -894,6 +894,9 @@ describe("in-progress phone row layout", () => {
     ip("GAMESTUDIO-140", work("thr_d", "Review", F.NOW - 3_725_000), { status: "in_review" }),
     ip("GAMESTUDIO-141", A.makeCrew("needs-input", "Implement", "thr_e")),
     ip("GAMESTUDIO-142", null),
+    ip("GAMESTUDIO-144", A.makeCrew("errored", "Implement", "thr_err")),
+    ip("GAMESTUDIO-145", A.makeCrew("idle", "Implement", "thr_idle")),
+    ip("GAMESTUDIO-146", A.makeCrew("working", "Implement", "thr_missing", { since: null })),
     ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
   ];
   const LONG_KEY_TASKS = [
@@ -971,6 +974,7 @@ describe("in-progress phone row layout", () => {
               const crewRect = crewBtn ? rect(crewBtn) : undefined;
               const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
               const crewGlyphs = crewBtn ? [...crewBtn.querySelectorAll(GLYPH)].filter(shown) : [];
+              const pr = li.querySelector('[data-testid="captain-task-pr-link"]');
               const smallTargets = [...li.querySelectorAll("a, button")]
                 .map((t) => [t, rect(t)] as const)
                 .filter(
@@ -994,8 +998,13 @@ describe("in-progress phone row layout", () => {
                         icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
                         label: crewBtn.innerText.replace(/\s+/gu, " ").trim(),
                       },
+                statusIcon: leadGlyph?.getAttribute("data-icon"),
+                linkText: (li.querySelector("a") as HTMLElement).innerText,
                 leadGlyph: leadGlyph !== null && shown(leadGlyph),
                 overflow: li.scrollWidth - li.clientWidth,
+                prVisible: pr !== null && shown(pr) && rect(pr).right <= rect(li).right,
+                keyOverflow: getComputedStyle(key!).textOverflow,
+                keyTooltip: key!.getAttribute("title"),
                 keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
                 titleWidth: rect(title!).width,
                 titlePrefixWidth,
@@ -1023,18 +1032,23 @@ describe("in-progress phone row layout", () => {
       ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
       // A mouse needs no 44px floor; only touch layouts grow their hit areas.
       if (touch) expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
+      expect(row.leadGlyph).toBe(true);
+      expect(row.linkText.replace(/\s/gu, "")).toBe(
+        (row.key + tasks[i]!.title).replace(/\s/gu, ""),
+      );
       if (tasks[i]!.crew === null) continue;
       expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
       expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
       expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
-      // BBP-365: the row shows its state once, never a crew glyph beside the leading one.
-      expect(row.crew!.glyphs + (row.leadGlyph ? 1 : 0), `${row.key} shows one status glyph`).toBe(
-        1,
-      );
-      expect(
-        row.crew!.glyphs,
-        `${row.key} ${row.crew!.label === "" ? "icon-only crew button keeps its glyph" : "labelled crew button has no glyph"}`,
-      ).toBe(row.crew!.label === "" ? 1 : 0);
+      expect(row.crew!.width).toBeGreaterThanOrEqual(44);
+      expect(row.crew!.height).toBeGreaterThanOrEqual(44);
+      if (row.crew!.label === "") {
+        expect(row.crew!.glyphs).toBe(1);
+        expect(row.crew!.icon).toBe("ArrowUpRight");
+      } else {
+        expect(row.crew!.glyphs).toBe(0);
+        expect(row.crew!.label).toMatch(/^(now|\d+[dhms]( \d+[ms])?)$/u);
+      }
     }
   }
 
@@ -1050,31 +1064,56 @@ describe("in-progress phone row layout", () => {
   );
 
   test.each([
-    ["on a desktop banner each crew row shows its label with only the leading glyph", 720, false],
-    ["on a 320px phone each crew row shows only the crew glyph", 288, true],
+    [1280, false],
+    [390, true],
+    [358, true],
+    [335, true],
   ] as const)(
-    "%s",
-    async (_name, width, isPhone) => {
-      const rows = await measureRows(width, listHtml, isPhone);
-      if (!isPhone) expectReadableRows(rows, IP_TASKS, false);
-      for (const [i, row] of rows.entries()) {
-        if (IP_TASKS[i]!.crew === null) continue;
-        expect(row.leadGlyph, `${row.key} leading glyph`).toBe(!isPhone);
-        if (isPhone) expect(row.crew!.label, `${row.key} crew button is icon-only`).toBe("");
-        else expect(row.crew!.label, `${row.key} crew label`).not.toBe("");
-      }
-      const crewOf = (k: string) => rows.find((r) => r.key === k)!.crew!;
-      if (isPhone) {
-        // Working and Reviewing keep different marks once their labels are gone.
-        expect([crewOf("GAMESTUDIO-143").icon, crewOf("GAMESTUDIO-140").icon]).toEqual([
-          "MessageSquare",
-          "Eye",
-        ]);
+    "at %ipx the left icon carries status and the crew control shows only time or an arrow",
+    async (viewport, touch) => {
+      const width = viewport - 32;
+      const rows = await measureRows(width, listHtml, touch);
+      expectReadableRows(rows, IP_TASKS, touch);
+      const row = (key: number) => rows.find((r) => r.key === `GAMESTUDIO-${key}`)!;
+      expect(rows.map((r) => r.statusIcon)).toEqual([
+        "GitMerge",
+        "GitMerge",
+        "Clock",
+        "Eye",
+        "MessageQuestion",
+        null,
+        "AlertTriangle",
+        "MessageSquare",
+        "Play",
+        "Play",
+      ]);
+      for (const key of [137, 141, 144, 145, 146]) expect(row(key).crew!.icon).toBe("ArrowUpRight");
+      if (width < 336) {
+        for (const key of [139, 140, 143]) expect(row(key).crew!.icon).toBe("ArrowUpRight");
       } else {
-        // A running crew shows its label and its elapsed time, both visible.
-        expect(crewOf("GAMESTUDIO-143").label).toBe("Working · 1m 29s");
-        expect(crewOf("GAMESTUDIO-140").label).toMatch(/^Reviewing · \d+h \d+m$/u);
+        expect(row(143).crew!.label).toBe("1m 29s");
+        expect(row(140).crew!.label).toMatch(/^\d+h \d+m$/u);
+        expect(row(139).crew!.label).toBe("6d");
       }
+    },
+    60_000,
+  );
+
+  test.each([320, 335, 358, 390, 1280])(
+    "at %ipx a long key yields to the crew and PR controls without overflowing",
+    async (viewport) => {
+      const key = "WORKSPACEMOBILE-137";
+      const list = await renderList([{ ...IP_TASKS[0]!, key }]);
+      const row = (await measureRows(viewport - 32, list, viewport < 1280))[0]!;
+      expect(row.overflow).toBe(0);
+      expect(row.leadGlyph).toBe(true);
+      expect(row.prVisible).toBe(true);
+      expect(row.crew?.icon).toBe("ArrowUpRight");
+      if (viewport < 1280) expect(row.smallTargets).toEqual([]);
+      expect(row.titleWidth).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
+      expect(row.keyOverflow).toBe("ellipsis");
+      expect(row.keyTooltip).toBe(key);
+      if (viewport >= 390) expect(row.keyClipped).toBe(false);
     },
     60_000,
   );
