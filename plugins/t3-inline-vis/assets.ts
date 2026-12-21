@@ -81,16 +81,9 @@ function dataUrl(mimeType: string, bytes: Buffer): string {
 }
 
 class AssetInliner {
-  private remainingBytes: number;
-  private remainingAssets = MAX_INLINED_ASSETS;
   private readonly urls = new Map<string, string | null>();
 
-  constructor(
-    private readonly read: ReadLocalAsset,
-    maxBytes: number,
-  ) {
-    this.remainingBytes = maxBytes;
-  }
+  constructor(private readonly read: ReadLocalAsset) {}
 
   async url(
     reference: string,
@@ -102,19 +95,16 @@ class AssetInliner {
     if (file === null) return null;
     const key = `${kind}:${file}`;
     if (this.urls.has(key)) return this.urls.get(key) ?? null;
+    // A recursive @import reaching an unfinished stylesheet keeps its reference.
+    this.urls.set(key, null);
     const url = await this.load(file, kind, depth);
     this.urls.set(key, url);
     return url;
   }
 
   private async load(file: string, kind: AssetKind, depth: number): Promise<string | null> {
-    if (this.remainingAssets <= 0) return null;
-    this.remainingAssets -= 1;
-    const asset = await this.read(file).catch(() => null);
-    if (asset === null || asset.bytes.length > this.remainingBytes) {
-      return null;
-    }
-    this.remainingBytes -= asset.bytes.length;
+    const asset = await this.read(file);
+    if (asset === null) return null;
     if (kind === "stylesheet") {
       const css =
         depth < MAX_STYLESHEET_DEPTH
@@ -241,18 +231,28 @@ class AssetInliner {
   }
 }
 
-function readingAhead(read: ReadLocalAsset, order: readonly string[]): ReadLocalAsset {
+function readingAhead(read: ReadLocalAsset, order: readonly string[], remainingBytes: number) {
   const started = new Map<string, Promise<LocalAsset | null>>();
+  const consumed = new Map<string, LocalAsset | null>();
   let cursor = 0;
   const start = (file: string) => {
-    if (!started.has(file)) {
-      started.set(
-        file,
-        read(file).catch(() => null),
-      );
-    }
+    // Recursive CSS may bring a later file forward or introduce a new one.
+    // Reserve a slot before starting the physical read, including lookahead.
+    if (consumed.has(file) || started.has(file)) return;
+    if (consumed.size + started.size >= MAX_INLINED_ASSETS) return;
+    if (started.size >= ASSET_READ_AHEAD + 1) return;
+    started.set(
+      file,
+      Promise.resolve()
+        .then(() => read(file))
+        .catch(() => null),
+    );
   };
-  return (file) => {
+  const take: ReadLocalAsset = async (file) => {
+    if (consumed.has(file)) return consumed.get(file) ?? null;
+    start(file);
+    const pending = started.get(file);
+    if (!pending) return null;
     const position = order.indexOf(file, cursor);
     if (position >= 0) {
       cursor = position + 1;
@@ -260,10 +260,15 @@ function readingAhead(read: ReadLocalAsset, order: readonly string[]): ReadLocal
         start(next);
       }
     }
-    const result = started.get(file) ?? read(file).catch(() => null);
+    // Charge unique bytes in traversal order, regardless of completion order.
+    const asset = await pending;
+    const result = asset && asset.bytes.length <= remainingBytes ? asset : null;
+    if (result) remainingBytes -= result.bytes.length;
     started.delete(file);
+    consumed.set(file, result);
     return result;
   };
+  return { take, drain: () => Promise.all(started.values()) };
 }
 
 export async function inlineLocalAssets(
@@ -271,20 +276,21 @@ export async function inlineLocalAssets(
   options: { file: string; read: ReadLocalAsset; maxBytes?: number },
 ): Promise<string> {
   const maxBytes = options.maxBytes ?? MAX_INLINED_ASSET_BYTES;
-  const order: string[] = [];
+  const order = new Set<string>();
   await rewriteMarkup(
     html,
     options.file,
     new AssetInliner(async (file) => {
-      order.push(file);
+      if (order.size < MAX_INLINED_ASSETS) order.add(file);
       return null;
-    }, maxBytes),
+    }),
   );
-  return rewriteMarkup(
-    html,
-    options.file,
-    new AssetInliner(readingAhead(options.read, order), maxBytes),
-  );
+  const reader = readingAhead(options.read, [...order], maxBytes);
+  try {
+    return await rewriteMarkup(html, options.file, new AssetInliner(reader.take));
+  } finally {
+    await reader.drain();
+  }
 }
 
 async function rewriteMarkup(html: string, file: string, inliner: AssetInliner): Promise<string> {
