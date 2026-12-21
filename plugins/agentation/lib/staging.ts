@@ -301,6 +301,13 @@ export function completeDispatch(
 ): number {
   return db.transaction(() => {
     const timestamp = nowIso();
+    // A human can close a marker while the send is in flight. Keep the
+    // dispatch receipt, but don't give the closed marker a new owner.
+    db.prepare(
+      `DELETE FROM annotation_routing
+       WHERE dispatch_id = ? AND state = 'sending'
+         AND annotation_id IN (SELECT id FROM annotations WHERE status IN ('resolved', 'dismissed'))`,
+    ).run(dispatchId);
     const result = db
       .prepare(
         `UPDATE annotation_routing
@@ -396,10 +403,12 @@ export function restageThreadAssignments(db: Database, threadId: string): number
   })();
 }
 
-export interface TurnAssignmentRow {
+interface RecoveryAssignment {
   annotationId: string;
   threadId: string;
-  updatedAt: string;
+  dispatchId: string;
+  phase: TurnAssignmentPhase | null;
+  updatedAt: string | null;
 }
 
 /**
@@ -408,34 +417,24 @@ export interface TurnAssignmentRow {
  */
 export interface RecoverySnapshot {
   threadIds: string[];
-  turnAssignments: TurnAssignmentRow[];
+  assignments: RecoveryAssignment[];
 }
 
 export function readRecoverySnapshot(db: Database): RecoverySnapshot {
-  const threadIds = (
-    db
-      .prepare(
-        `SELECT thread_id FROM annotation_turn_assignments
-         UNION
-         SELECT assigned_thread_id FROM annotation_routing
-         WHERE state = 'assigned' AND assigned_thread_id IS NOT NULL
-         ORDER BY 1`,
-      )
-      .all() as Array<{ thread_id: string }>
-  ).map((row) => row.thread_id);
-  const turnAssignments = (
-    db
-      .prepare(
-        `SELECT annotation_id, thread_id, updated_at FROM annotation_turn_assignments
-         ORDER BY thread_id, annotation_id`,
-      )
-      .all() as Array<{ annotation_id: string; thread_id: string; updated_at: string }>
-  ).map((row) => ({
-    annotationId: row.annotation_id,
-    threadId: row.thread_id,
-    updatedAt: row.updated_at,
-  }));
-  return { threadIds, turnAssignments };
+  const assignments = db
+    .prepare(
+      `SELECT r.annotation_id AS annotationId, r.assigned_thread_id AS threadId,
+            r.dispatch_id AS dispatchId, t.phase, t.updated_at AS updatedAt
+     FROM annotation_routing r
+     JOIN annotations a ON a.id = r.annotation_id
+     LEFT JOIN annotation_turn_assignments t
+       ON t.annotation_id = r.annotation_id AND t.thread_id = r.assigned_thread_id
+     WHERE r.state = 'assigned' AND r.assigned_thread_id IS NOT NULL
+       AND a.status IN ('pending', 'acknowledged')
+     ORDER BY r.assigned_thread_id, r.annotation_id`,
+    )
+    .all() as RecoveryAssignment[];
+  return { threadIds: [...new Set(assignments.map((row) => row.threadId))], assignments };
 }
 
 export interface RecoveryResult {
@@ -468,24 +467,36 @@ export function recoverInterruptedTurnAssignments(
   const missing = threads.missing ?? new Set<string>();
   return db.transaction((): RecoveryResult => {
     const result: RecoveryResult = { restaged: 0, orphaned: 0, keptThreads: 0 };
-    const unchanged = db.prepare(
-      `SELECT 1 FROM annotation_turn_assignments
-       WHERE annotation_id = ? AND thread_id = ? AND updated_at = ?`,
+    // Timestamps can tie, even for a different dispatch to the same thread.
+    const current = new Map(
+      readRecoverySnapshot(db).assignments.map((row) => [row.annotationId, row]),
     );
+    const unchanged = new Map<string, string[]>();
+    for (const row of snapshot.assignments) {
+      if (row.phase === null && !missing.has(row.threadId)) continue;
+      const owner = current.get(row.annotationId);
+      if (
+        !owner ||
+        owner.threadId !== row.threadId ||
+        owner.dispatchId !== row.dispatchId ||
+        owner.phase !== row.phase ||
+        owner.updatedAt !== row.updatedAt
+      )
+        continue;
+      const ids = unchanged.get(row.threadId) ?? [];
+      ids.push(row.annotationId);
+      unchanged.set(row.threadId, ids);
+    }
     const forget = db.prepare(
       `DELETE FROM annotation_turn_assignments WHERE annotation_id = ? AND thread_id = ?`,
     );
-    for (const threadId of snapshot.threadIds) {
+    for (const [threadId, ids] of unchanged) {
       if (missing.has(threadId)) {
-        result.orphaned += restageThreadAssignments(db, threadId);
+        result.orphaned += stageAssigned(db, ids, { keepAcknowledged: false });
         continue;
       }
-      const rows = snapshot.turnAssignments.filter((row) => row.threadId === threadId);
-      const ids = rows
-        .filter((row) => unchanged.get(row.annotationId, row.threadId, row.updatedAt))
-        .map((row) => row.annotationId);
       if (active.has(threadId)) {
-        if (ids.length > 0) result.keptThreads += 1;
+        result.keptThreads += 1;
         continue;
       }
       result.restaged += stageAssigned(db, ids, { keepAcknowledged: true });
