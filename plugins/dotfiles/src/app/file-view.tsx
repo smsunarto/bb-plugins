@@ -149,14 +149,22 @@ function ReadyFileView({
             <ToggleGroupItem value="diff">Diff</ToggleGroupItem>
           </ToggleGroup>
           <div className="flex items-center gap-2">
-            {editor.dirty && (
+            {editor.dirty && !editor.conflict && (
               <Button size="sm" onClick={editor.flush} disabled={editor.saving}>
                 Save
               </Button>
             )}
-            <Button size="sm" variant="outline" onClick={editor.reload} disabled={editor.saving}>
-              Reload
-            </Button>
+            {!editor.conflict && (
+              <Button
+                size="sm"
+                variant="outline"
+                onMouseDown={keepEditorFocus}
+                onClick={editor.reload}
+                disabled={editor.saving}
+              >
+                Reload
+              </Button>
+            )}
             <Badge
               aria-live="polite"
               variant={saveStatusVariant(editor)}
@@ -170,11 +178,20 @@ function ReadyFileView({
 
       {editor.conflict && (
         <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive">
-          <span className="flex-1">Changed on disk.</span>
-          <Button size="sm" variant="outline" onClick={editor.reload}>
+          <p className="min-w-0 flex-1">
+            {editor.restoredDraft
+              ? "Draft restored. Reload to discard it or overwrite the file on disk."
+              : "Changed on disk."}
+          </p>
+          <Button size="sm" variant="outline" disabled={editor.saving} onClick={editor.reload}>
             Reload
           </Button>
-          <Button size="sm" variant="destructive" onClick={editor.overwrite}>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={editor.saving}
+            onClick={editor.overwrite}
+          >
             Overwrite
           </Button>
         </div>
@@ -192,7 +209,7 @@ function ReadyFileView({
           </Button>
         </div>
       )}
-      {editor.restoredDraft && (
+      {editor.restoredDraft && !editor.conflict && (
         <output className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
           <span className="flex-1">
             Restored changes that were not saved when you last left this file.

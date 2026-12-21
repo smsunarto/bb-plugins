@@ -17,12 +17,19 @@ function Probe() {
   return (
     <>
       <output>{editor.dirty ? "dirty" : "clean"}</output>
+      {editor.conflict && <span>conflict</span>}
       <span>{editor.content}</span>
       <button type="button" onClick={() => editor.setContent(`${editor.content}!`)}>
         Edit
       </button>
       <button type="button" onClick={editor.flush}>
         Save
+      </button>
+      <button type="button" onClick={editor.overwrite}>
+        Overwrite
+      </button>
+      <button type="button" onClick={editor.reload}>
+        Reload
       </button>
     </>
   );
@@ -114,6 +121,54 @@ test("a restored draft can be revised and saved without restoring it again", asy
     window.sessionStorage.clear();
   }
 });
+
+for (const choice of ["Overwrite", "Reload"]) {
+  test(
+    "after a cold reopen the original revision still protects a conflicting draft until " + choice,
+    async () => {
+      window.sessionStorage.clear();
+      let disk = "initial";
+      let calls = 0;
+      const rpc = {
+        readFile: () => ({ content: disk, sha256: disk, headContent: null }),
+        saveFile: ({ content, expectedSha256 }: { content: string; expectedSha256?: string }) => {
+          calls++;
+          if (expectedSha256 !== undefined && expectedSha256 !== disk)
+            return { outcome: "conflict" };
+          disk = content;
+          return { outcome: "written", sha256: disk, renderHint: false };
+        },
+      } as never;
+      const mount = () => {
+        queryClient.clear();
+        return renderSlot({ component: Probe }, {}, { rpc });
+      };
+      const first = mount();
+      await first.findByText("clean");
+      fireEvent.click(first.getByText("Edit"));
+      disk = "another writer";
+      await act(async () => first.unmount());
+      const second = mount();
+      await second.findByText("dirty");
+      fireEvent.click(second.getByText("Save"));
+      await act(async () => second.unmount());
+      assert.equal(disk, "another writer");
+      assert.equal(calls, 1);
+      const third = mount();
+      try {
+        await third.findByText("conflict");
+        assert.ok(third.getByText("initial!"));
+        fireEvent.click(third.getByText(choice));
+        await third.findByText("clean");
+        assert.equal(disk, choice === "Overwrite" ? "initial!" : "another writer");
+        assert.equal(window.sessionStorage.length, 0);
+      } finally {
+        third.unmount();
+        window.sessionStorage.clear();
+      }
+    },
+  );
+}
 
 test("a draft whose save fails on unmount comes back when the file reopens", async () => {
   window.sessionStorage.clear();
