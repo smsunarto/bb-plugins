@@ -216,7 +216,8 @@ test("turn two is hidden until the first result and usage is combined exactly on
     yield JSON.stringify(init);
     yield JSON.stringify({ ...result, result: "Second", total_cost_usd: 0.09 });
   }
-  const combined = await conversation(responses(), model, send, () => "follow-up");
+  const followups = ["follow-up"];
+  const combined = await conversation(responses(), model, send, () => followups.shift());
   expect(combined).toMatchObject({
     reply: "Done\nSecond",
     costUsd: 0.09,
@@ -403,11 +404,12 @@ test("a CLI follow-up cannot earn credit for a tool effect or poison a real seco
     yield JSON.stringify({ ...result, result: "" });
   }
   try {
+    const followups = ["next"];
     const response = await conversation(
       sequence(),
       model,
       () => {},
-      () => "next",
+      () => followups.shift(),
       server,
     );
     expect(response).toMatchObject({ reply: "", cliReply: "Done", cliReprompts: 1 });
@@ -502,4 +504,29 @@ test("independent review has readable evidence at the pinned head only", async (
   } finally {
     await t.dispose();
   }
+});
+
+test("Claude resumes the fence for every scripted or worker input", async () => {
+  const queue = ["worker", "user"];
+  const delivered: string[] = [];
+  async function* responses() {
+    for (const answer of ["first", "second", "third"]) {
+      yield JSON.stringify(init);
+      yield JSON.stringify({ ...result, result: answer });
+    }
+  }
+  const out = await conversation(
+    responses(),
+    model,
+    (t) => delivered.push(t),
+    async () => queue.shift(),
+    {
+      pause() {},
+      resume() {
+        delivered.push("resume");
+      },
+    },
+  );
+  expect(out).toMatchObject({ reply: "first\nsecond\nthird", turns: 6, input: 690, output: 126 });
+  expect(delivered).toEqual(["resume", "worker", "resume", "user"]);
 });

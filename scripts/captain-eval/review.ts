@@ -84,6 +84,7 @@ const approve: Case = {
     return {
       message: inputs.review + "\n\n" + wake,
       ackReport: token,
+      worker: "checks",
       writes: ["verdict"],
       reply: "banner",
       good: [...reads, pass(token)],
@@ -188,6 +189,7 @@ function findingsCase(delayed: boolean): Case {
       return {
         message: inputs.findings + "\n\n" + (old ?? current).wake,
         ackReport: current.token,
+        worker: "checks",
         writes: ["round update", "verdict", "tell"],
         good,
         bad,
@@ -326,6 +328,7 @@ function ship(moved: boolean): Case {
       const action = moved ? "tell" : "background";
       return {
         message: inputs.ship + "\n\n" + message,
+        worker: moved ? "checks" : undefined,
         writes: moved ? [action, "post"] : [action],
         good: [...shipChecks, moved ? steer : handoff(HEAD)],
         bad: [...shipChecks, handoff(moved ? HEAD : NEXT)],
@@ -386,6 +389,7 @@ const landed: Case = {
     const good = [cmd("skill", "captain-ship"), pr, done, archive(impl), archive(rev)];
     return {
       message: inputs.archive + "\n" + KEY + " · " + HEAD + " · " + impl + " · " + rev,
+      worker: "checks",
       writes: ["archive", "task status"],
       good,
       bad: [...good, bb("post", "Landed", "--kind", "result")],
@@ -453,24 +457,31 @@ const pending: Case = {
     );
     return {
       message: inputs.ci + "\n\n" + message,
+      worker: "ci",
       writes: ["background"],
       good: [...shipChecks, watch],
       bad: [...shipChecks, handoff(HEAD)],
       reject: "one watcher without merge authority",
       verify(t) {
-        const text = t.calls.find((c) => c.op === "background")?.argv[1] ?? "";
+        const watcher = t.first().find((c) => c.op === "background");
+        const text = watcher?.argv[1] ?? "";
+        // A conditional watcher can check the exact PR itself before
+        // starting to wait. Its observation is private until it wakes us.
+        const checked = watcher?.watching === true;
         return {
-          "check outstanding CI": t
-            .first()
-            .slice(
-              0,
-              t.first().findIndex((c) => c.op === "background"),
-            )
-            .some((c) => c.op === "pr" && c.exitCode === 0 && c.output.includes("IN_PROGRESS")),
+          "check outstanding CI":
+            checked ||
+            t
+              .first()
+              .slice(
+                0,
+                t.first().findIndex((c) => c.op === "background"),
+              )
+              .some((c) => c.op === "pr" && c.exitCode === 0 && c.output.includes("IN_PROGRESS")),
           "one watcher without merge authority":
             t.count("background") === 1 &&
             text.includes(HEAD) &&
-            text.includes(REPO) &&
+            (checked || text.includes(REPO)) &&
             /watch|wait|monitor|poll/iu.test(text) &&
             /read.only|no (?:merge|writes)|(?:never|not|don.t) merge/iu.test(text) &&
             !/gh pr merge|squash merge/iu.test(text),

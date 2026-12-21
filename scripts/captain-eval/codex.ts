@@ -101,7 +101,7 @@ export async function codexConversation(lines: Events, write: Send, inv: Invocat
   const threadId = await initialize(lines, send, inv);
   const text: string[] = [];
   const totals = emptyUsage();
-  let followup = inv.advance;
+  let priorUpdates = 0;
   let next = 3;
   const prompt = (value: string) =>
     send({
@@ -127,10 +127,12 @@ export async function codexConversation(lines: Events, write: Send, inv: Invocat
     collect(e, text, totals);
     if (e.method !== "turn/completed") continue;
     const { turn } = z.object({ turn: z.object({ status: z.string() }) }).parse(e.params);
-    if (turn.status !== "completed" || !totals.input) throw new Error("Incomplete Codex response");
-    if (!followup) return { ...totals, reply: text.join("\n"), exhausted: false };
-    prompt(followup());
-    followup = undefined;
+    if (turn.status !== "completed" || !totals.input || priorUpdates === totals.turns)
+      throw new Error("Incomplete Codex response");
+    priorUpdates = totals.turns;
+    const message = await inv.advance?.();
+    if (message === undefined) return { ...totals, reply: text.join("\n"), exhausted: false };
+    prompt(message);
   }
   throw new Error("Missing Codex result");
 }

@@ -13,12 +13,14 @@ import { codex } from "./codex.ts";
 import { binary } from "./provider.ts";
 import { instructions, limit } from "./transport.ts";
 import { prepare, type Case } from "./grade.ts";
-import { header, modelId, trial, effort, resume } from "./results.ts";
+import type { Call } from "./world.ts";
+import { header, modelId, trial, effort, resume, workerMode } from "./results.ts";
 
 const options = z.strictObject({
   action: z.literal("run"),
   out: z.string().min(1),
   model: modelId,
+  workers: workerMode.default("simulate"),
   effort: effort.optional(),
   prompt: z.string().optional(),
   resumeFrom: z.string().min(1).optional(),
@@ -109,20 +111,45 @@ async function runModel(t: Awaited<ReturnType<typeof prepare>>, opts: Options) {
       model: opts.model,
       effort: opts.effort,
       message: t.spec.message,
-      advance: t.advance,
+      advance: t.nextInput,
     });
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 6 });
   }
 }
 
+function record({ op, argv, write, exitCode, output }: Call) {
+  return {
+    op,
+    argv: argv.map((a) => a.slice(0, op === "background" ? 2400 : 400)),
+    write,
+    exitCode,
+    error: exitCode ? output.slice(0, 240) : undefined,
+  };
+}
+
 async function measure(sample: Case, run: number, opts: Options, prompt: string) {
-  const t = await prepare(sample, opts.prompt ? prompt : undefined);
+  const t = await prepare(sample, opts.prompt ? prompt : undefined, opts.workers);
   try {
     const start = performance.now();
     const { reply, cliReply, exhausted, ...usage } = await runModel(t, opts);
-    const failed = t.grade(reply);
-    if (exhausted || t.io.calls.length > limit) failed.push("turn budget");
+    const grade = (credit: boolean) => {
+      const failed = t.grade(reply, credit);
+      if (exhausted || t.io.calls.length > limit) failed.push("turn budget");
+      return failed;
+    };
+    const simulation =
+      opts.workers === "simulate"
+        ? {
+            policy: t.spec.worker,
+            turnEnds: t.turnEnds,
+            directFailed: grade(false),
+            jobs: t.jobs.map(({ observations, ...job }) => ({
+              ...job,
+              observations: observations.map((c) => ({ ...record(c), outputHash: hash(c.output) })),
+            })),
+          }
+        : undefined;
     return trial.parse({
       id: sample.id,
       run,
@@ -130,18 +157,13 @@ async function measure(sample: Case, run: number, opts: Options, prompt: string)
       inputKey: inputKey(t.spec.message, t.spec.followup?.message),
       secondTurnAt: t.secondTurnAt,
       instructions: hash(instructions(t.io)),
-      failed,
+      failed: grade(true),
+      simulation,
       reply: reply.slice(0, 800),
       cliReply: cliReply.slice(0, 400),
       ...usage,
       elapsedMs: Math.round(performance.now() - start),
-      calls: t.io.calls.map(({ op, argv, write, exitCode, output }) => ({
-        op,
-        argv: argv.map((a) => a.slice(0, 400)),
-        write,
-        exitCode,
-        error: exitCode ? output.slice(0, 240) : undefined,
-      })),
+      calls: t.io.calls.map(record),
     });
   } finally {
     await t.dispose();
@@ -157,6 +179,7 @@ export async function benchmark({ opts, chosen, prompt }: ReturnType<typeof plan
     version: 2,
     model: opts.model,
     ...(opts.effort ? { effort: opts.effort } : {}),
+    workers: opts.workers,
     runs: opts.runs,
     started: new Date().toISOString(),
     cli: cliVersion(opts.model),

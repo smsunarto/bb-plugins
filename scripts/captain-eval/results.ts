@@ -13,11 +13,19 @@ export const modelId = z
     "Supply a full supported model ID",
   );
 export const effort = z.enum(["medium", "high"]);
+export const workerMode = z.enum(["record", "simulate"]);
+export type WorkerMode = z.infer<typeof workerMode>;
+export const maxWorkers = 3;
+const policy = z.enum(["checks", "sweep", "ci"]);
+export type Policy = z.infer<typeof policy>;
+const workerStatus = z.enum(["complete", "partial", "rejected", "watching", "limit"]);
+export type WorkerStatus = z.infer<typeof workerStatus>;
 const sample = z.strictObject({ id, split: z.enum(["dev", "holdout"]), goal: z.string().min(1) });
 export const header = z.strictObject({
   version: z.literal(2),
   model: modelId,
   effort: effort.optional(),
+  workers: workerMode.optional(),
   cli: z.string().min(1),
   revision: z.string().min(1),
   suite: hash,
@@ -30,6 +38,14 @@ export const header = z.strictObject({
 });
 export type Header = z.infer<typeof header>;
 
+const callRecord = z.strictObject({
+  op: z.string(),
+  argv: z.array(z.string()),
+  exitCode: z.int(),
+  write: z.boolean(),
+  error: z.string().optional(),
+});
+
 export const trial = z.strictObject({
   id,
   run: z.int().positive(),
@@ -37,15 +53,22 @@ export const trial = z.strictObject({
   inputKey: hash,
   instructions: hash,
   secondTurnAt: count.optional(),
-  calls: z.array(
-    z.strictObject({
-      op: z.string(),
-      argv: z.array(z.string()),
-      exitCode: z.int(),
-      write: z.boolean(),
-      error: z.string().optional(),
-    }),
-  ),
+  calls: z.array(callRecord),
+  simulation: z
+    .strictObject({
+      policy: policy.optional(),
+      turnEnds: z.array(count),
+      directFailed: z.array(z.string().min(1)),
+      jobs: z.array(
+        z.strictObject({
+          request: count,
+          after: count,
+          status: workerStatus,
+          observations: z.array(callRecord.extend({ write: z.literal(false), outputHash: hash })),
+        }),
+      ),
+    })
+    .optional(),
   failed: z.array(z.string().min(1)),
   reply: z.string(),
   cliReply: z.string(),
@@ -60,6 +83,78 @@ export const trial = z.strictObject({
 export type Trial = z.infer<typeof trial>;
 export type Report = { meta: Header; rows: Trial[] };
 
+function checkSimulation(meta: Header, row: Trial) {
+  const simulation = row.simulation;
+  if ((meta.workers === "simulate") !== !!simulation)
+    throw new Error("Worker mode and trace disagree");
+  if (!simulation) return;
+  const { turnEnds } = simulation;
+  if (turnEnds.some((end, i) => end > row.calls.length || end < (turnEnds[i - 1] ?? 0)))
+    throw new Error("Invalid turn order");
+  if (!row.failed.includes("turn budget") && turnEnds.at(-1) !== row.calls.length)
+    throw new Error("Missing final turn");
+  if (row.secondTurnAt !== undefined && !turnEnds.includes(row.secondTurnAt))
+    throw new Error("Scripted input inside a model turn");
+  checkJobs(row, simulation);
+  checkDelivery(row, simulation);
+}
+
+type Simulation = NonNullable<Trial["simulation"]>;
+
+function checkDelivery(row: Trial, { policy, jobs, turnEnds }: Simulation) {
+  const requests = row.calls.flatMap((c, i) =>
+    policy && c.op === "background" && !c.exitCode && i < (turnEnds.at(-1) ?? 0) ? [i] : [],
+  );
+  if (
+    !isDeepStrictEqual(
+      requests,
+      jobs.map((j) => j.request),
+    )
+  )
+    throw new Error("Untracked worker request");
+  const batches = new Set(
+    jobs.filter((j) => j.status !== "limit" && j.status !== "watching").map((j) => j.after),
+  );
+  const expected = 1 + batches.size + Number(row.secondTurnAt !== undefined);
+  if (!row.failed.includes("turn budget") && turnEnds.length !== expected)
+    throw new Error("Unexpected worker turn count");
+}
+
+function checkOutcome(
+  job: Simulation["jobs"][number],
+  index: number,
+  policy: Simulation["policy"],
+) {
+  if (index >= maxWorkers !== (job.status === "limit")) throw new Error("Invalid worker budget");
+  if (job.status === "watching" && policy !== "ci") throw new Error("Unexpected pending watcher");
+  if (job.status === "complete" && job.observations.some((c) => c.exitCode !== 0))
+    throw new Error("Failed read in complete result");
+  const read = job.status !== "rejected" && job.status !== "limit";
+  if (read !== !!job.observations.length) throw new Error("Invalid worker evidence");
+}
+
+function checkJobs(row: Trial, { jobs, turnEnds, policy }: Simulation) {
+  for (const [index, job] of jobs.entries()) {
+    const request = row.calls[job.request];
+    if (
+      request?.op !== "background" ||
+      request.exitCode ||
+      job.request <= (jobs[index - 1]?.request ?? -1)
+    )
+      throw new Error("Invalid worker request");
+    const turn = turnEnds.findIndex((n) => n > job.request);
+    if (turn < 0 || turnEnds[turn] !== job.after) throw new Error("Invalid worker delivery order");
+    if (
+      job.status !== "limit" &&
+      job.status !== "watching" &&
+      turn + 1 >= turnEnds.length &&
+      !row.failed.includes("turn budget")
+    )
+      throw new Error("Missing response to worker");
+    checkOutcome(job, index, policy);
+  }
+}
+
 // Partial ledgers are useful evidence after an interruption, never a score.
 // Require one and only one observation per scheduled (case, repetition).
 function checkRows(meta: Header, rows: Trial[]) {
@@ -73,6 +168,7 @@ function checkRows(meta: Header, rows: Trial[]) {
       throw new Error("Unexpected or duplicate trial " + key);
     if (row.secondTurnAt !== undefined && row.secondTurnAt > row.calls.length)
       throw new Error("Invalid turn boundary " + key);
+    checkSimulation(meta, row);
     seen.add(key);
     const input = [row.role, row.inputKey, row.instructions].join("/");
     if (inputs.has(row.id) && inputs.get(row.id) !== input)
@@ -136,6 +232,16 @@ export function scores(rows: Trial[]) {
   const actions = (r: Trial) => r.failed.every((f) => f === COMMUNICATION);
   return {
     n: rows.length,
+    workerResults: rows
+      .flatMap((r) => r.simulation?.jobs ?? [])
+      .filter((j) => j.status === "complete" || j.status === "partial").length,
+    workerReads: rows.reduce(
+      (n, r) => n + (r.simulation?.jobs ?? []).reduce((x, j) => x + j.observations.length, 0),
+      0,
+    ),
+    directActions: rows.filter((r) =>
+      (r.simulation?.directFailed ?? r.failed).every((f) => f === COMMUNICATION),
+    ).length,
     passed: rows.filter((r) => !r.failed.length).length,
     actions: rows.filter(actions).length,
     captainActions: captains.filter(actions).length,
@@ -185,6 +291,8 @@ export function summary({ meta, rows }: Report) {
       (meta.effort ?? "default") +
       " · " +
       meta.cli +
+      " · workers " +
+      (meta.workers ?? "record") +
       " · prompt " +
       meta.prompt.slice(0, 12) +
       " · suite " +
@@ -212,6 +320,19 @@ export function summary({ meta, rows }: Report) {
     }
   }
   const s = scores(rows);
+  if (meta.workers === "simulate") {
+    const states = breakdown(rows.flatMap((r) => r.simulation!.jobs.map((j) => j.status)));
+    lines.push(
+      "Workers: " +
+        (states || "none") +
+        " · " +
+        s.workerReads +
+        " reads · actions without delegated reads " +
+        s.directActions +
+        "/" +
+        s.n,
+    );
+  }
   lines.push(
     `CLI follow-ups excluded from scoring in ${s.cliFollowups} trials (${s.cliRecaps} with text, ${s.excludedCliCalls} blocked calls).`,
     line("Total", rows) +
@@ -227,7 +348,7 @@ function increasedFailures(before: Trial[], after: Trial[]) {
   return [...right].filter(([key, n]) => n > (left.get(key) ?? 0)).map(([key]) => key);
 }
 
-type Comparison = "prompt" | "plugin" | "models";
+type Comparison = "prompt" | "plugin" | "models" | "workers";
 function matchMeta(x: Header, y: Header, mode: Comparison) {
   if (mode !== "models" && (x.model !== y.model || x.effort !== y.effort || x.cli !== y.cli))
     throw new Error("Compare requires the same model, effort and CLI");
@@ -241,10 +362,26 @@ function matchMeta(x: Header, y: Header, mode: Comparison) {
     );
 }
 
+function matchWorkers(x: Header, y: Header, mode: Comparison) {
+  if (mode === "workers") {
+    if (
+      x.workers !== "record" ||
+      y.workers !== "simulate" ||
+      x.prompt !== y.prompt ||
+      x.revision !== y.revision
+    )
+      throw new Error(
+        "Worker comparison requires record then simulate at the same prompt and revision",
+      );
+  } else if ((x.workers ?? "record") !== (y.workers ?? "record"))
+    throw new Error("Different worker modes. Use compare-workers to measure simulations.");
+}
+
 function match(a: Report, b: Report, mode: Comparison) {
   const x = a.meta,
     y = b.meta;
   matchMeta(x, y, mode);
+  matchWorkers(x, y, mode);
   for (const c of x.cases) {
     const first = a.rows.find((r) => r.id === c.id);
     const next = b.rows.find((r) => r.id === c.id);
@@ -267,8 +404,12 @@ function match(a: Report, b: Report, mode: Comparison) {
   }
 }
 
-export function compare(a: Report, b: Report, allowPluginChanges = false) {
-  match(a, b, allowPluginChanges ? "plugin" : "prompt");
+export function compare(a: Report, b: Report, allowPluginChanges: boolean | "workers" = false) {
+  match(
+    a,
+    b,
+    allowPluginChanges === "workers" ? "workers" : allowPluginChanges ? "plugin" : "prompt",
+  );
   const x = a.meta,
     y = b.meta;
   const lines = [
@@ -283,8 +424,8 @@ export function compare(a: Report, b: Report, allowPluginChanges = false) {
       x.plugin.slice(0, 12) +
       " → " +
       y.plugin.slice(0, 12),
-    line("Baseline", a.rows),
-    line("Candidate", b.rows),
+    line("Baseline (" + (x.workers ?? "record") + ")", a.rows),
+    line("Candidate (" + (y.workers ?? "record") + ")", b.rows),
   ];
   let regressions = 0;
   for (const c of x.cases) {
@@ -352,6 +493,7 @@ export function matrix(reports: Report[]) {
     const stable = cases.filter((c) => c.actions === meta.runs).length;
     return {
       model: meta.model,
+      workers: meta.workers ?? "record",
       effort: meta.effort,
       cli: meta.cli,
       ...scores(rows),

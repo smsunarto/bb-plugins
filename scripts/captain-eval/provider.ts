@@ -5,13 +5,16 @@ import { z } from "zod";
 import type { Channel } from "./transport.ts";
 import type { Header } from "./results.ts";
 
+// Called after a complete provider result, never in response to a tool call.
+// Undefined ends the session. Each callback consumes at most one pending input.
+export type Advance = () => string | undefined | Promise<string | undefined>;
 export type Invocation = {
   io: Channel;
   cwd: string;
   model: string;
   effort: Header["effort"];
   message: string;
-  advance?: () => string;
+  advance?: Advance;
 };
 export type Send = (value: object) => void;
 export type Events = AsyncIterableIterator<string>;

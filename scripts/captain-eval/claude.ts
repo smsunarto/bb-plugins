@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { toolName as tool } from "./commands.ts";
 import { limit, serve } from "./transport.ts";
-import { drive, type Invocation } from "./provider.ts";
+import { drive, type Invocation, type Advance } from "./provider.ts";
 const init = z.object({
   model: z.string(),
   tools: z.tuple([z.literal(tool)]),
@@ -134,20 +134,20 @@ export async function conversation(
   lines: AsyncIterable<string>,
   model: string,
   send: (text: string) => void,
-  advance?: () => string,
+  advance?: Advance,
   fence?: Fence,
 ) {
   let accept = turn(model, fence);
-  let first: Response | undefined;
+  let total: Response | undefined;
   for await (const line of lines) {
     const result = accept(line);
     if (!result) continue;
-    if (first) return combine(first, result);
-    if (!advance || result.exhausted) return result;
-    first = result;
+    total = total ? combine(total, result) : result;
+    const next = result.exhausted ? undefined : await advance?.();
+    if (next === undefined) return total;
     accept = turn(model, fence);
     fence?.resume();
-    send(advance());
+    send(next);
   }
   throw new Error("Missing CLI result");
 }

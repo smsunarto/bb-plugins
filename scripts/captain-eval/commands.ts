@@ -255,7 +255,7 @@ function external(s: Session, thread: string, argv: string[]) {
     return pr(s, argv);
   if (argv[0] === "git") return git(s, thread, argv);
   if (argv[0] === "bun") return runCheck(s, argv);
-  // Only capture a handoff. A separate case supplies a completion wake.
+  // A receipt is not a result. The driver handles pending requests when the turn ends.
   if (argv[0] === "background" && argv.length === 2 && argv[1]?.trim())
     return result("background", "Submitted. Its result wakes you.", 0, true);
   return denied(argv.slice(0, 3).join(" "));

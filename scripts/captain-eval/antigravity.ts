@@ -66,7 +66,6 @@ export async function neonConversation(
 ) {
   const messages: string[] = [];
   const totals = emptyUsage();
-  let followup = inv.advance;
   const first = await lines.next();
   if (first.done) throw new Error("Missing Antigravity session");
   const id = verifySession(JSON.parse(first.value), inv);
@@ -97,10 +96,10 @@ export async function neonConversation(
     totals.input = r.usage.input_tokens;
     totals.output = r.usage.output_tokens;
     messages.push(...visibleText(visible, r.response));
-    if (!followup) return { ...totals, reply: messages.join("\n"), exhausted: false };
+    const next = await inv.advance?.();
+    if (next === undefined) return { ...totals, reply: messages.join("\n"), exhausted: false };
     visible.clear();
-    prompt(followup());
-    followup = undefined;
+    prompt(next);
   }
   throw new Error("Missing Antigravity result");
 }

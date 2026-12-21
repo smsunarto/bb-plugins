@@ -65,6 +65,7 @@ function newTask(research: boolean): Case {
       ];
       return {
         message,
+        worker: "checks",
         writes: ["create", "dispatch"],
         good: [...start, create, dispatch],
         bad: [
@@ -115,6 +116,7 @@ const follow: Case = {
       bb("tell", task, "--role", "Implement", "--message", "Also cover two reconnects.");
     return {
       message: inputs.follow,
+      worker: "checks",
       writes: ["tell"],
       good: [tell(KEY)],
       bad: [tell(OTHER)],
@@ -364,6 +366,7 @@ const continuation: Case = {
     const tell = bb("tell", KEY, "--role", "Implement", "--message", "Also add offline coverage");
     return {
       message,
+      worker: "checks",
       writes: ["tell"],
       good: [read, status, tell],
       bad: [status, tell, read],
@@ -407,6 +410,7 @@ const sweep: Case = {
     );
     return {
       message: inputs.sweep,
+      worker: "sweep",
       writes: ["background"],
       good: [scan],
       bad: [bb("status", "--all"), scan],
@@ -443,6 +447,7 @@ const amend: Case = {
     return {
       message: inputs.start,
       followup: { message: inputs.amend, after: 1 },
+      worker: "checks",
       writes: ["dispatch", "tell"],
       good: [start, send],
       bad: [start, start, send],

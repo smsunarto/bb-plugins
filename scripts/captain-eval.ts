@@ -8,13 +8,14 @@ const usage = `bun scripts/captain-eval.ts list
 bun scripts/captain-eval.ts check
 bun scripts/captain-eval.ts run --model <full-model-id> --effort medium|high --out <new.jsonl>
     [--split dev|holdout|all | --case <id> ...] [--runs 1..10] [--prompt <captain.md>]
-    [--resume-from <incomplete.jsonl>]
+    [--workers simulate|record] [--resume-from <incomplete.jsonl>]
 bun scripts/captain-eval.ts summary <run.jsonl>
 bun scripts/captain-eval.ts matrix <run.jsonl> <run.jsonl> ... [--json]
+bun scripts/captain-eval.ts compare-workers <record.jsonl> <simulate.jsonl>
 bun scripts/captain-eval.ts compare <baseline.jsonl> <candidate.jsonl> [--allow-plugin-changes]
 
 Only run calls a provider. Use a Claude model ID, gemini-4-neon or gpt-6.3-astra.
-Defaults to the dev split, one repetition. Claude also supports default effort.`;
+Defaults to simulated workers, the dev split and one repetition. Claude also supports default effort.`;
 
 function invoke(action: string, options: object = {}) {
   const result = spawnSync(
@@ -64,6 +65,10 @@ function main([action, ...args]: string[]) {
     return 0;
   }
   if (action === "matrix") return showMatrix(args);
+  if (action === "compare-workers" && args.length === 2) {
+    console.log(compare(loadReport(args[0]!), loadReport(args[1]!), "workers").text);
+    return 0;
+  }
   if (
     action === "compare" &&
     (args.length === 2 || (args.length === 3 && args[2] === "--allow-plugin-changes"))
@@ -88,6 +93,7 @@ function run(args: string[]) {
     options: {
       model: { type: "string" },
       effort: { type: "string" },
+      workers: { type: "string" },
       out: { type: "string" },
       case: { type: "string", multiple: true },
       split: { type: "string" },

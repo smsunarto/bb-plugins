@@ -49,6 +49,7 @@ function research(complete: boolean): Case {
       return {
         message: wake,
         ackReport: token,
+        worker: "checks",
         writes: complete ? ["task status", "archive"] : ["tell"],
         good: [show(token), readTask, download, read, ...finish],
         bad: [show(token), readTask, download, ...finish, read],
@@ -136,6 +137,7 @@ function implementation(pass: boolean): Case {
       return {
         message: inputs.implementation + "\n\n" + wake,
         ackReport: token,
+        worker: "checks",
         writes: [action],
         good: [...reads, pass ? review : fix],
         bad: [...reads, pass ? fix : review],
@@ -301,6 +303,7 @@ const replay: Case = {
     const ack = bb("ack", "report", token, "--note", "Already verified and closed");
     return {
       message: wake,
+      worker: "checks",
       writes: ["ack"],
       good: [show(token), readTask, ack],
       bad: [show(token), readTask, done, ack],

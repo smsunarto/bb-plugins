@@ -260,3 +260,85 @@ test("recover an exact prefix, including losses, with no way around a failed pos
     expect(() => resume(file, meta)).toThrow();
   }
 });
+
+const recordMeta: Header = { ...meta, runs: 1, cases: [meta.cases[0]!], workers: "record" };
+const simulatedMeta: Header = { ...recordMeta, workers: "simulate" };
+const submission = {
+  op: "background",
+  argv: ["background", "Check the task"],
+  exitCode: 0,
+  write: true,
+};
+const workerRead = {
+  op: "task show",
+  argv: ["bb", "captain", "task", "show", "BBP-3"],
+  exitCode: 0,
+  outputHash: digest,
+  write: false as const,
+};
+const job = { request: 0, after: 1, status: "complete" as const, observations: [workerRead] };
+const simulation = {
+  policy: "checks" as const,
+  jobs: [job],
+  turnEnds: [1, 1],
+  directFailed: ["read task"],
+};
+const completed: Trial = { ...data, calls: [submission], simulation };
+
+test("only a dedicated worker comparison accepts changing worker mode, at a fixed prompt and revision", () => {
+  const receipts = validate(recordMeta, [{ ...data, calls: [submission], failed: ["read task"] }]);
+  const simulated = validate(simulatedMeta, [completed]);
+  expect(() => compare(receipts, simulated)).toThrow("worker modes");
+  expect(() => compare(receipts, simulated, true)).toThrow("worker modes");
+  expect(() =>
+    matrix([
+      { ...receipts, meta: { ...recordMeta, effort: "medium" } },
+      { ...simulated, meta: { ...simulatedMeta, effort: "high" } },
+    ]),
+  ).toThrow("worker modes");
+  expect(() => compare(simulated, receipts, "workers")).toThrow("record then simulate");
+  for (const change of [
+    { revision: "other" },
+    { prompt: "a".repeat(64) },
+    { suite: "b".repeat(64) },
+    { plugin: "c".repeat(64) },
+  ]) {
+    expect(() =>
+      compare(receipts, validate({ ...simulatedMeta, ...change }, [completed]), "workers"),
+    ).toThrow();
+  }
+  expect(compare(receipts, simulated, "workers").text).toContain("GAIN one");
+  expect(scores(simulated.rows)).toMatchObject({
+    actions: 1,
+    directActions: 0,
+    workerResults: 1,
+    workerReads: 1,
+    calls: 1,
+  });
+  expect(summary(simulated)).toContain("actions without delegated reads 0/1");
+});
+
+test("simulated traces cannot omit a result, credit a late response or manufacture a new turn", () => {
+  expect(() => validate(recordMeta, [completed])).toThrow("Worker mode");
+  expect(() => validate(simulatedMeta, [data])).toThrow("Worker mode");
+  for (const patch of [
+    { jobs: [] },
+    { jobs: [job, job] },
+    { jobs: [{ ...job, after: 0 }] },
+    { jobs: [{ ...job, request: 1 }] },
+    { jobs: [{ ...job, status: "watching" as const }] },
+    { jobs: [{ ...job, observations: [] }] },
+    { jobs: [{ ...job, observations: [{ ...workerRead, exitCode: 1 }] }] },
+    { turnEnds: [1] },
+    { turnEnds: [1, 1, 1] },
+    { turnEnds: [1, 0] },
+    { turnEnds: [2, 2] },
+  ]) {
+    expect(() =>
+      validate(simulatedMeta, [{ ...completed, simulation: { ...simulation, ...patch } }]),
+    ).toThrow();
+  }
+  expect(() => validate(simulatedMeta, [{ ...completed, secondTurnAt: 0 }])).toThrow(
+    "Scripted input",
+  );
+});

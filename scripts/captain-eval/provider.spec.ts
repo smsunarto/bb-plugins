@@ -110,9 +110,10 @@ test("Astra uses only the fixture, keeps commentary, and advances once after a c
     dynamicTools: [{ name: "command" }],
   });
   const sent: object[] = [];
+  const messages = ["continue"];
   inv.advance = () => {
     expect(inv.io.calls).toHaveLength(1);
-    return "continue";
+    return messages.shift();
   };
   const result = await codexConversation(
     stream(
@@ -208,7 +209,8 @@ test("Neon keeps visible deltas and preambles once, with cumulative usage across
   const inv = fixture(neon);
   const owned: string[] = [];
   const sent: object[] = [];
-  inv.advance = () => "continue";
+  const messages = ["continue"];
+  inv.advance = () => messages.shift();
   const data = await neonConversation(
     stream(
       init,
@@ -281,4 +283,55 @@ test("the same command budget blocks further writes across transports", async ()
     output: "Command budget exhausted",
   });
   expect(io.calls.filter((c) => c.op === "read")).toHaveLength(limit);
+});
+
+test("Astra processes a worker completion and a real follow-up in the same session", async () => {
+  const inv = fixture(astra);
+  const sent: object[] = [];
+  const queue = ["worker returned", "follow-up"];
+  inv.advance = async () => queue.shift();
+  const reply = await codexConversation(
+    stream(
+      ...started,
+      usage(100),
+      end,
+      item("agentMessage", "after wake"),
+      usage(205),
+      end,
+      call,
+      usage(350),
+      end,
+    ),
+    (m) => sent.push(m),
+    inv,
+  );
+  expect(reply).toMatchObject({ input: 350, reply: "after wake", turns: 3 });
+  const requests = sent.filter((v) => "method" in v && v.method === "turn/start");
+  expect(requests).toMatchObject(
+    ["start", "worker returned", "follow-up"].map((text) => ({
+      params: { threadId, input: [{ text }] },
+    })),
+  );
+  expect(inv.io.calls.map((c) => c.op)).toEqual(["read"]);
+});
+
+test("a worker result cannot finish using a stale usage update from the prior turn", async () => {
+  const queue = ["worker result"];
+  await expect(
+    codexConversation(stream(...started, usage(12), end, end), () => {}, {
+      ...fixture(astra),
+      advance: () => queue.shift(),
+    }),
+  ).rejects.toThrow("Incomplete Codex");
+});
+
+test("Neon waits for every resumed turn and captures the final reply", async () => {
+  const queue = ["worker", "follow-up"];
+  const reply = await neonConversation(
+    stream(init, result("", 1), result("after worker", 2), result("after user", 3)),
+    () => {},
+    { ...fixture(neon), advance: async () => queue.shift() },
+    () => {},
+  );
+  expect(reply).toMatchObject({ reply: "after worker\nafter user", turns: 3, input: 600 });
 });

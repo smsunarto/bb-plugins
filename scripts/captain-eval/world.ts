@@ -27,7 +27,15 @@ export const request = z.strictObject({
     .optional(),
 });
 export type Request = z.infer<typeof request>;
-export type Call = { argv: string[]; op: string; exitCode: number; output: string; write: boolean };
+export type Call = {
+  worker?: boolean;
+  watching?: boolean;
+  argv: string[];
+  op: string;
+  exitCode: number;
+  output: string;
+  write: boolean;
+};
 export type Session = Awaited<ReturnType<typeof world>>;
 
 export async function world() {

@@ -23,7 +23,32 @@ bun scripts/captain-eval.ts run --model claude-opus-5-5 --effort medium --case r
 bun scripts/captain-eval.ts summary "$out/smoke.jsonl"
 ```
 
-Use fresh filenames. Each trial appends its score, attempted commands, exit codes, error excerpts, a preview of visible text, usage and timing. The first row records the selected cases, version, model, effort, CLI and input hashes. The runner excludes the raw provider stream, successful tool responses, staged file bodies and full prompts. Treat reports as private because command arguments and chat can quote input. Use only synthetic data.
+Use fresh filenames. Each trial appends its score, attempted commands, exit codes, error excerpts, a preview of visible text, usage and timing. The first row records the selected cases, version, model, effort, CLI, worker mode and input hashes. The runner excludes the raw provider stream, successful tool responses, staged file bodies and full prompts. Treat reports as private because command arguments and chat can quote input. Use only synthetic data.
+
+## Compare simulated workers with receipts alone
+
+The default `--workers simulate` returns observations to Captain after a model turn ends. The control `--workers record` preserves the original behavior. Both send the same initial prompt and submission receipt. To compare them, use the same checkout, model, effort, CLI version and case selection.
+
+```sh
+out=$(mktemp -d)
+for mode in record simulate; do
+  bun scripts/captain-eval.ts run --model gpt-6.3-astra --effort high --runs 3 \
+    --workers "$mode" --out "$out/$mode.jsonl" || [ "$?" = 1 ] || exit 2
+done
+bun scripts/captain-eval.ts compare-workers "$out/record.jsonl" "$out/simulate.jsonl"
+```
+
+`compare-workers` reports per-case differences, including any check that failed more often. A complete comparison exits zero even with behavior differences. Ordinary `compare`, `matrix` and `--resume-from` reject mixed worker modes.
+
+### What a simulated worker does
+
+- The model uses the existing `background` command. In cases with a worker policy, a deterministic reader matches the assignment to supported fixture resources. It can check task, report, attachment, checkout, review, PR and CI state. An exact report token must travel with the request for the worker to open that report. A failed test returns its actual nonzero fixture result.
+- The simulator constructs read commands from a fixed vocabulary. It never executes a requested command string or reads the grading script. It can download evidence to the virtual workspace. Only the model can issue the actions that change a task, steer a worker or publish a verdict. Requests with unrecognized scope or detected prohibited actions can be rejected. The parser is heuristic. Inspect the recorded reads before generalizing a result.
+- Requests from one turn return together in the same model session. A result counts only after it arrives and only for the reads it actually contains. A returned result cannot justify an earlier decision. There is room for three simulated requests per trial. A fourth fails the worker budget. Unmodeled handoffs, including an actual merge assignment, retain the original receipt-only grading.
+- A sweep can deliver roster observations. A conditional watcher can inspect the exact pending PR itself. It stays pending while CI is pending, without delivering success to Captain. The changed-head case uses the scripted completion, changes the live head and requires a fresh read before routing. Worker replies never consume the scripted amendment or change its ordering.
+- The model's 18-command limit spans all turns. Worker reads use a separate log. Each response contains up to 24,576 characters of whole observations. The ledger records the model call index of each request, the call count at delivery, the observation commands, exit codes and output hashes. `turnEnds` counts model commands at each turn end. `secondTurnAt` marks the scripted follow-up even when worker replies precede it.
+
+**Read the results in three ways.** Compare the independent control with the simulated trials. Then check `directActions` and `simulation.directFailed` on the same resumed traces. This diagnostic requires Captain's own reads, while still permitting the inspection requests. It cannot show what Captain would have done without seeing the replies. The regular action score also accepts relevant worker evidence. Both scores require the actual state changes and retain the action and chat constraints.
 
 ## Compare models and effort
 
@@ -81,7 +106,7 @@ The runner watches for the provider’s `end_turn` event and an input marked `is
 
 ## Scope and limitations
 
-Captain's CLI, configuration, task adapter, review rounds, report tokens and banner records are real plugin code. The Tasks service, Git and GitHub data, checkout, evidence storage and thread operations use test doubles. In the findings cases the fixture exposes the two relevant files through `cat` and `git show`. A brief can be staged through `files` or the Drive command. Background handoffs are recorded and never executed. Each scenario starts a new model context with whatever earlier events the fixture prepared. In the three two-turn cases, the driver keeps the same CLI session and host alive. It sends the second input only after the first result. This tests an amendment after dispatch, a duplicate wake and a changed head after CI. No worker actually pushes, merges or deploys.
+Captain's CLI, configuration, task adapter, review rounds, report tokens and banner records are real plugin code. The Tasks service, Git and GitHub data, checkout, evidence storage and thread operations use test doubles. In the findings cases the fixture exposes the two relevant files through `cat` and `git show`. A brief can be staged through `files` or the Drive command. Each scenario starts a fresh model context with whatever earlier events the fixture prepared. The same CLI session and host stay alive across simulated worker replies and scripted follow-ups. The latter cover an amendment after dispatch, a duplicate wake and a changed head after CI. No worker actually pushes, merges or deploys.
 
 Each CLI runs from a private temporary directory. The fixture permits 18 commands per trial across all turns. The next attempt ends scoring with a budget failure and cannot change state. A six-minute provider timeout interrupts the run. The benchmark measures a single decision or short sequence with this tool surface. It does not measure the full BB prompt stack, independent subagent execution, real CI or the live app. Inspect unsupported command attempts before attributing a failure to the prompt.
 
@@ -89,4 +114,4 @@ Each CLI runs from a private temporary directory. The fixture permits 18 command
 
 Pick a decision in `routing.ts`, `reports.ts` or `review.ts`. Seed earlier events through the SDK fixture. Put the user request in `requests.json` or take a real notification from the fixture. Keep the goal, reference actions and assertions out of the model input.
 
-Define the allowed mutations and verify the resulting state and relevant reads. Include a near miss that looks superficially successful, such as the right end state reached before reading the evidence. Prefer a contrasting case where one fact changes the safe action. Run `check` and inspect a development trace before freezing the suite for comparison.
+Define the allowed mutations and verify the resulting state and relevant reads. Set the worker policy to `checks`, `sweep` or `ci` when that case supports simulated delegation. Include a near miss that looks superficially successful, such as the right end state reached before reading the evidence. Prefer a contrasting case where one fact changes the safe action. Run `check` and inspect a development trace before freezing the suite for comparison.
