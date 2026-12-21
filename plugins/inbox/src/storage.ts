@@ -12,25 +12,27 @@ function readEdit(raw: string): Change {
   return edit;
 }
 
+function legacyMoves(store: Store) {
+  const snapshot = store.getItem("inbox.moves.v3");
+  const moves: State = JSON.parse(snapshot ?? store.getItem(legacy) ?? "{}");
+  return [snapshot === null, moves] as const;
+}
+
 // Old formats are read-only fallbacks. A new edit always takes precedence.
 function fallback(store: Store) {
-  const snapshot = store.getItem("inbox.moves.v3");
-  const values: State = JSON.parse(snapshot ?? store.getItem(legacy) ?? "{}");
-  return (id: string): Change | undefined => {
-    const old = snapshot === null ? store.getItem(oldPrefix + id) : null;
-    return old ? JSON.parse(old) : values[id];
-  };
+  const [readItems, values] = legacyMoves(store);
+  return (id: string) =>
+    (readItems ? store.getItem(oldPrefix + id) : null) ?? JSON.stringify(values[id]) ?? null;
 }
 
 export function readMoves(store: Store): State {
-  const snapshot = store.getItem("inbox.moves.v3");
-  const moves: State = JSON.parse(snapshot ?? store.getItem(legacy) ?? "{}");
+  const [readItems, moves] = legacyMoves(store);
   const edits: State = {};
   for (let i = 0; i < store.length; i++) {
     const key = store.key(i);
     if (key?.startsWith(editPrefix))
       edits[key.slice(editPrefix.length)] = readEdit(store.getItem(key) ?? "{}");
-    else if (!snapshot && key?.startsWith(oldPrefix))
+    else if (readItems && key?.startsWith(oldPrefix))
       moves[key.slice(oldPrefix.length)] = JSON.parse(store.getItem(key) ?? "{}");
   }
   return { ...moves, ...edits };
@@ -66,11 +68,10 @@ export function writeMoves(store: Store, keys: string[], change: Change): Undo {
   try {
     for (const key of new Set(keys)) {
       const name = editPrefix + key;
-      const before = store.getItem(name);
-      const base = before ? JSON.parse(before) : (previous ??= fallback(store))(key);
-      const after = JSON.stringify({ ...base, ...change, moveId });
+      const before = store.getItem(name) ?? (previous ??= fallback(store))(key);
+      const after = JSON.stringify({ ...JSON.parse(before ?? "{}"), ...change, moveId });
       store.setItem(name, after);
-      undo.push({ key, before: before ?? (base ? JSON.stringify(base) : null), after });
+      undo.push({ key, before, after });
     }
     return undo;
   } catch (error) {

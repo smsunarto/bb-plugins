@@ -46,6 +46,7 @@ import "./style.css";
 const timestamp = () => Date.now();
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } });
 const movesKey = ["moves"];
+const loadMoves = () => readMoves(localStorage);
 function refreshMoves(ids: Iterable<string>) {
   client.setQueryData<State>(movesKey, (state) => refreshEdits(localStorage, state ?? {}, ids));
 }
@@ -53,8 +54,8 @@ function useMoves() {
   const { data } = useQuery(
     {
       queryKey: movesKey,
-      queryFn: () => readMoves(localStorage),
-      initialData: () => readMoves(localStorage),
+      queryFn: loadMoves,
+      initialData: loadMoves,
       staleTime: Infinity,
     },
     client,
@@ -444,6 +445,9 @@ function useView() {
   };
 }
 type View = ReturnType<typeof useView>;
+function focusList(view: View) {
+  view.root.current?.focus({ preventScroll: true });
+}
 function filterRows(
   all: Row[],
   tab: Tab,
@@ -515,7 +519,7 @@ function actionsFor(view: View) {
     setMenu("");
     setReason("");
     if (change.tab) {
-      view.root.current?.focus({ preventScroll: true });
+      focusList(view);
       select([]);
       open(false);
       const moved = new Set(keys);
@@ -538,7 +542,7 @@ function actionsFor(view: View) {
     }
   }
   function step(delta: number) {
-    view.root.current?.focus({ preventScroll: true });
+    focusList(view);
     setFocus(list[Math.max(0, Math.min(list.length - 1, index + delta))]?.key ?? "");
   }
   async function original() {
@@ -1107,7 +1111,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
           <Button
             variant="ghost"
             onClick={() => {
-              view.root.current?.focus({ preventScroll: true });
+              focusList(view);
               select([]);
             }}
           >
