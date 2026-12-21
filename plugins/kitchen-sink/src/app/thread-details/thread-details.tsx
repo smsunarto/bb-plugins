@@ -533,9 +533,11 @@ function useThreadTerminal(threadId: string, checkout: Checkout | null) {
     } finally {
       // A failed registration or an unavailable panel must not orphan a script.
       if (unopened) {
-        await sdk.terminals.close({ terminalId: unopened, mode: "force" }).catch((error) => {
+        try {
+          await sdk.terminals.close({ terminalId: unopened, mode: "force" });
+        } catch (error) {
           toast.error("Could not close the terminal.", { description: errorMessage(error) });
-        });
+        }
       }
       setLaunching(threadId, false);
     }
