@@ -14,7 +14,7 @@ function shouldFinishVoiceCompletionTransitionImmediately(): boolean {
   );
 }
 
-function currentVoiceActionState(
+export function currentVoiceActionState(
   voice: ExperimentalComposerInput["voice"],
 ): "recording" | "transcribing" | null {
   if (voice?.state === "recording") return "recording";

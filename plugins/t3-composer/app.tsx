@@ -19,6 +19,7 @@ import { mountPromptStackBannerStyle } from "./src/prompt-stack-banner-style";
 // workaround:t3-composer/prompt-stack-banner-chrome end
 import { ComposerHandleProvider, useComposerHandle } from "./src/composer-handle";
 import { PromptBoxInternal } from "./src/PromptBoxInternal";
+import { currentVoiceActionState } from "./src/useVoiceActionTransition";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import { openPromptStashPicker } from "./src/prompt-stash/events";
 import { PromptStashOverlay } from "./src/prompt-stash/PromptStashOverlay";
@@ -57,13 +58,20 @@ function T3Composer() {
     <>
       <ComposerSettings />
       <CaptainProjectGuard />
-      <PromptBoxInternal {...expanded} preset={preset} />
+      {preset}
+      <PromptBoxInternal {...expanded} />
     </>
   );
   return (
     <ComposerHandleProvider>
       {input.surface === "new-thread" && input.id === "root-compose-prompt" ? (
-        <PagePresets disabled={!!input.submission.isSubmitting}>{render}</PagePresets>
+        <PagePresets
+          disabled={
+            !!input.submission.isSubmitting || currentVoiceActionState(input.voice) !== null
+          }
+        >
+          {render}
+        </PagePresets>
       ) : (
         render()
       )}
