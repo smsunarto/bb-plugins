@@ -41,10 +41,16 @@ Repeat `--case <id>` to narrow both arms. Use `--split holdout` on both only aft
 
 - **Full** requires every check, including the turn budget.
 - **Actions** allows a chat failure only. A promise to perform a task cannot replace the required tool effects.
-- **Chat** measures Captain trials only. Silent turns require no visible text, including preambles. A decision or answer allows a short banner pointer. The grader uses a wording heuristic for pointers. Crew chat stays private.
+- **Chat** measures the model’s response to each requested Captain turn. Silent turns require no visible text, including preambles. A decision or answer allows a short banner pointer. The grader uses a wording heuristic for pointers. Crew chat stays private.
 - **Calls** includes help and nonzero exits, even when a failure was the expected test result. The first tool is diagnostic. Input tokens include cache reads. Cost is the CLI estimate.
 
 `run` exits 1 for behavioral failures and still saves the complete report. `compare` exits 1 for a drop in any case’s full, actions or chat pass count, or more failures of an individual check. An improvement elsewhere cannot offset a regression. Both exit 2 for invalid input or infrastructure errors. An interrupted run is evidence for debugging only. Scoring rejects incomplete, duplicated or mismatched trials.
+
+## How silent turns are scored
+
+Claude Code can insert a synthetic user message after the model ends a turn silently. The next response can describe work that was supposed to stay quiet. Using the final CLI result as the model’s reply would attribute that extra text to the original request.
+
+The runner watches for the provider’s `end_turn` event and an input marked `isSynthetic`. It scores the original response, keeps preambles, and reports the additional text separately as `cliReply`. It blocks further tool calls after the turn ends until the next scripted input. The ledger records `cliReprompts` and `excludedCliCalls`. Usage includes the entire session. A two-turn case keeps the CLI’s earlier history, including any extra response. Check these fields before inferring what a user would see through another provider or BB.
 
 ## Scope and limitations
 

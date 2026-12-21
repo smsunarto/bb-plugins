@@ -10,7 +10,7 @@ export const modelId = z
   .regex(/^claude-[a-z0-9-]+-\d+(?:-\d+)*$/u, "Supply a full Claude model ID");
 const sample = z.strictObject({ id, split: z.enum(["dev", "holdout"]), goal: z.string().min(1) });
 export const header = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   model: modelId,
   cli: z.string().min(1),
   revision: z.string().min(1),
@@ -41,6 +41,9 @@ export const trial = z.strictObject({
   ),
   failed: z.array(z.string().min(1)),
   reply: z.string(),
+  cliReply: z.string(),
+  cliReprompts: count,
+  excludedCliCalls: count,
   turns: count,
   input: count,
   output: count,
@@ -94,6 +97,9 @@ export function scores(rows: Trial[]) {
     actions: rows.filter((r) => r.failed.every((f) => f === COMMUNICATION)).length,
     communication: captains.filter((r) => !r.failed.includes(COMMUNICATION)).length,
     captains: captains.length,
+    cliFollowups: rows.filter((r) => r.cliReprompts > 0).length,
+    cliRecaps: rows.filter((r) => r.cliReply.trim()).length,
+    excludedCliCalls: rows.reduce((n, r) => n + r.excludedCliCalls, 0),
     calls: rows.reduce((n, r) => n + r.calls.length, 0),
     nonzero: rows.reduce((n, r) => n + r.calls.filter((c) => c.exitCode !== 0).length, 0),
     input: rows.reduce((n, r) => n + r.input, 0),
@@ -157,6 +163,7 @@ export function summary({ meta, rows }: Report) {
   }
   const s = scores(rows);
   lines.push(
+    `CLI follow-ups excluded from scoring in ${s.cliFollowups} trials (${s.cliRecaps} with text, ${s.excludedCliCalls} blocked calls).`,
     line("Total", rows) +
       ` (${s.nonzero} nonzero) · ${s.input} input, ${s.output} output tokens · $${s.cost.toFixed(3)} CLI estimate`,
   );

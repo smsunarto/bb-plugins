@@ -15,7 +15,7 @@ import {
 
 const digest = "0".repeat(64);
 const meta: Header = {
-  version: 1,
+  version: 2,
   model: "claude-opus-5-5",
   cli: "test",
   revision: "example",
@@ -38,6 +38,9 @@ const data: Trial = {
   calls: [],
   failed: [],
   reply: "",
+  cliReply: "",
+  cliReprompts: 0,
+  excludedCliCalls: 0,
   turns: 1,
   input: 20,
   output: 1,

@@ -43,7 +43,13 @@ export async function serve(io: Channel) {
   const path = "/" + randomUUID();
   let tail = Promise.resolve();
   let failure: unknown;
+  let paused = false;
+  let excludedCliCalls = 0;
   const command = async (value: unknown) => {
+    if (paused) {
+      excludedCliCalls++;
+      return { content: [{ type: "text", text: "The scenario turn has ended." }], isError: true };
+    }
     const parsed = request.safeParse(value);
     if (!parsed.success || io.calls.length >= limit) {
       const output = parsed.success
@@ -118,6 +124,15 @@ export async function serve(io: Channel) {
   if (!address || typeof address === "string") throw new Error("Missing test transport");
   return {
     url: "http://127.0.0.1:" + address.port + path,
+    pause() {
+      paused = true;
+    },
+    resume() {
+      paused = false;
+    },
+    get excludedCliCalls() {
+      return excludedCliCalls;
+    },
     async close() {
       server.close();
       server.closeAllConnections();
@@ -166,30 +181,24 @@ function checkInit(event: unknown, model: string) {
     throw new Error("Unexpected model, tools or disconnected fixture");
 }
 
-// Never retain the provider stream, prompts, credentials, thinking or metadata.
-export function parseStream(stream: string, model: string) {
-  const text: string[] = [];
-  let ready = false;
-  let last: z.infer<typeof outcome> | undefined;
-  for (const line of stream.trim().split("\n")) {
-    const event = z.looseObject({ type: z.string() }).parse(JSON.parse(line));
-    if (event.type === "system" && event["subtype"] === "init") {
-      checkInit(event, model);
-      ready = true;
-    }
-    if (event.type === "assistant") text.push(...assistantText(event));
-    if (event.type === "result") last = outcome.parse(event);
-  }
-  if (!ready || !last) throw new Error("Missing CLI initialization or result");
+type Fence = { pause(): void; resume(): void };
+type Capture = { primary: string[]; cli: string[]; retries: number };
+
+function finish(last: z.infer<typeof outcome>, capture: Capture) {
   if (last.permission_denials?.length) throw new Error("Model tool permission denied");
   const exhausted = last.subtype === "error_max_turns";
   if (!exhausted && (last.is_error || last.subtype !== "success"))
     throw new Error("Provider did not complete the turn");
-  const u = last.usage;
+  // The CLI result can echo the last synthetic response. Never fold it
+  // back into the model's primary reply.
+  const text = capture.retries ? capture.cli : capture.primary;
   if (!exhausted && last.result?.trim() && last.result.trim() !== text.at(-1)?.trim())
     text.push(last.result);
+  const u = last.usage;
   return {
-    reply: text.join("\n"),
+    reply: capture.primary.join("\n"),
+    cliReply: capture.cli.join("\n"),
+    cliReprompts: capture.retries,
     exhausted,
     turns: last.num_turns,
     input: u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
@@ -198,39 +207,89 @@ export function parseStream(stream: string, model: string) {
   };
 }
 
-type Response = ReturnType<typeof parseStream>;
+const eventHeader = z.looseObject({ type: z.string() });
+const stop = z.object({
+  event: z.object({
+    type: z.literal("message_delta"),
+    delta: z.object({ stop_reason: z.literal("end_turn") }),
+  }),
+});
 
-// Each result ends one conversation turn. Never reveal a follow-up or
-// change the simulated world while the first turn is still in progress.
+// Claude Code can send another, synthetic user message after an empty
+// end_turn. Preserve the original answer (including any preamble). Account
+// for the CLI's extra output and cost separately. Only a real scenario
+// follow-up may resume writes. Never buffer raw provider events or thinking.
+function turn(model: string, fence?: Fence) {
+  const capture: Capture = { primary: [], cli: [], retries: 0 };
+  let ready = false;
+  let ended = false;
+  return (line: string) => {
+    const event = eventHeader.parse(JSON.parse(line));
+    if (event.type === "system" && event["subtype"] === "init") {
+      checkInit(event, model);
+      ready = true;
+    }
+    if (event.type === "stream_event" && stop.safeParse(event).success) {
+      ended = true;
+      fence?.pause();
+    }
+    if (event.type === "user" && event["isSynthetic"] === true && assistantText(event).length) {
+      if (!ended) throw new Error("Synthetic input without a completed turn");
+      capture.retries++;
+    }
+    if (event.type === "assistant") {
+      const text = capture.retries ? capture.cli : capture.primary;
+      text.push(...assistantText(event));
+    }
+    if (event.type !== "result") return;
+    if (!ready) throw new Error("Missing CLI initialization");
+    return finish(outcome.parse(event), capture);
+  };
+}
+
+export function parseStream(stream: string, model: string) {
+  const accept = turn(model);
+  for (const line of stream.trim().split("\n")) {
+    const result = accept(line);
+    if (result) return result;
+  }
+  throw new Error("Missing CLI result");
+}
+
+type Response = ReturnType<typeof finish>;
+function combine(first: Response, result: Response) {
+  // CLI cost is cumulative for the session, token usage is per turn.
+  return {
+    ...result,
+    reply: [first.reply, result.reply].filter(Boolean).join("\n"),
+    cliReply: [first.cliReply, result.cliReply].filter(Boolean).join("\n"),
+    cliReprompts: first.cliReprompts + result.cliReprompts,
+    input: first.input + result.input,
+    output: first.output + result.output,
+    turns: first.turns + result.turns,
+  };
+}
+
 export async function conversation(
   lines: AsyncIterable<string>,
   model: string,
   send: (text: string) => void,
   advance?: () => string,
+  fence?: Fence,
 ) {
   let size = 0;
-  const events: string[] = [];
+  let accept = turn(model, fence);
   let first: Response | undefined;
   for await (const line of lines) {
     size += Buffer.byteLength(line);
-    if (size > 4 * 1024 * 1024) throw new Error("Oversized provider stream");
-    const event = z.object({ type: z.string() }).parse(JSON.parse(line));
-    events.push(line);
-    if (event.type !== "result") continue;
-    const result = parseStream(events.join("\n"), model);
-    if (first) {
-      // CLI cost is cumulative for the session, token usage is per turn.
-      return {
-        ...result,
-        reply: [first.reply, result.reply].filter(Boolean).join("\n"),
-        input: first.input + result.input,
-        output: first.output + result.output,
-        turns: first.turns + result.turns,
-      };
-    }
+    if (size > 16 * 1024 * 1024) throw new Error("Oversized provider stream");
+    const result = accept(line);
+    if (!result) continue;
+    if (first) return combine(first, result);
     if (!advance || result.exhausted) return result;
     first = result;
-    events.length = 0;
+    accept = turn(model, fence);
+    fence?.resume();
     send(advance());
   }
   throw new Error("Missing CLI result");
@@ -241,6 +300,7 @@ async function drive(
   cwd: string,
   model: string,
   message: string,
+  fence: Fence,
   advance?: () => string,
 ) {
   const { HOME, USER, PATH, LANG } = process.env;
@@ -260,7 +320,7 @@ async function drive(
   const lines = createInterface({ input: child.stdout });
   try {
     send(message);
-    const response = await conversation(lines, model, send, advance);
+    const response = await conversation(lines, model, send, advance, fence);
     child.stdin.end();
     const [status, signal] = await exited;
     if (signal || (status !== 0 && !response.exhausted))
@@ -315,11 +375,13 @@ export async function runModel(
         "stream-json",
         "--output-format",
         "stream-json",
+        "--include-partial-messages",
         "--verbose",
         "--system-prompt",
         io.instructions,
       ];
-      return await drive(args, cwd, model, message, advance);
+      const response = await drive(args, cwd, model, message, server, advance);
+      return { ...response, excludedCliCalls: server.excludedCliCalls };
     } finally {
       await server.close();
     }

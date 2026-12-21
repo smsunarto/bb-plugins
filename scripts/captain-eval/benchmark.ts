@@ -92,7 +92,7 @@ async function measure(sample: Case, run: number, opts: Options, prompt: string)
   const t = await prepare(sample, opts.prompt ? prompt : undefined);
   try {
     const start = performance.now();
-    const { reply, exhausted, ...usage } = await runModel(
+    const { reply, cliReply, exhausted, ...usage } = await runModel(
       t.io,
       t.spec.message,
       opts.model,
@@ -109,6 +109,7 @@ async function measure(sample: Case, run: number, opts: Options, prompt: string)
       instructions: hash(t.io.instructions),
       failed,
       reply: reply.slice(0, 800),
+      cliReply: cliReply.slice(0, 400),
       ...usage,
       elapsedMs: Math.round(performance.now() - start),
       calls: t.io.calls.map(({ op, argv, write, exitCode, output }) => ({
@@ -126,7 +127,7 @@ async function measure(sample: Case, run: number, opts: Options, prompt: string)
 
 export async function benchmark({ opts, chosen, prompt }: ReturnType<typeof plan>) {
   const meta = header.parse({
-    version: 1,
+    version: 2,
     model: opts.model,
     runs: opts.runs,
     started: new Date().toISOString(),

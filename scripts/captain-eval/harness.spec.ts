@@ -319,3 +319,102 @@ test("accept a scoped test command only for a real worker checkout in the fixtur
     await s.host.currentHarness().lifecycle.dispose();
   }
 });
+
+const endTurn = {
+  type: "stream_event",
+  event: { type: "message_delta", delta: { stop_reason: "end_turn" } },
+};
+const synthetic = {
+  type: "user",
+  isSynthetic: true,
+  message: { content: [{ type: "text", text: "Synthetic input" }] },
+};
+const visible = (text: string) => ({
+  type: "assistant",
+  message: { content: [{ type: "text", text }] },
+});
+
+test("the CLI's synthetic follow-up cannot turn a silent model response into a chat failure", () => {
+  const stream = encode(init, endTurn, synthetic, visible("Done"), endTurn, result);
+  expect(parseStream(stream, model)).toMatchObject({
+    reply: "",
+    cliReply: "Done",
+    cliReprompts: 1,
+  });
+  const preamble = encode(
+    init,
+    visible("Checking"),
+    endTurn,
+    synthetic,
+    visible("Done"),
+    endTurn,
+    result,
+  );
+  expect(parseStream(preamble, model)).toMatchObject({ reply: "Checking", cliReply: "Done" });
+});
+
+test("never discard ordinary text, an unmarked user event or text before tool use", () => {
+  const toolStop = { ...endTurn, event: { ...endTurn.event, delta: { stop_reason: "tool_use" } } };
+  const stream = encode(
+    init,
+    visible("Checking"),
+    toolStop,
+    { ...synthetic, isSynthetic: false },
+    visible("Done"),
+    endTurn,
+    result,
+  );
+  expect(parseStream(stream, model)).toMatchObject({
+    reply: "Checking\nDone",
+    cliReply: "",
+    cliReprompts: 0,
+  });
+  expect(() => parseStream(encode(init, toolStop, synthetic, result), model)).toThrow(
+    "without a completed turn",
+  );
+});
+
+test("a CLI follow-up cannot earn credit for a tool effect or poison a real second turn", async () => {
+  const t = await prepare(sample("question"));
+  const server = await serve(t.io);
+  const call = async () => {
+    const response = await fetch(server.url, {
+      method: "POST",
+      body: JSON.stringify({
+        id: 1,
+        method: "tools/call",
+        params: { name: "command", arguments: t.spec.good[0] },
+      }),
+    });
+    return await response.json();
+  };
+  async function* sequence() {
+    yield JSON.stringify(init);
+    yield JSON.stringify(endTurn);
+    yield JSON.stringify(synthetic);
+    expect(await call()).toMatchObject({ result: { isError: true } });
+    expect(t.grade("")).toContain(t.spec.reject);
+    yield JSON.stringify(visible("Done"));
+    yield JSON.stringify(result);
+    yield JSON.stringify(init);
+    expect(await call()).toMatchObject({ result: { isError: false } });
+    yield JSON.stringify(endTurn);
+    yield JSON.stringify({ ...result, result: "" });
+  }
+  try {
+    const response = await conversation(
+      sequence(),
+      model,
+      () => {},
+      () => "next",
+      server,
+    );
+    expect(response).toMatchObject({ reply: "", cliReply: "Done", cliReprompts: 1 });
+    expect(t.grade(response.reply)).toEqual([]);
+    expect(t.io.calls).toHaveLength(1);
+    expect(server.excludedCliCalls).toBe(1);
+  } finally {
+    await server.close();
+    await t.dispose();
+  }
+});
