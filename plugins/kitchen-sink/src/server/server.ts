@@ -17,7 +17,7 @@ import {
   threadDevServers,
   threadDevServersContract,
 } from "./rpc/dev-servers.ts";
-import { recordScriptTerminal, recordScriptTerminalContract } from "./rpc/worktree-lifecycle.ts";
+import { recordScriptTerminalContract } from "./rpc/worktree-lifecycle.ts";
 
 export const contract = defineRpcContract({
   projectScripts: projectScriptsContract,
@@ -31,12 +31,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   migrateStorage(bb);
   const ctx: KitchenSinkContext = Object.freeze({ bb });
   const devServersHost = createDevServersHostClient(bb);
+  const lifecycle = registerWorktreeLifecycle(bb);
   bb.rpc.register(
     contract,
     {
       projectScripts: (input) => projectScripts(ctx, input),
       saveProjectScript: (input) => saveProjectScript(ctx, input),
-      recordScriptTerminal: (input) => recordScriptTerminal(ctx, input),
+      recordScriptTerminal: lifecycle.recordScriptTerminal,
       threadDevServers: (input) => threadDevServers(ctx, input, devServersHost),
       stopDevServer: (input) => stopDevServer(ctx, input, devServersHost),
     },
@@ -51,5 +52,4 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   registerWorkspaceSignals(bb);
   registerCompletionSound(bb);
   registerSideChats(bb);
-  registerWorktreeLifecycle(bb);
 }

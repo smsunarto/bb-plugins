@@ -492,6 +492,7 @@ function useThreadTerminal(threadId: string, checkout: Checkout | null) {
   ): Promise<void> => {
     if (launchingThreads.has(threadId)) return;
     setLaunching(threadId, true);
+    let unopened: string | undefined;
     try {
       const terminal = await sdk.terminals.create({
         scope: {
@@ -504,30 +505,38 @@ function useThreadTerminal(threadId: string, checkout: Checkout | null) {
         ...(options.title ? { title: options.title } : {}),
         ...(options.command ? { start: { mode: "command", command: options.command } } : {}),
       });
-      if (await navigate.experimental_openTerminal({ terminalId: terminal.id })) {
-        if (options.script?.stopOnSettle) {
-          void rpc
-            .call("recordScriptTerminal", {
-              threadId,
-              scriptId: options.script.id,
-              terminalId: terminal.id,
-              stopOnSettle: true,
-            })
-            .catch(() => undefined);
+      unopened = terminal.id;
+      if (options.script?.stopOnSettle) {
+        const result = await rpc.call("recordScriptTerminal", {
+          threadId,
+          scriptId: options.script.id,
+          terminalId: terminal.id,
+          stopOnSettle: true,
+        });
+        if (result.settled) {
+          unopened = undefined;
+          return;
         }
+      }
+      if (await navigate.experimental_openTerminal({ terminalId: terminal.id })) {
+        unopened = undefined;
         if (options.script?.autoOpenPreview && options.script.previewUrl) {
           navigate.openUrl(options.script.previewUrl);
         }
         return;
       }
-      // A script nobody can see should not keep running.
-      await sdk.terminals.close({ terminalId: terminal.id, mode: "force" }).catch(() => undefined);
       toast.error("This view has no terminal panel.", {
         description: "Open the thread in the main window to use a terminal.",
       });
     } catch (error) {
       toast.error(failure, { description: errorMessage(error) });
     } finally {
+      // A failed registration or an unavailable panel must not orphan a script.
+      if (unopened) {
+        await sdk.terminals.close({ terminalId: unopened, mode: "force" }).catch((error) => {
+          toast.error("Could not close the terminal.", { description: errorMessage(error) });
+        });
+      }
       setLaunching(threadId, false);
     }
   };

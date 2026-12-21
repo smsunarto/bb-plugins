@@ -36,6 +36,9 @@ function makeHarness(args: {
     }
   >;
   projectSources?: Array<{ hostId: string; path: string; isDefault: boolean }>;
+  projectOffline?: boolean;
+  archived?: boolean;
+  onTerminalClose?: (terminalId: string) => void | Promise<void>;
   onTerminalCreate?: (terminal: FakeTerminal, args: unknown) => void | Promise<void>;
   failEnvironmentScopeTerminal?: boolean;
 }) {
@@ -49,6 +52,13 @@ function makeHarness(args: {
   let seq = 0;
 
   const fakeSdk = {
+    threads: {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        archivedAt: args.archived ? 1 : null,
+        deletedAt: null,
+      }),
+    },
     environments: {
       get: async ({ environmentId }: { environmentId: string }) => {
         const env = args.environments[environmentId];
@@ -61,10 +71,15 @@ function makeHarness(args: {
       },
     },
     projects: {
-      get: async ({ projectId }: { projectId: string }) => ({
-        id: projectId,
-        sources: args.projectSources ?? [{ hostId: "host_1", path: "/repo/main", isDefault: true }],
-      }),
+      get: async ({ projectId }: { projectId: string }) => {
+        if (args.projectOffline) throw new Error("offline");
+        return {
+          id: projectId,
+          sources: args.projectSources ?? [
+            { hostId: "host_1", path: "/repo/main", isDefault: true },
+          ],
+        };
+      },
     },
     files: {
       read: async () => {
@@ -114,13 +129,14 @@ function makeHarness(args: {
       get: async ({ terminalId }: { terminalId: string }) => {
         const term = terminals.get(terminalId);
         if (!term) throw new Error("missing terminal");
-        return term;
+        return { ...term, threadId: (term.scope as { threadId?: string }).threadId };
       },
       list: async () => ({
         sessions: [...terminals.values()].filter((term) => !term.closed),
       }),
       close: async ({ terminalId }: { terminalId: string }) => {
         closedIds.push(terminalId);
+        await args.onTerminalClose?.(terminalId);
         const term = terminals.get(terminalId);
         if (term) {
           term.closed = true;
@@ -303,7 +319,139 @@ test("defers create hook when worktree is provisioning and ignores pre-existing 
   expect(createdLog).toHaveLength(1);
 });
 
-test("stopOnSettle closes tracked and title-matched terminals; runOnSettle NEVER runs on main checkout", async () => {
+const thread = { id: "thr_late", projectId: "proj_1", environmentId: "env_wt" };
+const readyWorktree = {
+  id: "env_wt",
+  hostId: "host_1",
+  path: "/repo/tree",
+  isWorktree: true,
+  status: "ready",
+} as const;
+const preview = {
+  id: "preview",
+  name: "Preview",
+  command: "preview",
+  runOnWorktreeCreate: true,
+  stopOnSettle: true,
+};
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+test("settle catches a late terminal by id and cancels the rest of the start sequence", async () => {
+  const opening = gate();
+  const resume = gate();
+  const { bb, ready, terminals, closedIds, createdLog } = makeHarness({
+    scripts: [preview, { ...preview, id: "second" }],
+    environments: { env_wt: readyWorktree },
+    onTerminalCreate: () => {
+      opening.resolve();
+      return resume.promise;
+    },
+  });
+  await ready;
+  const lifecycle = createWorktreeLifecycle(bb);
+  onTestFinished(() => lifecycle.dispose());
+  const launch = lifecycle.handleThreadCreated(thread);
+  await opening.promise;
+  try {
+    await lifecycle.handleThreadSettled(thread);
+    expect(closedIds).toEqual([]);
+  } finally {
+    resume.resolve();
+    await launch;
+  }
+  expect(createdLog).toHaveLength(1);
+  expect(closedIds).toEqual(["term_1"]);
+  expect(terminals.get("term_1")?.closed).toBe(true);
+  expect(createWorktreeLifecycleStore(bb).listStopOnSettleTerminals(thread.id)).toEqual([]);
+});
+
+test("failed closes stay tracked across restarts and retries leave unrelated names alone", async () => {
+  let reject = true;
+  const { bb, ready, terminals, closedIds } = makeHarness({
+    scripts: [preview, { ...preview, id: "second" }],
+    environments: { env_wt: readyWorktree },
+    onTerminalClose: (id) => {
+      if (reject && id === "term_1") throw new Error("unavailable");
+    },
+  });
+  await ready;
+  const store = createWorktreeLifecycleStore(bb);
+  const lifecycle = createWorktreeLifecycle(bb);
+  onTestFinished(() => lifecycle.dispose());
+  await lifecycle.handleThreadCreated(thread);
+  terminals.set("unrelated", { ...terminals.get("term_1")!, id: "unrelated" });
+  await lifecycle.handleThreadSettled(thread);
+  expect(store.listStopOnSettleTerminals(thread.id)).toEqual(["term_1"]);
+  expect(closedIds).toEqual(["term_1", "term_2"]);
+  lifecycle.dispose();
+  reject = false;
+  const restarted = createWorktreeLifecycle(bb);
+  onTestFinished(() => restarted.dispose());
+  await Promise.all([restarted.handleThreadSettled(thread), restarted.handleThreadSettled(thread)]);
+  expect(store.listStopOnSettleTerminals(thread.id)).toEqual([]);
+  expect(closedIds).toEqual(["term_1", "term_2", "term_1"]);
+  expect(terminals.get("unrelated")?.closed).toBe(false);
+});
+
+test("a manual terminal arriving after archive closes only on its own thread", async () => {
+  const { bb, ready, closedIds } = makeHarness({ environments: {}, archived: true });
+  await ready;
+  const lifecycle = createWorktreeLifecycle(bb);
+  onTestFinished(() => lifecycle.dispose());
+  const terminal = await bb.sdk.terminals.create({
+    scope: { kind: "thread", threadId: thread.id },
+    cols: 100,
+    rows: 30,
+  });
+  const input = {
+    terminalId: terminal.id,
+    threadId: thread.id,
+    scriptId: "preview",
+    stopOnSettle: true,
+  };
+  await expect(lifecycle.recordScriptTerminal({ ...input, threadId: "other" })).rejects.toThrow(
+    "belong",
+  );
+  expect(closedIds).toEqual([]);
+  expect(await lifecycle.recordScriptTerminal(input)).toEqual({ recorded: true, settled: true });
+  expect(closedIds).toEqual([terminal.id]);
+  expect(createWorktreeLifecycleStore(bb).listStopOnSettleTerminals(thread.id)).toEqual([]);
+});
+
+test("missing source metadata prevents hooks but still closes already tracked terminals", async () => {
+  const { bb, ready, createdLog, closedIds } = makeHarness({
+    scripts: [{ ...preview, runOnSettle: true }],
+    environments: { env_wt: { ...readyWorktree, path: "/repo/main" } },
+    projectOffline: true,
+    onTerminalCreate: (term) => {
+      term.status = "exited";
+    },
+  });
+  await ready;
+  const store = createWorktreeLifecycleStore(bb);
+  store.recordTerminal({
+    terminalId: "owned",
+    threadId: thread.id,
+    scriptId: "preview",
+    stopOnSettle: true,
+  });
+  const lifecycle = createWorktreeLifecycle(bb);
+  onTestFinished(() => lifecycle.dispose());
+  await lifecycle.handleThreadCreated(thread);
+  await lifecycle.handleThreadSettled(thread);
+  await lifecycle.waitForIdle();
+  expect(createdLog).toEqual([]);
+  expect(closedIds).toEqual(["owned"]);
+});
+
+test("stopOnSettle closes tracked terminals and runOnSettle never runs on main checkout", async () => {
   const { bb, ready, createdLog, closedIds } = makeHarness({
     scripts: [
       { id: "dev", name: "Dev Server", command: "bun dev", stopOnSettle: true },

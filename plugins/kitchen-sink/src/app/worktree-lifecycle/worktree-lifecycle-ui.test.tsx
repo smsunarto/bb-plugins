@@ -202,67 +202,87 @@ test("DevServers rows show live ports in context card and mobile info row, open 
   slot.unmount();
 });
 
-test("running a script with stopOnSettle and autoOpenPreview records terminal and opens preview URL", async () => {
-  queryClient.clear();
-  const app = await loadPluginApp(() => import("../app.tsx"));
-  const workspaceRow = app.threadContextCardRows.find((row) => row.id === "workspace");
-  if (!workspaceRow) throw new Error("Missing workspace row");
+for (const outcome of ["active", "settled", "failed"] as const) {
+  test(`a stopOnSettle launch opens its preview only after successful tracking (${outcome})`, async () => {
+    queryClient.clear();
+    const app = await loadPluginApp(() => import("../app.tsx"));
+    const workspaceRow = app.threadContextCardRows.find((row) => row.id === "workspace");
+    if (!workspaceRow) throw new Error("Missing workspace row");
 
-  const openUrl = mock((_url: string) => true);
-  const recordScriptTerminal = mock(async (_input: unknown) => ({ recorded: true as const }));
+    const openUrl = mock((_url: string) => true);
+    const openTerminal = mock(() => true);
+    const close = mock(async (_input: unknown) => ({}) as never);
+    const recordScriptTerminal = mock(async (_input: unknown) => {
+      if (outcome === "failed") throw new Error("offline");
+      return { recorded: true as const, settled: outcome === "settled" };
+    });
 
-  const slot = renderSlot(
-    workspaceRow,
-    {
-      threadId: worktreeThread.id,
-      projectId: worktreeThread.projectId,
-      environment: { id: worktreeThread.environment.id },
-    },
-    {
-      pluginId: "kitchen-sink",
-      sidebarThreads: {
-        status: "ready",
-        threads: [worktreeThread] as never,
-        projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
+    const slot = renderSlot(
+      workspaceRow,
+      {
+        threadId: worktreeThread.id,
+        projectId: worktreeThread.projectId,
+        environment: { id: worktreeThread.environment.id },
       },
-      openUrl,
-      openTerminal: () => true,
-      sdk: {
-        terminals: {
-          create: async () => ({ id: "term_dev_1" }) as never,
+      {
+        pluginId: "kitchen-sink",
+        sidebarThreads: {
+          status: "ready",
+          threads: [worktreeThread] as never,
+          projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
         },
+        openUrl,
+        openTerminal,
+        sdk: {
+          terminals: {
+            create: async () => ({ id: "term_dev_1" }) as never,
+            close,
+          },
+        },
+        rpc: {
+          projectScripts: () => ({
+            scripts: [
+              {
+                id: "dev",
+                name: "Dev",
+                command: "bun dev",
+                stopOnSettle: true,
+                previewUrl: "http://localhost:5173",
+                autoOpenPreview: true,
+              },
+            ],
+          }),
+          recordScriptTerminal,
+          threadDevServers: () => ({ servers: [] }),
+        } as never,
       },
-      rpc: {
-        projectScripts: () => ({
-          scripts: [
-            {
-              id: "dev",
-              name: "Dev",
-              command: "bun dev",
-              stopOnSettle: true,
-              previewUrl: "http://localhost:5173",
-              autoOpenPreview: true,
-            },
-          ],
-        }),
-        recordScriptTerminal,
-        threadDevServers: () => ({ servers: [] }),
-      } as never,
-    },
-  );
+    );
 
-  fireEvent.click(await slot.findByText("Run Dev"));
-  await waitFor(() => expect(recordScriptTerminal).toHaveBeenCalledTimes(1));
-  expect(recordScriptTerminal.mock.calls[0]?.[0]).toEqual({
-    threadId: "thr_wt",
-    scriptId: "dev",
-    terminalId: "term_dev_1",
-    stopOnSettle: true,
+    fireEvent.click(await slot.findByText("Run Dev"));
+    await waitFor(() => expect(recordScriptTerminal).toHaveBeenCalledTimes(1));
+    expect(recordScriptTerminal.mock.calls[0]?.[0]).toEqual({
+      threadId: "thr_wt",
+      scriptId: "dev",
+      terminalId: "term_dev_1",
+      stopOnSettle: true,
+    });
+    if (outcome === "active") {
+      await waitFor(() => expect(openUrl).toHaveBeenCalledWith("http://localhost:5173"));
+      expect(openTerminal).toHaveBeenCalledTimes(1);
+    } else {
+      if (outcome === "failed") {
+        await waitFor(() =>
+          expect(close).toHaveBeenCalledWith({ terminalId: "term_dev_1", mode: "force" }),
+        );
+      }
+      expect(openTerminal).not.toHaveBeenCalled();
+      expect(openUrl).not.toHaveBeenCalled();
+    }
+    if (outcome !== "failed") expect(close).not.toHaveBeenCalled();
+
+    slot.unmount();
   });
-  expect(openUrl).toHaveBeenCalledWith("http://localhost:5173");
-
-  slot.unmount();
-});
+}
 
 test("editing a t3.json script shows override description and hides Delete", async () => {
   queryClient.clear();

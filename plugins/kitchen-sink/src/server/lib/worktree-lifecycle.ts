@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { isAsyncWorktreeCreate, type ProjectScript } from "../../shared/thread-details.ts";
+import type { RecordScriptTerminalInput } from "../../shared/worktree-lifecycle.ts";
 import { readResolvedProjectScripts } from "./project-scripts.ts";
 import { clearT3JsonCache } from "./t3-json.ts";
 import {
@@ -34,6 +35,9 @@ export interface ThreadRef {
 }
 
 export interface WorktreeLifecycleController {
+  recordScriptTerminal(
+    input: RecordScriptTerminalInput,
+  ): Promise<{ recorded: true; settled?: boolean }>;
   handleThreadCreated(thread: ThreadRef): Promise<void>;
   handleThreadActive(thread: ThreadRef): Promise<void>;
   handleThreadSettled(thread: ThreadRef): Promise<void>;
@@ -55,6 +59,7 @@ type ResolveWorktreeResult =
 interface LifecycleConfig {
   bb: BbPluginApi;
   store: WorktreeLifecycleStore;
+  closing: Map<string, Promise<void>>;
   signal: AbortSignal;
   sdkTimeoutMs: number;
   scriptTimeoutMs: number;
@@ -149,7 +154,7 @@ class SequentialTaskQueue {
   }
 }
 
-async function isMainProjectSource(
+async function isSeparateCheckout(
   cfg: LifecycleConfig,
   projectId: string,
   hostId: string,
@@ -162,12 +167,17 @@ async function isMainProjectSource(
       projectId,
       signal: combineSignals(cfg.signal, cfg.sdkTimeoutMs),
     });
-    return project.sources.some(
-      (source) => source.hostId === hostId && normalizeWorktreePath(source.path) === normalizedPath,
+    const sources = project.sources.filter((source) => source.hostId === hostId);
+    return (
+      project.id === projectId &&
+      sources.length > 0 &&
+      sources.every(
+        (source) => source.path && normalizeWorktreePath(source.path) !== normalizedPath,
+      )
     );
   } catch (error) {
     cfg.bb.log.debug(
-      `[worktree-lifecycle] project source guard check skipped for ${projectId}: ${errorMessage(error)}`,
+      `[worktree-lifecycle] project sources unavailable for ${projectId}: ${errorMessage(error)}`,
     );
     return false;
   }
@@ -217,7 +227,7 @@ async function pollEnvironmentUntilReady(
 async function resolveWorktreeEnvironment(
   cfg: LifecycleConfig,
   environmentId: string | null,
-  options: { waitForProvisioning: boolean; verifyNotMainSourceForProjectId?: string },
+  options: { waitForProvisioning: boolean; projectId: string },
 ): Promise<ResolveWorktreeResult> {
   const sdk = safeSdk(cfg.bb);
   if (!environmentId || cfg.signal.aborted || !sdk?.environments?.get) return { kind: "none" };
@@ -236,19 +246,14 @@ async function resolveWorktreeEnvironment(
     return { kind: "none" };
   }
 
-  if (options.verifyNotMainSourceForProjectId) {
-    const isMain = await isMainProjectSource(
-      cfg,
-      options.verifyNotMainSourceForProjectId,
-      env.hostId,
-      normalizedPath,
+  if (env.id !== environmentId || (env.projectId && env.projectId !== options.projectId)) {
+    return { kind: "none" };
+  }
+  if (!(await isSeparateCheckout(cfg, options.projectId, env.hostId, normalizedPath))) {
+    cfg.bb.log.warn(
+      `[worktree-lifecycle] cannot confirm a separate worktree at ${normalizedPath} for ${options.projectId}, skipping hooks`,
     );
-    if (isMain) {
-      cfg.bb.log.warn(
-        `[worktree-lifecycle] refusing runOnSettle on main checkout path ${normalizedPath} for project ${options.verifyNotMainSourceForProjectId}`,
-      );
-      return { kind: "none" };
-    }
+    return { kind: "none" };
   }
 
   return {
@@ -346,8 +351,10 @@ function recordTerminalOutcome(
   });
 }
 
+type CreateConfig = LifecycleConfig & { settled: AbortSignal };
+
 async function runSingleCreateHook(
-  cfg: LifecycleConfig,
+  cfg: CreateConfig,
   thread: { id: string; projectId: string },
   worktree: ResolvedWorktree,
   script: ProjectScript,
@@ -377,19 +384,21 @@ async function runSingleCreateHook(
   let terminalId: string;
   try {
     const terminal = await sdk.terminals.create({
-      scope: { kind: "thread", threadId: thread.id },
+      scope: { kind: "thread", threadId: thread.id, environmentId: worktree.environmentId },
       cols: 120,
       rows: 32,
       title: script.name,
       start: { mode: "command", command: script.command },
     });
     terminalId = terminal.id;
-    cfg.store.recordTerminal({
-      terminalId,
-      threadId: thread.id,
-      scriptId: script.id,
-      stopOnSettle: script.stopOnSettle === true,
-    });
+    if (script.stopOnSettle) {
+      cfg.store.recordTerminal({
+        terminalId,
+        threadId: thread.id,
+        scriptId: script.id,
+        stopOnSettle: true,
+      });
+    }
     cfg.store.updateRun({
       hostId: worktree.hostId,
       worktreePath: worktree.path,
@@ -414,7 +423,12 @@ async function runSingleCreateHook(
     return;
   }
 
-  if (runAsync) return;
+  // Terminal creation has no abort signal. Settlement may have already
+  // drained the stored ids before this call returned its id.
+  if (cfg.settled.aborted && script.stopOnSettle) {
+    await stopTerminal(cfg, thread.id, terminalId);
+  }
+  if (runAsync || cfg.signal.aborted) return;
   const outcome = await waitForTerminalExit(cfg, terminalId);
   if (cfg.signal.aborted) return;
   if (outcome.timedOut) {
@@ -430,7 +444,7 @@ async function runSingleCreateHook(
 }
 
 async function runWorktreeCreateScripts(
-  cfg: LifecycleConfig,
+  cfg: CreateConfig,
   thread: { id: string; projectId: string },
   worktree: ResolvedWorktree,
 ): Promise<void> {
@@ -447,52 +461,54 @@ async function runWorktreeCreateScripts(
   }
 }
 
-async function stopSettleTerminals(
-  cfg: LifecycleConfig,
-  threadId: string,
-  scripts: readonly ProjectScript[],
-): Promise<void> {
+function stopTerminal(cfg: LifecycleConfig, threadId: string, terminalId: string): Promise<void> {
+  const pending = cfg.closing.get(terminalId);
+  if (pending) return pending;
   const sdk = safeSdk(cfg.bb);
-  const terminalIds = new Set(cfg.store.listStopOnSettleTerminals(threadId));
-  const stopNames = new Set(
-    scripts
-      .filter((script) => script.stopOnSettle === true)
-      .map((script) => script.name.trim().toLowerCase()),
-  );
+  if (!sdk?.terminals?.close) return Promise.resolve();
 
-  if (sdk?.terminals?.list && stopNames.size > 0) {
+  const close = async () => {
     try {
-      const listed = await sdk.terminals.list({
-        scope: { kind: "thread", threadId },
-        signal: combineSignals(cfg.signal, cfg.sdkTimeoutMs),
-      });
-      for (const session of listed.sessions) {
-        if (session.status !== "running" && session.status !== "starting") continue;
-        if (stopNames.has(session.title.trim().toLowerCase())) terminalIds.add(session.id);
-      }
+      await sdk.terminals.close({ terminalId, mode: "force" });
+      cfg.store.forgetTerminal(threadId, terminalId);
     } catch (error) {
-      cfg.bb.log.debug(
-        `[worktree-lifecycle] terminal list skipped while settling ${threadId}: ${errorMessage(error)}`,
+      // Keep the exact id for a later archive or deletion notification.
+      cfg.bb.log.warn(
+        `[worktree-lifecycle] could not close terminal ${terminalId}: ${errorMessage(error)}`,
       );
     }
-  }
+  };
+  const task = close().finally(() => cfg.closing.delete(terminalId));
+  cfg.closing.set(terminalId, task);
+  return task;
+}
 
-  if (sdk?.terminals?.close && terminalIds.size > 0) {
-    cfg.bb.log.info(
-      `[worktree-lifecycle] stopping ${terminalIds.size} stopOnSettle terminal(s) for thread ${threadId}`,
-    );
-    await Promise.all(
-      [...terminalIds].map((terminalId) =>
-        sdk.terminals.close({ terminalId, mode: "force" }).catch((error) => {
-          cfg.bb.log.debug(
-            `[worktree-lifecycle] close terminal ${terminalId} ignored: ${errorMessage(error)}`,
-          );
-        }),
-      ),
-    );
-  }
+async function stopSettleTerminals(cfg: LifecycleConfig, threadId: string): Promise<void> {
+  // A title is editable and may also belong to an independent terminal.
+  // Only the saved ids identify launches whose owners requested cleanup.
+  cfg.store.forgetUnmanagedTerminals(threadId);
+  const ids = cfg.store.listStopOnSettleTerminals(threadId);
+  await Promise.all(ids.map((id) => stopTerminal(cfg, threadId, id)));
+}
 
-  cfg.store.clearThreadTerminals(threadId);
+async function recordScriptTerminal(cfg: LifecycleConfig, input: RecordScriptTerminalInput) {
+  const { terminalId, threadId } = input;
+  const { sdk } = cfg.bb;
+  const signal = combineSignals(cfg.signal, cfg.sdkTimeoutMs);
+  const session = await sdk.terminals.get({ terminalId, signal });
+  if (session.id !== terminalId || session.threadId !== threadId) {
+    throw new Error("This terminal does not belong to the selected thread.");
+  }
+  cfg.store.recordTerminal(input);
+  if (!input.stopOnSettle) return { recorded: true as const };
+  // A manual launch happens in the client. Register before reading the thread:
+  // either this read observes settlement or its event sees the saved id.
+  const thread = await sdk.threads.get({ threadId, signal });
+  if (thread.archivedAt != null || thread.deletedAt != null) {
+    await stopTerminal(cfg, threadId, terminalId);
+    return { recorded: true as const, settled: true };
+  }
+  return { recorded: true as const };
 }
 
 async function launchSettleTerminal(
@@ -602,6 +618,7 @@ function buildConfig(
   return {
     bb,
     store: options.store ?? createWorktreeLifecycleStore(bb),
+    closing: new Map(),
     signal,
     sdkTimeoutMs: options.sdkTimeoutMs ?? DEFAULT_SDK_TIMEOUT_MS,
     scriptTimeoutMs: options.scriptTimeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
@@ -639,61 +656,60 @@ export function createWorktreeLifecycle(
     return promise;
   };
 
-  const handleThreadCreated = async (thread: ThreadRef): Promise<void> => {
-    if (cfg.signal.aborted) return;
-    pruneExpiredThreads(pendingProvisioning);
-    if (!thread.environmentId) {
-      pendingProvisioning.set(thread.id, Date.now() + DEFAULT_PENDING_THREAD_TTL_MS);
-      return;
-    }
-    const resolved = await resolveWorktreeEnvironment(cfg, thread.environmentId, {
-      waitForProvisioning: true,
-    });
-    if (cfg.signal.aborted) return;
-    if (resolved.kind === "provisioning") {
-      pendingProvisioning.set(thread.id, Date.now() + DEFAULT_PENDING_THREAD_TTL_MS);
-      return;
-    }
-    pendingProvisioning.delete(thread.id);
-    if (resolved.kind === "worktree") {
-      await runWorktreeCreateScripts(cfg, thread, resolved.worktree);
-    }
-  };
+  const starts = new Map<string, AbortController>();
 
-  const handleThreadActive = async (thread: ThreadRef): Promise<void> => {
-    if (cfg.signal.aborted) return;
+  const start = async (thread: ThreadRef, created: boolean): Promise<void> => {
+    if (cfg.signal.aborted || starts.has(thread.id)) return;
     pruneExpiredThreads(pendingProvisioning);
-    if (!pendingProvisioning.has(thread.id) || !thread.environmentId) return;
-    const resolved = await resolveWorktreeEnvironment(cfg, thread.environmentId, {
-      waitForProvisioning: false,
-    });
-    if (cfg.signal.aborted || resolved.kind === "provisioning") return;
-    pendingProvisioning.delete(thread.id);
-    if (resolved.kind === "worktree") {
-      await runWorktreeCreateScripts(cfg, thread, resolved.worktree);
+    if (!created && !pendingProvisioning.has(thread.id)) return;
+    if (!thread.environmentId) {
+      if (created) pendingProvisioning.set(thread.id, Date.now() + DEFAULT_PENDING_THREAD_TTL_MS);
+      return;
+    }
+
+    const settled = new AbortController();
+    starts.set(thread.id, settled);
+    const launch = {
+      ...cfg,
+      settled: settled.signal,
+      signal: AbortSignal.any([cfg.signal, settled.signal]),
+    };
+    try {
+      const resolved = await resolveWorktreeEnvironment(launch, thread.environmentId, {
+        waitForProvisioning: created,
+        projectId: thread.projectId,
+      });
+      if (launch.signal.aborted) return;
+      if (resolved.kind === "provisioning") {
+        if (created) pendingProvisioning.set(thread.id, Date.now() + DEFAULT_PENDING_THREAD_TTL_MS);
+        return;
+      }
+      pendingProvisioning.delete(thread.id);
+      if (resolved.kind === "worktree") {
+        await runWorktreeCreateScripts(launch, thread, resolved.worktree);
+      }
+    } finally {
+      starts.delete(thread.id);
     }
   };
 
   const handleThreadSettled = async (thread: ThreadRef): Promise<void> => {
     if (cfg.signal.aborted) return;
+    starts.get(thread.id)?.abort();
     pendingProvisioning.delete(thread.id);
+    // Terminal ownership survives unavailable project and checkout metadata.
+    await stopSettleTerminals(cfg, thread.id);
     const resolved = await resolveWorktreeEnvironment(cfg, thread.environmentId, {
       waitForProvisioning: false,
-      verifyNotMainSourceForProjectId: thread.projectId,
+      projectId: thread.projectId,
     });
-    if (cfg.signal.aborted) return;
-    const worktree = resolved.kind === "worktree" ? resolved.worktree : null;
-
+    if (cfg.signal.aborted || resolved.kind !== "worktree") return;
+    const { worktree } = resolved;
     const scripts = await readResolvedProjectScripts(bb, thread.projectId, {
-      ...(worktree
-        ? { checkout: { hostId: worktree.hostId, rootPath: worktree.path } }
-        : { environmentId: thread.environmentId ?? undefined }),
+      checkout: { hostId: worktree.hostId, rootPath: worktree.path },
       timeoutMs: cfg.sdkTimeoutMs,
     });
     if (cfg.signal.aborted) return;
-
-    await stopSettleTerminals(cfg, thread.id, scripts);
-    if (cfg.signal.aborted || !worktree) return;
     if (!scripts.some((script) => script.runOnSettle === true)) return;
 
     const accepted = settleQueue.enqueue(() =>
@@ -707,8 +723,9 @@ export function createWorktreeLifecycle(
   };
 
   return {
-    handleThreadCreated: (thread) => track(handleThreadCreated(thread)),
-    handleThreadActive: (thread) => track(handleThreadActive(thread)),
+    recordScriptTerminal: (input) => track(recordScriptTerminal(cfg, input)),
+    handleThreadCreated: (thread) => track(start(thread, true)),
+    handleThreadActive: (thread) => track(start(thread, false)),
     handleThreadSettled: (thread) => track(handleThreadSettled(thread)),
     async waitForIdle() {
       await Promise.all(activeWork);
