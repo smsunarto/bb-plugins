@@ -1,7 +1,50 @@
 import { expect, test } from "vitest";
-import { parsePrLink, prLookup, prUrl } from "./watch.ts";
+import {
+  handWrittenLanded,
+  landedCommit,
+  parsePrLink,
+  prLookup,
+  prUrl,
+  sameCommit,
+} from "./watch.ts";
 
 const PR = "https://github.com/Acme/API/pull/12";
+
+test("a short reference never equates two different commits", () => {
+  const ref = { owner: "Acme", repo: "api", sha: "1234567" };
+  const row = (suffix: string) => ({
+    ref: { ...ref, owner: "acme", sha: ref.sha + suffix },
+    branch: "main",
+    headline: null,
+    landed: true,
+    url: "",
+  });
+  const a = row("a");
+  const b = row("b");
+  expect(sameCommit(a.ref, ref)).toBe(false);
+  expect(sameCommit(a.ref, b.ref)).toBe(false);
+  expect(sameCommit(a.ref, { ...a.ref, owner: "Acme" })).toBe(true);
+  expect(landedCommit([a], ref)).toBe(a);
+  expect(landedCommit([a, b], ref)).toBeUndefined();
+  expect(landedCommit([b, a], a.ref)).toBe(a);
+});
+
+test.each(["`", "~"])("only a full matching fence ends a Landed example (%s)", (symbol) => {
+  const fence = symbol.repeat(4);
+  const line = '::source-control-landed{prs="acme/api#42"}';
+  for (const inner of [
+    symbol.repeat(3),
+    fence + "info",
+    fence + " extra",
+    symbol === "~" ? "````" : "~~~~",
+  ]) {
+    expect(handWrittenLanded([fence + "md", inner, line, fence].join("\n"))).toBeNull();
+  }
+  expect(
+    handWrittenLanded([fence + "md", "  " + fence + symbol + "\t", line].join("\r\n"))?.prs[0]
+      ?.number,
+  ).toBe(42);
+});
 
 test("only a link to a pull request itself is one Review can show", () => {
   expect(parsePrLink(PR)).toEqual({ owner: "Acme", repo: "API", number: 12 });

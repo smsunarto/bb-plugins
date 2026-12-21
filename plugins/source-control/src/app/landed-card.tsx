@@ -26,7 +26,7 @@ import {
   parseLandedAttributes,
   prKey,
   prUrl,
-  sameCommit,
+  landedCommit,
   sameRef,
   type CommitRef,
   type Landed,
@@ -205,7 +205,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
           <CommitRow
             key={commitKey(ref)}
             refValue={ref}
-            read={data?.commits.find((commit) => sameCommit(commit.ref, ref))}
+            read={data && landedCommit(data.commits, ref)}
           />
         ))}
       </ul>

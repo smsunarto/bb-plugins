@@ -267,6 +267,56 @@ describe("mergeChanges reliability", () => {
   const S1 = key("gh:smsunarto/bb-plugins:smsunarto:s-top");
   const S2 = key("gh:smsunarto/bb-plugins:smsunarto:s-bot");
 
+  test.each(["open", "merged"] as const)(
+    "a new draft supersedes an older %s PR on the same branch",
+    (state) => {
+      const old = row({ key: K, number: 1, state, hostId: "h", asked: true, author: "former" });
+      const current = row({
+        key: K,
+        number: 2,
+        state: "draft",
+        author: null,
+        asked: false,
+        hostId: null,
+      });
+      for (const sources of [
+        [[old], [current]],
+        [[current], [old]],
+      ]) {
+        expect(mergeChanges(sources, "all").order[0]).toMatchObject({
+          number: 2,
+          state: "draft",
+          asked: false,
+          author: null,
+          hosts: ["h"],
+        });
+      }
+    },
+  );
+
+  test("host ordering cannot change which PR supplied its title and checks", () => {
+    const pr = { key: K, state: "open" as const, number: 2, sort: 3 };
+    const inbox = row({
+      ...pr,
+      hostId: null,
+      title: "Inbox",
+      line: "Passed",
+      updatedAt: "2026-02-02",
+      asked: true,
+    });
+    const first = row({ ...pr, hostId: "h1", title: "A", line: "Running", updatedAt: null });
+    const second = row({ ...pr, hostId: "h2", title: "B", line: "Failed", updatedAt: null });
+    const result = mergeChanges([[inbox], [first], [second]], "all");
+    expect(result.order[0]).toMatchObject({
+      title: "Inbox",
+      line: "Passed",
+      hosts: ["h1", "h2"],
+      asked: true,
+    });
+    expect(mergeChanges([[inbox], [second], [first]], "all")).toEqual(result);
+    expect(mergeChanges([[second], [first], [inbox]], "all")).toEqual(result);
+  });
+
   test("stale closed PR does not hide an active open PR, regardless of source order", () => {
     const closed = row({
       key: K,

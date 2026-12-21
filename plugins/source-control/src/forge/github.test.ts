@@ -194,6 +194,44 @@ test("accountExec coalesces concurrent token fetches and evicts on unauthenticat
   expect(tokenCalls).toBe(2);
 });
 
+test.each(["retarget", "offline", "stale", "confirmed"])(
+  "merge verifies the resulting target without retrying the write (%s)",
+  async (mode) => {
+    let writes = 0;
+    const expectedHead = "a".repeat(40);
+    const exec: Exec = async (args) => {
+      if (args.includes("PUT")) {
+        writes++;
+        return { code: 0, stdout: JSON.stringify({ merged: true, message: "ok" }), stderr: "" };
+      }
+      if (writes && mode === "offline") throw new Error("offline");
+      const pullRequest = {
+        state: writes && mode !== "stale" ? "MERGED" : "OPEN",
+        isDraft: false,
+        headRefOid: expectedHead,
+        mergeStateStatus: "CLEAN",
+        baseRefName: writes && mode === "retarget" ? "release" : "main",
+      };
+      const repository = {
+        pullRequest,
+        mergeCommitAllowed: true,
+        squashMergeAllowed: true,
+        rebaseMergeAllowed: false,
+        viewerPermission: "WRITE",
+      };
+      return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+    };
+    const merge = () =>
+      mergeAt(exec, { repo, expectedHead, expectedBase: "main", method: "squash", number: 9 });
+    if (mode === "confirmed") await expect(merge()).resolves.toEqual({ status: "done" });
+    else if (mode === "retarget") {
+      await expect(merge()).rejects.toThrow("merged into release");
+      await expect(merge()).rejects.toThrow("merged into release");
+    } else await expect(merge()).rejects.toThrow("Could not confirm");
+    expect(writes).toBe(1);
+  },
+);
+
 test("readMergePolicy throws GhError(not-found) on null pullRequest and mergeAt passes 60s timeout + handles bad JSON", async () => {
   const missingExec: Exec = async () => ({
     code: 0,
