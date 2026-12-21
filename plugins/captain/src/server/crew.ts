@@ -8,7 +8,7 @@ import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
 import { stripUnsafeText } from "../contract/link.ts";
 import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { withDeadline } from "./deadline.ts";
+import { mapLimit, withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
@@ -166,9 +166,13 @@ export async function listChildren(
   const remaining = new Set(family.descendantIds);
   const children = first.filter((row) => remaining.delete(row.id));
   const ids = [...remaining];
-  for (let start = 0; start < ids.length; start += PAGE) {
-    // The SDK applies the direct-parent and archive filters to these ids too.
-    const page = await read(ids.slice(start, start + PAGE));
+  // The SDK applies the direct-parent and archive filters to these ids too.
+  const batches = Array.from({ length: Math.ceil(ids.length / PAGE) }, (_, index) =>
+    ids.slice(index * PAGE, (index + 1) * PAGE),
+  );
+  const pages = await mapLimit(batches, 3, read, signal);
+  signal?.throwIfAborted();
+  for (const page of pages) {
     for (const row of page) if (remaining.delete(row.id)) children.push(row);
   }
   return children;
