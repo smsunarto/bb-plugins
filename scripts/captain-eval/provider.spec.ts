@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "vitest";
 import { plan } from "./benchmark.ts";
 import { checkSettings } from "./claude.ts";
-import { codexConversation, startParams } from "./codex.ts";
+import { codexConfig, codexConversation, startParams } from "./codex.ts";
 import { neonConversation } from "./antigravity.ts";
 import { binary, type Invocation } from "./provider.ts";
 import { instructions, invoke, limit } from "./transport.ts";
@@ -61,6 +61,16 @@ test("reject a mismatched Claude settings response before sending a case", () =>
   expect(() => checkSettings(settings, opus, "medium")).toThrow("effort");
   expect(() => checkSettings(settings, "other", "high")).toThrow("model");
   expect(() => checkSettings("{}", opus, "high")).toThrow("confirm");
+});
+
+test("an ephemeral Codex session disables background plugin discovery", () => {
+  expect(codexConfig("high")).toEqual(
+    expect.arrayContaining([
+      'model_reasoning_effort="high"',
+      "features.plugins=false",
+      "features.remote_plugin=false",
+    ]),
+  );
 });
 
 const threadId = randomUUID();

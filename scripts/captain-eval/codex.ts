@@ -135,14 +135,22 @@ export async function codexConversation(lines: Events, write: Send, inv: Invocat
   throw new Error("Missing Codex result");
 }
 
-export async function codex(inv: Invocation) {
-  const { CODEX_OPENAI_BASE_URL: pool, CODEX_POOL_AUTH_TOKEN: token } = process.env;
-  const config = [
-    "model_reasoning_effort=" + JSON.stringify(inv.effort),
+export function codexConfig(effort: Invocation["effort"]) {
+  // Even an isolated app-server can sync the plugin catalog at startup.
+  // That background clone can outlive a short turn and race temp cleanup.
+  return [
+    "model_reasoning_effort=" + JSON.stringify(effort),
     "agents.enabled=false",
     "features.multi_agent_v2=false",
+    "features.plugins=false",
+    "features.remote_plugin=false",
     'web_search="disabled"',
   ];
+}
+
+export async function codex(inv: Invocation) {
+  const { CODEX_OPENAI_BASE_URL: pool, CODEX_POOL_AUTH_TOKEN: token } = process.env;
+  const config = codexConfig(inv.effort);
   const env: NodeJS.ProcessEnv = {};
   if (pool || token) {
     if (!pool || !token) throw new Error("Incomplete BB account pool route");

@@ -112,7 +112,7 @@ async function runModel(t: Awaited<ReturnType<typeof prepare>>, opts: Options) {
       advance: t.advance,
     });
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 6 });
   }
 }
 
