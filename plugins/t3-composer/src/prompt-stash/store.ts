@@ -34,16 +34,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isOffset(value: unknown): value is number {
+  return Number.isInteger(value);
+}
+
 function isValidMention(value: unknown, length: number): value is ComposerMention {
   if (!isRecord(value)) return false;
+  const { from, to } = value;
   return (
-    typeof value.from === "number" &&
-    typeof value.to === "number" &&
-    Number.isInteger(value.from) &&
-    Number.isInteger(value.to) &&
-    value.from >= 0 &&
-    value.from < value.to &&
-    value.to <= length &&
+    isOffset(from) &&
+    isOffset(to) &&
+    from >= 0 &&
+    from < to &&
+    to <= length &&
     typeof value.label === "string" &&
     typeof value.kind === "string"
   );
@@ -65,20 +68,24 @@ function isValidAttachment(value: unknown): value is ComposerAttachment {
 }
 
 function normalizeScopeKind(value: unknown): PromptStashContext["scopeKind"] {
-  if (
-    value === "thread" ||
-    value === "new-thread" ||
-    value === "queued-message" ||
-    value === "threads"
-  ) {
+  if (value === "thread" || value === "queued-message" || value === "threads") {
     return value;
   }
   return "new-thread";
 }
 
-function optionalString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
+const contextFields = [
+  "threadId",
+  "projectId",
+  "projectName",
+  "environmentId",
+  "environmentLabel",
+  "providerId",
+  "model",
+  "reasoningLevel",
+  "serviceTier",
+  "permissionMode",
+] as const;
 
 export function normalizeEntry(raw: unknown): PromptStashEntry | null {
   if (!isRecord(raw)) return null;
@@ -91,6 +98,11 @@ export function normalizeEntry(raw: unknown): PromptStashEntry | null {
     ? raw.attachments.filter(isValidAttachment)
     : [];
   const rawContext = isRecord(raw.context) ? raw.context : {};
+  const context: PromptStashContext = { scopeKind: normalizeScopeKind(rawContext.scopeKind) };
+  for (const field of contextFields) {
+    const value = rawContext[field];
+    context[field] = typeof value === "string" ? value : null;
+  }
 
   return {
     id: raw.id,
@@ -100,19 +112,7 @@ export function normalizeEntry(raw: unknown): PromptStashEntry | null {
     text: raw.text,
     mentions,
     attachments,
-    context: {
-      scopeKind: normalizeScopeKind(rawContext.scopeKind),
-      threadId: optionalString(rawContext.threadId),
-      projectId: optionalString(rawContext.projectId),
-      projectName: optionalString(rawContext.projectName),
-      environmentId: optionalString(rawContext.environmentId),
-      environmentLabel: optionalString(rawContext.environmentLabel),
-      providerId: optionalString(rawContext.providerId),
-      model: optionalString(rawContext.model),
-      reasoningLevel: optionalString(rawContext.reasoningLevel),
-      serviceTier: optionalString(rawContext.serviceTier),
-      permissionMode: optionalString(rawContext.permissionMode),
-    },
+    context,
   };
 }
 

@@ -1045,6 +1045,12 @@ async function checkTraversal(success: boolean, stayed: boolean) {
   }
 }
 const paths = ["/", "/threads/a"];
+// Alternate growing and capped history on browsers without the Navigation API.
+function simulateHistoryLength(origin: string) {
+  if (origin !== "/threads/a") return;
+  const capped = vi.spyOn(history, "length", "get").mockReturnValue(50);
+  onTestFinished(() => capped.mockRestore());
+}
 const scenarios = paths.flatMap((origin) =>
   ["stay", "/threads/b", "/"].flatMap((side) =>
     ["cached", "cold", "Escape", "Close"].map((outcome) => ({ origin, side, outcome })),
@@ -1066,11 +1072,7 @@ it.each(scenarios)(
     });
     const stayed = side === "stay";
     const success = outcome === "cached" || outcome === "cold";
-    // Browsers without the Navigation API may cap length even as entries change.
-    if (origin === "/threads/a") {
-      const capped = vi.spyOn(history, "length", "get").mockReturnValue(50);
-      onTestFinished(() => capped.mockRestore());
-    }
+    simulateHistoryLength(origin);
     const last = stayed ? 3 : 4;
     function land() {
       history.pushState({ idx: last }, "", "/threads/new");

@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid";
 import { pendingThread, skipPreview } from "./pending";
 import { popupModel } from "./model";
 import {
@@ -35,9 +36,7 @@ export function openNewThread({ projectId, navigate }: PluginCommandContext) {
 export function NewThreadOverlay() {
   // The overlay lives for the tab. Keep its SDK storage key and destination
   // together across popup unmounts, independent of other windows.
-  const [draftKey] = useState(
-    () => "t3-composer:new-thread:" + crypto.getRandomValues(new Uint32Array(4)).join("-"),
-  );
+  const [draftKey] = useState(() => "t3-composer:new-thread:" + nanoid());
   const [selection, setSelection] = useState<ComposerSelection | null>(null);
   const composer = useRef<PluginComposerApi>(null);
   const editorRef = useRef<HTMLElement>(null);

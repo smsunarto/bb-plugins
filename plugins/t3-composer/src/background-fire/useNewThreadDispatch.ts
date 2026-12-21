@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid";
 import { openPending, finishPending } from "../new-thread/pending";
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import {
@@ -109,7 +110,7 @@ export function useNewThreadDispatch({
       setError(null);
       const first = request.input.find((part) => part.type === "text");
       setSending(true);
-      const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const id = nanoid();
       try {
         openPending(navigate, {
           id,
