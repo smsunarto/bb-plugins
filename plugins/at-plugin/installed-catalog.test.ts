@@ -118,7 +118,18 @@ describe("Installed discovery", () => {
     ]);
   });
 
-  it("ranks a visible name match above a hidden id prefix or a description", () => {
+  it("shows the matching id when it outranks a full result set of visible prefixes", () => {
+    const plugins = [
+      installed({ id: "git", name: "Local Tools", description: "Revision history" }),
+      ...Array.from({ length: 6 }, (_, i) => installed({ id: `p-${i}`, name: `Git ${i}` })),
+    ];
+    const rows = searchInstalledPlugins(plugins, "GIT");
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toMatchObject({ title: "Local Tools", subtitle: "git · Revision history" });
+    expect(searchInstalledPlugins(plugins, "local")[0]?.subtitle).toBe("Revision history");
+  });
+
+  it("ranks a visible name match above an id prefix or a description", () => {
     const plugins = [
       installed({ id: "environment-git-worktree", name: "Personal workspace" }),
       installed({ id: "notes", name: "Notes", description: "Edit markdown" }),

@@ -26,14 +26,14 @@ interface InstalledCandidate {
 
 const RESULT_LIMIT = 6;
 
-/** Words of a display name, so "#git" finds "The Git Helper" ahead of an id or description hit. */
+/** Words of a display name, so "#git" finds "The Git Helper" ahead of an id prefix. */
 function nameWords(name: string): string[] {
   return name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
 /**
- * Lower is better. A visible name outranks the hidden id, and both outrank the
- * description, so a row the user cannot see a reason for never takes a name match's slot.
+ * Exact names and ids come first. A visible name prefix or word prefix beats
+ * an id prefix. Descriptions only fill the remaining slots.
  */
 function matchTier(
   term: string,
@@ -88,8 +88,14 @@ export function searchInstalledPlugins(
     )
     .slice(0, options.limit === null || browse ? undefined : (options.limit ?? RESULT_LIMIT))
     .map((candidate) => {
+      // An exact id can outrank a name prefix. Show what matched, even
+      // when the display name alone would uniquely identify this plugin.
+      const matchedId =
+        term &&
+        !candidate.normalizedName.includes(term) &&
+        candidate.pluginId.toLowerCase().includes(term);
       const subtitleParts =
-        (nameCounts.get(candidate.normalizedName) ?? 0) > 1
+        matchedId || (nameCounts.get(candidate.normalizedName) ?? 0) > 1
           ? [candidate.pluginId, candidate.description]
           : [candidate.description];
       const subtitle = boundUntrustedText(
