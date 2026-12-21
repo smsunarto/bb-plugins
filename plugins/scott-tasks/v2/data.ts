@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { Failure } from "../shared/v2-contract";
+import { organizationKey, type Failure } from "../shared/v2-contract";
 
 // Only an entity lookup with missing_grant may fall back to scoped absence.
 export class MissingGrant {
@@ -77,7 +77,8 @@ const values = {
   dataWorkspaces: z.object({
     capabilities: z.array(z.string()).optional(),
     organizations: z.array(
-      ref.extend({
+      z.object({
+        id: organizationKey,
         urlKey: text,
         name: text,
         appUserId: text.nullish().transform((value) => value ?? ""),
@@ -119,7 +120,12 @@ const response = z.discriminatedUnion("ok", [
     ok: z.literal(false),
     code: text,
     retryable: z.boolean(),
-    retryAfterMs: z.int().nonnegative().nullable(),
+    retryAfterMs: z
+      .number()
+      .nonnegative()
+      .max(Number.MAX_SAFE_INTEGER)
+      .transform(Math.ceil)
+      .nullable(),
   }),
 ]);
 const codes: Record<string, Code> = {
