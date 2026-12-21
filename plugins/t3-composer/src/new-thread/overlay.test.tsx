@@ -59,6 +59,7 @@ const TestHandle = createContext<{
   isEmpty: boolean;
   setSelection: (change: ComposerSelection) => Promise<ComposerSelection>;
 } | null>(null);
+let voiceState = "idle";
 let withPicker = false;
 let loadingCatalog = false;
 let stockCode = false;
@@ -256,6 +257,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
       surface: "new-thread",
       id: useContext(PopupEditor) ? "popup" : "root-compose-prompt",
       submission: {},
+      voice: { state: voiceState },
     },
   }),
   useBbNavigate: () => ({ toThread, toPluginPanel }),
@@ -265,6 +267,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   experimental_NewThreadComposer: TestComposer,
 }));
 afterEach(() => {
+  voiceState = "idle";
   ready = true;
   withPicker = false;
   loadingCatalog = false;
@@ -1308,4 +1311,47 @@ it("places direct preset choices before the phone form and preserves its editor"
   await screen.findByRole("radio", { name: "Chat", checked: true });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByTestId("editor-mount")).toBe(editor);
+});
+
+it.each(["recording", "transcribing"])(
+  "locks chips and drawer while %s and unlocks at idle",
+  async (state) => {
+    phone();
+    withPicker = true;
+    voiceState = state;
+    await mount();
+    const page = () => <TestComposer draftKey="page" onSubmit={vi.fn()} />;
+    const view = render(page());
+    const chip = await screen.findByRole("radio", { name: "Chat" });
+    const more = screen.getByRole("button", { name: "Preset" });
+    for (const control of [chip, more]) {
+      expect(control.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(control);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("full/high")).toBeNull();
+    voiceState = "idle";
+    view.rerender(page());
+    expect(more.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(chip);
+    await screen.findByText("full/high");
+  },
+);
+
+it("replaces the loading shimmer with visible retry text until retry succeeds", async () => {
+  vi.doMock("./preset-picker", () => {
+    throw Error("offline");
+  });
+  onTestFinished(() => {
+    vi.doUnmock("./preset-picker");
+  });
+  phone();
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  const retry = await screen.findByRole("button", { name: "Retry presets" });
+  expect(retry.textContent).toContain("Retry presets");
+  expect(retry.parentElement?.querySelector(".animate-pulse")).toBeNull();
+  vi.doUnmock("./preset-picker");
+  fireEvent.click(retry);
+  await screen.findByRole("dialog");
 });

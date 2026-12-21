@@ -67,12 +67,8 @@ export function PagePresets({
     if (!compact || Picker !== undefined) return;
     let current = true;
     void import("./preset-picker").then(
-      ({ PagePicker }) => {
-        if (current) setPicker(() => PagePicker);
-      },
-      () => {
-        if (current) setPicker(null);
-      },
+      ({ PagePicker }) => current && setPicker(() => PagePicker),
+      () => current && setPicker(null),
     );
     return () => {
       current = false;
@@ -88,10 +84,15 @@ export function PagePresets({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={item ? "Preset: " + label : label}
-        className="size-11 shrink-0 rounded-full"
+        className={failed ? "h-11 min-w-0 rounded-full" : "size-11 shrink-0 rounded-full"}
         onClick={show}
       >
         <Icon name={failed ? "RefreshCw" : "ChevronDown"} className="size-4" />
+        {failed && (
+          <span className="truncate" title={label}>
+            {label}
+          </span>
+        )}
       </Button>
     );
   }
@@ -109,7 +110,7 @@ export function PagePresets({
         />
       ) : (
         <>
-          <div className="h-11 flex-1 animate-pulse rounded-full bg-muted" />
+          {!failed && <div className="h-11 flex-1 animate-pulse rounded-full bg-muted" />}
           {trigger(false, () => {
             setOpen(true);
             if (failed) setPicker(undefined);
