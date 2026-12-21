@@ -9,10 +9,9 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { z } from "zod";
 import { request } from "./world.ts";
-import type { channel } from "./commands.ts";
+import { type channel, toolName as tool } from "./commands.ts";
 
 type Channel = Awaited<ReturnType<typeof channel>>;
-const tool = "mcp__fixture__command";
 const rpc = z.object({
   method: z.string(),
   id: z.union([z.string(), z.number()]).optional(),

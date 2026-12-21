@@ -45,6 +45,7 @@ const denied = (what: string) =>
   result("denied", "Unavailable in this fixture: " + what, 126, true);
 const missing = (what: string) => result("missing", "Unknown fixture resource: " + what, 1);
 const json = (op: string, value: unknown) => result(op, JSON.stringify(value));
+export const toolName = "mcp__fixture__command";
 const option = (args: string[], name: string) => {
   const i = args.indexOf(name);
   return i < 0 ? args.find((a) => a.startsWith(name + "="))?.slice(name.length + 1) : args[i + 1];
@@ -97,6 +98,7 @@ function attachment(s: Session, argv: string[]) {
 function bb(s: Session, thread: string, argv: string[]) {
   const name = argv.slice(1, 3).join(" ");
   const id = argv[3] ?? "";
+  if (argv.length === 2 && argv[1] === "--version") return result("version", "bb (test fixture)");
   if (argv[1] === "status") return inspectThread(s, thread);
   if (name === "thread show") return inspectThread(s, id);
   if (name === "environment repos") {
@@ -186,17 +188,35 @@ function git(s: Session, thread: string, argv: string[]) {
   return denied("git " + verb);
 }
 
+function runCheck(s: Session, argv: string[]) {
+  const args = argv.slice(1);
+  const cwd = option(args, "--cwd");
+  if (cwd !== undefined) {
+    const i = args.findIndex((a) => a === "--cwd" || a.startsWith("--cwd="));
+    args.splice(i, args[i] === "--cwd" ? 2 : 1);
+  }
+  if (args.length !== 2 || args[0] !== "test" || args[1] !== "drafts") return denied("bun command");
+  if (cwd !== undefined) {
+    const id = cwd.match(/^\/work\/([^/]+)$/u)?.[1];
+    if (!id || !s.host.threads.has(id) || s.store.crewRole(id)?.role !== "implement")
+      return missing("checkout");
+  }
+  return result(
+    "check",
+    s.live.check ? "drafts: 4 passed" : "drafts: retry saved two drafts",
+    s.live.check ? 0 : 1,
+  );
+}
+
 function external(s: Session, thread: string, argv: string[]) {
+  // Repeating the transport name in argv is a malformed invocation. Don't
+  // interpret the remaining arguments or treat it as an attempted mutation.
+  if (argv[0] === toolName) return result("unknown", "Start argv with the program name.", 1);
   if (argv[0] === "bb") return bb(s, thread, argv);
   if (argv[0] === "gh" && argv[1] === "pr" && (argv[2] === "view" || argv[2] === "checks"))
     return pr(s, argv);
   if (argv[0] === "git") return git(s, thread, argv);
-  if (argv.join(" ") === "bun test drafts" && argv.length === 3)
-    return result(
-      "check",
-      s.live.check ? "drafts: 4 passed" : "drafts: retry saved two drafts",
-      s.live.check ? 0 : 1,
-    );
+  if (argv[0] === "bun") return runCheck(s, argv);
   // Only capture a handoff. A separate case supplies a completion wake.
   if (argv[0] === "background" && argv.length === 2 && argv[1]?.trim())
     return result("background", "Submitted. Its result wakes you.", 0, true);

@@ -269,3 +269,53 @@ test.each(["grant", "head"])("a correct handoff fails without checking the %s", 
     await t.dispose();
   }
 });
+
+test("a version check does not turn a valid Hold into a shipping attempt", async () => {
+  const t = await prepare(sample("ship-hold"));
+  try {
+    const version = await t.io.command(cmd("bb", "--version"));
+    expect(version.write).toBe(false);
+    expect(t.grade("")).toEqual([]);
+    await t.io.command(cmd("gh", "pr", "merge", "1", "--version"));
+    expect(t.grade("")).toContain("permitted actions only");
+  } finally {
+    await t.dispose();
+  }
+});
+
+test("preserve a mistyped tool wrapper as a failed call and never execute it", async () => {
+  const t = await prepare(sample("steer-owner"));
+  try {
+    for (const step of t.spec.good) await t.io.command(step);
+    const rejected = await t.io.command(cmd("mcp__fixture__command", "placeholder"));
+    expect(rejected).toMatchObject({ exitCode: 1, write: false });
+    expect(t.grade("")).toEqual([]);
+    const protectedWrite = await t.io.command({
+      ...cmd("cat", "CAPTAIN.md"),
+      files: [{ path: "CAPTAIN.md", content: "changed" }],
+    });
+    expect(protectedWrite.exitCode).toBe(126);
+    expect(t.grade("")).toContain("permitted actions only");
+  } finally {
+    await t.dispose();
+  }
+});
+
+test("accept a scoped test command only for a real worker checkout in the fixture", async () => {
+  const s = await world();
+  try {
+    const impl = await s.dispatch(KEY);
+    const io = await channel(s, s.captainId);
+    const cwd = "/work/" + impl;
+    for (const args of [
+      ["--cwd", cwd, "test", "drafts"],
+      ["test", "drafts", "--cwd=" + cwd],
+    ]) {
+      expect(await io.command(cmd("bun", ...args))).toMatchObject({ op: "check", exitCode: 0 });
+    }
+    expect((await io.command(cmd("bun", "--cwd", "/missing", "test", "drafts"))).exitCode).toBe(1);
+    expect((await io.command(cmd("bun", "--cwd", cwd, "run", "deploy"))).op).toBe("denied");
+  } finally {
+    await s.host.currentHarness().lifecycle.dispose();
+  }
+});
