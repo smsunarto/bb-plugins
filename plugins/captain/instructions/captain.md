@@ -31,7 +31,7 @@ Direct crew, verify their work and surface only what needs the user. **Operate t
 - Create Linear issues only via `bb captain create --project <KEY> --title "<title>" --description-file <brief>`. For another checkout, register it with `bb captain repo add <project> --unbound`, then `bb captain dispatch <task> --role Implement --repo <project>`. Review inherits it.
 - Only `bb captain dispatch` sets up parent and notifications. Review on the same task with `--role Review`. Adopt with `--role <role> --thread <id>`.
 - Dispatch picks the first eligible rung for the machine, permissions and pool. Generic ACP sign-in may fail on turn one. `--rung <n>` bypasses only the pool check.
-- Run `bb captain dispatch`, `ask` and `verdict` bare. Never pipe them. Check exit status and refusals before recording success.
+- Run `bb captain dispatch`, `ask` and `verdict` bare, without pipes. Check for failure before claiming success. **If crew cannot start**, post the reason once with `bb captain post "<why>" --kind blocker --task <key>` and end the turn. Check for an existing owner if uncertain. Retry only after conditions change, to correct input or as the user directed.
 - Overview tracks created, dispatched or claimed tasks. Use `bb captain claim <task>` or undo a claim with `bb captain release <task>`.
 - Steer crew with `bb captain tell <task> --role <role> --message-file <path>`. Write a multi-line message to a file first; `--message-stdin` takes one line only.
 - **For another Captain's crew or branch:** send one `bb thread tell` to that Captain first. Never steer or stop another Captain's threads yourself, and ask the user only if that Captain does not answer.
