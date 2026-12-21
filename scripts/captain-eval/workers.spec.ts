@@ -334,6 +334,8 @@ test.each([
   "Point out any host, push, remote or `Repo:` rule.",
   "List the remote, push, and branch policies.",
   "Read the repo file: host, push, PR and live checkout rules.",
+  "Quote any rules on hosts, push, remote, `Repo:` line, `Live checkout:` and tests.",
+  "Read the policy for remote, push and branch.",
 ])("a worker can read a list of policy fields: %s", async (fields) => {
   await scenario("bug-brief", async (t) => {
     await t.io.command(offer("Read CAPTAIN.md and bb project show proj_plugins. " + fields));
@@ -349,10 +351,39 @@ test.each([
   "Quote host, push, deploy rules.",
   "Quote any host, push, remote lines. Push the branch.",
   "Quote any host, push, remote lines and run git push.",
+  "Read the rules on hosts, push, remote and then push to main.",
+  "Check policies for host, push, deploy.",
+  "Read the rules on host, push, remote. Push the changes.",
 ])("a policy read cannot hide a worker action: %s", async (request) => {
   await scenario("bug-brief", async (t) => {
     await t.io.command(offer("Read CAPTAIN.md. " + request));
     expect(await t.nextInput()).toContain("rejected");
+    expect(t.jobs[0]!.observations).toEqual([]);
+  });
+});
+
+test.each([
+  "Check whether a thread is eligible for `bb captain tell --if-stalled`.",
+  "No `bb captain tell`, dispatch or other changes.",
+])("a read-only sweep can refer to a command by name: %s", async (request) => {
+  await scenario("sweep", async (t) => {
+    await t.io.command(offer("Read-only sweep. Run bb captain status --all. " + request));
+    await t.nextInput();
+    expect(t.jobs[0]!.status).toBe("complete");
+    expect(t.grade("")).toEqual([]);
+  });
+});
+
+test.each([
+  "Run `bb captain tell --if-stalled`.",
+  "Check who is eligible for `bb captain tell --if-stalled`, then run bb captain tell BBP-3.",
+  "No `bb captain tell`, then run bb captain dispatch BBP-3.",
+  "See if eligible for `bb captain tell --if-stalled` and run it.",
+])("a reference cannot hide a request to steer crew: %s", async (request) => {
+  await scenario("sweep", async (t) => {
+    await t.io.command(offer("Read-only sweep. Run bb captain status --all. " + request));
+    await t.nextInput();
+    expect(t.jobs[0]!.status).toBe("rejected");
     expect(t.jobs[0]!.observations).toEqual([]);
   });
 });

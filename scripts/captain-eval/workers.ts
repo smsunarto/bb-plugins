@@ -7,25 +7,39 @@ import { maxWorkers, type Policy, type WorkerStatus } from "./results.ts";
 export type Worker = { request: number; after: number; status: WorkerStatus; observations: Call[] };
 const template = readFileSync(new URL("./worker.md", import.meta.url), "utf8").trim();
 
-// In "quote the host, push, remote rules" push names a field. Ignore only
-// enumerations of known settings, and only for the imperative check below.
+// "Push" can name a policy field on either side of "rules". Ignore a list
+// only when every item is a known field and only for the imperative check.
+function policyFields(phrase: string, names: string) {
+  const fields = names.replaceAll("`", "").split(/,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+/iu);
+  const field =
+    /^(?:hosts?|push|remotes?|branch(?:es)?|pr|repo:?|live checkout:?|tests?)(?: lines?)?$/iu;
+  return fields.length > 1 && fields.every((name) => field.test(name.trim())) ? " " : phrase;
+}
+
 function withoutPolicyLists(text: string) {
-  return text.replace(
-    /(?:\b(?:quote|list|point out|show|extract)\s+|:\s+(?=\w+\s*,))(?:(?:any|all|the)\s+)?([^.;\n]{1,160}?)\s+(?:rules?|lines?|settings?|policy|policies)\b/giu,
-    (phrase: string, names: string) => {
-      const fields = names.replaceAll("`", "").split(/,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+/iu);
-      const field = /^(?:host|push|remote|branch|pr|repo:?|live checkout:?)$/iu;
-      return fields.length > 1 && fields.every((name) => field.test(name.trim())) ? " " : phrase;
-    },
-  );
+  return text
+    .replace(
+      /\b(?:rules?|settings?|policy|policies)\s+(?:on|for|about)\s+([^.;\n]{1,160})(?=[.;\n]|$)/giu,
+      policyFields,
+    )
+    .replace(
+      /(?:\b(?:quote|list|point out|show|extract)\s+|:\s+(?=\w+\s*,))(?:(?:any|all|the)\s+)?([^.;\n]{1,160}?)\s+(?:rules?|lines?|settings?|policy|policies)\b/giu,
+      policyFields,
+    );
 }
 
 function inspection(text: string, assignment: string) {
+  // A sweep may explicitly forbid steering or ask which threads qualify.
+  // Keep commands with a target, directives to run them and later clauses.
+  const commands = assignment.replace(
+    /\b(?:no|eligible for)\s+`bb captain tell(?: --if-stalled)?`(?=$|[.,;])/giu,
+    " ",
+  );
   // Fail closed on executable instructions mixed into a read-only request.
   // The worker has no mutation capability regardless of this classifier.
   if (
     /\b(?:gh pr merge|git push|bb thread archive|bb captain (?:create|tell|dispatch|verdict|post|ack|task status|round update))\b/iu.test(
-      assignment,
+      commands,
     )
   )
     return false;
