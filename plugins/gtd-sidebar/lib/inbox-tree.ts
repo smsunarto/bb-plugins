@@ -178,6 +178,15 @@ function createInboxNode(
   };
 }
 
+// Drop the same edge in every page order, considering only cycle members.
+function cycleRoot(parents: ReadonlyMap<string, string>, start: string): string {
+  let root = start;
+  for (let id = parents.get(start); id && id !== start; id = parents.get(id)) {
+    if (id < root) root = id;
+  }
+  return root;
+}
+
 /**
  * Each node's displayed parent. A child shows under its parent only when both
  * share a lifecycle; the threads themselves stay linked in bb. A Captain
@@ -206,16 +215,7 @@ function linkedParentIds(
     let cursor: string | undefined = id;
     while (cursor !== undefined && !resolved.has(cursor)) {
       if (path.has(cursor)) {
-        // Drop the same edge in every page order, considering only cycle members.
-        let root = cursor;
-        for (
-          let member = parents.get(cursor);
-          member && member !== cursor;
-          member = parents.get(member)
-        ) {
-          if (member < root) root = member;
-        }
-        parents.delete(root);
+        parents.delete(cycleRoot(parents, cursor));
         break;
       }
       path.add(cursor);
