@@ -6,11 +6,16 @@ import {
   evaluateAutoSettleCandidates,
   hasLandedTitleMarker,
   parseAutoSettleIdleDays,
+  selectNextActionThread,
   type SweepThread,
 } from "../lib/auto-settle.ts";
 import { withGtdPlugin } from "./helpers.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+async function independentThreads({ threadIds }: { threadIds: readonly string[] }) {
+  return { threads: threadIds.map((threadId) => ({ threadId, cascadeThreadIds: [] as string[] })) };
+}
 
 function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): SweepThread {
   return {
@@ -37,6 +42,20 @@ function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): Swee
 }
 
 describe("auto-settle pure rules", () => {
+  it("wakes a parked thread with a pending interaction for Next Action", () => {
+    const snooze = { threadId: "a", snoozedAt: 2000, snoozedUntil: 5000 };
+    const context = {
+      now: 3000,
+      snoozeByThreadId: new Map([["a", snooze]]),
+      automationIds: new Set<string>(),
+    };
+    assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
+    assert.equal(
+      selectNextActionThread([makeSweepThread("a", { hasPendingInteraction: true })], context),
+      "a",
+    );
+  });
+
   it("parses idle days from strings and numbers, treating 0 or invalid as disabled", () => {
     assert.equal(parseAutoSettleIdleDays("7"), 7);
     assert.equal(parseAutoSettleIdleDays(14), 14);
@@ -203,6 +222,109 @@ describe("auto-settle pure rules", () => {
 });
 
 describe("auto-settle server RPCs, settings, sweep service, and nextActionThread", () => {
+  for (const scenario of [
+    "inventory",
+    "missing watch",
+    "unlisted child",
+    "child opts out",
+    "opt in",
+    "snooze",
+    "safe",
+  ]) {
+    it(`checks the full archive family after watch reads and earlier writes (${scenario})`, async () => {
+      const now = 10 * DAY_MS;
+      const overrides = new Map<string, "never">();
+      if (scenario === "opt in") overrides.set("parent", "never");
+      const archived: string[] = [];
+      const snoozes: { threadId: string; snoozedAt: number; snoozedUntil: number }[] = [];
+      const row = (id: string, parentThreadId: string | null = null) => ({
+        ...makeThreadResponse({
+          id,
+          parentThreadId,
+          latestAttentionAt: now - 10,
+          title: parentThreadId ? "Fresh" : "🚀 Done",
+        }),
+        activity: {
+          activeBackgroundAgentCount: 0,
+          activeBackgroundCommandCount: 0,
+          activePlanModeCount: 0,
+          activeWorkflowCount: 0,
+        },
+        hasPendingInteraction: false,
+        queuedWork: "none",
+      });
+      await withGtdPlugin(
+        {
+          sdk: {
+            plugins: {
+              list: async () => {
+                if (scenario === "inventory") throw new Error("offline");
+                return { plugins: [{ id: "source-control", enabled: true, status: "running" }] };
+              },
+              callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
+                if (method !== "prWatches") return {};
+                if (scenario === "opt in") overrides.clear();
+                if (scenario === "snooze")
+                  snoozes.push({
+                    threadId: "parent",
+                    snoozedAt: now,
+                    snoozedUntil: now + DAY_MS,
+                  });
+                const { keys } = input as { keys: string[] };
+                return Object.fromEntries(
+                  keys
+                    .filter((id) => scenario !== "missing watch" || id !== "parent")
+                    .map((id) => [id, { watches: [] }]),
+                );
+              },
+            },
+            threads: {
+              sidebarPage: async () => ({
+                threads: [row("first"), row("parent"), row("child", "parent")],
+                nextCursor: null,
+              }),
+              experimental_listCascade: async ({
+                threadIds,
+              }: {
+                threadIds: readonly string[];
+              }) => ({
+                threads: threadIds.map((threadId) => ({
+                  threadId,
+                  cascadeThreadIds:
+                    threadId === "parent"
+                      ? scenario === "unlisted child"
+                        ? ["child", "unseen"]
+                        : ["child"]
+                      : [],
+                })),
+              }),
+              archive: async ({ threadId }: { threadId: string }) => {
+                archived.push(threadId);
+                if (scenario === "child opts out") overrides.set("child", "never");
+                return { ok: true, archivedThreadIds: [threadId] };
+              },
+            },
+          },
+        },
+        async ({ bb }) => {
+          const result = await createAutoSettleService({
+            bb,
+            now: () => now,
+            readConfig: async () => ({ idleDays: 0, onPrMerge: true }),
+            readAutoSettleOverrides: () => new Map(overrides),
+            readSnoozes: () => snoozes,
+          }).sweep();
+          const failed = scenario === "inventory" || scenario === "missing watch";
+          assert.equal(result.skippedDueToWatchReadFailure, failed);
+          assert.deepEqual(
+            archived,
+            failed ? [] : scenario === "safe" ? ["first", "parent"] : ["first"],
+          );
+        },
+      );
+    });
+  }
+
   it("registers settings defaults and auto-settle background service", async () => {
     await withGtdPlugin(async ({ harness }) => {
       const descriptors = harness.inspection.registrations.settingsDescriptors;
@@ -264,7 +386,9 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
     await withGtdPlugin(
       {
         sdk: {
+          plugins: { list: async () => ({ plugins: [] }) },
           threads: {
+            experimental_listCascade: independentThreads,
             sidebarPage: async () => ({
               nextCursor: null,
               threads: [
@@ -385,6 +509,7 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
             },
           },
           threads: {
+            experimental_listCascade: independentThreads,
             sidebarPage: async () => ({
               nextCursor: null,
               threads: [
@@ -465,6 +590,7 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
             },
           },
           threads: {
+            experimental_listCascade: independentThreads,
             sidebarPage: async () => ({
               nextCursor: null,
               threads: [

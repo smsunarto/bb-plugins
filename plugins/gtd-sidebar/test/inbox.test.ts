@@ -242,6 +242,11 @@ describe("inbox families", () => {
     assert.equal(rows.find((row) => row.node.thread.id === "fork")?.depth, 0);
     assert.equal(parentOf(input, "fork"), null);
     assert.deepEqual(childrenOf(input, "root"), []);
+    for (const order of [input, [...input].reverse()]) {
+      const repaired = visibleInboxRows(buildInboxTree(order, active), new Set());
+      assert.equal(repaired.find((row) => row.node.thread.id === "a")?.parentId, null);
+      assert.equal(repaired.find((row) => row.node.thread.id === "b")?.parentId, "a");
+    }
   });
 
   it("keeps a working family in waiting even with unread descendants", () => {

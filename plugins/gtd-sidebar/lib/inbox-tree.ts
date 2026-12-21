@@ -206,7 +206,16 @@ function linkedParentIds(
     let cursor: string | undefined = id;
     while (cursor !== undefined && !resolved.has(cursor)) {
       if (path.has(cursor)) {
-        parents.delete(cursor);
+        // Drop the same edge in every page order, considering only cycle members.
+        let root = cursor;
+        for (
+          let member = parents.get(cursor);
+          member && member !== cursor;
+          member = parents.get(member)
+        ) {
+          if (member < root) root = member;
+        }
+        parents.delete(root);
         break;
       }
       path.add(cursor);
