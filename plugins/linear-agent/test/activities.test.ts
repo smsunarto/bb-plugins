@@ -248,6 +248,27 @@ describe("rate gate", () => {
     expect(gate.take("org", 30_000)).toBe(0);
   });
 
+  test("reload and a clock rollback cannot grant another burst", () => {
+    const blocks = memory();
+    const gate = new RateGate(blocks);
+    for (let n = 0; n < BURST; n++) expect(gate.take("org", 100_000)).toBe(0);
+    const again = new RateGate(blocks);
+    expect(again.take("org", 99_000, { tokens: 0 })).toBe(0);
+    expect(again.take("org", 100_000)).toBe(1000);
+    expect(again.take("org", 100_999)).toBe(1);
+    expect(again.take("org", 101_000)).toBe(0);
+    expect(new RateGate(blocks).take("org", 101_000)).toBe(1000);
+    expect(again.take("other", 100_000)).toBe(0);
+  });
+
+  test("headroom observes a persisted block before the first request", () => {
+    const blocks = memory();
+    new RateGate(blocks).block("org", 20_000, 0);
+    const again = new RateGate(blocks);
+    expect(again.dataHeadroom("org", 19_999)).toBe(0);
+    expect(again.dataHeadroom("org", 20_000)).toBeGreaterThan(0);
+  });
+
   test("a pair is admitted together or not at all", () => {
     const gate = new RateGate(memory());
     for (let i = 0; i < BURST - 1; i += 1) expect(gate.take("org", 0)).toBe(0);

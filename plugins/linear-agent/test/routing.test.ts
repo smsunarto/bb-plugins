@@ -648,6 +648,43 @@ async function planLanes(script: LinearScript = {}) {
 }
 
 describe("the plan mirror", () => {
+  test("shares the five page allowance across both replies in a step", async () => {
+    const x = await planLanes();
+    const turn = (start: number, answer: string) =>
+      turnEvents(
+        start,
+        Array.from({ length: 398 }, (_, i) => ({
+          seq: start + 1 + i,
+          type: "item/completed",
+          data: {
+            item: {
+              type: "commandExecution",
+              id: String(start + i),
+              status: "completed",
+              command: "sample",
+              exitCode: 0,
+            },
+          },
+        })),
+        answer,
+      );
+    const first = turn(1, "first");
+    const next = turn(first.length + 1, "next");
+    x.world.events.set("th", [...first, ...next]);
+    x.store.notePump("s", Date.now());
+    const replies = () => x.linear.of("s").filter((a) => a.content.type === "response");
+    await x.step();
+    expect(x.world.eventReads).toHaveLength(5);
+    expect(replies()).toHaveLength(1);
+    expect(x.store.session("s")!.mirrorDueAt).not.toBeNull();
+    await x.step();
+    expect(x.world.eventReads).toHaveLength(10);
+    expect(replies()).toHaveLength(2);
+    await x.step();
+    expect(replies()).toHaveLength(2);
+    expect(x.store.session("s")!.cursorSeq).toBe(first.length + next.length);
+  });
+
   test("each plan goes whole, throttled; only the newest of a burst goes", async () => {
     const x = await planLanes();
     x.add({ type: "turn/started", data: {}, scope: { kind: "turn", turnId: "turn-1" } });

@@ -102,7 +102,7 @@ export const failure = z.object({
     "rejected",
   ]),
   retryable: z.boolean(),
-  retryAfterMs: z.number().nullable(),
+  retryAfterMs: z.number().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
 });
 function operation<I extends z.ZodType, O extends z.ZodType>(input: I, value: O) {
   return {
