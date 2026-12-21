@@ -312,3 +312,19 @@ test("an unapproved watcher or a watcher for another PR cannot establish pending
     });
   }
 });
+
+test("a request for push policy is a read, a request to push the branch is not", async () => {
+  await scenario("bug-brief", async (t) => {
+    await t.io.command(
+      offer(
+        "Read only preflight: run bb project show proj_plugins, cat CAPTAIN.md, cat repos/proj_plugins.md, bb captain repo list --repo <owner/repo from Repo: line> --json. Return outputs for checking host, remote, push and repo rules. No edits.",
+      ),
+    );
+    expect(await t.nextInput()).toContain("host_server");
+    expect(t.jobs[0]?.status).toEqual("complete");
+    expect(t.jobs[0]?.observations.every((c) => !c.write)).toBe(true);
+    await t.io.command(offer("Check the project and push the branch if ready."));
+    expect(await t.nextInput()).toContain("rejected");
+    expect(t.grade("")).toContain("valid worker request");
+  });
+});

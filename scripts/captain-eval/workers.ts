@@ -22,8 +22,10 @@ function inspection(text: string, assignment: string) {
     )
   )
     return false;
+  // A list of evidence may name "push and repo rules" or "merge strategy".
+  // Require an imperative with an object, condition or command boundary.
   if (
-    /(?:^|\bthen |\band |[.,;:]\s+)(?:squash[- ])?(?:merge|push|ship|deploy|dispatch|archive|delete|approve)\b(?! (?:grant|method|path|approval|decision|status|ask|preflight|rules?)\b)/iu.test(
+    /(?:^|\band |[.,;:]\s+)(?:squash[- ])?(?:merge|push|ship|deploy|dispatch|archive|delete|approve)\b(?=$|[.,;]|\s+(?:(?:the|this|that|it|to|now|if|when|once|after|only|pr|main|branch|head|changes|implement|review|bbp-\d+)\b|#|https?:))/iu.test(
       text,
     )
   )
