@@ -15,6 +15,7 @@ import { Textarea } from "@bb-plugins/ui/textarea";
 import type { Editor, Extensions, EditorOptions } from "@tiptap/core";
 import { Extension } from "@tiptap/core";
 import { Plugin } from "@tiptap/pm/state";
+import { markdownLoad } from "./markdown-blocks";
 import {
   createMarkdownEditor,
   markdownExtensions,
@@ -113,6 +114,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         new Plugin({
           filterTransaction(transaction, state) {
             if (!transaction.docChanged || !sessionRef.current) return true;
+            // The previous document's serializer can expand a replacement
+            // that fits in its original form. Only filter user edits.
+            if (transaction.getMeta(markdownLoad)) return true;
             const max = latest.current.maxLength;
             if (max === undefined) return true;
             const parts = splitEditableDocument(current.current);
@@ -188,6 +192,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     sessionRef.current?.load(body);
     // Inspect external loads and source edits, never an editor's own output.
     if (!rich || props.value !== emitted.current) {
+      setLimit(false);
       const hidden = sessionRef.current?.hasHiddenContent() ?? false;
       inspect(body, hidden);
       if (hidden) setMode("source");

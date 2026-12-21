@@ -1,5 +1,9 @@
 import type { Editor } from "@tiptap/core";
 import { DOMParser, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { PluginKey } from "@tiptap/pm/state";
+
+/** A replacement from the document owner, before its source map is installed. */
+export const markdownLoad = new PluginKey("markdownLoad");
 
 interface Block {
   source: string;
@@ -199,7 +203,10 @@ export function loadMarkdownBlocks(
     transaction.replace(start, a, doc.slice(start, b));
   }
   editor.view.dispatch(
-    transaction.setMeta("addToHistory", addToHistory).setMeta("preventUpdate", true),
+    transaction
+      .setMeta(markdownLoad, true)
+      .setMeta("addToHistory", addToHistory)
+      .setMeta("preventUpdate", true),
   );
   const live: ProseMirrorNode[] = [];
   editor.state.doc.forEach((node) => live.push(node));

@@ -80,6 +80,33 @@ it("preserves CRLF and suggestion fences in source mode without an initial chang
   expect(changes).toEqual(["```suggestion\r\nnew\r\n```\r\n"]);
 });
 
+it("installs external Markdown even when reserializing its table would exceed the edit limit", () => {
+  const changes: string[] = [];
+  const docs: Editor[] = [];
+  const value = "|x|y|\n|-|-|\n|A|B|\n\n" + "x".repeat(32741);
+  const field = (text: string) => (
+    <MarkdownEditor
+      aria-label="Rule"
+      value={text}
+      maxLength={32768}
+      onChange={(next) => changes.push(next)}
+      onEditor={(e) => {
+        if (e) docs.push(e);
+      }}
+    />
+  );
+  const view = render(field("Old"));
+  const editor = docs[0];
+  if (!editor) throw new Error("Missing editor");
+  view.rerender(field(value));
+  expect(editor.getText()).toContain("x".repeat(50));
+  expect(changes).toEqual([]);
+  act(() => {
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, "z");
+  });
+  expect(changes).toEqual([value + "z"]);
+});
+
 it("rejects rich transactions exceeding the serialized Markdown limit", () => {
   let editor: Editor | null = null;
   const changes: string[] = [];
